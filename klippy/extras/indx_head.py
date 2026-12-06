@@ -64,8 +64,15 @@ LOADCELL_UPDATE_INTERVAL = 0.10
 # is not refreshed within heaters.MAX_HEAT_TIME)
 HEATER_REFRESH_TIME = 0.25 * heaters.MAX_HEAT_TIME
 
+# Check if config sequence number "seq" is at or past "want" (they wrap)
+def seq_reached(seq, want):
+    return ((seq - want) & 0xff) < 0x80
+
 def decode_faults(mask):
     return [name for i, name in enumerate(FAULTS) if mask & (1 << i)]
+
+def encode_faults(names):
+    return sum([1 << FAULTS.index(name) for name in names])
 
 # Swap the bytes of each 16bit register (registers travel high byte first)
 def swap_registers(data):
@@ -345,7 +352,8 @@ class IndxHead:
                                            maxval=65535)
         self.config_seq = 0
         self.acked_seq = None
-        self.last_config_time = 0.
+        self.last_refresh_time = 0.
+        self.clear_faults_seq = None
         # State
         self.state = "startup"
         self.is_shutdown = False
@@ -410,7 +418,8 @@ class IndxHead:
             " status_ticks=%u response_ticks=%u max_errors=%c",
             cq=self.cmd_queue)
         self.set_config_cmd = mcu.lookup_command(
-            "indx_head_set_config oid=%c seq=%c data=%*s", cq=self.cmd_queue)
+            "indx_head_set_config oid=%c seq=%c refresh=%c data=%*s",
+            cq=self.cmd_queue)
         self.stats_cmd = mcu.lookup_query_command(
             "query_indx_head_stats oid=%c",
             "indx_head_stats oid=%c timeouts=%u bad_frames=%u exceptions=%u",
@@ -482,6 +491,12 @@ class IndxHead:
                         "The INDX head is not ready")
             orig_set_temp(degrees)
         heater.set_temp = set_temp
+        # The head does its own regulation (no PID_CALIBRATE)
+        def set_control(control):
+            raise self.printer.command_error(
+                "The INDX head regulates its heater by itself - its control"
+                " can not be replaced or calibrated")
+        heater.set_control = set_control
     def _pause(self, delay):
         self.reactor.pause(self.reactor.monotonic() + delay)
     def _bl_command(self, cmd, data=b'', read_timeout=None):
@@ -593,6 +608,7 @@ class IndxHead:
         with self.lock:
             self.cfg_target = self.cfg_fan = 0
             self.cfg_clear_faults = clear_faults
+            self.clear_faults_seq = self.acked_seq = None
             self.sync_count = self.status_count = 0
             self.pending_status = None
             seq = self._send_config()
@@ -616,19 +632,23 @@ class IndxHead:
             self.note_heater_target(0.)
 
     # Config registers
-    def _send_config(self):
-        # Must be called with self.lock held
+    def _send_config(self, refresh=False):
+        # Must be called with self.lock held.  Only a config sent with
+        # "refresh" extends the time that the mcu lets the heater stay on.
         led = [int(c * 255. + .5)
                for c in self.cfg_led_color + self.cfg_led_color2]
         data = encode_config(
             self.cfg_target, self.cfg_fan, led[:3], led[3:],
             self.cfg_led_delay, self.cfg_led_mode, self.cfg_compensation,
             self.cfg_token, clear_faults=self.cfg_clear_faults)
-        # The request to clear faults is only sent once
-        self.cfg_clear_faults = 0
         self.config_seq = seq = (self.config_seq + 1) & 0xff
-        self.last_config_time = self.reactor.monotonic()
-        self.set_config_cmd.send([self.oid, seq, data])
+        # The mcu only sends the latest config - so a request to clear
+        # faults stays in until a config that carried it has arrived
+        if self.cfg_clear_faults and self.clear_faults_seq is None:
+            self.clear_faults_seq = seq
+        if refresh:
+            self.last_refresh_time = self.reactor.monotonic()
+        self.set_config_cmd.send([self.oid, seq, int(refresh), data])
         return seq
     def _update_config(self):
         if self.is_shutdown or self.state == "startup":
@@ -639,13 +659,24 @@ class IndxHead:
         if self.mcu.is_fileoutput():
             return
         endtime = self.reactor.monotonic() + timeout
-        while self.acked_seq != seq:
+        while 1:
+            # (a later config replaces one that was not yet sent)
+            acked = self.acked_seq
+            if acked is not None and seq_reached(acked, seq):
+                return
             if self.is_shutdown or self.reactor.monotonic() > endtime:
                 raise self.printer.command_error(
                     "the INDX head did not accept its settings")
             self._pause(0.005)
     def _handle_config_ack(self, params):
-        self.acked_seq = params['seq']
+        # This is called from a background thread
+        seq = params['seq']
+        with self.lock:
+            if (self.clear_faults_seq is not None
+                and seq_reached(seq, self.clear_faults_seq)):
+                self.cfg_clear_faults = 0
+                self.clear_faults_seq = None
+        self.acked_seq = seq
     # Called (from a background thread) with the target of the heater -
     # returns the current heater power
     def note_heater_target(self, target_temp):
@@ -656,9 +687,9 @@ class IndxHead:
             with self.lock:
                 if (target != self.cfg_target or
                     (target and self.reactor.monotonic()
-                     > self.last_config_time + HEATER_REFRESH_TIME)):
+                     > self.last_refresh_time + HEATER_REFRESH_TIME)):
                     self.cfg_target = target
-                    self._send_config()
+                    self._send_config(refresh=True)
         return self.status.get('heater_power', 0.)
     def set_print_fan(self, print_time, value):
         pwm = int(max(0., min(1., value)) * 255. + .5)
@@ -741,8 +772,9 @@ class IndxHead:
         # Thermal faults found at startup stay set on the head until
         # they are acknowledged with INDX_HEAD_CLEAR_FAULTS (a status
         # report read before that may still arrive after it).
-        self.known_faults &= faults
-        new_faults = faults & ~self.known_faults
+        with self.lock:
+            self.known_faults &= faults
+            new_faults = faults & ~self.known_faults
         if new_faults & THERMAL_FAULT_MASK:
             self.printer.invoke_async_shutdown(
                 "INDX head fault: %s"
@@ -753,8 +785,9 @@ class IndxHead:
                 logging.warning("indx_head: fault reported: %s",
                                 ", ".join(decode_faults(new_faults)))
             with self.lock:
-                self.cfg_clear_faults = new_faults
-                self._send_config()
+                if not self.cfg_clear_faults & new_faults:
+                    self.cfg_clear_faults |= new_faults
+                    self._send_config()
         self.reported_faults = new_faults
         for sensor in self.temp_sensors:
             sensor.note_status(read_time, status)
@@ -831,8 +864,25 @@ class IndxHead:
             self.cfg_clear_faults = 0x7fff
             seq = self._send_config()
         self._wait_config_ack(seq)
-        self.latched_faults = 0
-        self.fault_lockout = False
+        if not self.mcu.is_fileoutput():
+            # Only believe a status that was read after the faults were
+            # cleared - a fault whose cause persists comes right back.
+            count = self.status_count
+            endtime = self.reactor.monotonic() + 1.
+            while self.status_count == count:
+                if self.is_shutdown or self.reactor.monotonic() > endtime:
+                    raise gcmd.error("No status from the INDX head")
+                self._pause(0.010)
+            remaining = (encode_faults(self.status.get('faults', []))
+                         & THERMAL_FAULT_MASK)
+            if remaining:
+                raise gcmd.error(
+                    "The INDX head still reports: %s"
+                    % (", ".join(decode_faults(remaining)),))
+        with self.lock:
+            self.latched_faults = 0
+            self.known_faults = 0
+            self.fault_lockout = False
         gcmd.respond_info("INDX head faults cleared: %s"
                           % (", ".join(decode_faults(faults)) or "none",))
     cmd_INDX_HEAD_QUERY_NOZZLE_help = "Check if the INDX head holds a nozzle"

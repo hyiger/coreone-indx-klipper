@@ -28,7 +28,7 @@
 #include "trigger_analog.h" // trigger_analog_update
 
 enum { IS_IDLE, IS_WAIT };
-enum { IR_FIFO, IR_STATUS, IR_CONFIG };
+enum { IR_FIFO, IR_STATUS, IR_CONFIG, IR_COUNT };
 enum {
     IF_ACTIVE = 1<<0, IF_VALID = 1<<1, IF_DIRTY = 1<<2, IF_HEATING = 1<<3,
     IF_FIFO_NEXT = 1<<4, IF_STREAM = 1<<5, IF_HAS_RESET = 1<<6,
@@ -38,6 +38,8 @@ enum {
 enum { IE_COMMS };
 
 #define BYTES_PER_SAMPLE 8
+// Bytes of a load cell message in the fifo (type, time, value)
+#define LOADCELL_MSG_SIZE 9
 #define CONFIG_SIZE (INDX_CONFIG_REGS * 2)
 #define STATUS_SIZE (INDX_STATUS_REGS * 2)
 
@@ -48,7 +50,12 @@ struct indx_head {
     uint32_t next_poll, next_status, next_write, start_time, deadline;
     uint32_t heat_deadline, safe_deadline;
     uint8_t addr, flags, state, req, func;
-    uint8_t max_errors, error_count, config_seq, write_seq;
+    uint8_t max_errors, config_seq, write_seq;
+    // Consecutive failures of each type of request
+    uint8_t error_count[IR_COUNT];
+    // The head may hold a heater target (one was sent to it, and no
+    // write of a zero target has been confirmed since)
+    uint8_t hot, write_hot;
     uint8_t reset_asserted, safe_acked;
     struct gpio_out reset_pin;
     uint32_t timeouts, bad_frames, exceptions;
@@ -63,6 +70,10 @@ void command_config_indx_head(uint32_t *args);
 
 // How often the config is rewritten when it has not changed
 #define KEEPALIVE_US 1000000
+// The same after a shutdown, when nothing else is sent.  The head's
+// firmware restarts the head if the bus stays silent for 900ms; this
+// keeps it (and with it the heat break fan control) running.
+#define SAFE_KEEPALIVE_US 250000
 // How long the head has to acknowledge "heater off" after a shutdown
 // before it is held in reset instead
 #define SAFE_TIMEOUT_US 250000
@@ -104,6 +115,9 @@ indx_head_hard_off(struct indx_head *ih)
     puppybus_xfer_end();
     ih->state = IS_IDLE;
     ih->flags &= ~(IF_ACTIVE | IF_HEATING | IF_STREAM);
+    ih->hot = 0;
+    memset(&ih->config[INDX_CFG_TARGET * 2], 0, 2);
+    memset(&ih->config[INDX_CFG_PRINT_FAN * 2], 0, 2);
 }
 
 static void
@@ -126,6 +140,9 @@ indx_head_send_request(struct indx_head *ih, uint32_t now)
     uint_fast8_t len;
     if (req == IR_CONFIG) {
         ih->write_seq = ih->config_seq;
+        ih->write_hot = (ih->config[INDX_CFG_TARGET * 2]
+                         | ih->config[INDX_CFG_TARGET * 2 + 1]);
+        ih->hot |= ih->write_hot;
         flags &= ~IF_DIRTY;
         ih->func = INDX_FC_WRITE_MULTIPLE;
         len = indx_req_write(buf, ih->addr, INDX_CONFIG_ADDR
@@ -213,11 +230,15 @@ indx_head_handle_response(struct indx_head *ih, uint8_t oid, uint32_t now
 
     if (ret == INDX_RESP_OK && req == IR_FIFO) {
         ret = indx_head_handle_fifo(ih, oid, rx, len);
-        if (ret >= 0 && ret < INDX_FIFO_MAX_REGS)
-            // The fifo has been emptied
+        if (ret >= 0 && ret * 2 + LOADCELL_MSG_SIZE <= INDX_FIFO_MAX_REGS * 2)
+            // Another sample would have fit - the fifo has been emptied
             ih->next_poll = ih->start_time + ih->poll_ticks;
         if (ret > 0)
             ret = INDX_RESP_OK;
+    } else if (ret == INDX_RESP_OK && req == IR_STATUS
+               && (len != 5 + STATUS_SIZE || rx[2] != STATUS_SIZE)) {
+        // An answer to some other read request
+        ret = INDX_RESP_BAD_LEN;
     }
 
     if (ret != INDX_RESP_OK) {
@@ -237,17 +258,22 @@ indx_head_handle_response(struct indx_head *ih, uint8_t oid, uint32_t now
         }
         if (req == IR_CONFIG)
             ih->flags |= IF_DIRTY;
-        if (++ih->error_count >= ih->max_errors)
+        // Each type of request is counted on its own: fifo reads
+        // that succeed in between must not hide that, for example, the
+        // heater target can not be delivered.
+        if (++ih->error_count[req] >= ih->max_errors)
             shutdown("INDX head communication lost");
         return;
     }
-    ih->error_count = 0;
+    ih->error_count[req] = 0;
 
     if (req == IR_CONFIG) {
+        if (!ih->write_hot)
+            ih->hot = 0;
         ih->next_write = now + timer_from_us(KEEPALIVE_US);
         if (safe) {
             ih->safe_acked = 1;
-            ih->next_poll = ih->next_write;
+            ih->next_poll = now + timer_from_us(SAFE_KEEPALIVE_US);
             return;
         }
         if (ih->write_seq == ih->config_seq)
@@ -403,7 +429,7 @@ command_query_indx_head(uint32_t *args)
     uint8_t flags = ih->flags;
     if (!args[1]) {
         // The head would keep heating with nobody watching it
-        if (flags & IF_ACTIVE && flags & (IF_HEATING | IF_DIRTY))
+        if (flags & IF_ACTIVE && (flags & (IF_HEATING | IF_DIRTY) || ih->hot))
             shutdown("INDX head polling stopped while heating");
         ih->flags = flags & IF_HAS_RESET;
         return;
@@ -413,7 +439,7 @@ command_query_indx_head(uint32_t *args)
     ih->status_ticks = args[3];
     ih->response_ticks = args[4];
     ih->max_errors = args[5];
-    ih->error_count = 0;
+    memset(ih->error_count, 0, sizeof(ih->error_count));
     ih->flags = (flags & (IF_HAS_RESET | IF_VALID | IF_HEATING | IF_STREAM))
         | IF_ACTIVE | (flags & IF_VALID ? IF_DIRTY : 0);
     ih->next_poll = ih->next_status = timer_read_time();
@@ -426,29 +452,33 @@ DECL_COMMAND(command_query_indx_head
              " status_ticks=%u response_ticks=%u max_errors=%c");
 
 // Set the contents of the head's config registers ("data" holds them as
-// they are sent on the wire).  If it asks for a non-zero heater target
-// then it must be sent again within "max_duration".
+// they are sent on the wire).  A non-zero heater target must be confirmed
+// by the host (with "refresh" set) at least every "max_duration".
 void
 command_indx_head_set_config(uint32_t *args)
 {
     struct indx_head *ih = oid_lookup(args[0], command_config_indx_head);
-    uint8_t data_len = args[2];
-    uint8_t *data = command_decode_ptr(args[3]);
+    uint8_t refresh = args[2], data_len = args[3];
+    uint8_t *data = command_decode_ptr(args[4]);
     if (data_len != CONFIG_SIZE)
         shutdown("Invalid INDX head config size");
     memcpy(ih->config, data, CONFIG_SIZE);
     ih->config_seq = args[1];
     uint8_t flags = ih->flags | IF_VALID | IF_DIRTY;
-    flags &= ~IF_HEATING;
     if (data[INDX_CFG_TARGET * 2] | data[INDX_CFG_TARGET * 2 + 1]) {
+        // Other changes of the config (fan, leds) do not extend the time
+        // that the heater may stay on.
+        if (refresh || !(flags & IF_HEATING))
+            ih->heat_deadline = timer_read_time() + ih->max_duration;
         flags |= IF_HEATING;
-        ih->heat_deadline = timer_read_time() + ih->max_duration;
+    } else {
+        flags &= ~IF_HEATING;
     }
     ih->flags = flags;
     sched_wake_task(&indx_head_wake);
 }
 DECL_COMMAND(command_indx_head_set_config
-             , "indx_head_set_config oid=%c seq=%c data=%*s");
+             , "indx_head_set_config oid=%c seq=%c refresh=%c data=%*s");
 
 // Start (or stop) forwarding load cell samples to the host
 void

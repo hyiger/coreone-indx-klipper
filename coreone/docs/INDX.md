@@ -60,18 +60,28 @@ once a second) are interleaved, each followed by a FIFO read.
 The head's heater has no pin on the xBuddy, so Klipper's usual heater protections are rebuilt
 around the bus:
 
-- **Host watchdog.** A non-zero heater target must be refreshed by the host within
-  `MAX_HEAT_TIME` (3s) or the micro-controller shuts down, exactly like a `heater_pin`.
-- **Bus watchdog.** `max_errors` failed requests in a row shut the micro-controller down.
+- **Host watchdog.** A non-zero heater target must be confirmed by the host within
+  `MAX_HEAT_TIME` (3s) or the micro-controller shuts down, exactly like a `heater_pin`. Only the
+  heater's own update does that; fan or LED changes do not extend the time.
+- **Bus watchdog.** `max_errors` failed requests of one kind in a row shut the micro-controller
+  down. Each kind of request (load cell, status, config) is counted on its own, so a heater target
+  that cannot be delivered is noticed even while the load cell is still being read.
 - **Safe state.** After any shutdown the micro-controller keeps talking to the head, with target
   and fan zeroed (the head's own heat break fan logic keeps running). If the head does not confirm
   that within 250ms and a `reset_pin` is configured, the head is held in reset.
+- **The head's own watchdog.** Going by Prusa's sources, the head's firmware restarts the head
+  (heater off) when it sees no frame on the bus for 900ms. That is what covers a crashed or reset
+  xBuddy when there is no `reset_pin`. It also means the bus must never go quiet for that long
+  while the head is in use; after a shutdown the micro-controller therefore writes every 250ms.
+  A `FIRMWARE_RESTART` usually takes longer than 900ms, so the head restarts with it and reports a
+  `watchdog_reset`, which is acknowledged automatically.
 - **Thermal faults.** The head stops and resets itself on its own thermal faults and keeps them
   latched. Klipper shuts down when one appears. After a restart the heater stays locked out until
-  `INDX_HEAD_CLEAR_FAULTS`.
+  `INDX_HEAD_CLEAR_FAULTS`, which only unlocks it if the head then reports the fault as gone.
 - `[verify_heater]` works as usual, on the temperature reported by the head.
 
-The head runs its own control loop. `control:` / PID settings of the heater section are not used.
+The head runs its own control loop. `control:` / PID settings of the heater section are not used,
+and `PID_CALIBRATE` is refused for this heater.
 
 ## Configuration
 
@@ -119,7 +129,9 @@ Also needed:
 - The head is powered through the extension board: add the `mmu_power` output (bit 2) to
   `enable_bits` of `[tca6408a]`. `[indx_head]` starts the head only after all other sections have
   connected, so the power is on by then.
-- `reset_pin` should hold the head in reset from power-on. Add `!PE9` to `INITIAL_PINS` in the
+- Configure `reset_pin`. Without it the only thing that stops the heater when the xBuddy itself
+  crashes is the head's own watchdog (above), which has not been confirmed on hardware.
+  `reset_pin` should hold the head in reset from power-on. Add `!PE9` to `INITIAL_PINS` in the
   xBuddy build config (on BOM < 37 boards the polarity is the opposite).
 - Remove the config sections that used the tool head pins of the Nextruder (heater, thermistor,
   fans, HX717 load cell).
@@ -146,7 +158,8 @@ Everything below runs without a printer. See `coreone/test/indx/README.md`.
 - `run_sim_test.py` — klippy and a Linux-process micro-controller against a simulated head:
   start-up through the bootloader, heating and target refresh, fan, nozzle query, LEDs, load cell
   timing over a head clock wrap, taps, injected bus errors, emergency stop, firmware restart, host
-  stall while heating, head going silent while heating, thermal fault and lock-out.
+  and host restart, host stall while heating, head going silent while heating, the head's bus
+  watchdog, requests of one kind failing while others work, thermal fault and lock-out.
 
 ## Not yet verified on hardware
 
@@ -168,6 +181,14 @@ The simulated head is written from a reading of Prusa's sources. It cannot show 
 - **The bootloader** of a real head. It is emulated from Prusa's client code; the real one is a
   binary.
 - Whether a head with a latched thermal fault refuses to heat by itself.
+- The head's 900ms bus watchdog (read from the sources, emulated in the simulator).
+- How fast the head answers. The xBuddy releases the bus and arms its receiver from an interrupt
+  that other code can delay by 100µs or so; a head that answers faster than that loses the start
+  of its response.
+- A lost status or config frame during a probe delays the load cell samples by the response
+  timeout, which is about as long as `trigger_analog` waits for samples: the probe may abort with a
+  `MONITOR` error. Lost frames should be rare; if they are not, `response_timeout` wants tuning
+  against the head's real response time.
 
 Suggested order on a printer: bus only (`INDX_HEAD_STATUS` with the heater section left out),
 temperatures, fan, load cell readings (`LOAD_CELL_DIAGNOSTIC`), `LOAD_CELL_TEST_TAP`, then heating

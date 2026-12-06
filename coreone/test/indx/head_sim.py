@@ -23,6 +23,8 @@ LOADCELL_QUEUE = 32
 MAX_TARGET = 300
 
 FAULT_NOZZLE_MAX_TEMP = 1 << 3
+FAULT_WATCHDOG_RESET = 1 << 8
+WATCHDOG_TIME = 0.95
 FAULT_PIN_RESET = 1 << 9
 FAULT_POWER_RESET = 1 << 10
 
@@ -57,6 +59,9 @@ class HeadSim:
         # Test controls
         self.silent = False
         self.drop_responses = 0
+        self.drop_function = None   # lose one response to this function
+        self.fail_function = None   # lose all requests of this function
+        self.sticky_faults = 0      # faults that can not be cleared
         self.corrupt_responses = 0
         self.loadcell_stalled = False
         self.force_counts = 0
@@ -66,6 +71,8 @@ class HeadSim:
         self.requests = {'status': 0, 'config': 0, 'fifo': 0, 'bootloader': 0}
         self.config_log = []
         self.app_starts = 0
+        self.watchdog_resets = 0
+        self.last_frame_time = time.monotonic()
         self.samples_made = 0
         self.samples_dropped = 0
         self.faults = FAULT_POWER_RESET
@@ -216,7 +223,7 @@ class HeadSim:
         if loadcell and not self.loadcell_enabled:
             self.loadcell_queue = []
         self.loadcell_enabled = bool(loadcell)
-        self.faults &= ~clear_faults
+        self.faults = (self.faults & ~clear_faults) | self.sticky_faults
         self.config_log.append((now, {
             'target': target, 'fan': fan, 'led_mode': led_mode,
             'led_color': (pr, pg, pb), 'led_color2': (sr, sg, sb),
@@ -276,6 +283,9 @@ class HeadSim:
             if (len(frame) < 4 or self.silent
                 or crc16(frame[:-2]) != frame[-2] | (frame[-1] << 8)):
                 return None
+            if frame[1] == self.fail_function:
+                # These requests do not make it to the head
+                return None
             if self.mode == "bootloader":
                 resp = self._handle_bootloader(frame, now)
             elif self.mode == "app":
@@ -287,17 +297,38 @@ class HeadSim:
             if self.drop_responses > 0:
                 self.drop_responses -= 1
                 return None
+            if frame[1] == self.drop_function:
+                self.drop_function = None
+                return None
             if self.corrupt_responses > 0:
                 self.corrupt_responses -= 1
                 resp = bytearray(resp)
                 resp[len(resp) // 2] ^= 0x10
             return bytes(resp)
+    # The firmware restarts the head when its Modbus task has not seen a
+    # frame for 900ms
+    def _check_watchdog(self):
+        with self.lock:
+            now = time.monotonic()
+            if self.mode == "starting" and now >= self.app_start_time:
+                self.mode = "app"
+                self.last_frame_time = max(self.last_frame_time,
+                                           self.app_start_time)
+            if (self.mode == "app"
+                and now > self.last_frame_time + WATCHDOG_TIME):
+                self.watchdog_resets += 1
+                self.reset(FAULT_WATCHDOG_RESET)
     def _run(self):
         fd = self.master_fd
         while self.running:
-            if not select.select([fd], [], [], 0.1)[0]:
+            self._check_watchdog()
+            if not select.select([fd], [], [], 0.02)[0]:
                 continue
             frame = os.read(fd, 256)
+            if self.silent:
+                # Nothing reaches the head
+                continue
+            self.last_frame_time = time.monotonic()
             # A request ends when the line goes quiet
             while select.select([fd], [], [], 0.0003)[0]:
                 frame += os.read(fd, 256)

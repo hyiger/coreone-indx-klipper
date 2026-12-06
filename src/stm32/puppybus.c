@@ -149,6 +149,15 @@ puppybus_xfer_end(void)
     USART6->CR3 = 0;
     px_dma_stop(PX_TX_STREAM);
     px_dma_stop(PX_RX_STREAM);
+    if (px_state == PX_TX) {
+        // A request is cut short (this only happens on a shutdown or when
+        // polling is stopped).  Let the bytes that the USART already holds
+        // drain, or they would lead the next request.
+        uint32_t end = timer_read_time() + timer_from_us(250);
+        while (!(USART6->SR & USART_SR_TC)
+               && timer_is_before(timer_read_time(), end))
+            ;
+    }
     gpio_out_write(pb_de, !pb_de_tx);
     px_state = PX_IDLE;
     irq_restore(flag);

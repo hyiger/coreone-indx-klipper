@@ -171,9 +171,9 @@ class Session:
         return wait_for(poll, timeout, "klippy state '%s'" % (want,))[1]
     # FIRMWARE_RESTART: klippy resets the micro-controller and starts
     # over within its process - only the API connection is new.
-    def firmware_restart(self):
+    def firmware_restart(self, method="gcode/firmware_restart"):
         old = self.api
-        old.send("gcode/firmware_restart")
+        old.send(method)
         with old.cond:
             check(old.cond.wait_for(lambda: old.closed, 10.),
                   "klippy did not restart")
@@ -422,13 +422,25 @@ class Tests:
         msg_id = api.send("gcode/script", {
             "script": "LOAD_CELL_TEST_TAP TAPS=1 TIMEOUT=5"})
         time.sleep(1.0)
-        sim.drop_responses = 1
+        sim.drop_function = 0x18
         res = api.wait(msg_id, timeout=3.)
         # (whichever of the two checks in the micro-controller notices
         # the missing samples first reports it)
         check("error" in res and ("INDX head" in str(res["error"])
                                   or "MONITOR" in str(res["error"])),
               "lost response during probe: %s" % (res,))
+        time.sleep(0.3)
+        # A lost request loses no samples.  The probe either carries on
+        # or stops on the delay - it must not report a tap.
+        pos = api.output_pos()
+        msg_id = api.send("gcode/script", {
+            "script": "LOAD_CELL_TEST_TAP TAPS=1 TIMEOUT=2"})
+        time.sleep(1.0)
+        sim.drop_function = 0x04
+        res = api.wait(msg_id, timeout=4.)
+        check(sim.drop_function is None, "status response dropped")
+        check("error" in res and "Tap Detected" not in api.output_since(pos),
+              "lost status response during probe: %s" % (res,))
         check(self.session.state()[0] == "ready", "still ready")
 
     def test_bus_errors(self):
@@ -460,22 +472,53 @@ class Tests:
                  "heater and fan off after emergency stop")
         check(s.state()[0] == "shutdown", "klippy shutdown")
         # The head must stay off, yet stay in contact with the mcu
-        count = sim.requests["config"]
+        count, resets = sim.requests["config"], sim.watchdog_resets
         time.sleep(2.5)
         check(sim.target == 0, "heater stays off")
         check(sim.requests["config"] > count, "mcu keeps the head off")
+        check(sim.mode == "app" and sim.watchdog_resets == resets,
+              "the head's firmware is kept running")
 
     def test_restart(self):
         # FIRMWARE_RESTART: the head firmware is still running (there
         # is no reset pin in the simulation) and must be picked up again.
         sim, s = self.sim, self.session
-        starts = sim.app_starts
+        starts, resets = sim.app_starts, sim.watchdog_resets
         s.firmware_restart()
+        s.wait_state("ready")
+        # The bus is silent while the mcu restarts: the head's watchdog
+        # may have restarted the head too.
+        check(sim.app_starts - starts == sim.watchdog_resets - resets,
+              "head firmware started %d times after %d watchdog resets"
+              % (sim.app_starts - starts, sim.watchdog_resets - resets))
+        head = self.head()
+        check(head["state"] == "ready", "head ready after restart")
+        check(head["latched_faults"] == [] and sim.faults == 0,
+              "reset cause acknowledged: %s" % (head,))
+        s.api.gcode_ok("SET_HEATER_TEMPERATURE HEATER=nozzle TARGET=150")
+        self.wait_target(150)
+
+    def test_host_restart(self):
+        # RESTART: klippy starts over, the micro-controller keeps its
+        # configuration and (until klippy is back) keeps polling the head.
+        sim, s = self.sim, self.session
+        starts = sim.app_starts
+        check(sim.target == 150, "heating")
+        s.firmware_restart("gcode/restart")
+        check(sim.target == 0, "heater off over a host restart")
         s.wait_state("ready")
         check(sim.app_starts == starts, "head firmware was not restarted")
         check(self.head()["state"] == "ready", "head ready after restart")
+        check(sim.target == 0 and sim.fan_pwm == 0, "outputs start off")
         s.api.gcode_ok("SET_HEATER_TEMPERATURE HEATER=nozzle TARGET=150")
         self.wait_target(150)
+        sim.force_counts = 20000
+        time.sleep(0.6)
+        pos = s.api.output_pos()
+        s.api.gcode_ok("LOAD_CELL_READ")
+        sim.force_counts = 0
+        check("200.0g" in s.api.output_since(pos),
+              "load cell after restart: %s" % (s.api.output_since(pos),))
 
     def test_host_stall(self):
         # The host stops while heating: the mcu must turn the heater off
@@ -499,6 +542,7 @@ class Tests:
         s.wait_state("ready")
         s.api.gcode_ok("SET_HEATER_TEMPERATURE HEATER=nozzle TARGET=180")
         self.wait_target(180)
+        resets = sim.watchdog_resets
         sim.silent = True
         msg = wait_for(lambda: s.state()[0] == "shutdown" and s.state()[1],
                        3., "shutdown on communication loss")
@@ -506,6 +550,52 @@ class Tests:
         # When it answers again, the first thing it hears is "heater off"
         sim.silent = False
         wait_for(lambda: sim.target == 0, 2., "heater off after comm loss")
+        check(sim.watchdog_resets == resets, "head was reached in time")
+
+    def test_head_watchdog(self):
+        # A head that hears nothing restarts itself (which also turns
+        # its heater off) - klippy must stop, and start it again later.
+        sim, s = self.sim, self.session
+        s.firmware_restart()
+        s.wait_state("ready")
+        s.api.gcode_ok("SET_HEATER_TEMPERATURE HEATER=nozzle TARGET=180")
+        self.wait_target(180)
+        starts, resets = sim.app_starts, sim.watchdog_resets
+        sim.silent = True
+        wait_for(lambda: sim.watchdog_resets > resets, 2., "head watchdog")
+        check(sim.target == 0 and sim.mode == "bootloader", "head restarted")
+        check(s.state()[0] == "shutdown", "klippy shutdown")
+        sim.silent = False
+        s.firmware_restart()
+        s.wait_state("ready")
+        check(sim.app_starts > starts, "head firmware started again")
+        check(sim.faults == 0 and self.head()["latched_faults"] == [],
+              "watchdog reset acknowledged")
+        s.api.gcode_ok("SET_HEATER_TEMPERATURE HEATER=nozzle TARGET=180")
+        self.wait_target(180)
+
+    def test_undeliverable(self):
+        # One type of request keeps failing while the others work.
+        sim, s = self.sim, self.session
+        check(sim.target == 180, "heating")
+        # The heater target can not be written
+        sim.fail_function = 0x10
+        fail_time = time.monotonic()
+        msg = wait_for(lambda: s.state()[0] == "shutdown" and s.state()[1],
+                       3., "shutdown when the config can not be written")
+        check("INDX head communication lost" in msg, "reason: %s" % (msg,))
+        check(time.monotonic() - fail_time < 2.0, "took too long")
+        check(sim.target == 180, "nothing could be delivered")
+        sim.fail_function = None
+        wait_for(lambda: sim.target == 0, 1., "heater off once reachable")
+        # The status can not be read
+        s.firmware_restart()
+        s.wait_state("ready")
+        sim.fail_function = 0x04
+        msg = wait_for(lambda: s.state()[0] == "shutdown" and s.state()[1],
+                       3., "shutdown when the status can not be read")
+        sim.fail_function = None
+        check("INDX head communication lost" in msg, "reason: %s" % (msg,))
 
     def test_thermal_fault(self):
         # The head stops on a thermal fault: it resets itself into its
@@ -531,8 +621,23 @@ class Tests:
               "heating allowed after a thermal fault: %s" % (err,))
         time.sleep(0.3)
         check(sim.target == 0, "head heated after a thermal fault")
+        # A fault that comes right back keeps the heater locked
+        sim.sticky_faults = head_sim.FAULT_NOZZLE_MAX_TEMP
+        err = s.api.gcode("INDX_HEAD_CLEAR_FAULTS")
+        check(err is not None and "still reports" in err,
+              "persisting fault cleared: %s" % (err,))
+        err = s.api.gcode("SET_HEATER_TEMPERATURE HEATER=nozzle TARGET=200")
+        check(err is not None and "thermal fault" in err,
+              "heating allowed with a persisting fault: %s" % (err,))
+        check(s.state()[0] == "ready", "still ready")
+        sim.sticky_faults = 0
         s.api.gcode_ok("INDX_HEAD_CLEAR_FAULTS")
         check(sim.faults == 0, "faults cleared on the head")
+        # The heater's control can not be replaced
+        err = s.api.gcode("PID_CALIBRATE HEATER=nozzle TARGET=200")
+        check(err is not None and "regulates" in err,
+              "PID_CALIBRATE: %s" % (err,))
+        check(sim.target == 0 and s.state()[0] == "ready", "still ready")
         s.api.gcode_ok("SET_HEATER_TEMPERATURE HEATER=nozzle TARGET=200")
         self.wait_target(200)
         s.api.gcode_ok("SET_HEATER_TEMPERATURE HEATER=nozzle TARGET=0")
@@ -543,7 +648,9 @@ class Tests:
             self.test_startup, self.test_temperatures, self.test_heating,
             self.test_fan, self.test_nozzle_and_leds, self.test_loadcell,
             self.test_tap, self.test_bus_errors, self.test_emergency_stop,
-            self.test_restart, self.test_host_stall, self.test_comm_loss,
+            self.test_restart, self.test_host_restart, self.test_host_stall,
+            self.test_comm_loss, self.test_head_watchdog,
+            self.test_undeliverable,
             self.test_thermal_fault]
         failed = 0
         try:
