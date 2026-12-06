@@ -1,0 +1,484 @@
+// Polling of a Prusa INDX tool head over the RS-485 "puppy" bus
+//
+// Copyright (C) 2026
+//
+// This file may be distributed under the terms of the GNU GPLv3 license.
+
+// The head runs its stock firmware and is a Modbus RTU slave.  It
+// regulates its induction heater on its own, so the code here only
+// relays a block of "config" registers from the host and forwards the
+// block of "status" registers back.  Load cell samples arrive through
+// a Modbus fifo - they are fed to trigger_analog (for probing) and are
+// forwarded to the host in sensor_bulk messages.
+//
+// The head does not turn its heater off when its master goes silent.
+// The code here is therefore responsible for doing that - both when the
+// host stops refreshing the config and when the mcu enters shutdown.
+
+#include <string.h> // memcpy
+#include "basecmd.h" // oid_alloc
+#include "board/gpio.h" // gpio_out_write
+#include "board/irq.h" // irq_disable
+#include "board/misc.h" // timer_read_time
+#include "board/puppybus.h" // puppybus_xfer_start
+#include "command.h" // DECL_COMMAND
+#include "indx_proto.h" // indx_req_fifo
+#include "sched.h" // DECL_TASK
+#include "sensor_bulk.h" // sensor_bulk_report
+#include "trigger_analog.h" // trigger_analog_update
+
+enum { IS_IDLE, IS_WAIT };
+enum { IR_FIFO, IR_STATUS, IR_CONFIG };
+enum {
+    IF_ACTIVE = 1<<0, IF_VALID = 1<<1, IF_DIRTY = 1<<2, IF_HEATING = 1<<3,
+    IF_FIFO_NEXT = 1<<4, IF_STREAM = 1<<5, IF_HAS_RESET = 1<<6,
+    IF_SAFE = 1<<7,
+};
+// Sensor specific error codes reported via trigger_analog
+enum { IE_COMMS };
+
+#define BYTES_PER_SAMPLE 8
+#define CONFIG_SIZE (INDX_CONFIG_REGS * 2)
+#define STATUS_SIZE (INDX_STATUS_REGS * 2)
+
+struct indx_head {
+    struct timer timer;
+    uint32_t tick_ticks, poll_ticks, status_ticks, response_ticks;
+    uint32_t max_duration;
+    uint32_t next_poll, next_status, next_write, start_time, deadline;
+    uint32_t heat_deadline, safe_deadline;
+    uint8_t addr, flags, state, req, func;
+    uint8_t max_errors, error_count, config_seq, write_seq;
+    uint8_t reset_asserted, safe_acked;
+    struct gpio_out reset_pin;
+    uint32_t timeouts, bad_frames, exceptions;
+    struct trigger_analog *ta;
+    struct sensor_bulk sb;
+    uint8_t config[CONFIG_SIZE];
+};
+
+static struct task_wake indx_head_wake;
+
+void command_config_indx_head(uint32_t *args);
+
+// How often the config is rewritten when it has not changed
+#define KEEPALIVE_US 1000000
+// How long the head has to acknowledge "heater off" after a shutdown
+// before it is held in reset instead
+#define SAFE_TIMEOUT_US 250000
+
+
+/****************************************************************
+ * Request scheduling
+ ****************************************************************/
+
+// Timer that wakes the task when there is a transfer to check or start
+static uint_fast8_t
+indx_head_event(struct timer *timer)
+{
+    struct indx_head *ih = container_of(timer, struct indx_head, timer);
+    uint32_t cur = ih->timer.waketime;
+    if (ih->state != IS_IDLE || !timer_is_before(cur, ih->next_poll))
+        sched_wake_task(&indx_head_wake);
+    ih->timer.waketime = cur + ih->tick_ticks;
+    return SF_RESCHEDULE;
+}
+
+static void
+indx_head_start_timer(struct indx_head *ih)
+{
+    irq_disable();
+    ih->timer.waketime = timer_read_time() + ih->tick_ticks;
+    sched_add_timer(&ih->timer);
+    irq_enable();
+}
+
+// The head can no longer be commanded - hold it in reset if possible
+static void
+indx_head_hard_off(struct indx_head *ih)
+{
+    if (!(ih->flags & IF_HAS_RESET))
+        // Nothing else to try - keep attempting to reach the head
+        return;
+    gpio_out_write(ih->reset_pin, ih->reset_asserted);
+    puppybus_xfer_end();
+    ih->state = IS_IDLE;
+    ih->flags &= ~(IF_ACTIVE | IF_HEATING | IF_STREAM);
+}
+
+static void
+indx_head_send_request(struct indx_head *ih, uint32_t now)
+{
+    uint8_t flags = ih->flags, req;
+    if (flags & IF_SAFE)
+        req = IR_CONFIG;
+    else if (flags & IF_FIFO_NEXT)
+        req = IR_FIFO;
+    else if (flags & IF_DIRTY
+             || (flags & IF_VALID && !timer_is_before(now, ih->next_write)))
+        req = IR_CONFIG;
+    else if (!timer_is_before(now, ih->next_status))
+        req = IR_STATUS;
+    else
+        req = IR_FIFO;
+
+    uint8_t buf[INDX_REQ_MAX];
+    uint_fast8_t len;
+    if (req == IR_CONFIG) {
+        ih->write_seq = ih->config_seq;
+        flags &= ~IF_DIRTY;
+        ih->func = INDX_FC_WRITE_MULTIPLE;
+        len = indx_req_write(buf, ih->addr, INDX_CONFIG_ADDR
+                             , INDX_CONFIG_REGS, ih->config);
+    } else if (req == IR_STATUS) {
+        ih->func = INDX_FC_READ_INPUT;
+        len = indx_req_read(buf, ih->addr, INDX_STATUS_ADDR
+                            , INDX_STATUS_REGS);
+    } else {
+        ih->func = INDX_FC_READ_FIFO;
+        len = indx_req_fifo(buf, ih->addr);
+    }
+    // Always follow up other requests with a fifo read so that load
+    // cell samples are never delayed by more than one request.
+    if (req == IR_FIFO)
+        flags &= ~IF_FIFO_NEXT;
+    else
+        flags |= IF_FIFO_NEXT;
+    ih->flags = flags;
+    ih->req = req;
+    ih->start_time = now;
+    ih->deadline = now + ih->response_ticks;
+    ih->state = IS_WAIT;
+    if (puppybus_xfer_start(buf, len, &indx_head_wake) < 0)
+        // No bus - this is handled as a response timeout
+        ih->deadline = now;
+}
+
+
+/****************************************************************
+ * Response handling
+ ****************************************************************/
+
+// Forward a load cell sample to the host
+static void
+indx_head_add_sample(struct indx_head *ih, uint8_t oid, uint32_t head_time
+                     , uint32_t raw)
+{
+    uint8_t *d = &ih->sb.data[ih->sb.data_count];
+    d[0] = head_time;
+    d[1] = head_time >> 8;
+    d[2] = head_time >> 16;
+    d[3] = head_time >> 24;
+    d[4] = raw;
+    d[5] = raw >> 8;
+    d[6] = raw >> 16;
+    d[7] = raw >> 24;
+    ih->sb.data_count += BYTES_PER_SAMPLE;
+    if (ih->sb.data_count + BYTES_PER_SAMPLE > ARRAY_SIZE(ih->sb.data))
+        sensor_bulk_report(&ih->sb, oid);
+}
+
+// Process the messages of a fifo response - returns the number of fifo
+// registers that the response held (or negative if it is malformed).
+static int
+indx_head_handle_fifo(struct indx_head *ih, uint8_t oid, const uint8_t *rx
+                      , uint_fast8_t len)
+{
+    struct indx_fifo_iter it;
+    int regs = indx_fifo_start(&it, rx, len);
+    if (regs < 0)
+        return regs;
+    struct indx_fifo_msg msg;
+    int ret;
+    while ((ret = indx_fifo_next(&it, &msg)) > 0) {
+        if (msg.type != INDX_MSG_LOADCELL)
+            continue;
+        trigger_analog_update(ih->ta, msg.v1);
+        if (ih->flags & IF_STREAM)
+            indx_head_add_sample(ih, oid, msg.v0, msg.v1);
+    }
+    return ret < 0 ? ret : regs;
+}
+
+static void
+indx_head_handle_response(struct indx_head *ih, uint8_t oid, uint32_t now
+                          , int ret, const uint8_t *rx, uint_fast8_t len)
+{
+    uint8_t req = ih->req, safe = ih->flags & IF_SAFE;
+    uint32_t sent_time;
+    puppybus_xfer_sent(&sent_time);
+    // Start the next request without delay, except after a fifo read
+    // (the fifo is polled at a fixed pace).
+    ih->next_poll = now;
+
+    if (ret == INDX_RESP_OK && req == IR_FIFO) {
+        ret = indx_head_handle_fifo(ih, oid, rx, len);
+        if (ret >= 0 && ret < INDX_FIFO_MAX_REGS)
+            // The fifo has been emptied
+            ih->next_poll = ih->start_time + ih->poll_ticks;
+        if (ret > 0)
+            ret = INDX_RESP_OK;
+    }
+
+    if (ret != INDX_RESP_OK) {
+        if (ret == INDX_RESP_INCOMPLETE)
+            ih->timeouts++;
+        else if (ret == INDX_RESP_EXCEPTION)
+            ih->exceptions++;
+        else
+            ih->bad_frames++;
+        if (req == IR_FIFO)
+            // Load cell samples may have been lost
+            trigger_analog_note_error(ih->ta, IE_COMMS);
+        if (safe) {
+            if (!ih->safe_acked && !timer_is_before(now, ih->safe_deadline))
+                indx_head_hard_off(ih);
+            return;
+        }
+        if (req == IR_CONFIG)
+            ih->flags |= IF_DIRTY;
+        if (++ih->error_count >= ih->max_errors)
+            shutdown("INDX head communication lost");
+        return;
+    }
+    ih->error_count = 0;
+
+    if (req == IR_CONFIG) {
+        ih->next_write = now + timer_from_us(KEEPALIVE_US);
+        if (safe) {
+            ih->safe_acked = 1;
+            ih->next_poll = ih->next_write;
+            return;
+        }
+        if (ih->write_seq == ih->config_seq)
+            // The request to clear faults must only be delivered once
+            memset(&ih->config[INDX_CFG_CLEAR_FAULTS * 2], 0, 2);
+        sendf("indx_head_config_ack oid=%c seq=%c", oid, ih->write_seq);
+    } else if (req == IR_STATUS) {
+        ih->next_status = ih->start_time + ih->status_ticks;
+        // The status does not fit in one message - send it in two halves
+        sendf("indx_head_status oid=%c clock=%u offset=%c data=%*s"
+              , oid, sent_time, 0, STATUS_SIZE / 2, &rx[3]);
+        sendf("indx_head_status oid=%c clock=%u offset=%c data=%*s"
+              , oid, sent_time, STATUS_SIZE / 2, STATUS_SIZE / 2
+              , &rx[3 + STATUS_SIZE / 2]);
+    }
+}
+
+static void
+indx_head_poll(struct indx_head *ih, uint8_t oid)
+{
+    uint8_t flags = ih->flags;
+    if (!(flags & IF_ACTIVE))
+        return;
+    uint32_t now = timer_read_time();
+    if ((flags & (IF_HEATING | IF_SAFE)) == IF_HEATING
+        && !timer_is_before(now, ih->heat_deadline))
+        shutdown("Missed scheduling of next INDX head update");
+
+    if (ih->state == IS_WAIT) {
+        const uint8_t *rx;
+        uint_fast8_t len = puppybus_xfer_read(&rx);
+        int ret = indx_resp_check(rx, len, ih->addr, ih->func);
+        // Wait out the response window on a bad frame, as the head may
+        // still be transmitting.
+        if (ret != INDX_RESP_OK && ret != INDX_RESP_EXCEPTION
+            && timer_is_before(now, ih->deadline))
+            return;
+        ih->state = IS_IDLE;
+        indx_head_handle_response(ih, oid, now, ret, rx, len);
+        puppybus_xfer_end();
+        if (!(ih->flags & IF_ACTIVE))
+            return;
+    }
+    if (timer_is_before(now, ih->next_poll))
+        return;
+    indx_head_send_request(ih, now);
+}
+
+void
+indx_head_task(void)
+{
+    if (!sched_check_wake(&indx_head_wake))
+        return;
+    uint8_t oid;
+    struct indx_head *ih;
+    foreach_oid(oid, ih, command_config_indx_head) {
+        indx_head_poll(ih, oid);
+    }
+}
+DECL_TASK(indx_head_task);
+
+// Turn the heater off when the mcu enters shutdown.  Polling continues
+// so that the "off" request can be delivered (and so that the head's
+// own heat break fan control keeps running).
+void
+indx_head_shutdown(void)
+{
+    uint8_t oid;
+    struct indx_head *ih;
+    foreach_oid(oid, ih, command_config_indx_head) {
+        puppybus_xfer_end();
+        ih->state = IS_IDLE;
+        memset(&ih->config[INDX_CFG_TARGET * 2], 0, 2);
+        memset(&ih->config[INDX_CFG_PRINT_FAN * 2], 0, 2);
+        memset(&ih->config[INDX_CFG_CLEAR_FAULTS * 2], 0, 2);
+        uint8_t flags = ih->flags;
+        if (!(flags & IF_ACTIVE) && flags & IF_HAS_RESET) {
+            // Not in contact with the head
+            indx_head_hard_off(ih);
+            continue;
+        }
+        uint32_t now = timer_read_time();
+        if (!(flags & IF_SAFE)) {
+            ih->safe_acked = 0;
+            ih->safe_deadline = now + timer_from_us(SAFE_TIMEOUT_US);
+        }
+        ih->flags = (flags & IF_HAS_RESET) | IF_ACTIVE | IF_SAFE;
+        ih->next_poll = now;
+        ih->timer.waketime = now + ih->tick_ticks;
+        sched_add_timer(&ih->timer);
+    }
+}
+DECL_SHUTDOWN(indx_head_shutdown);
+
+
+/****************************************************************
+ * Commands
+ ****************************************************************/
+
+void
+command_config_indx_head(uint32_t *args)
+{
+    struct indx_head *ih = oid_alloc(args[0], command_config_indx_head
+                                     , sizeof(*ih));
+    ih->timer.func = indx_head_event;
+    ih->addr = args[1];
+    ih->max_duration = args[2];
+    // Timing used if a shutdown occurs before polling was ever started
+    ih->tick_ticks = timer_from_us(1000);
+    ih->response_ticks = timer_from_us(10000);
+}
+DECL_COMMAND(command_config_indx_head
+             , "config_indx_head oid=%c addr=%c max_duration=%u");
+
+// Define the pin that resets the head - the head is held in reset
+// until the host releases it
+void
+command_config_indx_head_reset(uint32_t *args)
+{
+    struct indx_head *ih = oid_lookup(args[0], command_config_indx_head);
+    ih->reset_asserted = !!args[2];
+    ih->reset_pin = gpio_out_setup(args[1], ih->reset_asserted);
+    ih->flags |= IF_HAS_RESET;
+}
+DECL_COMMAND(command_config_indx_head_reset
+             , "config_indx_head_reset oid=%c pin=%u asserted=%c");
+
+void
+command_indx_head_set_reset(uint32_t *args)
+{
+    struct indx_head *ih = oid_lookup(args[0], command_config_indx_head);
+    if (!(ih->flags & IF_HAS_RESET))
+        shutdown("INDX head has no reset pin");
+    if (args[1]) {
+        // A head that is held in reset is neither heating nor polled
+        sched_del_timer(&ih->timer);
+        indx_head_hard_off(ih);
+    } else {
+        gpio_out_write(ih->reset_pin, !ih->reset_asserted);
+    }
+}
+DECL_COMMAND(command_indx_head_set_reset
+             , "indx_head_set_reset oid=%c asserted=%c");
+
+// Start (or stop) polling the head
+void
+command_query_indx_head(uint32_t *args)
+{
+    struct indx_head *ih = oid_lookup(args[0], command_config_indx_head);
+    sched_del_timer(&ih->timer);
+    puppybus_xfer_end();
+    ih->state = IS_IDLE;
+    uint8_t flags = ih->flags;
+    if (!args[1]) {
+        // The head would keep heating with nobody watching it
+        if (flags & IF_ACTIVE && flags & (IF_HEATING | IF_DIRTY))
+            shutdown("INDX head polling stopped while heating");
+        ih->flags = flags & IF_HAS_RESET;
+        return;
+    }
+    ih->tick_ticks = args[1];
+    ih->poll_ticks = args[2];
+    ih->status_ticks = args[3];
+    ih->response_ticks = args[4];
+    ih->max_errors = args[5];
+    ih->error_count = 0;
+    ih->flags = (flags & (IF_HAS_RESET | IF_VALID | IF_HEATING | IF_STREAM))
+        | IF_ACTIVE | (flags & IF_VALID ? IF_DIRTY : 0);
+    ih->next_poll = ih->next_status = timer_read_time();
+    if (flags & IF_HEATING)
+        ih->heat_deadline = ih->next_poll + ih->max_duration;
+    indx_head_start_timer(ih);
+}
+DECL_COMMAND(command_query_indx_head
+             , "query_indx_head oid=%c tick_ticks=%u poll_ticks=%u"
+             " status_ticks=%u response_ticks=%u max_errors=%c");
+
+// Set the contents of the head's config registers ("data" holds them as
+// they are sent on the wire).  If it asks for a non-zero heater target
+// then it must be sent again within "max_duration".
+void
+command_indx_head_set_config(uint32_t *args)
+{
+    struct indx_head *ih = oid_lookup(args[0], command_config_indx_head);
+    uint8_t data_len = args[2];
+    uint8_t *data = command_decode_ptr(args[3]);
+    if (data_len != CONFIG_SIZE)
+        shutdown("Invalid INDX head config size");
+    memcpy(ih->config, data, CONFIG_SIZE);
+    ih->config_seq = args[1];
+    uint8_t flags = ih->flags | IF_VALID | IF_DIRTY;
+    flags &= ~IF_HEATING;
+    if (data[INDX_CFG_TARGET * 2] | data[INDX_CFG_TARGET * 2 + 1]) {
+        flags |= IF_HEATING;
+        ih->heat_deadline = timer_read_time() + ih->max_duration;
+    }
+    ih->flags = flags;
+    sched_wake_task(&indx_head_wake);
+}
+DECL_COMMAND(command_indx_head_set_config
+             , "indx_head_set_config oid=%c seq=%c data=%*s");
+
+// Start (or stop) forwarding load cell samples to the host
+void
+command_query_indx_head_loadcell(uint32_t *args)
+{
+    struct indx_head *ih = oid_lookup(args[0], command_config_indx_head);
+    ih->flags &= ~IF_STREAM;
+    if (!args[1])
+        return;
+    sensor_bulk_reset(&ih->sb);
+    ih->flags |= IF_STREAM;
+}
+DECL_COMMAND(command_query_indx_head_loadcell
+             , "query_indx_head_loadcell oid=%c enable=%c");
+
+void
+command_indx_head_attach_trigger_analog(uint32_t *args)
+{
+    struct indx_head *ih = oid_lookup(args[0], command_config_indx_head);
+    ih->ta = trigger_analog_oid_lookup(args[1]);
+}
+DECL_COMMAND(command_indx_head_attach_trigger_analog
+             , "indx_head_attach_trigger_analog oid=%c trigger_analog_oid=%c");
+
+void
+command_query_indx_head_stats(uint32_t *args)
+{
+    uint8_t oid = args[0];
+    struct indx_head *ih = oid_lookup(oid, command_config_indx_head);
+    sendf("indx_head_stats oid=%c timeouts=%u bad_frames=%u exceptions=%u"
+          , oid, ih->timeouts, ih->bad_frames, ih->exceptions);
+}
+DECL_COMMAND(command_query_indx_head_stats, "query_indx_head_stats oid=%c");

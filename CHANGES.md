@@ -909,6 +909,21 @@ copyright notices and per-file license headers are **retained unchanged**; the l
     validated feature. Overlay `3fed8e39a`; host-only, deployed by a repin. — 2026-11-27
 - PuppyBus RS-485 master, used to *flash* the H503 enclosure MCU (at runtime the H503 is a
   second Klipper MCU on its own USB); TCA6408A I/O expander. — 2026-06
+- **INDX tool head support — first milestone, ⚠ NOT RUN ON HARDWARE.** Klipper drives a Prusa/Bondtech INDX
+  head that keeps its stock Prusa firmware, by speaking the head's Modbus RTU protocol on the RS-485 bus.
+  MCU side: `src/stm32/puppybus.c` gains an interrupt/DMA driven, non-blocking transfer engine next to the
+  blocking flashing commands (`src/generic/puppybus.h`; `config_puppybus_bus` configures the bus without
+  touching the extension port's power pins), `src/indx_head.c` polls the head (load cell FIFO →
+  `trigger_analog` + `sensor_bulk`, status registers, config registers) and owns the heater watchdog and the
+  safe state after a shutdown, `src/indx_proto.c` holds the framing. `src/linux/puppybus.c` gives the Linux
+  micro-controller the same bus over a serial device, for tests. Host side: `klippy/extras/indx_head.py`
+  (bootloader handshake, `indx_head:heater` / `indx_head:print_fan` pins, `sensor_type: indx_head` for
+  temperatures and load cells, faults, nozzle presence, LEDs), `[puppybus] port_control: False`, and the
+  hooks that make the sensor types known (`heaters.py`, `load_cell.py`, `load_cell_probe.py`). Not ported:
+  tool changing, Prusa's hotend temperature compensation model, the accelerometer stream. Verified only by
+  builds, by `coreone/test/indx/` (unit test, a check against Prusa's own Modbus server / register structs /
+  FIFO encoder, and klippy + a Linux micro-controller against a simulated head), never on a printer — see
+  `coreone/docs/INDX.md` for the list of what that leaves open. — 2026-12-06
 
 ## Printing / SD card
 - **Paused-job SD guard** — loading a new print file over a **paused** job is now refused on both

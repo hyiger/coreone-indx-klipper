@@ -1,0 +1,76 @@
+#!/bin/bash
+# Run the tests of the INDX head support. None of them needs a printer.
+#
+#   run_tests.sh [--sim] [--prusa /path/to/Prusa-Firmware-Buddy]
+#
+#   (always)   unit test of src/indx_proto.c
+#   --prusa    check the protocol code against the Prusa firmware sources
+#   --sim      build a Linux-process micro-controller and run klippy and
+#              that micro-controller against a simulated head. Needs the
+#              python modules of klippy (see scripts/klippy-requirements.txt)
+#              and numpy; PYTHON selects the interpreter.
+set -e
+
+TEST_DIR="$(cd "$(dirname "$0")" && pwd)"
+REPO_DIR="$(cd "$TEST_DIR/../../.." && pwd)"
+PYTHON="${PYTHON:-python3}"
+RUN_SIM=0
+PRUSA_DIR=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --sim) RUN_SIM=1 ;;
+        --prusa) PRUSA_DIR="$2"; shift ;;
+        *) echo "usage: $0 [--sim] [--prusa DIR]" >&2; exit 1 ;;
+    esac
+    shift
+done
+
+WORK_DIR="$(mktemp -d -t indx_test.XXXXXX)"
+trap 'rm -rf "$WORK_DIR"' EXIT
+
+echo "=== indx_proto unit test"
+gcc -Wall -Werror -g -fsanitize=address,undefined -I"$REPO_DIR/src" \
+    "$TEST_DIR/indx_proto_test.c" "$REPO_DIR/src/indx_proto.c" \
+    -o "$WORK_DIR/indx_proto_test"
+"$WORK_DIR/indx_proto_test"
+
+if [ -n "$PRUSA_DIR" ]; then
+    echo "=== check against the Prusa firmware sources"
+    mkdir "$WORK_DIR/xcheck"
+    "$PYTHON" "$TEST_DIR/prusa_xcheck.py" "$PRUSA_DIR" \
+        --workdir "$WORK_DIR/xcheck"
+fi
+
+if [ "$RUN_SIM" = 1 ]; then
+    echo "=== simulated head"
+    SIM_DIR="$WORK_DIR/sim"
+    mkdir "$SIM_DIR"
+    cat > "$SIM_DIR/.config" <<CFG
+CONFIG_LOW_LEVEL_OPTIONS=y
+CONFIG_MACH_LINUX=y
+CONFIG_WANT_INDX_HEAD=y
+CFG
+    make -C "$REPO_DIR" KCONFIG_CONFIG="$SIM_DIR/.config" \
+        OUT="$SIM_DIR/out/" olddefconfig > /dev/null
+    make -C "$REPO_DIR" KCONFIG_CONFIG="$SIM_DIR/.config" \
+        OUT="$SIM_DIR/out/" -j"$(nproc)" > "$SIM_DIR/build.log" 2>&1 \
+        || { tail -n 30 "$SIM_DIR/build.log"; exit 1; }
+    # klippy's batch mode (no micro-controller, as in its regression tests)
+    sed "s|@MCU_SERIAL@|/tmp/none|" "$TEST_DIR/sim.cfg" > "$SIM_DIR/batch.cfg"
+    printf '%s\n' "SET_HEATER_TEMPERATURE HEATER=nozzle TARGET=200" \
+        "M106 S128" "INDX_HEAD_STATUS" "INDX_HEAD_QUERY_NOZZLE" \
+        "INDX_HEAD_CLEAR_FAULTS" "SET_INDX_HEAD_LED MODE=solid RED=1" \
+        "SET_HEATER_TEMPERATURE HEATER=nozzle TARGET=0" "M107" \
+        > "$SIM_DIR/batch.gcode"
+    "$PYTHON" "$REPO_DIR/klippy/klippy.py" "$SIM_DIR/batch.cfg" \
+        -i "$SIM_DIR/batch.gcode" -o "$SIM_DIR/batch.serial" \
+        -d "$SIM_DIR/out/klipper.dict" -l "$SIM_DIR/batch.log" \
+        || { tail -n 30 "$SIM_DIR/batch.log"; exit 1; }
+    echo "ok   batch mode"
+    # Keep the logs of a failed run
+    LOG_DIR="$(mktemp -d -t indx_sim_logs.XXXXXX)"
+    "$PYTHON" "$TEST_DIR/run_sim_test.py" --mcu "$SIM_DIR/out/klipper.elf" \
+        --python "$PYTHON" --workdir "$LOG_DIR"
+    rm -rf "$LOG_DIR"
+fi
+echo "=== all passed"

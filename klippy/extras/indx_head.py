@@ -1,0 +1,870 @@
+# Support for the Prusa INDX tool head (stock firmware, Modbus over RS-485)
+#
+# Copyright (C) 2026
+#
+# This file may be distributed under the terms of the GNU GPLv3 license.
+import logging, os, struct, threading
+from . import bulk_sensor, heaters, puppybus
+
+# The head keeps running Prusa's own firmware.  It is a Modbus RTU slave
+# on the "puppy" bus of the xBuddy board and it regulates its induction
+# heater itself: the host only writes a target temperature into a block
+# of "config" registers and reads measurements from a block of "status"
+# registers.  The micro-controller polls the head (see src/indx_head.c)
+# and enforces that the heater is turned off if this code goes away.
+
+ADDR_APPLICATION = 0x22
+ADDR_BOOTLOADER = puppybus.ADDR_FIRST + 8
+HARDWARE_TYPE = 45
+
+BL_GET_FINGERPRINT = 0x0e
+FINGERPRINT_SIZE = 32
+FINGERPRINT_TIME = 1.0
+
+MODBUS_READ_INPUT = 0x04
+STATUS_ADDRESS = 0x8060
+STATUS_FORMAT = ">HhhhHHHhhhHHHHHHHHHHHHHHhH"
+STATUS_FIELDS = (
+    "fault_status", "nozzle_temp_uncompensated_c100", "nozzle_temp_c100",
+    "nozzle_temp_rate_c100", "heater_pwm", "energy_uj_lo", "energy_uj_hi",
+    "ambient_temp_c100", "board_temp", "mcu_temp",
+    "print_fan_rpm", "print_fan_pwm", "print_fan_state", "print_fan_rpm_ok",
+    "heatbreak_fan_rpm", "heatbreak_fan_pwm", "heatbreak_fan_state",
+    "heatbreak_fan_rpm_ok", "voltage_mv", "time_sync_lo", "time_sync_hi",
+    "nozzle_present", "nozzle_invalidation_ack", "temps_valid",
+    "ringdown_decay", "heater_current_ma")
+STATUS_SIZE = struct.calcsize(STATUS_FORMAT)
+# The config registers as they are stored in the (little-endian) head
+CONFIG_FORMAT = "<HBB3B3BHBxhHHHHH"
+CONFIG_SIZE = struct.calcsize(CONFIG_FORMAT)
+
+FAULTS = (
+    "undefined_error", "nozzle_min_temp", "tpis_invalid_timeout",
+    "nozzle_max_temp", "hard_fault", "stack_overflow", "assert_failed",
+    "loadcell_crc_mismatch", "watchdog_reset", "pin_reset", "power_reset",
+    "board_min_temp", "board_max_temp", "tpis_ambient_min_temp",
+    "tpis_ambient_max_temp")
+# The head turns its heater off and resets itself on these.  They stay
+# latched over a head reset, so that a head that stopped on a thermal
+# fault is not simply heated up again.
+THERMAL_FAULTS = (
+    "nozzle_min_temp", "tpis_invalid_timeout", "nozzle_max_temp",
+    "board_min_temp", "board_max_temp", "tpis_ambient_min_temp",
+    "tpis_ambient_max_temp")
+THERMAL_FAULT_MASK = sum([1 << FAULTS.index(f) for f in THERMAL_FAULTS])
+
+NOZZLE_PRESENCE = {0: "unknown", 1: "present", 2: "absent"}
+LED_MODES = {"off": 0, "solid": 1, "blinking": 2, "pulsing": 3,
+             "match_nozzle_temp": 4}
+MAX_TARGET_TEMP = 300
+
+LOADCELL_SAMPLE_RATE = 366.
+LOADCELL_UPDATE_INTERVAL = 0.10
+# Resend a heater target this often (the mcu turns the heater off if it
+# is not refreshed within heaters.MAX_HEAT_TIME)
+HEATER_REFRESH_TIME = 0.25 * heaters.MAX_HEAT_TIME
+
+def decode_faults(mask):
+    return [name for i, name in enumerate(FAULTS) if mask & (1 << i)]
+
+# Swap the bytes of each 16bit register (registers travel high byte first)
+def swap_registers(data):
+    data = bytearray(data)
+    data[0::2], data[1::2] = data[1::2], data[0::2]
+    return bytes(data)
+
+# Build the config registers as they are sent to the head
+def encode_config(target, fan, led_color, led_color2, led_delay, led_mode,
+                  compensation_c100, nozzle_token, loadcell=1,
+                  accelerometer=0, clear_faults=0, selftest=0):
+    data = struct.pack(
+        CONFIG_FORMAT, target, fan, 0,
+        led_color[0], led_color[1], led_color[2],
+        led_color2[0], led_color2[1], led_color2[2],
+        led_delay, led_mode, compensation_c100, nozzle_token,
+        loadcell, accelerometer, clear_faults, selftest)
+    return swap_registers(data)
+
+# Decode the status registers as they are sent by the head
+def decode_status(data):
+    return dict(zip(STATUS_FIELDS, struct.unpack(STATUS_FORMAT, data)))
+
+def parse_color(config, name, default):
+    color = config.getfloatlist(name, default, count=3)
+    for c in color:
+        if c < 0. or c > 1.:
+            raise config.error("Option '%s' in section '%s' must be"
+                               " between 0.0 and 1.0"
+                               % (name, config.get_name()))
+    return tuple(color)
+
+
+######################################################################
+# Virtual pins, temperature sensors and heater control
+######################################################################
+
+# The "heater pin" - the head does its own regulation, so there is no
+# real output to drive (the target is tracked by IndxHeaterControl).
+class IndxHeaterPin:
+    def __init__(self, head):
+        self.head = head
+    def get_mcu(self):
+        return self.head.mcu
+    def setup_max_duration(self, max_duration):
+        pass
+    def setup_cycle_time(self, cycle_time, hardware_pwm=False):
+        pass
+    def setup_start_value(self, start_value, shutdown_value):
+        pass
+    def set_pwm(self, print_time, value):
+        pass
+
+# The print fan on the head
+class IndxFanPin(IndxHeaterPin):
+    def set_pwm(self, print_time, value):
+        self.head.set_print_fan(print_time, value)
+
+# Replaces the control algorithm of the heater that is on the head
+class IndxHeaterControl:
+    def __init__(self, head, heater):
+        self.head = head
+        self.heater = heater
+    def temperature_update(self, read_time, temp, target_temp):
+        # Don't heat if the main thread is no longer looking after things
+        main_time = getattr(self.heater, 'verify_mainthread_time', None)
+        if main_time is not None and read_time > main_time:
+            target_temp = 0.
+        power = self.head.note_heater_target(target_temp)
+        # Only informational - shows up as the heater "power"
+        self.heater.set_pwm(read_time, power)
+    def check_busy(self, eventtime, smoothed_temp, target_temp):
+        return abs(target_temp - smoothed_temp) > heaters.PID_SETTLE_DELTA
+
+class IndxTemperatureSensor:
+    def __init__(self, head, config):
+        self.head = head
+        self.name = config.get_name()
+        channels = {"nozzle": "nozzle_temp", "nozzle_raw": "nozzle_temp_raw",
+                    "ambient": "ambient_temp", "board": "board_temp",
+                    "mcu": "mcu_temp"}
+        self.channel = config.getchoice('indx_head_sensor', channels,
+                                        'nozzle')
+        self.min_temp = self.max_temp = None
+        self.callback = None
+        head.temp_sensors.append(self)
+    def setup_minmax(self, min_temp, max_temp):
+        self.min_temp = min_temp
+        self.max_temp = max_temp
+    def setup_callback(self, cb):
+        self.callback = cb
+    def get_report_time_delta(self):
+        return self.head.status_interval
+    # Called (from a background thread) on each status report
+    def note_status(self, read_time, status):
+        temp = status.get(self.channel)
+        if temp is None:
+            return
+        if (self.min_temp is not None
+            and (temp < self.min_temp or temp > self.max_temp)):
+            self.head.printer.invoke_async_shutdown(
+                "INDX head %s temperature %.1f outside range of %.1f-%.1f"
+                % (self.channel, temp, self.min_temp, self.max_temp))
+        if self.callback is not None:
+            self.callback(read_time, temp)
+
+
+######################################################################
+# Load cell
+######################################################################
+
+# A sensor for [load_cell] / [load_cell_probe].  The head samples its
+# ADC on its own and tags every sample with its own clock, which is
+# translated here to print time.
+class IndxLoadCell:
+    def __init__(self, config):
+        self.printer = printer = config.get_printer()
+        self.name = config.get_name().split()[-1]
+        self.head = head = printer.load_object(config, 'indx_head')
+        self.mcu = head.mcu
+        self.overflows = 0
+        self.last_head_time = None
+        self.measured_rate = 0.
+        self.max_sample_gap = 1.5e6 / LOADCELL_SAMPLE_RATE
+        self.unpack_from = struct.Struct("<Ii").unpack_from
+        self.bulk_queue = bulk_sensor.BulkDataQueue(self.mcu, oid=head.oid)
+        self.batch_bulk = bulk_sensor.BatchBulkHelper(
+            printer, self._process_batch, self._start_measurements,
+            self._finish_measurements, LOADCELL_UPDATE_INTERVAL)
+        self.query_cmd = None
+        self.mcu.register_config_callback(self._build_config)
+    def _build_config(self):
+        self.query_cmd = self.mcu.lookup_command(
+            "query_indx_head_loadcell oid=%c enable=%c",
+            cq=self.head.cmd_queue)
+    def setup_trigger_analog(self, trigger_analog_oid):
+        self.mcu.add_config_cmd(
+            "indx_head_attach_trigger_analog oid=%d trigger_analog_oid=%d"
+            % (self.head.oid, trigger_analog_oid), is_init=True)
+    def get_mcu(self):
+        return self.mcu
+    def get_samples_per_second(self):
+        return LOADCELL_SAMPLE_RATE
+    def get_range(self):
+        # The head forwards the (negated) reading of a 24bit ADC
+        return -0x800000, 0x7FFFFF
+    def lookup_sensor_error(self, error_code):
+        if error_code == 0:
+            return "Lost communication with the INDX head"
+        return "Unknown INDX head error %d" % (error_code,)
+    def add_client(self, callback):
+        self.batch_bulk.add_client(callback)
+    def get_status(self, eventtime):
+        return {'errors': 0, 'overflows': self.overflows,
+                'sample_rate': LOADCELL_SAMPLE_RATE,
+                'measured_sample_rate': round(self.measured_rate, 2)}
+    def _start_measurements(self):
+        self.overflows = 0
+        self.last_head_time = None
+        self.bulk_queue.clear_queue()
+        self.query_cmd.send([self.head.oid, 1])
+        logging.info("indx_head starting '%s' measurements", self.name)
+    def _finish_measurements(self):
+        # don't use serial connection after shutdown
+        if self.printer.is_shutdown():
+            return
+        self.query_cmd.send_wait_ack([self.head.oid, 0])
+        self.bulk_queue.clear_queue()
+        logging.info("indx_head finished '%s' measurements", self.name)
+    def _process_batch(self, eventtime):
+        raw_samples = self.bulk_queue.pull_queue()
+        samples = []
+        time_sync = self.head.get_head_time_sync()
+        if raw_samples and time_sync is not None:
+            unpack_from = self.unpack_from
+            adc_factor = 1. / (1 << 23)
+            max_gap = self.max_sample_gap
+            last_head_time = self.last_head_time
+            for params in raw_samples:
+                data = params['data']
+                for i in range(len(data) // 8):
+                    head_clock, raw = unpack_from(data, i * 8)
+                    head_time = time_sync.extend_head_clock(head_clock)
+                    if (last_head_time is not None
+                        and head_time - last_head_time > max_gap):
+                        # Some samples never made it here
+                        self.overflows += 1
+                    last_head_time = head_time
+                    ptime = time_sync.head_time_to_print_time(head_time)
+                    samples.append((round(ptime, 6), raw,
+                                    round(raw * adc_factor, 9)))
+            if len(samples) > 1:
+                duration = last_head_time - time_sync.extend_head_clock(
+                    unpack_from(raw_samples[0]['data'], 0)[0])
+                if duration > 0.:
+                    self.measured_rate = (len(samples) - 1) * 1e6 / duration
+            self.last_head_time = last_head_time
+            self.head.note_last_sample_time(last_head_time)
+        return {'data': samples, 'errors': 0, 'overflows': self.overflows}
+
+INDX_HEAD_SENSOR_TYPES = {
+    "indx_head": IndxLoadCell
+}
+
+# A snapshot of the head clock to print time translation
+class HeadTimeSync:
+    def __init__(self, ref_head_time, time_translation):
+        self.ref_head_time = ref_head_time
+        self.base_time, self.base_head_time, self.inv_freq = time_translation
+    # Convert the 32bit microsecond counter of the head to a 64bit one
+    def extend_head_clock(self, head_clock):
+        ref = self.ref_head_time
+        diff = (head_clock - ref) & 0xffffffff
+        diff -= (diff & 0x80000000) << 1
+        return ref + diff
+    def head_time_to_print_time(self, head_time):
+        return self.base_time + (head_time - self.base_head_time) * self.inv_freq
+
+
+######################################################################
+# The head itself
+######################################################################
+
+class IndxHead:
+    def __init__(self, config):
+        self.printer = printer = config.get_printer()
+        self.reactor = printer.get_reactor()
+        self.name = config.get_name()
+        self.bus = printer.load_object(config, config.get('puppybus',
+                                                          'puppybus'))
+        if self.bus.port_control:
+            raise config.error(
+                "[indx_head] needs 'port_control: False' in [puppybus]: the"
+                " head is powered through the extension port")
+        self.bus.runtime_user = self.name
+        self.mcu = mcu = self.bus.mcu
+        self.oid = mcu.create_oid()
+        self.address = config.getint('address', ADDR_APPLICATION,
+                                     minval=1, maxval=247)
+        self.bootloader_address = config.getint(
+            'bootloader_address', ADDR_BOOTLOADER, minval=1, maxval=247)
+        self.heater_name = config.get('heater', 'extruder')
+        # Reset pin
+        self.reset_pin = self.reset_asserted = None
+        reset_pin = config.get('reset_pin', None)
+        if reset_pin is not None:
+            ppins = printer.lookup_object('pins')
+            pin_params = ppins.lookup_pin(reset_pin, can_invert=True)
+            if pin_params['chip'] is not mcu:
+                raise config.error("The INDX head reset_pin must be on the"
+                                   " same mcu as its bus")
+            self.reset_pin = pin_params['pin']
+            self.reset_asserted = 0 if pin_params['invert'] else 1
+        # Polling
+        self.tick_interval = config.getfloat('tick_interval', 0.0005,
+                                             minval=0.0001, maxval=0.005)
+        self.poll_interval = config.getfloat('poll_interval', 0.002,
+                                             minval=0.001, maxval=0.010)
+        self.status_interval = config.getfloat('status_interval', 0.100,
+                                               minval=0.020, maxval=0.500)
+        self.response_timeout = config.getfloat('response_timeout', 0.010,
+                                                minval=0.005, maxval=0.050)
+        self.max_errors = config.getint('max_errors', 10, minval=1,
+                                        maxval=255)
+        # Config registers
+        self.lock = threading.Lock()
+        self.cfg_target = 0
+        self.cfg_fan = 0
+        self.cfg_compensation = 0
+        self.cfg_token = 0
+        self.cfg_clear_faults = 0
+        self.cfg_led_mode = config.getchoice('led_mode', LED_MODES, 'off')
+        self.cfg_led_color = parse_color(config, 'led_color', (1., 1., 1.))
+        self.cfg_led_color2 = parse_color(config, 'led_secondary_color',
+                                          (0., 0., 0.))
+        self.cfg_led_delay = config.getint('led_delay_ms', 1000, minval=0,
+                                           maxval=65535)
+        self.config_seq = 0
+        self.acked_seq = None
+        self.last_config_time = 0.
+        # State
+        self.state = "startup"
+        self.is_shutdown = False
+        self.status = {}
+        self.status_count = 0
+        self.pending_status = None
+        self.latched_faults = 0
+        self.known_faults = 0
+        self.reported_faults = 0
+        self.fault_lockout = False
+        self.boot_info = {}
+        self.temp_sensors = []
+        self.heater = None
+        # Head clock tracking
+        self.clock_sync = bulk_sensor.ClockSyncRegression(
+            mcu, self.status_interval * 2. * 1e6)
+        self.sync_count = 0
+        self.head_time = 0
+        # Setup mcu
+        self.cmd_queue = mcu.alloc_command_queue()
+        self.query_cmd = self.set_config_cmd = self.set_reset_cmd = None
+        self.stats_cmd = None
+        mcu.register_config_callback(self._build_config)
+        # Register as a provider of pins and temperature sensors
+        ppins = printer.lookup_object('pins')
+        ppins.register_chip('indx_head', self)
+        pheaters = printer.load_object(config, 'heaters')
+        pheaters.add_sensor_factory('indx_head', self._create_sensor)
+        # Event handlers
+        printer.register_event_handler("klippy:mcu_identify",
+                                       self._handle_mcu_identify)
+        printer.register_event_handler("klippy:shutdown",
+                                       self._handle_shutdown)
+        printer.register_event_handler("gcode:request_restart",
+                                       self._handle_request_restart)
+        # Commands
+        gcode = printer.lookup_object('gcode')
+        gcode.register_command("INDX_HEAD_STATUS", self.cmd_INDX_HEAD_STATUS,
+                               desc=self.cmd_INDX_HEAD_STATUS_help)
+        gcode.register_command("INDX_HEAD_CLEAR_FAULTS",
+                               self.cmd_INDX_HEAD_CLEAR_FAULTS,
+                               desc=self.cmd_INDX_HEAD_CLEAR_FAULTS_help)
+        gcode.register_command("INDX_HEAD_QUERY_NOZZLE",
+                               self.cmd_INDX_HEAD_QUERY_NOZZLE,
+                               desc=self.cmd_INDX_HEAD_QUERY_NOZZLE_help)
+        gcode.register_command("SET_INDX_HEAD_LED",
+                               self.cmd_SET_INDX_HEAD_LED,
+                               desc=self.cmd_SET_INDX_HEAD_LED_help)
+    def _build_config(self):
+        mcu = self.mcu
+        max_duration = mcu.seconds_to_clock(heaters.MAX_HEAT_TIME)
+        mcu.add_config_cmd("config_indx_head oid=%d addr=%d max_duration=%d"
+                           % (self.oid, self.address, max_duration))
+        if self.reset_pin is not None:
+            mcu.add_config_cmd(
+                "config_indx_head_reset oid=%d pin=%s asserted=%d"
+                % (self.oid, self.reset_pin, self.reset_asserted))
+            self.set_reset_cmd = mcu.lookup_command(
+                "indx_head_set_reset oid=%c asserted=%c", cq=self.cmd_queue)
+        self.query_cmd = mcu.lookup_command(
+            "query_indx_head oid=%c tick_ticks=%u poll_ticks=%u"
+            " status_ticks=%u response_ticks=%u max_errors=%c",
+            cq=self.cmd_queue)
+        self.set_config_cmd = mcu.lookup_command(
+            "indx_head_set_config oid=%c seq=%c data=%*s", cq=self.cmd_queue)
+        self.stats_cmd = mcu.lookup_query_command(
+            "query_indx_head_stats oid=%c",
+            "indx_head_stats oid=%c timeouts=%u bad_frames=%u exceptions=%u",
+            oid=self.oid, cq=self.cmd_queue)
+        mcu.register_serial_response(
+            self._handle_status,
+            "indx_head_status oid=%c clock=%u offset=%c data=%*s", self.oid)
+        mcu.register_serial_response(
+            self._handle_config_ack, "indx_head_config_ack oid=%c seq=%c",
+            self.oid)
+    # Pins and sensors offered to other config sections
+    def setup_pin(self, pin_type, pin_params):
+        pin = pin_params['pin']
+        if pin_type != 'pwm' or pin not in ('heater', 'print_fan'):
+            raise self.printer.lookup_object('pins').error(
+                "The INDX head only has the pwm pins 'heater' and"
+                " 'print_fan'")
+        if pin == 'heater':
+            return IndxHeaterPin(self)
+        return IndxFanPin(self)
+    def _create_sensor(self, config):
+        return IndxTemperatureSensor(self, config)
+
+    # Startup
+    def _handle_mcu_identify(self):
+        # The head is powered by another config section during the
+        # "connect" event - register now so that the handler here runs
+        # after the handlers that were registered while reading the config.
+        self.printer.register_event_handler("klippy:connect",
+                                            self._handle_connect)
+    def _handle_connect(self):
+        pheaters = self.printer.lookup_object('heaters')
+        try:
+            self.heater = heater = pheaters.lookup_heater(self.heater_name)
+        except self.printer.config_error as e:
+            self.heater = heater = None
+        if heater is not None:
+            if not isinstance(heater.mcu_pwm, IndxHeaterPin):
+                raise self.printer.config_error(
+                    "Heater '%s' must use 'heater_pin: indx_head:heater'"
+                    % (self.heater_name,))
+            heater.set_control(IndxHeaterControl(self, heater))
+            self._guard_heater(heater)
+        if self.mcu.is_fileoutput():
+            # Batch mode - there is no head to wait for
+            with self.lock:
+                self._send_config()
+            self._start_polling()
+            self.state = "ready"
+            return
+        try:
+            self._start_head()
+        except self.printer.command_error as e:
+            raise self.printer.config_error(
+                "Unable to start the INDX head: %s\nCheck that the head is"
+                " powered and that its reset_pin is correct." % (str(e),))
+    # Refuse to heat a head that has reported a thermal fault
+    def _guard_heater(self, heater):
+        orig_set_temp = heater.set_temp
+        def set_temp(degrees):
+            if degrees:
+                if self.fault_lockout:
+                    raise self.printer.command_error(
+                        "The INDX head stopped on a thermal fault (%s). Fix"
+                        " the cause, then use INDX_HEAD_CLEAR_FAULTS."
+                        % (", ".join(decode_faults(self.latched_faults)),))
+                if self.state != "ready":
+                    raise self.printer.command_error(
+                        "The INDX head is not ready")
+            orig_set_temp(degrees)
+        heater.set_temp = set_temp
+    def _pause(self, delay):
+        self.reactor.pause(self.reactor.monotonic() + delay)
+    def _bl_command(self, cmd, data=b'', read_timeout=None):
+        status, body = self.bus.bl_command(self.bootloader_address, cmd,
+                                           data, read_timeout)
+        if status != 0:
+            raise self.printer.command_error(
+                "bootloader command 0x%02x failed with status %s"
+                % (cmd, puppybus.STATUS_NAMES.get(status, status)))
+        return body
+    # Read the fault register of the running head firmware (using
+    # the blocking bus commands - the head is not being polled yet)
+    def _probe_application(self, retries):
+        request = struct.pack(">BBHH", self.address, MODBUS_READ_INPUT,
+                              STATUS_ADDRESS, 1)
+        for i in range(retries):
+            resp = self.bus.txrx(request)
+            if (len(resp) == 7 and resp[:3] == request[:2] + b'\x02'
+                and puppybus.crc16_ibm(resp[:5]) == resp[5] | (resp[6] << 8)):
+                return (resp[3] << 8) | resp[4]
+            self._pause(0.050)
+        return None
+    # Get the head from its bootloader into its firmware.  The bootloader
+    # only starts a firmware that the printer vouches for (by presenting
+    # a salted hash of it).  It does not check a signature, so the hash
+    # that the bootloader itself calculates is simply handed back to it.
+    def _start_application(self):
+        bus = self.bus
+        addr = self.bootloader_address
+        for i in range(10):
+            # A bootloader without an address listens on the default one
+            bus.txrx(bytes([puppybus.ADDR_DEFAULT, puppybus.BL_SET_ADDRESS,
+                            addr, 0]), read_timeout=2000)
+            try:
+                body = self._bl_command(puppybus.BL_GET_PROTOCOL_VERSION)
+                break
+            except self.printer.command_error as e:
+                if i == 9:
+                    raise self.printer.command_error(
+                        "no answer from the head's bootloader (%s)"
+                        % (str(e),))
+            self._pause(0.050)
+        info = {'protocol': "0x%04x" % (struct.unpack(">H", body[:2])[0],)}
+        body = self._bl_command(puppybus.BL_GET_HARDWARE_INFO)
+        if len(body) < 11:
+            raise self.printer.command_error("invalid hardware info")
+        hw_type, hw_rev, bl_ver, app_size = struct.unpack(">BHII", body[:11])
+        info.update({'hardware_type': hw_type, 'hardware_revision': hw_rev,
+                     'bootloader_version': bl_ver, 'firmware_size': app_size})
+        self.boot_info = info
+        logging.info("indx_head: bootloader %s", info)
+        if hw_type != HARDWARE_TYPE:
+            raise self.printer.command_error(
+                "device at bootloader address %d is not an INDX head"
+                " (hardware type %d)" % (addr, hw_type))
+        if not app_size:
+            raise self.printer.command_error(
+                "the head has no firmware (it must be installed by the"
+                " stock printer firmware)")
+        salt = os.urandom(4)
+        self._bl_command(puppybus.BL_COMPUTE_FINGERPRINT, salt,
+                         read_timeout=100000)
+        self._pause(FINGERPRINT_TIME)
+        fingerprint = self._bl_command(BL_GET_FINGERPRINT,
+                                       bytes([0, FINGERPRINT_SIZE]))
+        if len(fingerprint) != FINGERPRINT_SIZE:
+            raise self.printer.command_error("invalid firmware fingerprint")
+        body = self._bl_command(puppybus.BL_START_APPLICATION,
+                                salt + fingerprint, read_timeout=100000)
+        if not body or body[0] != 1:
+            raise self.printer.command_error(
+                "the bootloader refused to start the firmware")
+    def _start_polling(self):
+        s2c = self.mcu.seconds_to_clock
+        self.query_cmd.send([
+            self.oid, s2c(self.tick_interval), s2c(self.poll_interval),
+            s2c(self.status_interval), s2c(self.response_timeout),
+            self.max_errors])
+    def _start_head(self):
+        self.state = "startup"
+        faults = None
+        if self.set_reset_cmd is not None:
+            # Always start from a head reset (this also stops any polling
+            # left over from a previous host session)
+            self.set_reset_cmd.send([self.oid, 1])
+            self._pause(0.010)
+            self.set_reset_cmd.send([self.oid, 0])
+            self._pause(0.020)
+        else:
+            self.query_cmd.send([self.oid, 0, 0, 0, 0, 0])
+            faults = self._probe_application(2)
+        if faults is None:
+            self._start_application()
+            faults = self._probe_application(20)
+            if faults is None:
+                raise self.printer.command_error(
+                    "the head's firmware did not start")
+        # Faults from before this session
+        self.latched_faults = faults
+        names = decode_faults(faults)
+        if names:
+            logging.info("indx_head: latched faults: %s", ", ".join(names))
+        clear_faults = faults
+        self.known_faults = faults & THERMAL_FAULT_MASK
+        if self.known_faults:
+            self.fault_lockout = True
+            clear_faults = 0
+        # Start polling
+        with self.lock:
+            self.cfg_target = self.cfg_fan = 0
+            self.cfg_clear_faults = clear_faults
+            self.sync_count = self.status_count = 0
+            self.pending_status = None
+            seq = self._send_config()
+        self._start_polling()
+        self._wait_config_ack(seq)
+        endtime = self.reactor.monotonic() + 2.
+        while self.status_count < 2:
+            if self.reactor.monotonic() > endtime:
+                raise self.printer.command_error("no status from the head")
+            self._pause(0.010)
+        if not self.fault_lockout:
+            self.latched_faults = 0
+        self.state = "ready"
+        logging.info("indx_head: ready")
+    def _handle_shutdown(self):
+        # The mcu turns the heater off by itself
+        self.is_shutdown = True
+        self.state = "shutdown"
+    def _handle_request_restart(self, print_time):
+        if self.state == "ready":
+            self.note_heater_target(0.)
+
+    # Config registers
+    def _send_config(self):
+        # Must be called with self.lock held
+        led = [int(c * 255. + .5)
+               for c in self.cfg_led_color + self.cfg_led_color2]
+        data = encode_config(
+            self.cfg_target, self.cfg_fan, led[:3], led[3:],
+            self.cfg_led_delay, self.cfg_led_mode, self.cfg_compensation,
+            self.cfg_token, clear_faults=self.cfg_clear_faults)
+        # The request to clear faults is only sent once
+        self.cfg_clear_faults = 0
+        self.config_seq = seq = (self.config_seq + 1) & 0xff
+        self.last_config_time = self.reactor.monotonic()
+        self.set_config_cmd.send([self.oid, seq, data])
+        return seq
+    def _update_config(self):
+        if self.is_shutdown or self.state == "startup":
+            return None
+        with self.lock:
+            return self._send_config()
+    def _wait_config_ack(self, seq, timeout=1.):
+        if self.mcu.is_fileoutput():
+            return
+        endtime = self.reactor.monotonic() + timeout
+        while self.acked_seq != seq:
+            if self.is_shutdown or self.reactor.monotonic() > endtime:
+                raise self.printer.command_error(
+                    "the INDX head did not accept its settings")
+            self._pause(0.005)
+    def _handle_config_ack(self, params):
+        self.acked_seq = params['seq']
+    # Called (from a background thread) with the target of the heater -
+    # returns the current heater power
+    def note_heater_target(self, target_temp):
+        target = int(max(0., min(MAX_TARGET_TEMP, target_temp)) + .5)
+        if self.state != "ready" or self.fault_lockout:
+            target = 0
+        if not self.is_shutdown and self.state != "startup":
+            with self.lock:
+                if (target != self.cfg_target or
+                    (target and self.reactor.monotonic()
+                     > self.last_config_time + HEATER_REFRESH_TIME)):
+                    self.cfg_target = target
+                    self._send_config()
+        return self.status.get('heater_power', 0.)
+    def set_print_fan(self, print_time, value):
+        pwm = int(max(0., min(1., value)) * 255. + .5)
+        def apply(eventtime):
+            self.cfg_fan = pwm
+            self._update_config()
+        # The head acts on a request at once - so hold it back until due
+        curtime = self.reactor.monotonic()
+        delay = print_time - self.mcu.estimated_print_time(curtime)
+        if delay <= 0.020:
+            apply(curtime)
+        else:
+            self.reactor.register_callback(apply, curtime + delay)
+    def set_temperature_compensation(self, degrees):
+        self.cfg_compensation = int(max(-327., min(327., degrees)) * 100.)
+        self._update_config()
+
+    # Status reports
+    def _handle_status(self, params):
+        # This is called from a background thread.  The status arrives
+        # in two messages that carry the same clock.
+        clock, offset, data = params['clock'], params['offset'], params['data']
+        if not offset:
+            self.pending_status = (clock, data)
+            return
+        pending = self.pending_status
+        self.pending_status = None
+        if pending is None or pending[0] != clock:
+            return
+        data = pending[1] + data
+        if len(data) != STATUS_SIZE:
+            return
+        fields = decode_status(data)
+        mcu_clock = self.mcu.clock32_to_clock64(clock)
+        read_time = self.mcu.clock_to_print_time(mcu_clock)
+        # Track the clock of the head
+        head_clock = (fields['time_sync_hi'] << 16) | fields['time_sync_lo']
+        with self.lock:
+            if not self.sync_count:
+                self.head_time = head_clock
+                self.clock_sync.reset(mcu_clock, head_clock)
+            else:
+                diff = (head_clock - self.head_time) & 0xffffffff
+                self.head_time += diff
+                self.clock_sync.update(mcu_clock, self.head_time)
+            self.sync_count += 1
+        # Publish
+        faults = fields['fault_status']
+        temps_valid = bool(fields['temps_valid'])
+        status = {
+            'nozzle_temp': None, 'nozzle_temp_raw': None,
+            'ambient_temp': None,
+            'board_temp': float(fields['board_temp']),
+            'mcu_temp': float(fields['mcu_temp']),
+            'heater_power': fields['heater_pwm'] / 255.,
+            'heater_current': fields['heater_current_ma'] * .001,
+            'energy': ((fields['energy_uj_hi'] << 16)
+                       | fields['energy_uj_lo']) * 1e-6,
+            'print_fan_rpm': fields['print_fan_rpm'],
+            'print_fan_speed': fields['print_fan_pwm'] / 255.,
+            'heatbreak_fan_rpm': fields['heatbreak_fan_rpm'],
+            'heatbreak_fan_speed': fields['heatbreak_fan_pwm'] / 255.,
+            'heatbreak_fan_ok': bool(fields['heatbreak_fan_rpm_ok']),
+            'voltage': fields['voltage_mv'] * .001,
+            'nozzle_present': NOZZLE_PRESENCE.get(fields['nozzle_present'],
+                                                  "unknown"),
+            'nozzle_token': fields['nozzle_invalidation_ack'],
+            'ringdown_decay': fields['ringdown_decay'] * .001,
+            'faults': decode_faults(faults),
+        }
+        if temps_valid:
+            status['nozzle_temp'] = fields['nozzle_temp_c100'] * .01
+            status['nozzle_temp_raw'] = (
+                fields['nozzle_temp_uncompensated_c100'] * .01)
+            status['ambient_temp'] = fields['ambient_temp_c100'] * .01
+        self.status = status
+        self.status_count += 1
+        if self.state != "ready":
+            return
+        # Thermal faults found at startup stay set on the head until
+        # they are acknowledged with INDX_HEAD_CLEAR_FAULTS (a status
+        # report read before that may still arrive after it).
+        self.known_faults &= faults
+        new_faults = faults & ~self.known_faults
+        if new_faults & THERMAL_FAULT_MASK:
+            self.printer.invoke_async_shutdown(
+                "INDX head fault: %s"
+                % (", ".join(decode_faults(new_faults)),))
+        elif new_faults:
+            # Not a reason to stop - note it and acknowledge it
+            if new_faults != self.reported_faults:
+                logging.warning("indx_head: fault reported: %s",
+                                ", ".join(decode_faults(new_faults)))
+            with self.lock:
+                self.cfg_clear_faults = new_faults
+                self._send_config()
+        self.reported_faults = new_faults
+        for sensor in self.temp_sensors:
+            sensor.note_status(read_time, status)
+    # Head clock translation (for the load cell)
+    def get_head_time_sync(self):
+        with self.lock:
+            if self.sync_count < 2:
+                return None
+            try:
+                translation = self.clock_sync.get_time_translation()
+            except ZeroDivisionError:
+                return None
+            return HeadTimeSync(self.head_time, translation)
+    def note_last_sample_time(self, head_time):
+        with self.lock:
+            if self.sync_count >= 2:
+                self.clock_sync.set_last_chip_clock(head_time)
+
+    # Nozzle detection
+    def query_nozzle(self, timeout=2.):
+        # Have the head measure anew - it reports the token back along
+        # with the first result that was obtained after it got the token.
+        with self.lock:
+            self.cfg_token = token = (self.cfg_token % 0xffff) + 1
+            seq = self._send_config()
+        self._wait_config_ack(seq)
+        if self.mcu.is_fileoutput():
+            return True
+        endtime = self.reactor.monotonic() + timeout
+        while 1:
+            status = self.status
+            if (status.get('nozzle_token') == token
+                and status.get('nozzle_present') != "unknown"):
+                return status['nozzle_present'] == "present"
+            if self.is_shutdown or self.reactor.monotonic() > endtime:
+                raise self.printer.command_error(
+                    "The INDX head could not tell if a nozzle is present")
+            self._pause(0.020)
+
+    # Commands
+    def _check_ready(self):
+        if self.state != "ready":
+            raise self.printer.command_error("The INDX head is not ready")
+    cmd_INDX_HEAD_STATUS_help = "Report the state of the INDX head"
+    def cmd_INDX_HEAD_STATUS(self, gcmd):
+        status = self.get_status(self.reactor.monotonic())
+        msg = ["INDX head: %s" % (status['state'],)]
+        if self.state == "ready" and self.status:
+            stats = self.stats_cmd.send([self.oid])
+            msg.append("nozzle: %s (%s)" % (
+                "%.1fC" % (status['nozzle_temp'],)
+                if status['nozzle_temp'] is not None else "no reading",
+                status['nozzle_present']))
+            msg.append("heater: power %.0f%% current %.2fA supply %.1fV" % (
+                status['heater_power'] * 100., status['heater_current'],
+                status['voltage']))
+            msg.append("board: %.0fC mcu: %.0fC" % (status['board_temp'],
+                                                    status['mcu_temp']))
+            msg.append("print fan: %d rpm, heat break fan: %d rpm" % (
+                status['print_fan_rpm'], status['heatbreak_fan_rpm']))
+            msg.append("bus errors: %d timeouts, %d bad frames,"
+                       " %d exceptions" % (stats['timeouts'],
+                                           stats['bad_frames'],
+                                           stats['exceptions']))
+        faults = status['faults'] + status['latched_faults']
+        if faults:
+            msg.append("faults: %s" % (", ".join(faults),))
+        gcmd.respond_info("\n".join(msg))
+    cmd_INDX_HEAD_CLEAR_FAULTS_help = "Acknowledge faults of the INDX head"
+    def cmd_INDX_HEAD_CLEAR_FAULTS(self, gcmd):
+        self._check_ready()
+        faults = self.latched_faults
+        with self.lock:
+            self.cfg_clear_faults = 0x7fff
+            seq = self._send_config()
+        self._wait_config_ack(seq)
+        self.latched_faults = 0
+        self.fault_lockout = False
+        gcmd.respond_info("INDX head faults cleared: %s"
+                          % (", ".join(decode_faults(faults)) or "none",))
+    cmd_INDX_HEAD_QUERY_NOZZLE_help = "Check if the INDX head holds a nozzle"
+    def cmd_INDX_HEAD_QUERY_NOZZLE(self, gcmd):
+        self._check_ready()
+        present = self.query_nozzle()
+        gcmd.respond_info("INDX head nozzle: %s"
+                          % ("present" if present else "absent",))
+    cmd_SET_INDX_HEAD_LED_help = "Set the LEDs of the INDX head"
+    def cmd_SET_INDX_HEAD_LED(self, gcmd):
+        self._check_ready()
+        mode = gcmd.get('MODE', None)
+        if mode is not None:
+            if mode.lower() not in LED_MODES:
+                raise gcmd.error("MODE must be one of: %s"
+                                 % (", ".join(sorted(LED_MODES)),))
+            self.cfg_led_mode = LED_MODES[mode.lower()]
+        def get_color(suffix, default):
+            return tuple([gcmd.get_float(n + suffix, d, minval=0., maxval=1.)
+                          for n, d in zip(("RED", "GREEN", "BLUE"), default)])
+        self.cfg_led_color = get_color("", self.cfg_led_color)
+        self.cfg_led_color2 = get_color("2", self.cfg_led_color2)
+        self.cfg_led_delay = gcmd.get_int('DELAY', self.cfg_led_delay,
+                                          minval=0, maxval=65535)
+        self._update_config()
+    def get_status(self, eventtime):
+        res = {'state': self.state,
+               'latched_faults': decode_faults(self.latched_faults),
+               'faults': [], 'target': self.cfg_target}
+        res.update(self.boot_info)
+        res.update(self.status)
+        return res
+
+def load_config(config):
+    return IndxHead(config)

@@ -293,6 +293,9 @@ class PrinterHeaters:
     def setup_sensor(self, config):
         if not self.have_load_sensors:
             self.load_config(config)
+        if config.has_section('indx_head'):
+            # Registers its sensor type (whatever the config section order)
+            self.printer.load_object(config, 'indx_head')
         sensor_type = config.get('sensor_type')
         if sensor_type not in self.sensor_factories:
             raise self.printer.config_error(

@@ -65,8 +65,16 @@ class PuppyBus:
         de_params = ppins.lookup_pin(config.get('de_pin', 'PB7'))
         self.mcu = de_params['chip']
         self.de_pin = de_params['pin']
-        self.pwr_pin = ppins.lookup_pin(config.get('pwr_pin', 'PG2'))['pin']
-        self.reset_pin = ppins.lookup_pin(config.get('reset_pin', 'PG8'))['pin']
+        # port_control: this section owns the extension port's power and reset
+        # pins and powers the port DOWN at startup (the flashing / bring-up
+        # setup). Set it to False to only use the bus at runtime, with the port
+        # kept powered by other config sections (see [indx_head]).
+        self.port_control = config.getboolean('port_control', True)
+        self.pwr_pin = self.reset_pin = None
+        if self.port_control:
+            self.pwr_pin = ppins.lookup_pin(config.get('pwr_pin', 'PG2'))['pin']
+            self.reset_pin = ppins.lookup_pin(
+                config.get('reset_pin', 'PG8'))['pin']
         self.baud = config.getint('baud', 230400)
         self.de_tx_level = config.getint('de_tx_level', 1, minval=0, maxval=1)
         self.read_timeout = config.getint('read_timeout_us', 20000,
@@ -75,8 +83,14 @@ class PuppyBus:
         self.txrx_cmd = None
         self.precharge_cmd = None
         self.power_cmd = None
+        # Name of a module that polls a device on the bus (see [indx_head])
+        self.runtime_user = None
         self.mcu.register_config_callback(self._build_config)
         gcode = self.printer.lookup_object('gcode')
+        gcode.register_command('PUPPY_RAW', self.cmd_PUPPY_RAW,
+                               desc="Send a raw PuppyBus frame: ADDR= CMD= DATA=hex")
+        if not self.port_control:
+            return
         gcode.register_command('PUPPY_PRECHARGE', self.cmd_PUPPY_PRECHARGE,
                                desc="Soft-start power the extension port (PG2)")
         gcode.register_command('PUPPY_POWER', self.cmd_PUPPY_POWER,
@@ -92,8 +106,6 @@ class PuppyBus:
                                desc="Read the puppy bootloader protocol version")
         gcode.register_command('PUPPY_HWINFO', self.cmd_PUPPY_HWINFO,
                                desc="Read the puppy bootloader hardware info")
-        gcode.register_command('PUPPY_RAW', self.cmd_PUPPY_RAW,
-                               desc="Send a raw PuppyBus frame: ADDR= CMD= DATA=hex")
         gcode.register_command('PUPPY_READ_FLASH', self.cmd_PUPPY_READ_FLASH,
                                desc="Read the H503 app flash via the bootloader")
         gcode.register_command('PUPPY_FLASH_VERIFY', self.cmd_PUPPY_FLASH_VERIFY,
@@ -104,12 +116,17 @@ class PuppyBus:
                                desc="Validate (salted fingerprint) + boot the H503 app: FILE=")
 
     def _build_config(self):
-        self.mcu.add_config_cmd(
-            "config_puppybus de_pin=%s baud=%d pwr_pin=%s de_tx_level=%d reset_pin=%s"
-            % (self.de_pin, self.baud, self.pwr_pin, self.de_tx_level, self.reset_pin))
         self.txrx_cmd = self.mcu.lookup_query_command(
             "puppybus_txrx write=%*s read_timeout=%u gap=%u",
             "puppybus_response read=%*s")
+        if not self.port_control:
+            self.mcu.add_config_cmd(
+                "config_puppybus_bus de_pin=%s baud=%d de_tx_level=%d"
+                % (self.de_pin, self.baud, self.de_tx_level))
+            return
+        self.mcu.add_config_cmd(
+            "config_puppybus de_pin=%s baud=%d pwr_pin=%s de_tx_level=%d reset_pin=%s"
+            % (self.de_pin, self.baud, self.pwr_pin, self.de_tx_level, self.reset_pin))
         self.reset_probe_cmd = self.mcu.lookup_query_command(
             "puppybus_reset_probe reset_assert=%u reset_run=%u reset_us=%u"
             " boot_us=%u write=%*s read_timeout=%u gap=%u",
@@ -291,6 +308,9 @@ class PuppyBus:
         cmd = gcmd.get_int('CMD', minval=0, maxval=255)
         data_hex = gcmd.get('DATA', '')
         data = bytes.fromhex(data_hex) if data_hex else b''
+        if self.runtime_user is not None:
+            raise gcmd.error("PuppyBus is in use by [%s]"
+                             % (self.runtime_user,))
         resp = self.txrx(bytes([addr, cmd]) + data)
         gcmd.respond_info("PuppyBus raw response (%d bytes): %s"
                           % (len(resp), resp.hex() if resp else "<none>"))

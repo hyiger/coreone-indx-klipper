@@ -1,0 +1,322 @@
+#!/usr/bin/env python3
+# Simulator of a Prusa INDX tool head on the RS-485 "puppy" bus
+#
+# It answers on a pseudo-tty the way the head does: first as the puppy
+# bootloader and, once told to start its firmware, as the Modbus RTU
+# slave of the head firmware (status and config registers, and the fifo
+# with load cell samples).  It exists to exercise the real Klipper
+# micro-controller and host code without hardware - see run_sim_test.py.
+#
+# This file may be distributed under the terms of the GNU GPLv3 license.
+import hashlib, os, pty, random, select, struct, threading, time, tty
+
+BL_PROTOCOL_VERSION = 0x0302
+BL_DEFAULT_ADDRESS = 0x00
+HARDWARE_TYPE = 45
+APP_ADDRESS = 0x22
+
+STATUS_ADDRESS, STATUS_REGS = 0x8060, 26
+CONFIG_ADDRESS, CONFIG_REGS = 0xE000, 13
+FIFO_MAX_REGS = 31
+LOADCELL_PERIOD_US = 1e6 / 366.
+LOADCELL_QUEUE = 32
+MAX_TARGET = 300
+
+FAULT_NOZZLE_MAX_TEMP = 1 << 3
+FAULT_PIN_RESET = 1 << 9
+FAULT_POWER_RESET = 1 << 10
+
+def crc16(data):
+    crc = 0xFFFF
+    for b in data:
+        crc ^= b
+        for _ in range(8):
+            crc = (crc >> 1) ^ 0xA001 if crc & 1 else crc >> 1
+    return crc
+
+def add_crc(frame):
+    crc = crc16(frame)
+    return bytes(frame) + bytes([crc & 0xff, crc >> 8])
+
+class HeadSim:
+    def __init__(self, link_path, clock_offset_us=0, clock_drift=200e-6):
+        self.lock = threading.RLock()
+        self.master_fd, slave_fd = pty.openpty()
+        tty.setraw(slave_fd)
+        self.slave_fd = slave_fd
+        if os.path.lexists(link_path):
+            os.unlink(link_path)
+        os.symlink(os.ttyname(slave_fd), link_path)
+        # The head has a clock of its own
+        self.clock_offset_us = clock_offset_us
+        self.clock_scale = 1. + clock_drift
+        self.start_time = time.monotonic()
+        # Firmware image (only its hash matters)
+        self.firmware = bytes(random.Random(1).getrandbits(8)
+                              for i in range(4096))
+        # Test controls
+        self.silent = False
+        self.drop_responses = 0
+        self.corrupt_responses = 0
+        self.loadcell_stalled = False
+        self.force_counts = 0
+        self.nozzle = True
+        self.ambient = 25.
+        # Test observations
+        self.requests = {'status': 0, 'config': 0, 'fifo': 0, 'bootloader': 0}
+        self.config_log = []
+        self.app_starts = 0
+        self.samples_made = 0
+        self.samples_dropped = 0
+        self.faults = FAULT_POWER_RESET
+        self.thread = None
+        self.running = False
+        self._power_on()
+    def _power_on(self):
+        self.mode = "bootloader"
+        self.bl_address = BL_DEFAULT_ADDRESS
+        self.bl_salt = None
+        self.bl_fingerprint_time = None
+        self.app_start_time = None
+        self.config = bytearray(CONFIG_REGS * 2)
+        self.target = self.fan_pwm = 0
+        self.nozzle_token = 0
+        self.nozzle_token_time = 0.
+        self.loadcell_enabled = False
+        self.loadcell_queue = []
+        self.loadcell_next_us = None
+        self.heater_pwm = 0
+        self.energy_uj = 0.
+        self.temp = self.ambient
+        self.last_thermal_time = time.monotonic()
+    # Test controls
+    def reset(self, fault=FAULT_PIN_RESET):
+        with self.lock:
+            faults = self.faults | fault
+            self._power_on()
+            self.faults = faults
+    def thermal_fault(self):
+        # The head turns its heater off and resets itself
+        self.reset(FAULT_NOZZLE_MAX_TEMP)
+    def last_config(self):
+        with self.lock:
+            return dict(self.config_log[-1][1]) if self.config_log else None
+    # Head clock
+    def clock_us(self, now=None):
+        if now is None:
+            now = time.monotonic()
+        return int((now - self.start_time) * 1e6 * self.clock_scale
+                   + self.clock_offset_us)
+    # Thermal model: fast induction heating, slow cooling
+    def _update_thermal(self, now):
+        dt = now - self.last_thermal_time
+        self.last_thermal_time = now
+        if dt <= 0.:
+            return
+        pwm = 0
+        if self.mode == "app" and self.target > 0:
+            error = self.target - self.temp
+            pwm = int(max(0., min(255., error * 40.)))
+        self.heater_pwm = pwm
+        power = 60. * pwm / 255.
+        self.energy_uj += power * dt * 1e6
+        self.temp += (power * 0.5 - (self.temp - self.ambient) * 0.02) * dt
+    # Load cell sampling
+    def _update_loadcell(self, now_us):
+        if self.loadcell_next_us is None:
+            self.loadcell_next_us = now_us
+        while self.loadcell_next_us <= now_us:
+            sample_us = self.loadcell_next_us
+            self.loadcell_next_us += LOADCELL_PERIOD_US
+            if self.loadcell_stalled:
+                continue
+            self.samples_made += 1
+            if len(self.loadcell_queue) >= LOADCELL_QUEUE:
+                self.samples_dropped += 1
+                continue
+            raw = int(self.force_counts + random.gauss(0., 20.))
+            self.loadcell_queue.append((int(sample_us) & 0xffffffff, raw))
+
+    # Bootloader
+    def _bl_reply(self, status, data=b''):
+        return add_crc(bytes([self.bl_address, status, len(data)]) + data)
+    def _handle_bootloader(self, frame, now):
+        addr, cmd, data = frame[0], frame[1], frame[2:-2]
+        if cmd == 0x01 and addr == BL_DEFAULT_ADDRESS:
+            # Address assignment is not answered
+            if self.bl_address == BL_DEFAULT_ADDRESS and len(data) == 2:
+                self.bl_address = data[0]
+            return None
+        if addr != self.bl_address or addr == BL_DEFAULT_ADDRESS:
+            return None
+        self.requests['bootloader'] += 1
+        if cmd == 0x00:
+            return self._bl_reply(0, struct.pack(">H", BL_PROTOCOL_VERSION))
+        if cmd == 0x03:
+            return self._bl_reply(0, struct.pack(
+                ">BHII", HARDWARE_TYPE, 7, 0x00030003, len(self.firmware)))
+        if cmd == 0x0f and len(data) == 4:
+            self.bl_salt = struct.unpack(">I", data)[0]
+            self.bl_fingerprint_time = now + 0.6
+            return self._bl_reply(0)
+        fingerprint = None
+        if (self.bl_salt is not None and now >= self.bl_fingerprint_time):
+            fingerprint = hashlib.sha256(
+                struct.pack("<I", self.bl_salt) + self.firmware).digest()
+        if cmd == 0x0e and len(data) == 2:
+            if fingerprint is None:
+                return self._bl_reply(1)
+            return self._bl_reply(0, fingerprint[data[0]:data[0] + data[1]])
+        if cmd == 0x05 and len(data) == 36:
+            salt = struct.unpack(">I", data[:4])[0]
+            if (fingerprint is None or salt != self.bl_salt
+                or data[4:] != fingerprint):
+                return self._bl_reply(0, b'\x00')
+            self.mode = "starting"
+            self.app_start_time = now + 0.030
+            self.app_starts += 1
+            return self._bl_reply(0, b'\x01')
+        return self._bl_reply(2)
+
+    # Head firmware
+    def _status_registers(self, now):
+        self._update_thermal(now)
+        clock = self.clock_us(now) & 0xffffffff
+        temps_valid = now > self.app_start_time + 0.3
+        nozzle_c100 = int(self.temp * 100.) if temps_valid else 2500
+        nozzle_present = 0
+        if now > self.nozzle_token_time + 0.15:
+            nozzle_present = 1 if self.nozzle else 2
+        fan_rpm = self.fan_pwm * 30
+        hb_pwm = 255 if (self.target or self.temp > 50.) else 0
+        return struct.pack(
+            ">HhhhHHHhhhHHHHHHHHHHHHHHhH",
+            self.faults, nozzle_c100, nozzle_c100, 0, self.heater_pwm,
+            int(self.energy_uj) & 0xffff, (int(self.energy_uj) >> 16) & 0xffff,
+            int(self.ambient * 100.), 38, 41,
+            fan_rpm, self.fan_pwm, 3 if self.fan_pwm else 0, 1,
+            hb_pwm * 40, hb_pwm, 3 if hb_pwm else 0, 1,
+            24100, clock & 0xffff, clock >> 16,
+            nozzle_present, self.nozzle_token, int(temps_valid),
+            80 if self.nozzle else 0, int(3000 * self.heater_pwm / 255.))
+    def _apply_config(self, now):
+        # The registers arrive high byte first; the head keeps them as
+        # little-endian words that overlay its (packed) config struct.
+        mem = bytearray(self.config)
+        mem[0::2], mem[1::2] = self.config[1::2], self.config[0::2]
+        (target, fan, pad, pr, pg, pb, sr, sg, sb, led_delay, led_mode,
+         compensation, token, loadcell, accel, clear_faults, selftest
+         ) = struct.unpack("<HBB3B3BHBxhHHHHH", mem)
+        self._update_thermal(now)
+        self.target = min(target, MAX_TARGET)
+        self.fan_pwm = fan
+        if token != self.nozzle_token:
+            self.nozzle_token = token
+            self.nozzle_token_time = now
+        if loadcell and not self.loadcell_enabled:
+            self.loadcell_queue = []
+        self.loadcell_enabled = bool(loadcell)
+        self.faults &= ~clear_faults
+        self.config_log.append((now, {
+            'target': target, 'fan': fan, 'led_mode': led_mode,
+            'led_color': (pr, pg, pb), 'led_color2': (sr, sg, sb),
+            'led_delay': led_delay, 'compensation': compensation,
+            'token': token, 'loadcell': loadcell, 'accelerometer': accel,
+            'clear_faults': clear_faults, 'selftest': selftest}))
+    def _fifo_response(self, now):
+        self._update_loadcell(self.clock_us(now))
+        stream = bytearray()
+        while self.loadcell_queue and len(stream) + 9 <= FIFO_MAX_REGS * 2:
+            head_us, raw = self.loadcell_queue.pop(0)
+            if self.loadcell_enabled:
+                stream += struct.pack("<BIi", 2, head_us, raw)
+        if len(stream) & 1:
+            stream.append(0)
+        regs = len(stream) // 2
+        data = bytearray(stream)
+        data[0::2], data[1::2] = stream[1::2], stream[0::2]
+        return struct.pack(">HH", 2 + regs * 2, regs) + bytes(data)
+    def _handle_modbus(self, frame, now):
+        addr, func = frame[0], frame[1]
+        if addr != APP_ADDRESS:
+            return None
+        def exception(code):
+            return add_crc(bytes([addr, func | 0x80, code]))
+        if func == 0x04 and len(frame) == 8:
+            reg, count = struct.unpack(">HH", frame[2:6])
+            self.requests['status'] += 1
+            if reg < STATUS_ADDRESS or reg + count > STATUS_ADDRESS + STATUS_REGS:
+                return exception(2)
+            regs = self._status_registers(now)
+            start = (reg - STATUS_ADDRESS) * 2
+            return add_crc(bytes([addr, func, count * 2])
+                           + regs[start:start + count * 2])
+        if func == 0x10 and len(frame) >= 9:
+            reg, count, nbytes = struct.unpack(">HHB", frame[2:7])
+            self.requests['config'] += 1
+            if (reg < CONFIG_ADDRESS or nbytes != count * 2
+                or reg + count > CONFIG_ADDRESS + CONFIG_REGS
+                or len(frame) != 9 + nbytes):
+                return exception(2)
+            start = (reg - CONFIG_ADDRESS) * 2
+            self.config[start:start + nbytes] = frame[7:7 + nbytes]
+            self._apply_config(now)
+            return add_crc(frame[:6])
+        if func == 0x18 and len(frame) == 6:
+            self.requests['fifo'] += 1
+            return add_crc(bytes([addr, func]) + self._fifo_response(now))
+        return exception(1)
+
+    # Bus handling
+    def _handle_frame(self, frame):
+        now = time.monotonic()
+        with self.lock:
+            if self.mode == "starting" and now >= self.app_start_time:
+                self.mode = "app"
+            if (len(frame) < 4 or self.silent
+                or crc16(frame[:-2]) != frame[-2] | (frame[-1] << 8)):
+                return None
+            if self.mode == "bootloader":
+                resp = self._handle_bootloader(frame, now)
+            elif self.mode == "app":
+                resp = self._handle_modbus(frame, now)
+            else:
+                resp = None
+            if resp is None:
+                return None
+            if self.drop_responses > 0:
+                self.drop_responses -= 1
+                return None
+            if self.corrupt_responses > 0:
+                self.corrupt_responses -= 1
+                resp = bytearray(resp)
+                resp[len(resp) // 2] ^= 0x10
+            return bytes(resp)
+    def _run(self):
+        fd = self.master_fd
+        while self.running:
+            if not select.select([fd], [], [], 0.1)[0]:
+                continue
+            frame = os.read(fd, 256)
+            # A request ends when the line goes quiet
+            while select.select([fd], [], [], 0.0003)[0]:
+                frame += os.read(fd, 256)
+            resp = self._handle_frame(frame)
+            if resp is not None:
+                os.write(fd, resp)
+    def start(self):
+        self.running = True
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+    def stop(self):
+        self.running = False
+        if self.thread is not None:
+            self.thread.join()
+
+if __name__ == '__main__':
+    import sys
+    sim = HeadSim(sys.argv[1])
+    sim.start()
+    print("INDX head simulator on %s" % (sys.argv[1],))
+    while 1:
+        time.sleep(1.)
