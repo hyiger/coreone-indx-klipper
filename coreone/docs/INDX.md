@@ -20,6 +20,8 @@ way Prusa's firmware does, and the head keeps running its **stock Prusa firmware
 | Nozzle presence | `INDX_HEAD_QUERY_NOZZLE` |
 | Tool changing | `[indx_toolchanger]`: `T0`…`T7`, `P0`, per-tool temperature targets and offsets — see [Tool changing](#tool-changing) |
 | Dock calibration | `INDX_DOCK_CALIBRATE` / `INDX_DOCK_ACCEPT` |
+| Temperature compensation | `[indx_hotend_model]`: corrects the head's nozzle reading for extrusion, fan and heating — see [Hotend temperature model](#hotend-temperature-model) |
+| Thermal runaway check | The same section: a model of the nozzle, fed with the energy the head reports, stops a heater whose reading cannot be right |
 | Head LEDs | `SET_INDX_HEAD_LED` |
 | Faults | Thermal faults shut Klipper down and lock the heater out until acknowledged |
 
@@ -30,12 +32,9 @@ way Prusa's firmware does, and the head keeps running its **stock Prusa firmware
   free before an unknown nozzle is parked in it, tool mapping and spool join, the speed limits of
   stealth mode, anything about the nozzle cleaner and waste bin, and the dialogs — an error here
   ends the command (and with it a print) with a message.
-- **Hotend temperature compensation.** Prusa's firmware runs a thermal model on the *printer*
-  (`indx_hotend_temp_model`) that corrects the head's temperature reading for extrusion rate, fan
-  speed and chamber temperature, and uses the same model as a safety check. Here the compensation
-  sent to the head is always zero (`set_temperature_compensation()` exists for a later port). Expect
-  the reported nozzle temperature to differ from Prusa's firmware while extruding fast or with the
-  fan on.
+- **Parts of the hotend temperature model.** The compensation and the runaway check are ported
+  (below). Not ported: the heater self-test, and the look at the filament named in the G-code file
+  when nothing is known about the filament in a tool.
 - **Accelerometer** stream of the head.
 - The other INDX additions to the printer (per-tool filament sensors, tool-offset sensor). The
   machine differences (motion limits that include the dock area, homing directions) are a matter
@@ -317,6 +316,98 @@ follow Prusa's instructions for the mechanical side.
 - The sequences rely on X/Y not having lost steps since homing. Nothing verifies the position in
   front of a dock.
 
+## Hotend temperature model
+
+The head measures its nozzle without contact, at one spot between heat break and tip. What the
+filament sees differs from that reading, by an amount that depends on how fast filament runs
+through the nozzle, on the print fan and on how fast the nozzle is being heated. Prusa's firmware
+estimates that difference on the *printer* and sends it to the head, which subtracts it from its
+reading and regulates on the result. `[indx_hotend_model]` does the same, with Prusa's formulas and
+numbers (`src/feature/indx_hotend_temp_model/`).
+
+Without this section the compensation is zero and the head regulates on the bare reading. An idle
+nozzle is then several degrees hotter than the same target gives with Prusa's firmware (about 7°C
+at 215°C), so temperatures tuned there do not carry over.
+
+> ⚠ Like everything else here this has only run against a simulated head. The check that the port
+> *calculates* what Prusa's code calculates is thorough (see [Testing](#testing)); whether the
+> inputs it gets on a printer are right is not verified at all.
+
+### How it works
+
+- The model runs ten times a second, on the latest status report of the head. It takes the
+  reading without compensation and its slope, the print fan and the energy counter from that
+  report, and the position of the extruder motor at the instant the report was read.
+- **Extrusion** is what the extruder motor did since the last report. A retraction is not an
+  extrusion, and neither is the way back from one — up to the 27mm after which the filament has
+  left the gears.
+- **The filament** matters through the heat it carries away. With a `[filaments]` section the
+  material loaded in the tool (or, if there is none, the one that was) selects one of Prusa's
+  values; `SET_FILAMENT TYPE=<name> TOOL=<n>` is how the printer learns it.
+- **The chamber** temperature comes from `chamber_sensor`, or is taken to be `chamber_temp`.
+- The result goes to the head whenever it changes (in steps of 0.01°C); the head fades from one
+  value to the next by itself. `sensor_type: indx_head` keeps reporting the corrected temperature,
+  and `indx_head_sensor: nozzle_raw` the bare reading.
+- With `[indx_toolchanger]` the model belongs to the nozzle in the head: it starts over after
+  every pick, and there is no compensation while the head is empty.
+
+**Thermal runaway.** A second model adds up the energy the head reports to have put into its coil
+and what the nozzle should lose to the air, the fan and the filament, and so arrives at a
+temperature of its own. If that is above 200°C and more than 60°C above what the head measures,
+the reading cannot be right — the sensor is stuck, or looks at something that is not the nozzle.
+Then:
+
+1. The heater is turned off at once, and stays off.
+2. The head is asked to check for its nozzle again. A nozzle that fell off looks just like this.
+3. A nozzle that is there, or a head that cannot tell: Klipper shuts down with
+   `INDX hotend thermal runaway`.
+4. No nozzle: that is left to the tool changer, which reports the lost tool and pauses a print. If
+   it has not done so after 12 seconds (or there is no tool changer), Klipper shuts down.
+
+This is in addition to Klipper's own `[verify_heater]` and to the limits of the head itself. A
+model that is *colder* than the reading does nothing: that is not a danger.
+
+### Configuration
+
+```ini
+[indx_hotend_model]
+#extruder: extruder
+#chamber_sensor:          # an object that reports a temperature, e.g. temperature_fan chamber
+#chamber_temp: 25         # without chamber_sensor, or while it has no reading
+#runaway_check: True      # False: compensation only
+```
+
+### Commands
+
+- `INDX_HOTEND_MODEL_STATUS` — the compensation, the modelled and the measured temperature, the
+  filament and the extrusion speed the model works with.
+
+`printer.indx_hotend_model` carries the same (`active`, `tool`, `compensation`, `modelled_temp`,
+`reference_temp`, `feedrate`, `filament`, `heat_capacity`, `chamber_temp`, `runaway_pending`).
+`modelled_temp` next to `reference_temp` in a graph is the way to see how well the model fits a
+printer before trusting its check.
+
+### Where it differs from Prusa's firmware
+
+- **A filament that is not known counts as an average one.** Prusa's firmware calculates without
+  filament in that case. Klipper prints without being told what is loaded, and a model that does
+  not count the heat leaving with the filament takes a fast print for a runaway.
+- The time between two steps is the time between two status reads on the bus, not the time at
+  which the printer got to look at them.
+- A runaway ends in a Klipper shutdown, not in a dialog.
+
+### What to keep in mind
+
+- **The runaway check needs to know the filament about right.** If the printer believes in a
+  filament that takes much less heat than the one that is printed (ABS set, PLA or PVA loaded),
+  a long stretch at the flow limit of the hotend comes close to the threshold. Keep `[filaments]`
+  in step with what is loaded, or leave the material unset.
+- The extruder motor is all the model knows about extrusion. Filament that slips, or a clog, is
+  heat the model expects to leave and that stays: the model runs cold, which is the harmless side.
+- The check takes its time: with a reading that is stuck near room temperature and a heater at full
+  power, the simulated nozzle is at about 210°C when the heater is stopped, and under 300°C if the
+  reading gets stuck while it is hot.
+
 ## Testing
 
 Everything below runs without a printer. See `coreone/test/indx/README.md`.
@@ -326,6 +417,14 @@ Everything below runs without a printer. See `coreone/test/indx/README.md`.
   Modbus server, register structs and FIFO encoder** compiled for the host from a
   Prusa-Firmware-Buddy checkout. This is what guards against a misread protocol and against a
   future Prusa firmware moving registers.
+- `hotend_model_test.py` — the hotend temperature model: the test cases of Prusa's firmware for
+  the thermal model, the terms of the compensation one by one, and the model as it runs in klippy
+  against a calculated nozzle (a print with retractions, fan and fast extrusion; tools and
+  filaments; wrong and unknown filaments; a stuck reading; a nozzle that falls off).
+- `prusa_model_xcheck` — the same model against **Prusa's own code**: the compensation and the
+  thermal model of a Prusa-Firmware-Buddy checkout are compiled for the host and run through some
+  60000 steps of random histories next to the port. The two agree to within what 32 bit floats
+  lose. The filament table and the thresholds are compared with the sources as well.
 - `run_sim_test.py` — klippy and a Linux-process micro-controller against a simulated head:
   start-up through the bootloader, heating and target refresh, fan, nozzle query, LEDs, load cell
   timing over a head clock wrap, taps, injected bus errors, emergency stop, firmware restart, host
@@ -340,7 +439,10 @@ Everything below runs without a printer. See `coreone/test/indx/README.md`.
   parking with return moves, per-tool targets, offsets, the first retraction after a pick, failed
   picks and parks with their retries, restarts with a known, an unknown and a missing nozzle, and
   a lost nozzle. The model of the mechanics is a guess from Prusa's sequences: these tests check
-  the logic, not the numbers.
+  the logic, not the numbers. The hotend model runs along: the compensation that arrives at the
+  head and what the head makes of it, the filament of a tool, the extrusion speed as taken from
+  the simulated motor (and a retraction that is not counted), parking and picking, a nozzle that
+  falls off together with its reading, and a reading that is stuck (shutdown).
 
 ## Not yet verified on hardware
 
@@ -389,8 +491,25 @@ Of the tool changer, nothing is verified but its logic:
 - The coordinates: the default dock positions are only right for a configuration with Prusa's
   origin.
 
+Of the hotend temperature model, only the arithmetic is verified:
+
+- **Whether the head's numbers mean what the model takes them for**: the energy counter (µJ, and
+  that 94% of it reach the nozzle), the slope of the reading, the fan value. They are read from
+  Prusa's sources; the simulated head produces them the way the model expects them.
+- **The fit of the model to a real nozzle.** On the simulated nozzle, which is built from the same
+  constants, model and reading stay within some 15°C of each other. On a printer nothing is known
+  — watch `modelled_temp` against `reference_temp` through heating, a print and cooling before
+  relying on the check, and set `runaway_check: False` if it stops prints.
+- The position of the extruder motor is taken from Klipper's step history at the time of the
+  status read; that this is what Prusa's firmware means by the live position of the motor,
+  pressure advance included, is an assumption.
+- That the head fades between compensations as its sources say (6 seconds), so that a
+  compensation that changes ten times a second does no harm.
+
 Suggested order on a printer: bus only (`INDX_HEAD_STATUS` with the heater section left out),
 temperatures, fan, load cell readings (`LOAD_CELL_DIAGNOSTIC`), `LOAD_CELL_TEST_TAP`, then heating
 with a hand on the power switch. For the tool changer: `INDX_HEAD_QUERY_NOZZLE` with and without
 a nozzle, the lock moves on their own (`FORCE_MOVE STEPPER=extruder`) with the head held into an
-empty dock, dock calibration, `P0` and `T<n>` at reduced `travel_speed` / `dock_speed`.
+empty dock, dock calibration, `P0` and `T<n>` at reduced `travel_speed` / `dock_speed`. For the temperature
+model: first with `runaway_check: False`, and a look at `INDX_HOTEND_MODEL_STATUS` cold, hot,
+while extruding and with the fan on.

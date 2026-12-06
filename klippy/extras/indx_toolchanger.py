@@ -321,8 +321,17 @@ class IndxToolchanger:
             raise self.printer.command_error(
                 "The INDX head holds a nozzle, but it is not known which"
                 " one. Use INDX_SET_TOOL TOOL=<n> to tell.")
+    # What is in the head: (there is a nozzle, its tool if that is known)
+    def get_held_tool(self):
+        has_nozzle = self.verified and (self.tool is not None
+                                        or self.unknown_nozzle)
+        return has_nozzle, self.tool
+    # Something else found that the nozzle is gone
+    def note_lost_tool(self):
+        if self.head.status.get('nozzle_present') == "absent":
+            self._handle_lost_tool(self.reactor.monotonic())
     def _lost_tool_event(self, eventtime):
-        if (self.busy or not self.verified or self.tool is None
+        if (self.busy or not self.get_held_tool()[0]
             or self.head.state != "ready"
             or self.head.status.get('nozzle_present') != "absent"):
             self.lost_count = 0
@@ -332,22 +341,25 @@ class IndxToolchanger:
             self.reactor.register_callback(self._handle_lost_tool)
         return eventtime + LOST_TOOL_CHECK_TIME
     def _handle_lost_tool(self, eventtime):
-        tool = self.tool
-        if self.busy or tool is None:
+        held = self.get_held_tool()
+        if self.busy or not held[0]:
             return
         # Stop heating at once - the rest has to wait for the g-code
         # that is running
         self.heater.set_temp(0.)
         self.head.set_heater_inhibit("There is no nozzle in the INDX head")
         with self.gcode.get_mutex():
-            if self.busy or self.tool != tool or self.printer.is_shutdown():
+            if (self.busy or self.get_held_tool() != held
+                or self.printer.is_shutdown()):
                 return
             try:
                 self._set_tool(None)
             except self.printer.command_error as e:
                 logging.exception("%s: lost tool", self.name)
             self.gcode.respond_raw(
-                "!! The INDX head lost its nozzle (tool %d)" % (tool,))
+                "!! The INDX head lost its nozzle (%s)"
+                % ("it was not known which one" if held[1] is None
+                   else "tool %d" % (held[1],),))
             print_stats = self.printer.lookup_object('print_stats', None)
             pause_resume = self.printer.lookup_object('pause_resume', None)
             if (pause_resume is not None and print_stats is not None

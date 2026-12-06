@@ -8,7 +8,7 @@
 #   run_toolchanger_test.py --mcu out/klipper.elf --gpio-sim gpio_sim.so
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import argparse, json, os, subprocess, sys, tempfile, time
+import argparse, json, os, subprocess, sys, tempfile, threading, time
 
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TEST_DIR)
@@ -51,12 +51,36 @@ class Tests:
                   " stop with 'Stepper too far in past' on a busy machine")
         self.session = Session(
             args, workdir, bus_path, cfg_name="sim_toolchanger.cfg",
-            cfg_values={"STATE_FILE": self.state_file},
+            cfg_values={"STATE_FILE": self.state_file,
+                        "VARS_FILE": os.path.join(workdir, "variables.cfg")},
             mcu_env={"LD_PRELOAD": args.gpio_sim,
                      "GPIO_SIM_STATE": gpio_state}, mcu_args=mcu_args)
         self.z_origin = 0.
     def changer(self):
         return self.session.api.query("indx_toolchanger")
+    def model(self):
+        return self.session.api.query("indx_hotend_model")
+    # The compensation that an idle nozzle is to get
+    def idle_compensation(self):
+        raw = self.session.api.query("indx_head")['nozzle_temp_raw']
+        return 0.15 * (raw - 25.) * (-11. * 1.7 / 160. - 0.12)
+    # Run a script and return the feedrates that the model saw meanwhile
+    def watch_feedrate(self, script, timeout=30.):
+        api = self.session.api
+        feedrates = []
+        done = threading.Event()
+        def watch():
+            while not done.is_set():
+                feedrates.append(self.model()['feedrate'])
+                time.sleep(0.010)
+        thread = threading.Thread(target=watch)
+        thread.start()
+        try:
+            api.gcode_ok(script, timeout)
+        finally:
+            done.set()
+            thread.join()
+        return feedrates
     def wait_checked(self):
         wait_for(lambda: self.changer()['state'] != "unchecked", 5.,
                  "the check of the head")
@@ -336,6 +360,74 @@ class Tests:
         self.take_events()
         self.check_clean()
 
+    def test_hotend_model(self):
+        api, sim = self.session.api, self.sim
+        check(self.changer()['tool'] == 1, "no tool")
+        wait_for(lambda: self.model()['active'], 2., "the model")
+        status = self.model()
+        check(status['tool'] == 1 and status['filament'] is None
+              and status['heat_capacity'] == 5.8, "model %s" % (status,))
+        api.gcode_ok("SET_FILAMENT TYPE=PETG-CF TOOL=1")
+        wait_for(lambda: self.model()['heat_capacity'] == 4.3, 1.,
+                 "the filament of the tool")
+        check(self.model()['filament'] == "PETG", "the name of the filament")
+        # A hot nozzle that does nothing: its reading is too low
+        api.gcode_ok("M109 S215", 60.)
+        wait_for(lambda: abs(self.model()['compensation']
+                             - self.idle_compensation()) < 0.1, 5.,
+                 "the compensation of an idle nozzle")
+        check(self.idle_compensation() < -5., "the compensation is small")
+        wait_for(lambda: abs(sim.target_compensation
+                             - self.model()['compensation']) < 0.05, 1.,
+                 "the compensation at the head")
+        def corrected():
+            head = api.query("indx_head")
+            return (abs(head['nozzle_temp'] - head['nozzle_temp_raw']
+                        + self.idle_compensation()) < 0.3
+                    and abs(api.query("extruder")['temperature']
+                            - head['nozzle_temp']) < 1.
+                    and abs(head['nozzle_temp'] - 215.) < 2.)
+        wait_for(corrected, 40., "the head to regulate on the corrected"
+                 " temperature")
+        status = self.model()
+        check(abs(status['modelled_temp'] - status['reference_temp']) < 20.,
+              "the model is off: %s" % (status,))
+        pos = api.output_pos()
+        api.gcode_ok("INDX_HOTEND_MODEL_STATUS")
+        out = api.output_since(pos)
+        check("compensation -" in out and "PETG" in out,
+              "status report '%s'" % (out,))
+        # Extrusion is seen - but not the way back from a retraction
+        api.gcode_ok("G92 E0")
+        sim.feedrate, sim.heat_capacity = 10., 4.3
+        feedrates = self.watch_feedrate("G1 E40 F600\nM400")
+        sim.feedrate = 0.
+        check(abs(max(feedrates) - 10.) < 0.2,
+              "feedrate of %.2f seen" % (max(feedrates),))
+        api.gcode_ok("G4 P1000\nM400")
+        feedrates = self.watch_feedrate(
+            "G1 E39 F1800\nG4 P300\nG1 E40 F1800\nG4 P300\nM400")
+        check(max(feedrates) < 0.01,
+              "a retraction was taken for an extrusion of %.2f mm/s"
+              % (max(feedrates),))
+        # No nozzle, no compensation
+        api.gcode_ok("P0", 60.)
+        wait_for(lambda: not self.model()['active'], 1., "the model to stop")
+        wait_for(lambda: sim.target_compensation == 0., 1.,
+                 "the compensation to be taken back")
+        check(self.model()['compensation'] == 0., "compensation")
+        api.gcode_ok("T1", 60.)
+        wait_for(lambda: self.model()['active']
+                 and self.model()['tool'] == 1, 2., "the model to start")
+        wait_for(lambda: abs(self.model()['compensation']
+                             - self.idle_compensation()) < 0.2, 5.,
+                 "the compensation of the nozzle that was picked")
+        api.gcode_ok("M104 S0")
+        check(self.session.state()[0] == "ready"
+              and not self.model()['runaway_pending'], "a runaway")
+        self.take_events()
+        self.check_clean()
+
     def test_lost_tool(self):
         api, machine, sim = self.session.api, self.machine, self.sim
         check(self.changer()['tool'] == 1, "no tool")
@@ -349,11 +441,49 @@ class Tests:
         self.gcode_error("M104 S200", "no nozzle")
         check(self.stored_state()['tool'] is None, "stored state")
 
+    def test_runaway(self):
+        api, machine, sim = self.session.api, self.machine, self.sim
+        # The nozzle falls off, and with it the reading: that is found
+        # sooner than by the look for a lost tool, and it is no reason to
+        # stop the printer
+        api.gcode_ok("T0", 60.)
+        api.gcode_ok("M109 S215", 60.)
+        pos = api.output_pos()
+        sim.stuck_temp = 40.
+        machine.remove_nozzle()
+        start = time.monotonic()
+        wait_for(lambda: self.changer()['tool'] == -1, 4.,
+                 "the nozzle to be found missing")
+        took = time.monotonic() - start
+        check(took < 4. and sim.target == 0,
+              "the heater is on (%d)" % (sim.target,))
+        check("lost its nozzle (tool 0)" in api.output_since(pos),
+              "no report")
+        wait_for(lambda: not self.model()['runaway_pending'], 1.,
+                 "the runaway to be dropped")
+        check(self.session.state()[0] == "ready", "klippy stopped")
+        self.gcode_error("M104 S200", "no nozzle")
+        check(sim.temp < 300., "the nozzle got %.0fC hot" % (sim.temp,))
+        sim.stuck_temp = None
+        # A reading that no longer follows a nozzle that is there
+        api.gcode_ok("T7", 60.)
+        api.gcode_ok("M109 S215", 60.)
+        check(self.session.state()[0] == "ready", "klippy stopped")
+        sim.stuck_temp = 150.
+        msg = wait_for(
+            lambda: self.session.state()[0] == "shutdown"
+            and self.session.state()[1], 5., "a shutdown")
+        check("thermal runaway" in msg, "reason: %s" % (msg,))
+        wait_for(lambda: sim.target == 0, 1., "the heater to be turned off")
+        check(sim.temp < 300., "the nozzle got %.0fC hot" % (sim.temp,))
+        sim.stuck_temp = None
+
     def run(self):
         tests = [self.test_startup, self.test_calibration,
                  self.test_tool_change, self.test_fresh_lock,
                  self.test_offsets, self.test_retries, self.test_restart,
-                 self.test_lost_tool]
+                 self.test_hotend_model, self.test_lost_tool,
+                 self.test_runaway]
         failed = 0
         try:
             self.session.start()

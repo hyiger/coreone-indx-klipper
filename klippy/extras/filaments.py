@@ -270,6 +270,11 @@ class Filaments:
                 p.update(self.overrides[key])
         return p
 
+    def base_preset(self, name):
+        """The preset a material name takes its parameters from, None if there is none."""
+        _, base = self._normalise(name)
+        return base if base in PRESETS else None
+
     def known(self, name):
         _, base = self._normalise(name)
         return base is not None or name in self.overrides

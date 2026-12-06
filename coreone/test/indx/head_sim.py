@@ -8,7 +8,7 @@
 # micro-controller and host code without hardware - see run_sim_test.py.
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import hashlib, os, pty, random, select, struct, threading, time, tty
+import hashlib, math, os, pty, random, select, struct, threading, time, tty
 
 BL_PROTOCOL_VERSION = 0x0302
 BL_DEFAULT_ADDRESS = 0x00
@@ -21,6 +21,9 @@ FIFO_MAX_REGS = 31
 LOADCELL_PERIOD_US = 1e6 / 366.
 LOADCELL_QUEUE = 32
 MAX_TARGET = 300
+HEATER_POWER = 60.
+# The head fades from one temperature compensation to the next
+COMPENSATION_FADE_TIME = 6.
 
 FAULT_NOZZLE_MAX_TEMP = 1 << 3
 FAULT_WATCHDOG_RESET = 1 << 8
@@ -67,6 +70,9 @@ class HeadSim:
         self.force_counts = 0
         self.nozzle = True
         self.ambient = 25.
+        self.feedrate = 0.          # filament through the nozzle (mm/s)
+        self.heat_capacity = 6.1    # ... and the heat it takes (J/K/m)
+        self.stuck_temp = None      # a reading that left the nozzle alone
         # Test observations
         self.requests = {'status': 0, 'config': 0, 'fifo': 0, 'bootloader': 0}
         self.config_log = []
@@ -95,7 +101,10 @@ class HeadSim:
         self.heater_pwm = 0
         self.energy_uj = 0.
         self.temp = self.ambient
+        self.compensation = self.target_compensation = 0.
         self.last_thermal_time = time.monotonic()
+        self.last_reading = None
+        self.last_reading_time = 0.
     # Test controls
     def reset(self, fault=FAULT_PIN_RESET):
         with self.lock:
@@ -114,20 +123,31 @@ class HeadSim:
             now = time.monotonic()
         return int((now - self.start_time) * 1e6 * self.clock_scale
                    + self.clock_offset_us)
-    # Thermal model: fast induction heating, slow cooling
+    # Thermal model: a nozzle as klippy/extras/indx_hotend_model.py
+    # expects one (induction heating, losses to the air, the print fan
+    # and the filament), regulated on the compensated reading
+    def reading(self):
+        return self.temp if self.stuck_temp is None else self.stuck_temp
     def _update_thermal(self, now):
-        dt = now - self.last_thermal_time
+        total = now - self.last_thermal_time
         self.last_thermal_time = now
-        if dt <= 0.:
-            return
-        pwm = 0
-        if self.mode == "app" and self.target > 0:
-            error = self.target - self.temp
-            pwm = int(max(0., min(255., error * 40.)))
-        self.heater_pwm = pwm
-        power = 60. * pwm / 255.
-        self.energy_uj += power * dt * 1e6
-        self.temp += (power * 0.5 - (self.temp - self.ambient) * 0.02) * dt
+        while total > 0.:
+            dt = min(total, 0.020)
+            total -= dt
+            fade = math.exp(-dt / COMPENSATION_FADE_TIME)
+            self.compensation = (self.compensation * fade
+                                 + self.target_compensation * (1. - fade))
+            pwm = 0
+            if self.mode == "app" and self.target > 0:
+                error = self.target - (self.reading() - self.compensation)
+                pwm = int(max(0., min(255., error * 40.)))
+            self.heater_pwm = pwm
+            power = HEATER_POWER * pwm / 255.
+            self.energy_uj += power * dt * 1e6
+            conductivity = (1. / 30. + math.sqrt(self.fan_pwm / 255.) / 145.
+                            + self.heat_capacity * self.feedrate * 0.001)
+            self.temp += ((power * 0.94 - conductivity
+                           * (self.temp - self.ambient)) / 1.68 * dt)
     # Load cell sampling
     def _update_loadcell(self, now_us):
         if self.loadcell_next_us is None:
@@ -190,7 +210,17 @@ class HeadSim:
         self._update_thermal(now)
         clock = self.clock_us(now) & 0xffffffff
         temps_valid = now > self.app_start_time + 0.3
-        nozzle_c100 = int(self.temp * 100.) if temps_valid else 2500
+        raw_c100 = nozzle_c100 = 2500
+        rate_c100 = 0
+        if temps_valid:
+            reading = self.reading()
+            raw_c100 = int(reading * 100.)
+            nozzle_c100 = raw_c100 - int(self.compensation * 100.)
+            if self.last_reading is not None and now > self.last_reading_time:
+                rate = ((reading - self.last_reading)
+                        / (now - self.last_reading_time))
+                rate_c100 = int(max(-100., min(100., rate)) * 100.)
+            self.last_reading, self.last_reading_time = reading, now
         nozzle_present = 0
         if now > self.nozzle_token_time + 0.15:
             nozzle_present = 1 if self.nozzle else 2
@@ -198,7 +228,7 @@ class HeadSim:
         hb_pwm = 255 if (self.target or self.temp > 50.) else 0
         return struct.pack(
             ">HhhhHHHhhhHHHHHHHHHHHHHHhH",
-            self.faults, nozzle_c100, nozzle_c100, 0, self.heater_pwm,
+            self.faults, raw_c100, nozzle_c100, rate_c100, self.heater_pwm,
             int(self.energy_uj) & 0xffff, (int(self.energy_uj) >> 16) & 0xffff,
             int(self.ambient * 100.), 38, 41,
             fan_rpm, self.fan_pwm, 3 if self.fan_pwm else 0, 1,
@@ -217,6 +247,7 @@ class HeadSim:
         self._update_thermal(now)
         self.target = min(target, MAX_TARGET)
         self.fan_pwm = fan
+        self.target_compensation = compensation * .01
         if token != self.nozzle_token:
             self.nozzle_token = token
             self.nozzle_token_time = now

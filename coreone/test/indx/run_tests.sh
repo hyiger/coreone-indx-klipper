@@ -3,7 +3,7 @@
 #
 #   run_tests.sh [--sim] [--prusa /path/to/Prusa-Firmware-Buddy]
 #
-#   (always)   unit test of src/indx_proto.c
+#   (always)   unit tests of src/indx_proto.c and of the hotend model
 #   --prusa    check the protocol code against the Prusa firmware sources
 #   --sim      build a Linux-process micro-controller and run klippy and
 #              that micro-controller against a simulated head, and then
@@ -29,6 +29,9 @@ done
 WORK_DIR="$(mktemp -d -t indx_test.XXXXXX)"
 trap 'rm -rf "$WORK_DIR"' EXIT
 
+echo "=== hotend model unit test"
+"$PYTHON" "$TEST_DIR/hotend_model_test.py"
+
 echo "=== indx_proto unit test"
 gcc -Wall -Werror -g -fsanitize=address,undefined -I"$REPO_DIR/src" \
     "$TEST_DIR/indx_proto_test.c" "$REPO_DIR/src/indx_proto.c" \
@@ -39,6 +42,8 @@ if [ -n "$PRUSA_DIR" ]; then
     echo "=== check against the Prusa firmware sources"
     mkdir "$WORK_DIR/xcheck"
     "$PYTHON" "$TEST_DIR/prusa_xcheck.py" "$PRUSA_DIR" \
+        --workdir "$WORK_DIR/xcheck"
+    "$PYTHON" "$TEST_DIR/prusa_model_xcheck.py" "$PRUSA_DIR" \
         --workdir "$WORK_DIR/xcheck"
 fi
 
@@ -68,13 +73,15 @@ CFG
         -d "$SIM_DIR/out/klipper.dict" -l "$SIM_DIR/batch.log" \
         || { tail -n 30 "$SIM_DIR/batch.log"; exit 1; }
     sed -e "s|@MCU_SERIAL@|/tmp/none|" -e "s|@STATE_FILE@|/tmp/none|" \
+        -e "s|@VARS_FILE@|$SIM_DIR/batch_variables.cfg|" \
         "$TEST_DIR/sim_toolchanger.cfg" > "$SIM_DIR/batch_tc.cfg"
     printf '%s\n' "dock0_position: 2.3, -29.2" "dock1_position: 37, -28.5" \
         >> "$SIM_DIR/batch_tc.cfg"
     printf '%s\n' "G28" "M104 T0 S200" "T0" "G1 X100 Y100 Z5 F6000" \
         "G1 E-1 F1800" "T1" "M109 S210" "INDX_TOOLCHANGER_STATUS" \
         "SET_INDX_TOOL_OFFSET TOOL=0 Z=0.1" "T0 S1 L0 D0" "P0" \
-        "TURN_OFF_HEATERS" > "$SIM_DIR/batch_tc.gcode"
+        "TURN_OFF_HEATERS" "INDX_HOTEND_MODEL_STATUS" \
+        > "$SIM_DIR/batch_tc.gcode"
     "$PYTHON" "$REPO_DIR/klippy/klippy.py" "$SIM_DIR/batch_tc.cfg" \
         -i "$SIM_DIR/batch_tc.gcode" -o "$SIM_DIR/batch_tc.serial" \
         -d "$SIM_DIR/out/klipper.dict" -l "$SIM_DIR/batch_tc.log" \

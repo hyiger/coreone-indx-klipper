@@ -940,6 +940,26 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   step/dir/end stop lines, hard stops, and a clock that ignores time the process was descheduled;
   `machine_sim.py`: docks, lock, nozzles, and a record of every move that would have been a crash). The
   mechanics model is a guess from Prusa's sequences - see `coreone/docs/INDX.md`. — 2026-12-06
+- **INDX hotend temperature compensation and thermal model, ⚠ NOT RUN ON HARDWARE (host-side, no reflash).**
+  New host module `klippy/extras/indx_hotend_model.py` (`[indx_hotend_model]`), a port of Prusa's
+  `src/feature/indx_hotend_temp_model/`: on every status report of the head it estimates how far the head's
+  contact-less nozzle reading is from the melt (extrusion speed from the extruder motor's step history with
+  retractions left out, print fan, heating slope, chamber temperature, the heat capacity of the filament from
+  `[filaments]`) and sends that to the head, which regulates on the corrected reading. Without the section
+  the compensation stays zero, as before. A second model integrates the energy the head reports against the
+  expected losses; if it ends up above 200°C and 60°C above the reading the heater is stopped, the nozzle is
+  checked, and Klipper shuts down - unless the nozzle fell off, which is handed to the tool changer
+  (`runaway_check: False` leaves only the compensation). One deliberate difference: a filament that is not
+  known counts as an average one, where Prusa calculates without filament - Klipper prints without knowing
+  what is loaded, and that would read as a runaway. `indx_head.py` reports the slope of the nozzle reading
+  and the time of each status read, only sends a compensation that changed, and `query_nozzle()` accepts
+  the answer to a later request; `indx_toolchanger.py` gains `get_held_tool()` / `note_lost_tool()` and its
+  lost-nozzle handling now covers a nozzle of unknown identity; `filaments.py` gains `base_preset()`.
+  `INDX_HOTEND_MODEL_STATUS` and `printer.indx_hotend_model` report the model. Tests:
+  `hotend_model_test.py` (Prusa's test cases of the thermal model, and the model run as in klippy),
+  `prusa_model_xcheck` (Prusa's own compensation and thermal model compiled for the host and compared with
+  the port step by step over random histories), and new scenarios in `run_toolchanger_test.py`, for which
+  `head_sim.py` got a nozzle with the thermal properties the model assumes. — 2026-12-06
 
 ## Printing / SD card
 - **Paused-job SD guard** — loading a new print file over a **paused** job is now refused on both

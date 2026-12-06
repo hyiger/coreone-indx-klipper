@@ -733,9 +733,12 @@ class IndxHead:
             apply(curtime)
         else:
             self.reactor.register_callback(apply, curtime + delay)
+    # What the head is to subtract from its nozzle temperature reading
     def set_temperature_compensation(self, degrees):
-        self.cfg_compensation = int(max(-327., min(327., degrees)) * 100.)
-        self._update_config()
+        compensation = int(max(-327., min(327., degrees)) * 100.)
+        if compensation != self.cfg_compensation:
+            self.cfg_compensation = compensation
+            self._update_config()
 
     # Status reports
     def _handle_status(self, params):
@@ -770,8 +773,9 @@ class IndxHead:
         faults = fields['fault_status']
         temps_valid = bool(fields['temps_valid'])
         status = {
+            'read_time': read_time,
             'nozzle_temp': None, 'nozzle_temp_raw': None,
-            'ambient_temp': None,
+            'nozzle_temp_rate': None, 'ambient_temp': None,
             'board_temp': float(fields['board_temp']),
             'mcu_temp': float(fields['mcu_temp']),
             'heater_power': fields['heater_pwm'] / 255.,
@@ -794,6 +798,7 @@ class IndxHead:
             status['nozzle_temp'] = fields['nozzle_temp_c100'] * .01
             status['nozzle_temp_raw'] = (
                 fields['nozzle_temp_uncompensated_c100'] * .01)
+            status['nozzle_temp_rate'] = fields['nozzle_temp_rate_c100'] * .01
             status['ambient_temp'] = fields['ambient_temp_c100'] * .01
         self.status = status
         self.status_count += 1
@@ -849,7 +854,10 @@ class IndxHead:
         endtime = self.reactor.monotonic() + timeout
         while 1:
             status = self.status
-            if (status.get('nozzle_token') == token
+            # (the result for a later request is just as good)
+            acked = status.get('nozzle_token')
+            if (acked and ((acked - token) % 0xffff
+                           <= (self.cfg_token - token) % 0xffff)
                 and status.get('nozzle_present') != "unknown"):
                 return status['nozzle_present'] == "present"
             if self.is_shutdown or self.reactor.monotonic() > endtime:
