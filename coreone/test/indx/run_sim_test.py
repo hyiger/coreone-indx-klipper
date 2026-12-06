@@ -520,6 +520,49 @@ class Tests:
         check("200.0g" in s.api.output_since(pos),
               "load cell after restart: %s" % (s.api.output_since(pos),))
 
+    def test_host_gone(self):
+        # The host disappears without a word while the head idles.  The
+        # mcu must keep the head's firmware running, yet stop sending
+        # reports: a stream of them can stall the handshake of the next
+        # host session (the host takes one for the acknowledgment of its
+        # first message).
+        sim, s = self.sim, self.session
+        s.api.gcode_ok("SET_HEATER_TEMPERATURE HEATER=nozzle TARGET=0")
+        self.wait_target(0)
+        starts = sim.app_starts
+        s.api.close()
+        s.api = None
+        s.klippy.kill()
+        s.klippy.wait()
+        s.klippy = None
+        fd = os.open(s.mcu_serial, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+        def listen(duration):
+            count = 0
+            endtime = time.monotonic() + duration
+            while time.monotonic() < endtime:
+                try:
+                    count += len(os.read(fd, 4096))
+                except BlockingIOError:
+                    time.sleep(0.005)
+            return count
+        try:
+            check(listen(0.3) > 0, "the mcu still reports at first")
+            listen(1.2)
+            polls = sim.requests["fifo"]
+            count = listen(0.5)
+            check(count == 0, "mcu sent %d bytes to no one" % (count,))
+        finally:
+            os.close(fd)
+        check(sim.requests["fifo"] - polls > 100,
+              "the head is still polled")
+        s.start_klippy()
+        s.wait_state("ready")
+        check(sim.mode == "app" and sim.app_starts == starts,
+              "head firmware was kept running")
+        check(self.head()["state"] == "ready", "head ready for the new host")
+        s.api.gcode_ok("SET_HEATER_TEMPERATURE HEATER=nozzle TARGET=150")
+        self.wait_target(150)
+
     def test_host_stall(self):
         # The host stops while heating: the mcu must turn the heater off
         sim, s = self.sim, self.session
@@ -648,7 +691,8 @@ class Tests:
             self.test_startup, self.test_temperatures, self.test_heating,
             self.test_fan, self.test_nozzle_and_leds, self.test_loadcell,
             self.test_tap, self.test_bus_errors, self.test_emergency_stop,
-            self.test_restart, self.test_host_restart, self.test_host_stall,
+            self.test_restart, self.test_host_restart, self.test_host_gone,
+            self.test_host_stall,
             self.test_comm_loss, self.test_head_watchdog,
             self.test_undeliverable,
             self.test_thermal_fault]

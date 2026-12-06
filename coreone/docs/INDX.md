@@ -55,6 +55,12 @@ One request is on the bus at a time. Load cell samples are fetched with a FIFO r
 0x18); the status registers (0x8060, every 100ms) and the config registers (0xE000, on change and
 once a second) are interleaved, each followed by a FIFO read.
 
+The micro-controller only reports to a host that listens. The host tells so four times a second;
+after a second without that (or when the host announces a restart) the head is still polled, but no
+status or load cell data is sent. A micro-controller that kept sending while Klipper reconnects
+(`RESTART`, or a restarted Klipper service) could stall the connection: the host takes such a
+report for the acknowledgment of its first message, about one time in sixteen.
+
 ### Safety
 
 The head's heater has no pin on the xBuddy, so Klipper's usual heater protections are rebuilt
@@ -158,8 +164,8 @@ Everything below runs without a printer. See `coreone/test/indx/README.md`.
 - `run_sim_test.py` — klippy and a Linux-process micro-controller against a simulated head:
   start-up through the bootloader, heating and target refresh, fan, nozzle query, LEDs, load cell
   timing over a head clock wrap, taps, injected bus errors, emergency stop, firmware restart, host
-  and host restart, host stall while heating, head going silent while heating, the head's bus
-  watchdog, requests of one kind failing while others work, thermal fault and lock-out.
+  restart, a host that vanishes, host stall while heating, head going silent while heating, the
+  head's bus watchdog, requests of one kind failing while others work, thermal fault and lock-out.
 
 ## Not yet verified on hardware
 

@@ -57,6 +57,9 @@ struct indx_head {
     // write of a zero target has been confirmed since)
     uint8_t hot, write_hot;
     uint8_t reset_asserted, safe_acked;
+    // Set while the host is known to listen (see indx_head_keepalive)
+    uint8_t report;
+    uint32_t report_deadline;
     struct gpio_out reset_pin;
     uint32_t timeouts, bad_frames, exceptions;
     struct trigger_analog *ta;
@@ -211,7 +214,7 @@ indx_head_handle_fifo(struct indx_head *ih, uint8_t oid, const uint8_t *rx
         if (msg.type != INDX_MSG_LOADCELL)
             continue;
         trigger_analog_update(ih->ta, msg.v1);
-        if (ih->flags & IF_STREAM)
+        if (ih->flags & IF_STREAM && ih->report)
             indx_head_add_sample(ih, oid, msg.v0, msg.v1);
     }
     return ret < 0 ? ret : regs;
@@ -279,9 +282,12 @@ indx_head_handle_response(struct indx_head *ih, uint8_t oid, uint32_t now
         if (ih->write_seq == ih->config_seq)
             // The request to clear faults must only be delivered once
             memset(&ih->config[INDX_CFG_CLEAR_FAULTS * 2], 0, 2);
-        sendf("indx_head_config_ack oid=%c seq=%c", oid, ih->write_seq);
+        if (ih->report)
+            sendf("indx_head_config_ack oid=%c seq=%c", oid, ih->write_seq);
     } else if (req == IR_STATUS) {
         ih->next_status = ih->start_time + ih->status_ticks;
+        if (!ih->report)
+            return;
         // The status does not fit in one message - send it in two halves
         sendf("indx_head_status oid=%c clock=%u offset=%c data=%*s"
               , oid, sent_time, 0, STATUS_SIZE / 2, &rx[3]);
@@ -301,6 +307,10 @@ indx_head_poll(struct indx_head *ih, uint8_t oid)
     if ((flags & (IF_HEATING | IF_SAFE)) == IF_HEATING
         && !timer_is_before(now, ih->heat_deadline))
         shutdown("Missed scheduling of next INDX head update");
+    if (ih->report && !timer_is_before(now, ih->report_deadline))
+        // The host no longer listens.  The head is still polled (it
+        // would restart otherwise), but nothing is reported.
+        ih->report = 0;
 
     if (ih->state == IS_WAIT) {
         const uint8_t *rx;
@@ -479,6 +489,21 @@ command_indx_head_set_config(uint32_t *args)
 }
 DECL_COMMAND(command_indx_head_set_config
              , "indx_head_set_config oid=%c seq=%c refresh=%c data=%*s");
+
+// The host tells that it is listening: status reports, config
+// acknowledgments and load cell samples are only sent to it for
+// "report_ticks" from now on (zero ends them right away).  Reports that
+// arrive unasked while a host connects can stall its handshake.
+void
+command_indx_head_keepalive(uint32_t *args)
+{
+    struct indx_head *ih = oid_lookup(args[0], command_config_indx_head);
+    uint32_t report_ticks = args[1];
+    ih->report_deadline = timer_read_time() + report_ticks;
+    ih->report = !!report_ticks;
+}
+DECL_COMMAND(command_indx_head_keepalive
+             , "indx_head_keepalive oid=%c report_ticks=%u");
 
 // Start (or stop) forwarding load cell samples to the host
 void

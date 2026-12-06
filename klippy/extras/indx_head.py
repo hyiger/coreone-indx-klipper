@@ -63,6 +63,9 @@ LOADCELL_UPDATE_INTERVAL = 0.10
 # Resend a heater target this often (the mcu turns the heater off if it
 # is not refreshed within heaters.MAX_HEAT_TIME)
 HEATER_REFRESH_TIME = 0.25 * heaters.MAX_HEAT_TIME
+# The mcu only reports to a host that keeps telling that it listens
+KEEPALIVE_TIME = 0.250
+REPORT_TIME = 1.0
 
 # Check if config sequence number "seq" is at or past "want" (they wrap)
 def seq_reached(seq, want):
@@ -354,6 +357,7 @@ class IndxHead:
         self.acked_seq = None
         self.last_refresh_time = 0.
         self.clear_faults_seq = None
+        self.keepalive_cmd = self.keepalive_timer = None
         # State
         self.state = "startup"
         self.is_shutdown = False
@@ -420,6 +424,8 @@ class IndxHead:
         self.set_config_cmd = mcu.lookup_command(
             "indx_head_set_config oid=%c seq=%c refresh=%c data=%*s",
             cq=self.cmd_queue)
+        self.keepalive_cmd = mcu.lookup_command(
+            "indx_head_keepalive oid=%c report_ticks=%u", cq=self.cmd_queue)
         self.stats_cmd = mcu.lookup_query_command(
             "query_indx_head_stats oid=%c",
             "indx_head_stats oid=%c timeouts=%u bad_frames=%u exceptions=%u",
@@ -569,8 +575,19 @@ class IndxHead:
         if not body or body[0] != 1:
             raise self.printer.command_error(
                 "the bootloader refused to start the firmware")
+    def _keepalive_event(self, eventtime):
+        if self.is_shutdown or self.keepalive_timer is None:
+            return self.reactor.NEVER
+        self.keepalive_cmd.send(
+            [self.oid, self.mcu.seconds_to_clock(REPORT_TIME)])
+        return eventtime + KEEPALIVE_TIME
     def _start_polling(self):
         s2c = self.mcu.seconds_to_clock
+        self.keepalive_cmd.send([self.oid, s2c(REPORT_TIME)])
+        if self.keepalive_timer is None and not self.mcu.is_fileoutput():
+            self.keepalive_timer = self.reactor.register_timer(
+                self._keepalive_event,
+                self.reactor.monotonic() + KEEPALIVE_TIME)
         self.query_cmd.send([
             self.oid, s2c(self.tick_interval), s2c(self.poll_interval),
             s2c(self.status_interval), s2c(self.response_timeout),
@@ -630,6 +647,12 @@ class IndxHead:
     def _handle_request_restart(self, print_time):
         if self.state == "ready":
             self.note_heater_target(0.)
+        # A mcu that is not reset keeps polling the head.  It must not
+        # send reports while the next host session connects.
+        if self.keepalive_timer is not None and not self.is_shutdown:
+            self.reactor.unregister_timer(self.keepalive_timer)
+            self.keepalive_timer = None
+            self.keepalive_cmd.send([self.oid, 0])
 
     # Config registers
     def _send_config(self, refresh=False):
