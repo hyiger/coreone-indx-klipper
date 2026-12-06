@@ -368,6 +368,7 @@ class IndxHead:
         self.known_faults = 0
         self.reported_faults = 0
         self.fault_lockout = False
+        self.heater_inhibit = None
         self.boot_info = {}
         self.temp_sensors = []
         self.heater = None
@@ -495,6 +496,8 @@ class IndxHead:
                 if self.state != "ready":
                     raise self.printer.command_error(
                         "The INDX head is not ready")
+                if self.heater_inhibit is not None:
+                    raise self.printer.command_error(self.heater_inhibit)
             orig_set_temp(degrees)
         heater.set_temp = set_temp
         # The head does its own regulation (no PID_CALIBRATE)
@@ -704,7 +707,8 @@ class IndxHead:
     # returns the current heater power
     def note_heater_target(self, target_temp):
         target = int(max(0., min(MAX_TARGET_TEMP, target_temp)) + .5)
-        if self.state != "ready" or self.fault_lockout:
+        if (self.state != "ready" or self.fault_lockout
+            or self.heater_inhibit is not None):
             target = 0
         if not self.is_shutdown and self.state != "startup":
             with self.lock:
@@ -714,6 +718,9 @@ class IndxHead:
                     self.cfg_target = target
                     self._send_config(refresh=True)
         return self.status.get('heater_power', 0.)
+    # Keep the heater off, for a reason to tell the user (None: heat)
+    def set_heater_inhibit(self, reason):
+        self.heater_inhibit = reason
     def set_print_fan(self, print_time, value):
         pwm = int(max(0., min(1., value)) * 255. + .5)
         def apply(eventtime):

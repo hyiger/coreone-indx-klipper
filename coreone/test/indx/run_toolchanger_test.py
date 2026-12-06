@@ -1,0 +1,405 @@
+#!/usr/bin/env python3
+# Run the Klipper INDX tool changer against a simulated machine
+#
+# As run_sim_test.py, but with a printer: the micro-controller gets the
+# motors and end stops of gpio_sim.c (built as a shared object and
+# preloaded), and machine_sim.py looks after docks and nozzles.
+#
+#   run_toolchanger_test.py --mcu out/klipper.elf --gpio-sim gpio_sim.so
+#
+# This file may be distributed under the terms of the GNU GPLv3 license.
+import argparse, json, os, subprocess, sys, tempfile, time
+
+TEST_DIR = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, TEST_DIR)
+import head_sim, machine_sim
+from run_sim_test import Session, TestFailure, check, wait_for
+
+# How far each dock is from where it is expected - the third one too
+# far to be accepted
+DOCK_ERRORS = [(0.4, -0.3), (-0.5, 0.6), (1.6, 0.), (0., 0.), (0.2, 0.2),
+               (-0.2, -0.4), (0.6, 0.1), (-0.3, 0.2)]
+CALIBRATED_DOCKS = (0, 1, 7)
+SAFE_Y_OFFSET = 28.6
+
+def near(a, b, tolerance):
+    return all([abs(x - y) <= tolerance for x, y in zip(a, b)])
+
+class Tests:
+    def __init__(self, args, workdir):
+        self.args = args
+        bus_path = os.path.join(workdir, "puppybus")
+        self.sim = head_sim.HeadSim(bus_path)
+        self.sim.nozzle = False
+        self.sim.start()
+        gpio_state = os.path.join(workdir, "gpio_state")
+        self.machine = machine_sim.MachineSim(gpio_state, self.sim,
+                                              DOCK_ERRORS)
+        self.machine.start()
+        self.state_file = os.path.join(workdir, "toolchanger.state")
+        # A micro-controller that makes steps must not be kept waiting
+        # (by more than 1ms) - have it run with real-time priority
+        mcu_args = []
+        try:
+            if not subprocess.call(["chrt", "-f", "1", "true"],
+                                   stderr=subprocess.DEVNULL):
+                mcu_args = ["-r"]
+        except OSError:
+            pass
+        if not mcu_args:
+            print("no real-time priority for the micro-controller - it may"
+                  " stop with 'Stepper too far in past' on a busy machine")
+        self.session = Session(
+            args, workdir, bus_path, cfg_name="sim_toolchanger.cfg",
+            cfg_values={"STATE_FILE": self.state_file},
+            mcu_env={"LD_PRELOAD": args.gpio_sim,
+                     "GPIO_SIM_STATE": gpio_state}, mcu_args=mcu_args)
+        self.z_origin = 0.
+    def changer(self):
+        return self.session.api.query("indx_toolchanger")
+    def wait_checked(self):
+        wait_for(lambda: self.changer()['state'] != "unchecked", 5.,
+                 "the check of the head")
+        return self.changer()
+    def gcode_error(self, script, text, timeout=60.):
+        err = self.session.api.gcode(script, timeout)
+        check(err is not None and text in err,
+              "'%s' should fail with '%s' and not '%s'" % (script, text, err))
+    def check_clean(self):
+        violations = self.machine.take_violations()
+        check(not violations, "; ".join(violations))
+    def check_head_at(self, pos, what, tolerance=0.1):
+        head = self.machine.position()
+        check(near(head, pos, tolerance), "%s: the head is at %.2f, %.2f and"
+              " not at %.2f, %.2f" % ((what,) + head + tuple(pos)))
+    def dock_front(self, dock):
+        x, y = self.changer()['docks'][dock]
+        return x, y + SAFE_Y_OFFSET
+    def take_events(self):
+        with self.machine.lock:
+            events = self.machine.events
+            self.machine.events = []
+        return events
+    def home(self):
+        api = self.session.api
+        api.gcode_ok("G28 X Y", 60.)
+        api.gcode_ok("SET_KINEMATIC_POSITION Z=10 SET_HOMED=z")
+        # Where the Z motor is when the nozzle is at zero
+        self.z_origin = self.machine.z_position() - 10.
+    def z_position(self):
+        return self.machine.z_position() - self.z_origin
+    def stored_state(self):
+        with open(self.state_file) as f:
+            return json.load(f)
+    def restart_klippy(self, state=None):
+        self.session.stop_klippy()
+        if state is not None:
+            with open(self.state_file, "w") as f:
+                json.dump(state, f)
+        self.session.start_klippy()
+        self.session.wait_state("ready")
+        return self.wait_checked()
+
+    def test_startup(self):
+        api = self.session.api
+        self.session.wait_state("ready")
+        status = self.wait_checked()
+        check(status['state'] == "ready" and status['tool'] == -1
+              and status['docks'] == [None] * 8, "state %s" % (status,))
+        self.gcode_error("M104 S200", "no nozzle")
+        self.gcode_error("SET_HEATER_TEMPERATURE HEATER=extruder TARGET=200",
+                         "no nozzle")
+        self.home()
+        self.gcode_error("T0", "not calibrated")
+        api.gcode_ok("G1 X120 Y100 F18000")
+        api.gcode_ok("M400")
+        self.check_head_at((120., 100.), "after homing", 0.15)
+        self.check_clean()
+
+    def test_calibration(self):
+        api, machine = self.session.api, self.machine
+        for dock in CALIBRATED_DOCKS:
+            api.gcode_ok("INDX_DOCK_CALIBRATE DOCK=%d" % (dock,), 60.)
+            wait_for(lambda: not machine.motors_enabled(), 1.,
+                     "the motors to be turned off")
+            check(machine.lock_pos <= machine_sim.LOCK_SLACK,
+                  "the head is not open (%.2f)" % (machine.lock_pos,))
+            self.gcode_error("T0", "being calibrated")
+            machine.push_head_into_dock(dock)
+            lost = machine.lost_steps()
+            api.gcode_ok("INDX_DOCK_ACCEPT", 60.)
+            found = self.changer()['docks'][dock]
+            check(found is not None and near(found, machine.docks[dock], 0.15),
+                  "dock %d found at %s, is at %s"
+                  % (dock, found, machine.docks[dock]))
+            check(machine.lost_steps() > lost, "the head did not stall")
+            self.check_clean()
+        # A head that was not put into the dock
+        api.gcode_ok("INDX_DOCK_CALIBRATE DOCK=3", 60.)
+        self.gcode_error("INDX_DOCK_ACCEPT", "did not come to a stop")
+        self.gcode_error("INDX_DOCK_ACCEPT", "No dock is being calibrated")
+        # A dock that is not where it belongs
+        api.gcode_ok("INDX_DOCK_CALIBRATE DOCK=2", 60.)
+        machine.push_head_into_dock(2)
+        self.gcode_error("INDX_DOCK_ACCEPT", "from where it is expected")
+        # Giving up
+        api.gcode_ok("INDX_DOCK_CALIBRATE DOCK=3", 60.)
+        api.gcode_ok("INDX_DOCK_ABORT")
+        status = self.changer()
+        check(status['calibrating'] is None and status['docks'][2] is None
+              and status['docks'][3] is None, "state %s" % (status,))
+        self.check_clean()
+        # The positions go to the config file
+        found = status['docks']
+        self.session.firmware_restart("gcode/script",
+                                      {"script": "SAVE_CONFIG"})
+        self.session.wait_state("ready")
+        status = self.wait_checked()
+        check(status['tool'] == -1, "state %s" % (status,))
+        for dock in range(8):
+            if dock in CALIBRATED_DOCKS:
+                check(near(status['docks'][dock], found[dock], 0.001),
+                      "dock %d was not stored" % (dock,))
+            else:
+                check(status['docks'][dock] is None, "dock %d" % (dock,))
+
+    def test_tool_change(self):
+        api, machine, sim = self.session.api, self.machine, self.sim
+        self.home()
+        lost = machine.lost_steps()
+        self.take_events()
+        # Nothing is known about the lock after a restart
+        machine.close_lock()
+        api.gcode_ok("M104 T0 S200")
+        check(sim.target == 0, "a parked tool is heated")
+        api.gcode_ok("G1 X100 Y100 Z5 F18000")
+        # No tool -> tool: the head stays at the dock
+        api.gcode_ok("T0", 60.)
+        check(self.take_events() == ["picked 0"], "pick")
+        status = self.changer()
+        check(status['tool'] == 0 and not status['head_open'],
+              "state %s" % (status,))
+        check(self.stored_state() == {'tool': 0, 'changing': False},
+              "stored state %s" % (self.stored_state(),))
+        self.check_head_at(self.dock_front(0), "after the first pick")
+        check(abs(self.z_position() - 5.) < 0.02,
+              "Z is at %.3f" % (self.z_position(),))
+        wait_for(lambda: sim.target == 200, 1., "the target of tool 0")
+        # Tool -> tool: the head comes back
+        api.gcode_ok("G1 X100 Y100 F18000")
+        api.gcode_ok("G1 E2 F600")
+        api.gcode_ok("T1", 60.)
+        check(self.take_events() == ["lock tight", "parked in 0", "picked 1"],
+              "change")
+        check(machine.dock_nozzles[0] == 0 and machine.head_nozzle == 1,
+              "the nozzles are in the wrong places")
+        self.check_head_at((100., 100.), "after the change")
+        check(abs(self.z_position() - 5.) < 0.02,
+              "Z is at %.3f" % (self.z_position(),))
+        check(self.changer()['tool'] == 1 and sim.target == 0,
+              "tool 1 is heated to %d" % (sim.target,))
+        # Targets belong to tools
+        api.gcode_ok("M104 T0 S215")
+        check(sim.target == 0, "the target of a parked tool was applied")
+        api.gcode_ok("M104 S180")
+        wait_for(lambda: sim.target == 180, 1., "the target of tool 1")
+        api.gcode_ok("M104 T1 S0")
+        wait_for(lambda: sim.target == 0, 1., "no target")
+        # Prusa's parameters: stay at the dock, no lift, no return of Z
+        api.gcode_ok("T7 S1 L0 D0", 60.)
+        self.check_head_at(self.dock_front(7), "after a change without"
+                           " return")
+        api.gcode_ok("G1 Z5")
+        api.gcode_ok("T0 D0", 60.)
+        check(abs(self.z_position() - 7.) < 0.02,
+              "Z is at %.3f after a change without Z return"
+              % (self.z_position(),))
+        wait_for(lambda: sim.target == 215, 1., "the kept target of tool 0")
+        api.gcode_ok("P0", 60.)
+        status = self.changer()
+        check(status['tool'] == -1 and status['head_open']
+              and sim.target == 0, "state %s" % (status,))
+        check(machine.head_nozzle is None
+              and machine.dock_nozzles == list(range(8)),
+              "the nozzles are not back in their docks")
+        self.gcode_error("M104 S200", "no nozzle")
+        api.gcode_ok("TURN_OFF_HEATERS")
+        check(self.changer()['targets'] == [0.] * 8, "targets were kept")
+        check(machine.lost_steps() == lost, "the motors lost steps")
+        self.check_clean()
+
+    def test_fresh_lock(self):
+        api, machine = self.session.api, self.machine
+        self.take_events()
+        api.gcode_ok("T1", 60.)
+        api.gcode_ok("G92 E0")
+        start = machine.e_position()
+        # A retraction right after a pick would open the lock
+        api.gcode_ok("G1 E-1 F1800")
+        api.gcode_ok("M400")
+        check(self.take_events() == ["picked 1", "lock tight"], "lock")
+        check(abs(machine.e_position() - start + 1.) < 0.02,
+              "the extruder moved by %.3f" % (machine.e_position() - start,))
+        self.check_clean()
+
+    def test_offsets(self):
+        api = self.session.api
+        api.gcode_ok("SET_INDX_TOOL_OFFSET TOOL=0 X=0.5 Y=-0.3 Z=0.2")
+        api.gcode_ok("G1 X100 Y100 Z5 F18000")
+        for tool, pos in ((0, (99.5, 100.3, 4.8)), (1, (100., 100., 5.)),
+                          (0, (99.5, 100.3, 4.8))):
+            api.gcode_ok("T%d" % (tool,), 60.)
+            self.check_head_at(pos[:2], "with tool %d" % (tool,))
+            check(abs(self.z_position() - pos[2]) < 0.02,
+                  "Z is at %.3f with tool %d" % (self.z_position(), tool))
+            gcode_pos = api.query("gcode_move")['gcode_position']
+            check(near(gcode_pos[:3], (100., 100., 5.), 0.001),
+                  "g-code position %s with tool %d" % (gcode_pos, tool))
+        api.gcode_ok("SET_INDX_TOOL_OFFSET TOOL=0 X=0 Y=0 Z=0")
+        api.gcode_ok("G1 X100 Y100 Z5 F18000")
+        api.gcode_ok("M400")
+        self.check_head_at((100., 100.), "without an offset")
+        self.check_clean()
+
+    def test_retries(self):
+        api, machine = self.session.api, self.machine
+        api.gcode_ok("P0", 60.)
+        self.take_events()
+        machine.fail_pickups = 1
+        pos = api.output_pos()
+        api.gcode_ok("T0", 90.)
+        check(self.take_events() == ["pickup failed", "picked 0"], "pick")
+        check("picking it again" in api.output_since(pos), "no report")
+        machine.fail_parks = 1
+        pos = api.output_pos()
+        api.gcode_ok("P0", 90.)
+        check(self.take_events() == ["park failed", "parked in 0"], "park")
+        check("parking it again" in api.output_since(pos), "no report")
+        self.check_clean()
+        # A dock without a nozzle
+        machine.fail_pickups = 100
+        self.gcode_error("T0", "Unable to pick tool 0", 120.)
+        machine.fail_pickups = 0
+        status = self.changer()
+        check(status['tool'] == -1 and not status['head_open'],
+              "state %s" % (status,))
+        self.gcode_error("M104 S200", "no nozzle")
+        api.gcode_ok("T0", 90.)
+        # A nozzle that does not come off
+        machine.fail_parks = 100
+        self.gcode_error("P0", "Unable to park tool 0", 120.)
+        machine.fail_parks = 0
+        check(self.changer()['tool'] == 0 and machine.head_nozzle == 0,
+              "state %s" % (self.changer(),))
+        api.gcode_ok("P0", 90.)
+        check(machine.dock_nozzles == list(range(8)), "nozzles")
+        self.take_events()
+        self.check_clean()
+
+    def test_restart(self):
+        api, machine = self.session.api, self.machine
+        api.gcode_ok("T1", 60.)
+        api.gcode_ok("G1 E2 F600")
+        # The tool is known after a restart, the position is not
+        self.session.firmware_restart()
+        self.session.wait_state("ready")
+        status = self.wait_checked()
+        check(status['state'] == "ready" and status['tool'] == 1,
+              "state %s" % (status,))
+        api = self.session.api
+        api.gcode_ok("M104 S200")
+        api.gcode_ok("T0", 90.)
+        check(machine.head_nozzle == 0, "no change after a restart")
+        self.check_clean()
+        # A change that did not come to its end: which nozzle is it?
+        status = self.restart_klippy({'tool': None, 'changing': True})
+        check(status['state'] == "unknown_nozzle", "state %s" % (status,))
+        api = self.session.api
+        self.gcode_error("T1", "not known which")
+        self.gcode_error("P0", "not known which")
+        self.gcode_error("INDX_SET_TOOL TOOL=-1", "There is a nozzle")
+        api.gcode_ok("INDX_SET_TOOL TOOL=0")
+        api.gcode_ok("P0", 90.)
+        self.gcode_error("INDX_SET_TOOL TOOL=0", "There is no nozzle")
+        check(machine.dock_nozzles == list(range(8)), "nozzles")
+        # A nozzle that was taken out while the printer was off
+        status = self.restart_klippy({'tool': 7, 'changing': False})
+        check(status['state'] == "ready" and status['tool'] == -1,
+              "state %s" % (status,))
+        check(self.stored_state()['tool'] is None, "stored state")
+        # ... and one that was put in
+        machine.dock_nozzles[1] = None
+        machine.insert_nozzle(1)
+        status = self.restart_klippy()
+        check(status['state'] == "unknown_nozzle", "state %s" % (status,))
+        self.session.api.gcode_ok("INDX_SET_TOOL TOOL=1")
+        self.take_events()
+        self.check_clean()
+
+    def test_lost_tool(self):
+        api, machine, sim = self.session.api, self.machine, self.sim
+        check(self.changer()['tool'] == 1, "no tool")
+        api.gcode_ok("M104 S200")
+        wait_for(lambda: sim.target == 200, 1., "the target")
+        pos = api.output_pos()
+        machine.remove_nozzle()
+        wait_for(lambda: sim.target == 0, 15., "the heater to be turned off")
+        wait_for(lambda: self.changer()['tool'] == -1, 2., "the tool state")
+        check("lost its nozzle" in api.output_since(pos), "no report")
+        self.gcode_error("M104 S200", "no nozzle")
+        check(self.stored_state()['tool'] is None, "stored state")
+
+    def run(self):
+        tests = [self.test_startup, self.test_calibration,
+                 self.test_tool_change, self.test_fresh_lock,
+                 self.test_offsets, self.test_retries, self.test_restart,
+                 self.test_lost_tool]
+        failed = 0
+        try:
+            self.session.start()
+            for test in tests[:self.args.count]:
+                name = test.__name__
+                start = time.monotonic()
+                try:
+                    test()
+                except TestFailure as e:
+                    failed += 1
+                    print("FAIL %s: %s" % (name, e))
+                    # Each test builds on the ones before it
+                    break
+                else:
+                    print("ok   %s (%.1fs)" % (name, time.monotonic() - start))
+                sys.stdout.flush()
+        finally:
+            self.session.stop()
+            self.machine.stop()
+            print("the clock of the micro-controller skipped %.3fs in %d"
+                  " stalls" % self.machine.clock_lost())
+            self.sim.stop()
+        return failed
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--mcu", required=True,
+                        help="klipper.elf built for the linux process mcu")
+    parser.add_argument("--gpio-sim", required=True,
+                        help="gpio_sim.c built as a shared object")
+    parser.add_argument("--python", default=sys.executable,
+                        help="python interpreter for klippy")
+    parser.add_argument("--workdir", help="directory for logs and sockets")
+    parser.add_argument("--count", type=int,
+                        help="only run this many tests (each test builds on"
+                        " the ones before it)")
+    args = parser.parse_args()
+    args.mcu = os.path.abspath(args.mcu)
+    args.gpio_sim = os.path.abspath(args.gpio_sim)
+    workdir = args.workdir
+    if workdir is None:
+        workdir = tempfile.mkdtemp(prefix="indx_toolchanger_")
+    os.makedirs(workdir, exist_ok=True)
+    failed = Tests(args, workdir).run()
+    print("%s - logs are in %s" % ("FAILED" if failed else "PASSED", workdir))
+    sys.exit(1 if failed else 0)
+
+if __name__ == "__main__":
+    main()

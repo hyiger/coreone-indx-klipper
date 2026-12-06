@@ -15,6 +15,10 @@ coreone/test/indx/run_tests.sh --sim --prusa ~/src/Prusa-Firmware-Buddy
 | `head_sim.py` | A simulated head on a pseudo-tty: bootloader, Modbus registers, load cell stream with its own (drifting, wrapping) clock, a simple thermal model, fault and bus error injection |
 | `run_sim_test.py` | Runs klippy and a Linux-process micro-controller against `head_sim.py` and checks the behaviour through klippy's API socket |
 | `sim.cfg` | The printer config of that run (`kinematics: none`) |
+| `gpio_sim.c` | Preloaded into the Linux micro-controller: a GPIO chip with the step, direction and end stop lines of a CoreXY machine, a frame the head can not leave (a step against a stop is lost and raises the end stop, like a stalled motor), and a clock that does not count the time the process was kept waiting |
+| `machine_sim.py` | The rest of the machine: docks, the lock of the head, nozzles — and a list of everything that would have been a crash |
+| `run_toolchanger_test.py` | Runs klippy and the micro-controller against all of the above and checks tool changes and dock calibration |
+| `sim_toolchanger.cfg` | The printer config of that run (`kinematics: corexy`) |
 
 `prusa_xcheck` needs `g++` with C++23 support. It was last run against Prusa-Firmware-Buddy
 `61ad4820` (2026-12). If it fails to *compile* against a newer checkout, Prusa has moved code
@@ -24,5 +28,9 @@ The simulation needs the Linux micro-controller build (`run_tests.sh --sim` buil
 micro-controller reaches the simulated head through the device named by the `PUPPYBUS_DEVICE`
 environment variable (`src/linux/puppybus.c`). `head_sim.py /tmp/klipper_puppybus` runs the
 simulator on its own for manual experiments.
+
+The tool changer run makes real steps in real time. Klipper's stepper code gives up when a step
+is late by more than a millisecond, which a process on a shared machine easily is; hence the clock
+in `gpio_sim.c`, and real-time priority for the micro-controller where the user may ask for it.
 
 What the simulation cannot cover is listed in `coreone/docs/INDX.md`.

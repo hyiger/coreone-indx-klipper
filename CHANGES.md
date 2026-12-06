@@ -924,6 +924,22 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   builds, by `coreone/test/indx/` (unit test, a check against Prusa's own Modbus server / register structs /
   FIFO encoder, and klippy + a Linux micro-controller against a simulated head), never on a printer — see
   `coreone/docs/INDX.md` for the list of what that leaves open. — 2026-12-06
+- **INDX tool changing and dock calibration, ⚠ NOT RUN ON HARDWARE.** New host module
+  `klippy/extras/indx_toolchanger.py` (`[indx_toolchanger]`), a port of the sequences and constants of
+  Prusa's `toolchanger_indx.cpp` / `indx_dock_calibration.cpp`: `T0`…`T7` and `P0` (park) with the lock moves
+  of the extruder motor (through `force_move`, with the TMC run current changed around them), the nozzle
+  check after each park and pick with retries after re-homing, the extrusion that tightens a fresh lock
+  before a first retraction, a Z hop and return, per-tool temperature targets (`M104`/`M109` are taken over;
+  only the nozzle in the head is heated; `TURN_OFF_HEATERS` clears all targets), per-tool offsets as a move
+  transform, the tool in the head kept in a state file and reconciled with the nozzle sensor at start-up
+  and after an unfinished change, a periodic check for a lost nozzle, and dock calibration by a low-current
+  stall in the dock followed by homing (`INDX_DOCK_CALIBRATE` / `INDX_DOCK_ACCEPT`, stored by
+  `SAVE_CONFIG`). `indx_head.py` gains `set_heater_inhibit()`, which keeps the heater off while there is no
+  nozzle in the head. Tests: `coreone/test/indx/run_toolchanger_test.py` runs klippy and a Linux
+  micro-controller against a simulated CoreXY machine (`gpio_sim.c`, preloaded into the micro-controller:
+  step/dir/end stop lines, hard stops, and a clock that ignores time the process was descheduled;
+  `machine_sim.py`: docks, lock, nozzles, and a record of every move that would have been a crash). The
+  mechanics model is a guess from Prusa's sequences - see `coreone/docs/INDX.md`. — 2026-12-06
 
 ## Printing / SD card
 - **Paused-job SD guard** — loading a new print file over a **paused** job is now refused on both

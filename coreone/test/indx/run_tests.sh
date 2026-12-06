@@ -6,7 +6,8 @@
 #   (always)   unit test of src/indx_proto.c
 #   --prusa    check the protocol code against the Prusa firmware sources
 #   --sim      build a Linux-process micro-controller and run klippy and
-#              that micro-controller against a simulated head. Needs the
+#              that micro-controller against a simulated head, and then
+#              against a simulated machine (tool changer). Needs the
 #              python modules of klippy (see scripts/klippy-requirements.txt)
 #              and numpy; PYTHON selects the interpreter.
 set -e
@@ -66,10 +67,30 @@ CFG
         -i "$SIM_DIR/batch.gcode" -o "$SIM_DIR/batch.serial" \
         -d "$SIM_DIR/out/klipper.dict" -l "$SIM_DIR/batch.log" \
         || { tail -n 30 "$SIM_DIR/batch.log"; exit 1; }
+    sed -e "s|@MCU_SERIAL@|/tmp/none|" -e "s|@STATE_FILE@|/tmp/none|" \
+        "$TEST_DIR/sim_toolchanger.cfg" > "$SIM_DIR/batch_tc.cfg"
+    printf '%s\n' "dock0_position: 2.3, -29.2" "dock1_position: 37, -28.5" \
+        >> "$SIM_DIR/batch_tc.cfg"
+    printf '%s\n' "G28" "M104 T0 S200" "T0" "G1 X100 Y100 Z5 F6000" \
+        "G1 E-1 F1800" "T1" "M109 S210" "INDX_TOOLCHANGER_STATUS" \
+        "SET_INDX_TOOL_OFFSET TOOL=0 Z=0.1" "T0 S1 L0 D0" "P0" \
+        "TURN_OFF_HEATERS" > "$SIM_DIR/batch_tc.gcode"
+    "$PYTHON" "$REPO_DIR/klippy/klippy.py" "$SIM_DIR/batch_tc.cfg" \
+        -i "$SIM_DIR/batch_tc.gcode" -o "$SIM_DIR/batch_tc.serial" \
+        -d "$SIM_DIR/out/klipper.dict" -l "$SIM_DIR/batch_tc.log" \
+        || { tail -n 30 "$SIM_DIR/batch_tc.log"; exit 1; }
     echo "ok   batch mode"
     # Keep the logs of a failed run
     LOG_DIR="$(mktemp -d -t indx_sim_logs.XXXXXX)"
     "$PYTHON" "$TEST_DIR/run_sim_test.py" --mcu "$SIM_DIR/out/klipper.elf" \
+        --python "$PYTHON" --workdir "$LOG_DIR"
+    rm -rf "$LOG_DIR"
+    echo "=== simulated machine"
+    gcc -Wall -Werror -O2 -shared -fPIC "$TEST_DIR/gpio_sim.c" \
+        -o "$SIM_DIR/gpio_sim.so" -ldl
+    LOG_DIR="$(mktemp -d -t indx_toolchanger_logs.XXXXXX)"
+    "$PYTHON" "$TEST_DIR/run_toolchanger_test.py" \
+        --mcu "$SIM_DIR/out/klipper.elf" --gpio-sim "$SIM_DIR/gpio_sim.so" \
         --python "$PYTHON" --workdir "$LOG_DIR"
     rm -rf "$LOG_DIR"
 fi

@@ -124,10 +124,15 @@ class ApiClient:
 
 # A micro-controller process and a klippy process
 class Session:
-    def __init__(self, args, workdir, bus_path):
+    def __init__(self, args, workdir, bus_path, cfg_name="sim.cfg",
+                 cfg_values={}, mcu_env={}, mcu_args=[]):
         self.args = args
         self.workdir = workdir
         self.bus_path = bus_path
+        self.cfg_name = cfg_name
+        self.cfg_values = cfg_values
+        self.mcu_env = mcu_env
+        self.mcu_args = mcu_args
         self.mcu_serial = os.path.join(workdir, "mcu_serial")
         self.api_path = os.path.join(workdir, "klippy_api")
         self.log_path = os.path.join(workdir, "klippy.log")
@@ -136,15 +141,21 @@ class Session:
     def start_mcu(self):
         if os.path.lexists(self.mcu_serial):
             os.unlink(self.mcu_serial)
-        env = dict(os.environ, PUPPYBUS_DEVICE=self.bus_path)
-        self.mcu = subprocess.Popen([self.args.mcu, "-I", self.mcu_serial],
-                                    env=env)
+        env = dict(os.environ, PUPPYBUS_DEVICE=self.bus_path, **self.mcu_env)
+        self.mcu = subprocess.Popen(
+            [self.args.mcu, "-I", self.mcu_serial] + self.mcu_args, env=env)
         wait_for(lambda: os.path.exists(self.mcu_serial), 5., "mcu")
-    def start_klippy(self):
-        with open(os.path.join(TEST_DIR, "sim.cfg")) as f:
+    # The config is only written once: klippy may add to it (SAVE_CONFIG)
+    def write_config(self):
+        with open(os.path.join(TEST_DIR, self.cfg_name)) as f:
             cfg = f.read().replace("@MCU_SERIAL@", self.mcu_serial)
+        for name, value in self.cfg_values.items():
+            cfg = cfg.replace("@%s@" % (name,), value)
         with open(self.cfg_path, "w") as f:
             f.write(cfg)
+    def start_klippy(self):
+        if not os.path.exists(self.cfg_path):
+            self.write_config()
         if os.path.exists(self.api_path):
             os.unlink(self.api_path)
         self.klippy = subprocess.Popen(
@@ -171,9 +182,9 @@ class Session:
         return wait_for(poll, timeout, "klippy state '%s'" % (want,))[1]
     # FIRMWARE_RESTART: klippy resets the micro-controller and starts
     # over within its process - only the API connection is new.
-    def firmware_restart(self, method="gcode/firmware_restart"):
+    def firmware_restart(self, method="gcode/firmware_restart", params={}):
         old = self.api
-        old.send(method)
+        old.send(method, params)
         with old.cond:
             check(old.cond.wait_for(lambda: old.closed, 10.),
                   "klippy did not restart")

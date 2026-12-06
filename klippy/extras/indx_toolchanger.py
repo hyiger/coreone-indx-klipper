@@ -1,0 +1,834 @@
+# Tool changing for the Prusa / Bondtech INDX
+#
+# Copyright (C) 2026  coreone-firmware contributors
+#
+# This file may be distributed under the terms of the GNU GPLv3 license.
+#
+# The INDX has one head and up to eight nozzles ("tools") that wait in
+# docks along the front of the printer.  The head locks a nozzle with
+# the extruder motor: pushed into a dock, extruding closes the lock and
+# retracting opens it.  The head can only tell if it holds a nozzle, not
+# which one, so the tool that was picked last is kept in a file.
+#
+# The sequences and their numbers follow Prusa's firmware
+# (toolchanger_indx.cpp, indx_dock_calibration.cpp).
+import os, json, logging
+from . import homing
+
+# Position of the docks of a Core One (indx_dock_position_defaults.hpp)
+DEFAULT_DOCK_X = (2., 37., 72., 107., 154., 189., 224., 259.)
+DEFAULT_DOCK_Y = -29.
+MAX_TOOLS = len(DEFAULT_DOCK_X)
+
+# The last dock sits at the end of the X travel - the head has to leave
+# that corner before it can home
+LAST_DOCK = MAX_TOOLS - 1
+LAST_DOCK_HOME_CLEARANCE = 40.
+
+EPSILON = 0.05
+LOST_TOOL_CHECK_TIME = 5.
+LOST_TOOL_CHECK_COUNT = 2
+
+class IndxToolchanger:
+    def __init__(self, config):
+        self.printer = config.get_printer()
+        self.reactor = self.printer.get_reactor()
+        self.gcode = self.printer.lookup_object('gcode')
+        self.name = config.get_name()
+        self.head = self.printer.load_object(config, 'indx_head')
+        self.force_move = self.printer.load_object(config, 'force_move')
+        self.extruder_name = config.get('extruder', 'extruder')
+        self.tool_count = config.getint('tools', MAX_TOOLS, minval=1,
+                                        maxval=MAX_TOOLS)
+        # Docks
+        self.nominal_docks = list(zip(
+            config.getfloatlist('dock_x', DEFAULT_DOCK_X[:self.tool_count],
+                                count=self.tool_count),
+            [config.getfloat('dock_y', DEFAULT_DOCK_Y)] * self.tool_count))
+        self.dock_tolerance = config.getfloat('dock_tolerance', 1.,
+                                              minval=0.)
+        self.docks = []
+        for i, nominal in enumerate(self.nominal_docks):
+            pos = config.getfloatlist('dock%d_position' % (i,), None, count=2)
+            if pos is not None:
+                pos = tuple(pos)
+                if not self._is_near_nominal(i, pos):
+                    raise config.error(
+                        "dock%d_position (%.3f, %.3f) is more than %.1fmm"
+                        " away from where dock %d is expected (%.3f, %.3f)"
+                        % (i, pos[0], pos[1], self.dock_tolerance, i,
+                           nominal[0], nominal[1]))
+            self.docks.append(pos)
+        self.offsets = [tuple(config.getfloatlist('tool%d_offset' % (i,),
+                                                  (0., 0., 0.), count=3))
+                        for i in range(self.tool_count)]
+        # Distances in front of a dock (the dock position is where the
+        # head sits fully in the dock)
+        self.safe_y_offset = config.getfloat('safe_y_offset', 28.6, above=0.)
+        self.unlock_y_offset = config.getfloat(
+            'unlock_y_offset', 10.6, minval=0., maxval=self.safe_y_offset)
+        # Speeds
+        self.travel_speed = config.getfloat('travel_speed', 300., above=0.)
+        self.dock_speed = config.getfloat('dock_speed', 100., above=0.)
+        self.open_head_speed = config.getfloat('open_head_speed', 250.,
+                                               above=0.)
+        self.z_hop = config.getfloat('z_hop', 2., minval=0.)
+        self.z_hop_speed = config.getfloat('z_hop_speed', 10., above=0.)
+        # The lock (extruder motor)
+        self.lock_distance = config.getfloat('lock_distance', 12.3, above=0.)
+        self.unlock_distance = config.getfloat('unlock_distance', 11.2,
+                                               above=0.)
+        self.partial_unlock_distance = config.getfloat(
+            'partial_unlock_distance', 1.3, above=0.)
+        self.wiggle_distance = config.getfloat('wiggle_distance', 0.27,
+                                               minval=0.)
+        self.finish_lock_distance = config.getfloat('finish_lock_distance',
+                                                    1.2, minval=0.)
+        self.lock_speed = config.getfloat('lock_speed', 40., above=0.)
+        self.partial_unlock_speed = config.getfloat('partial_unlock_speed',
+                                                    35., above=0.)
+        self.wiggle_speed = config.getfloat('wiggle_speed', 13.3, above=0.)
+        self.lock_accel = config.getfloat('lock_accel', 1250., minval=0.)
+        self.lock_current = config.getfloat('lock_current', 0.65, above=0.)
+        self.wiggle_current = config.getfloat('wiggle_current', 0.2,
+                                              above=0.)
+        self.dock_dwell = config.getfloat('dock_dwell', 0.150, minval=0.)
+        # Checks
+        self.nozzle_timeout = config.getfloat('nozzle_timeout', 5., above=0.)
+        self.park_retries = config.getint('park_retries', 2, minval=0)
+        self.pickup_retries = config.getint('pickup_retries', 1, minval=0)
+        self.home_if_needed = config.getboolean('home_if_needed', True)
+        # Dock calibration
+        self.calibration_current = config.getfloat('calibration_current',
+                                                   0.35, above=0.)
+        self.calibration_speed = config.getfloat('calibration_speed', None,
+                                                 above=0.)
+        self.calibration_backoff = config.getfloat('calibration_backoff', 2.,
+                                                   above=0.)
+        self.calibration_push = config.getfloat(
+            'calibration_push', 12., above=self.calibration_backoff)
+        self.calibration_retreat = config.getfloat('calibration_retreat',
+                                                   30., above=0.)
+        self.calibration_y_correction = config.getfloat(
+            'calibration_y_correction', 1.)
+        self.calibrating = None
+        # State
+        is_fileoutput = (self.printer.get_start_args().get('debugoutput')
+                         is not None)
+        config_dir = os.path.dirname(
+            self.printer.get_start_args().get('config_file', ''))
+        self.state_file = os.path.expanduser(config.get(
+            'state_file', os.path.join(config_dir, 'indx_toolchanger.state')))
+        if is_fileoutput:
+            self.state_file = None
+        self.stored = self._read_state()
+        self.tool = None
+        self.verified = self.unknown_nozzle = self.head_open = False
+        self.busy = False
+        self.lost_count = 0
+        self.targets = [0.] * self.tool_count
+        self.applied_offset = (0., 0., 0.)
+        stored_tool = self.stored.get('tool')
+        if stored_tool is not None:
+            self.applied_offset = self.offsets[stored_tool]
+        self.finish_lock = 0.
+        self.toolhead = self.extruder = self.heater = self.e_stepper = None
+        self.next_transform = None
+        self.head.set_heater_inhibit(
+            "The INDX tool changer has not checked the head yet")
+        # Register with the printer
+        self.printer.register_event_handler("klippy:mcu_identify",
+                                            self._handle_mcu_identify)
+        self.printer.register_event_handler("klippy:connect",
+                                            self._handle_connect)
+        self.printer.register_event_handler("klippy:ready",
+                                            self._handle_ready)
+        for i in range(self.tool_count):
+            self.gcode.register_command(
+                "T%d" % (i,), (lambda gcmd, tool=i: self.cmd_T(gcmd, tool)),
+                desc=self.cmd_T_help)
+        self.gcode.register_command("P0", self.cmd_P0, desc=self.cmd_P0_help)
+        for cmd in ["INDX_SET_TOOL", "INDX_TOOLCHANGER_STATUS",
+                    "SET_INDX_TOOL_OFFSET", "INDX_DOCK_CALIBRATE",
+                    "INDX_DOCK_ACCEPT", "INDX_DOCK_ABORT"]:
+            self.gcode.register_command(
+                cmd, getattr(self, "cmd_" + cmd),
+                desc=getattr(self, "cmd_" + cmd + "_help"))
+
+    # Setup
+    def _handle_mcu_identify(self):
+        # The temperature commands - taken over before any gcode_macro
+        # gets to rename them
+        self.gcode.register_command("M104", None)
+        self.gcode.register_command("M109", None)
+        self.gcode.register_command("M104", self.cmd_M104)
+        self.gcode.register_command("M109", self.cmd_M109)
+    def _handle_connect(self):
+        self.toolhead = self.printer.lookup_object('toolhead')
+        self.extruder = self.printer.lookup_object(self.extruder_name, None)
+        if (self.extruder is None
+            or getattr(self.extruder, 'extruder_stepper', None) is None):
+            raise self.printer.config_error(
+                "%s needs an [%s] with a stepper"
+                % (self.name, self.extruder_name))
+        self.heater = self.extruder.get_heater()
+        self.e_stepper = self.extruder.extruder_stepper.stepper
+        kin = self.toolhead.get_kinematics()
+        if not hasattr(kin, 'rails') or not hasattr(kin, 'calc_position'):
+            raise self.printer.config_error(
+                "%s does not support this kinematics" % (self.name,))
+        self.xy_steppers = [s for rail in kin.rails[:2]
+                            for s in rail.get_steppers()]
+        # "Turn off all heaters" also drops what the parked tools are
+        # to be heated to
+        pheaters = self.printer.lookup_object('heaters')
+        orig_turn_off = pheaters.turn_off_all_heaters
+        def turn_off_all_heaters(print_time=0.):
+            self.targets = [0.] * self.tool_count
+            orig_turn_off(print_time)
+        pheaters.turn_off_all_heaters = turn_off_all_heaters
+        gcode_move = self.printer.lookup_object('gcode_move')
+        self.next_transform = gcode_move.set_move_transform(self, force=True)
+    def _handle_ready(self):
+        self.reactor.register_callback(self._startup_check)
+        self.reactor.register_timer(
+            self._lost_tool_event,
+            self.reactor.monotonic() + LOST_TOOL_CHECK_TIME)
+    def _startup_check(self, eventtime):
+        with self.gcode.get_mutex():
+            try:
+                self._verify_state()
+            except self.printer.command_error as e:
+                logging.info("%s: unable to check the head: %s",
+                             self.name, str(e))
+
+    # The tool offset - a move transform, so that the offset of the
+    # g-code (SET_GCODE_OFFSET) is left to the user
+    def get_position(self):
+        pos = list(self.next_transform.get_position())
+        for i, offset in enumerate(self.applied_offset):
+            pos[i] += offset
+        return pos
+    def move(self, newpos, speed):
+        if self.finish_lock:
+            self._track_extrusion(newpos[3])
+        pos = list(newpos)
+        for i, offset in enumerate(self.applied_offset):
+            pos[i] -= offset
+        self.next_transform.move(pos, speed)
+    def _track_extrusion(self, new_e):
+        # A lock is only tight after the nozzle saw some extrusion.  If a
+        # retraction comes first then extrude (and retract) ahead of it -
+        # the nozzle could fall off otherwise.
+        delta_e = new_e - self.toolhead.get_position()[3]
+        if delta_e >= 0.:
+            self.finish_lock = max(0., self.finish_lock - delta_e)
+            return
+        dist = self.finish_lock
+        self.finish_lock = 0.
+        self._enable_lock_motor()
+        self._lock_move(dist, self.lock_speed)
+        self._lock_move(-dist, self.lock_speed)
+
+    # Stored state
+    def _read_state(self):
+        if self.state_file is None:
+            return {'tool': None}
+        try:
+            with open(self.state_file) as f:
+                data = json.load(f)
+            tool = data.get('tool')
+            if tool is not None and tool not in range(self.tool_count):
+                raise ValueError("no such tool")
+            return {'tool': tool, 'changing': bool(data.get('changing'))}
+        except IOError:
+            # First start
+            return {'tool': None}
+        except (ValueError, AttributeError):
+            logging.exception("%s: unable to read %s", self.name,
+                              self.state_file)
+            return {'tool': None, 'changing': True}
+    def _write_state(self, tool, changing=False):
+        self.stored = {'tool': tool, 'changing': changing}
+        if self.state_file is None:
+            return
+        tmpname = self.state_file + ".tmp"
+        try:
+            with open(tmpname, "w") as f:
+                json.dump(self.stored, f)
+                f.flush()
+                os.fsync(f.fileno())
+            os.rename(tmpname, self.state_file)
+        except (IOError, OSError) as e:
+            raise self.printer.command_error(
+                "Unable to write %s: %s" % (self.state_file, str(e)))
+    def _set_tool(self, tool, head_open=False):
+        self.tool = tool
+        self.verified = True
+        self.unknown_nozzle = False
+        self.head_open = head_open
+        self.lost_count = 0
+        if tool is None:
+            self.heater.set_temp(0.)
+            self.head.set_heater_inhibit("There is no nozzle in the INDX head")
+        else:
+            self.head.set_heater_inhibit(None)
+            if self.applied_offset != self.offsets[tool]:
+                self.applied_offset = self.offsets[tool]
+                self._reset_gcode_position()
+        self._write_state(tool)
+    def _reset_gcode_position(self):
+        self.printer.lookup_object('gcode_move').reset_last_position()
+    def _nozzle_present(self, expected):
+        if self.head.mcu.is_fileoutput():
+            return expected
+        self.toolhead.wait_moves()
+        return self.head.query_nozzle(self.nozzle_timeout)
+    # Find out what is in the head - at the start, and after a tool
+    # change that did not come to its end
+    def _verify_state(self):
+        if self.verified:
+            return
+        if self.head.state != "ready":
+            raise self.printer.command_error("The INDX head is not ready")
+        stored_tool = self.stored.get('tool')
+        if self.stored.get('changing'):
+            stored_tool = None
+        present = self._nozzle_present(stored_tool is not None)
+        if present and stored_tool is None:
+            # A nozzle that nothing is known about
+            self.tool = None
+            self.unknown_nozzle = self.verified = True
+            self.head_open = False
+            self.head.set_heater_inhibit(None)
+            self.gcode.respond_info(
+                "The INDX head holds a nozzle, but it is not known which"
+                " one. Use INDX_SET_TOOL TOOL=<n> to tell.")
+            return
+        if stored_tool is not None and not present:
+            self.gcode.respond_info(
+                "Tool %d was in the INDX head, but there is no nozzle in it"
+                " now." % (stored_tool,))
+            stored_tool = None
+        self._set_tool(stored_tool if present else None)
+    def _check_usable(self):
+        if self.calibrating is not None:
+            raise self.printer.command_error(
+                "Dock %d is being calibrated (INDX_DOCK_ACCEPT or"
+                " INDX_DOCK_ABORT)" % (self.calibrating,))
+        self._verify_state()
+        if self.unknown_nozzle:
+            raise self.printer.command_error(
+                "The INDX head holds a nozzle, but it is not known which"
+                " one. Use INDX_SET_TOOL TOOL=<n> to tell.")
+    def _lost_tool_event(self, eventtime):
+        if (self.busy or not self.verified or self.tool is None
+            or self.head.state != "ready"
+            or self.head.status.get('nozzle_present') != "absent"):
+            self.lost_count = 0
+            return eventtime + LOST_TOOL_CHECK_TIME
+        self.lost_count += 1
+        if self.lost_count >= LOST_TOOL_CHECK_COUNT:
+            self.reactor.register_callback(self._handle_lost_tool)
+        return eventtime + LOST_TOOL_CHECK_TIME
+    def _handle_lost_tool(self, eventtime):
+        tool = self.tool
+        if self.busy or tool is None:
+            return
+        # Stop heating at once - the rest has to wait for the g-code
+        # that is running
+        self.heater.set_temp(0.)
+        self.head.set_heater_inhibit("There is no nozzle in the INDX head")
+        with self.gcode.get_mutex():
+            if self.busy or self.tool != tool or self.printer.is_shutdown():
+                return
+            try:
+                self._set_tool(None)
+            except self.printer.command_error as e:
+                logging.exception("%s: lost tool", self.name)
+            self.gcode.respond_raw(
+                "!! The INDX head lost its nozzle (tool %d)" % (tool,))
+            print_stats = self.printer.lookup_object('print_stats', None)
+            pause_resume = self.printer.lookup_object('pause_resume', None)
+            if (pause_resume is not None and print_stats is not None
+                and print_stats.get_status(eventtime)['state'] == "printing"):
+                try:
+                    self.gcode.run_script("PAUSE")
+                except self.printer.command_error as e:
+                    logging.exception("%s: pause", self.name)
+
+    # Temperatures - each tool has its own target, but only the nozzle
+    # in the head is heated
+    def _set_heater(self, temp, wait=False):
+        pheaters = self.printer.lookup_object('heaters')
+        pheaters.set_temperature(self.heater, temp, wait)
+    def cmd_M104(self, gcmd, wait=False):
+        temp = gcmd.get_float('S', 0.)
+        tool = gcmd.get_int('T', None, minval=0, maxval=self.tool_count - 1)
+        if tool is None:
+            tool = self.tool
+        if tool is None or tool != self.tool:
+            if temp and (temp < self.heater.min_temp
+                         or temp > self.heater.max_temp):
+                raise gcmd.error(
+                    "Requested temperature (%.1f) out of range (%.1f:%.1f)"
+                    % (temp, self.heater.min_temp, self.heater.max_temp))
+            if tool is not None:
+                self.targets[tool] = temp
+            elif temp and not self.unknown_nozzle:
+                raise gcmd.error("There is no nozzle in the INDX head")
+            else:
+                # A nozzle that is not known has no target to keep
+                self._set_heater(temp, wait)
+            return
+        self._set_heater(temp, wait)
+        self.targets[tool] = temp
+    def cmd_M109(self, gcmd):
+        self.cmd_M104(gcmd, wait=True)
+
+    # Motion helpers
+    def _move(self, x=None, y=None, z=None, speed=None):
+        self.toolhead.manual_move([x, y, z], speed)
+    def _homed_axes(self):
+        curtime = self.reactor.monotonic()
+        return self.toolhead.get_status(curtime)['homed_axes']
+    def _home_xy(self):
+        self.gcode.run_script_from_command("G28 X Y")
+    def _ensure_xy_homed(self):
+        homed_axes = self._homed_axes()
+        if 'x' in homed_axes and 'y' in homed_axes:
+            return
+        if not self.home_if_needed:
+            raise self.printer.command_error("Must home X and Y first")
+        self._home_xy()
+    def _rehome_xy(self, tool):
+        # After a failed attempt - the motors may have lost steps
+        pos = self.toolhead.get_position()
+        if tool == LAST_DOCK:
+            self._move(x=pos[0] - LAST_DOCK_HOME_CLEARANCE,
+                       speed=self.travel_speed)
+        self._home_xy()
+    def _get_dock(self, tool):
+        dock = self.docks[tool]
+        if dock is None:
+            raise self.printer.command_error(
+                "Dock %d is not calibrated (INDX_DOCK_CALIBRATE DOCK=%d)"
+                % (tool, tool))
+        return dock
+    def _is_near_nominal(self, tool, pos):
+        return all([abs(p - n) <= self.dock_tolerance + EPSILON
+                    for p, n in zip(pos, self.nominal_docks[tool])])
+    def _goto_dock_front(self, dock):
+        # The docks may only be approached and left straight along Y
+        safe_y = dock[1] + self.safe_y_offset
+        pos = self.toolhead.get_position()
+        if pos[1] < safe_y - EPSILON and abs(pos[0] - dock[0]) > EPSILON:
+            self._move(y=safe_y, speed=self.dock_speed)
+        self._move(x=dock[0], y=safe_y, speed=self.travel_speed)
+
+    # The lock
+    def _lookup_tmc(self, stepper_name):
+        for name, obj in self.printer.lookup_objects():
+            parts = name.split()
+            if (len(parts) == 2 and parts[0].startswith('tmc')
+                and parts[1] == stepper_name):
+                # The current helper has no public way to it
+                cmdhelper = getattr(getattr(obj, 'get_status', None),
+                                    '__self__', None)
+                return getattr(cmdhelper, 'current_helper', None)
+        return None
+    def _get_currents(self, stepper_names):
+        res = {}
+        for name in stepper_names:
+            helper = self._lookup_tmc(name)
+            if helper is not None:
+                res[name] = (helper, helper.get_current()[0])
+        return res
+    def _set_currents(self, currents, current=None):
+        # Set (or, with no current given, restore) the motor current
+        self.toolhead.flush_step_generation()
+        print_time = self.toolhead.get_last_move_time()
+        for helper, orig_current in currents.values():
+            run_current = orig_current
+            if current is not None:
+                run_current = min(current, helper.get_current()[3])
+            helper.set_current(run_current, helper.get_current()[2],
+                               print_time)
+    def _enable_lock_motor(self):
+        stepper_enable = self.printer.lookup_object('stepper_enable')
+        stepper_enable.set_motors_enable([self.e_stepper.get_name()], True)
+    def _lock_move(self, dist, speed):
+        # Moves the motor alone: the position of the extruder is kept,
+        # and so is its minimum temperature left out of it
+        if dist:
+            self.force_move.manual_move(self.e_stepper, dist, speed,
+                                        self.lock_accel)
+    def _wiggle_and_partial_unlock(self, currents):
+        self._set_currents(currents, self.wiggle_current)
+        self._lock_move(-self.wiggle_distance, self.wiggle_speed)
+        self._lock_move(self.wiggle_distance, self.wiggle_speed)
+        self._set_currents(currents, self.lock_current)
+        self._lock_move(-self.partial_unlock_distance,
+                        self.partial_unlock_speed)
+    def _park_moves(self, dock):
+        self._goto_dock_front(dock)
+        self._move(y=dock[1], speed=self.dock_speed)
+        self._enable_lock_motor()
+        currents = self._get_currents([self.e_stepper.get_name()])
+        try:
+            self._wiggle_and_partial_unlock(currents)
+            self._lock_move(-self.unlock_distance, self.lock_speed)
+        finally:
+            self._set_currents(currents)
+        self.toolhead.dwell(self.dock_dwell)
+        self._move(y=dock[1] + self.safe_y_offset, speed=self.dock_speed)
+    def _open_head_moves(self, dock):
+        # Open the lock of an empty head - a little into the dock, where
+        # the lock is held but a nozzle in the dock is not yet touched
+        self._goto_dock_front(dock)
+        self._move(y=dock[1] + self.unlock_y_offset,
+                   speed=self.open_head_speed)
+        self.toolhead.dwell(self.dock_dwell)
+        self._enable_lock_motor()
+        currents = self._get_currents([self.e_stepper.get_name()])
+        try:
+            self._set_currents(currents, self.lock_current)
+            self._lock_move(self.lock_distance, self.lock_speed)
+            self._wiggle_and_partial_unlock(currents)
+            self._lock_move(-self.unlock_distance, self.lock_speed)
+        finally:
+            self._set_currents(currents)
+        self.toolhead.dwell(self.dock_dwell)
+        self._move(y=dock[1] + self.safe_y_offset,
+                   speed=self.open_head_speed)
+        self.toolhead.wait_moves()
+        self.head_open = True
+    def _pickup_moves(self, dock):
+        self._goto_dock_front(dock)
+        self._move(y=dock[1], speed=self.dock_speed)
+        self._enable_lock_motor()
+        currents = self._get_currents([self.e_stepper.get_name()])
+        try:
+            self._set_currents(currents, self.lock_current)
+            self._lock_move(self.lock_distance, self.lock_speed)
+        finally:
+            self._set_currents(currents)
+        self.head_open = False
+        self.toolhead.dwell(self.dock_dwell)
+        self._move(y=dock[1] + self.safe_y_offset, speed=self.dock_speed)
+
+    # Tool changes
+    def _park(self, tool):
+        dock = self._get_dock(tool)
+        self.verified = False
+        self._write_state(None, changing=True)
+        self._set_heater(0.)
+        for attempt in range(1 + self.park_retries):
+            if attempt:
+                self.gcode.respond_info(
+                    "Tool %d is still in the INDX head - parking it again"
+                    % (tool,))
+                self._rehome_xy(tool)
+            self._park_moves(dock)
+            if not self._nozzle_present(False):
+                break
+        else:
+            # The lock may be anywhere between open and closed now
+            self._set_tool(tool)
+            raise self.printer.command_error(
+                "Unable to park tool %d: the INDX head still holds a nozzle."
+                " Check the head and dock %d before going on."
+                % (tool, tool))
+        self._set_tool(None, head_open=True)
+    def _pickup(self, tool):
+        dock = self._get_dock(tool)
+        self.verified = False
+        self._write_state(None, changing=True)
+        for attempt in range(1 + self.pickup_retries):
+            if attempt:
+                self.gcode.respond_info(
+                    "The INDX head did not get tool %d - picking it again"
+                    % (tool,))
+                self._rehome_xy(tool)
+            if not self.head_open:
+                self._open_head_moves(dock)
+            self._pickup_moves(dock)
+            if self._nozzle_present(True):
+                break
+        else:
+            self._set_tool(None)
+            raise self.printer.command_error(
+                "Unable to pick tool %d: there is no nozzle in the INDX head."
+                " Check that dock %d holds a nozzle." % (tool, tool))
+        self._set_tool(tool)
+        self.finish_lock = self.finish_lock_distance
+        self._set_heater(self.targets[tool])
+    def _change_tool(self, new_tool, xy_return=True, lift=True,
+                     z_return=True):
+        self._check_usable()
+        old_tool = self.tool
+        if new_tool == old_tool:
+            return
+        # Do not start what can not be finished
+        for tool in (old_tool, new_tool):
+            if tool is not None:
+                self._get_dock(tool)
+        self.toolhead.wait_moves()
+        self._ensure_xy_homed()
+        self.busy = True
+        try:
+            start_pos = self.toolhead.get_position()
+            # Where the head has to be to get the new nozzle to where
+            # the old one is
+            new_offset = self.applied_offset
+            if new_tool is not None:
+                new_offset = self.offsets[new_tool]
+            end_pos = [s + old - new for s, old, new
+                       in zip(start_pos, self.applied_offset, new_offset)]
+            z_homed = 'z' in self._homed_axes()
+            if z_homed:
+                kin_status = self.toolhead.get_kinematics().get_status(
+                    self.reactor.monotonic())
+                lift_z = max(start_pos[2], end_pos[2])
+                if lift:
+                    lift_z += self.z_hop
+                lift_z = min(lift_z, kin_status['axis_maximum'][2])
+                if lift_z > start_pos[2]:
+                    self._move(z=lift_z, speed=self.z_hop_speed)
+            if old_tool is not None:
+                self._park(old_tool)
+            if new_tool is not None:
+                self._pickup(new_tool)
+                if xy_return and old_tool is not None:
+                    self._move(x=end_pos[0], y=end_pos[1],
+                               speed=self.travel_speed)
+            if z_homed and z_return:
+                self._move(z=end_pos[2], speed=self.z_hop_speed)
+            self.toolhead.wait_moves()
+        finally:
+            self.busy = False
+            self._reset_gcode_position()
+    def _get_change_params(self, gcmd):
+        # As in Prusa's firmware: S1 - stay at the dock, L0 - no Z lift,
+        # D0 - do not return Z
+        return {'xy_return': not gcmd.get_int('S', 0),
+                'lift': bool(gcmd.get_int('L', 2)),
+                'z_return': bool(gcmd.get_int('D', 1))}
+    cmd_T_help = "Pick a tool with the INDX head"
+    def cmd_T(self, gcmd, tool):
+        self._change_tool(tool, **self._get_change_params(gcmd))
+    cmd_P0_help = "Park the tool that is in the INDX head"
+    def cmd_P0(self, gcmd):
+        self._change_tool(None, **self._get_change_params(gcmd))
+    cmd_INDX_SET_TOOL_help = "Tell which tool is in the INDX head"
+    def cmd_INDX_SET_TOOL(self, gcmd):
+        tool = gcmd.get_int('TOOL', minval=-1, maxval=self.tool_count - 1)
+        if tool < 0:
+            tool = None
+        if self.calibrating is not None:
+            raise gcmd.error("A dock is being calibrated")
+        if self.head.state != "ready":
+            raise gcmd.error("The INDX head is not ready")
+        self.toolhead.wait_moves()
+        present = self._nozzle_present(tool is not None)
+        if present and tool is None:
+            raise gcmd.error("There is a nozzle in the INDX head")
+        if not present and tool is not None:
+            raise gcmd.error("There is no nozzle in the INDX head")
+        self._set_tool(tool)
+        if tool is not None:
+            self.finish_lock = self.finish_lock_distance
+    cmd_INDX_TOOLCHANGER_STATUS_help = "Report the state of the INDX tools"
+    def cmd_INDX_TOOLCHANGER_STATUS(self, gcmd):
+        if not self.verified:
+            msg = ["INDX head: not checked yet"]
+        elif self.unknown_nozzle:
+            msg = ["INDX head: holds a nozzle that is not known"]
+        elif self.tool is None:
+            msg = ["INDX head: empty, lock %s"
+                   % ("open" if self.head_open else "not known to be open",)]
+        else:
+            msg = ["INDX head: tool %d" % (self.tool,)]
+        for i, dock in enumerate(self.docks):
+            if dock is None:
+                pos = "not calibrated"
+            else:
+                pos = "x=%.3f y=%.3f" % dock
+            msg.append("dock %d: %s, tool offset %.3f,%.3f,%.3f, target %.0f"
+                       % ((i, pos) + self.offsets[i] + (self.targets[i],)))
+        gcmd.respond_info("\n".join(msg))
+    cmd_SET_INDX_TOOL_OFFSET_help = "Set the nozzle offset of an INDX tool"
+    def cmd_SET_INDX_TOOL_OFFSET(self, gcmd):
+        tool = gcmd.get_int('TOOL', minval=0, maxval=self.tool_count - 1)
+        offset = tuple([gcmd.get_float(axis, prev) for axis, prev
+                        in zip("XYZ", self.offsets[tool])])
+        self.offsets[tool] = offset
+        configfile = self.printer.lookup_object('configfile')
+        configfile.set(self.name, 'tool%d_offset' % (tool,),
+                       "%.3f, %.3f, %.3f" % offset)
+        if tool == self.tool and self.verified:
+            self.toolhead.wait_moves()
+            self.applied_offset = offset
+            self._reset_gcode_position()
+        gcmd.respond_info(
+            "Tool %d offset: %.3f, %.3f, %.3f\nThe SAVE_CONFIG command will"
+            " update the printer config file and restart the printer."
+            % ((tool,) + offset))
+
+    # Dock calibration.  The head is put into the dock by hand (so the
+    # dock sets the position, not the other way round), pushes into it
+    # until the motors stall, and then counts the steps to the place
+    # where it homes.
+    def _set_xy_motors(self, enable):
+        stepper_enable = self.printer.lookup_object('stepper_enable')
+        stepper_enable.set_motors_enable(
+            [s.get_name() for s in self.xy_steppers], enable)
+    def _end_calibration(self):
+        self.calibrating = None
+        self.toolhead.get_kinematics().clear_homing_state("xy")
+    cmd_INDX_DOCK_CALIBRATE_help = "Find the position of an INDX dock"
+    def cmd_INDX_DOCK_CALIBRATE(self, gcmd):
+        dock_id = gcmd.get_int('DOCK', minval=0, maxval=self.tool_count - 1)
+        self._check_usable()
+        if self.tool is not None:
+            self._change_tool(None)
+        self.toolhead.wait_moves()
+        self._ensure_xy_homed()
+        nominal = self.nominal_docks[dock_id]
+        self.busy = True
+        try:
+            if not self.head_open:
+                # A closed head does not fit over a nozzle in the dock
+                dock = self.docks[dock_id]
+                if dock is None:
+                    dock = nominal
+                self._open_head_moves(dock)
+            self._goto_dock_front(nominal)
+            self.toolhead.wait_moves()
+        finally:
+            self.busy = False
+            self._reset_gcode_position()
+        self._set_xy_motors(False)
+        self.toolhead.wait_moves()
+        self.toolhead.get_kinematics().clear_homing_state("xy")
+        self.calibrating = dock_id
+        gcmd.respond_info(
+            "The X and Y motors are off. Push the head into dock %d by hand"
+            " until it stops, then use INDX_DOCK_ACCEPT (or INDX_DOCK_ABORT"
+            " to give up)." % (dock_id,))
+    cmd_INDX_DOCK_ABORT_help = "Give up the calibration of an INDX dock"
+    def cmd_INDX_DOCK_ABORT(self, gcmd):
+        if self.calibrating is None:
+            raise gcmd.error("No dock is being calibrated")
+        self._end_calibration()
+        gcmd.respond_info("Dock calibration given up. X and Y have to be"
+                          " homed again.")
+    def _stall_move(self, pos, speed):
+        kin = self.toolhead.get_kinematics()
+        hmove = homing.HomingMove(self.printer, kin.rails[1].get_endstops())
+        try:
+            hmove.homing_move(pos, speed, probe_pos=True)
+        except self.printer.command_error as e:
+            if self.printer.is_shutdown():
+                raise
+            return False
+        return hmove.check_no_movement() is None
+    def _get_xy_steps(self):
+        self.toolhead.flush_step_generation()
+        return {s.get_name(): s.get_mcu_position() for s in self.xy_steppers}
+    cmd_INDX_DOCK_ACCEPT_help = "Measure the INDX dock the head was put into"
+    def cmd_INDX_DOCK_ACCEPT(self, gcmd):
+        dock_id = self.calibrating
+        if dock_id is None:
+            raise gcmd.error("No dock is being calibrated"
+                             " (INDX_DOCK_CALIBRATE)")
+        nominal = self.nominal_docks[dock_id]
+        kin = self.toolhead.get_kinematics()
+        y_rail = kin.rails[1]
+        speed = self.calibration_speed
+        if speed is None:
+            speed = y_rail.get_homing_info().speed
+        self.busy = True
+        currents = {}
+        try:
+            # Nothing is known about the position - make one up that
+            # leaves room for the moves
+            self._set_xy_motors(True)
+            pos = self.toolhead.get_position()
+            pos[0] = nominal[0]
+            pos[1] = max(nominal[1], y_rail.get_range()[0]
+                         + self.calibration_push)
+            self.toolhead.set_position(pos, homing_axes="xy")
+            currents = self._get_currents(
+                [s.get_name() for s in self.xy_steppers])
+            self._set_currents(currents, self.calibration_current)
+            self._move(y=pos[1] + self.calibration_backoff, speed=speed)
+            stalled = self._stall_move(
+                [pos[0], pos[1] + self.calibration_backoff
+                 - self.calibration_push, pos[2], pos[3]], speed)
+            self.toolhead.dwell(0.200)
+            dock_steps = self._get_xy_steps()
+            self._set_currents(currents)
+            currents = {}
+            # Leave the docks before anything else: X is homed next
+            pos = self.toolhead.get_position()
+            self._move(y=pos[1] + self.calibration_retreat, speed=speed)
+            if not stalled:
+                raise gcmd.error(
+                    "The head did not come to a stop in dock %d. Start over"
+                    " with INDX_DOCK_CALIBRATE." % (dock_id,))
+            if dock_id == LAST_DOCK:
+                self._move(x=pos[0] - LAST_DOCK_HOME_CLEARANCE, speed=speed)
+            self._home_xy()
+            home_steps = self._get_xy_steps()
+            home_pos = self.toolhead.get_position()
+        except Exception:
+            self._end_calibration()
+            raise
+        finally:
+            self.busy = False
+            self._set_currents(currents)
+            self._reset_gcode_position()
+        self.calibrating = None
+        # The way from the dock to here, in steps of the motors
+        travel = {s.get_name(): ((home_steps[s.get_name()]
+                                  - dock_steps[s.get_name()])
+                                 * s.get_step_dist())
+                  for s in self.xy_steppers}
+        for s in kin.get_steppers():
+            travel.setdefault(s.get_name(), 0.)
+        travel_pos = kin.calc_position(travel)
+        dock = (home_pos[0] - travel_pos[0],
+                home_pos[1] - travel_pos[1] + self.calibration_y_correction)
+        if not self._is_near_nominal(dock_id, dock):
+            raise gcmd.error(
+                "Dock %d was found at x=%.3f y=%.3f, more than %.1fmm away"
+                " from where it is expected (x=%.3f y=%.3f). Nothing was"
+                " stored - check the dock, and that the right one was used."
+                % (dock_id, dock[0], dock[1], self.dock_tolerance,
+                   nominal[0], nominal[1]))
+        self.docks[dock_id] = dock
+        configfile = self.printer.lookup_object('configfile')
+        configfile.set(self.name, 'dock%d_position' % (dock_id,),
+                       "%.3f, %.3f" % dock)
+        gcmd.respond_info(
+            "Dock %d: x=%.3f y=%.3f\nThe SAVE_CONFIG command will update the"
+            " printer config file and restart the printer."
+            % (dock_id, dock[0], dock[1]))
+
+    def get_status(self, eventtime):
+        state = "unchecked"
+        if self.verified:
+            state = "unknown_nozzle" if self.unknown_nozzle else "ready"
+        return {'state': state,
+                'tool': -1 if self.tool is None else self.tool,
+                'head_open': self.head_open,
+                'tool_count': self.tool_count,
+                'targets': list(self.targets),
+                'docks': [list(d) if d is not None else None
+                          for d in self.docks],
+                'offsets': [list(o) for o in self.offsets],
+                'calibrating': self.calibrating}
+
+def load_config(config):
+    return IndxToolchanger(config)

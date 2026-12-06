@@ -1,0 +1,251 @@
+# A simulated INDX machine: a CoreXY frame, docks, the lock and nozzles
+#
+# The motors and the frame are in gpio_sim.c, which runs inside the
+# Klipper micro-controller process and counts its steps.  This reads
+# those counts and models what the head does with its nozzles - and
+# notes everything a real machine would not survive.
+#
+# What is modelled is a guess from the sequences of Prusa's firmware
+# (the lock moves with the extruder motor while the head is in a dock,
+# a nozzle changes sides when the lock opens or closes with the head
+# fully in). It checks the logic of the tool changer, not the mechanics.
+#
+# This file may be distributed under the terms of the GNU GPLv3 license.
+import mmap, os, threading, time
+
+SIM_MAGIC = 0x494e4458
+MAX_LINES = 64
+MAX_DOCKS = 8
+
+# The layout of "struct sim_state" (gpio_sim.c), in 32bit integers
+OUT_LEVEL = 1
+IN_LEVEL = OUT_LEVEL + MAX_LINES
+STEPS_A, STEPS_B, STEPS_Z, STEPS_E, POS_A, POS_B, LOST_STEPS = range(
+    IN_LEVEL + MAX_LINES, IN_LEVEL + MAX_LINES + 7)
+STALL_X, STALL_Y, X2_MIN, X2_MAX, Y2_MIN, Y2_MAX, DOCK_COUNT, DOCK_WINDOW2 = (
+    range(LOST_STEPS + 1, LOST_STEPS + 9))
+DOCK_X2 = DOCK_WINDOW2 + 1
+DOCK_Y2 = DOCK_X2 + MAX_DOCKS
+CLOCK_LOST_US = DOCK_Y2 + MAX_DOCKS
+CLOCK_LOST_COUNT = CLOCK_LOST_US + 1
+STATE_SIZE = (CLOCK_LOST_COUNT + 1) * 4
+
+# Lines (as in sim_toolchanger.cfg)
+LINE_A_ENABLE, LINE_B_ENABLE = 11, 12
+
+# Steps per mm (as in sim_toolchanger.cfg)
+XY_STEPS = 25.
+Z_STEPS = 100.
+E_STEPS = 100.
+
+# The frame - the head homes at the low end of X and the high end of Y
+X_MIN, X_MAX = -1., 262.
+Y_MIN, Y_MAX = -34.5, 208.
+
+# Where the docks are expected (as in indx_toolchanger.py)
+NOMINAL_DOCK_X = (2., 37., 72., 107., 154., 189., 224., 259.)
+NOMINAL_DOCK_Y = -29.
+
+# The head comes to a stop this far behind the place it parks at
+DOCK_STOP_DEPTH = 1.
+# A head this far in front of a dock is clear of everything
+DOCK_CLEAR = 20.
+# The lock follows the extruder motor up to here
+LOCK_ZONE = 11.
+# The side play of a head in a dock, and what a nozzle needs
+LANE_TOLERANCE = 1.2
+SEAT_TOLERANCE = 0.3
+# Travel of the lock: open at zero
+LOCK_RANGE = 12.
+LOCK_SLACK = 0.5
+# Extrusion that a fresh lock needs before it holds against a retraction
+TIGHT_DISTANCE = 1.2
+
+class MachineSim:
+    def __init__(self, state_path, head_sim, dock_errors, start=(120., 100.)):
+        self.head_sim = head_sim
+        with open(state_path, "wb") as f:
+            f.write(bytes(STATE_SIZE))
+        self.file = open(state_path, "r+b")
+        self.map = mmap.mmap(self.file.fileno(), STATE_SIZE)
+        self.mem = memoryview(self.map).cast('i')
+        self.docks = [(x + ex, NOMINAL_DOCK_Y + ey) for x, (ex, ey)
+                      in zip(NOMINAL_DOCK_X, dock_errors)]
+        mem = self.mem
+        for index, mm in ((X2_MIN, X_MIN), (X2_MAX, X_MAX), (Y2_MIN, Y_MIN),
+                          (Y2_MAX, Y_MAX)):
+            mem[index] = self._to_steps2(mm)
+        mem[DOCK_COUNT] = len(self.docks)
+        mem[DOCK_WINDOW2] = self._to_steps2(LANE_TOLERANCE)
+        for i, (x, y) in enumerate(self.docks):
+            mem[DOCK_X2 + i] = self._to_steps2(x)
+            mem[DOCK_Y2 + i] = self._to_steps2(y - DOCK_STOP_DEPTH)
+        self._set_position(*start)
+        mem[0] = SIM_MAGIC
+        self.lock = threading.RLock()
+        # Each dock holds the nozzle of its number, the head is empty
+        # and (as after power on) closed
+        self.dock_nozzles = list(range(len(self.docks)))
+        self.head_nozzle = None
+        self.lock_pos = LOCK_RANGE
+        self.tight_need = 0.
+        self.stuck = False
+        self.seat_handled = False
+        self.last_depth = None
+        self.last_e = 0
+        # Test controls
+        self.fail_pickups = self.fail_parks = 0
+        # Test observations
+        self.events = []
+        self.violations = []
+        self.running = False
+        self.thread = None
+    def _to_steps2(self, mm):
+        return int(round(mm * XY_STEPS * 2.))
+    def _set_position(self, x, y):
+        self.mem[POS_A] = int(round((x + y) * XY_STEPS))
+        self.mem[POS_B] = int(round((x - y) * XY_STEPS))
+    def position(self):
+        a, b = self.mem[POS_A], self.mem[POS_B]
+        return (a + b) / (2. * XY_STEPS), (a - b) / (2. * XY_STEPS)
+    def z_position(self):
+        return self.mem[STEPS_Z] / Z_STEPS
+    def e_position(self):
+        return self.mem[STEPS_E] / E_STEPS
+    def lost_steps(self):
+        return self.mem[LOST_STEPS]
+    # Time the micro-controller's clock did not count (seconds, events)
+    def clock_lost(self):
+        return self.mem[CLOCK_LOST_US] * 1e-6, self.mem[CLOCK_LOST_COUNT]
+    def motors_enabled(self):
+        return bool(self.mem[OUT_LEVEL + LINE_A_ENABLE]
+                    or self.mem[OUT_LEVEL + LINE_B_ENABLE])
+    # What a user does: move the head by hand (motors off)
+    def push_head(self, x, y):
+        if self.motors_enabled():
+            raise ValueError("the motors hold the head")
+        with self.lock:
+            self._set_position(x, y)
+    def push_head_into_dock(self, dock):
+        x, y = self.docks[dock]
+        self.push_head(x, y - DOCK_STOP_DEPTH + 0.4)
+    # ... or take the nozzle out of the head
+    def remove_nozzle(self):
+        with self.lock:
+            self.head_nozzle = None
+            self._update_head()
+    # ... or close the lock of an empty head
+    def close_lock(self):
+        with self.lock:
+            self.lock_pos = LOCK_RANGE
+    def insert_nozzle(self, nozzle):
+        with self.lock:
+            self.head_nozzle = nozzle
+            self.lock_pos = LOCK_RANGE
+            self.tight_need = 0.
+            self._update_head()
+    def take_violations(self):
+        with self.lock:
+            res = self.violations
+            self.violations = []
+            return res
+    def _violation(self, msg):
+        x, y = self.position()
+        self.violations.append("%s (head at %.2f, %.2f)" % (msg, x, y))
+    def _update_head(self):
+        self.head_sim.nozzle = self.head_nozzle is not None
+    def _update(self):
+        x, y = self.position()
+        e = self.mem[STEPS_E]
+        delta_e = (e - self.last_e) / E_STEPS
+        self.last_e = e
+        dock = depth = None
+        for i, (dock_x, dock_y) in enumerate(self.docks):
+            if abs(x - dock_x) <= LANE_TOLERANCE:
+                dock, depth = i, y - dock_y
+        if dock is None:
+            if y < min([d[1] for d in self.docks]) + DOCK_CLEAR:
+                if self.last_depth != "crash":
+                    self._violation("the head hit the docks from the side")
+                self.last_depth = "crash"
+                return
+            depth = DOCK_CLEAR
+        last_depth = self.last_depth
+        if last_depth is None or last_depth == "crash":
+            last_depth = DOCK_CLEAR
+        self.last_depth = depth
+        in_dock = dock is not None and depth < DOCK_CLEAR
+        dock_nozzle = self.dock_nozzles[dock] if in_dock else None
+        # Things that come in the way of a head that goes into a dock
+        if in_dock and last_depth >= LOCK_ZONE > depth:
+            if self.head_nozzle is not None and dock_nozzle is not None:
+                self._violation("a nozzle was pushed into dock %d, which"
+                                " holds one" % (dock,))
+        if in_dock and last_depth >= LOCK_ZONE / 2. > depth:
+            if (self.head_nozzle is None and dock_nozzle is not None
+                and self.lock_pos > LOCK_SLACK):
+                self._violation("a closed head was pushed onto the nozzle"
+                                " in dock %d" % (dock,))
+        # The extruder motor
+        if in_dock and depth <= LOCK_ZONE:
+            self.lock_pos = max(0., min(LOCK_RANGE, self.lock_pos + delta_e))
+        elif self.head_nozzle is not None and self.tight_need:
+            if delta_e > 0.:
+                self.tight_need = max(0., self.tight_need - delta_e)
+                if not self.tight_need:
+                    self.events.append("lock tight")
+            elif delta_e < 0.:
+                self._violation("a retraction opened the fresh lock - the"
+                                " nozzle fell off")
+                self.head_nozzle = None
+        # A nozzle changes sides when the head is all the way in
+        seated = (in_dock and depth <= SEAT_TOLERANCE
+                  and abs(x - self.docks[dock][0]) <= SEAT_TOLERANCE)
+        if not seated:
+            if in_dock and depth > DOCK_STOP_DEPTH:
+                self.seat_handled = False
+            if (in_dock and depth > DOCK_STOP_DEPTH
+                and self.head_nozzle is not None and not self.stuck
+                and self.lock_pos < LOCK_RANGE - LOCK_SLACK):
+                self._violation("the head left dock %d with a lock that was"
+                                " not closed - the nozzle fell off" % (dock,))
+                self.head_nozzle = None
+        elif not self.seat_handled:
+            if (self.lock_pos >= LOCK_RANGE - LOCK_SLACK
+                and self.head_nozzle is None and dock_nozzle is not None):
+                self.seat_handled = True
+                if self.fail_pickups:
+                    self.fail_pickups -= 1
+                    self.events.append("pickup failed")
+                else:
+                    self.head_nozzle = dock_nozzle
+                    self.dock_nozzles[dock] = None
+                    self.tight_need = TIGHT_DISTANCE
+                    self.stuck = False
+                    self.events.append("picked %d" % (dock_nozzle,))
+            elif (self.lock_pos <= LOCK_SLACK
+                  and self.head_nozzle is not None and dock_nozzle is None):
+                self.seat_handled = True
+                if self.fail_parks:
+                    self.fail_parks -= 1
+                    self.stuck = True
+                    self.events.append("park failed")
+                else:
+                    self.dock_nozzles[dock] = self.head_nozzle
+                    self.head_nozzle = None
+                    self.stuck = False
+                    self.events.append("parked in %d" % (dock,))
+        self._update_head()
+    def _run(self):
+        while self.running:
+            with self.lock:
+                self._update()
+            time.sleep(0.001)
+    def start(self):
+        self.running = True
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+    def stop(self):
+        self.running = False
+        if self.thread is not None:
+            self.thread.join()
