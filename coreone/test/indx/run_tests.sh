@@ -109,7 +109,9 @@ CFG
         >> "$SIM_DIR/batch_tc.cfg"
     printf '%s\n' "G28" "M104 T0 S200" "T0" "G1 X100 Y100 Z5 F6000" \
         "G1 E-1 F1800" "T1" "M109 S210" "INDX_TOOLCHANGER_STATUS" \
-        "SET_INDX_TOOL_OFFSET TOOL=0 Z=0.1" "T0 S1 L0 D0" "P0" \
+        "SET_INDX_TOOL_OFFSET TOOL=0 Z=0.1" "T0 S1 L0 D0" \
+        "G12" "G12 S20" "G12 S91" "INDX_CLEAN_TOOLS TOOLS=0,1 TEMP=200" \
+        "P0" \
         "TURN_OFF_HEATERS" "INDX_HOTEND_MODEL_STATUS" \
         > "$SIM_DIR/batch_tc.gcode"
     "$PYTHON" "$REPO_DIR/klippy/klippy.py" "$SIM_DIR/batch_tc.cfg" \

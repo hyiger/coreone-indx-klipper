@@ -460,6 +460,10 @@ class IndxToolOffset:
             now = self.reactor.monotonic()
             target = changer.heater.get_temp(now)[1]
             try:
+                if state['clean']:
+                    # What sticks to a nozzle is measured with it
+                    self.printer.lookup_object(
+                        'indx_nozzle_cleaner').prepare_for_probing(tool)
                 for attempt in range(1 + self.tool_retries):
                     try:
                         results[tool] = self._measure_tool(tool, step, state)
@@ -543,10 +547,16 @@ class IndxToolOffset:
             elif not shift[0] and not shift[1]:
                 continue
             changer.set_tool_offset(tool, (x - shift[0], y - shift[1], z))
-    def _calibrate(self, tools, measure_z, jitter, samples):
+    def _calibrate(self, tools, measure_z, jitter, samples, clean=None):
         changer = self.changer
         if self.running:
             raise self._error("A tool offset calibration is running")
+        cleaner = self.printer.lookup_object('indx_nozzle_cleaner', None)
+        if clean is None:
+            clean = cleaner is not None and cleaner.clean_before_measuring
+        elif clean and cleaner is None:
+            raise self._error("There is no [indx_nozzle_cleaner] to clean"
+                              " the nozzles with")
         changer._check_usable()
         for tool in tools:
             changer._get_dock(tool)
@@ -558,7 +568,8 @@ class IndxToolOffset:
         if len(tools) < 2:
             measure_z = False
         state = {'tools': tools, 'measure_z': measure_z, 'jitter': jitter,
-                 'samples': samples, 'previous': list(changer.offsets)}
+                 'samples': samples, 'previous': list(changer.offsets),
+                 'clean': bool(clean)}
         original_tool = changer.tool
         self.running = True
         try:
@@ -633,8 +644,9 @@ class IndxToolOffset:
         jitter = gcmd.get_float('JITTER', self.probe_jitter, minval=0.,
                                 maxval=5.)
         samples = gcmd.get_int('SAMPLES', self.probe_samples, minval=1)
+        clean = gcmd.get_int('CLEAN', None, minval=0, maxval=1)
         self._set_dump(gcmd)
-        self._calibrate(tools, measure_z, jitter, samples)
+        self._calibrate(tools, measure_z, jitter, samples, clean)
     cmd_G427_help = "Measure the nozzle offsets of the INDX tools"
     def cmd_G427(self, gcmd):
         # As in Prusa's firmware: R - move each Z probe by up to this

@@ -1083,6 +1083,25 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   the same with a known tool, and checks that a nozzle told to be another one is still reported as
   pushed into a nozzle; `screen_ui_test.py` covers the menu line. Unlike Prusa's firmware it needs a
   calibrated dock. — 2026-12-07
+- **INDX: the nozzle cleaner and waste bin, ⚠ NOT RUN ON HARDWARE (host-side, NO reflash).** New
+  `klippy/extras/indx_nozzle_cleaner.py` (`[indx_nozzle_cleaner]`), after `nozzle_cleaner.cpp`,
+  `tool_nozzle_cleaning.cpp`, `G750.cpp` and `G12.cpp` of Prusa's firmware: `G750` (a move in the
+  coordinates of the cleaner, past tool offset handling and bed mesh), the sequences of the firmware
+  with its numbers (`G12 S<n>`, `INDX_CLEAN_NOZZLE SEQUENCE=`; each can be replaced in the
+  configuration), the cleaning of a nozzle before it is measured (`INDX_CLEAN_NOZZLE FOR_PROBING=1`:
+  purge hot, wipe at the temperature where the filament is soft, cool down for probing) and
+  `INDX_CLEAN_TOOLS` (the firmware's `M1970`). `INDX_TOOL_OFFSET_CALIBRATE` gained `CLEAN=0|1` and
+  cleans each nozzle first when there is a cleaner (`clean_before_measuring`) — which removes the
+  largest known difference between this calibration and Prusa's. Not ported: the calibration of the
+  cleaner's position (`origin_offset` is set by hand), the fill level of the bin, the retraction after
+  a purge. Tests: `machine_sim.py` has the bin, its wall and the brush and reports a nozzle that goes
+  through the wall or purges outside the bin; `run_toolchanger_test.py` runs every sequence, the
+  cleaning before a measurement and `INDX_CLEAN_TOOLS`; `run_tool_offset_test.py` calibrates with
+  cleaned nozzles. The simulated bin found a fault while this was written: from in front of the last
+  dock, the approach to the cleaner went through the wall of the bin (it now goes around the corner, as
+  the parking code of the firmware does). **The position of the cleaner is a constant of Prusa's firmware that the firmware
+  corrects per printer; the moves are made at the full speed of the printer** — see
+  `coreone/docs/INDX.md` before the first `G12`. — 2026-12-07
 
 ## Printing / SD card
 - **Paused-job SD guard** — loading a new print file over a **paused** job is now refused on both

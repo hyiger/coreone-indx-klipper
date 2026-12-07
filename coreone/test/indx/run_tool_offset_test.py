@@ -47,6 +47,10 @@ def build_config(cfg):
     marker = "# (the last section"
     check(old in cfg and marker in cfg, "sim_toolchanger.cfg changed")
     cfg = cfg.replace(old, Z_HOMING).replace(marker, extra + "\n" + marker)
+    # Nozzles are only cleaned where a test asks for it
+    old = "[indx_nozzle_cleaner]\n"
+    check(old in cfg, "sim_toolchanger.cfg changed")
+    cfg = cfg.replace(old, old + "clean_before_measuring: False\n")
     for i, x in enumerate(machine_sim.NOMINAL_DOCK_X[:len(NOZZLE_OFFSETS)]):
         cfg += "dock%d_position: %.1f, %.1f\n" % (
             i, x, machine_sim.NOMINAL_DOCK_Y)
@@ -477,6 +481,34 @@ class Tests(run_toolchanger_test.Tests):
         check(self.changer()['tool'] == 2, "tool %s" % (self.changer(),))
         self.check_clean()
 
+    def test_cleaned(self):
+        api = self.session.api
+        # The nozzles are purged and wiped before they are measured
+        self.take_cleaner()
+        before = api.query("indx_nozzle_cleaner")['sequence_counts']
+        err, out = self.run_script("INDX_TOOL_OFFSET_CALIBRATE TOOLS=0,1"
+                                   " CLEAN=1", 900.)
+        check(err is None, "calibration failed: %s\n%s" % (err, out))
+        purged, strokes = self.take_cleaner()
+        counts = api.query("indx_nozzle_cleaner")['sequence_counts']
+        # (once per tool and pass: a pass may be repeated)
+        cleaned = counts['purge_clean'] - before['purge_clean']
+        check(cleaned >= 2 and cleaned % 2 == 0
+              and abs(purged - 25. * cleaned) < 0.1 * cleaned
+              and strokes == 24 * cleaned
+              and counts['deep_clean'] - before['deep_clean'] == cleaned
+              and counts['exit_cleaner'] - before['exit_cleaner'] == cleaned,
+              "%d nozzles cleaned: %.2fmm purged, %d strokes, %s (were %s)"
+              % (cleaned, purged, strokes, counts, before))
+        self.check_offsets()
+        status = self.changer()
+        check(status['tool'] == 2 and status['targets'] == [0.] * 8
+              and api.query("extruder")['target'] == 0.,
+              "after the calibration: %s, heater target %s"
+              % (status, api.query("extruder")['target']))
+        check(not self.offset_status()['running'], "still running")
+        self.check_clean()
+
     def test_failure(self):
         api, sensor = self.session.api, self.sensor
         before = self.changer()['offsets']
@@ -516,7 +548,7 @@ class Tests(run_toolchanger_test.Tests):
     def get_tests(self):
         return [self.test_sensor, self.test_homing, self.test_measure,
                 self.test_calibrate, self.test_save, self.test_outlier,
-                self.test_failure]
+                self.test_cleaned, self.test_failure]
     def run(self):
         try:
             return run_toolchanger_test.Tests.run(self)

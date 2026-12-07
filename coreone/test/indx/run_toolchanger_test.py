@@ -547,6 +547,147 @@ class Tests:
         self.take_events()
         self.check_clean()
 
+    # Run a script and return the heater targets that the head got
+    # meanwhile, in their order
+    # What the head was told during a command, as a list of the values
+    # of something in its configuration (repeats left out).  The list
+    # starts with what was set before the command.
+    def config_mark(self):
+        with self.sim.lock:
+            return max(len(self.sim.config_log) - 1, 0)
+    def config_history(self, mark, key):
+        # (what the command set last is on its way to the head)
+        time.sleep(0.3)
+        with self.sim.lock:
+            log = [config for t, config in self.sim.config_log[mark:]]
+        res = []
+        for config in log:
+            value = key(config)
+            if not res or res[-1] != value:
+                res.append(value)
+        return res
+    def watch_targets(self, script, timeout=30.):
+        mark = self.config_mark()
+        self.session.api.gcode_ok(script, timeout)
+        return self.config_history(mark, lambda c: c['target'])
+    def cleaner_pos(self, x, y):
+        origin = machine_sim.CLEANER_ORIGIN
+        return origin[0] + x, origin[1] + y
+    def take_cleaner(self):
+        machine = self.machine
+        with machine.lock:
+            res = machine.purged, machine.brush_strokes
+            machine.purged = 0.
+            machine.brush_strokes = 0
+        return res
+
+    def test_cleaner(self):
+        api, machine, sim = self.session.api, self.machine, self.sim
+        check(self.changer()['tool'] == 1, "no tool")
+        self.home()
+        api.gcode_ok("G1 X120 Y100 F18000")
+        # A move in the coordinates of the cleaner puts the nozzle
+        # there, not the tool head
+        api.gcode_ok("SET_INDX_TOOL_OFFSET TOOL=1 X=0.4 Y=-0.3")
+        api.gcode_ok("G750 X-12 Y40")
+        self.check_head_at(self.cleaner_pos(-12.4, 40.3), "G750")
+        gcode_pos = api.query("gcode_move")['gcode_position']
+        check(near(gcode_pos[:2], self.cleaner_pos(-12., 40.), 0.001),
+              "g-code position %s after G750" % (gcode_pos,))
+        api.gcode_ok("SET_INDX_TOOL_OFFSET TOOL=1 X=0 Y=0")
+        api.gcode_ok("G1 X120 Y100 F18000")
+        self.take_cleaner()
+        # A sequence starts with the way into the bin, around its wall
+        api.gcode_ok("G12", 60.)
+        self.check_head_at(self.cleaner_pos(0., 96.5), "after G12")
+        seen = self.take_cleaner()
+        check(seen == (0., 8), "'clean': %s" % (seen,))
+        status = api.query("indx_nozzle_cleaner")
+        check(status['sequence_counts']['enter_cleaner'] == 1
+              and status['sequence_counts']['clean'] == 1
+              and status['running'] is None, "status %s" % (status,))
+        # ... a second one does not
+        api.gcode_ok("INDX_CLEAN_NOZZLE SEQUENCE=quick_clean", 60.)
+        seen = self.take_cleaner()
+        check(seen == (0., 2), "'quick_clean': %s" % (seen,))
+        api.gcode_ok("G12 S90", 60.)
+        counts = api.query("indx_nozzle_cleaner")['sequence_counts']
+        check(counts['enter_cleaner'] == 1
+              and counts['enter_cleaner_from_inside'] == 1,
+              "counts %s" % (counts,))
+        # Purging: into the bin, slower with a flexible filament
+        start = time.monotonic()
+        api.gcode_ok("G12 S20", 60.)
+        duration = time.monotonic() - start
+        purged, strokes = self.take_cleaner()
+        check(abs(purged - 25.) < 0.1, "%.2fmm were purged" % (purged,))
+        api.gcode_ok("SET_FILAMENT TYPE=FLEX TOOL=1")
+        start = time.monotonic()
+        api.gcode_ok("INDX_CLEAN_NOZZLE SEQUENCE=purge_clean", 60.)
+        flex_duration = time.monotonic() - start
+        purged, strokes = self.take_cleaner()
+        check(abs(purged - 25.) < 0.1, "%.2fmm of flexible filament were"
+              " purged" % (purged,))
+        check(4. < flex_duration - duration < 9.,
+              "the purges took %.1fs and %.1fs" % (duration, flex_duration))
+        # The blob is shaken off with an acceleration of its own
+        accel = api.query("toolhead")['max_accel']
+        api.gcode_ok("G12 S30", 60.)
+        check(api.query("toolhead")['max_accel'] == accel, "acceleration")
+        # Out of the bin, once
+        api.gcode_ok("G12 S91", 60.)
+        self.check_head_at(self.cleaner_pos(-12., 99.5), "after the exit")
+        api.gcode_ok("G12 S91", 60.)
+        counts = api.query("indx_nozzle_cleaner")['sequence_counts']
+        check(counts['exit_cleaner'] == 1, "counts %s" % (counts,))
+        self.gcode_error("G12 S5", "unknown sequence")
+        self.gcode_error("INDX_CLEAN_NOZZLE SEQUENCE=wash", "Unknown")
+        self.check_clean()
+        # A straight line into the bin is what the simulation objects to
+        api.gcode_ok("G1 X%.2f Y%.2f F18000" % self.cleaner_pos(-12., 50.))
+        api.gcode_ok("G1 X%.2f F18000" % (self.cleaner_pos(0., 50.)[0],))
+        api.gcode_ok("M400")
+        violations = machine.take_violations()
+        check(len(violations) == 1 and "wall" in violations[0],
+              "through the wall: %s" % (violations,))
+        api.gcode_ok("G12 S91", 60.)
+        self.check_clean()
+        # Before a nozzle is measured: purged hot, wiped where the
+        # filament is soft, cooled down for probing
+        api.gcode_ok("SET_FILAMENT TYPE=ASA TOOL=1")
+        self.take_cleaner()
+        targets = self.watch_targets("INDX_CLEAN_NOZZLE FOR_PROBING=1", 240.)
+        check(targets == [0, 260, 170, 150], "targets %s" % (targets,))
+        purged, strokes = self.take_cleaner()
+        check(abs(purged - 25.) < 0.1 and strokes == 24,
+              "%.2fmm purged, %d strokes" % (purged, strokes))
+        # (the temperature that the head reports and regulates on is not
+        # the one of the nozzle: indx_hotend_model.py corrects it)
+        temp = api.query("indx_head")['nozzle_temp']
+        check(abs(temp - 150.) < 4., "the nozzle is at %.1f" % (temp,))
+        self.check_head_at(self.cleaner_pos(-10.35, -8.), "after cleaning")
+        api.gcode_ok("M104 S0")
+        wait_for(lambda: sim.target == 0, 5., "the heater to be off")
+        api.gcode_ok("SET_FILAMENT TYPE=--- TOOL=1")
+        self.check_clean()
+        # All the nozzles, one after the other
+        self.take_events()
+        targets = self.watch_targets("INDX_CLEAN_TOOLS TOOLS=0,7 TEMP=200",
+                                     240.)
+        check(targets == [0, 200, 0, 200, 0], "targets %s" % (targets,))
+        check(self.take_events() == ["parked in 1", "picked 0", "parked in 0",
+                                     "picked 7", "parked in 7"],
+              "tools were not cleaned one by one")
+        purged, strokes = self.take_cleaner()
+        check(purged == 0. and strokes == 48,
+              "%.2fmm purged, %d strokes" % (purged, strokes))
+        check(self.changer()['targets'] == [0.] * 8, "targets")
+        self.gcode_error("INDX_CLEAN_TOOLS", "No tool to clean")
+        self.gcode_error("INDX_CLEAN_TOOLS TOOLS=3", "not calibrated")
+        api.gcode_ok("T1", 90.)
+        self.take_events()
+        self.check_clean()
+
     def test_hotend_model(self):
         api, sim = self.session.api, self.sim
         check(self.changer()['tool'] == 1, "no tool")
@@ -689,21 +830,34 @@ class Tests:
         check(x > 100. and y < 1. and z < 1.,
               "a vibration along x measured as %s" % ((x, y, z),))
         check(not sim.accel_enabled, "the head still sends samples")
+    # What the later tests need of the earlier ones
+    def setup_tool(self):
+        self.session.api.gcode_ok("T1", 90.)
+        self.take_events()
+    def get_setup_tests(self):
+        return [self.test_startup, self.test_calibration, self.setup_tool]
     def get_tests(self):
         return [self.test_startup, self.test_accelerometer,
                 self.test_calibration,
                 self.test_tool_change, self.test_screen,
                 self.test_fresh_lock,
                 self.test_offsets, self.test_retries, self.test_restart,
-                self.test_park_nozzle,
+                self.test_park_nozzle, self.test_cleaner,
                 self.test_hotend_model, self.test_lost_tool,
                 self.test_runaway]
     def run(self):
-        tests = self.get_tests()
+        tests = self.get_tests()[:self.args.count]
+        if self.args.start is not None:
+            # (for work on a test: the tests before it are left out,
+            # but for what they leave behind)
+            names = [t.__name__ for t in tests]
+            check(self.args.start in names, "no such test")
+            tests = (self.get_setup_tests()
+                     + tests[names.index(self.args.start):])
         failed = 0
         try:
             self.session.start()
-            for test in tests[:self.args.count]:
+            for test in tests:
                 name = test.__name__
                 start = time.monotonic()
                 try:
@@ -738,6 +892,8 @@ def main(tests_class=Tests, prefix="indx_toolchanger_"):
     parser.add_argument("--count", type=int,
                         help="only run this many tests (each test builds on"
                         " the ones before it)")
+    parser.add_argument("--start", help="start with this test, after the"
+                        " calibration of the docks")
     args = parser.parse_args()
     args.mcu = os.path.abspath(args.mcu)
     args.gpio_sim = os.path.abspath(args.gpio_sim)

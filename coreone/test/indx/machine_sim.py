@@ -75,6 +75,14 @@ COIL_AMPLITUDE = 250000.
 COIL_WIDTH = 1.1
 COIL_HEIGHT = 1.5
 COIL_NOISE = 40.
+# The nozzle cleaner: a bin next to the bed with a wall towards it. A
+# nozzle gets in around the far end of the wall, where the brush is.
+CLEANER_ORIGIN = (260.35, 63.5)
+BIN_WALL_X = CLEANER_ORIGIN[0] - 6.03
+BIN_WALL_Y = (CLEANER_ORIGIN[1] - 8., CLEANER_ORIGIN[1] + 95.)
+BIN_PURGE_Y = (CLEANER_ORIGIN[1] + 70., CLEANER_ORIGIN[1] + 96.)
+BRUSH_X = (CLEANER_ORIGIN[0] - 9.5, CLEANER_ORIGIN[0] + 1.)
+BRUSH_Y = CLEANER_ORIGIN[1] + 108.
 # Travel of the lock: open at zero
 LOCK_RANGE = 12.
 LOCK_SLACK = 0.5
@@ -101,6 +109,11 @@ class MachineSim:
             mem[DOCK_X2 + i] = self._to_steps2(x)
             mem[DOCK_Y2 + i] = self._to_steps2(y - DOCK_STOP_DEPTH)
         self.blocked_lost = None
+        self.cleaner_sides = None
+        # What the nozzle cleaner saw: filament that went into the bin
+        # (mm), and passes of a nozzle over the brush
+        self.purged = 0.
+        self.brush_strokes = 0
         self._set_position(*start)
         mem[0] = SIM_MAGIC
         self.lock = threading.RLock()
@@ -236,11 +249,33 @@ class MachineSim:
                 and self.dock_nozzles[i] is not None):
                 stop = y + LOCK_ZONE
             self.mem[DOCK_Y2 + i] = self._to_steps2(stop)
+    def _update_cleaner(self, delta_e):
+        nozzle = self.nozzle_position()
+        if nozzle is None:
+            self.cleaner_sides = None
+            return
+        x, y = nozzle[:2]
+        # Which side of the wall and of the brush the nozzle is on (a
+        # nozzle that is right on one of them has not changed sides)
+        last = self.cleaner_sides
+        if last is None:
+            last = (x > BIN_WALL_X, y > BRUSH_Y)
+        sides = (last[0] if x == BIN_WALL_X else x > BIN_WALL_X,
+                 last[1] if y == BRUSH_Y else y > BRUSH_Y)
+        self.cleaner_sides = sides
+        if sides[0] != last[0] and BIN_WALL_Y[0] <= y <= BIN_WALL_Y[1]:
+            self._violation("the nozzle went through the wall of the waste"
+                            " bin")
+        if sides[1] != last[1] and BRUSH_X[0] <= x <= BRUSH_X[1]:
+            self.brush_strokes += 1
+        if x > BIN_WALL_X and BIN_PURGE_Y[0] <= y <= BIN_PURGE_Y[1]:
+            self.purged += delta_e
     def _update(self):
         x, y = self.position()
         e = self.mem[STEPS_E]
         delta_e = (e - self.last_e) / E_STEPS
         self.last_e = e
+        self._update_cleaner(delta_e)
         dock = depth = None
         for i, (dock_x, dock_y) in enumerate(self.docks):
             if abs(x - dock_x) <= LANE_TOLERANCE:

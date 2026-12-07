@@ -21,6 +21,7 @@ way Prusa's firmware does, and the head keeps running its **stock Prusa firmware
 | Tool changing | `[indx_toolchanger]`: `T0`…`T7`, `P0`, per-tool temperature targets and offsets — see [Tool changing](#tool-changing) |
 | Dock calibration | `INDX_DOCK_CALIBRATE` / `INDX_DOCK_ACCEPT` |
 | Tool offset calibration | `[indx_tool_offset]`: `INDX_TOOL_OFFSET_CALIBRATE` / `G427` measure where each nozzle is — Z with the load cell on the bed, X and Y with the tool offset sensor — see [Tool offset calibration](#tool-offset-calibration) |
+| Nozzle cleaner | `[indx_nozzle_cleaner]`: `G12`, `G750`, `INDX_CLEAN_NOZZLE`, `INDX_CLEAN_TOOLS` — purging into the waste bin, wiping on the brush, and a nozzle that is cleaned before it is measured — see [Nozzle cleaner](#nozzle-cleaner) |
 | Tool offset sensor | `[tool_offset_sensor]`: Klipper is the Cyphal master of the CAN FD bus of the extension board, which now forwards its frames |
 | Temperature compensation | `[indx_hotend_model]`: corrects the head's nozzle reading for extrusion, fan and heating — see [Hotend temperature model](#hotend-temperature-model) |
 | Thermal runaway check | The same section: a model of the nozzle, fed with the energy the head reports, stops a heater whose reading cannot be right |
@@ -31,17 +32,20 @@ way Prusa's firmware does, and the head keeps running its **stock Prusa firmware
 
 ## What is not ported
 
-- **Parts of Prusa's tool changer.** Docking, picking, dock calibration, tool offset calibration
-  and the check that a dock is free before an unknown nozzle is parked in it are ported (below).
-  Not ported: tool mapping and spool join, the speed limits of stealth mode, anything
-  about the nozzle cleaner and waste bin (so nothing cleans a nozzle before it is measured), and
-  the dialogs — an error here ends the command (and with it a print) with a message. The
+- **Parts of Prusa's tool changer.** Docking, picking, dock calibration, tool offset calibration,
+  the check that a dock is free before an unknown nozzle is parked in it and the nozzle cleaner
+  are ported (below). Not ported: tool mapping and spool join, the speed limits of stealth
+  mode, the calibration of the cleaner's position, the fill level of the waste bin, and the
+  dialogs — an error here ends the command (and with it a print) with a message. The
   [screen](#screen) shows that message; it does not ask.
+- **The per-tool filament sensors**, and the filament procedures of Prusa's firmware (load,
+  unload, the automatic retraction after a purge): they are g-code of the printer
+  configuration.
 - **Parts of the hotend temperature model.** The compensation and the runaway check are ported
   (below). Not ported: the heater self-test, and the look at the filament named in the G-code file
   when nothing is known about the filament in a tool.
-- The per-tool filament sensors. The machine differences (motion limits that include the dock
-  area, homing directions) are a matter of the printer configuration.
+- The machine differences (motion limits that include the dock area and the waste bin, homing
+  directions) are a matter of the printer configuration.
 - Updating the firmware of the head or of the tool offset sensor. Use Prusa's firmware for that.
 
 ## Architecture
@@ -494,9 +498,12 @@ be able to go a little below zero for the probe on the sensor (`position_min` of
 
 ### Commands
 
-- `INDX_TOOL_OFFSET_CALIBRATE [TOOLS=<n>,<n>,...] [Z=0|1] [SAMPLES=<n>] [JITTER=<mm>] [DUMP=1]`
-  — measure the tools (default: every tool with a calibrated dock). Needs Z homed (X and Y are
-  homed if needed) and takes about a minute per tool in the simulation, with little to heat.
+- `INDX_TOOL_OFFSET_CALIBRATE [TOOLS=<n>,<n>,...] [Z=0|1] [CLEAN=0|1] [SAMPLES=<n>] [JITTER=<mm>]
+  [DUMP=1]` — measure the tools (default: every tool with a calibrated dock). Needs Z homed (X
+  and Y are homed if needed) and takes about a minute per tool in the simulation, with little to
+  heat. `CLEAN=1` purges and wipes every nozzle on the [nozzle cleaner](#nozzle-cleaner) before
+  it is measured; that is the default with an `[indx_nozzle_cleaner]` section
+  (`clean_before_measuring`), and it takes filament and a few minutes per tool.
   Afterwards the tool that was in the head is back in it, with the target it had.
   `SAVE_CONFIG` keeps the result. `DUMP=1` writes the samples of every sweep to
   `/tmp/tool_offset_sweep_*.csv`.
@@ -514,10 +521,11 @@ be able to go a little below zero for the probe on the sensor (`position_min` of
 
 ### Where it differs from Prusa's firmware
 
-- **Nothing cleans the nozzles.** Prusa's firmware measures Z at the start of a print, after its
-  nozzle cleaner has purged and wiped each nozzle. Here a nozzle is measured as it is: plastic on
-  the tip is measured as nozzle. Clean the nozzles first, or measure X and Y only (`Z=0`) and
-  leave Z to a later, cleaner moment.
+- **Without an `[indx_nozzle_cleaner]` section nothing cleans the nozzles.** Prusa's firmware
+  measures Z at the start of a print, after its nozzle cleaner has purged and wiped each nozzle.
+  With the section, the calibration does the same; without it (or with `CLEAN=0`) a nozzle is
+  measured as it is: plastic on the tip is measured as nozzle. Clean the nozzles first, or
+  measure X and Y only (`Z=0`) and leave Z to a later, cleaner moment.
 - It is a command, not a part of the print start. A start macro can call it for the tools of the
   print (`TOOLS=`).
 - No dialog offers "retry" after a nozzle has been cleaned by hand. A tool that can not be
@@ -544,6 +552,101 @@ be able to go a little below zero for the probe on the sensor (`position_min` of
   the sensor position by the fraction of a millimeter that homing does not resolve anyway.
 - A calibration with one tool has nothing to compare with: its X/Y offset is stored relative to
   the sensor position as it is known, and Z is not measured.
+
+## Nozzle cleaner
+
+Next to the bed of an INDX printer there is a waste bin with a brush on the way into it. A nozzle
+purges into the bin and is wiped on the brush. `[indx_nozzle_cleaner]` ports what Prusa's
+firmware does there (`nozzle_cleaner.cpp`, `tool_nozzle_cleaning.cpp`, `G750`, `G12`): the moves
+are lists of `G750` commands ("sequences") in the coordinates of the cleaner, with Prusa's
+numbers.
+
+### Configuration
+
+```
+[indx_nozzle_cleaner]
+#origin: 260.35, 63.5        # of the coordinates of the cleaner (Core One)
+#origin_offset: 0, 0         # where this printer's cleaner is, relative to that
+#speed: 300                  # of a G750 without F
+#z_speed: 10
+#approach_z_lift: 3.0        # lift before the nozzle goes to the cleaner by itself
+#purge_current: 0.65         # extruder current (A, RMS) for a purge; 0: unchanged
+#flexible_speed_factor: 0.5  # "G750 ... L" with a flexible filament
+#default_cleaning_temp: 220  # to purge a nozzle whose filament is not known
+#default_wipe_temp: 250      # INDX_CLEAN_TOOLS for such a nozzle
+#probing_temp_limit: 150     # a nozzle is no hotter than this when it is probed
+#clean_before_measuring: True   # the tool offset calibration cleans each nozzle
+#clean_gcode:                # the sequences: Prusa's by default
+#quick_clean_gcode:
+#deep_clean_gcode:
+#purge_clean_gcode:
+#eject_blob_gcode:
+#enter_cleaner_gcode:
+#exit_cleaner_gcode:
+#enter_cleaner_from_inside_gcode:
+```
+
+`origin` is the constant of Prusa's firmware for the Core One, in its coordinates. The travel of
+the printer configuration has to include the bin.
+
+### Commands
+
+- `G750 [X<mm>] [Y<mm>] [E<mm>] [F<mm/s>] [L] [A]` — a move as in Prusa's firmware: `X` and `Y`
+  are where the nozzle goes, relative to the origin of the cleaner (the offset of the tool is
+  taken into account; the bed mesh and the g-code offsets are not), `E` is relative, `F` is in
+  **mm/s** (the sequences ask for more than a printer does, and get its `max_velocity`), `L`
+  slows the move down for a flexible filament, `A` does not wait for the move to end.
+- `G12 [S<n>]` — run a sequence, with the numbers of the firmware: `0` `clean`, `1`
+  `quick_clean`, `2` `deep_clean`, `20` `purge_clean` (purge 25mm into the bin, then pass the
+  brush), `30` `eject_blob` (shake off what hangs on the nozzle), `90` `enter_cleaner`, `91`
+  `exit_cleaner`.
+- `INDX_CLEAN_NOZZLE [SEQUENCE=<name>]` — the same by name (default: `clean`).
+- `INDX_CLEAN_NOZZLE FOR_PROBING=1` — what the tool offset calibration does with each nozzle:
+  shake off the blob, heat to the printing temperature of the filament, purge, cool down with
+  the fan to where the filament is still soft, wipe (`deep_clean`), cool down to the temperature
+  for probing, leave the bin. Without a known filament: purge at `default_cleaning_temp`, wipe
+  at `probing_temp_limit`.
+- `INDX_CLEAN_TOOLS [TOOLS=<n>,<n>,...] [TEMP=<°C>]` — pick the tools one after the other and
+  wipe each nozzle hot (the printing temperature of its filament, or `TEMP`, or
+  `default_wipe_temp`), without moving filament. The last one ends up in its dock, and all of
+  them with the heater off. Not while printing. This is what `M1970` does in Prusa's firmware.
+
+A sequence that works on the brush first goes into the bin if the nozzle is outside
+(`enter_cleaner`), `enter_cleaner` from inside takes the short way, and `exit_cleaner` from
+outside does nothing: a nozzle gets to the brush from inside the bin only. A purge is made with
+a raised extruder current (`purge_current`, as the sequences of the firmware set it) and
+tightens the tool lock if it is the first extrusion after a pick.
+
+`printer.indx_nozzle_cleaner` has `origin`, `running` and `sequence_counts`.
+
+### Where it differs from Prusa's firmware
+
+- **The position of the cleaner is not calibrated.** The firmware finds the brush with the load
+  cell and stores an offset; here `origin_offset` is set by hand.
+- The fill level of the waste bin is not tracked, and nothing asks for it to be emptied.
+- There is no automatic retraction after a purge (the firmware's `M1705`): `purge_clean` leaves
+  the filament where the purge ended.
+- `M1970` is not a command here (`INDX_CLEAN_TOOLS` is), `G12 R` is ignored, and the purge that
+  the firmware makes when the power fails is not there.
+- A sequence is refused with an error while X or Y are not homed; the firmware skips it without
+  a word.
+- `eject_blob` sets its own acceleration, as in the firmware. Here the acceleration that was set
+  before is back when the sequence ends.
+
+### What to keep in mind
+
+- **The moves trust the origin.** The way into the bin passes between its wall and the brush.
+  With an `origin_offset` that is off by a few millimeters the nozzle meets one of them at the
+  full speed of the printer. Try `G12 S90` and `G12 S91` slowly first (`SET_VELOCITY_LIMIT`).
+- A nozzle that goes to the cleaner from a print is lifted by `approach_z_lift` only when a
+  command does the approach (`FOR_PROBING=1`, `INDX_CLEAN_TOOLS`, the calibration). Those
+  also leave the docks straight along Y and go around the corner of the bin
+  when they come from beside it (the last docks are there), as the parking moves of the
+  firmware do. `G12` moves in X and Y from where the nozzle is, as in the firmware: g-code that
+  uses it lifts Z itself, and starts it from a place with a free way to the front of the bin.
+- The temperatures of `FOR_PROBING=1` come from the `[filaments]` table (`nozzle` and `preheat`
+  of the filament of the tool). A tool with the wrong filament set is purged at the wrong
+  temperature.
 
 ## Hotend temperature model
 
@@ -776,6 +879,11 @@ Everything below runs without a printer. See `coreone/test/indx/README.md`.
   as well, as a character display with buttons that the test presses: a tool is picked and parked
   and a dock calibration started and given up from the menu, a tool without a dock and a tool
   change during a calibration are refused, and the filament follows the tool in the head.
+  The nozzle cleaner: `machine_sim.py` has the bin, its wall and the brush, counts what is
+  purged into the bin and the strokes over the brush, and reports a nozzle that goes through
+  the wall or purges somewhere else. Covered: every sequence and its way in and out, the offset
+  of the tool, a flexible filament, the cleaning before a measurement with its temperatures
+  (purged hot, wiped soft, cooled for probing), `INDX_CLEAN_TOOLS`, and what is refused.
 - `prusa_sweep_xcheck` — the analysis of a sweep and the sequence of sweeps against **Prusa's own
   code**, cut out of `contactless_offset.cpp` and compiled for the host: made-up sweeps (signal
   shapes, noise, drift, delays, clipped and missing passes) through both, pass by pass and as a
@@ -795,7 +903,7 @@ Everything below runs without a printer. See `coreone/test/indx/README.md`.
   and the sensor switched off at the end), lost sample frames, a nozzle that is too hot; a
   calibration of three tools with a hot nozzle to begin with (cooled with the fan), after which
   the same g-code position is the same place for every nozzle and Z homes to the same height
-  with each of them; `SAVE_CONFIG`; a nozzle that is far off and fine in the second pass; and a
+  with each of them; the same with the nozzles cleaned first (`CLEAN=1`); `SAVE_CONFIG`; a nozzle that is far off and fine in the second pass; and a
   sensor that vanishes in the middle (nothing changed, head out of the way). Like the model of
   the docks, the bed, the coil and their numbers are made up: this checks the logic and the
   arithmetic. In it the nozzles come out to within 0.01mm of each other's true positions and
@@ -903,6 +1011,19 @@ Of the tool changer, nothing is verified but its logic:
 - The coordinates: the default dock positions are only right for a configuration with Prusa's
   origin.
 
+Of the nozzle cleaner, the sequences are Prusa's lists, and nothing else is known:
+
+- **Where the cleaner is.** `origin` is the constant of the firmware for a Core One in Prusa's
+  coordinates, and the firmware adds an offset that it measures on every printer. The first
+  moves into the bin belong to a slow printer and a hand on the power switch.
+- **The speeds.** The sequences ask for 18000 and 21000mm/s, that is: for all the printer
+  gives. The firmware limits them by its own maximum feedrates and accelerations; here it is
+  `max_velocity` and `max_accel` of the printer configuration, which may be more.
+- What 25mm of purge at 4mm/s and the wipes do to a real nozzle, and whether a nozzle is clean
+  enough for a Z measurement afterwards — the reason for all of it.
+- The temperatures of the cleaning before a measurement are those of Prusa's filament table;
+  the times it takes to get from one to the next are not known.
+
 Of the hotend temperature model, only the arithmetic is verified:
 
 - **Whether the head's numbers mean what the model takes them for**: the energy counter (µJ, and
@@ -971,4 +1092,8 @@ model: first with `runaway_check: False`, and a look at `INDX_HOTEND_MODEL_STATU
 while extruding and with the fan on. For the tool offsets: `TOOL_OFFSET_SENSOR_STATUS` until the
 sensor is `ready`, a `PROBE` on the bed and by hand over the sensor, then
 `INDX_TOOL_OFFSET_MEASURE DUMP=1` with a cold, clean nozzle and a look at the files, the same
-again to see that it repeats, and only then a calibration.
+again to see that it repeats, and only then a calibration (`CLEAN=0` until the cleaner is
+known to be where the configuration says).
+For the nozzle cleaner: `G12 S90` and `G12 S91` with a cold, empty head and
+`SET_VELOCITY_LIMIT VELOCITY=20`, watching the wall of the bin and the brush; then the
+sequences one by one, then hot with filament.
