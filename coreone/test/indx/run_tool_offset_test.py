@@ -113,6 +113,15 @@ class Tests(run_toolchanger_test.Tests):
         pos = api.output_pos()
         err = api.gcode(script, timeout)
         return err, api.output_since(pos)
+    # How often the bed was probed at each place (the line of the Z
+    # probes is at Y20; the sensor is somewhere else)
+    def bed_probe_counts(self, out):
+        counts = {}
+        for x, y in re.findall(r"probe: at ([-0-9.]+),([-0-9.]+) bed will",
+                               out):
+            if abs(float(y) - 20.) < 1.:
+                counts[x] = counts.get(x, 0) + 1
+        return counts
     # Keep the largest deviations, for the report at the end
     def note_error(self, what, got, expected):
         error = max([abs(g - e) for g, e in zip(got, expected)])
@@ -377,6 +386,9 @@ class Tests(run_toolchanger_test.Tests):
         check(err is None, "calibration failed: %s\n%s" % (err, out))
         check(max(fan_seen) == 1. and fan_seen[-1] == 0.,
               "fan speeds %s" % (sorted(set(fan_seen)),))
+        counts = self.bed_probe_counts(out)
+        check(1 in counts.values(), "the bed is probed once at a place: %s"
+              % (counts,))
         offsets = self.check_offsets()
         # A tool that was not measured stays where it was: its offset
         # follows the sensor, which was found in another place
@@ -483,12 +495,17 @@ class Tests(run_toolchanger_test.Tests):
 
     def test_cleaned(self):
         api = self.session.api
-        # The nozzles are purged and wiped before they are measured
+        # The nozzles are purged and wiped before they are measured, and
+        # the bed is probed three times at each place
         self.take_cleaner()
         before = api.query("indx_nozzle_cleaner")['sequence_counts']
         err, out = self.run_script("INDX_TOOL_OFFSET_CALIBRATE TOOLS=0,1"
-                                   " CLEAN=1", 900.)
+                                   " CLEAN=1 SAMPLES=3", 900.)
         check(err is None, "calibration failed: %s\n%s" % (err, out))
+        counts = self.bed_probe_counts(out)
+        check(len(counts) >= 2 and all([c % 3 == 0
+                                        for c in counts.values()]),
+              "three samples at each place: %s" % (counts,))
         purged, strokes = self.take_cleaner()
         counts = api.query("indx_nozzle_cleaner")['sequence_counts']
         # (once per tool and pass: a pass may be repeated)
