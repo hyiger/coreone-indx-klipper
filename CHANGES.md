@@ -1089,6 +1089,14 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   the loaded mesh (`ZMesh.set_mesh_offsets()`, what `BED_MESH_OFFSET` sets), on a tool change, on a
   changed offset and when a mesh is loaded (it wraps `set_mesh()` of the `bed_mesh` object;
   `bed_mesh.py` is not changed). — 2026-12-07
+- **INDX: a nozzle lost while it is heated no longer blocks g-code (host-side, NO reflash).** A lost
+  nozzle turns the heater off at once and does the rest when the running g-code lets it. A running
+  `M109` never did: with a target of zero the heater of the head counted as busy until the nozzle
+  was at 0°C. `IndxHeaterControl.check_busy()` in `indx_head.py` is no longer busy without a target
+  (Klipper itself does not wait for a target of zero either), and the heating waits of
+  `indx_nozzle_cleaner.py` and `indx_tool_offset.py` end with an error when the heater is turned off
+  under them. Tested on the simulated machine: a nozzle lost during the `M109` of a printed file
+  (the print is paused) and while the cleaner heats it. — 2026-12-07
 - **INDX: a nozzle lost during a print no longer blocks g-code (host-side, NO reflash).** The check
   for a lost nozzle paused a running print with `run_script("PAUSE")` while it held the mutex of the
   g-code dispatcher, which that call takes again: the handler waited for itself, the print was not

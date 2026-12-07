@@ -751,7 +751,27 @@ class Tests:
         self.gcode_error("INDX_CLEAN_TOOLS", "No tool to clean")
         self.gcode_error("INDX_CLEAN_TOOLS TOOLS=3", "not calibrated")
         api.gcode_ok("T1", 90.)
+        # A nozzle that is lost while it is heated for cleaning: the
+        # wait for it ends with an error (it holds up all other g-code,
+        # and with that what is done about a lost nozzle)
+        errors = []
+        thread = threading.Thread(target=lambda: errors.append(
+            api.gcode("INDX_CLEAN_TOOLS TOOLS=1 TEMP=200", 120.)))
+        thread.start()
+        wait_for(lambda: sim.target == 200, 60., "the nozzle to be heated")
+        sim.stuck_temp = 40.
+        machine.remove_nozzle()
+        thread.join()
+        check(errors[0] is not None and "turned off while the nozzle was"
+              " heated" in errors[0], "cleaning without a nozzle: %s"
+              % (errors[0],))
+        wait_for(lambda: self.changer()['tool'] == -1, 5., "the tool state")
+        check(sim.target == 0, "the heater is on (%d)" % (sim.target,))
+        sim.stuck_temp = None
+        machine.set_dock_nozzle(1, 1)
+        api.gcode_ok("T1", 90.)
         self.take_events()
+        self.take_cleaner()
         self.check_clean()
 
     def test_tool_mapping(self):
@@ -1166,6 +1186,24 @@ class Tests:
         check(self.session.state()[0] == "ready", "klippy stopped")
         self.gcode_error("M104 S200", "no nozzle")
         check(sim.temp < 300., "the nozzle got %.0fC hot" % (sim.temp,))
+        sim.stuck_temp = None
+        # The same while a print waits for the nozzle to get hot: the
+        # wait ends (it holds up all other g-code), the print is paused
+        machine.set_dock_nozzle(0, 0)
+        api.gcode_ok("T0", 60.)
+        print_state = lambda: api.query("print_stats")['state']
+        with open(os.path.join(self.gcode_dir, "heat.gcode"), "w") as f:
+            f.write("M109 S215\n" + "G4 P250\n" * 240)
+        api.gcode_ok("SDCARD_PRINT_FILE FILENAME=heat.gcode")
+        wait_for(lambda: sim.target == 215, 2., "the target")
+        sim.stuck_temp = 40.
+        machine.remove_nozzle()
+        wait_for(lambda: self.changer()['tool'] == -1, 6.,
+                 "the nozzle to be found missing during M109")
+        wait_for(lambda: print_state() == "paused", 2., "the print to pause")
+        check(sim.target == 0, "the heater is on (%d)" % (sim.target,))
+        api.gcode_ok("CANCEL_PRINT", 10.)
+        check(self.session.state()[0] == "ready", "klippy stopped")
         sim.stuck_temp = None
         # A reading that no longer follows a nozzle that is there
         api.gcode_ok("T7", 60.)

@@ -326,12 +326,17 @@ class IndxNozzleCleaner:
         near_since = None
         while not self.printer.is_shutdown():
             now = self.reactor.monotonic()
-            temp = heater.get_temp(now)[0]
+            temp, heater_target = heater.get_temp(now)
             if cooling:
                 if temp <= target + TEMP_TOLERANCE:
                     return
             elif temp >= target:
                 return
+            elif not heater_target:
+                # (a lost nozzle, for one - and this wait holds up what
+                # has to be done about it)
+                raise self._error("The heater of the INDX head was turned"
+                                  " off while the nozzle was heated")
             elif temp < target - TEMP_WINDOW:
                 near_since = None
             elif near_since is None:

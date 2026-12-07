@@ -148,7 +148,10 @@ class IndxHeaterControl:
         # Only informational - shows up as the heater "power"
         self.heater.set_pwm(read_time, power)
     def check_busy(self, eventtime, smoothed_temp, target_temp):
-        return abs(target_temp - smoothed_temp) > heaters.PID_SETTLE_DELTA
+        # There is nothing to wait for with a heater that is off: a
+        # target that is taken away (a lost nozzle) ends a wait for it
+        return (target_temp > 0. and abs(target_temp - smoothed_temp)
+                > heaters.PID_SETTLE_DELTA)
 
 class IndxTemperatureSensor:
     def __init__(self, head, config):

@@ -237,7 +237,9 @@ dock and parked there. With all other docks occupied, only the right dock can be
 
 While a tool is selected the head is checked every five seconds; a nozzle that is gone for two
 checks in a row turns the heater off, clears the tool and pauses a running print (a print from
-a file of `[virtual_sdcard]`, with `[pause_resume]` configured).
+a file of `[virtual_sdcard]`, with `[pause_resume]` configured). An `M109` that waits for that
+nozzle ends, so that the print can be paused; the nozzle cleaner and the tool offset calibration
+end with an error when the heater is turned off while they heat the nozzle.
 
 **Temperatures** belong to tools. `M104`/`M109` with `T<n>` set the target of tool *n*; without `T`
 they mean the tool in the head. Only that one is heated — a parked nozzle is cold, and the target

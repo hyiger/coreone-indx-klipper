@@ -159,7 +159,7 @@ class IndxToolOffset:
     # Heat (or cool) the nozzle for probing. Heating ends when the
     # temperature gets to the target, without a wait for it to settle,
     # as in the firmware.
-    def _wait_temp(self, reached, timeout=None):
+    def _wait_temp(self, reached, timeout=None, heating=False):
         heater = self.changer.heater
         end = None
         if timeout is not None:
@@ -168,8 +168,14 @@ class IndxToolOffset:
             now = self.reactor.monotonic()
             if self.printer.is_shutdown():
                 raise self._error("Printer is shutdown")
-            if reached(heater.get_temp(now)[0]):
+            temp, target = heater.get_temp(now)
+            if reached(temp):
                 return True
+            if heating and not target:
+                # (a lost nozzle, for one - and this wait holds up what
+                # has to be done about it)
+                raise self._error("The heater of the INDX head was turned"
+                                  " off while the nozzle was heated")
             if end is not None and now > end:
                 return False
             self.reactor.pause(now + 0.25)
@@ -194,7 +200,7 @@ class IndxToolOffset:
                 return (temp >= target
                         or (near_since[0] is not None
                             and now >= near_since[0] + TEMP_RESIDENCY_TIME))
-            self._wait_temp(heated)
+            self._wait_temp(heated, heating=True)
             return
         if temp <= target + TEMP_TOLERANCE:
             return
