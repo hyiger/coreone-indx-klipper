@@ -9,7 +9,9 @@
 // relays a block of "config" registers from the host and forwards the
 // block of "status" registers back.  Load cell samples arrive through
 // a Modbus fifo - they are fed to trigger_analog (for probing) and are
-// forwarded to the host in sensor_bulk messages.
+// forwarded to the host in sensor_bulk messages.  The samples of the
+// accelerometer come through the same fifo and are forwarded as they
+// are.
 //
 // The head does not turn its heater off when its master goes silent.
 // The code here is therefore responsible for doing that - both when the
@@ -38,10 +40,24 @@ enum {
 enum { IE_COMMS };
 
 #define BYTES_PER_SAMPLE 8
+#define BYTES_PER_ACCEL 4
+// Load cell samples that are sent as a short message (see below)
+#define LOADCELL_EARLY_REPORT (3 * BYTES_PER_SAMPLE)
 // Bytes of a load cell message in the fifo (type, time, value)
 #define LOADCELL_MSG_SIZE 9
 #define CONFIG_SIZE (INDX_CONFIG_REGS * 2)
 #define STATUS_SIZE (INDX_STATUS_REGS * 2)
+
+// The accelerometer stream of a head (it has an oid of its own, for
+// its sensor_bulk messages)
+struct indx_head_accel {
+    struct sensor_bulk sb;
+    uint8_t oid, enabled;
+    // What had been received when the fifo of the head was last emptied
+    uint32_t sync_time;
+    uint16_t sync_sequence;
+    uint8_t sync_buffered;
+};
 
 struct indx_head {
     struct timer timer;
@@ -63,6 +79,7 @@ struct indx_head {
     struct gpio_out reset_pin;
     uint32_t timeouts, bad_frames, exceptions;
     struct trigger_analog *ta;
+    struct indx_head_accel *accel;
     struct sensor_bulk sb;
     uint8_t config[CONFIG_SIZE];
 };
@@ -198,6 +215,38 @@ indx_head_add_sample(struct indx_head *ih, uint8_t oid, uint32_t head_time
         sensor_bulk_report(&ih->sb, oid);
 }
 
+// Forward a sample of the accelerometer to the host (as the head packs
+// it: 10 bits each of x, y and z, and two error flags).  Returns true
+// if that sent a message.
+static uint_fast8_t
+indx_head_add_accel(struct indx_head_accel *ia, uint32_t sample)
+{
+    uint8_t *d = &ia->sb.data[ia->sb.data_count];
+    d[0] = sample;
+    d[1] = sample >> 8;
+    d[2] = sample >> 16;
+    d[3] = sample >> 24;
+    ia->sb.data_count += BYTES_PER_ACCEL;
+    if (ia->sb.data_count + BYTES_PER_ACCEL <= ARRAY_SIZE(ia->sb.data))
+        return 0;
+    sensor_bulk_report(&ia->sb, ia->oid);
+    return 1;
+}
+
+// The samples of the accelerometer carry no time.  The head takes them
+// at a fixed pace and hands out all it has (but for one, at times: it
+// sends them in pairs) with each fifo read that it can answer in full.
+// So what has been received after such a read is the number of samples
+// taken up to the time of that read - which is what the host needs to
+// know when each of them was taken.
+static void
+indx_head_accel_sync(struct indx_head_accel *ia, uint32_t time)
+{
+    ia->sync_time = time;
+    ia->sync_sequence = ia->sb.sequence;
+    ia->sync_buffered = ia->sb.data_count;
+}
+
 // Process the messages of a fifo response - returns the number of fifo
 // registers that the response held (or negative if it is malformed).
 static int
@@ -209,14 +258,28 @@ indx_head_handle_fifo(struct indx_head *ih, uint8_t oid, const uint8_t *rx
     if (regs < 0)
         return regs;
     struct indx_fifo_msg msg;
+    struct indx_head_accel *ia = ih->accel;
+    uint_fast8_t accel = ia && ia->enabled && ih->report, reported = 0;
     int ret;
     while ((ret = indx_fifo_next(&it, &msg)) > 0) {
+        if (msg.type == INDX_MSG_ACCEL_FAST && accel) {
+            reported |= indx_head_add_accel(ia, msg.v0);
+            reported |= indx_head_add_accel(ia, msg.v1);
+            continue;
+        }
         if (msg.type != INDX_MSG_LOADCELL)
             continue;
         trigger_analog_update(ih->ta, msg.v1);
         if (ih->flags & IF_STREAM && ih->report)
             indx_head_add_sample(ih, oid, msg.v0, msg.v1);
     }
+    // Two messages full of samples are more than the transmit buffer of
+    // a serial console holds, and a console drops what does not fit.
+    // So next to the stream of the accelerometer, the samples of the
+    // load cell are sent before their message is full, with a fifo read
+    // that did not fill a message of the accelerometer.
+    if (accel && !reported && ih->sb.data_count >= LOADCELL_EARLY_REPORT)
+        sensor_bulk_report(&ih->sb, oid);
     return ret < 0 ? ret : regs;
 }
 
@@ -233,9 +296,13 @@ indx_head_handle_response(struct indx_head *ih, uint8_t oid, uint32_t now
 
     if (ret == INDX_RESP_OK && req == IR_FIFO) {
         ret = indx_head_handle_fifo(ih, oid, rx, len);
-        if (ret >= 0 && ret * 2 + LOADCELL_MSG_SIZE <= INDX_FIFO_MAX_REGS * 2)
+        if (ret >= 0 && ret * 2 + LOADCELL_MSG_SIZE
+            <= INDX_FIFO_MAX_REGS * 2) {
             // Another sample would have fit - the fifo has been emptied
             ih->next_poll = ih->start_time + ih->poll_ticks;
+            if (ih->accel)
+                indx_head_accel_sync(ih->accel, sent_time);
+        }
         if (ret > 0)
             ret = INDX_RESP_OK;
     } else if (ret == INDX_RESP_OK && req == IR_STATUS
@@ -251,9 +318,12 @@ indx_head_handle_response(struct indx_head *ih, uint8_t oid, uint32_t now
             ih->exceptions++;
         else
             ih->bad_frames++;
-        if (req == IR_FIFO)
+        if (req == IR_FIFO) {
             // Load cell samples may have been lost
             trigger_analog_note_error(ih->ta, IE_COMMS);
+            if (ih->accel)
+                ih->accel->sb.possible_overflows++;
+        }
         if (safe) {
             if (!ih->safe_acked && !timer_is_before(now, ih->safe_deadline))
                 indx_head_hard_off(ih);
@@ -528,6 +598,51 @@ command_query_indx_head_loadcell(uint32_t *args)
 }
 DECL_COMMAND(command_query_indx_head_loadcell
              , "query_indx_head_loadcell oid=%c enable=%c");
+
+// The accelerometer of the head: samples are forwarded under this oid
+void
+command_config_indx_head_accel(uint32_t *args)
+{
+    struct indx_head_accel *ia = oid_alloc(
+        args[0], command_config_indx_head_accel, sizeof(*ia));
+    struct indx_head *ih = oid_lookup(args[1], command_config_indx_head);
+    if (ih->accel)
+        shutdown("INDX head accelerometer already configured");
+    ia->oid = args[0];
+    ih->accel = ia;
+}
+DECL_COMMAND(command_config_indx_head_accel
+             , "config_indx_head_accel oid=%c head_oid=%c");
+
+// Start (or stop) forwarding accelerometer samples to the host.  (The
+// head sends them when its config tells it to.)
+void
+command_query_indx_head_accel(uint32_t *args)
+{
+    struct indx_head_accel *ia = oid_lookup(
+        args[0], command_config_indx_head_accel);
+    ia->enabled = 0;
+    if (!args[1])
+        return;
+    sensor_bulk_reset(&ia->sb);
+    indx_head_accel_sync(ia, timer_read_time());
+    ia->enabled = 1;
+}
+DECL_COMMAND(command_query_indx_head_accel
+             , "query_indx_head_accel oid=%c enable=%c");
+
+void
+command_query_indx_head_accel_status(uint32_t *args)
+{
+    struct indx_head_accel *ia = oid_lookup(
+        args[0], command_config_indx_head_accel);
+    sendf("sensor_bulk_status oid=%c clock=%u query_ticks=%u"
+          " next_sequence=%hu buffered=%u possible_overflows=%hu"
+          , ia->oid, ia->sync_time, 0, ia->sync_sequence
+          , ia->sync_buffered, ia->sb.possible_overflows);
+}
+DECL_COMMAND(command_query_indx_head_accel_status
+             , "query_indx_head_accel_status oid=%c");
 
 void
 command_indx_head_attach_trigger_analog(uint32_t *args)

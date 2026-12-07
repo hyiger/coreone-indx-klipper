@@ -35,10 +35,11 @@ def swap_registers(data):
 
 HEAD_CONFIG_FORMAT = "<HBB3B3BHBxhHHHHH"
 
-def head_config(target=0, fan=0, loadcell=1, clear_faults=0):
+def head_config(target=0, fan=0, loadcell=1, clear_faults=0
+                , accelerometer=0):
     return swap_registers(struct.pack(
         HEAD_CONFIG_FORMAT, target, fan, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
-        , loadcell, 0, clear_faults, 0))
+        , loadcell, accelerometer, clear_faults, 0))
 
 
 ######################################################################
@@ -141,11 +142,13 @@ class XBuddy:
                   % (self.ticks(tick), self.ticks(poll), self.ticks(status)
                      , self.ticks(response), max_errors))
         return seq
-    def setup_head(self, **kw):
+    def setup_head(self, accel=False, **kw):
         # The bus, the head (with its firmware running) and the poller
         self.setup_bus()
         self.host.send("config_indx_head oid=0 addr=%d max_duration=%d"
                        % (head_sim.APP_ADDRESS, self.ticks(5.)))
+        if accel:
+            self.host.send("config_indx_head_accel oid=1 head_oid=0")
         self.host.send("finalize_config crc=0")
         self.head.start_app()
         return self.start_polling(**kw)
@@ -183,6 +186,19 @@ def fifo_samples(responses):
         while pos + 9 <= len(data) and data[pos] == 2:
             samples.append(struct.unpack("<Ii", data[pos + 1:pos + 9]))
             pos += 9
+    return samples
+
+def fifo_accel(resp):
+    # The samples of the accelerometer in a fifo response
+    samples = []
+    regs = struct.unpack(">H", resp[4:6])[0]
+    data = swap_registers(resp[6:6 + regs * 2])
+    pos = 0
+    while pos < len(data) and data[pos]:
+        size = 5 if data[pos] == 5 else 9
+        if data[pos] == 4:
+            samples.extend(struct.unpack("<II", data[pos + 1:pos + 9]))
+        pos += size
     return samples
 
 class XBuddyTests:
@@ -397,6 +413,89 @@ class XBuddyTests:
         self.finish(xb)
         return ("%d requests, %d samples, bus released %.1fus after a"
                 " request" % (count, samples, tail * 1e6))
+
+    def test_accelerometer(self):
+        # The samples of the accelerometer: forwarded as they are, next
+        # to those of the load cell, and counted for the host
+        xb = self.board()
+        host, bus, sim = xb.host, xb.bus, xb.head.sim
+        sim.accel_func = lambda t: (int(t * 1e5) % 30000 - 15000
+                                    , int(t * 3.3e4) % 30000 - 15000
+                                    , int(t * 7.7e4) % 30000 - 15000)
+        seq = xb.setup_head(accel=True)
+        host.wait_for("indx_head_config_ack", seq=seq)
+        host.run(0.05)
+        msgs = host.take('sensor_bulk_data')
+        check(msgs and all(m['oid'] == 0 for m in msgs)
+              , "Samples of an accelerometer that is off")
+        host.wait_for("indx_head_config_ack"
+                      , seq=xb.set_config(accelerometer=1))
+        host.send("query_indx_head_accel oid=1 enable=1")
+        res = host.query("query_indx_head_accel_status oid=1"
+                         , "sensor_bulk_status")
+        check(res['next_sequence'] == 0 and res['buffered'] == 0
+              and res['possible_overflows'] == 0, "At the start: %s" % (res,))
+        first = xb.mark()
+        host.run(0.5)
+        res = host.query("query_indx_head_accel_status oid=1"
+                         , "sensor_bulk_status", oid=1)
+        msgs = host.take('sensor_bulk_data')
+        got = []
+        for oid in (0, 1):
+            bulk = [m for m in msgs if m['oid'] == oid]
+            check(len(bulk) > 5
+                  and all(b['sequence'] == (a['sequence'] + 1) & 0xffff
+                          for a, b in zip(bulk, bulk[1:]))
+                  , "Messages %d were lost on the way to the host" % (oid,))
+            if oid:
+                got = [v for m in bulk for v in struct.unpack(
+                    "<%dI" % (len(m['data']) // 4,), m['data'])]
+        check(all(len(m['data']) == 48 for m in msgs if m['oid'] == 1)
+              , "Messages that are not full")
+        # What was on the bus, by request
+        requests = [(e, f) for s, e, f in bus.requests]
+        answers = []
+        for start, end, resp in bus.responses:
+            if len(resp) < 8 or resp[1] != 0x18:
+                continue
+            request = max(e for e, f in requests if e <= start)
+            answers.append((request, fifo_accel(resp)))
+        sent = [v for request, samples in answers for v in samples]
+        check(len(got) > 0.5 * 1600. * 0.9, "%d samples" % (len(got),))
+        starts = [i for i in range(len(sent) - 8) if sent[i:i + 8] == got[:8]]
+        check(len(starts) == 1, "The first samples are not those of the bus")
+        idx = starts[0]
+        check(got == sent[idx:idx + len(got)]
+              , "The samples are not those of the bus")
+        # The count is that of a fifo read, at the end of its request
+        count = res['next_sequence'] * 12 + res['buffered'] // 4
+        slack = xb.ticks(3e-6)
+        near = [e for e, f in requests
+                if 0 <= (res['clock'] - xb.mcu_clock(e)) & 0xffffffff < slack]
+        check(len(near) == 1, "The clock %d is not the end of a request"
+              % (res['clock'],))
+        upto = sum(len(samples) for request, samples in answers
+                   if request <= near[0])
+        check(count == upto - idx and res['buffered'] % 4 == 0
+              , "%d samples counted, %d on the bus" % (count, upto - idx))
+        check((xb.emu.cycles - near[0]) / xb.emu.hclk < 0.004
+              , "A count that is old")
+        check(res['possible_overflows'] == 0 and xb.stats() == (0, 0, 0)
+              , "Errors: %s, %s" % (res, xb.stats()))
+        # A fifo read that fails is counted
+        xb.head.cut_response = 9
+        host.run(0.05)
+        res = host.query("query_indx_head_accel_status oid=1"
+                         , "sensor_bulk_status", oid=1)
+        check(res['possible_overflows'] == 1, "A lost read: %s" % (res,))
+        # Off again
+        host.send("query_indx_head_accel oid=1 enable=0")
+        host.take()
+        host.run(0.05)
+        check(all(m['oid'] == 0 for m in host.take('sensor_bulk_data'))
+              , "Samples after the end")
+        self.finish(xb)
+        return "%d samples, %d counted at a fifo read" % (len(got), count)
 
     def test_bus_timing(self):
         # Heads that answer sooner or later, transceivers that echo, and
@@ -614,7 +713,8 @@ class XBuddyTests:
 
     def tests(self):
         return [self.test_boot, self.test_setup, self.test_blocking
-                , self.test_port, self.test_polling, self.test_bus_timing
+                , self.test_port, self.test_polling, self.test_accelerometer
+                , self.test_bus_timing
                 , self.test_load, self.test_errors, self.test_lost_head
                 , self.test_shutdown, self.test_mixed]
     def summary(self):

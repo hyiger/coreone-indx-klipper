@@ -15,7 +15,7 @@ coreone/test/indx/run_tests.sh --sim --emu --prusa ~/src/Prusa-Firmware-Buddy
 | `screen_ui_test.py` | The screen of a printer with a tool changer: the graphical status screen of `klippy/extras/ili9488_ui.py` drawn into a frame buffer, and the menu of `klippy/extras/display/menu_indx.cfg` run by klippy's menu code against a model of the tool changer. `--preview DIR` writes pictures. Needs klippy's python modules |
 | `prusa_model_xcheck.cpp`, `prusa_model_xcheck.py` | Compiles the temperature compensation and the thermal model of a Prusa-Firmware-Buddy checkout and runs random histories through them and through the port, step by step |
 | `prusa_xcheck.cpp`, `prusa_xcheck.py` | Links `src/indx_proto.c` with the Modbus server, register structs and FIFO encoder of a Prusa-Firmware-Buddy checkout, and checks it and the register packing of `klippy/extras/indx_head.py` against them |
-| `head_sim.py` | A simulated head on a pseudo-tty: bootloader, Modbus registers, load cell stream with its own (drifting, wrapping) clock, a nozzle with the thermal properties that the hotend model assumes (and a reading that can get stuck), temperature compensation, fault and bus error injection |
+| `head_sim.py` | A simulated head on a pseudo-tty: bootloader, Modbus registers, load cell stream with its own (drifting, wrapping) clock, the accelerometer with a clock of its own, a nozzle with the thermal properties that the hotend model assumes (and a reading that can get stuck), temperature compensation, fault and bus error injection |
 | `run_sim_test.py` | Runs klippy and a Linux-process micro-controller against `head_sim.py` and checks the behaviour through klippy's API socket |
 | `sim.cfg` | The printer config of that run (`kinematics: none`) |
 | `gpio_sim.c` | Preloaded into the Linux micro-controller: a GPIO chip with the step, direction and end stop lines of a CoreXY machine (and the buttons of a screen), a frame the head can not leave (a step against a stop is lost and raises the end stop, like a stalled motor), and a clock that does not count the time the process was kept waiting while a motor is enabled |
@@ -104,6 +104,11 @@ It found three faults in the port, all fixed (see `CHANGES.md`): after a shutdow
 transfer the "heater off" request went out on top of the head's answer; the CAN driver gave up
 frames with a register (`TXBCR`) that does not do that in the fifo mode it runs the controller
 in; and it never came back from "bus off" unless the host sent something.
+
+A fourth came with the accelerometer stream: the poller could queue two full messages of
+samples in one pass, more than the transmit buffer of a serial console holds, and the console
+drops what does not fit. The Linux micro-controller of the simulations writes to a pipe that
+takes everything, so only the emulated board showed it.
 
 The models are written from the reference manuals and the CMSIS headers by the same reading
 that wrote the drivers: a register that is misunderstood the same way on both sides passes.

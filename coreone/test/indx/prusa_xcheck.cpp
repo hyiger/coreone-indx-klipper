@@ -25,6 +25,7 @@
 #include <span>
 #include <vector>
 
+#include <accelerometer/common_structs.hpp>
 #include <fifo_coder/fifo_encoder.hpp>
 #include <indx_head/modbus.hpp>
 #include <modbus/modbus.hpp>
@@ -55,17 +56,25 @@ static_assert(offsetof(indx_head::modbus::Config, clear_fault_status)
               == INDX_CFG_CLEAR_FAULTS * 2);
 static_assert(fifo_coder::MODBUS_FIFO_LEN == INDX_FIFO_MAX_REGS);
 static_assert((int)fifo_coder::MessageType::loadcell == INDX_MSG_LOADCELL);
+static_assert((int)fifo_coder::MessageType::accelerometer_fast
+              == INDX_MSG_ACCEL_FAST);
+static_assert((int)fifo_coder::MessageType::accelerometer_sampling_rate
+              == INDX_MSG_ACCEL_RATE);
 static_assert((int)modbus::ServerAddress::indx_head == 0x22);
 
 namespace {
 
 constexpr uint8_t ADDR = (uint8_t)modbus::ServerAddress::indx_head;
 
+constexpr float ACCEL_RATE = 1612.5f;
+
 // The head's Modbus callbacks, without the head
 struct Head final : public modbus::Callbacks {
     indx_head::modbus::Status status;
     indx_head::modbus::Config config;
     std::deque<fifo_coder::LoadcellRecord> loadcell;
+    std::deque<fifo_coder::AccelerometerXyzSample> accel;
+    int accel_counter = 0;
 
     template <typename Block>
     static bool in_range(uint16_t address, size_t count) {
@@ -98,9 +107,31 @@ struct Head final : public modbus::Callbacks {
         using namespace fifo_coder;
         std::array<uint16_t, MODBUS_FIFO_LEN> fifo_buffer {};
         Encoder encoder(fifo_buffer);
-        while (!loadcell.empty() && encoder.can_encode<LoadcellRecord>()) {
-            encoder.encode(loadcell.front());
-            loadcell.pop_front();
+        // (in the order of the head's firmware)
+        bool encoded = true;
+        while (encoded) {
+            encoded = false;
+            if (accel.size() >= 2
+                && encoder.can_encode<AccelerometerFastData>()) {
+                AccelerometerFastData samples { accel[0], accel[1] };
+                accel.pop_front();
+                accel.pop_front();
+                accel_counter += 2;
+                encoder.encode(samples);
+                encoded = true;
+            }
+            if (!loadcell.empty() && encoder.can_encode<LoadcellRecord>()) {
+                encoder.encode(loadcell.front());
+                loadcell.pop_front();
+                encoded = true;
+            }
+            if (accel_counter >= 100) {
+                accel_counter = 0;
+                if (encoder.can_encode<AccelerometerSamplingRate>()) {
+                    AccelerometerSamplingRate rate = { ACCEL_RATE };
+                    encoded = encoder.encode(rate);
+                }
+            }
         }
         encoder.padd();
         size_t fifo_count = encoder.position();
@@ -162,11 +193,16 @@ write_config(const uint8_t *wire)
                           , INDX_FC_WRITE_MULTIPLE) == INDX_RESP_OK);
 }
 
-// Fetch the queued load cell samples the way the poller does
+std::vector<fifo_coder::AccelerometerXyzSample> got_accel;
+int got_rates;
+
+// Fetch the queued samples the way the poller does
 std::vector<fifo_coder::LoadcellRecord>
 read_fifo(int *requests)
 {
     std::vector<fifo_coder::LoadcellRecord> out;
+    got_accel.clear();
+    got_rates = 0;
     for (*requests = 0;; ++*requests) {
         uint8_t req[INDX_REQ_MAX];
         size_t len = indx_req_fifo(req, ADDR);
@@ -183,9 +219,21 @@ read_fifo(int *requests)
         struct indx_fifo_msg msg;
         int ret, count = 0;
         while ((ret = indx_fifo_next(&it, &msg)) > 0) {
+            count++;
+            if (msg.type == INDX_MSG_ACCEL_FAST) {
+                got_accel.push_back(msg.v0);
+                got_accel.push_back(msg.v1);
+                continue;
+            }
+            if (msg.type == INDX_MSG_ACCEL_RATE) {
+                float rate;
+                memcpy(&rate, &msg.v0, sizeof(rate));
+                CHECK(rate == ACCEL_RATE);
+                got_rates++;
+                continue;
+            }
             CHECK(msg.type == INDX_MSG_LOADCELL);
             out.push_back({ msg.v0, msg.v1 });
-            count++;
         }
         CHECK(ret == 0);
         if (!count)
@@ -258,6 +306,33 @@ check_proto(void)
         // Six samples fit in a response
         CHECK(requests == (count + 5) / 6);
     }
+
+    // ... and so do the samples of the accelerometer, which travel in
+    // pairs between those of the load cell, and the rate that the head
+    // sends after every 100 of them
+    int accel_total = 0, rates = 0;
+    for (int count = 0; count <= 90; count += 2) {
+        std::vector<fifo_coder::AccelerometerXyzSample> sent;
+        for (int i = 0; i < count; i++) {
+            fifo_coder::AccelerometerXyzSample sample
+                = 0xc0000000u + i * 0x01234567u + count * 77u;
+            sent.push_back(sample);
+            head.accel.push_back(sample);
+        }
+        int loadcell = count % 7;
+        for (int i = 0; i < loadcell; i++)
+            head.loadcell.push_back({ 1000u + i, 2000u + i });
+        int requests;
+        auto got = read_fifo(&requests);
+        CHECK((int)got.size() == loadcell);
+        for (int i = 0; i < loadcell; i++)
+            CHECK(got[i].timestamp == 1000u + i
+                  && got[i].loadcell_raw_value == 2000u + i);
+        CHECK(got_accel == sent);
+        accel_total += count;
+        rates += got_rates;
+    }
+    CHECK(rates == accel_total / 100);
 }
 
 int
@@ -385,10 +460,15 @@ main(int argc, char **argv)
         printf("indx_proto agrees with the Prusa sources\n");
     } else if (argc == 3 && !strcmp(argv[1], "config")) {
         do_config(argv[2]);
+    } else if (argc == 2 && !strcmp(argv[1], "accel")) {
+        // What one count of the 10 bits of an accelerometer sample is,
+        // in m/s^2
+        printf("scale=%.9g\n", accelerometer::raw_to_accel(64));
+        printf("full=%.9g\n", accelerometer::raw_to_accel(-512 * 64));
     } else if (argc == 2 && !strcmp(argv[1], "status")) {
         do_status();
     } else {
-        fprintf(stderr, "usage: %s [config <hex> | status]\n", argv[0]);
+        fprintf(stderr, "usage: %s [config <hex> | status | accel]\n", argv[0]);
         return 1;
     }
     return 0;

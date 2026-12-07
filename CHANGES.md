@@ -1049,6 +1049,26 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   steps of the simulated motors can put between two nozzles, and failed once in a while; it now allows
   for the steps. What the cross-check does not reach (error counters, "bus off", analog matters, the
   USB model) is listed in `coreone/docs/INDX.md` and `coreone/test/indx/README.md`. — 2026-12-07
+- **INDX: the accelerometer of the head, ⚠ NOT RUN ON HARDWARE (new micro-controller code: the xBuddy
+  must be rebuilt and reflashed).** `src/indx_head.c` forwards the samples that the head adds to its fifo
+  when told to (pairs of samples of 10 bits per axis, without a time) as a second `sensor_bulk` stream
+  (`config_indx_head_accel`, `query_indx_head_accel`), and notes what it had received at every fifo read
+  that emptied the head's fifo (`query_indx_head_accel_status`): the host module
+  `klippy/extras/indx_accelerometer.py` hands that to Klipper's `FixedFreqReader`, which finds the rate
+  of the chip and the time of each sample from it. `[indx_accelerometer]` is an accelerometer for
+  `[resonance_tester]` and the `ACCELEROMETER_*` commands, with the axes as Prusa's firmware maps them;
+  it counts lost samples and tells the user of a recording that hit the ±2g that the chip measures.
+  `indx_head.py` gained the config bit that makes the head send. Tests: the simulated head has the
+  accelerometer (`head_sim.py`, with a chip clock that is off by 1.3%); `run_sim_test.py` checks a
+  vibration and a push of known frequency and time, lost reads and clipping; `run_toolchanger_test.py`
+  runs Klipper's `MEASURE_AXES_NOISE` on it; `prusa_xcheck` puts accelerometer messages through Prusa's
+  fifo encoder and compares the scale. **The emulated xBuddy found a fault that the other tests could
+  not:** with both streams on, one pass of the poller could queue two full messages of samples, more
+  than the 96 bytes of the transmit buffer of a serial console, which drops what does not fit (a USB
+  console has 192 bytes). The poller now sends at most one message of samples per fifo read, and the
+  load cell samples in shorter messages while the accelerometer stream is on. Also: the simulated head
+  no longer fails a request that it finds queued behind others because its thread was kept waiting
+  (it answers the last one and counts the event). — 2026-12-07
 
 ## Printing / SD card
 - **Paused-job SD guard** — loading a new print file over a **paused** job is now refused on both

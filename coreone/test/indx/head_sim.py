@@ -20,6 +20,13 @@ CONFIG_ADDRESS, CONFIG_REGS = 0xE000, 13
 FIFO_MAX_REGS = 31
 LOADCELL_PERIOD_US = 1e6 / 366.
 LOADCELL_QUEUE = 32
+ACCEL_PERIOD_US = 625.
+ACCEL_QUEUE = 128
+ACCEL_BUFFER_OVERFLOW = 1 << 30
+# What the accelerometer reads when the head is at rest: its y points
+# down, and 2g is the full scale of 16 bits
+ACCEL_1G = 16384
+ACCEL_REST = (0, -ACCEL_1G, 0)
 MAX_TARGET = 300
 HEATER_POWER = 60.
 # The head fades from one temperature compensation to the next
@@ -69,6 +76,11 @@ class HeadSim:
         self.loadcell_stalled = False
         self.force_counts = 0
         self.force_func = None      # what presses on the nozzle (counts)
+        # What the accelerometer reads (16 bits per axis of the chip) at
+        # a time of time.monotonic(), and how far its clock is off
+        self.accel_func = lambda t: ACCEL_REST
+        self.accel_rate_scale = 1.013
+        self.accel_queue_size = ACCEL_QUEUE
         self.nozzle = True
         self.ambient = 25.
         self.feedrate = 0.          # filament through the nozzle (mm/s)
@@ -82,6 +94,7 @@ class HeadSim:
         self.last_frame_time = time.monotonic()
         self.samples_made = 0
         self.samples_dropped = 0
+        self.merged_requests = 0
         # The longest time between two reads of the fifo (the master
         # reads it every 2ms; the tests reset this)
         self.last_fifo_time = None
@@ -103,6 +116,11 @@ class HeadSim:
         self.loadcell_enabled = False
         self.loadcell_queue = []
         self.loadcell_next_us = None
+        self.accel_enabled = False
+        self.accel_queue = []
+        self.accel_next_us = None
+        self.accel_overflow = False
+        self.accel_made = self.accel_counter = 0
         self.heater_pwm = 0
         self.energy_uj = 0.
         self.temp = self.ambient
@@ -171,6 +189,32 @@ class HeadSim:
                 force += self.force_func()
             raw = int(force + random.gauss(0., 20.))
             self.loadcell_queue.append((int(sample_us) & 0xffffffff, raw))
+
+    # Accelerometer sampling.  (The real head samples all the time and
+    # throws away what it is not asked for.)
+    def _update_accel(self, now_us):
+        if not self.accel_enabled:
+            return
+        if self.accel_next_us is None:
+            self.accel_next_us = now_us
+        period_us = ACCEL_PERIOD_US / self.accel_rate_scale
+        while self.accel_next_us <= now_us:
+            sample_us = self.accel_next_us
+            self.accel_next_us += period_us
+            self.accel_made += 1
+            if len(self.accel_queue) >= self.accel_queue_size:
+                self.accel_overflow = True
+                continue
+            when = self.start_time + ((sample_us - self.clock_offset_us)
+                                      * 1e-6 / self.clock_scale)
+            x, y, z = [max(-0x8000, min(0x7fff, int(round(v))))
+                       for v in self.accel_func(when)]
+            sample = (((x & 0xffc0) >> 6) | ((y & 0xffc0) << 4)
+                      | ((z & 0xffc0) << 14))
+            if self.accel_overflow:
+                sample |= ACCEL_BUFFER_OVERFLOW
+                self.accel_overflow = False
+            self.accel_queue.append(sample)
 
     # Bootloader
     def _bl_reply(self, status, data=b''):
@@ -262,6 +306,11 @@ class HeadSim:
         if loadcell and not self.loadcell_enabled:
             self.loadcell_queue = []
         self.loadcell_enabled = bool(loadcell)
+        if accel and not self.accel_enabled:
+            self.accel_queue = []
+            self.accel_next_us = None
+            self.accel_overflow = False
+        self.accel_enabled = bool(accel)
         self.faults = (self.faults & ~clear_faults) | self.sticky_faults
         self.config_log.append((now, {
             'target': target, 'fan': fan, 'led_mode': led_mode,
@@ -270,12 +319,32 @@ class HeadSim:
             'token': token, 'loadcell': loadcell, 'accelerometer': accel,
             'clear_faults': clear_faults, 'selftest': selftest}))
     def _fifo_response(self, now):
-        self._update_loadcell(self.clock_us(now))
+        now_us = self.clock_us(now)
+        self._update_loadcell(now_us)
+        self._update_accel(now_us)
         stream = bytearray()
-        while self.loadcell_queue and len(stream) + 9 <= FIFO_MAX_REGS * 2:
-            head_us, raw = self.loadcell_queue.pop(0)
-            if self.loadcell_enabled:
-                stream += struct.pack("<BIi", 2, head_us, raw)
+        limit = FIFO_MAX_REGS * 2
+        encoded = True
+        while encoded:
+            encoded = False
+            if len(self.accel_queue) >= 2 and len(stream) + 9 <= limit:
+                # Samples of the accelerometer travel in pairs
+                stream += struct.pack("<BII", 4, self.accel_queue.pop(0),
+                                      self.accel_queue.pop(0))
+                self.accel_counter += 2
+                encoded = True
+            if self.loadcell_queue and len(stream) + 9 <= limit:
+                head_us, raw = self.loadcell_queue.pop(0)
+                if self.loadcell_enabled:
+                    stream += struct.pack("<BIi", 2, head_us, raw)
+                encoded = True
+            if self.accel_counter >= 100:
+                # ... and now and then with the rate that the head measured
+                self.accel_counter = 0
+                if len(stream) + 5 <= limit:
+                    rate = (1e6 / ACCEL_PERIOD_US * self.accel_rate_scale)
+                    stream += struct.pack("<Bf", 5, rate)
+                    encoded = True
         if len(stream) & 1:
             stream.append(0)
         regs = len(stream) // 2
@@ -318,11 +387,28 @@ class HeadSim:
         return exception(1)
 
     # Bus handling
+    # A simulation is not a real-time system: when this head is kept
+    # waiting for longer than the master waits for an answer, it finds
+    # requests in a row.  The master gave up on all but the last of
+    # them, which is then the one to answer (and it is counted).
+    def _last_request(self, frame):
+        for size in (6, 8, 9 + CONFIG_REGS * 2):
+            tail = frame[-size:]
+            if (len(frame) > size and tail[0] == APP_ADDRESS
+                and crc16(tail[:-2]) == tail[-2] | (tail[-1] << 8)):
+                return tail
+        return frame
     def _handle_frame(self, frame):
         now = time.monotonic()
         with self.lock:
             if self.mode == "starting" and now >= self.app_start_time:
                 self.mode = "app"
+            if (self.mode == "app" and len(frame) > 6
+                and crc16(frame[:-2]) != frame[-2] | (frame[-1] << 8)):
+                tail = self._last_request(frame)
+                if tail is not frame:
+                    self.merged_requests += 1
+                    frame = tail
             if (len(frame) < 4 or self.silent
                 or crc16(frame[:-2]) != frame[-2] | (frame[-1] << 8)):
                 return None

@@ -10,7 +10,7 @@
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import argparse, json, os, signal, socket, subprocess, sys, tempfile
-import threading, time
+import math, re, threading, time
 
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
@@ -385,6 +385,135 @@ class Tests:
         check(abs(len(rows) - made) < 80, "samples lost on the way"
               " (%d of %d)" % (len(rows), made))
 
+    def test_accelerometer(self):
+        sim, api = self.sim, self.session.api
+        g = head_sim.ACCEL_1G
+        unit = 64. * 2. * 9806.65 / 32767.
+        check(not sim.accel_enabled, "the head sends samples unasked")
+        # At rest: gravity, on the z axis of the printer
+        pos = api.output_pos()
+        api.gcode_ok("ACCELEROMETER_QUERY")
+        found = re.search(r"\(x, y, z\): ([-0-9.]+), ([-0-9.]+), ([-0-9.]+)",
+                          api.output_since(pos))
+        check(found is not None, "no values: %s" % (api.output_since(pos),))
+        values = [float(v) for v in found.groups()]
+        check(abs(values[0]) < 1. and abs(values[1]) < 1.
+              and abs(values[2] - 9806.65) < unit,
+              "at rest the accelerometer reads %s" % (values,))
+        wait_for(lambda: not sim.accel_enabled, 2., "the samples to end")
+        # A vibration along the x of the printer, and a push along its y
+        # at a time that is known
+        freq, amplitude = 40., 0.5 * g
+        push = [None]
+        def accel(t):
+            x = amplitude * math.sin(2. * math.pi * freq * t)
+            pushed = push[0] is not None and t >= push[0]
+            return (x, -g, 0.25 * g if pushed else 0.)
+        sim.accel_func = accel
+        made_before = sim.accel_made
+        client = ApiClient(self.session.api_path)
+        batches = client.subscribe(
+            "indx_accelerometer/dump_indx_accelerometer",
+            {"sensor": "indx_accelerometer"}, "accel")
+        wait_for(lambda: len(batches) > 10, 5., "accelerometer data")
+        est = api.query("toolhead")["estimated_print_time"]
+        push[0] = time.monotonic()
+        sim.max_fifo_gap = 0.
+        time.sleep(3.)
+        # One fifo read is lost: klippy must notice
+        late = sim.max_fifo_gap > 0.009
+        sim.drop_function = 0x18
+        time.sleep(1.)
+        made = sim.accel_made - made_before
+        client.close()
+        wait_for(lambda: not sim.accel_enabled, 2., "the samples to end")
+        sim.accel_func = lambda t: head_sim.ACCEL_REST
+        rows = [row for batch in batches for row in batch["data"]]
+        check(abs(len(rows) - made) < 400, "samples lost on the way"
+              " (%d of %d)" % (len(rows), made))
+        # Gravity stays where it is, the push is on y and came when it
+        # was made
+        check(all([abs(row[3] - 9806.65) < unit for row in rows]),
+              "z is not gravity alone")
+        pushed = [row[0] for row in rows if row[2] > 0.125 * 9806.65]
+        check(pushed and all([abs(row[2] - 0.25 * 9806.65) < unit
+                              for row in rows if row[0] > pushed[0]]),
+              "the push along y is not there")
+        check(-0.003 < pushed[0] - est < 0.012,
+              "push seen at %.4f, made at about %.4f" % (pushed[0], est))
+        # The vibration has its amplitude and its frequency - which says
+        # that the times of the samples are right, at a rate that
+        # neither the micro-controller nor the head knows: the chip has
+        # a clock of its own.  (Klipper needs the first half second of a
+        # recording to find that rate.)
+        xs = [row[1] for row in rows if row[0] < pushed[0] + 2.5]
+        steady = [row for row in rows
+                  if pushed[0] < row[0] < pushed[0] + 2.5]
+        check(abs(max(xs) - 0.5 * 9806.65) < 2. * unit
+              and abs(min(xs) + 0.5 * 9806.65) < 2. * unit,
+              "vibration from %.0f to %.0f" % (min(xs), max(xs)))
+        rises = []
+        for a, b in zip(steady, steady[1:]):
+            if a[1] < 0. <= b[1]:
+                rises.append(a[0] + (b[0] - a[0]) * a[1] / (a[1] - b[1]))
+        measured = (len(rises) - 1) / (rises[-1] - rises[0])
+        check(abs(measured - freq) < 0.02,
+              "vibration of %.3fHz measured as %.3fHz" % (freq, measured))
+        diffs = [b[0] - a[0] for a, b in zip(steady, steady[1:])]
+        rate = (len(steady) - 1) / (steady[-1][0] - steady[0][0])
+        true_rate = 1600. * sim.accel_rate_scale * sim.clock_scale
+        check(abs(rate / true_rate - 1.) < 0.0005
+              and min(diffs) > 0.5 / true_rate
+              and max(diffs) < 1.5 / true_rate,
+              "sample rate %.2f instead of %.2f, spacing %.6f .. %.6f"
+              % (rate, true_rate, min(diffs), max(diffs)))
+        check(batches[-1]["errors"] == 0, "errors: %d" % batches[-1]["errors"])
+        # (a simulated head that is kept waiting for 10ms loses one too)
+        check((late or all([b["overflows"] == 0 for b in batches
+                            if b["data"][-1][0] < pushed[0] + 2.5]))
+              and batches[-1]["overflows"] >= 1,
+              "lost fifo reads: %s" % ([b["overflows"] for b in batches],))
+        # The head holds 80ms of samples (less, here).  When it is not
+        # read for longer, it marks the first sample after the gap
+        sim.accel_queue_size = 32
+        client = ApiClient(self.session.api_path)
+        batches = client.subscribe(
+            "indx_accelerometer/dump_indx_accelerometer",
+            {"sensor": "indx_accelerometer"}, "accel")
+        wait_for(lambda: len(batches) > 5, 5., "accelerometer data")
+        sim.fail_function = 0x18
+        time.sleep(0.04)
+        sim.fail_function = None
+        wait_for(lambda: batches[-1]["errors"] == 1, 2.,
+                 "the gap to be noticed (%d)" % (batches[-1]["errors"],))
+        client.close()
+        sim.accel_queue_size = head_sim.ACCEL_QUEUE
+        wait_for(lambda: not sim.accel_enabled, 2., "the samples to end")
+        check(self.session.state()[0] == "ready", "klippy stopped")
+        check(api.query("indx_accelerometer")["clipped"] == 0,
+              "samples at the limit")
+        # Recording to a file - of a head that shakes more than the
+        # 2g that the accelerometer measures, which the user is told
+        sim.accel_func = lambda t: (
+            3. * g * math.sin(2. * math.pi * 40. * t), -g, 0.)
+        api.gcode_ok("ACCELEROMETER_MEASURE")
+        time.sleep(1.)
+        pos = api.output_pos()
+        api.gcode_ok("ACCELEROMETER_MEASURE NAME=simtest")
+        sim.accel_func = lambda t: head_sim.ACCEL_REST
+        wait_for(lambda: "at the limit" in api.output_since(pos), 2.,
+                 "a word about samples at the limit")
+        path = "/tmp/indx_accelerometer-simtest.csv"
+        wait_for(lambda: os.path.exists(path)
+                 and os.path.getsize(path) > 20000, 5., "the recording")
+        with open(path) as f:
+            lines = f.read().split("\n")
+        os.remove(path)
+        check(lines[0] == "#time,accel_x,accel_y,accel_z"
+              and len(lines) > 1200, "a recording of %d lines" % len(lines))
+        err = api.gcode("ACCELEROMETER_DEBUG_READ REG=0x20")
+        check(err is not None and "access" in err, "register read: %s" % err)
+
     def test_tap(self):
         sim, api = self.sim, self.session.api
         # A tap is detected by the micro-controller
@@ -703,7 +832,7 @@ class Tests:
         tests = [
             self.test_startup, self.test_temperatures, self.test_heating,
             self.test_fan, self.test_nozzle_and_leds, self.test_loadcell,
-            self.test_tap, self.test_bus_errors, self.test_emergency_stop,
+            self.test_accelerometer, self.test_tap, self.test_bus_errors, self.test_emergency_stop,
             self.test_restart, self.test_host_restart, self.test_host_gone,
             self.test_host_stall,
             self.test_comm_loss, self.test_head_watchdog,

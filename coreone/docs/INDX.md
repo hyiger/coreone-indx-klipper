@@ -25,6 +25,7 @@ way Prusa's firmware does, and the head keeps running its **stock Prusa firmware
 | Temperature compensation | `[indx_hotend_model]`: corrects the head's nozzle reading for extrusion, fan and heating — see [Hotend temperature model](#hotend-temperature-model) |
 | Thermal runaway check | The same section: a model of the nozzle, fed with the energy the head reports, stops a heater whose reading cannot be right |
 | Screen | The tool in the head, the tools and their filaments, tool changes, dock calibration and errors on the printer's screen and in its menu — see [Screen](#screen) |
+| Accelerometer | `[indx_accelerometer]`: the accelerometer of the head, for `[resonance_tester]` and the `ACCELEROMETER_*` commands — see [Accelerometer](#accelerometer) |
 | Head LEDs | `SET_INDX_HEAD_LED` |
 | Faults | Thermal faults shut Klipper down and lock the heater out until acknowledged |
 
@@ -39,7 +40,6 @@ way Prusa's firmware does, and the head keeps running its **stock Prusa firmware
 - **Parts of the hotend temperature model.** The compensation and the runaway check are ported
   (below). Not ported: the heater self-test, and the look at the filament named in the G-code file
   when nothing is known about the filament in a tool.
-- **Accelerometer** stream of the head.
 - The per-tool filament sensors. The machine differences (motion limits that include the dock
   area, homing directions) are a matter of the printer configuration.
 - Updating the firmware of the head or of the tool offset sensor. Use Prusa's firmware for that.
@@ -136,6 +136,13 @@ sensor_type: indx_head
 [temperature_sensor indx_board]
 sensor_type: indx_head
 indx_head_sensor: board
+
+[indx_accelerometer]
+#axes_map: x, z, -y     # as the chip sits in the head
+
+[resonance_tester]
+accel_chip: indx_accelerometer
+# probe_points etc. as for any accelerometer
 ```
 
 Also needed:
@@ -663,6 +670,42 @@ The text screen is laid out by the printer configuration (`[display_data]`); the
   `Not calibrating` and `Nothing to save` neither.
 - Long filament names are cut in the row of tools (`PETG-CF` does not fit).
 
+## Accelerometer
+
+The head carries an accelerometer (an AIS2IH that the head samples 1600 times a second, with a
+range of ±2g). `[indx_accelerometer]` makes it an accelerometer as Klipper knows them:
+`accel_chip: indx_accelerometer` in `[resonance_tester]` for `TEST_RESONANCES`,
+`SHAPER_CALIBRATE` and `MEASURE_AXES_NOISE`, and the commands `ACCELEROMETER_MEASURE` and
+`ACCELEROMETER_QUERY`. `printer.indx_accelerometer` has `errors`, `overflows` and `clipped` of
+the last recording.
+
+How it works:
+
+- The head samples all the time. Told to (a config register), it adds the samples to the fifo
+  that carries the load cell samples: pairs of them, each with 10 bits per axis and two flags
+  for samples that it lost. The xBuddy forwards them as they are, as a second stream.
+- The samples carry no time. The xBuddy notes how many it had received whenever a fifo read
+  emptied the head's fifo, and the host fits those counts (with Klipper's own code for sensors
+  that sample at a fixed rate, as for an ADXL345) to find the time of every sample. The rate is
+  that of the chip's own clock, which neither the head nor the xBuddy knows.
+- The axes are mapped as Prusa's firmware maps them: the chip is upright in the head, its x is
+  the X of the printer, its z the Y, and its y points down. `axes_map` changes that.
+
+What to keep in mind:
+
+- One step of a reading is 38mm/s² (3.9mg), as with an ADXL345 — but the range is ±2g, of which
+  gravity takes one on Z. A head that shakes harder is recorded as shaking at 2g. The console
+  says so at the end of a recording that has such samples (and `clipped` counts them): repeat it
+  with a lower `accel_per_hz`.
+- The time of a sample is known to about one sample period (0.6ms). In the first half second
+  of a recording the rate is still being found and times are off by up to a few ms, as with
+  Klipper's other accelerometers.
+- Samples that are lost (a fifo read that failed, or a head that was not read for 80ms) shift
+  the times of the samples after them. Both are counted (`overflows`, `errors`) and logged.
+- With both streams on, the RS-485 bus is busy nearly all the time, and the load cell samples
+  reach the host in smaller messages (two full messages of samples do not fit in the transmit
+  buffer of a serial console). Probing during a recording has not been tried.
+
 ## Testing
 
 Everything below runs without a printer. See `coreone/test/indx/README.md`.
@@ -688,7 +731,9 @@ Everything below runs without a printer. See `coreone/test/indx/README.md`.
   model of the tool changer. `--preview DIR` writes pictures of the screens.
 - `run_sim_test.py` — klippy and a Linux-process micro-controller against a simulated head:
   start-up through the bootloader, heating and target refresh, fan, nozzle query, LEDs, load cell
-  timing over a head clock wrap, taps, injected bus errors, emergency stop, firmware restart, host
+  timing over a head clock wrap, the accelerometer (a vibration and a push of known frequency
+  and time, from a chip whose clock is off by 1.3%, lost reads, a head that shakes beyond 2g),
+  taps, injected bus errors, emergency stop, firmware restart, host
   restart, a host that vanishes, host stall while heating, head going silent while heating, the
   head's bus watchdog, requests of one kind failing while others work, thermal fault and lock-out.
 - `run_toolchanger_test.py` — the same, with a printer: the micro-controller gets simulated motors
@@ -749,8 +794,9 @@ Everything below runs without a printer. See `coreone/test/indx/README.md`.
   written when they must not be, an overrun, a stack that overflows. Covered for the xBuddy:
   start-up; the bus as configured (230137 baud for the 230400 asked for); the blocking transfers
   of the flashing commands; polling a head with load cell stream, heater refresh and 94000
-  steps per second of stepper load at the same time, with no sample lost; when the driver takes
-  and releases the bus around a request; bus errors, a silent head, and a shutdown at two dozen
+  steps per second of stepper load at the same time, with no sample lost; the accelerometer
+  stream next to it, sample for sample what was on the bus and counted at the right fifo read;
+  when the driver takes and releases the bus around a request; bus errors, a silent head, and a shutdown at two dozen
   points of a transfer. For the extension board: USB enumeration and hosts that poll at
   different paces; the bit timing, which is register for register the one Prusa's firmware sets
   on the same board; frames of every length both ways, with the noted arrival time within a
@@ -804,6 +850,10 @@ reading that the driver shares is not found. They cannot show any of this:
   timeout, which is about as long as `trigger_analog` waits for samples: the probe may abort with a
   `MONITOR` error. Lost frames should be rare; if they are not, `response_timeout` wants tuning
   against the head's real response time.
+
+- **The accelerometer**: how the chip sits in the head (taken from a comment in Prusa's
+  sources), the rate of a real chip, and whether the bus keeps up with both streams of a real
+  head, which answers slower than the simulated one.
 
 Of the tool changer, nothing is verified but its logic:
 

@@ -18,6 +18,7 @@ sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
 PRUSA_INCLUDES = [
     "src/module/modbus/modbus/include", "src/module/indx_head/include",
     "src/module/fifo_coder/include", "src/module/fifo_coder/encoder/include",
+    "src/module/peripheries/accelerometer/include",
     "src/module/coding/crc/include", "src/module/utils/byte_utils/include",
     "src/module/utils/bsod", "src/module/utils/buddy_utils"]
 PRUSA_SOURCES = [
@@ -85,6 +86,21 @@ def check_status(exe, indx_head):
     check_equal("fault names", indx_head.decode_faults(int(ref["fault_status"])),
                 ["nozzle_max_temp", "pin_reset"])
 
+def check_accel(exe, indx_accelerometer):
+    # The scale of the accelerometer (the layout of a sample is in
+    # Prusa's sources only as code of the head and of the printer that
+    # do not compile without the rest of the firmware)
+    ref = run(exe, "accel")
+    scale = indx_accelerometer.SCALE
+    for name, units in (("scale", 1), ("full", -512)):
+        want = float(ref[name]) * 1000.
+        if abs(units * scale - want) > 1e-3:
+            raise SystemExit("FAIL accelerometer %s: %r instead of %r"
+                             % (name, units * scale, want))
+    check_equal("accelerometer sample",
+                indx_accelerometer.unpack_sample(
+                    (0x200 << 20) | (0x1ff << 10) | 0x3ff), (-1, 511, -512))
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("prusa_dir", help="Prusa-Firmware-Buddy checkout")
@@ -96,9 +112,10 @@ def main():
     os.makedirs(workdir, exist_ok=True)
     exe = build(os.path.abspath(args.prusa_dir), workdir)
     subprocess.check_call([exe])
-    from extras import indx_head
+    from extras import indx_head, indx_accelerometer
     check_config(exe, indx_head)
     check_status(exe, indx_head)
+    check_accel(exe, indx_accelerometer)
     print("indx_head.py agrees with the Prusa sources")
 
 if __name__ == "__main__":

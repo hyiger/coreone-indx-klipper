@@ -347,6 +347,7 @@ class IndxHead:
         self.cfg_compensation = 0
         self.cfg_token = 0
         self.cfg_clear_faults = 0
+        self.cfg_accelerometer = 0
         self.cfg_led_mode = config.getchoice('led_mode', LED_MODES, 'off')
         self.cfg_led_color = parse_color(config, 'led_color', (1., 1., 1.))
         self.cfg_led_color2 = parse_color(config, 'led_secondary_color',
@@ -666,7 +667,8 @@ class IndxHead:
         data = encode_config(
             self.cfg_target, self.cfg_fan, led[:3], led[3:],
             self.cfg_led_delay, self.cfg_led_mode, self.cfg_compensation,
-            self.cfg_token, clear_faults=self.cfg_clear_faults)
+            self.cfg_token, accelerometer=self.cfg_accelerometer,
+            clear_faults=self.cfg_clear_faults)
         self.config_seq = seq = (self.config_seq + 1) & 0xff
         # The mcu only sends the latest config - so a request to clear
         # faults stays in until a config that carried it has arrived
@@ -739,6 +741,13 @@ class IndxHead:
         if compensation != self.cfg_compensation:
             self.cfg_compensation = compensation
             self._update_config()
+
+    # Have the head send the samples of its accelerometer (or not)
+    def set_accelerometer(self, enable):
+        self.cfg_accelerometer = int(bool(enable))
+        seq = self._update_config()
+        if seq is not None and enable:
+            self._wait_config_ack(seq)
 
     # Status reports
     def _handle_status(self, params):

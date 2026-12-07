@@ -8,7 +8,8 @@
 #   run_toolchanger_test.py --mcu out/klipper.elf --gpio-sim gpio_sim.so
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import argparse, json, os, subprocess, sys, tempfile, threading, time
+import argparse, json, math, os, re, subprocess, sys, tempfile, threading
+import time
 
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TEST_DIR)
@@ -597,8 +598,29 @@ class Tests:
         check(sim.temp < 300., "the nozzle got %.0fC hot" % (sim.temp,))
         sim.stuck_temp = None
 
+    # Klipper's resonance tester takes the head's accelerometer for one
+    def test_accelerometer(self):
+        api, sim = self.session.api, self.sim
+        g = head_sim.ACCEL_1G
+        sim.accel_func = lambda t: (
+            0.2 * g * math.sin(2. * math.pi * 40. * t), -g, 0.)
+        pos = api.output_pos()
+        err = api.gcode("MEASURE_AXES_NOISE")
+        sim.accel_func = lambda t: head_sim.ACCEL_REST
+        if err is not None and "numpy" in err:
+            print("     (klippy's python has no numpy: no noise measured)")
+            return
+        check(err is None, "MEASURE_AXES_NOISE failed: %s" % (err,))
+        found = re.search(r"accelerometer: ([0-9.]+) \(x\), ([0-9.]+) \(y\),"
+                          r" ([0-9.]+) \(z\)", api.output_since(pos))
+        check(found is not None, "no noise: %s" % (api.output_since(pos),))
+        x, y, z = [float(v) for v in found.groups()]
+        check(x > 100. and y < 1. and z < 1.,
+              "a vibration along x measured as %s" % ((x, y, z),))
+        check(not sim.accel_enabled, "the head still sends samples")
     def get_tests(self):
-        return [self.test_startup, self.test_calibration,
+        return [self.test_startup, self.test_accelerometer,
+                self.test_calibration,
                 self.test_tool_change, self.test_screen,
                 self.test_fresh_lock,
                 self.test_offsets, self.test_retries, self.test_restart,
