@@ -60,6 +60,14 @@ class OffsetSession(Session):
 LATE_SAMPLES = ["Trigger analog error: MONITOR",
                 "Lost communication with the INDX head",
                 "Load cell sensor reported errors while probing"]
+# The micro-controller reads the samples of the head every 2ms, and a
+# probe gives up when it got none for 11ms to 14ms. That does not happen
+# unless the simulated head sees 6ms or more between two reads (it notes
+# the longest such time). Such a wait is needed for the simulation to be
+# at fault, but it does not prove it: there are waits without harm, when
+# no probe waits for samples or when it is the process of the
+# micro-controller that is kept waiting (its clock stands still then).
+LATE_GAP = 0.006
 
 def mean(values):
     return sum(values) / len(values)
@@ -80,6 +88,7 @@ class Tests(run_toolchanger_test.Tests):
         self.home_error = [0., 0.]
         self.errors = {}
         self.late_probes = 0
+        self.late_gap = self.probe_gap = 0.
     def sensor_status(self):
         return self.session.api.query("tool_offset_sensor")
     def offset_status(self):
@@ -187,18 +196,29 @@ class Tests(run_toolchanger_test.Tests):
     # as it should. A simulation is not a real-time system: now and
     # then the micro-controller or the simulated head is kept waiting
     # for 10ms and more (on a virtual machine, for one, when it gets no
-    # CPU). A homing that ends that way is repeated, and counted.
+    # CPU). A command that ends that way is run again, and counted - but
+    # only if the simulated head was kept waiting during it: a probe
+    # that gives up while the head was asked for its samples in time is
+    # a failure.
+    def run_probing(self, func):
+        for attempt in range(3):
+            self.sim.max_fifo_gap = 0.
+            err, out = func()
+            gap = self.sim.max_fifo_gap
+            if err is None:
+                self.probe_gap = max(self.probe_gap, gap)
+            if (err is None or gap < LATE_GAP
+                or not any([msg in err for msg in LATE_SAMPLES])):
+                break
+            self.late_probes += 1
+            self.late_gap = max(self.late_gap, gap)
+        return err, out
     def home_z(self):
         api = self.session.api
         api.gcode_ok("G1 X100 Y100 F12000")
-        for attempt in range(3):
-            err = api.gcode("G28 Z", 60.)
-            if err is None:
-                return
-            if not any([msg in err for msg in LATE_SAMPLES]):
-                break
-            self.late_probes += 1
-        raise TestFailure("'G28 Z' failed: %s" % (err,))
+        err, out = self.run_probing(lambda: (api.gcode("G28 Z", 60.), None))
+        if err is not None:
+            raise TestFailure("'G28 Z' failed: %s" % (err,))
     def test_homing(self):
         api = self.session.api
         self.home()
@@ -237,7 +257,8 @@ class Tests(run_toolchanger_test.Tests):
         sensor.config_log = []
         self.take_log()
         api.gcode_ok("M104 S50")
-        err, out = self.run_script("INDX_TOOL_OFFSET_MEASURE")
+        err, out = self.run_probing(
+            lambda: self.run_script("INDX_TOOL_OFFSET_MEASURE"))
         check(err is None, "measuring failed: %s" % (err,))
         measured = self.parse_measured(out)
         expected = self.expected_measured(0)
@@ -285,10 +306,14 @@ class Tests(run_toolchanger_test.Tests):
             time.sleep(1.5)
             sensor.drop_data_frames = 2
             done.set()
-        thread = threading.Thread(target=lose_frames)
-        thread.start()
-        err, out = self.run_script("INDX_TOOL_OFFSET_MEASURE")
-        thread.join()
+        def measure_losing_frames():
+            done.clear()
+            thread = threading.Thread(target=lose_frames)
+            thread.start()
+            res = self.run_script("INDX_TOOL_OFFSET_MEASURE")
+            thread.join()
+            return res
+        err, out = self.run_probing(measure_losing_frames)
         check(err is None and done.is_set(),
               "measuring with lost samples failed: %s" % (err,))
         measured = self.parse_measured(out)
@@ -418,7 +443,8 @@ class Tests(run_toolchanger_test.Tests):
         self.home_z()
         # Measured from where the sensor is now known to be, a nozzle
         # is where its offset says
-        err, out = self.run_script("INDX_TOOL_OFFSET_MEASURE")
+        err, out = self.run_probing(
+            lambda: self.run_script("INDX_TOOL_OFFSET_MEASURE"))
         check(err is None, "measuring failed: %s" % (err,))
         measured = self.parse_measured(out)
         check(run_toolchanger_test.near(measured, offsets[2][:2],
@@ -500,8 +526,13 @@ class Tests(run_toolchanger_test.Tests):
                     ["%s %.3fmm" % (what, self.errors[what])
                      for what in sorted(self.errors)]),))
             if self.late_probes:
-                print("%d Z homings were repeated: the simulation was late"
-                      " with load cell samples" % (self.late_probes,))
+                print("%d probes were repeated: the simulation was late"
+                      " with load cell samples (the simulated head was"
+                      " not asked for them for up to %.3fs)"
+                      % (self.late_probes, self.late_gap))
+            print("in the probes that worked, the simulated head was not"
+                  " asked for its samples for up to %.3fs"
+                  % (self.probe_gap,))
             self.sensor.stop()
 
 if __name__ == "__main__":

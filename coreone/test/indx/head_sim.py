@@ -82,6 +82,10 @@ class HeadSim:
         self.last_frame_time = time.monotonic()
         self.samples_made = 0
         self.samples_dropped = 0
+        # The longest time between two reads of the fifo (the master
+        # reads it every 2ms; the tests reset this)
+        self.last_fifo_time = None
+        self.max_fifo_gap = 0.
         self.faults = FAULT_POWER_RESET
         self.thread = None
         self.running = False
@@ -306,6 +310,10 @@ class HeadSim:
             return add_crc(frame[:6])
         if func == 0x18 and len(frame) == 6:
             self.requests['fifo'] += 1
+            if self.last_fifo_time is not None:
+                self.max_fifo_gap = max(self.max_fifo_gap,
+                                        now - self.last_fifo_time)
+            self.last_fifo_time = now
             return add_crc(bytes([addr, func]) + self._fifo_response(now))
         return exception(1)
 

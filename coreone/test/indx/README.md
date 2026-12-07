@@ -52,8 +52,13 @@ while the system wrote it out).
 The load cell probe of the tool offset run asks for more: it gives up, as it should, when
 samples come late or go missing for some 10ms. That still happens now and then in a simulation
 (on a virtual machine that is not given its CPU, for one). `run_tool_offset_test.py` repeats a Z
-homing that ends that way and says at its end how often it did; the calibration repeats such a
-tool by itself.
+homing or a measurement that ends that way, and says at its end how often it did; the
+calibration repeats such a tool by itself. The test only repeats when the simulated head was
+kept waiting during the command (it notes the longest time between two reads of its samples,
+and a probe cannot run out of samples without at least 6ms there): a probe that gives up while
+the head was read in time fails the test. Such a wait is needed for the simulation to be at
+fault, but does not prove it, as there are harmless ones — so a count that is not small, or
+that grows, wants a look.
 
 ## The emulated boards (`--emu`)
 
