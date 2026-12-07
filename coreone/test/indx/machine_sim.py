@@ -32,6 +32,7 @@ STATE_SIZE = (CLOCK_LOST_COUNT + 1) * 4
 
 # Lines (as in sim_toolchanger.cfg)
 LINE_A_ENABLE, LINE_B_ENABLE = 11, 12
+BUTTON_CLICK, BUTTON_UP, BUTTON_DOWN, BUTTON_BACK = 26, 27, 28, 29
 
 # Steps per mm (as in sim_toolchanger.cfg)
 XY_STEPS = 25.
@@ -120,7 +121,13 @@ class MachineSim:
     def motors_enabled(self):
         return bool(self.mem[OUT_LEVEL + LINE_A_ENABLE]
                     or self.mem[OUT_LEVEL + LINE_B_ENABLE])
-    # What a user does: move the head by hand (motors off)
+    # What a user does: press a button of the screen
+    def press_button(self, line, duration=0.1):
+        self.mem[IN_LEVEL + line] = 1
+        time.sleep(duration)
+        self.mem[IN_LEVEL + line] = 0
+        time.sleep(duration)
+    # ... or move the head by hand (motors off)
     def push_head(self, x, y):
         if self.motors_enabled():
             raise ValueError("the motors hold the head")

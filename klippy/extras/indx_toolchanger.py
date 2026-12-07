@@ -125,6 +125,7 @@ class IndxToolchanger:
         self.tool = None
         self.verified = self.unknown_nozzle = self.head_open = False
         self.busy = False
+        self.notice = None
         self.lost_count = 0
         self.targets = [0.] * self.tool_count
         self.applied_offset = (0., 0., 0.)
@@ -267,6 +268,7 @@ class IndxToolchanger:
         self.verified = True
         self.unknown_nozzle = False
         self.head_open = head_open
+        self.notice = None
         self.lost_count = 0
         if tool is None:
             self.heater.set_temp(0.)
@@ -360,6 +362,10 @@ class IndxToolchanger:
                 "!! The INDX head lost its nozzle (%s)"
                 % ("it was not known which one" if held[1] is None
                    else "tool %d" % (held[1],),))
+            # For a screen - stays until the head holds a tool again
+            self.notice = "The head lost its nozzle"
+            if held[1] is not None:
+                self.notice = "The head lost the nozzle of T%d" % (held[1],)
             print_stats = self.printer.lookup_object('print_stats', None)
             pause_resume = self.printer.lookup_object('pause_resume', None)
             if (pause_resume is not None and print_stats is not None
@@ -835,6 +841,8 @@ class IndxToolchanger:
         return {'state': state,
                 'tool': -1 if self.tool is None else self.tool,
                 'head_open': self.head_open,
+                'busy': self.busy,
+                'notice': self.notice,
                 'tool_count': self.tool_count,
                 'targets': list(self.targets),
                 'docks': [list(d) if d is not None else None

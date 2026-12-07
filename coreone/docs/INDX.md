@@ -22,6 +22,7 @@ way Prusa's firmware does, and the head keeps running its **stock Prusa firmware
 | Dock calibration | `INDX_DOCK_CALIBRATE` / `INDX_DOCK_ACCEPT` |
 | Temperature compensation | `[indx_hotend_model]`: corrects the head's nozzle reading for extrusion, fan and heating — see [Hotend temperature model](#hotend-temperature-model) |
 | Thermal runaway check | The same section: a model of the nozzle, fed with the energy the head reports, stops a heater whose reading cannot be right |
+| Screen | The tool in the head, the tools and their filaments, tool changes, dock calibration and errors on the printer's screen and in its menu — see [Screen](#screen) |
 | Head LEDs | `SET_INDX_HEAD_LED` |
 | Faults | Thermal faults shut Klipper down and lock the heater out until acknowledged |
 
@@ -31,7 +32,8 @@ way Prusa's firmware does, and the head keeps running its **stock Prusa firmware
   Not ported: the tool offset calibration (offsets are set by hand), the check that a dock is
   free before an unknown nozzle is parked in it, tool mapping and spool join, the speed limits of
   stealth mode, anything about the nozzle cleaner and waste bin, and the dialogs — an error here
-  ends the command (and with it a print) with a message.
+  ends the command (and with it a print) with a message. The [screen](#screen) shows that
+  message; it does not ask.
 - **Parts of the hotend temperature model.** The compensation and the runaway check are ported
   (below). Not ported: the heater self-test, and the look at the filament named in the G-code file
   when nothing is known about the filament in a tool.
@@ -287,7 +289,13 @@ a shorter `unlock_y_offset`; they are marked as provisional there and are not de
 - `INDX_DOCK_CALIBRATE DOCK=<n>`, `INDX_DOCK_ACCEPT`, `INDX_DOCK_ABORT` — below.
 
 `printer.indx_toolchanger` has `state` (`unchecked`, `ready`, `unknown_nozzle`), `tool` (-1: none),
-`head_open`, `targets`, `docks`, `offsets` and `calibrating`.
+`head_open`, `busy` (a tool change is under way), `notice` (a lost nozzle, until the head holds a
+tool again), `targets`, `docks`, `offsets` and `calibrating`.
+
+With a `[filaments]` section, the filament of the printer is the one of the tool in the head:
+`printer.filaments.active_tool` follows the tool changer (-1 for an empty head or an unknown
+nozzle), and `SET_FILAMENT` without `TOOL=` is for that tool. With an empty head it asks for
+`TOOL=`.
 
 ### Dock calibration
 
@@ -408,6 +416,61 @@ printer before trusting its check.
   power, the simulated nozzle is at about 210°C when the heater is stopped, and under 300°C if the
   reading gets stuck while it is hot.
 
+## Screen
+
+The knob and the screen of the printer are enough to work the tool changer. Tools are numbered as
+in G-code: `T0` is the first one.
+
+### Menu
+
+A printer with an `[indx_toolchanger]` section gets a **Tools** list at the end of the main menu
+(`klippy/extras/display/menu_indx.cfg`). It is part of Klipper's menu, so it is there with the
+text screen and with the graphical one (`ui: graphic`), and its sections can be overridden in the
+printer configuration like those of `menu.cfg`.
+
+| Line | Does |
+|---|---|
+| `Pick T0 PLA` … | `T<n>`. The tool in the head reads `T1 PETG in head`. |
+| `Park T1` | `P0` |
+| `Tool temps` → `T0:215` … | The target of each tool (`M104 T<n>`); the tool in the head also shows its temperature. `All tools off`. |
+| `Tool filaments` → `T0: PLA` … | Chooses the filament of a tool from the list of `[filaments]` (`SET_FILAMENT TOOL=<n>`); `---` clears it. Only with a `[filaments]` section. |
+| `Nozzle in head` → `It is T0` …, `Head is empty` | `INDX_SET_TOOL` — for a nozzle that is not known, see [Tool changing](#tool-changing) |
+| `Dock calibration` → `Dock 0: set` … | Starts the calibration of a dock. The line then reads `Accept dock 0`; push the head into the dock and click it. `Give up dock 0` ends it without a result, `Save & restart` (`SAVE_CONFIG`) keeps the positions. |
+
+"Ex0" in the *Temperature* and *Filament* lists of `menu.cfg` becomes the nozzle that is in the
+head, whichever tool that is.
+
+Lines that move the head are left out of a list that is opened while the printer moves.
+
+### Graphical status screen
+
+`klippy/extras/ili9488_ui.py` draws a different status screen when there is a tool changer:
+
+- The nozzle tile is named after the tool in the head and its filament (`T3  ASA`). An empty head
+  has no temperature (`No nozzle`); a nozzle that is not known reads `NOZZLE ?`.
+- A row of tools: each with its filament — or, where none is set, its target temperature, if it
+  has one. The tool in the head is highlighted; a tool whose dock is not calibrated reads `unset`.
+- The header reads `Changing tool` or `Dock calibration` while the printer is not printing.
+- The line under the position (under the progress bar while printing) says what needs attention:
+  why the printer shut down, the last error of a command (for 30 seconds), a lost nozzle (until
+  the head holds a tool again), what to do next in a dock calibration, a nozzle that is not known.
+
+An error of a command is also shown in place of the title of the menu for a few seconds, so that
+a line of the menu that could not do its work says why. Both are there without a tool changer as
+well.
+
+The text screen is laid out by the printer configuration (`[display_data]`); the fields above
+(`printer.indx_toolchanger`, `printer.filaments`) are what it would show.
+
+### What to keep in mind
+
+- **The menu does what the commands do, with the same checks and no others.** `Pick` during a
+  print pause changes the tool; nothing asks.
+- Klipper's menu decides which lines a list has when the list is opened. The lines of the tool
+  menu therefore change their text, not their number: `Park tool` with an empty head does nothing,
+  `Not calibrating` and `Nothing to save` neither.
+- Long filament names are cut in the row of tools (`PETG-CF` does not fit).
+
 ## Testing
 
 Everything below runs without a printer. See `coreone/test/indx/README.md`.
@@ -425,6 +488,12 @@ Everything below runs without a printer. See `coreone/test/indx/README.md`.
   thermal model of a Prusa-Firmware-Buddy checkout are compiled for the host and run through some
   60000 steps of random histories next to the port. The two agree to within what 32 bit floats
   lose. The filament table and the thresholds are compared with the sources as well.
+- `screen_ui_test.py` — the screen. The graphical status screen draws, through its real drawing
+  code, into a frame buffer that stands in for the micro-controller and the panel: every state
+  above, every pixel drawn and none drawn twice, a screen that is updated bit by bit identical to
+  one drawn from nothing, no text cut, and a printer without a tool changer pixel for pixel where
+  its widgets were. The menu is run by Klipper's own menu code and clicked line by line against a
+  model of the tool changer. `--preview DIR` writes pictures of the screens.
 - `run_sim_test.py` — klippy and a Linux-process micro-controller against a simulated head:
   start-up through the bootloader, heating and target refresh, fan, nozzle query, LEDs, load cell
   timing over a head clock wrap, taps, injected bus errors, emergency stop, firmware restart, host
@@ -442,7 +511,10 @@ Everything below runs without a printer. See `coreone/test/indx/README.md`.
   the logic, not the numbers. The hotend model runs along: the compensation that arrives at the
   head and what the head makes of it, the filament of a tool, the extrusion speed as taken from
   the simulated motor (and a retraction that is not counted), parking and picking, a nozzle that
-  falls off together with its reading, and a reading that is stuck (shutdown).
+  falls off together with its reading, and a reading that is stuck (shutdown). The screen is there
+  as well, as a character display with buttons that the test presses: a tool is picked and parked
+  and a dock calibration started and given up from the menu, a tool without a dock and a tool
+  change during a calibration are refused, and the filament follows the tool in the head.
 
 ## Not yet verified on hardware
 
@@ -505,6 +577,18 @@ Of the hotend temperature model, only the arithmetic is verified:
   pressure advance included, is an assumption.
 - That the head fades between compensations as its sources say (6 seconds), so that a
   compensation that changes ten times a second does no harm.
+
+Of the screen:
+
+- **The graphical status screen has not been on a panel.** Its drawing commands are the ones the
+  screen of this fork already uses, and the amount drawn per update is limited the same way; how
+  the row of tools looks on the real panel, and what a tool change every few seconds costs on the
+  bus while printing, is not known.
+- The menu was run with buttons on a simulated character display, not with the knob of the
+  printer.
+- The menu and the status layout of the printer configuration (`coreone-host`) were not at hand.
+  The **Tools** list is added to the main menu of `menu.cfg`; a configuration with a main menu of
+  its own has to link it (`[menu __main __indx]`).
 
 Suggested order on a printer: bus only (`INDX_HEAD_STATUS` with the heater section left out),
 temperatures, fan, load cell readings (`LOAD_CELL_DIAGNOSTIC`), `LOAD_CELL_TEST_TAP`, then heating

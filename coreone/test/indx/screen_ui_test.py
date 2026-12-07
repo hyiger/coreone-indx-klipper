@@ -1,0 +1,1201 @@
+#!/usr/bin/env python3
+# Tests of the screen of a printer with an INDX tool changer
+#
+# The status screen (klippy/extras/ili9488_ui.py) draws into a frame
+# buffer that takes the place of the MCU and the panel. The menu
+# (klippy/extras/display/menu_indx.cfg) is run by klippy's own menu code
+# and "clicked" entry by entry; the g-code it sends goes to a model of
+# the tool changer. Needs the python modules klippy needs.
+#
+# This file may be distributed under the terms of the GNU GPLv3 license.
+import logging, optparse, os, re, struct, sys, tempfile, zlib
+
+TEST_DIR = os.path.dirname(os.path.abspath(__file__))
+REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
+sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
+import configfile, gcode as gcode_module
+from extras import ili9488_ui as ui
+from extras import filaments as filaments_module
+from extras import indx_toolchanger, gcode_macro
+from extras.display import menu as menu_module
+
+def check(cond, what):
+    if not cond:
+        raise SystemExit("FAIL %s" % (what,))
+
+
+######################################################################
+# The panel
+######################################################################
+
+def rgb(col):
+    # The u32 of a MCU command -> (r, g, b)
+    return (col & 0xff, (col >> 8) & 0xff, (col >> 16) & 0xff)
+
+class FakeCommand:
+    def __init__(self, callback):
+        self.callback = callback
+    def send(self, data=(), minclock=0, reqclock=0):
+        self.callback(*data)
+
+# What display_dma.c does with the drawing commands
+class Panel:
+    def __init__(self):
+        self.pixels = [[None] * ui.SCREEN_W for _ in range(ui.SCREEN_H)]
+        self.writes = [[0] * ui.SCREEN_W for _ in range(ui.SCREEN_H)]
+        self.sent_bytes = 0
+        self.aa = None
+    def commands(self):
+        return (FakeCommand(self.fill), FakeCommand(self.aa_start),
+                FakeCommand(self.aa_data))
+    def _put(self, x, y, col):
+        check(0 <= x < ui.SCREEN_W and 0 <= y < ui.SCREEN_H,
+              "nothing is drawn outside the panel (%d, %d)" % (x, y))
+        self.pixels[y][x] = col
+        self.writes[y][x] += 1
+        self.sent_bytes += 3
+    def fill(self, oid, x, y, w, h, col):
+        check(self.aa is None, "a fill does not interrupt a text")
+        check(w > 0 and h > 0, "no empty fill is sent")
+        for py in range(y, y + h):
+            for px in range(x, x + w):
+                self._put(px, py, rgb(col))
+    def aa_start(self, oid, x, y, w, h, fg, bg):
+        check(self.aa is None, "a text is finished before the next starts")
+        check(w > 0 and h > 0, "no empty text is sent")
+        self.aa = [x, y, w, h, rgb(fg), rgb(bg), 0]
+    def aa_data(self, oid, data):
+        check(len(data) <= ui.AA_DATA_MAX, "size of a text data command")
+        x, y, w, h, fg, bg, pos = self.aa
+        for b in data:
+            level, count = b >> 4, (b & 0x0f) + 1
+            col = tuple([(f * level + g * (15 - level)) // 15
+                         for f, g in zip(fg, bg)])
+            for i in range(count):
+                check(pos < w * h, "a text stays in its box")
+                self._put(x + pos % w, y + pos // w, col)
+                pos += 1
+        self.aa[6] = pos
+        if pos == w * h:
+            self.aa = None
+    def clear_writes(self):
+        self.writes = [[0] * ui.SCREEN_W for _ in range(ui.SCREEN_H)]
+    def count_writes(self, box=None):
+        # How often each pixel was written: {times: pixels}
+        x0, y0, w, h = box or (0, 0, ui.SCREEN_W, ui.SCREEN_H)
+        counts = {}
+        for row in self.writes[y0:y0 + h]:
+            for n in row[x0:x0 + w]:
+                counts[n] = counts.get(n, 0) + 1
+        return counts
+    def count_colors(self, box):
+        x0, y0, w, h = box
+        counts = {}
+        for row in self.pixels[y0:y0 + h]:
+            for col in row[x0:x0 + w]:
+                counts[col] = counts.get(col, 0) + 1
+        return counts
+    def write_png(self, filename):
+        raw = b"".join([b"\0" + bytes([c for px in row
+                                        for c in (px or (255, 0, 255))])
+                        for row in self.pixels])
+        def chunk(tag, data):
+            body = tag + data
+            return (struct.pack(">I", len(data)) + body
+                    + struct.pack(">I", zlib.crc32(body) & 0xffffffff))
+        with open(filename, "wb") as f:
+            f.write(b"\x89PNG\r\n\x1a\n"
+                    + chunk(b"IHDR", struct.pack(
+                        ">IIBBBBB", ui.SCREEN_W, ui.SCREEN_H, 8, 2, 0, 0, 0))
+                    + chunk(b"IDAT", zlib.compress(raw, 9))
+                    + chunk(b"IEND", b""))
+
+
+######################################################################
+# The printer
+######################################################################
+
+class FakeReactor:
+    NEVER = 9999999999999999.
+    NOW = 0.
+    def __init__(self):
+        self.now = 100.
+    def monotonic(self):
+        return self.now
+    def register_timer(self, callback, waketime=NEVER):
+        return callback
+    def update_timer(self, timer, waketime):
+        pass
+    def register_callback(self, callback, waketime=NOW):
+        pass
+    class assert_no_pause:
+        def __enter__(self):
+            pass
+        def __exit__(self, type, value, tb):
+            pass
+
+class StatusObject:
+    def __init__(self, **status):
+        self.status = status
+    def get_status(self, eventtime):
+        return dict(self.status)
+
+class FakeHeaters(StatusObject):
+    def __init__(self, printer):
+        StatusObject.__init__(self, available_heaters=["extruder",
+                                                       "heater_bed"])
+        self.printer = printer
+    def lookup_heater(self, name):
+        return self.printer.objects[name]
+
+class FakeButtons:
+    def register_rotary_encoder(self, *args):
+        pass
+    def register_buttons(self, pins, callback):
+        pass
+    def register_button_push(self, pin, callback):
+        pass
+
+class FakeConfigfile:
+    def __init__(self, printer):
+        self.pconfig = configfile.PrinterConfig(printer)
+        self.status = {'config': {'extruder': {'max_temp': "290"},
+                                  'heater_bed': {'max_temp': "120"}},
+                       'save_config_pending': False}
+    def read_config(self, filename):
+        return self.pconfig.read_config(filename)
+    def get_status(self, eventtime):
+        return dict(self.status)
+
+class GCodeCommand:
+    error = gcode_module.CommandError
+    def __init__(self, gcode, line):
+        self.gcode = gcode
+        self.line = line
+        parts = line.split()
+        self.name = parts[0].upper()
+        self.params = {}
+        for part in parts[1:]:
+            if '=' in part:
+                key, value = part.split('=', 1)
+            else:
+                key, value = part[0], part[1:]
+            self.params[key.upper()] = value
+    def get_commandline(self):
+        return self.line
+    def get(self, name, default=None):
+        return self.params.get(name, default)
+    def get_int(self, name, default=None, minval=None, maxval=None):
+        value = self.params.get(name)
+        return default if value is None else int(value)
+    def get_float(self, name, default=None):
+        value = self.params.get(name)
+        return default if value is None else float(value)
+    def respond_info(self, msg):
+        self.gcode.responses.append(msg)
+
+# The commands the menu may send, and what they do to the tool changer -
+# as much of klippy/extras/indx_toolchanger.py as a screen can see
+class FakeGCode:
+    error = gcode_module.CommandError
+    def __init__(self, printer):
+        self.printer = printer
+        self.output_handlers = []
+        self.scripts = []
+        self.responses = []
+    commands_run = set()
+    def register_output_handler(self, callback):
+        self.output_handlers.append(callback)
+    def register_command(self, cmd, func, when_not_ready=False, desc=None):
+        pass
+    def respond_raw(self, msg):
+        for callback in self.output_handlers:
+            callback(msg)
+    def run_script_from_command(self, script):
+        check(script.startswith("SAVE_VARIABLE "), "filaments are stored")
+    def run_script(self, script):
+        self.scripts.append(script)
+        for line in script.split('\n'):
+            line = line.strip()
+            if not line:
+                continue
+            gcmd = GCodeCommand(self, line)
+            self.commands_run.add(gcmd.name)
+            try:
+                self._run(gcmd)
+            except self.error as e:
+                self.respond_raw("!! %s" % (str(e),))
+                raise
+    def _run(self, gcmd):
+        printer = self.printer
+        changer = printer.objects['indx_toolchanger']
+        name = gcmd.name
+        if re.match(r"T[0-7]$", name) or name == "P0":
+            tool = None if name == "P0" else int(name[1:])
+            check(tool is None or tool < changer.tool_count,
+                  "no tool is picked that the printer does not have")
+            if changer.calibrating is not None:
+                raise gcmd.error("Dock %d is being calibrated"
+                                 % (changer.calibrating,))
+            if changer.unknown_nozzle:
+                raise gcmd.error("The INDX head holds a nozzle, but it is"
+                                 " not known which one.")
+            for t in (changer.tool, tool):
+                if t is not None and changer.docks[t] is None:
+                    raise gcmd.error("Dock %d has not been calibrated"
+                                     % (t,))
+            printer.set_tool(tool)
+        elif name == "M104":
+            temp = gcmd.get_float('S', 0.)
+            tool = gcmd.get_int('T', changer.tool)
+            if tool is None:
+                if temp:
+                    raise gcmd.error("There is no nozzle in the INDX head")
+                return
+            check(tool < changer.tool_count, "M104 is for a tool there is")
+            changer.targets[tool] = temp
+            if tool == changer.tool:
+                printer.objects['extruder'].status['target'] = temp
+        elif name == "INDX_SET_TOOL":
+            check(list(gcmd.params) == ['TOOL'], "INDX_SET_TOOL parameters")
+            tool = gcmd.get_int('TOOL')
+            check(-1 <= tool < changer.tool_count, "INDX_SET_TOOL tool")
+            if (tool >= 0) != printer.nozzle_in_head:
+                raise gcmd.error("There is %s nozzle in the INDX head"
+                                 % ("a" if printer.nozzle_in_head else "no",))
+            printer.set_tool(tool if tool >= 0 else None)
+        elif name == "INDX_DOCK_CALIBRATE":
+            check(list(gcmd.params) == ['DOCK'], "INDX_DOCK_CALIBRATE"
+                  " parameters")
+            dock = gcmd.get_int('DOCK')
+            check(0 <= dock < changer.tool_count, "the dock exists")
+            check(changer.calibrating is None, "one calibration at a time")
+            printer.set_tool(None)
+            changer.calibrating = dock
+        elif name in ("INDX_DOCK_ACCEPT", "INDX_DOCK_ABORT"):
+            check(not gcmd.params, "%s parameters" % (name,))
+            check(changer.calibrating is not None, "a dock is calibrated")
+            if name == "INDX_DOCK_ACCEPT":
+                changer.docks[changer.calibrating] = (
+                    changer.nominal_docks[changer.calibrating])
+                printer.objects['configfile'].status[
+                    'save_config_pending'] = True
+            changer.calibrating = None
+        elif name == "SET_FILAMENT":
+            printer.objects['filaments'].cmd_SET_FILAMENT(gcmd)
+        elif name == "SAVE_CONFIG":
+            printer.objects['configfile'].status[
+                'save_config_pending'] = False
+            printer.restarts += 1
+        else:
+            check(False, "the screen sends no command like %r"
+                  % (gcmd.line,))
+
+class FakeDisplay:
+    # The part of PrinterLCD and of the ILI9488 chip the menu draws with
+    def __init__(self, cols=20, rows=6):
+        self.cols, self.rows = cols, rows
+        self.chars = [bytearray(cols) for _ in range(rows)]
+        self.lcd_chip = self
+        self.menu = None
+    def get_dimensions(self):
+        return (self.cols, self.rows)
+    def draw_text(self, row, col, mixed_text, eventtime):
+        data = bytearray(mixed_text.encode())
+        for i, c in enumerate(data):
+            if row < self.rows and col + i < self.cols:
+                self.chars[row][col + i] = c
+        return col + len(mixed_text)
+    def _note_activity(self, eventtime):
+        pass
+
+class FakeLcd:
+    # What the graphical UI uses of the ILI9488 chip
+    def __init__(self, printer, display):
+        self.printer = printer
+        self.width, self.height = ui.SCREEN_W, ui.SCREEN_H
+        self._dma_oid = 0
+        self._display = display
+        self._probing = False
+        self.cols, self.rows = display.cols, display.rows
+        self.chars = display.chars
+
+MAIN_CONFIG = """
+[display]
+lcd_type: ili9488
+%s
+"""
+
+class FakePrinter:
+    config_error = configfile.error
+    command_error = gcode_module.CommandError
+    def __init__(self, tools=8, filaments=True, changer=True, loaded=()):
+        self.reactor = FakeReactor()
+        self.objects = {}
+        self.restarts = 0
+        self.shutdown_msg = None
+        self.nozzle_in_head = False
+        objects = self.objects
+        objects['gcode'] = self.gcode = FakeGCode(self)
+        objects['configfile'] = FakeConfigfile(self)
+        objects['gcode_macro'] = gcode_macro.PrinterGCodeMacro(self)
+        objects['buttons'] = FakeButtons()
+        objects['heaters'] = FakeHeaters(self)
+        objects['extruder'] = StatusObject(temperature=24.6, target=0.)
+        objects['heater_bed'] = StatusObject(temperature=23.8, target=0.)
+        objects['heater_generic chamber'] = StatusObject(temperature=26.2,
+                                                         target=None)
+        objects['fan'] = StatusObject(speed=0.)
+        objects['toolhead'] = StatusObject(position=[125., 110., 20., 0.],
+                                           homed_axes="xyz")
+        objects['print_stats'] = StatusObject(state="standby", filename="",
+                                              print_duration=0.)
+        objects['display_status'] = StatusObject(progress=0., message=None)
+        objects['idle_timeout'] = StatusObject(state="Ready")
+        self.changer = None
+        if changer:
+            # (the real thing, for what it reports - without its setup)
+            self.changer = c = object.__new__(
+                indx_toolchanger.IndxToolchanger)
+            c.tool_count = tools
+            c.tool = None
+            c.verified = True
+            c.unknown_nozzle = c.busy = False
+            c.head_open = True
+            c.notice = c.calibrating = None
+            c.targets = [0.] * tools
+            c.nominal_docks = [(x, indx_toolchanger.DEFAULT_DOCK_Y) for x
+                               in indx_toolchanger.DEFAULT_DOCK_X[:tools]]
+            c.docks = list(c.nominal_docks)
+            c.offsets = [(0., 0., 0.)] * tools
+            objects['indx_toolchanger'] = c
+        self.filaments = None
+        if filaments:
+            self.filaments = f = object.__new__(filaments_module.Filaments)
+            f.printer = self
+            f.gcode = self.gcode
+            f.tools = max(tools, 1)
+            f.overrides = {}
+            f.loaded = [filaments_module.NONE] * f.tools
+            f.swapped = [False] * f.tools
+            f.prev_material = [filaments_module.NONE] * f.tools
+            f.mvs = [None] * f.tools
+            for i, name in enumerate(loaded):
+                f.loaded[i] = name or filaments_module.NONE
+            objects['filaments'] = f
+        # The menu, as klippy sets it up
+        fd, self.config_file = tempfile.mkstemp(suffix=".cfg")
+        os.write(fd, (MAIN_CONFIG % ("[indx_toolchanger]" if changer else "",)
+                      ).encode())
+        os.close(fd)
+        try:
+            config = objects['configfile'].read_config(self.config_file)
+            self.display = FakeDisplay()
+            self.menu = menu_module.MenuManager(
+                config.getsection('display'), self.display)
+        finally:
+            os.unlink(self.config_file)
+        self.display.menu = self.menu
+        # The graphical UI
+        self.lcd = FakeLcd(self, self.display)
+        self.ui = ui.GraphicUI(self.lcd, FakeUiConfig())
+        self.panel = Panel()
+        painter = self.ui.painter
+        (painter.fill_cmd, painter.aa_cmd,
+         painter.aa_data_cmd) = self.panel.commands()
+        self.ui.enabled = True
+    # klippy's printer object
+    def get_printer(self):
+        return self
+    def get_reactor(self):
+        return self.reactor
+    def get_start_args(self):
+        return {}
+    def lookup_object(self, name, default=configfile.sentinel):
+        if name in self.objects:
+            return self.objects[name]
+        check(default is not configfile.sentinel,
+              "printer object %s exists" % (name,))
+        return default
+    def lookup_objects(self, module=None):
+        return list(self.objects.items())
+    def load_object(self, config, name, default=None):
+        return self.objects[name]
+    def add_object(self, name, obj):
+        self.objects[name] = obj
+    def register_event_handler(self, event, callback):
+        pass
+    def send_event(self, event, *params):
+        return []
+    def is_shutdown(self):
+        return self.shutdown_msg is not None
+    def get_state_message(self):
+        return (self.shutdown_msg + "\nOnce the underlying issue is"
+                " corrected, use the\n\"FIRMWARE_RESTART\" command",
+                "shutdown")
+    # The machine
+    def set_tool(self, tool):
+        c = self.changer
+        c.tool = tool
+        c.verified = True
+        c.unknown_nozzle = False
+        c.notice = None
+        self.nozzle_in_head = tool is not None
+        extruder = self.objects['extruder']
+        extruder.status['target'] = 0. if tool is None else c.targets[tool]
+    # The screen
+    def flush(self, advance=0.5):
+        self.reactor.now += advance
+        now = self.reactor.now
+        if self.menu.is_running():
+            for row in self.display.chars:
+                row[:] = bytes(self.display.cols)
+            self.menu.screen_update_event(now)
+        self.ui.flush(None, self.menu.is_running(), now)
+        check(not self.ui.pending, "an idle screen is drawn at once")
+        check(self.panel.aa is None, "texts are sent whole")
+    def texts(self):
+        # What the screen says: {widget: text}
+        return {key: sig[4] for key, sig in self.ui.shown.items()
+                if len(sig) == 10}
+    def widget(self, key):
+        sig = self.ui.shown[key]
+        if len(sig) == 10:
+            x, y, w, h, text, font, fg, bg, align, pad = sig
+            return {'box': (x, y, w, h), 'text': text, 'fg': fg, 'bg': bg}
+        x, y, w, h, col = sig
+        return {'box': (x, y, w, h), 'bg': col}
+    def run_menu_gcode(self):
+        # (klippy does this from a reactor callback)
+        logging.disable(logging.CRITICAL)
+        try:
+            self.menu.dispatch_gcode(self.reactor.now)
+        finally:
+            logging.disable(logging.NOTSET)
+    def menu_rows(self):
+        # The lines of the list that is open, as klippy would draw them.
+        # (Which lines there are is decided when a list is opened.)
+        container = self.menu.stack_peek()
+        self.menu.update_context(self.reactor.now)
+        return [str(container[i].render_name()).strip()
+                for i in range(len(container))]
+    def menu_reopen(self):
+        # Leave the list that is open and come back to it
+        self.menu.back()
+        self.menu.press()
+    def menu_open(self, *path):
+        # Open the menu, and its lists one after the other
+        self.menu.begin(self.reactor.now)
+        for name in path:
+            self.menu_click(name)
+    def menu_select(self, name):
+        rows = self.menu_rows()
+        check(name in rows, "the menu has the entry %r (it has %r)"
+              % (name, rows))
+        self.menu.stack_peek().select_at(rows.index(name))
+        return self.menu.stack_peek().selected_item()
+    def menu_click(self, name):
+        del self.gcode.scripts[:]
+        self.menu_select(name)
+        self.menu.press()
+        self.run_menu_gcode()
+        return list(self.gcode.scripts)
+    def menu_edit(self, name, steps):
+        # Click an input, turn the knob and click again
+        del self.gcode.scripts[:]
+        item = self.menu_select(name)
+        self.menu.press()
+        check(item.is_editing(), "the entry %r is edited" % (name,))
+        for i in range(abs(steps)):
+            # (klippy's "down" is the way up for a number)
+            if steps > 0:
+                self.menu.down()
+            else:
+                self.menu.up()
+        self.menu.press()
+        check(not item.is_editing(), "the edit of %r is finished" % (name,))
+        self.run_menu_gcode()
+        return list(self.gcode.scripts)
+
+class FakeUiConfig:
+    def get(self, name, default=None):
+        return default
+
+
+######################################################################
+# The status screen
+######################################################################
+
+TILE0 = 'tile0.'
+
+# Every pixel has to be drawn - and, but for the dot in the header,
+# only once
+def check_tiling(printer, what):
+    panel = printer.panel
+    printer.ui.invalidate()
+    panel.clear_writes()
+    printer.flush()
+    counts = panel.count_writes()
+    check(0 not in counts, "%s: the whole screen is drawn" % (what,))
+    if not printer.menu.is_running():
+        twice = counts.pop(2, 0)
+        check(twice == 100, "%s: the header dot is drawn over" % (what,))
+    check(list(counts) == [1], "%s: nothing is drawn twice (%r)"
+          % (what, counts))
+
+# A screen that is updated bit by bit has to look like one that is
+# drawn from nothing
+def check_repaint(printer, what):
+    printer.flush()
+    before = [list(row) for row in printer.panel.pixels]
+    check(all([px is not None for row in before for px in row]),
+          "%s: no pixel is left out" % (what,))
+    printer.ui.invalidate()
+    printer.flush(advance=0.)
+    check(before == printer.panel.pixels,
+          "%s: the updated screen is the same as a new one" % (what,))
+
+def save(printer, options, name):
+    if options.preview:
+        printer.flush(advance=0.)
+        printer.panel.write_png(os.path.join(options.preview,
+                                             name + ".png"))
+
+def test_plain_screen(options):
+    # A printer without a tool changer keeps the screen it had
+    printer = FakePrinter(changer=False, filaments=False)
+    check(ui.status_gaps(ui.STATUS_ROWS) == [
+        (0, 44, 480, 8), (0, 52, 10, 120), (158, 52, 8, 120),
+        (314, 52, 8, 120), (470, 52, 10, 120), (0, 172, 480, 8),
+        (0, 180, 10, 80), (470, 180, 10, 80), (0, 260, 480, 8),
+        (0, 268, 10, 44), (470, 268, 10, 44), (0, 312, 480, 8)],
+          "the gaps of the screen without tools")
+    check_tiling(printer, "plain screen")
+    texts = printer.texts()
+    check(texts[TILE0 + 'name'] == "NOZZLE" and texts[TILE0 + 'temp']
+          == "25\xb0" and texts[TILE0 + 'target'] == "Off",
+          "the nozzle tile of a printer without tools")
+    check(printer.widget(TILE0 + 'name')['box'] == (10, 56, 148, 26)
+          and printer.widget(TILE0 + 'temp')['box'] == (10, 82, 148, 50)
+          and printer.widget(TILE0 + 'target')['box'] == (10, 132, 148, 40),
+          "the tiles of a printer without tools are where they were")
+    check(printer.widget('pos.xyz')['box'] == (10, 180, 460, 40)
+          and printer.widget('pos.msg')['box'] == (10, 220, 460, 40)
+          and texts['pos.msg'] == "Homed", "the position panel")
+    check(not [k for k in texts if k.startswith('tool')],
+          "no tools are shown without a tool changer")
+    save(printer, options, "plain_idle")
+    # A print
+    stats = printer.objects['print_stats'].status
+    stats.update(state="printing", filename="parts/benchy.gcode",
+                 print_duration=600.)
+    printer.objects['display_status'].status['progress'] = 0.
+    check_repaint(printer, "plain print start")
+    check('job.bar' not in printer.ui.shown, "no bar without progress")
+    printer.objects['display_status'].status['progress'] = 0.25
+    check_repaint(printer, "plain print")
+    check_tiling(printer, "plain print")
+    texts = printer.texts()
+    check(texts['job.name'] == "benchy" and texts['hdr.state'] == "Printing"
+          and texts['job.info'].startswith("25%"), "the job panel")
+    check(printer.widget('job.name')['box'] == (10, 180, 460, 38)
+          and printer.widget('job.bar')['box'] == (22, 221, 109, 10)
+          and printer.widget('job.info')['box'] == (10, 234, 460, 26),
+          "the job panel is where it was")
+    save(printer, options, "plain_print")
+    printer.objects['display_status'].status['progress'] = 1.
+    check_repaint(printer, "plain print end")
+    check('job.track' not in printer.ui.shown, "a full bar has no track")
+    # An error of a command is shown, for a while
+    stats['state'] = "standby"
+    printer.gcode.respond_raw("!! Must home axis first: 1.0 2.0 3.0")
+    printer.gcode.respond_raw("// not an error")
+    check_repaint(printer, "plain error")
+    msg = printer.widget('pos.msg')
+    check(msg['text'] == "Must home axis first: 1.0 2.0 3.0"
+          and msg['fg'] == ui.RED, "an error is shown on the status screen")
+    printer.flush(advance=ui.ERROR_SHOW_TIME - 1.)
+    check(printer.texts()['pos.msg'].startswith("Must home"),
+          "the error stays for a while")
+    printer.flush(advance=1.)
+    check_repaint(printer, "plain error gone")
+    check(printer.texts()['pos.msg'] == "Homed", "the error goes away")
+    # A shutdown says why
+    printer.shutdown_msg = "INDX head communication lost"
+    check_repaint(printer, "plain shutdown")
+    msg = printer.widget('pos.msg')
+    check(msg['text'] == "INDX head communication lost"
+          and msg['fg'] == ui.RED
+          and printer.texts()['hdr.state'] == "Shutdown",
+          "the reason of a shutdown is shown")
+
+def strip_cell(printer, tool):
+    name = printer.widget('tool%d.name' % (tool,))
+    sub = printer.widget('tool%d.sub' % (tool,))
+    check(name['bg'] == sub['bg'], "a tool has one color")
+    return name['text'], sub['text'], name['bg'] == ui.ORANGE
+
+def test_tool_screen(options):
+    printer = FakePrinter(loaded=["PLA", "PETG", None, "ASA", "PLA", "FLEX"])
+    changer = printer.changer
+    check_tiling(printer, "tool screen")
+    texts = printer.texts()
+    # An empty head
+    check(texts[TILE0 + 'name'] == "NOZZLE" and texts[TILE0 + 'temp'] == "--"
+          and texts[TILE0 + 'target'] == "No nozzle",
+          "the nozzle tile of an empty head")
+    check(texts['tile1.name'] == "BED" and texts['tile1.temp'] == "24\xb0"
+          and texts['tile2.name'] == "CHAMBER", "the other tiles")
+    check([strip_cell(printer, i) for i in range(8)] == [
+        ("T0", "PLA", False), ("T1", "PETG", False), ("T2", "", False),
+        ("T3", "ASA", False), ("T4", "PLA", False), ("T5", "FLEX", False),
+        ("T6", "", False), ("T7", "", False)], "the tools of an empty head")
+    check(printer.widget('tool0.name')['box'] == (10, 154, 54, 20)
+          and printer.widget('tool7.sub')['box'] == (416, 174, 54, 20),
+          "the tools take the width of the screen")
+    check(texts['hdr.state'] == "Ready" and texts['pos.msg'] == "Homed",
+          "an idle printer")
+    save(printer, options, "tools_empty_head")
+    # No text is cut
+    for key, text in texts.items():
+        w = printer.widget(key)['box'][2]
+        font = printer.ui.shown[key][5]
+        check(ui.get_font(font).width(text) <= w - 2 * printer.ui.shown[
+            key][9], "the text %r fits its box" % (text,))
+        check(ui.get_font(font).height <= printer.widget(key)['box'][3],
+              "the text %r is not cut at the top" % (text,))
+    # A tool in the head, heating
+    changer.targets[3] = 260.
+    changer.targets[6] = 215.
+    printer.set_tool(3)
+    printer.objects['extruder'].status['temperature'] = 180.4
+    check_repaint(printer, "tool in the head")
+    check_tiling(printer, "tool in the head")
+    texts = printer.texts()
+    check(texts[TILE0 + 'name'] == "T3  ASA" and texts[TILE0 + 'temp']
+          == "180\xb0" and texts[TILE0 + 'target'] == "Target 260\xb0",
+          "the nozzle tile of a tool")
+    check(strip_cell(printer, 3) == ("T3", "ASA", True)
+          and strip_cell(printer, 0) == ("T0", "PLA", False)
+          and strip_cell(printer, 6) == ("T6", "215\xb0", False),
+          "the tool in the head is marked, a target is shown")
+    save(printer, options, "tools_t3_heating")
+    # A tool without a known filament
+    printer.set_tool(2)
+    check_repaint(printer, "tool without filament")
+    check(printer.texts()[TILE0 + 'name'] == "T2"
+          and strip_cell(printer, 2) == ("T2", "", True)
+          and strip_cell(printer, 3) == ("T3", "ASA", False),
+          "a tool without a filament")
+    # A change of tools
+    changer.busy = True
+    check_repaint(printer, "tool change")
+    check(printer.texts()['hdr.state'] == "Changing tool",
+          "a tool change is shown")
+    changer.busy = False
+    # A dock that is not calibrated
+    changer.docks[5] = None
+    check_repaint(printer, "no dock")
+    check(strip_cell(printer, 5) == ("T5", "unset", False)
+          and printer.widget('tool5.name')['fg'] == ui.GREY,
+          "a tool without a dock")
+    font = ui.get_font('small')
+    check(font.width("unset") <= 54 and font.width("PETG") <= 54
+          and font.width("260\xb0") <= 54, "the tool texts fit")
+    changer.docks[5] = changer.nominal_docks[5]
+    # A print
+    printer.set_tool(1)
+    printer.objects['extruder'].status.update(temperature=230.2, target=230.)
+    printer.objects['heater_bed'].status.update(temperature=84.9, target=85.)
+    printer.objects['fan'].status['speed'] = 0.6
+    printer.objects['print_stats'].status.update(
+        state="printing", filename="eight colors.gcode", print_duration=5400.)
+    printer.objects['display_status'].status['progress'] = 0.4
+    printer.objects['idle_timeout'].status['state'] = "Printing"
+    check_repaint(printer, "tool print")
+    check_tiling(printer, "tool print")
+    texts = printer.texts()
+    check(texts['hdr.state'] == "Printing" and texts['job.name']
+          == "eight colors" and texts['job.info'].startswith("40%")
+          and texts['hdr.right'] == "Fan 60%", "a print with tools")
+    name = printer.widget('job.name')['box']
+    info = printer.widget('job.info')['box']
+    check(name[3] >= ui.get_font('normal').height
+          and info[3] >= ui.get_font('small').height
+          and info[1] + info[3] == 262, "the job panel has room for its"
+          " texts")
+    changer.busy = True
+    check_repaint(printer, "tool change in a print")
+    check(printer.texts()['hdr.state'] == "Printing",
+          "a print stays a print while it changes tools")
+    changer.busy = False
+    save(printer, options, "tools_print")
+    # The nozzle is lost: klippy pauses
+    printer.set_tool(None)
+    changer.notice = "The head lost the nozzle of T1"
+    printer.objects['print_stats'].status['state'] = "paused"
+    printer.objects['idle_timeout'].status['state'] = "Ready"
+    check_repaint(printer, "lost nozzle")
+    info = printer.widget('job.info')
+    check(info['text'] == "The head lost the nozzle of T1"
+          and info['fg'] == ui.RED and printer.texts()['hdr.state']
+          == "Paused" and printer.texts()[TILE0 + 'target'] == "No nozzle",
+          "a lost nozzle is shown")
+    save(printer, options, "tools_lost_nozzle")
+    # ... also when the print is over
+    printer.objects['print_stats'].status['state'] = "cancelled"
+    check_repaint(printer, "lost nozzle after the print")
+    check(printer.texts()['pos.msg'] == "The head lost the nozzle of T1",
+          "the lost nozzle stays on the screen")
+    printer.set_tool(1)
+    check_repaint(printer, "nozzle back")
+    check(printer.texts()['pos.msg'] == "Homed", "until the tool is back")
+    # A nozzle that is not known
+    printer.objects['print_stats'].status['state'] = "standby"
+    changer.tool = None
+    changer.unknown_nozzle = True
+    check_repaint(printer, "unknown nozzle")
+    texts = printer.texts()
+    check(texts[TILE0 + 'name'] == "NOZZLE ?" and "Unknown nozzle"
+          in texts['pos.msg'] and printer.widget('pos.msg')['fg'] == ui.AMBER
+          and not [i for i in range(8) if strip_cell(printer, i)[2]],
+          "a nozzle that is not known")
+    save(printer, options, "tools_unknown_nozzle")
+    # A head that was not checked yet
+    changer.unknown_nozzle = changer.verified = False
+    check_repaint(printer, "unchecked head")
+    check(printer.texts()[TILE0 + 'name'] == "NOZZLE"
+          and printer.texts()[TILE0 + 'temp'] == "230\xb0",
+          "a head that was not checked")
+    # A shutdown by the temperature check
+    printer.shutdown_msg = ("INDX hotend thermal runaway: the nozzle should"
+                            " be at 291C, the head reads 215C")
+    check_repaint(printer, "runaway")
+    msg = printer.widget('pos.msg')
+    check(msg['text'].startswith("INDX hotend thermal runaway")
+          and msg['fg'] == ui.RED, "the reason of the shutdown")
+    save(printer, options, "tools_runaway")
+
+def test_tool_counts(options):
+    # Fewer tools, and fewer filaments than tools
+    for tools in range(1, 9):
+        printer = FakePrinter(tools=tools, loaded=["PLA"])
+        printer.filaments.tools = 1
+        del printer.filaments.loaded[1:]
+        printer.set_tool(tools - 1)
+        check_tiling(printer, "%d tools" % (tools,))
+        check(strip_cell(printer, 0) == ("T0", "PLA", tools == 1)
+              and strip_cell(printer, tools - 1)[2]
+              and 'tool%d.name' % (tools,) not in printer.ui.shown,
+              "the strip of %d tools" % (tools,))
+    # No [filaments]
+    printer = FakePrinter(filaments=False)
+    printer.changer.targets[2] = 240.
+    printer.set_tool(2)
+    check_tiling(printer, "no filaments")
+    check(printer.texts()[TILE0 + 'name'] == "T2"
+          and strip_cell(printer, 2) == ("T2", "240\xb0", True)
+          and strip_cell(printer, 1) == ("T1", "", False),
+          "tools without [filaments]")
+
+
+######################################################################
+# The filament of the tool in the head
+######################################################################
+
+def test_active_tool():
+    printer = FakePrinter(loaded=["PLA", "PETG"])
+    filaments, changer = printer.filaments, printer.changer
+    now = printer.reactor.now
+    status = filaments.get_status(now)
+    check(filaments.active_tool() == filaments_module.NO_TOOL
+          and status['active_tool'] == -1 and status['name'] == "---"
+          and status['material_unknown'], "no filament in an empty head")
+    printer.set_tool(1)
+    status = filaments.get_status(now)
+    check(status['active_tool'] == 1 and status['name'] == "PETG"
+          and status['nozzle'] == filaments.params("PETG")['nozzle'],
+          "the filament of the tool in the head")
+    # SET_FILAMENT without a tool is for the tool in the head
+    printer.gcode.run_script("SET_FILAMENT TYPE=ASA")
+    check(filaments.loaded == ["PLA", "ASA"] + ["---"] * 6,
+          "SET_FILAMENT follows the head")
+    printer.set_tool(None)
+    try:
+        printer.gcode.run_script("SET_FILAMENT TYPE=PLA")
+    except printer.command_error as e:
+        check("No tool is selected" in str(e), "SET_FILAMENT without a tool"
+              " says what to do")
+    else:
+        check(False, "SET_FILAMENT needs a tool with an empty head")
+    printer.gcode.run_script("SET_FILAMENT TYPE=PC TOOL=5")
+    check(filaments.loaded[5] == "PC", "SET_FILAMENT TOOL= with an empty"
+          " head")
+    # A nozzle that is not known
+    changer.unknown_nozzle = True
+    check(filaments.active_tool() == filaments_module.NO_TOOL,
+          "no filament for a nozzle that is not known")
+    # Fewer filaments than tools
+    changer.unknown_nozzle = False
+    filaments.tools = 4
+    printer.set_tool(6)
+    check(filaments.active_tool() == filaments_module.NO_TOOL,
+          "a tool [filaments] does not know")
+    # Without a tool changer nothing changes
+    printer = FakePrinter(changer=False, loaded=["PLA"])
+    printer.filaments.tools = 1
+    check(printer.filaments.active_tool() == 0, "one tool, no tool changer")
+
+
+######################################################################
+# The menu
+######################################################################
+
+TOOLS_MENU = "Tools"
+
+def test_menu_structure():
+    # The menu is there with a tool changer only
+    printer = FakePrinter(changer=False, filaments=False)
+    printer.menu.begin(printer.reactor.now)
+    rows = printer.menu_rows()
+    check(TOOLS_MENU not in rows and "Temperature" in rows,
+          "no tools in the menu of a printer without them (%r)" % (rows,))
+    check(printer.menu.lookup_menuitem("__main __indx", None) is None,
+          "the tool menu is not loaded")
+    printer.menu_click("Temperature")
+    check("Ex0:  0 (  25)" in printer.menu_rows(),
+          "the hotend of menu.cfg is as it was")
+    # With eight tools
+    printer = FakePrinter(loaded=["PLA", "PETG-CF"])
+    printer.menu.begin(printer.reactor.now)
+    check(TOOLS_MENU in printer.menu_rows(), "the tools are in the menu")
+    printer.menu_click(TOOLS_MENU)
+    rows = printer.menu_rows()
+    check(rows == ["..", "Pick T0 PLA", "Pick T1 PETG-CF"]
+          + ["Pick T%d" % (i,) for i in range(2, 8)]
+          + ["Park tool", "Tool temps", "Tool filaments", "Nozzle in head",
+             "Dock calibration"], "the tool menu (%r)" % (rows,))
+    cols = printer.display.cols
+    # Every entry of every list fits a line
+    def walk(depth):
+        names = printer.menu_rows()
+        for name in names[1:]:
+            check(len(name) <= cols - 2, "the entry %r fits a line"
+                  % (name,))
+            item = printer.menu_select(name)
+            if isinstance(item, menu_module.MenuContainer):
+                printer.menu.press()
+                walk(depth + 1)
+                printer.menu.back()
+    walk(0)
+    # Fewer tools
+    printer = FakePrinter(tools=3)
+    printer.menu_open(TOOLS_MENU)
+    rows = printer.menu_rows()
+    check([r for r in rows if r.startswith("Pick")]
+          == ["Pick T0", "Pick T1", "Pick T2"], "three tools to pick")
+    for name, count in (("Tool temps", 3 + 1), ("Tool filaments", 3),
+                        ("Nozzle in head", 3 + 1),
+                        ("Dock calibration", 3 + 2)):
+        printer.menu_click(name)
+        check(len(printer.menu_rows()) == count + 1,
+              "%s of three tools" % (name,))
+        printer.menu.back()
+    # Without [filaments]
+    printer = FakePrinter(filaments=False)
+    printer.menu_open(TOOLS_MENU)
+    rows = printer.menu_rows()
+    check("Tool filaments" not in rows and "Pick T0" in rows,
+          "the menu without [filaments]")
+
+def test_menu_tools(options):
+    printer = FakePrinter(loaded=["PLA", "PETG"])
+    changer = printer.changer
+    printer.menu_open(TOOLS_MENU)
+    check(printer.menu_click("Park tool") == ["P0"] and changer.tool is None,
+          "nothing to park")
+    check(printer.menu_click("Pick T1 PETG") == ["T1"] and changer.tool == 1,
+          "a tool is picked from the menu")
+    rows = printer.menu_rows()
+    check(rows[1:3] == ["Pick T0 PLA", "T1 PETG in head"]
+          and rows[9] == "Park T1" and rows[10] == "Tool temps",
+          "the menu follows the tool (%r)" % (rows,))
+    printer.flush()
+    check_tiling(printer, "tool menu")
+    texts = printer.texts()
+    check(texts['menu.title'] == "<  Tools"
+          and texts['menu.row1'] == "Pick T0 PLA"
+          and texts['menu.row2'] == "T1 PETG in head"
+          and texts['menu.row3'] == "Pick T2",
+          "the menu on the screen (%r)" % (texts,))
+    check(printer.widget('menu.row2')['bg'] == ui.ORANGE,
+          "the selected line is marked")
+    save(printer, options, "menu_tools")
+    check(printer.menu_click("Park T1") == ["P0"] and changer.tool is None
+          and printer.menu_rows()[1:3] == ["Pick T0 PLA", "Pick T1 PETG"]
+          and printer.menu_rows()[9] == "Park tool", "the tool is parked")
+    # Temperatures
+    printer.menu_click("Tool temps")
+    rows = printer.menu_rows()
+    check(rows == [".."] + ["T%d:  0" % (i,) for i in range(8)]
+          + ["All tools off"], "the temperatures (%r)" % (rows,))
+    check(printer.menu_edit("T2:  0", 215) == ["M104 T2 S215"]
+          and changer.targets[2] == 215.
+          and printer.objects['extruder'].status['target'] == 0.,
+          "the target of a tool in its dock")
+    check("T2:215" in printer.menu_rows(), "the target is in the menu")
+    printer.set_tool(2)
+    printer.objects['extruder'].status['temperature'] = 150.
+    check("T2:215 (150)" in printer.menu_rows(),
+          "the temperature of the tool in the head")
+    check(printer.menu_edit("T2:215 (150)", -5) == ["M104 T2 S210"]
+          and printer.objects['extruder'].status['target'] == 210.,
+          "the target of the tool in the head")
+    item = printer.menu_select("T2:210 (150)")
+    printer.menu.press()
+    for i in range(40):
+        printer.menu.down(fast_rate=True)
+    printer.flush()
+    check(printer.texts()['menu.row3'] == "T2:290 (150)"
+          and printer.widget('menu.row3')['bg'] == ui.BLUE,
+          "a target stops at the limit of the heater, the edit is marked")
+    printer.menu.press()
+    printer.run_menu_gcode()
+    check(changer.targets[2] == 290., "the limit is set")
+    changer.targets[5] = 240.
+    scripts = printer.menu_click("All tools off")
+    check(len(scripts) == 1 and scripts[0].split()
+          == [w for i in range(8) for w in ("M104", "T%d" % (i,), "S0")]
+          and changer.targets == [0.] * 8
+          and printer.objects['extruder'].status['target'] == 0.,
+          "all tools off")
+    # The hotend of the stock menus is the tool in the head
+    printer.menu.exit()
+    for name in ("Temperature", "Filament"):
+        changer.targets[2] = 0.
+        printer.set_tool(2)
+        printer.menu_open(name)
+        check(printer.menu_edit("T2:  0 ( 150)", 200) == ["M104 S200"]
+              and changer.targets[2] == 200., "the hotend of %s" % (name,))
+        printer.set_tool(None)
+        check("--:  0 ( 150)" in printer.menu_rows(),
+              "the hotend of %s with an empty head" % (name,))
+        try:
+            printer.menu_edit("--:  0 ( 150)", 200)
+        except printer.command_error:
+            check(False, "klippy's menu takes the error of a command")
+        check(printer.objects['extruder'].status['target'] == 0.
+              and printer.ui.last_error[0]
+              == "There is no nozzle in the INDX head",
+              "an empty head is not heated from %s" % (name,))
+        printer.menu.exit()
+    # Filaments
+    printer.menu_open(TOOLS_MENU, "Tool filaments")
+    rows = printer.menu_rows()
+    check(rows == ["..", "T0: PLA", "T1: PETG"]
+          + ["T%d: ---" % (i,) for i in range(2, 8)],
+          "the filaments (%r)" % (rows,))
+    available = printer.filaments.get_status(0.)['available']
+    choices = ["---"] + available
+    steps = choices.index("ASA") - choices.index("---")
+    check(printer.menu_edit("T4: ---", steps)
+          == ["SET_FILAMENT TOOL=4 TYPE=ASA"]
+          and printer.filaments.loaded[4] == "ASA"
+          and "T4: ASA" in printer.menu_rows(), "a filament is set")
+    steps = choices.index("---") - choices.index("PLA")
+    check(printer.menu_edit("T0: PLA", steps)
+          == ["SET_FILAMENT TOOL=0 TYPE=---"]
+          and printer.filaments.loaded[0] == "---", "a filament is cleared")
+    item = printer.menu_select("T1: PETG")
+    printer.menu.press()
+    seen = []
+    for i in range(len(choices) + 3):
+        printer.menu.down()
+        seen.append(str(item.render_name()).strip())
+    printer.menu.press()
+    printer.run_menu_gcode()
+    check(seen[-1] == "T1: " + choices[-1]
+          and printer.filaments.loaded[1] == choices[-1]
+          and set(seen) == set(["T1: " + c for c in choices[
+              choices.index("PETG") + 1:]]), "the list of filaments ends")
+    # A filament the list does not have stays what it is
+    printer.filaments.loaded[3] = "PETG-CF"
+    check("T3: PETG-CF" in printer.menu_rows(),
+          "a filament that is not in the list is shown")
+    check(printer.menu_edit("T3: PETG-CF", 0)
+          == ["SET_FILAMENT TOOL=3 TYPE=PETG-CF"], "... and kept")
+    check(printer.menu_edit("T3: PETG-CF", -1) == [
+        "SET_FILAMENT TOOL=3 TYPE=%s" % (available[-1],)],
+          "... and left for the last of the list")
+    printer.menu.exit()
+
+def test_menu_errors(options):
+    # What does not work is said on the screen
+    printer = FakePrinter()
+    changer = printer.changer
+    changer.docks[4] = None
+    printer.menu_open(TOOLS_MENU)
+    try:
+        printer.menu_click("Pick T4")
+    except printer.command_error:
+        check(False, "klippy's menu takes the error of a command")
+    check(changer.tool is None, "no tool without a dock")
+    printer.flush(advance=0.2)
+    title = printer.widget('menu.title')
+    check(title['text'] == "Dock 4 has not been calibrated"
+          and title['bg'] == ui.RED, "the error is shown in the menu")
+    check_tiling(printer, "menu error")
+    save(printer, options, "menu_error")
+    printer.flush(advance=ui.MENU_ERROR_TIME)
+    check(printer.texts()['menu.title'] == "<  Tools",
+          "the title of the menu comes back")
+    # ... and on the status screen after the menu
+    printer.menu.exit()
+    check_repaint(printer, "error after the menu")
+    check(printer.texts()['pos.msg'] == "Dock 4 has not been calibrated",
+          "the error is still there after the menu")
+    printer.flush(advance=ui.ERROR_SHOW_TIME)
+    check(printer.texts()['pos.msg'] == "Homed", "the error goes away")
+    # Nothing moves from the menu while the printer prints
+    printer.set_tool(0)
+    printer.objects['idle_timeout'].status['state'] = "Printing"
+    printer.menu_open(TOOLS_MENU)
+    rows = printer.menu_rows()
+    check(rows == ["..", "Tool temps", "Tool filaments"],
+          "the tool menu of a printing printer (%r)" % (rows,))
+    printer.menu.exit()
+
+def test_menu_nozzle():
+    # A nozzle that is not known is told from the menu
+    printer = FakePrinter()
+    changer = printer.changer
+    changer.unknown_nozzle = True
+    printer.nozzle_in_head = True
+    printer.menu_open(TOOLS_MENU)
+    printer.menu_click("Pick T2")
+    check(changer.tool is None and changer.unknown_nozzle,
+          "no tool change with a nozzle that is not known")
+    printer.menu_click("Nozzle in head")
+    rows = printer.menu_rows()
+    check(rows == ["..", "Head is empty"]
+          + ["It is T%d" % (i,) for i in range(8)],
+          "the nozzle menu (%r)" % (rows,))
+    printer.menu_click("Head is empty")
+    check(changer.unknown_nozzle, "a nozzle can not be told away")
+    check(printer.menu_click("It is T5") == ["INDX_SET_TOOL TOOL=5"]
+          and changer.tool == 5 and not changer.unknown_nozzle,
+          "the nozzle is told")
+    printer.menu.back()
+    check("T5 in head" in printer.menu_rows(), "the menu knows the tool")
+    printer.nozzle_in_head = False
+    printer.menu_click("Nozzle in head")
+    check(printer.menu_click("Head is empty") == ["INDX_SET_TOOL TOOL=-1"]
+          and changer.tool is None, "the head is told to be empty")
+    printer.menu.exit()
+
+def test_menu_docks(options):
+    printer = FakePrinter(loaded=["PLA"])
+    changer = printer.changer
+    changer.docks = [None] * 8
+    printer.set_tool(None)
+    printer.flush()
+    check(strip_cell(printer, 0) == ("T0", "unset", False),
+          "a new printer has no docks")
+    printer.menu_open(TOOLS_MENU, "Dock calibration")
+    idle_rows = ([".."] + ["Dock %d: not set" % (i,) for i in range(8)]
+                 + ["Not calibrating", "Nothing to save"])
+    check(printer.menu_rows() == idle_rows,
+          "the docks of a new printer (%r)" % (printer.menu_rows(),))
+    check(printer.menu_click("Not calibrating") == []
+          and printer.menu_click("Nothing to save") == [],
+          "lines that have nothing to do")
+    check(printer.menu_click("Dock 2: not set")
+          == ["INDX_DOCK_CALIBRATE DOCK=2"] and changer.calibrating == 2,
+          "a dock calibration is started")
+    # The list that is open says how to go on
+    rows = printer.menu_rows()
+    check(rows[3] == "Accept dock 2" and rows[2] == "Dock 1: not set"
+          and rows[9] == "Give up dock 2",
+          "the menu of a calibration (%r)" % (rows,))
+    printer.flush()
+    save(printer, options, "menu_docks")
+    # ... and so does the status screen
+    printer.menu.exit()
+    check_repaint(printer, "dock calibration")
+    msg = printer.widget('pos.msg')
+    check(msg['text'] == "Push the head into dock 2, then accept in the menu"
+          and msg['fg'] == ui.AMBER
+          and printer.texts()['hdr.state'] == "Dock calibration",
+          "the status screen of a calibration")
+    font = ui.get_font('small')
+    check(font.width(msg['text']) <= msg['box'][2] - 24,
+          "the instruction fits the screen")
+    save(printer, options, "dock_calibration")
+    # No tool change and no other dock meanwhile
+    printer.menu_open(TOOLS_MENU)
+    printer.menu_click("Pick T0 PLA")
+    check(changer.tool is None, "no tool change in a calibration")
+    printer.menu_click("Dock calibration")
+    check(printer.menu_rows() == rows, "the menu of a calibration that is"
+          " opened again")
+    check(printer.menu_click("Give up dock 2") == ["INDX_DOCK_ABORT"]
+          and changer.calibrating is None and changer.docks[2] is None
+          and printer.menu_rows() == idle_rows,
+          "the calibration is given up")
+    printer.menu_click("Dock 2: not set")
+    check(printer.menu_click("Accept dock 2") == ["INDX_DOCK_ACCEPT"]
+          and changer.docks[2] is not None and changer.calibrating is None,
+          "the dock is accepted")
+    rows = printer.menu_rows()
+    check(rows[3] == "Dock 2: set" and rows[2] == "Dock 1: not set"
+          and rows[9:] == ["Not calibrating", "Save & restart"],
+          "the menu after a calibration (%r)" % (rows,))
+    check(printer.menu_click("Save & restart") == ["SAVE_CONFIG"]
+          and printer.restarts == 1
+          and printer.menu_rows()[10] == "Nothing to save",
+          "the dock is saved")
+
+def test_menu_commands():
+    # Every command that the menu ran is one klippy has, and the menu
+    # ran them all
+    known = set()
+    for name, pattern in (
+            ("extras/indx_toolchanger.py", r'"(INDX_[A-Z_]+|P0|M104)"'),
+            ("extras/filaments.py", r'"(SET_FILAMENT)"'),
+            ("configfile.py", r'"(SAVE_CONFIG)"')):
+        with open(os.path.join(REPO_DIR, "klippy", name)) as f:
+            source = f.read()
+        known.update(re.findall(pattern, source))
+        if '"T%d" % (i,)' in source:
+            known.update(["T%d" % (i,) for i in range(8)])
+    run = FakeGCode.commands_run
+    check(run <= known, "the menu uses commands there are (%r)"
+          % (sorted(run - known),))
+    want = set(["T1", "P0", "M104", "INDX_SET_TOOL", "INDX_DOCK_CALIBRATE",
+                "INDX_DOCK_ACCEPT", "INDX_DOCK_ABORT", "SET_FILAMENT",
+                "SAVE_CONFIG"])
+    check(want <= run, "the tests run the commands of the menu (%r)"
+          % (sorted(want - run),))
+
+
+def main():
+    opts = optparse.OptionParser("%prog [options]")
+    opts.add_option("--preview", help="write pictures of the screens to"
+                    " this directory")
+    options, args = opts.parse_args()
+    if options.preview and not os.path.isdir(options.preview):
+        os.makedirs(options.preview)
+    test_plain_screen(options)
+    test_tool_screen(options)
+    test_tool_counts(options)
+    test_active_tool()
+    test_menu_structure()
+    test_menu_tools(options)
+    test_menu_errors(options)
+    test_menu_nozzle()
+    test_menu_docks(options)
+    test_menu_commands()
+    print("screen_ui_test: all tests passed")
+
+if __name__ == '__main__':
+    main()

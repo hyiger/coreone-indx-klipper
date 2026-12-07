@@ -960,6 +960,26 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `prusa_model_xcheck` (Prusa's own compensation and thermal model compiled for the host and compared with
   the port step by step over random histories), and new scenarios in `run_toolchanger_test.py`, for which
   `head_sim.py` got a nozzle with the thermal properties the model assumes. — 2026-12-06
+- **INDX on the printer's screen, ⚠ NOT RUN ON HARDWARE (host-side, no reflash).** A printer with an
+  `[indx_toolchanger]` section gets a "Tools" list in Klipper's menu
+  (`klippy/extras/display/menu_indx.cfg`, loaded by `display/menu.py` after `menu.cfg`): pick and park a
+  tool, the target and the filament of each tool, telling which nozzle is in the head, and dock calibration
+  (start, accept, give up, `SAVE_CONFIG`). The "Ex0" lines of `menu.cfg` become the nozzle in the head. The
+  graphical status screen (`ili9488_ui.py`) names the nozzle tile after the tool in the head and its
+  filament, shows a row of tools (filament or target, the tool in the head highlighted, docks that are not
+  calibrated), "Changing tool" / "Dock calibration" in the header, and a line for what needs attention: a
+  lost nozzle, the next step of a dock calibration, a nozzle that is not known. **Two additions apply to
+  every printer with the graphical screen:** the last error of a command is shown on the status screen for
+  30 seconds and in place of the menu title for 8 (a menu line that fails used to fail silently), and a
+  shutdown shows its reason. The screen of a printer without a tool changer is otherwise unchanged, pixel
+  for pixel (zero-width fills are no longer sent for an empty or a full progress bar). `filaments.py`:
+  `active_tool()` - the seam left for INDX - follows the tool changer (`NO_TOOL` for an empty head or an
+  unknown nozzle), and `SET_FILAMENT` without `TOOL=` then says that it needs one. `indx_toolchanger.py`
+  reports `busy` and `notice` (a lost nozzle). Tests: `coreone/test/indx/screen_ui_test.py` (the status
+  screen drawn into a frame buffer through the real drawing code; the menu run by klippy's menu code
+  against a model of the tool changer) and a scenario in `run_toolchanger_test.py` that works the menu
+  with simulated buttons in real klippy. The menu and status layout of the printer configuration
+  (`coreone-host`) were not available; see `coreone/docs/INDX.md`. — 2026-12-07
 
 ## Printing / SD card
 - **Paused-job SD guard** — loading a new print file over a **paused** job is now refused on both

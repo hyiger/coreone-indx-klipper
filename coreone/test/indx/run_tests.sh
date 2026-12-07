@@ -5,8 +5,9 @@
 #
 #   (always)   unit tests of src/indx_proto.c and of the hotend model
 #   --prusa    check the protocol code against the Prusa firmware sources
-#   --sim      build a Linux-process micro-controller and run klippy and
-#              that micro-controller against a simulated head, and then
+#   --sim      test the screen (status screen and menu), build a
+#              Linux-process micro-controller and run klippy and that
+#              micro-controller against a simulated head, and then
 #              against a simulated machine (tool changer). Needs the
 #              python modules of klippy (see scripts/klippy-requirements.txt)
 #              and numpy; PYTHON selects the interpreter.
@@ -48,6 +49,9 @@ if [ -n "$PRUSA_DIR" ]; then
 fi
 
 if [ "$RUN_SIM" = 1 ]; then
+    echo "=== screen test"
+    "$PYTHON" "$TEST_DIR/screen_ui_test.py"
+
     echo "=== simulated head"
     SIM_DIR="$WORK_DIR/sim"
     mkdir "$SIM_DIR"

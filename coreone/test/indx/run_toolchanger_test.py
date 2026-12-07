@@ -252,6 +252,109 @@ class Tests:
         check(machine.lost_steps() == lost, "the motors lost steps")
         self.check_clean()
 
+    # The menu of the screen, worked with its buttons, and what the
+    # printer tells a screen
+    def press(self, button, count=1):
+        for i in range(count):
+            self.machine.press_button(button)
+    def wait_idle(self):
+        api = self.session.api
+        wait_for(lambda: api.query("idle_timeout")['state'] != "Printing",
+                 10., "the printer to come to rest")
+    def test_screen(self):
+        api, machine = self.session.api, self.machine
+        menu_running = lambda: api.query("menu")['running']
+        status = self.changer()
+        check(status['tool'] == -1 and not status['busy']
+              and status['notice'] is None, "state %s" % (status,))
+        # The filament of the nozzle that is in the head
+        api.gcode_ok("SET_FILAMENT TYPE=PLA TOOL=1")
+        status = api.query("filaments")
+        check(status['active_tool'] == -1 and status['name'] == "---"
+              and status['loaded'][1] == "PLA", "filaments %s" % (status,))
+        self.gcode_error("SET_FILAMENT TYPE=PETG", "No tool is selected")
+        # The menu: "Tools" is the last line of the main menu, its tools
+        # follow the line that leads back. Tool 2 has no dock yet - that
+        # is refused as it is from the console.
+        self.wait_idle()
+        check(not menu_running(), "the menu is open")
+        self.press(machine_sim.BUTTON_CLICK)
+        wait_for(menu_running, 2., "the menu")
+        self.press(machine_sim.BUTTON_DOWN, 12)
+        self.press(machine_sim.BUTTON_CLICK)
+        self.press(machine_sim.BUTTON_DOWN, 3)
+        pos = api.output_pos()
+        self.press(machine_sim.BUTTON_CLICK)
+        wait_for(lambda: "Dock 2 is not calibrated" in api.output_since(pos),
+                 5., "the refusal of a tool without a dock")
+        check(self.changer()['tool'] == -1, "a tool without a dock")
+        # Pick tool 1
+        self.press(machine_sim.BUTTON_UP)
+        seen_busy = []
+        self.press(machine_sim.BUTTON_CLICK)
+        def picked():
+            status = self.changer()
+            seen_busy.append(status['busy'])
+            return status['tool'] == 1
+        wait_for(picked, 60., "the tool that the menu picks")
+        check(machine.head_nozzle == 1 and machine.dock_nozzles[1] is None,
+              "the nozzle of the menu is in the head")
+        check(True in seen_busy, "a tool change is reported")
+        wait_for(lambda: not self.changer()['busy'], 10.,
+                 "the end of the tool change")
+        status = api.query("filaments")
+        check(status['active_tool'] == 1 and status['name'] == "PLA",
+              "filaments %s" % (status,))
+        api.gcode_ok("SET_FILAMENT TYPE=PETG")
+        check(api.query("filaments")['loaded'][1] == "PETG",
+              "SET_FILAMENT is not for the tool in the head")
+        # Park it: the line after the eight tools
+        self.wait_idle()
+        self.press(machine_sim.BUTTON_DOWN, 7)
+        self.press(machine_sim.BUTTON_CLICK)
+        wait_for(lambda: self.changer()['tool'] == -1, 60.,
+                 "the menu to park the tool")
+        check(machine.head_nozzle is None
+              and machine.dock_nozzles == list(range(8)),
+              "the nozzles are not back in their docks")
+        check(api.query("filaments")['active_tool'] == -1,
+              "the filament of an empty head")
+        # Start the calibration of dock 3: the menu of the docks is the
+        # last line. No tool is picked meanwhile.
+        self.wait_idle()
+        pos = api.output_pos()
+        self.press(machine_sim.BUTTON_DOWN, 20)
+        self.press(machine_sim.BUTTON_CLICK)
+        self.press(machine_sim.BUTTON_DOWN, 4)
+        self.press(machine_sim.BUTTON_CLICK)
+        wait_for(lambda: self.changer()['calibrating'] == 3, 60.,
+                 "the dock calibration of the menu")
+        check(not machine.motors_enabled(), "the motors hold the head")
+        self.wait_idle()
+        self.press(machine_sim.BUTTON_BACK)
+        self.press(machine_sim.BUTTON_UP, 20)
+        self.press(machine_sim.BUTTON_DOWN)
+        self.press(machine_sim.BUTTON_CLICK)
+        wait_for(lambda: "is being calibrated" in api.output_since(pos), 5.,
+                 "the refusal of a tool change")
+        check(self.changer()['tool'] == -1, "a tool change in a calibration")
+        # Give the calibration up: the line after the eight docks
+        self.press(machine_sim.BUTTON_DOWN, 20)
+        self.press(machine_sim.BUTTON_CLICK)
+        self.press(machine_sim.BUTTON_UP, 20)
+        self.press(machine_sim.BUTTON_DOWN, 9)
+        self.press(machine_sim.BUTTON_CLICK)
+        wait_for(lambda: self.changer()['calibrating'] is None, 5.,
+                 "the menu to give the calibration up")
+        self.press(machine_sim.BUTTON_BACK, 3)
+        wait_for(lambda: not menu_running(), 2., "the menu to close")
+        # (the tests that follow start without a filament)
+        api.gcode_ok("SET_FILAMENT TYPE=--- TOOL=1\nFILAMENT_PURGED TOOL=1")
+        api.gcode_ok("G28 X Y", 60.)
+        api.gcode_ok("G1 X100 Y100 F18000")
+        self.take_events()
+        self.check_clean()
+
     def test_fresh_lock(self):
         api, machine = self.session.api, self.machine
         self.take_events()
@@ -438,6 +541,8 @@ class Tests:
         wait_for(lambda: sim.target == 0, 15., "the heater to be turned off")
         wait_for(lambda: self.changer()['tool'] == -1, 2., "the tool state")
         check("lost its nozzle" in api.output_since(pos), "no report")
+        check(self.changer()['notice'] == "The head lost the nozzle of T1",
+              "no notice for a screen")
         self.gcode_error("M104 S200", "no nozzle")
         check(self.stored_state()['tool'] is None, "stored state")
 
@@ -447,6 +552,8 @@ class Tests:
         # sooner than by the look for a lost tool, and it is no reason to
         # stop the printer
         api.gcode_ok("T0", 60.)
+        check(self.changer()['notice'] is None, "the notice of a lost"
+              " nozzle stays")
         api.gcode_ok("M109 S215", 60.)
         pos = api.output_pos()
         sim.stuck_temp = 40.
@@ -480,7 +587,8 @@ class Tests:
 
     def run(self):
         tests = [self.test_startup, self.test_calibration,
-                 self.test_tool_change, self.test_fresh_lock,
+                 self.test_tool_change, self.test_screen,
+                 self.test_fresh_lock,
                  self.test_offsets, self.test_retries, self.test_restart,
                  self.test_hotend_model, self.test_lost_tool,
                  self.test_runaway]
