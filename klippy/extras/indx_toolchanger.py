@@ -146,6 +146,7 @@ class IndxToolchanger:
         self.finish_lock = 0.
         self.tool_mapping = None
         self.toolhead = self.extruder = self.heater = self.e_stepper = None
+        self.bed_mesh = None
         self.next_transform = None
         self.head.set_heater_inhibit(
             "The INDX tool changer has not checked the head yet")
@@ -210,6 +211,31 @@ class IndxToolchanger:
         gcode_move = self.printer.lookup_object('gcode_move')
         self.next_transform = gcode_move.set_move_transform(self, force=True)
         self._setup_probe_offset()
+        self._setup_bed_mesh()
+    def _setup_bed_mesh(self):
+        # The bed mesh gets the position of the tool head, but it is the
+        # nozzle that prints: look the mesh up where the nozzle is (what
+        # BED_MESH_OFFSET is for), whatever mesh is loaded
+        self.bed_mesh = bed_mesh = self.printer.lookup_object('bed_mesh',
+                                                              None)
+        if bed_mesh is None:
+            return
+        orig_set_mesh = bed_mesh.set_mesh
+        def set_mesh(mesh):
+            orig_set_mesh(mesh)
+            if self._sync_bed_mesh():
+                self._reset_gcode_position()
+        bed_mesh.set_mesh = set_mesh
+        self._sync_bed_mesh()
+    def _sync_bed_mesh(self):
+        z_mesh = getattr(self.bed_mesh, 'z_mesh', None)
+        if z_mesh is None:
+            return False
+        offsets = list(self.applied_offset[:2])
+        if z_mesh.mesh_offsets == offsets:
+            return False
+        z_mesh.set_mesh_offsets(offsets)
+        return True
     def _setup_probe_offset(self):
         # A nozzle that is the probe (load cell) touches the bed when
         # the nozzle is there, not when the tool head is: have homing
@@ -315,6 +341,7 @@ class IndxToolchanger:
             self.head.set_heater_inhibit(None)
             if self.applied_offset != self.offsets[tool]:
                 self.applied_offset = self.offsets[tool]
+                self._sync_bed_mesh()
                 self._reset_gcode_position()
         self._write_state(tool)
     def _reset_gcode_position(self):
@@ -844,6 +871,7 @@ class IndxToolchanger:
             and offset != self.applied_offset):
             self.toolhead.wait_moves()
             self.applied_offset = offset
+            self._sync_bed_mesh()
             self._reset_gcode_position()
     cmd_SET_INDX_TOOL_OFFSET_help = "Set the nozzle offset of an INDX tool"
     def cmd_SET_INDX_TOOL_OFFSET(self, gcmd):

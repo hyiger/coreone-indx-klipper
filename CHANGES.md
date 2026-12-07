@@ -1083,6 +1083,12 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   the same with a known tool, and checks that a nozzle told to be another one is still reported as
   pushed into a nozzle; `screen_ui_test.py` covers the menu line. Unlike Prusa's firmware it needs a
   calibrated dock. — 2026-12-07
+- **INDX: the bed mesh is looked up at the nozzle, not at the tool head (host-side, NO reflash).**
+  The tool offset is a move transform above `[bed_mesh]`, which therefore got the position of the
+  head. `indx_toolchanger.py` now keeps the X/Y offset of the tool in the head as the lookup offset of
+  the loaded mesh (`ZMesh.set_mesh_offsets()`, what `BED_MESH_OFFSET` sets), on a tool change, on a
+  changed offset and when a mesh is loaded (it wraps `set_mesh()` of the `bed_mesh` object;
+  `bed_mesh.py` is not changed). — 2026-12-07
 - **INDX: `SET_HEATER_TEMPERATURE` sets the target of the tool in the head (host-side, NO reflash).**
   `indx_toolchanger.py` takes over `SET_HEATER_TEMPERATURE HEATER=<the heater of the head>` (what the
   web interfaces send; `heaters.py` is not changed) and handles it as `M104` without a tool. Before,

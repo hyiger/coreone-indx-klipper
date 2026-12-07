@@ -417,6 +417,10 @@ class Tests:
     def test_offsets(self):
         api = self.session.api
         api.gcode_ok("SET_INDX_TOOL_OFFSET TOOL=0 X=0.5 Y=-0.3 Z=0.2")
+        # With a bed mesh that has a slope of 0.1mm per mm along X here.
+        # It is looked up where the nozzle is - at X100, where it is 0,
+        # with either tool - and not where the tool head is.
+        api.gcode_ok("BED_MESH_PROFILE LOAD=slope")
         api.gcode_ok("G1 X100 Y100 Z5 F18000")
         for tool, pos in ((0, (99.5, 100.3, 4.8)), (1, (100., 100., 5.)),
                           (0, (99.5, 100.3, 4.8))):
@@ -427,6 +431,19 @@ class Tests:
             gcode_pos = api.query("gcode_move")['gcode_position']
             check(near(gcode_pos[:3], (100., 100., 5.), 0.001),
                   "g-code position %s with tool %d" % (gcode_pos, tool))
+        api.gcode_ok("G1 X104")
+        api.gcode_ok("M400")
+        self.check_head_at((103.5, 100.3), "on the slope of the mesh")
+        check(abs(self.z_position() - 5.2) < 0.02,
+              "Z is at %.3f on the slope of the mesh" % (self.z_position(),))
+        # An offset that changes moves the lookup with it
+        api.gcode_ok("SET_INDX_TOOL_OFFSET TOOL=0 X=1.5")
+        api.gcode_ok("G1 X104 Z5")
+        api.gcode_ok("M400")
+        self.check_head_at((102.5, 100.3), "with another offset")
+        check(abs(self.z_position() - 5.2) < 0.02,
+              "Z is at %.3f with another offset" % (self.z_position(),))
+        api.gcode_ok("BED_MESH_CLEAR")
         api.gcode_ok("SET_INDX_TOOL_OFFSET TOOL=0 X=0 Y=0 Z=0")
         api.gcode_ok("G1 X100 Y100 Z5 F18000")
         api.gcode_ok("M400")
