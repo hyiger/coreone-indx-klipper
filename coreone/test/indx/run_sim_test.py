@@ -323,6 +323,7 @@ class Tests:
     def test_loadcell(self):
         sim, api = self.sim, self.session.api
         made_before = sim.samples_made
+        sim.max_fifo_gap = 0.
         batches = api.subscribe("load_cell/dump_force",
                                 {"load_cell": "load_cell_probe"}, "force")
         wait_for(lambda: len(batches) > 15, 5., "load cell data")
@@ -370,16 +371,25 @@ class Tests:
         check(len(rows) > 2000, "only %d samples" % (len(rows),))
         diffs = [b[0] - a[0] for a, b in zip(rows, rows[1:])]
         period = 1. / 366.
-        check(min(diffs) > period * 0.5 and max(diffs) < period * 1.5,
-              "sample spacing %.6f .. %.6f" % (min(diffs), max(diffs)))
+        # (a simulated head that is kept waiting for 10ms loses a read
+        # of the fifo, and the samples in it)
+        late = sim.max_fifo_gap > 0.009
+        gaps = [d for d in diffs if d >= period * 1.5]
+        check(min(diffs) > period * 0.5 and (late or not gaps),
+              "sample spacing %.6f .. %.6f, the head was read every %.4fs"
+              " at least" % (min(diffs), max(diffs), sim.max_fifo_gap))
         duration = rows[-1][0] - rows[0][0]
-        rate = (len(rows) - 1) / duration
+        missing = sum([int(round(d / period)) - 1 for d in gaps])
+        rate = (len(rows) - 1 + missing) / duration
         # The head clock runs 200ppm fast - klippy must see through that
         true_rate = 366. * sim.clock_scale
         check(abs(rate - true_rate) < 0.05,
               "sample rate %.4f instead of %.4f" % (rate, true_rate))
         st = api.query("load_cell_probe")
-        check(st["overflows"] == 0, "overflows: %s" % (st,))
+        # (klippy has to notice samples that are missing)
+        check((late or st["overflows"] == 0)
+              and st["overflows"] >= len(gaps),
+              "overflows: %s, %d gaps" % (st, len(gaps)))
         check(sim.samples_dropped == 0, "head dropped samples")
         made = sim.samples_made - made_before
         check(abs(len(rows) - made) < 80, "samples lost on the way"
