@@ -250,6 +250,7 @@ class IndxHotendModel:
         self.feedrate = 0.
         self.reference_temp = None
         self.pending_runaway = None
+        self.runaway_handler = None
         self.printer.register_event_handler("klippy:connect",
                                             self._handle_connect)
         self.printer.register_event_handler("klippy:ready",
@@ -386,12 +387,23 @@ class IndxHotendModel:
             self._handle_runaway(eventtime, model_temp, reference_temp)
 
     # Thermal runaway
+    # A test of the heater takes a runaway as its result: the handler is
+    # told (the heater is turned off first), and nothing else happens
+    def set_runaway_handler(self, handler):
+        self.runaway_handler = handler
     def _handle_runaway(self, eventtime, model_temp, reference_temp):
         if self.pending_runaway is not None:
             return
         msg = ("INDX hotend thermal runaway: the heater took the energy for"
                " %.0fC, but the nozzle is measured at %.0fC"
                % (model_temp, reference_temp))
+        if self.runaway_handler is not None:
+            self.heater.set_temp(0.)
+            # (the model starts over, or it would report the same again
+            # once the test is over)
+            self.thermal_model.reset_state()
+            self.runaway_handler(msg)
+            return
         logging.warning("%s: %s - checking the nozzle", self.name, msg)
         self.heater.set_temp(0.)
         self.head.set_heater_inhibit(INHIBIT_MSG)

@@ -28,6 +28,7 @@ way Prusa's firmware does, and the head keeps running its **stock Prusa firmware
 | Thermal runaway check | The same section: a model of the nozzle, fed with the energy the head reports, stops a heater whose reading cannot be right |
 | Screen | The tool in the head, the tools and their filaments, tool changes, dock calibration and errors on the printer's screen and in its menu — see [Screen](#screen) |
 | Accelerometer | `[indx_accelerometer]`: the accelerometer of the head, for `[resonance_tester]` and the `ACCELEROMETER_*` commands — see [Accelerometer](#accelerometer) |
+| Heater self-test | `[indx_heater_selftest]`: `INDX_HEATER_SELFTEST` heats the nozzle and the bed and says whether they behave — see [Heater self-test](#heater-self-test) |
 | Head LEDs | `SET_INDX_HEAD_LED` |
 | Faults | Thermal faults shut Klipper down and lock the heater out until acknowledged |
 
@@ -43,9 +44,11 @@ way Prusa's firmware does, and the head keeps running its **stock Prusa firmware
   is a command (`INDX_SPOOL_JOIN`) for whatever does notice. The filament procedures of Prusa's
   firmware (load, unload, the automatic retraction after a purge) are not ported either; they
   are g-code of the printer configuration.
-- **Parts of the hotend temperature model.** The compensation and the runaway check are ported
-  (below). Not ported: the heater self-test, and the look at the filament named in the G-code file
+- **Parts of the hotend temperature model.** The compensation, the runaway check and the heater
+  self-test are ported (below). Not ported: the look at the filament named in the G-code file
   when nothing is known about the filament in a tool.
+- The rest of Prusa's self-test (fans, axes, load cell, the wizard around them) and anything the
+  self-test stores: the printer does not refuse to print because a test has not been run.
 - The machine differences (motion limits that include the dock area and the waste bin, homing
   directions) are a matter of the printer configuration.
 - Updating the firmware of the head or of the tool offset sensor. Use Prusa's firmware for that.
@@ -815,6 +818,97 @@ printer before trusting its check.
   power, the simulated nozzle is at about 210°C when the heater is stopped, and under 300°C if the
   reading gets stuck while it is hot.
 
+## Heater self-test
+
+`INDX_HEATER_SELFTEST` heats the nozzle in the head and the bed and judges how they do it, as
+the heater part of Prusa's self-test does (`heaters_selftest.cpp`, and for the INDX nozzle
+`indx_hotend.cpp`). It is a quick way to learn that a nozzle sits right in the head and that its
+heater, the sensor and the model of the two agree — before a print finds out.
+
+- **The nozzle** is heated to `nozzle_target_temp` like for a print. The test fails it if the
+  head takes less current through the coil than a seated nozzle takes, or more than the coil
+  should; if the temperature does not rise as it has to, or does not get to the target in
+  `nozzle_heat_timeout`; and if the [hotend temperature model](#hotend-temperature-model) finds
+  that the energy and the reading do not fit together. It passes once the temperature has been
+  at the target for five seconds.
+- **The bed** gets full power for `bed_heat_time`. After that its temperature must be between
+  `bed_heat_min_temp` and `bed_heat_max_temp`: below, the heater is weak or the sensor is not on
+  the bed; above, the same the other way around.
+- Both run at the same time. A heater that is hotter than its `..._start_temp` cools down first
+  (the nozzle with both fans) to `..._undercool_temp`; a test never starts on a hot heater,
+  where it would say nothing.
+- The heatbreak fan is checked first, for three seconds in the self-test mode of the head. The
+  nozzle is not heated to 290°C behind a fan that does not turn.
+
+### Configuration
+
+```
+[indx_heater_selftest]
+#cooldown_timeout: 900        # a heater that is still too hot after this is skipped
+#nozzle_start_temp: 80
+#nozzle_undercool_temp: 75
+#nozzle_target_temp: 290      # no more than max_temp of the extruder
+#nozzle_heat_timeout: 60
+#heater_current_min: 1.7      # A through the coil at full power
+#heater_current_max: 2.5
+#nozzle_watch_period: 5       # the nozzle gains nozzle_watch_increase in this time,
+#nozzle_watch_increase: 20    # ... or the test ends
+#bed_heater: heater_bed
+#bed_start_temp: 40
+#bed_undercool_temp: 39
+#bed_target_temp: 110         # no more than max_temp of the bed
+#bed_heat_time: 60
+#bed_heat_min_temp: 50
+#bed_heat_max_temp: 75
+#bed_watch_period: 45
+#bed_watch_increase: 2
+```
+
+The defaults are the numbers of Prusa's firmware for the INDX head and the bed of a Core One.
+The current window carries a note in Prusa's sources that it is yet to be tuned on hardware.
+
+### Commands
+
+- `INDX_HEATER_SELFTEST [NOZZLE=0|1] [BED=0|1] [TOOL=<n>]` — test both, or one. The nozzle that
+  is tested is the one in the head, or tool `TOOL`, which is picked for it; with an empty head
+  and no `TOOL`, the first tool with a calibrated dock. Not while printing. The console shows
+  a line every ten seconds (`Heater self-test: nozzle cooling down (132C), bed heating (45C)`)
+  and the result of each heater; a heater that did not pass makes the command an error that
+  says why.
+
+`printer.indx_heater_selftest` has `running`, and for `nozzle` and `bed` the result of the last
+test since the start of Klipper (`untested`, `passed`, `failed`, `skipped`) with its text
+(`nozzle_message`, `bed_message`). `skipped` is a test that could not be made: a fan that does
+not turn, a heater that did not cool down in time, a nozzle that left the head during the test.
+
+### Where it differs from Prusa's firmware
+
+- **Only what the test itself watches ends as a result.** The firmware turns its protections
+  into the verdict of the test for its duration. Here the runaway check of the hotend model is
+  taken over that way, and the test has a watch of its own for a heater that does not heat
+  (Prusa's "heating failed" check, with Prusa's numbers for the nozzle) so that it has a verdict
+  before Klipper's `[verify_heater]` gives up on the heater. A thermal fault of the head, a
+  sensor out of range and `[verify_heater]` itself still shut Klipper down, test or not.
+- A head that resets during the test is a shutdown, as everywhere in this port. The firmware
+  starts the heating over.
+- The result is kept in memory, not stored, and nothing depends on it.
+- A heater that does not cool down is given up after `cooldown_timeout`. The firmware waits.
+- The firmware skips the nozzle test if its fan self-test failed earlier. That self-test is not
+  ported; the three seconds of fan check stand in for it.
+- No dialogs, and no entry in the menu of the screen.
+
+### What to keep in mind
+
+- **The test makes the nozzle as hot as it gets, with filament in it.** 290°C for a few seconds
+  is what Prusa's firmware does too; a filament that does not like it oozes and chars. Lower
+  `nozzle_target_temp` if that matters more than testing the whole range.
+- The bed test is 60 seconds of full power on a cold bed and ends around 60°C. Nothing may lie
+  on the bed that minds.
+- A failed test turns the heaters off and leaves the printer usable. What it found — a nozzle
+  that takes little current — is still there: look at how the nozzle sits before the next print.
+- `bed_heat_min_temp` and `bed_heat_max_temp` describe the bed of a Core One on its own power
+  supply. Another bed, or another mains voltage, wants other numbers.
+
 ## Screen
 
 The knob and the screen of the printer are enough to work the tool changer. Tools are numbered as
@@ -929,6 +1023,11 @@ Everything below runs without a printer. See `coreone/test/indx/README.md`.
   of `spool_join.cpp`, compiled for the host and given 20000 random operations (add, take a
   spool out, remove a chain, reset) next to the port. After each one the two have to hold the
   same joins.
+- `heater_selftest_test.py` — the logic of the heater self-test against calculated heaters, with
+  a clock of its own: a good nozzle and a good bed, a hot start (cooldown, and a heater that
+  does not cool down), too little and too much coil current, a heater that is dead, one that
+  is weak, one that is slow, a runaway, a nozzle that leaves the head, a temperature that is
+  disturbed while it settles, beds that end below and above the window.
 - `screen_ui_test.py` — the screen. The graphical status screen draws, through its real drawing
   code, into a frame buffer that stands in for the micro-controller and the panel: every state
   above, every pixel drawn and none drawn twice, a screen that is updated bit by bit identical to
@@ -969,6 +1068,13 @@ Everything below runs without a printer. See `coreone/test/indx/README.md`.
   the middle of a move sequence — the old tool parked cold, the new one picked with its target,
   purged into the bin and back at the place and the extruder position of the print, with an
   `unload_gcode` — a second join down the chain, no join, and the resets.
+  The heater self-test: the simulated head got a coil current, a heater that can be weak and a
+  heatbreak fan that can stall, and a bed is simulated next to it (a heater pin, and a
+  temperature that the test calculates from the power Klipper puts on it). Covered: a pass of
+  both with a hot nozzle to begin with (fan, cooldown, 290°C, off), too much and too little
+  current, a stalled fan (the heater is never switched on), a weak heater (the model's runaway
+  becomes the result and Klipper stays up), a weak and a dead bed, a tool picked for the test,
+  and a nozzle that is pulled off while it heats.
 - `prusa_sweep_xcheck` — the analysis of a sweep and the sequence of sweeps against **Prusa's own
   code**, cut out of `contactless_offset.cpp` and compiled for the host: made-up sweeps (signal
   shapes, noise, drift, delays, clipped and missing passes) through both, pass by pass and as a
@@ -1119,6 +1225,24 @@ Of the nozzle cleaner, the sequences are Prusa's lists, and nothing else is know
 - The temperatures of the cleaning before a measurement are those of Prusa's filament table;
   the times it takes to get from one to the next are not known.
 
+Of the heater self-test, the logic is verified and no number is:
+
+- **The coil current.** That the head reports it in mA at full power the way the test reads it
+  (the peak of `heater_current` during the test), and that 1.7A to 2.5A is the window of a good
+  nozzle. Prusa's own sources mark the window as to be tuned. A first run will say what a good
+  nozzle takes; a test that fails for 1.6A on a printer that prints well wants another limit,
+  not another nozzle.
+- **How fast a real nozzle and a real bed heat.** The simulated nozzle gets from 170°C to
+  290°C in four seconds because its constants say so. The 20°C per 5 seconds of the watch and the 60
+  seconds to the target are Prusa's; the 2°C per 45 seconds of the bed watch is a number of
+  this port, chosen to be quicker than Klipper's `[verify_heater]` for the bed. If the bed of
+  the printer has a `check_gain_time` below that, `[verify_heater]` wins and shuts down.
+- **Full power on the bed** replaces the control of the bed heater for the time of the test
+  and puts it back. With a PID bed the first seconds after the test start from an empty
+  integrator.
+- The self-test mode of the head: that the heatbreak fan runs in it and reports a speed within
+  three seconds.
+
 Of the hotend temperature model, only the arithmetic is verified:
 
 - **Whether the head's numbers mean what the model takes them for**: the energy counter (µJ, and
@@ -1192,5 +1316,8 @@ known to be where the configuration says).
 For the nozzle cleaner: `G12 S90` and `G12 S91` with a cold, empty head and
 `SET_VELOCITY_LIMIT VELOCITY=20`, watching the wall of the bin and the brush; then the
 sequences one by one, then hot with filament.
+For the heater self-test: `INDX_HEATER_SELFTEST NOZZLE=0` and `BED=0` separately, a look at
+`heater_current` in `INDX_HEAD_STATUS` while the nozzle heats, and `nozzle_target_temp`
+lowered for the first run.
 Tool mapping needs nothing but working tool changes; try a spool join with `INDX_SPOOL_JOIN`
 by hand over an empty bed before a runout gets to call it.

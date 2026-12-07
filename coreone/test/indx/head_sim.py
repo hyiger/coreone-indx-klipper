@@ -86,6 +86,9 @@ class HeadSim:
         self.feedrate = 0.          # filament through the nozzle (mm/s)
         self.heat_capacity = 6.1    # ... and the heat it takes (J/K/m)
         self.stuck_temp = None      # a reading that left the nozzle alone
+        self.heater_efficiency = 1. # (a heater that is weak has less)
+        self.heater_current_ma = 2100   # ... of the coil at full power
+        self.heatbreak_fan_stalled = False
         # Test observations
         self.requests = {'status': 0, 'config': 0, 'fifo': 0, 'bootloader': 0}
         self.config_log = []
@@ -111,6 +114,7 @@ class HeadSim:
         self.app_start_time = None
         self.config = bytearray(CONFIG_REGS * 2)
         self.target = self.fan_pwm = 0
+        self.selftest = False
         self.nozzle_token = 0
         self.nozzle_token_time = 0.
         self.loadcell_enabled = False
@@ -163,10 +167,11 @@ class HeadSim:
             pwm = 0
             if self.mode == "app" and self.target > 0:
                 error = self.target - (self.reading() - self.compensation)
-                pwm = int(max(0., min(255., error * 40.)))
+                pwm = int(max(0., min(255., error * 100.)))
             self.heater_pwm = pwm
             power = HEATER_POWER * pwm / 255.
             self.energy_uj += power * dt * 1e6
+            power *= self.heater_efficiency
             conductivity = (1. / 30. + math.sqrt(self.fan_pwm / 255.) / 145.
                             + self.heat_capacity * self.feedrate * 0.001)
             self.temp += ((power * 0.94 - conductivity
@@ -277,17 +282,21 @@ class HeadSim:
         if now > self.nozzle_token_time + 0.15:
             nozzle_present = 1 if self.nozzle else 2
         fan_rpm = self.fan_pwm * 30
-        hb_pwm = 255 if (self.target or self.temp > 50.) else 0
+        hb_pwm = 0
+        if self.target or self.temp > 50. or self.selftest:
+            hb_pwm = 255
+        hb_rpm = 0 if self.heatbreak_fan_stalled else hb_pwm * 40
         return struct.pack(
             ">HhhhHHHhhhHHHHHHHHHHHHHHhH",
             self.faults, raw_c100, nozzle_c100, rate_c100, self.heater_pwm,
             int(self.energy_uj) & 0xffff, (int(self.energy_uj) >> 16) & 0xffff,
             int(self.ambient * 100.), 38, 41,
             fan_rpm, self.fan_pwm, 3 if self.fan_pwm else 0, 1,
-            hb_pwm * 40, hb_pwm, 3 if hb_pwm else 0, 1,
+            hb_rpm, hb_pwm, 3 if hb_pwm else 0, int(hb_rpm > 0 or not hb_pwm),
             24100, clock & 0xffff, clock >> 16,
             nozzle_present, self.nozzle_token, int(temps_valid),
-            80 if self.nozzle else 0, int(3000 * self.heater_pwm / 255.))
+            80 if self.nozzle else 0,
+            int(self.heater_current_ma * self.heater_pwm / 255.))
     def _apply_config(self, now):
         # The registers arrive high byte first; the head keeps them as
         # little-endian words that overlay its (packed) config struct.
@@ -298,6 +307,7 @@ class HeadSim:
          ) = struct.unpack("<HBB3B3BHBxhHHHHH", mem)
         self._update_thermal(now)
         self.target = min(target, MAX_TARGET)
+        self.selftest = bool(selftest)
         self.fan_pwm = fan
         self.target_compensation = compensation * .01
         if token != self.nozzle_token:

@@ -50,6 +50,13 @@ class Tests:
                                               dock_errors)
         self.machine.start()
         self.state_file = os.path.join(workdir, "toolchanger.state")
+        # The "bed" of the heater self-test
+        self.bed_file = os.path.join(workdir, "bed_temp")
+        self.bed_temp = 25.
+        self.bed_rate = 0.          # degrees per second at full power
+        self.bed_powers = []
+        self.bed_fd = None
+        self.write_bed_temp()
         # A micro-controller that makes steps must not be kept waiting
         # (by more than 1ms) - have it run with real-time priority
         mcu_args = []
@@ -65,10 +72,17 @@ class Tests:
         self.session = session_class(
             args, workdir, bus_path, cfg_name="sim_toolchanger.cfg",
             cfg_values={"STATE_FILE": self.state_file,
+                        "BED_TEMP_FILE": self.bed_file,
                         "VARS_FILE": os.path.join(workdir, "variables.cfg")},
             mcu_env=dict(mcu_env, LD_PRELOAD=args.gpio_sim,
                          GPIO_SIM_STATE=gpio_state), mcu_args=mcu_args)
         self.z_origin = 0.
+    def write_bed_temp(self):
+        # (klippy keeps the file open: it is written in place, and in
+        # one piece)
+        if self.bed_fd is None:
+            self.bed_fd = os.open(self.bed_file, os.O_WRONLY | os.O_CREAT)
+        os.pwrite(self.bed_fd, b"%08d\n" % (self.bed_temp * 1000.,), 0)
     def changer(self):
         return self.session.api.query("indx_toolchanger")
     def model(self):
@@ -791,6 +805,175 @@ class Tests:
         self.take_cleaner()
         self.check_clean()
 
+    # Run the heater self-test, with a bed that follows its heater.
+    # Returns the error, the heater targets and what the head was told
+    # meanwhile.
+    def run_selftest(self, params="", timeout=180.):
+        api, sim = self.session.api, self.sim
+        self.bed_powers = []
+        mark = self.config_mark()
+        done = threading.Event()
+        def watch():
+            last = time.monotonic()
+            while not done.is_set():
+                now = time.monotonic()
+                if now >= last + 0.2:
+                    power = api.query("heater_generic test_bed")['power']
+                    if not self.bed_powers or self.bed_powers[-1] != power:
+                        self.bed_powers.append(power)
+                    self.bed_temp += ((self.bed_rate * power
+                                       - (self.bed_temp - 25.) * 0.002)
+                                      * (now - last))
+                    self.write_bed_temp()
+                    last = now
+                time.sleep(0.010)
+        thread = threading.Thread(target=watch)
+        thread.start()
+        try:
+            err = api.gcode("INDX_HEATER_SELFTEST " + params, timeout)
+        finally:
+            done.set()
+            thread.join()
+        targets = self.config_history(mark, lambda c: c['target'])
+        configs = self.config_history(
+            mark, lambda c: (c['selftest'], c['fan']))
+        return err, targets, configs
+    def test_heater_selftest(self):
+        api, machine, sim = self.session.api, self.machine, self.sim
+        def status():
+            return api.query("indx_heater_selftest")
+        check(self.changer()['tool'] == 1, "no tool")
+        check(status()['nozzle'] == "untested" and status()['bed']
+              == "untested" and not status()['running'], "status")
+        # A coil that takes too much current is turned off at once
+        sim.heater_current_ma = 2800
+        err, targets, configs = self.run_selftest("BED=0")
+        check(err is not None and "the heater took 2.80A" in err,
+              "too much current: %s" % (err,))
+        check(targets == [0, 290, 0] and sim.temp < 250.,
+              "targets %s, the nozzle got to %.0f" % (targets, sim.temp))
+        check(status()['nozzle'] == "failed" and status()['bed']
+              == "untested", "status %s" % (status(),))
+        sim.heater_current_ma = 2100
+        # No heat without the fan of the heat break
+        sim.heatbreak_fan_stalled = True
+        err, targets, configs = self.run_selftest("BED=0")
+        check(err is not None and "nozzle skipped" in err
+              and "does not turn (0 rpm)" in err, "no fan: %s" % (err,))
+        check(targets == [0] and (1, 0) in configs,
+              "targets %s, head %s" % (targets, configs))
+        sim.heatbreak_fan_stalled = False
+        # A heater whose power does not arrive in the nozzle: the model
+        # of the hotend finds that, and this once it is no reason to
+        # stop the printer
+        sim.heater_efficiency = 0.3
+        err, targets, configs = self.run_selftest("BED=0")
+        sim.heater_efficiency = 1.
+        check(err is not None and "nozzle failed" in err
+              and "thermal runaway" in err, "weak heater: %s" % (err,))
+        check(targets == [0, 290, 0], "targets %s" % (targets,))
+        api.gcode_ok("G4 P3000")
+        check(self.session.state()[0] == "ready"
+              and not self.model()['runaway_pending'], "klippy stopped")
+        # A coil that takes too little current: only known at the end
+        sim.heater_current_ma = 1200
+        err, targets, configs = self.run_selftest("BED=0")
+        check(err is not None and "only took 1.20A" in err,
+              "too little current: %s" % (err,))
+        sim.heater_current_ma = 2100
+        # (it got all the way up; it is cooling by now, and the reading
+        # that was at 290C is not the temperature of the nozzle)
+        check(sim.temp > 265., "the nozzle is at %.0f" % (sim.temp,))
+        # The test itself.  The nozzle is hot: it is cooled down first,
+        # with the fans.  The bed is heated with all its power.
+        self.bed_rate = 2.
+        pos = api.output_pos()
+        err, targets, configs = self.run_selftest()
+        out = api.output_since(pos)
+        check(err is None, "the self-test failed: %s" % (err,))
+        check(targets == [0, 290, 0], "targets %s" % (targets,))
+        check(configs == [(0, 0), (1, 0), (1, 255), (1, 0), (0, 0)],
+              "head %s" % (configs,))
+        check(self.bed_powers == [0., 0.8, 0.], "the power of the bed: %s"
+              % (self.bed_powers,))
+        check("nozzle passed - 290C after" in out
+              and "coil current 2.10A" in out and "bed passed" in out
+              and "nozzle cooling down" in out, "report: %s" % (out,))
+        check(status()['nozzle'] == "passed" and status()['bed'] == "passed"
+              and not status()['running'], "status %s" % (status(),))
+        bed = api.query("heater_generic test_bed")
+        check(bed['target'] == 0. and 50. < self.bed_temp < 70.,
+              "the bed: %s, %.1fC" % (bed, self.bed_temp))
+        check(self.changer()['targets'] == [0.] * 8, "targets")
+        # (the heater has its own control back)
+        api.gcode_ok("SET_HEATER_TEMPERATURE HEATER=test_bed TARGET=30")
+        wait_for(lambda: api.query("heater_generic test_bed")['power'] == 0.,
+                 3., "the control of the bed")
+        api.gcode_ok("SET_HEATER_TEMPERATURE HEATER=test_bed TARGET=0")
+        # A bed that heats too little fails, and so does one that does
+        # not heat at all
+        def set_bed(temp):
+            self.bed_temp = temp
+            self.write_bed_temp()
+            wait_for(lambda: abs(api.query("heater_generic test_bed")
+                                 ['temperature'] - temp) < 0.2, 8., "the bed")
+        self.bed_rate = 0.6
+        set_bed(39.5)
+        err, targets, configs = self.run_selftest("NOZZLE=0")
+        check(err is not None and "bed failed" in err
+              and "at full power (50C to 75C are expected)" in err,
+              "a weak bed: %s" % (err,))
+        check(targets == [0] and configs == [(0, 0)], "the nozzle was used")
+        self.bed_rate = 0.
+        set_bed(30.)
+        err, targets, configs = self.run_selftest("NOZZLE=0")
+        check(err is not None and "it does not heat (less than 2C in 8s)"
+              in err, "a dead bed: %s" % (err,))
+        check(self.session.state()[0] == "ready", "klippy stopped")
+        check(api.query("heater_generic test_bed")['target'] == 0., "target")
+        self.gcode_error("INDX_HEATER_SELFTEST NOZZLE=0 BED=0", "No heater")
+        # Without a nozzle in the head, one is picked
+        api.gcode_ok("P0", 90.)
+        self.take_events()
+        err, targets, configs = self.run_selftest("BED=0")
+        check(err is None, "the self-test failed: %s" % (err,))
+        check(self.take_events()[:1] == ["picked 0"]
+              and self.changer()['tool'] == 0, "no tool was picked")
+        err, targets, configs = self.run_selftest("BED=0 TOOL=1")
+        check(err is None and self.changer()['tool'] == 1,
+              "the self-test of tool 1: %s" % (err,))
+        # A nozzle that falls off is not a heater that is broken
+        self.take_events()
+        done = threading.Event()
+        def remove():
+            while not done.is_set():
+                if sim.target == 290 and sim.temp > 200.:
+                    sim.stuck_temp = 40.
+                    machine.remove_nozzle()
+                    return
+                time.sleep(0.010)
+        thread = threading.Thread(target=remove)
+        thread.start()
+        try:
+            err, targets, configs = self.run_selftest("BED=0")
+        finally:
+            done.set()
+            thread.join()
+        check(err is not None and "nozzle skipped - the nozzle left the"
+              " head" in err, "a lost nozzle: %s" % (err,))
+        check(self.session.state()[0] == "ready" and sim.target == 0,
+              "klippy stopped")
+        sim.stuck_temp = None
+        wait_for(lambda: self.changer()['tool'] == -1, 20., "the tool state")
+        # Back to tool 1 in the head
+        machine.insert_nozzle(1)
+        self.restart_klippy({'tool': 1, 'changing': False})
+        self.session.api.gcode_ok("G28 X Y", 60.)
+        check(self.changer()['tool'] == 1, "tool")
+        wait_for(lambda: sim.temp < 100., 120., "the nozzle to cool down")
+        self.take_events()
+        self.check_clean()
+
     def test_hotend_model(self):
         api, sim = self.session.api, self.sim
         check(self.changer()['tool'] == 1, "no tool")
@@ -946,7 +1129,7 @@ class Tests:
                 self.test_fresh_lock,
                 self.test_offsets, self.test_retries, self.test_restart,
                 self.test_park_nozzle, self.test_cleaner,
-                self.test_tool_mapping,
+                self.test_tool_mapping, self.test_heater_selftest,
                 self.test_hotend_model, self.test_lost_tool,
                 self.test_runaway]
     def run(self):

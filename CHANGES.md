@@ -1114,6 +1114,22 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   the parking code of the firmware does). **The position of the cleaner is a constant of Prusa's firmware that the firmware
   corrects per printer; the moves are made at the full speed of the printer** — see
   `coreone/docs/INDX.md` before the first `G12`. — 2026-12-07
+- **INDX: the heater self-test, ⚠ NOT RUN ON HARDWARE (host-side, NO reflash).** New
+  `klippy/extras/indx_heater_selftest.py` (`[indx_heater_selftest]`, `INDX_HEATER_SELFTEST`), after
+  `heaters_selftest.cpp` and the self-test mode of `indx_hotend.cpp` in Prusa's firmware: the nozzle is
+  heated to 290°C and judged by the current of its coil (a nozzle that does not sit right takes
+  little), by how it heats and by the hotend model, whose runaway check becomes the verdict of the
+  test instead of a shutdown (`set_runaway_handler` in `indx_hotend_model.py`); the bed gets full
+  power for a minute and must end in a temperature window. A hot heater cools down first, and the
+  nozzle is not heated if the heatbreak fan does not turn in the head's self-test mode
+  (`set_selftest_mode` in `indx_head.py`, a config bit that was always sent as 0). The test has a
+  heating watch of its own (Prusa's `heater_watch.cpp`) so that a dead heater is a result before
+  Klipper's `verify_heater` makes it a shutdown; thermal faults of the head and `verify_heater` itself
+  still shut down. Results are kept in memory only. Tests: `heater_selftest_test.py` (the logic
+  against calculated heaters), `run_toolchanger_test.py` (the simulated head got a coil current, a
+  heater that can be weak and a heatbreak fan that can stall; a simulated bed). The simulated head
+  regulates more tightly than before (it stayed a degree under a 290°C target). The current window
+  (1.7A to 2.5A) is marked "to be tuned on hardware" in Prusa's sources. — 2026-12-07
 
 ## Printing / SD card
 - **Paused-job SD guard** — loading a new print file over a **paused** job is now refused on both

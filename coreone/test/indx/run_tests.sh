@@ -3,8 +3,9 @@
 #
 #   run_tests.sh [--sim] [--emu] [--prusa /path/to/Prusa-Firmware-Buddy]
 #
-#   (always)   unit tests of src/indx_proto.c, of the hotend model and of
-#              the tool mapping and spool joins
+#   (always)   unit tests of src/indx_proto.c, of the hotend model, of
+#              the tool mapping and spool joins and of the heater
+#              self-test
 #   --prusa    check the protocol code, the hotend model, the spool
 #              joins, the tool offset measurement and the Cyphal code
 #              against the Prusa firmware sources. The last one needs
@@ -51,6 +52,9 @@ echo "=== hotend model unit test"
 
 echo "=== tool mapping unit test"
 "$PYTHON" "$TEST_DIR/tool_mapping_test.py"
+
+echo "=== heater self-test unit test"
+"$PYTHON" "$TEST_DIR/heater_selftest_test.py"
 
 echo "=== indx_proto unit test"
 gcc -Wall -Werror -g -fsanitize=address,undefined -I"$REPO_DIR/src" \
@@ -110,6 +114,7 @@ CFG
         || { tail -n 30 "$SIM_DIR/batch.log"; exit 1; }
     sed -e "s|@MCU_SERIAL@|/tmp/none|" -e "s|@STATE_FILE@|/tmp/none|" \
         -e "s|@VARS_FILE@|$SIM_DIR/batch_variables.cfg|" \
+        -e "s|@BED_TEMP_FILE@|/tmp/none|" \
         "$TEST_DIR/sim_toolchanger.cfg" > "$SIM_DIR/batch_tc.cfg"
     printf '%s\n' "dock0_position: 2.3, -29.2" "dock1_position: 37, -28.5" \
         >> "$SIM_DIR/batch_tc.cfg"
@@ -128,6 +133,7 @@ CFG
     "$PYTHON" "$TEST_DIR/run_tool_offset_test.py" --print-config \
         | sed -e "s|@MCU_SERIAL@|/tmp/none|" -e "s|@STATE_FILE@|/tmp/none|" \
         -e "s|@VARS_FILE@|$SIM_DIR/batch_variables.cfg|" \
+        -e "s|@BED_TEMP_FILE@|/tmp/none|" \
         > "$SIM_DIR/batch_to.cfg"
     printf '%s\n' "G28 X Y" "SET_KINEMATIC_POSITION Z=10 SET_HOMED=z" "T1" \
         "TOOL_OFFSET_SENSOR_STATUS" "INDX_TOOL_OFFSET_CALIBRATE TOOLS=0 Z=0" \
