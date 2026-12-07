@@ -144,6 +144,7 @@ class IndxToolchanger:
         if stored_tool is not None:
             self.applied_offset = self.offsets[stored_tool]
         self.finish_lock = 0.
+        self.tool_mapping = None
         self.toolhead = self.extruder = self.heater = self.e_stepper = None
         self.next_transform = None
         self.head.set_heater_inhibit(
@@ -411,7 +412,8 @@ class IndxToolchanger:
         pheaters.set_temperature(self.heater, temp, wait)
     def cmd_M104(self, gcmd, wait=False):
         temp = gcmd.get_float('S', 0.)
-        tool = gcmd.get_int('T', None, minval=0, maxval=self.tool_count - 1)
+        tool = self._map_tool(gcmd.get_int('T', None, minval=0,
+                                           maxval=self.tool_count - 1))
         if tool is None:
             tool = self.tool
         if tool is None or tool != self.tool:
@@ -656,6 +658,14 @@ class IndxToolchanger:
         finally:
             self.busy = False
             self._reset_gcode_position()
+    # The tools that g-code names may be mapped to other tools
+    # (indx_tool_mapping.py)
+    def set_tool_mapping(self, tool_mapping):
+        self.tool_mapping = tool_mapping
+    def _map_tool(self, gcode_tool):
+        if self.tool_mapping is None or gcode_tool is None:
+            return gcode_tool
+        return self.tool_mapping.map_tool(gcode_tool)
     def _get_change_params(self, gcmd):
         # As in Prusa's firmware: S1 - stay at the dock, L0 - no Z lift,
         # D0 - do not return Z
@@ -664,7 +674,8 @@ class IndxToolchanger:
                 'z_return': bool(gcmd.get_int('D', 1))}
     cmd_T_help = "Pick a tool with the INDX head"
     def cmd_T(self, gcmd, tool):
-        self._change_tool(tool, **self._get_change_params(gcmd))
+        self._change_tool(self._map_tool(tool),
+                          **self._get_change_params(gcmd))
     cmd_P0_help = "Park the tool that is in the INDX head"
     def cmd_P0(self, gcmd):
         self._change_tool(None, **self._get_change_params(gcmd))

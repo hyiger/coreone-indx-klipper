@@ -1,0 +1,319 @@
+# Tool mapping and spool join for the INDX tool changer
+#
+# Copyright (C) 2026  coreone-firmware contributors
+#
+# This file may be distributed under the terms of the GNU GPLv3 license.
+#
+# Tool mapping: the tool that a g-code file asks for ("T1") is taken from
+# another dock.  Spool join: when the filament of a tool runs out, the
+# print goes on with another tool.  Both follow Prusa's firmware
+# (tool_mapper.cpp, spool_join.cpp, M863, M864).
+import logging
+
+# The tools that the g-code of a print names -> the tools of the printer
+class ToolMapper:
+    def __init__(self, count):
+        self.count = count
+        self.reset()
+    def reset(self):
+        self.enabled = False
+        self.gcode_to_tool = list(range(self.count))
+    def set_enable(self, enable):
+        self.enabled = bool(enable)
+    def is_enabled(self):
+        return self.enabled
+    def set_mapping(self, gcode_tool, tool):
+        if (gcode_tool not in range(self.count)
+            or tool not in range(self.count)):
+            return False
+        # A tool serves one g-code tool only
+        old = self.to_gcode(tool)
+        if old is not None:
+            self.gcode_to_tool[old] = None
+        self.gcode_to_tool[gcode_tool] = tool
+        return True
+    def set_unassigned(self, gcode_tool):
+        self.gcode_to_tool[gcode_tool] = None
+    def set_all_unassigned(self):
+        self.gcode_to_tool = [None] * self.count
+    # The tool of a g-code tool (None: not mapped)
+    def to_tool(self, gcode_tool, ignore_enabled=False):
+        if ignore_enabled or self.enabled:
+            return self.gcode_to_tool[gcode_tool]
+        return gcode_tool
+    # The g-code tool that a tool serves (None: none)
+    def to_gcode(self, tool):
+        for gcode_tool, mapped in enumerate(self.gcode_to_tool):
+            if mapped == tool:
+                return gcode_tool
+        return None
+
+# Which tool goes on when the filament of another one runs out
+class SpoolJoin:
+    def __init__(self, count):
+        self.count = count
+        self.reset()
+    def reset(self):
+        # (spool_1, spool_2): spool_2 goes on when spool_1 runs out
+        self.joins = []
+    def add_join(self, spool_1, spool_2):
+        if (len(self.joins) >= self.count - 1
+            or spool_1 not in range(self.count)
+            or spool_2 not in range(self.count) or spool_1 == spool_2):
+            return False
+        # A join is added to the end of a chain: with 0 -> 1 there, a
+        # new 0 -> 2 becomes 1 -> 2
+        spool_1 = self.get_last_spool_2_from_chain(spool_1)
+        # No loops
+        if (self.get_first_spool_1_from_chain(spool_2)
+            == self.get_first_spool_1_from_chain(spool_1)):
+            return False
+        if spool_1 == spool_2:
+            return False
+        # A spool takes over from one other spool only
+        if spool_2 in [s2 for s1, s2 in self.joins]:
+            return False
+        self.joins.append((spool_1, spool_2))
+        return True
+    def _find(self, spool):
+        preceding = followup = None
+        for i, (spool_1, spool_2) in enumerate(self.joins):
+            if spool_1 == spool:
+                followup = i
+            elif spool_2 == spool:
+                preceding = i
+        return preceding, followup
+    # Take a spool out of its chain, the rest of the chain stays
+    def reroute_joins_containing(self, spool):
+        preceding, followup = self._find(spool)
+        if preceding is not None and followup is not None:
+            self.joins[preceding] = (self.joins[preceding][0],
+                                     self.joins[followup][1])
+            del self.joins[followup]
+        elif preceding is not None:
+            del self.joins[preceding]
+        elif followup is not None:
+            del self.joins[followup]
+        else:
+            return False
+        return True
+    # Remove the chain that a spool is part of
+    def remove_join_chain_containing(self, spool):
+        first = self.get_first_spool_1_from_chain(spool)
+        chain = [first]
+        while self.get_spool_2(chain[-1]) is not None:
+            chain.append(self.get_spool_2(chain[-1]))
+        if len(chain) < 2:
+            return False
+        self.joins = [j for j in self.joins if j[0] not in chain]
+        return True
+    def get_last_spool_2_from_chain(self, spool_1):
+        joins = dict(self.joins)
+        while spool_1 in joins:
+            spool_1 = joins[spool_1]
+        return spool_1
+    def get_first_spool_1_from_chain(self, spool_2):
+        joins = {s2: s1 for s1, s2 in self.joins}
+        while spool_2 in joins:
+            spool_2 = joins[spool_2]
+        return spool_2
+    def get_spool_2(self, spool_1):
+        return dict(self.joins).get(spool_1)
+
+class IndxToolMapping:
+    def __init__(self, config):
+        self.printer = config.get_printer()
+        self.name = config.get_name()
+        self.gcode = self.printer.lookup_object('gcode')
+        self.changer = self.printer.load_object(config, 'indx_toolchanger')
+        count = self.changer.tool_count
+        self.mapper = ToolMapper(count)
+        self.joins = SpoolJoin(count)
+        self.z_hop = config.getfloat('z_hop', 2., minval=0.)
+        self.z_hop_speed = config.getfloat('z_hop_speed', 10., above=0.)
+        self.travel_speed = config.getfloat('travel_speed', 300., above=0.)
+        gcode_macro = self.printer.load_object(config, 'gcode_macro')
+        self.unload_gcode = gcode_macro.load_template(
+            config, 'unload_gcode', '')
+        self.purge_gcode = gcode_macro.load_template(
+            config, 'purge_gcode', '')
+        self.no_join_gcode = gcode_macro.load_template(
+            config, 'no_join_gcode', '')
+        self.join_count = 0
+        self.changer.set_tool_mapping(self)
+        self.gcode.register_command("M863", self.cmd_M863,
+                                    desc=self.cmd_M863_help)
+        self.gcode.register_command("M864", self.cmd_M864,
+                                    desc=self.cmd_M864_help)
+        self.gcode.register_command("INDX_SPOOL_JOIN",
+                                    self.cmd_INDX_SPOOL_JOIN,
+                                    desc=self.cmd_INDX_SPOOL_JOIN_help)
+    # For the tool changer: the tool that a g-code means
+    def map_tool(self, gcode_tool):
+        tool = self.mapper.to_tool(gcode_tool)
+        if tool is None:
+            raise self.printer.command_error(
+                "Tool %d is not mapped to a tool of the printer (M863)"
+                % (gcode_tool,))
+        return tool
+    def _get_tool(self, gcmd, name):
+        return gcmd.get_int(name, minval=0,
+                            maxval=self.changer.tool_count - 1)
+    cmd_M863_help = "Map the tools of the g-code to the tools of the printer"
+    def cmd_M863(self, gcmd):
+        # As in Prusa's firmware: "M863 M P<tool> L<g-code tool>",
+        # "M863 E<0|1>", "M863 R"
+        params = gcmd.get_command_parameters()
+        if 'M' in params and 'P' in params and 'L' in params:
+            gcode_tool = self._get_tool(gcmd, 'L')
+            tool = self._get_tool(gcmd, 'P')
+            if not self.mapper.set_mapping(gcode_tool, tool):
+                raise gcmd.error("Invalid mapping")
+        elif 'E' in params:
+            self.mapper.set_enable(gcmd.get_int('E', minval=0, maxval=1))
+        elif 'R' in params:
+            self.mapper.reset()
+        else:
+            msg = ["Tool mapping:"]
+            for i in range(self.changer.tool_count):
+                tool = self.mapper.to_tool(i, True)
+                msg.append("  Tool %d -> %s"
+                           % (i, "<none>" if tool is None else "%d" % (tool,)))
+            msg.append("Enabled: %d" % (self.mapper.is_enabled(),))
+            gcmd.respond_info("\n".join(msg))
+    cmd_M864_help = "Join spools: the tool that goes on when one runs out"
+    def cmd_M864(self, gcmd):
+        # As in Prusa's firmware: "M864 J A<tool> B<tool>", "M864 R"
+        params = gcmd.get_command_parameters()
+        if 'J' in params and 'A' in params and 'B' in params:
+            spool_1 = self._get_tool(gcmd, 'A')
+            spool_2 = self._get_tool(gcmd, 'B')
+            if not self.joins.add_join(spool_1, spool_2):
+                raise gcmd.error("Invalid join")
+        elif 'R' in params:
+            self.joins.reset()
+        else:
+            msg = ["Spool joins:"]
+            for spool_1, spool_2 in self.joins.joins:
+                msg.append("  When tool %d runs out, %d will continue"
+                           % (spool_1, spool_2))
+            gcmd.respond_info("\n".join(msg))
+    # Go on with the tool that is joined to the one in the head.  Returns
+    # False if there is none.
+    def do_join(self):
+        changer = self.changer
+        toolhead = self.printer.lookup_object('toolhead')
+        changer._check_usable()
+        old_tool = changer.tool
+        if old_tool is None:
+            raise self.printer.command_error(
+                "There is no tool in the INDX head whose spool could be"
+                " joined")
+        new_tool = self.joins.get_spool_2(old_tool)
+        if new_tool is None:
+            return False
+        # Know that the change can be made before anything is changed
+        changer._get_dock(old_tool)
+        changer._get_dock(new_tool)
+        gcode_tool = self.mapper.to_gcode(old_tool)
+        if gcode_tool is None:
+            return False
+        logging.info("%s: spool join from %d to %d", self.name, old_tool,
+                     new_tool)
+        self.gcode.respond_info("Joining spools: tool %d goes on for tool %d"
+                                % (new_tool, old_tool))
+        toolhead.wait_moves()
+        state_name = "_indx_spool_join"
+        self.gcode.run_script_from_command(
+            "SAVE_GCODE_STATE NAME=%s" % (state_name,))
+        gcode_move = self.printer.lookup_object('gcode_move')
+        # Where the nozzle is, as the g-code sees it
+        return_pos = gcode_move.get_status()['gcode_position']
+        # The next "T" of the g-code means the new tool
+        if not self.mapper.set_mapping(gcode_tool, new_tool):
+            return False
+        self.mapper.set_enable(True)
+        temp = changer.targets[old_tool]
+        # Only the nozzle in the head is heated: the new one gets its
+        # target when it is picked
+        changer.targets[new_tool] = temp
+        homed_axes = toolhead.get_status(
+            self.printer.get_reactor().monotonic())['homed_axes']
+        z_homed = 'z' in homed_axes
+        if z_homed and self.z_hop:
+            kin_status = toolhead.get_kinematics().get_status(
+                self.printer.get_reactor().monotonic())
+            pos = toolhead.get_position()
+            lift_z = min(pos[2] + self.z_hop, kin_status['axis_maximum'][2])
+            if lift_z > pos[2]:
+                toolhead.manual_move([None, None, lift_z], self.z_hop_speed)
+            gcode_move.reset_last_position()
+        context = {'old_tool': old_tool, 'new_tool': new_tool,
+                   'temperature': temp}
+        self._run_template(self.unload_gcode, context)
+        changer.targets[old_tool] = 0.
+        changer._change_tool(new_tool, xy_return=False, lift=False,
+                            z_return=False)
+        cleaner = self.printer.lookup_object('indx_nozzle_cleaner', None)
+        if self.purge_gcode.render(self._context(context)).strip():
+            self._wait_for_temperature(temp)
+            self._run_template(self.purge_gcode, context)
+        elif cleaner is not None:
+            cleaner.run_sequence("enter_cleaner")
+            self._wait_for_temperature(temp)
+            cleaner.run_sequence("purge_clean")
+            cleaner.run_sequence("clean")
+            cleaner.run_sequence("exit_cleaner")
+        else:
+            self._wait_for_temperature(temp)
+        # Back to the print: over it first, then down
+        self.gcode.run_script_from_command(
+            "G90\nG0 X%.3f Y%.3f F%d" % (return_pos[0], return_pos[1],
+                                        self.travel_speed * 60.))
+        if z_homed:
+            self.gcode.run_script_from_command(
+                "G0 Z%.3f F%d" % (return_pos[2], self.z_hop_speed * 60.))
+        # The extruder is where the print left it
+        self.gcode.run_script_from_command(
+            "RESTORE_GCODE_STATE NAME=%s" % (state_name,))
+        toolhead.wait_moves()
+        self.join_count += 1
+        self.gcode.respond_info("Spools joined: printing with tool %d"
+                                % (new_tool,))
+        return True
+    def _context(self, context):
+        res = self.unload_gcode.create_template_context()
+        res.update(context)
+        return res
+    def _run_template(self, template, context):
+        script = template.render(self._context(context))
+        if script.strip():
+            self.gcode.run_script_from_command(script)
+    def _wait_for_temperature(self, temp):
+        if temp:
+            pheaters = self.printer.lookup_object('heaters')
+            pheaters.set_temperature(self.changer.heater, temp, True)
+    cmd_INDX_SPOOL_JOIN_help = ("Go on with the tool that is joined to the"
+                                " one in the INDX head (its filament ran"
+                                " out)")
+    def cmd_INDX_SPOOL_JOIN(self, gcmd):
+        if self.do_join():
+            return
+        tool = self.changer.tool
+        script = self.no_join_gcode.render(
+            self._context({'old_tool': tool, 'new_tool': None,
+                           'temperature': self.changer.targets[tool]}))
+        if script.strip():
+            gcmd.respond_info("No spool is joined to tool %d" % (tool,))
+            self.gcode.run_script_from_command(script)
+            return
+        raise gcmd.error("No spool is joined to tool %d (M864)" % (tool,))
+    def get_status(self, eventtime):
+        return {'enabled': self.mapper.is_enabled(),
+                'gcode_to_tool': [-1 if t is None else t
+                                  for t in self.mapper.gcode_to_tool],
+                'joins': [list(j) for j in self.joins.joins],
+                'join_count': self.join_count}
+
+def load_config(config):
+    return IndxToolMapping(config)

@@ -21,6 +21,7 @@ way Prusa's firmware does, and the head keeps running its **stock Prusa firmware
 | Tool changing | `[indx_toolchanger]`: `T0`…`T7`, `P0`, per-tool temperature targets and offsets — see [Tool changing](#tool-changing) |
 | Dock calibration | `INDX_DOCK_CALIBRATE` / `INDX_DOCK_ACCEPT` |
 | Tool offset calibration | `[indx_tool_offset]`: `INDX_TOOL_OFFSET_CALIBRATE` / `G427` measure where each nozzle is — Z with the load cell on the bed, X and Y with the tool offset sensor — see [Tool offset calibration](#tool-offset-calibration) |
+| Tool mapping, spool join | `[indx_tool_mapping]`: `M863`, `M864` and `INDX_SPOOL_JOIN` — the tools of a g-code file taken from other docks, and a second tool that goes on when the first runs out — see [Tool mapping and spool join](#tool-mapping-and-spool-join) |
 | Nozzle cleaner | `[indx_nozzle_cleaner]`: `G12`, `G750`, `INDX_CLEAN_NOZZLE`, `INDX_CLEAN_TOOLS` — purging into the waste bin, wiping on the brush, and a nozzle that is cleaned before it is measured — see [Nozzle cleaner](#nozzle-cleaner) |
 | Tool offset sensor | `[tool_offset_sensor]`: Klipper is the Cyphal master of the CAN FD bus of the extension board, which now forwards its frames |
 | Temperature compensation | `[indx_hotend_model]`: corrects the head's nozzle reading for extrusion, fan and heating — see [Hotend temperature model](#hotend-temperature-model) |
@@ -33,14 +34,15 @@ way Prusa's firmware does, and the head keeps running its **stock Prusa firmware
 ## What is not ported
 
 - **Parts of Prusa's tool changer.** Docking, picking, dock calibration, tool offset calibration,
-  the check that a dock is free before an unknown nozzle is parked in it and the nozzle cleaner
-  are ported (below). Not ported: tool mapping and spool join, the speed limits of stealth
-  mode, the calibration of the cleaner's position, the fill level of the waste bin, and the
-  dialogs — an error here ends the command (and with it a print) with a message. The
-  [screen](#screen) shows that message; it does not ask.
-- **The per-tool filament sensors**, and the filament procedures of Prusa's firmware (load,
-  unload, the automatic retraction after a purge): they are g-code of the printer
-  configuration.
+  the check that a dock is free before an unknown nozzle is parked in it, tool mapping, spool
+  join and the nozzle cleaner are ported (below). Not ported: the speed limits of stealth mode,
+  the calibration of the cleaner's position, the fill level of the waste bin, and the dialogs —
+  an error here ends the command (and with it a print) with a message. The [screen](#screen)
+  shows that message; it does not ask.
+- **The per-tool filament sensors.** Nothing here notices that a filament ran out: a spool join
+  is a command (`INDX_SPOOL_JOIN`) for whatever does notice. The filament procedures of Prusa's
+  firmware (load, unload, the automatic retraction after a purge) are not ported either; they
+  are g-code of the printer configuration.
 - **Parts of the hotend temperature model.** The compensation and the runaway check are ported
   (below). Not ported: the heater self-test, and the look at the filament named in the G-code file
   when nothing is known about the filament in a tool.
@@ -365,6 +367,79 @@ follow Prusa's instructions for the mechanical side.
   expected position of a dock that is not calibrated), and it trusts the move: a stall that is
   not detected reads as a free dock.
 
+## Tool mapping and spool join
+
+`[indx_tool_mapping]` lets a print use other tools than the ones its g-code names, as Prusa's
+firmware does (`tool_mapper.cpp`, `spool_join.cpp`, `M863`, `M864`):
+
+- **Tool mapping.** The tool that the g-code asks for is taken from another dock: with tool 1
+  mapped to dock 4, `T1` picks the nozzle of dock 4, and `M104 T1` / `M109 T1` set its target.
+  `P0`, `INDX_SET_TOOL`, the calibrations and everything else that names a dock or a nozzle are
+  not mapped.
+- **Spool join.** Two tools carry the same filament. When the first one runs out, the print goes
+  on with the second: the g-code tool of the first is mapped to the second (which switches the
+  mapping on), the first is parked with its heater off, the second is picked with the target the
+  first one had, purged, and returned to where the print stopped.
+
+### Configuration
+
+```
+[indx_tool_mapping]
+#z_hop: 2.0             # a spool join lifts the nozzle off the print by this
+#z_hop_speed: 10
+#travel_speed: 300      # back to the print
+#unload_gcode:          # a spool join: with the old tool still in the head
+#purge_gcode:           # ... with the new tool in the head, at its temperature
+#no_join_gcode:         # INDX_SPOOL_JOIN for a tool that no spool is joined to
+```
+
+The three are templates as in `[gcode_macro]`; they get `old_tool`, `new_tool` and `temperature`.
+Without a `purge_gcode`, a printer with an `[indx_nozzle_cleaner]` section purges into the waste
+bin and wipes the nozzle (`enter_cleaner`, `purge_clean`, `clean`, `exit_cleaner`); one without
+only waits for the temperature.
+
+### Commands
+
+- `M863 M P<tool> L<g-code tool>` — the g-code tool is served by this tool. A tool serves one
+  g-code tool only: the one that had it before is left without a tool, and a `T` for it is an
+  error until it gets one.
+- `M863 E<0|1>` — switch the mapping on or off. Off, every g-code tool is the tool of the same
+  number, and the table is kept.
+- `M863 R` — back to no mapping, switched off. `M863` alone lists the mapping.
+- `M864 J A<tool> B<tool>` — when tool A runs out, B goes on. Joins form chains as in the
+  firmware: with "0, then 1" set, `A0 B2` means "1, then 2". A tool takes over from one other
+  tool only, and no loops.
+- `M864 R` — no joins. `M864` alone lists them.
+- `INDX_SPOOL_JOIN` — the filament of the tool in the head ran out: go on with the tool that is
+  joined to it. If there is none, `no_join_gcode` runs (a `PAUSE`, for example); without one it
+  is an error.
+
+`printer.indx_tool_mapping` has `enabled`, `gcode_to_tool` (-1: none), `joins` and `join_count`.
+
+### Where it differs from Prusa's firmware
+
+- **Nothing starts a spool join by itself.** The firmware joins when the filament sensor of the
+  tool reports a runout. The per-tool sensors are not ported; a `runout_gcode` of whatever
+  sensor the printer has can call `INDX_SPOOL_JOIN`.
+- There is no unload procedure: the old tool is parked as it is, with what is left of its
+  filament, unless `unload_gcode` does something about it. The firmware unloads it, and restores
+  the retraction the print had made; here the extruder position of the print is restored
+  (`RESTORE_GCODE_STATE`) and the purge is what primes the new nozzle.
+- The mapping and the joins stay until `M863 R` / `M864 R` or a restart. The firmware sets them
+  from its print dialog and resets them when the print ends; put the resets into the start or end
+  g-code. A join that was made (`A0 B1`, and tool 0 ran out) stays in the table too.
+- The dialog of the firmware (which tool of the file is which dock, by filament type and color)
+  is not there. `M863` / `M864` are what it would send.
+
+### What to keep in mind
+
+- A slicer that knows nothing of the mapping heats `T1` with `M104 T1` — which is mapped, so the
+  right nozzle gets the target. A macro that works with `printer.indx_toolchanger.tool` sees the
+  tool of the printer, not the one of the g-code.
+- The offsets, the filament (`[filaments]`) and the temperature model follow the tool of the
+  printer, as they must.
+- The spool join moves Z only if Z is homed, and returns in X and Y before it goes down.
+
 ## Tool offset calibration
 
 Every nozzle sits a little differently in the head. `[indx_tool_offset]` measures where, the way
@@ -639,8 +714,8 @@ tightens the tool lock if it is the first extrusion after a pick.
   With an `origin_offset` that is off by a few millimeters the nozzle meets one of them at the
   full speed of the printer. Try `G12 S90` and `G12 S91` slowly first (`SET_VELOCITY_LIMIT`).
 - A nozzle that goes to the cleaner from a print is lifted by `approach_z_lift` only when a
-  command does the approach (`FOR_PROBING=1`, `INDX_CLEAN_TOOLS`, the calibration). Those
-  also leave the docks straight along Y and go around the corner of the bin
+  command does the approach (`FOR_PROBING=1`, `INDX_CLEAN_TOOLS`, the calibration, a spool
+  join's lift). Those also leave the docks straight along Y and go around the corner of the bin
   when they come from beside it (the last docks are there), as the parking moves of the
   firmware do. `G12` moves in X and Y from where the nozzle is, as in the firmware: g-code that
   uses it lifts Z itself, and starts it from a place with a free way to the front of the bin.
@@ -848,6 +923,12 @@ Everything below runs without a printer. See `coreone/test/indx/README.md`.
   thermal model of a Prusa-Firmware-Buddy checkout are compiled for the host and run through some
   60000 steps of random histories next to the port. The two agree to within what 32 bit floats
   lose. The filament table and the thresholds are compared with the sources as well.
+- `tool_mapping_test.py` — the tables of the tool mapping and of the spool joins: what a mapping
+  does to the one it takes a tool from, chains of joins, loops, a spool taken out of a chain.
+- `prusa_join_xcheck` — the spool joins against **Prusa's own code**: the functions are cut out
+  of `spool_join.cpp`, compiled for the host and given 20000 random operations (add, take a
+  spool out, remove a chain, reset) next to the port. After each one the two have to hold the
+  same joins.
 - `screen_ui_test.py` — the screen. The graphical status screen draws, through its real drawing
   code, into a frame buffer that stands in for the micro-controller and the panel: every state
   above, every pixel drawn and none drawn twice, a screen that is updated bit by bit identical to
@@ -884,6 +965,10 @@ Everything below runs without a printer. See `coreone/test/indx/README.md`.
   the wall or purges somewhere else. Covered: every sequence and its way in and out, the offset
   of the tool, a flexible filament, the cleaning before a measurement with its temperatures
   (purged hot, wiped soft, cooled for probing), `INDX_CLEAN_TOOLS`, and what is refused.
+  Tool mapping and spool join: mapped `T` and `M104 T`, a tool without a mapping, a join in
+  the middle of a move sequence — the old tool parked cold, the new one picked with its target,
+  purged into the bin and back at the place and the extruder position of the print, with an
+  `unload_gcode` — a second join down the chain, no join, and the resets.
 - `prusa_sweep_xcheck` — the analysis of a sweep and the sequence of sweeps against **Prusa's own
   code**, cut out of `contactless_offset.cpp` and compiled for the host: made-up sweeps (signal
   shapes, noise, drift, delays, clipped and missing passes) through both, pass by pass and as a
@@ -1011,6 +1096,16 @@ Of the tool changer, nothing is verified but its logic:
 - The coordinates: the default dock positions are only right for a configuration with Prusa's
   origin.
 
+Of the tool mapping and the spool join, the tables are Prusa's (and checked against Prusa's
+code); the join itself has only moved a simulated machine:
+
+- **That a print goes on well after a join**: where the nozzle comes back to, what the purge
+  leaves on it, and how the seam looks. The return is a straight move over the print at the
+  height of the lift.
+- What starts a join. No filament sensor was at hand, and `INDX_SPOOL_JOIN` from a
+  `runout_gcode` during a print has not been tried — a runout sensor of Klipper pauses first
+  unless told not to (`pause_on_runout: False`).
+
 Of the nozzle cleaner, the sequences are Prusa's lists, and nothing else is known:
 
 - **Where the cleaner is.** `origin` is the constant of the firmware for a Core One in Prusa's
@@ -1097,3 +1192,5 @@ known to be where the configuration says).
 For the nozzle cleaner: `G12 S90` and `G12 S91` with a cold, empty head and
 `SET_VELOCITY_LIMIT VELOCITY=20`, watching the wall of the bin and the brush; then the
 sequences one by one, then hot with filament.
+Tool mapping needs nothing but working tool changes; try a spool join with `INDX_SPOOL_JOIN`
+by hand over an empty bed before a runout gets to call it.

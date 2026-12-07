@@ -3,12 +3,13 @@
 #
 #   run_tests.sh [--sim] [--emu] [--prusa /path/to/Prusa-Firmware-Buddy]
 #
-#   (always)   unit tests of src/indx_proto.c and of the hotend model
-#   --prusa    check the protocol code, the hotend model, the tool offset
-#              measurement and the Cyphal code against the Prusa firmware
-#              sources. The last one needs "nnvg" (pip install nunavut;
-#              NNVG names it if it is not in the PATH) and is skipped
-#              without it.
+#   (always)   unit tests of src/indx_proto.c, of the hotend model and of
+#              the tool mapping and spool joins
+#   --prusa    check the protocol code, the hotend model, the spool
+#              joins, the tool offset measurement and the Cyphal code
+#              against the Prusa firmware sources. The last one needs
+#              "nnvg" (pip install nunavut; NNVG names it if it is not in
+#              the PATH) and is skipped without it.
 #   --sim      test the screen (status screen and menu), build a
 #              Linux-process micro-controller and run klippy and that
 #              micro-controller against a simulated head, and then
@@ -48,6 +49,9 @@ trap 'rm -rf "$WORK_DIR"' EXIT
 echo "=== hotend model unit test"
 "$PYTHON" "$TEST_DIR/hotend_model_test.py"
 
+echo "=== tool mapping unit test"
+"$PYTHON" "$TEST_DIR/tool_mapping_test.py"
+
 echo "=== indx_proto unit test"
 gcc -Wall -Werror -g -fsanitize=address,undefined -I"$REPO_DIR/src" \
     "$TEST_DIR/indx_proto_test.c" "$REPO_DIR/src/indx_proto.c" \
@@ -62,6 +66,8 @@ if [ -n "$PRUSA_DIR" ]; then
     "$PYTHON" "$TEST_DIR/prusa_model_xcheck.py" "$PRUSA_DIR" \
         --workdir "$WORK_DIR/xcheck"
     "$PYTHON" "$TEST_DIR/prusa_sweep_xcheck.py" "$PRUSA_DIR" \
+        --workdir "$WORK_DIR/xcheck"
+    "$PYTHON" "$TEST_DIR/prusa_join_xcheck.py" "$PRUSA_DIR" \
         --workdir "$WORK_DIR/xcheck"
     NNVG="${NNVG:-nnvg}"
     if command -v "$NNVG" > /dev/null; then
@@ -111,7 +117,8 @@ CFG
         "G1 E-1 F1800" "T1" "M109 S210" "INDX_TOOLCHANGER_STATUS" \
         "SET_INDX_TOOL_OFFSET TOOL=0 Z=0.1" "T0 S1 L0 D0" \
         "G12" "G12 S20" "G12 S91" "INDX_CLEAN_TOOLS TOOLS=0,1 TEMP=200" \
-        "P0" \
+        "M863 M P1 L0" "M863 E1" "T0" "M863" "M864 J A1 B0" "M864" \
+        "INDX_SPOOL_JOIN" "M864 R" "M863 R" "P0" \
         "TURN_OFF_HEATERS" "INDX_HOTEND_MODEL_STATUS" \
         > "$SIM_DIR/batch_tc.gcode"
     "$PYTHON" "$REPO_DIR/klippy/klippy.py" "$SIM_DIR/batch_tc.cfg" \

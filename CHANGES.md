@@ -1083,6 +1083,18 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   the same with a known tool, and checks that a nozzle told to be another one is still reported as
   pushed into a nozzle; `screen_ui_test.py` covers the menu line. Unlike Prusa's firmware it needs a
   calibrated dock. — 2026-12-07
+- **INDX: tool mapping and spool join, ⚠ NOT RUN ON HARDWARE (host-side, NO reflash).** New
+  `klippy/extras/indx_tool_mapping.py` (`[indx_tool_mapping]`), after `tool_mapper.cpp`,
+  `spool_join.cpp`, `M863` and `M864` of Prusa's firmware: `M863` maps the tools that g-code names to
+  other tools of the printer (`T<n>` and the `T<n>` of `M104`/`M109` go through the mapping, by a hook
+  in `indx_toolchanger.py`), `M864` joins spools, and `INDX_SPOOL_JOIN` goes on with the joined tool:
+  the old one is parked cold, the new one picked with its target, purged (in the nozzle cleaner, or by
+  a `purge_gcode`) and returned to the position and the extruder position of the print. Unlike the
+  firmware, nothing starts a join by itself (the per-tool filament sensors are not ported), there is no
+  unload procedure (`unload_gcode`), and mapping and joins stay until they are reset. Tests:
+  `tool_mapping_test.py` (the tables), `prusa_join_xcheck` (20000 random operations through the
+  functions cut out of Prusa's `spool_join.cpp` and through the port), `run_toolchanger_test.py` (mapped
+  tool changes and a join on the simulated machine). — 2026-12-07
 - **INDX: the nozzle cleaner and waste bin, ⚠ NOT RUN ON HARDWARE (host-side, NO reflash).** New
   `klippy/extras/indx_nozzle_cleaner.py` (`[indx_nozzle_cleaner]`), after `nozzle_cleaner.cpp`,
   `tool_nozzle_cleaning.cpp`, `G750.cpp` and `G12.cpp` of Prusa's firmware: `G750` (a move in the

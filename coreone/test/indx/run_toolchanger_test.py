@@ -688,6 +688,109 @@ class Tests:
         self.take_events()
         self.check_clean()
 
+    def test_tool_mapping(self):
+        api, machine, sim = self.session.api, self.machine, self.sim
+        check(self.changer()['tool'] == 1, "no tool")
+        self.home()
+        pos = api.output_pos()
+        api.gcode_ok("M863")
+        out = api.output_since(pos)
+        check("Tool 7 -> 7" in out and "Enabled: 0" in out, "M863: %s" % (out,))
+        # The tool of a g-code is another one
+        api.gcode_ok("M863 M P7 L0")
+        api.gcode_ok("T0", 90.)
+        check(machine.head_nozzle == 0, "a mapping that is not enabled")
+        api.gcode_ok("M863 E1")
+        api.gcode_ok("T0", 90.)
+        check(machine.head_nozzle == 7 and self.changer()['tool'] == 7,
+              "T0 is tool 7")
+        api.gcode_ok("M104 T0 S200")
+        wait_for(lambda: sim.target == 200, 1., "the target of g-code T0")
+        check(self.changer()['targets'][7] == 200., "targets")
+        api.gcode_ok("M104 S0")
+        # A tool serves one g-code tool: nothing is behind T7 now
+        self.gcode_error("T7", "not mapped")
+        self.gcode_error("M104 T7 S200", "not mapped")
+        status = api.query("indx_tool_mapping")
+        check(status['enabled']
+              and status['gcode_to_tool'] == [7, 1, 2, 3, 4, 5, 6, -1],
+              "status %s" % (status,))
+        pos = api.output_pos()
+        api.gcode_ok("M863")
+        out = api.output_since(pos)
+        check("Tool 0 -> 7" in out and "Tool 7 -> <none>" in out
+              and "Enabled: 1" in out, "M863: %s" % (out,))
+        self.gcode_error("M863 M P8 L0", "P")
+        api.gcode_ok("M863 E0")
+        api.gcode_ok("T0", 90.)
+        check(machine.head_nozzle == 0, "a mapping that was disabled")
+        api.gcode_ok("M863 R")
+        check(api.query("indx_tool_mapping")['gcode_to_tool']
+              == list(range(8)), "reset")
+        # Joined spools: 0, then 1, then 7
+        api.gcode_ok("M864 J A0 B1")
+        api.gcode_ok("M864 J A0 B7")
+        self.gcode_error("M864 J A7 B0", "Invalid join")
+        self.gcode_error("M864 J A1 B1", "Invalid join")
+        pos = api.output_pos()
+        api.gcode_ok("M864")
+        out = api.output_since(pos)
+        check("When tool 0 runs out, 1 will continue" in out
+              and "When tool 1 runs out, 7 will continue" in out,
+              "M864: %s" % (out,))
+        # The filament of tool 0 runs out in a print
+        api.gcode_ok("SET_INDX_TOOL_OFFSET TOOL=1 X=0.5 Y=-0.3 Z=0.2")
+        api.gcode_ok("M104 S210")
+        api.gcode_ok("M82\nG92 E12\nG1 X100 Y80 Z5 E12.5 F6000")
+        wait_for(lambda: sim.target == 210, 5., "the target of tool 0")
+        self.take_events()
+        self.take_cleaner()
+        targets = self.watch_targets("INDX_SPOOL_JOIN", 120.)
+        check(targets == [210, 0, 210], "targets %s" % (targets,))
+        check(self.take_events() == ["parked in 0", "picked 1", "lock tight"],
+              "the change of a join")
+        purged, strokes = self.take_cleaner()
+        check(abs(purged - 25.) < 0.1 and strokes == 8,
+              "%.2fmm purged, %d strokes" % (purged, strokes))
+        # The print goes on where it was, with the nozzle of tool 1
+        self.check_head_at((99.5, 80.3), "after a join")
+        check(abs(self.z_position() - 4.8) < 0.02,
+              "Z is at %.3f after a join" % (self.z_position(),))
+        gcode_pos = api.query("gcode_move")['gcode_position']
+        check(near(gcode_pos, (100., 80., 5., 12.5), 0.001),
+              "g-code position %s after a join" % (gcode_pos,))
+        check(api.query("gcode_move")['absolute_extrude'], "M82 was lost")
+        status = self.changer()
+        check(status['tool'] == 1 and status['targets'][:2] == [0., 210.],
+              "state %s" % (status,))
+        status = api.query("indx_tool_mapping")
+        check(status['enabled'] and status['join_count'] == 1
+              and status['gcode_to_tool'] == [1, -1, 2, 3, 4, 5, 6, 7],
+              "status %s" % (status,))
+        check(api.query("save_variables")['variables']['join_unload'] == 1,
+              "the unload script did not run")
+        # The g-code still asks for T0
+        api.gcode_ok("T0", 90.)
+        check(machine.head_nozzle == 1, "T0 is the joined tool")
+        api.gcode_ok("INDX_SPOOL_JOIN", 120.)
+        check(machine.head_nozzle == 7
+              and api.query("indx_tool_mapping")['gcode_to_tool'][0] == 7,
+              "the second join")
+        check(api.query("save_variables")['variables']['join_unload'] == 17,
+              "the unload script of the second join")
+        self.gcode_error("INDX_SPOOL_JOIN", "No spool is joined to tool 7")
+        self.check_clean()
+        api.gcode_ok("M864 R")
+        api.gcode_ok("M863 R")
+        api.gcode_ok("M104 S0")
+        api.gcode_ok("M83")
+        api.gcode_ok("SET_INDX_TOOL_OFFSET TOOL=1 X=0 Y=0 Z=0")
+        api.gcode_ok("T1", 90.)
+        check(self.changer()['targets'] == [0.] * 8, "targets")
+        self.take_events()
+        self.take_cleaner()
+        self.check_clean()
+
     def test_hotend_model(self):
         api, sim = self.session.api, self.sim
         check(self.changer()['tool'] == 1, "no tool")
@@ -843,6 +946,7 @@ class Tests:
                 self.test_fresh_lock,
                 self.test_offsets, self.test_retries, self.test_restart,
                 self.test_park_nozzle, self.test_cleaner,
+                self.test_tool_mapping,
                 self.test_hotend_model, self.test_lost_tool,
                 self.test_runaway]
     def run(self):
