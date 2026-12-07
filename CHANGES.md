@@ -980,6 +980,40 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   against a model of the tool changer) and a scenario in `run_toolchanger_test.py` that works the menu
   with simulated buttons in real klippy. The menu and status layout of the printer configuration
   (`coreone-host`) were not available; see `coreone/docs/INDX.md`. — 2026-12-07
+- **INDX tool offset calibration, ⚠ NOT RUN ON HARDWARE (new micro-controller code: the extension board
+  must be rebuilt and reflashed).** Where each nozzle sits in the head is measured the way Prusa's firmware
+  does it (`tool_offset_calibration.cpp`, `contactless_offset.cpp`, `G427`): Z by probing the bed with the
+  load cell of the head, X and Y with the contactless tool offset sensor.
+  **Micro-controller:** a raw CAN FD port (`src/canfd_port.c`, `src/generic/canfd_port.h`,
+  `src/stm32/canfd_port.c` for the FDCAN1 of the STM32H503 on PB5/PB6, `src/linux/canfd_port.c` for the
+  simulator; `WANT_CANFD_PORT`, on in `coreone/h5/.config-h503*`). It forwards frames between the host and
+  the "PUB CAN" bus of the extension board and notes when each frame arrived; the protocol is on the host.
+  `stm32h5.c` gets the clock of the FDCAN peripheral. **Host:** `cyphal_can.py` (the part of Cyphal/CAN
+  that is needed: transfers, CRC, the messages of Prusa's sensor), `tool_offset_sensor.py`
+  (`[tool_offset_sensor]`: master of the bus - node ids, start of the sensor's application from its
+  bootloader, heartbeat, configuration, sample capture with the sample period taken from frame arrival
+  times; `TOOL_OFFSET_SENSOR_STATUS`), `tool_offset_sweep.py` (the analysis of a sweep over the coil -
+  four passes at two speeds, which gives the position without knowing the delay of the signal - and the
+  state machine that decides which sweeps to make, both with the steps and constants of the firmware) and
+  `indx_tool_offset.py` (`[indx_tool_offset]`: `INDX_TOOL_OFFSET_CALIBRATE`, `G427`,
+  `INDX_TOOL_OFFSET_MEASURE`; probing temperature with fan cooling, Z along a probed line, probe of the
+  sensor top, sweeps compared with the motion as Klipper planned it, checks of the spread between tools
+  and of the sensor position, retries, results into `tool<n>_offset` and `calibrated_sensor_position` by
+  `SAVE_CONFIG`). `indx_toolchanger.py`: `set_tool_offset()`, and Z homing and probe results follow the Z
+  offset of the nozzle in the head when the nozzle is the probe (`[load_cell_probe]`). Not ported: nozzle
+  cleaning before the Z measurement, the retry dialogs, flashing and version check of the sensor firmware.
+  Tests: `prusa_sweep_xcheck.py` (analysis and state machine against the firmware's own code, compiled on
+  the host), `prusa_cyphal_xcheck.py` (frames against Prusa's libcanard and generated message code),
+  `run_tool_offset_test.py` (klippy and a Linux micro-controller against a simulated sensor, load cell and
+  machine: bus start-up and faults, Z homing with the nozzle, measurement, calibration of three tools,
+  `SAVE_CONFIG`, an outlier, a sensor that goes silent). Two faults of the simulator itself were found
+  and fixed on the way: its shared machine state moved to `/dev/shm` (a mapped file on disk stalled the
+  simulated micro-controller during writeback), and its clock now hides stalls only while a motor is
+  enabled (a stall while klippy connected left klippy with a wrong clock pace and, seconds later,
+  "Timer too close" in the tool changer run). Unknown
+  without hardware: everything about the real sensor and bus (bit timing, bootloader behavior, signal
+  level, whether the sensor needs a pin of the extension board to be powered) - see
+  `coreone/docs/INDX.md`. — 2026-12-07
 
 ## Printing / SD card
 - **Paused-job SD guard** — loading a new print file over a **paused** job is now refused on both

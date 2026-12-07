@@ -11,7 +11,7 @@
 # fully in). It checks the logic of the tool changer, not the mechanics.
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import mmap, os, threading, time
+import math, mmap, os, random, threading, time
 
 SIM_MAGIC = 0x494e4458
 MAX_LINES = 64
@@ -56,6 +56,22 @@ LOCK_ZONE = 11.
 # The side play of a head in a dock, and what a nozzle needs
 LANE_TOLERANCE = 1.2
 SEAT_TOLERANCE = 0.3
+# The bed: where the Z motor is when a nozzle touches it at X=0, Y=0,
+# and how much it is out of level (mm per mm)
+BED_Z = -6.
+BED_SLOPE = (0.0006, -0.0004)
+# The load cell: counts per mm that a nozzle is pushed into something
+NOZZLE_STIFFNESS = 300000.
+MAX_NOZZLE_PUSH = 0.6
+# The tool offset sensor: a block next to the bed with a coil in it
+SENSOR_POSITION = (257.5, 8.6)
+SENSOR_BLOCK = ((251., 263.), (-2., 20.))
+SENSOR_TOP = 0.35           # above the bed
+COIL_BASE = 0x400000
+COIL_AMPLITUDE = 250000.
+COIL_WIDTH = 1.1
+COIL_HEIGHT = 1.5
+COIL_NOISE = 40.
 # Travel of the lock: open at zero
 LOCK_RANGE = 12.
 LOCK_SLACK = 0.5
@@ -91,9 +107,13 @@ class MachineSim:
         self.lock_pos = LOCK_RANGE
         self.tight_need = 0.
         self.stuck = False
+        self.pushed = False
         self.seat_handled = False
         self.last_depth = None
         self.last_e = 0
+        # Where each nozzle is relative to the head (x, y, z)
+        self.nozzle_offsets = [(0., 0., 0.)] * len(self.docks)
+        self.rnd = random.Random(2)
         # Test controls
         self.fail_pickups = self.fail_parks = 0
         # Test observations
@@ -111,6 +131,45 @@ class MachineSim:
         return (a + b) / (2. * XY_STEPS), (a - b) / (2. * XY_STEPS)
     def z_position(self):
         return self.mem[STEPS_Z] / Z_STEPS
+    # The nozzle in the head: (x, y, height above what is below it), or
+    # None if there is none. The height is negative for a nozzle that
+    # is pushed into the bed (the frame gives way).
+    def nozzle_position(self):
+        nozzle = self.head_nozzle
+        if nozzle is None:
+            return None
+        ox, oy, oz = self.nozzle_offsets[nozzle]
+        x, y = self.position()
+        x += ox
+        y += oy
+        (x0, x1), (y0, y1) = SENSOR_BLOCK
+        floor = BED_Z + BED_SLOPE[0] * x + BED_SLOPE[1] * y
+        if x0 <= x <= x1 and y0 <= y <= y1:
+            floor = BED_Z + SENSOR_TOP
+        return x, y, self.z_position() + oz - floor
+    # What the load cell of the head sees (for head_sim.force_func)
+    def nozzle_force(self):
+        nozzle = self.nozzle_position()
+        if nozzle is None or nozzle[2] >= 0.:
+            self.pushed = False
+            return 0.
+        if nozzle[2] < -MAX_NOZZLE_PUSH and not self.pushed:
+            self.pushed = True
+            self._violation("the nozzle was pushed %.2fmm into the bed at"
+                            " %.1f, %.1f" % (-nozzle[2], nozzle[0],
+                                             nozzle[1]))
+        return -nozzle[2] * NOZZLE_STIFFNESS
+    # What the coil of the tool offset sensor sees (for sensor_sim)
+    def coil_signal(self, now=None):
+        value = COIL_BASE + self.rnd.gauss(0., COIL_NOISE)
+        nozzle = self.nozzle_position()
+        if nozzle is None:
+            return value
+        x, y, height = nozzle
+        d2 = ((x - SENSOR_POSITION[0])**2 + (y - SENSOR_POSITION[1])**2)
+        return value + (COIL_AMPLITUDE
+                        * math.exp(-.5 * d2 / COIL_WIDTH**2)
+                        * math.exp(-max(0., height) / COIL_HEIGHT))
     def e_position(self):
         return self.mem[STEPS_E] / E_STEPS
     def lost_steps(self):

@@ -26,15 +26,27 @@ def near(a, b, tolerance):
     return all([abs(x - y) <= tolerance for x, y in zip(a, b)])
 
 class Tests:
-    def __init__(self, args, workdir):
+    def __init__(self, args, workdir, session_class=Session, mcu_env={},
+                 dock_errors=DOCK_ERRORS):
         self.args = args
         bus_path = os.path.join(workdir, "puppybus")
         self.sim = head_sim.HeadSim(bus_path)
         self.sim.nozzle = False
         self.sim.start()
+        # The state of the simulated machine is memory that this program
+        # and the micro-controller share, mapped from a file. That file
+        # should be in memory: a write to a mapped file on a disk waits
+        # while the system writes that page out, which was seen to stop
+        # the micro-controller for 0.1s at a time.
+        self.shm_file = None
         gpio_state = os.path.join(workdir, "gpio_state")
+        if os.access("/dev/shm", os.W_OK | os.X_OK):
+            fd, gpio_state = tempfile.mkstemp(prefix="indx_gpio_state.",
+                                              dir="/dev/shm")
+            os.close(fd)
+            self.shm_file = gpio_state
         self.machine = machine_sim.MachineSim(gpio_state, self.sim,
-                                              DOCK_ERRORS)
+                                              dock_errors)
         self.machine.start()
         self.state_file = os.path.join(workdir, "toolchanger.state")
         # A micro-controller that makes steps must not be kept waiting
@@ -49,12 +61,12 @@ class Tests:
         if not mcu_args:
             print("no real-time priority for the micro-controller - it may"
                   " stop with 'Stepper too far in past' on a busy machine")
-        self.session = Session(
+        self.session = session_class(
             args, workdir, bus_path, cfg_name="sim_toolchanger.cfg",
             cfg_values={"STATE_FILE": self.state_file,
                         "VARS_FILE": os.path.join(workdir, "variables.cfg")},
-            mcu_env={"LD_PRELOAD": args.gpio_sim,
-                     "GPIO_SIM_STATE": gpio_state}, mcu_args=mcu_args)
+            mcu_env=dict(mcu_env, LD_PRELOAD=args.gpio_sim,
+                         GPIO_SIM_STATE=gpio_state), mcu_args=mcu_args)
         self.z_origin = 0.
     def changer(self):
         return self.session.api.query("indx_toolchanger")
@@ -585,13 +597,15 @@ class Tests:
         check(sim.temp < 300., "the nozzle got %.0fC hot" % (sim.temp,))
         sim.stuck_temp = None
 
+    def get_tests(self):
+        return [self.test_startup, self.test_calibration,
+                self.test_tool_change, self.test_screen,
+                self.test_fresh_lock,
+                self.test_offsets, self.test_retries, self.test_restart,
+                self.test_hotend_model, self.test_lost_tool,
+                self.test_runaway]
     def run(self):
-        tests = [self.test_startup, self.test_calibration,
-                 self.test_tool_change, self.test_screen,
-                 self.test_fresh_lock,
-                 self.test_offsets, self.test_retries, self.test_restart,
-                 self.test_hotend_model, self.test_lost_tool,
-                 self.test_runaway]
+        tests = self.get_tests()
         failed = 0
         try:
             self.session.start()
@@ -614,9 +628,11 @@ class Tests:
             print("the clock of the micro-controller skipped %.3fs in %d"
                   " stalls" % self.machine.clock_lost())
             self.sim.stop()
+            if self.shm_file is not None:
+                os.remove(self.shm_file)
         return failed
 
-def main():
+def main(tests_class=Tests, prefix="indx_toolchanger_"):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mcu", required=True,
                         help="klipper.elf built for the linux process mcu")
@@ -633,9 +649,9 @@ def main():
     args.gpio_sim = os.path.abspath(args.gpio_sim)
     workdir = args.workdir
     if workdir is None:
-        workdir = tempfile.mkdtemp(prefix="indx_toolchanger_")
+        workdir = tempfile.mkdtemp(prefix=prefix)
     os.makedirs(workdir, exist_ok=True)
-    failed = Tests(args, workdir).run()
+    failed = tests_class(args, workdir).run()
     print("%s - logs are in %s" % ("FAILED" if failed else "PASSED", workdir))
     sys.exit(1 if failed else 0)
 

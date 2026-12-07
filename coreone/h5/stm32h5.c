@@ -49,6 +49,9 @@ lookup_clock_line(uint32_t periph_base)
         return (struct cline){ .en=&RCC->APB1LENR, .bit=RCC_APB1LENR_USART3EN };
     if (periph_base == CRS_BASE)
         return (struct cline){ .en=&RCC->APB1LENR, .bit=RCC_APB1LENR_CRSEN };
+    // APB1H peripherals
+    if (periph_base == FDCAN1_BASE)
+        return (struct cline){ .en=&RCC->APB1HENR, .bit=RCC_APB1HENR_FDCANEN };
     // APB2 peripherals
     if (periph_base == TIM1_BASE)
         return (struct cline){ .en=&RCC->APB2ENR, .bit=RCC_APB2ENR_TIM1EN };

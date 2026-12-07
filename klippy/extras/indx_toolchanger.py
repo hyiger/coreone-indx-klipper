@@ -190,6 +190,21 @@ class IndxToolchanger:
         pheaters.turn_off_all_heaters = turn_off_all_heaters
         gcode_move = self.printer.lookup_object('gcode_move')
         self.next_transform = gcode_move.set_move_transform(self, force=True)
+        self._setup_probe_offset()
+    def _setup_probe_offset(self):
+        # A nozzle that is the probe (load cell) touches the bed when
+        # the nozzle is there, not when the tool head is: have homing
+        # and every probe result take the Z offset of the tool into
+        # account
+        probe = self.printer.lookup_object('probe', None)
+        offsets_helper = getattr(probe, '_probe_offsets', None)
+        if offsets_helper is None or not hasattr(probe, '_tapping_move'):
+            return
+        orig_get_offsets = offsets_helper.get_offsets
+        def get_offsets(gcmd=None):
+            x, y, z = orig_get_offsets(gcmd)
+            return x, y, z - self.applied_offset[2]
+        offsets_helper.get_offsets = get_offsets
     def _handle_ready(self):
         self.reactor.register_callback(self._startup_check)
         self.reactor.register_timer(
@@ -675,19 +690,25 @@ class IndxToolchanger:
             msg.append("dock %d: %s, tool offset %.3f,%.3f,%.3f, target %.0f"
                        % ((i, pos) + self.offsets[i] + (self.targets[i],)))
         gcmd.respond_info("\n".join(msg))
+    # Set the offset of a tool (save: have SAVE_CONFIG store it)
+    def set_tool_offset(self, tool, offset, save=True):
+        offset = tuple(offset)
+        self.offsets[tool] = offset
+        if save:
+            configfile = self.printer.lookup_object('configfile')
+            configfile.set(self.name, 'tool%d_offset' % (tool,),
+                           "%.3f, %.3f, %.3f" % offset)
+        if (tool == self.tool and self.verified
+            and offset != self.applied_offset):
+            self.toolhead.wait_moves()
+            self.applied_offset = offset
+            self._reset_gcode_position()
     cmd_SET_INDX_TOOL_OFFSET_help = "Set the nozzle offset of an INDX tool"
     def cmd_SET_INDX_TOOL_OFFSET(self, gcmd):
         tool = gcmd.get_int('TOOL', minval=0, maxval=self.tool_count - 1)
         offset = tuple([gcmd.get_float(axis, prev) for axis, prev
                         in zip("XYZ", self.offsets[tool])])
-        self.offsets[tool] = offset
-        configfile = self.printer.lookup_object('configfile')
-        configfile.set(self.name, 'tool%d_offset' % (tool,),
-                       "%.3f, %.3f, %.3f" % offset)
-        if tool == self.tool and self.verified:
-            self.toolhead.wait_moves()
-            self.applied_offset = offset
-            self._reset_gcode_position()
+        self.set_tool_offset(tool, offset)
         gcmd.respond_info(
             "Tool %d offset: %.3f, %.3f, %.3f\nThe SAVE_CONFIG command will"
             " update the printer config file and restart the printer."

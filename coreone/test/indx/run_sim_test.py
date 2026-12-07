@@ -146,9 +146,11 @@ class Session:
             [self.args.mcu, "-I", self.mcu_serial] + self.mcu_args, env=env)
         wait_for(lambda: os.path.exists(self.mcu_serial), 5., "mcu")
     # The config is only written once: klippy may add to it (SAVE_CONFIG)
-    def write_config(self):
+    def read_config(self):
         with open(os.path.join(TEST_DIR, self.cfg_name)) as f:
-            cfg = f.read().replace("@MCU_SERIAL@", self.mcu_serial)
+            return f.read()
+    def write_config(self):
+        cfg = self.read_config().replace("@MCU_SERIAL@", self.mcu_serial)
         for name, value in self.cfg_values.items():
             cfg = cfg.replace("@%s@" % (name,), value)
         with open(self.cfg_path, "w") as f:

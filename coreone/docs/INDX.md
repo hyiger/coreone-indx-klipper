@@ -20,6 +20,8 @@ way Prusa's firmware does, and the head keeps running its **stock Prusa firmware
 | Nozzle presence | `INDX_HEAD_QUERY_NOZZLE` |
 | Tool changing | `[indx_toolchanger]`: `T0`…`T7`, `P0`, per-tool temperature targets and offsets — see [Tool changing](#tool-changing) |
 | Dock calibration | `INDX_DOCK_CALIBRATE` / `INDX_DOCK_ACCEPT` |
+| Tool offset calibration | `[indx_tool_offset]`: `INDX_TOOL_OFFSET_CALIBRATE` / `G427` measure where each nozzle is — Z with the load cell on the bed, X and Y with the tool offset sensor — see [Tool offset calibration](#tool-offset-calibration) |
+| Tool offset sensor | `[tool_offset_sensor]`: Klipper is the Cyphal master of the CAN FD bus of the extension board, which now forwards its frames |
 | Temperature compensation | `[indx_hotend_model]`: corrects the head's nozzle reading for extrusion, fan and heating — see [Hotend temperature model](#hotend-temperature-model) |
 | Thermal runaway check | The same section: a model of the nozzle, fed with the energy the head reports, stops a heater whose reading cannot be right |
 | Screen | The tool in the head, the tools and their filaments, tool changes, dock calibration and errors on the printer's screen and in its menu — see [Screen](#screen) |
@@ -28,20 +30,19 @@ way Prusa's firmware does, and the head keeps running its **stock Prusa firmware
 
 ## What is not ported
 
-- **Parts of Prusa's tool changer.** Docking, picking and dock calibration are ported (below).
-  Not ported: the tool offset calibration (offsets are set by hand), the check that a dock is
-  free before an unknown nozzle is parked in it, tool mapping and spool join, the speed limits of
-  stealth mode, anything about the nozzle cleaner and waste bin, and the dialogs — an error here
-  ends the command (and with it a print) with a message. The [screen](#screen) shows that
-  message; it does not ask.
+- **Parts of Prusa's tool changer.** Docking, picking, dock calibration and tool offset
+  calibration are ported (below). Not ported: the check that a dock is free before an unknown
+  nozzle is parked in it, tool mapping and spool join, the speed limits of stealth mode, anything
+  about the nozzle cleaner and waste bin (so nothing cleans a nozzle before it is measured), and
+  the dialogs — an error here ends the command (and with it a print) with a message. The
+  [screen](#screen) shows that message; it does not ask.
 - **Parts of the hotend temperature model.** The compensation and the runaway check are ported
   (below). Not ported: the heater self-test, and the look at the filament named in the G-code file
   when nothing is known about the filament in a tool.
 - **Accelerometer** stream of the head.
-- The other INDX additions to the printer (per-tool filament sensors, tool-offset sensor). The
-  machine differences (motion limits that include the dock area, homing directions) are a matter
-  of the printer configuration.
-- Updating the head's firmware. Use Prusa's firmware for that.
+- The per-tool filament sensors. The machine differences (motion limits that include the dock
+  area, homing directions) are a matter of the printer configuration.
+- Updating the firmware of the head or of the tool offset sensor. Use Prusa's firmware for that.
 
 ## Architecture
 
@@ -218,9 +219,15 @@ of a tool is applied when it is picked. `M109` for a parked tool does not wait.
 `TURN_OFF_HEATERS` clears all targets. Without a nozzle in the head the heater can not be turned
 on at all.
 
-**Tool offsets** (`tool<n>_offset`, the position of nozzle *n* relative to nozzle 0) are applied
-as a move transform, so they do not touch `SET_GCODE_OFFSET`. After a change the head returns to
-where the g-code position was, with the new offset.
+**Tool offsets** (`tool<n>_offset`: where nozzle *n* is relative to where the tool head is taken
+to be) are applied as a move transform, so they do not touch `SET_GCODE_OFFSET`. After a change
+the head returns to where the g-code position was, with the new offset. Only the differences
+between the tools matter; the [calibration](#tool-offset-calibration) measures them.
+
+With a nozzle that is its own Z probe (`[load_cell_probe]`), homing Z and every probe result take
+the Z offset of the tool in the head into account: the bed is where *the nozzle* touched it. A
+bed mesh or a Z home is therefore right whichever tool it was made with. (`PROBE_CALIBRATE`, if
+it is used at all, wants a tool with a Z offset of zero.)
 
 **Z** is raised by `z_hop` for a change and returned afterwards. Z is left alone when it is not
 homed. X and Y are homed if needed (`home_if_needed`).
@@ -284,7 +291,8 @@ a shorter `unlock_y_offset`; they are marked as provisional there and are not de
 - `INDX_SET_TOOL TOOL=<n>` — tell which tool is in the head (`-1`: none). Checked against the
   nozzle sensor. **Nothing checks that it is the right one**; a wrong number parks the nozzle in
   a dock that may be occupied.
-- `SET_INDX_TOOL_OFFSET TOOL=<n> [X=] [Y=] [Z=]`, then `SAVE_CONFIG`.
+- `SET_INDX_TOOL_OFFSET TOOL=<n> [X=] [Y=] [Z=]`, then `SAVE_CONFIG`. The
+  [calibration](#tool-offset-calibration) does this by itself.
 - `INDX_TOOLCHANGER_STATUS`
 - `INDX_DOCK_CALIBRATE DOCK=<n>`, `INDX_DOCK_ACCEPT`, `INDX_DOCK_ABORT` — below.
 
@@ -323,6 +331,173 @@ follow Prusa's instructions for the mechanical side.
   nozzle sensor again before it does anything.
 - The sequences rely on X/Y not having lost steps since homing. Nothing verifies the position in
   front of a dock.
+
+## Tool offset calibration
+
+Every nozzle sits a little differently in the head. `[indx_tool_offset]` measures where, the way
+Prusa's firmware does (`tool_offset_calibration.cpp`, `contactless_offset.cpp`), and stores the
+result as the `tool<n>_offset` of `[indx_toolchanger]`.
+
+### How it works
+
+For each tool, one after the other:
+
+1. The tool is picked and heated to `probing_temp` (or cooled to it with the print fan; heating
+   ends when the target is reached, without a wait for the temperature to settle).
+2. **Z** (two or more tools, unless `Z=0`): the nozzle probes the bed with the load cell at its own
+   place on a line from `z_probe_start` to `z_probe_end`. The first tool also probes the far end
+   of the line. Every other tool is compared with where those two points put the bed at its
+   place, so a bed that is not level along the line does not count as a nozzle offset.
+3. The nozzle probes the top of the tool offset sensor, a little beside the coil
+   (`probe_y_shift`), and goes to `sensing_z` above it.
+4. **X and Y**: the heaters of nozzle and bed are switched off (they disturb the sensor), the
+   sensor is started, and the nozzle is swept over the coil: forth and back at `sweep_speed`,
+   forth and back at `sweep_speed2`, with a rest before and after each pass. Each pass gives the
+   time at which the signal is symmetric — the nozzle over the coil. How late the signal is, is
+   not known; but a delay moves the peaks of the two speeds by different distances, so the
+   position at which all four agree is the position of the coil, and the delay falls out. The
+   sweeps are along X first, then along Y through the place that the X sweep found, until both
+   agree with confidence. A sweep along Y that finds nothing steps through X to look for the
+   coil. This is `klippy/extras/tool_offset_sweep.py`, with the steps and constants of the
+   firmware.
+5. The heaters get their targets back, the head rises to `safe_z_height`.
+
+Then the results are judged together:
+
+- Nozzles that are more than `max_xy_spread` apart in X or Y (or `max_z_spread` in Z) are not
+  believed: all tools are measured again (`pass_retries`), and if it stays that way the
+  calibration fails and names the tool that is the furthest off.
+- What all nozzles have in common is put down to the sensor: if their average is more than
+  `sensor_position_update` away from zero, the position of the sensor is corrected
+  (`calibrated_sensor_position`, kept by `SAVE_CONFIG`) and the offsets are reduced by it. An
+  average beyond `sensor_position_error` is an error — the sensor is not where the configuration
+  says.
+- The first tool measured keeps its Z offset; the others are set relative to it.
+
+A calibration that fails changes nothing, and raises Z a little to get the nozzle clear.
+
+### The sensor
+
+The tool offset sensor is a board with a coil and an inductance converter, with Prusa's firmware
+on it, on the CAN FD bus of the extension board ("PUB CAN"). In Prusa's firmware the extension
+board is the master of that bus. Here it runs Klipper and only forwards frames
+(`src/canfd_port.c`, `src/stm32/canfd_port.c`), and `klippy/extras/tool_offset_sensor.py` is the
+master: it hands out node ids, has the bootloader of the sensor start its application, publishes
+the heartbeat that the sensor watches, switches the measuring channel on and off and collects
+the samples. The sample period is taken from when the frames arrive (by the clock of the
+micro-controller), not from what the sensor says it is — the sensor measures it with its own
+clock.
+
+A restart of Klipper does not restart the sensor: it keeps its node id and is taken over as it
+is. If Klipper was away for longer than the sensor waits for a heartbeat, the sensor reports
+`heartbeat_missing` from then on, until it is powered off (`TOOL_OFFSET_SENSOR_STATUS` shows
+it). Going by its sources that does not keep it from measuring.
+
+`klippy/extras/cyphal_can.py` is the part of Cyphal/CAN that this takes, in Python. It is checked
+against Prusa's libcanard and Prusa's generated message code.
+
+**The extension board needs new firmware** for this (`coreone/h5/` — the CAN FD port is in the
+build configurations there).
+
+### Configuration
+
+```ini
+[tool_offset_sensor]
+#mcu: extension             # the micro-controller of the extension board
+#bitrate: 125000
+#node_id: 0                 # of Klipper on the bus
+#channel: 1                 # the channel of the sensor that has the coil
+#enable_pin:                # see "Not yet verified on hardware"
+
+[indx_tool_offset]
+#sensor_position: 257, 9    # the coil
+#sensor_z: 0                # the top of the sensor
+#calibrated_sensor_position: x, y   # written by SAVE_CONFIG after a calibration
+#bed_edge_x: 250            # sweeps along X stay off the bed
+#probe_y_shift: -3.2        # where the top of the sensor is probed, from the coil
+#travel_z_height: 10        # above the sensor: on the way to it
+#safe_z_height: 4           # ... before probing and after the sweeps
+#sensing_z: 0.2             # ... during the sweeps
+#sweep_x: 6
+#sweep_y: 12
+#sweep_speed: 20
+#sweep_speed2: 30
+#sweep_accel: 2000
+#sweep_rest_time: 0.35
+#symmetry_trim_fraction: 0.5
+#max_safe_temp: 180         # the sensor is not approached with a hotter nozzle
+#probing_temp: 150          # 0: leave the heater alone
+#z_probe_start: 25, 5
+#z_probe_end: 65, 5
+#z_probe_height: 3
+#measure_z: True
+#probe_samples: 1
+#probe_jitter: 0            # move each Z probe by up to this at random
+#max_xy_spread: 0.4
+#max_z_spread: 0.4
+#sensor_position_update: 0.2
+#sensor_position_error: 3.0
+#tool_retries: 1            # measure a tool again that could not be measured
+#pass_retries: 1            # measure all tools again if they do not agree
+#speed: 100
+#z_speed: 10
+```
+
+The defaults are the constants of Prusa's firmware for the Core One, in its coordinates. Z must
+be able to go a little below zero for the probe on the sensor (`position_min` of `stepper_z`).
+
+### Commands
+
+- `INDX_TOOL_OFFSET_CALIBRATE [TOOLS=<n>,<n>,...] [Z=0|1] [SAMPLES=<n>] [JITTER=<mm>] [DUMP=1]`
+  — measure the tools (default: every tool with a calibrated dock). Needs Z homed (X and Y are
+  homed if needed) and takes about a minute per tool in the simulation, with little to heat.
+  Afterwards the tool that was in the head is back in it, with the target it had.
+  `SAVE_CONFIG` keeps the result. `DUMP=1` writes the samples of every sweep to
+  `/tmp/tool_offset_sweep_*.csv`.
+- `G427 [R<mm>] [P<n>]` — the same under the name of Prusa's firmware (`R`: jitter, `P`: probes
+  per point).
+- `INDX_TOOL_OFFSET_MEASURE [DUMP=1]` — steps 3 to 5 for the nozzle in the head, as it is: reports
+  where the nozzle is relative to the tool head and changes nothing. With good offsets it reports
+  the offset of the tool.
+- `TOOL_OFFSET_SENSOR_STATUS` — the nodes on the bus, the state and the faults of the sensor, the
+  sample stream and the error counters of the CAN port.
+
+`printer.indx_tool_offset` has `running`, `sensor_position` and `last_result`;
+`printer.tool_offset_sensor` has `state` (`offline`, `bootloader`, `no_firmware`, `starting`,
+`ready`), `measuring`, `sample_period`, `faults` and `sensor_errors`.
+
+### Where it differs from Prusa's firmware
+
+- **Nothing cleans the nozzles.** Prusa's firmware measures Z at the start of a print, after its
+  nozzle cleaner has purged and wiped each nozzle. Here a nozzle is measured as it is: plastic on
+  the tip is measured as nozzle. Clean the nozzles first, or measure X and Y only (`Z=0`) and
+  leave Z to a later, cleaner moment.
+- It is a command, not a part of the print start. A start macro can call it for the tools of the
+  print (`TOOLS=`).
+- No dialog offers "retry" after a nozzle has been cleaned by hand. A tool that can not be
+  measured is tried again (`tool_retries`), then the calibration ends with the reason.
+- A failed calibration restores the offsets it started with. The firmware keeps what was
+  measured up to the failure.
+- Tools that are not measured keep their offsets (the firmware sets them to zero), and follow a
+  correction of the sensor position. For the same reason the first tool keeps its Z offset
+  instead of being set to zero.
+- The sample period comes from the arrival of the frames, and the sweeps are compared with the
+  motion as Klipper planned it (its trapezoid queue), not with a profile calculated on the side.
+- A sensor without firmware is reported, not flashed. The firmware also checks that the sensor
+  runs the firmware version it ships with; nothing here does.
+
+### What to keep in mind
+
+- The nozzle goes to 0.2mm above a sensor whose height was probed a few millimeters beside the
+  coil. A sensor that is tilted, or dirt on it, is in the way.
+- Only X and Y sweeps that stay within the travel of the machine are made. With the sensor at the
+  very end of X, as on the Core One, the sweep along X is moved inwards by what is missing, and
+  the result is corrected for it.
+- The offsets are relative to the calibrated position of the sensor, not to tool 0. A g-code
+  position is the same place for every nozzle; where exactly that place is on the bed depends on
+  the sensor position by the fraction of a millimeter that homing does not resolve anyway.
+- A calibration with one tool has nothing to compare with: its X/Y offset is stored relative to
+  the sensor position as it is known, and Z is not measured.
 
 ## Hotend temperature model
 
@@ -515,6 +690,35 @@ Everything below runs without a printer. See `coreone/test/indx/README.md`.
   as well, as a character display with buttons that the test presses: a tool is picked and parked
   and a dock calibration started and given up from the menu, a tool without a dock and a tool
   change during a calibration are refused, and the filament follows the tool in the head.
+- `prusa_sweep_xcheck` — the analysis of a sweep and the sequence of sweeps against **Prusa's own
+  code**, cut out of `contactless_offset.cpp` and compiled for the host: made-up sweeps (signal
+  shapes, noise, drift, delays, clipped and missing passes) through both, pass by pass and as a
+  whole; and some thousand measurements with made-up sweep results, where both have to ask for
+  the same sweeps in the same order and come to the same end.
+- `prusa_cyphal_xcheck` — `cyphal_can.py` against **Prusa's libcanard and the message code that
+  Prusa's build generates** from its DSDL files: frames and transfers in both directions (single
+  and multi frame, interleaved, with a frame missing), every message type used here, and the node
+  ids, port numbers and sizes of the firmware. Needs `nnvg` (the python package `nunavut`).
+- `run_tool_offset_test.py` — the simulated machine again, with a bed that the nozzle can touch
+  (the load cell feels it), nozzles that are not where the head is, and `sensor_sim.py`: a tool
+  offset sensor as its sources describe it, on the CAN FD port of the micro-controller, with a
+  coil that sees the simulated nozzle pass, a delay, and a clock that is off. Covered: node id
+  allocation and start through the bootloader (one that starts by itself, one that waits, one
+  without firmware), the heartbeat watch of the sensor, a sensor that is unplugged and back; Z
+  homing with the nozzle; a measurement (with the heaters off for the sweeps and on again after,
+  and the sensor switched off at the end), lost sample frames, a nozzle that is too hot; a
+  calibration of three tools with a hot nozzle to begin with (cooled with the fan), after which
+  the same g-code position is the same place for every nozzle and Z homes to the same height
+  with each of them; `SAVE_CONFIG`; a nozzle that is far off and fine in the second pass; and a
+  sensor that vanishes in the middle (nothing changed, head out of the way). Like the model of
+  the docks, the bed, the coil and their numbers are made up: this checks the logic and the
+  arithmetic. In it the nozzles come out to within 0.01mm of each other's true positions and
+  the sensor to within 0.02mm of where it is, once the error of the simulated homing is taken
+  off (the analysis, like the firmware's, puts a peak that is not in the middle of a short
+  sweep up to 0.02mm off — the same for every nozzle).
+  A simulation is not a real-time system: a load cell probe that is aborted because samples
+  came late is repeated by the test (and counted in its output), and the calibration repeats
+  such a tool by itself (`tool_retries`).
 
 ## Not yet verified on hardware
 
@@ -578,6 +782,33 @@ Of the hotend temperature model, only the arithmetic is verified:
 - That the head fades between compensations as its sources say (6 seconds), so that a
   compensation that changes ten times a second does no harm.
 
+Of the tool offset calibration, nothing has seen a sensor:
+
+- **The CAN FD port of the extension board** (`src/stm32/canfd_port.c`): FDCAN1 on PB5/PB6 with
+  the kernel clock from PLL1Q, 125kbit/s without bit rate switching, as read from Prusa's
+  sources for that board. It compiles. Whether a frame leaves or arrives is not known.
+- **What switches the bus on.** Prusa's firmware drives PC15 of the extension board low at
+  start-up ("enable"); the sources do not say what it enables. If the sensor stays `offline`,
+  try `enable_pin: !extension:PC15` in `[tool_offset_sensor]`.
+- **The sensor's side of Cyphal.** The frame format is checked against Prusa's libcanard. The
+  behavior of the node — when it asks for an id, what its bootloader expects before it starts the
+  application, that it wants a configuration before it reports "operational", the heartbeat it
+  watches — is read from the sources of the application and from how the extension board treats
+  it. The bootloader is a binary.
+- **The signal.** `sensor_sim.py` makes a bump with noise. What the real coil makes of a real
+  nozzle (shape, size, how it depends on height and temperature) only decides whether the
+  analysis finds it; the analysis itself is Prusa's and checked against Prusa's code. Use
+  `INDX_TOOL_OFFSET_MEASURE DUMP=1` and look at the files before trusting a result.
+- **Timing.** The sample period is taken from the arrival of the frames; the delay of the samples
+  is solved for. Neither was seen on a real bus.
+- **The numbers of the machine**: where the sensor is, how high, where its top can be probed,
+  and that all of it is within the travel of the printer configuration. They are the Core One
+  constants of Prusa's firmware in Prusa's coordinates.
+- **Probing with a load cell that this port has not seen on hardware either** — on the bed and
+  on the sensor, with a nozzle at 150°C.
+- Whether the sensor needs the "restart" or firmware check that Prusa's extension board
+  firmware does when it starts.
+
 Of the screen:
 
 - **The graphical status screen has not been on a panel.** Its drawing commands are the ones the
@@ -596,4 +827,7 @@ with a hand on the power switch. For the tool changer: `INDX_HEAD_QUERY_NOZZLE` 
 a nozzle, the lock moves on their own (`FORCE_MOVE STEPPER=extruder`) with the head held into an
 empty dock, dock calibration, `P0` and `T<n>` at reduced `travel_speed` / `dock_speed`. For the temperature
 model: first with `runaway_check: False`, and a look at `INDX_HOTEND_MODEL_STATUS` cold, hot,
-while extruding and with the fan on.
+while extruding and with the fan on. For the tool offsets: `TOOL_OFFSET_SENSOR_STATUS` until the
+sensor is `ready`, a `PROBE` on the bed and by hand over the sensor, then
+`INDX_TOOL_OFFSET_MEASURE DUMP=1` with a cold, clean nozzle and a look at the files, the same
+again to see that it repeats, and only then a calibration.

@@ -184,6 +184,10 @@ config WANT_INDX_HEAD
     bool
     depends on HAVE_PUPPYBUS
     default y
+config WANT_CANFD_PORT
+    bool
+    depends on HAVE_CANFD_PORT
+    default y
 config NEED_SENSOR_BULK
     bool
     depends on WANT_ADXL345 || WANT_LIS2DW || WANT_BMI160 || WANT_MPU9250 || WANT_ICM20948 \
@@ -279,6 +283,9 @@ config WANT_SENSOR_ANGLE
 config WANT_INDX_HEAD
     bool "Support the Prusa INDX tool head (Modbus over RS-485)"
     depends on HAVE_PUPPYBUS
+config WANT_CANFD_PORT
+    bool "Support a raw CAN FD port (for Cyphal devices)"
+    depends on HAVE_CANFD_PORT
 comment "Other features"
     depends on WANT_ADC || WANT_HX71X || WANT_ADS1220 || WANT_ADS131M0X || WANT_LDC1612 \
         || WANT_INDX_HEAD
@@ -349,6 +356,8 @@ config HAVE_GPIO_I2C
 config HAVE_GPIO_HARD_PWM
     bool
 config HAVE_PUPPYBUS
+    bool
+config HAVE_CANFD_PORT
     bool
 config HAVE_STRICT_TIMING
     bool

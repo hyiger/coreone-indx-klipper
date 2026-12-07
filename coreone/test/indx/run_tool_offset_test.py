@@ -1,0 +1,509 @@
+#!/usr/bin/env python3
+# Run the INDX tool offset calibration against a simulated machine
+#
+# As run_toolchanger_test.py, with more of a machine: a bed that the
+# nozzle can touch (the load cell of head_sim.py feels it), nozzles
+# that are not quite where the head is, and the tool offset sensor of
+# sensor_sim.py with a coil that sees the nozzle pass.
+#
+#   run_tool_offset_test.py --mcu out/klipper.elf --gpio-sim gpio_sim.so
+#
+# This file may be distributed under the terms of the GNU GPLv3 license.
+import os, re, sys, threading, time
+
+TEST_DIR = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, TEST_DIR)
+import machine_sim, run_toolchanger_test, sensor_sim
+from run_sim_test import Session, TestFailure, check, wait_for
+
+TOOLS = (0, 1, 2)
+# Where the nozzles are relative to the head
+NOZZLE_OFFSETS = [(0.14, -0.10, 0.), (-0.16, 0.20, -0.12),
+                  (0.05, 0.08, 0.08), (0., 0., 0.)]
+NOMINAL_SENSOR = (257., 9.)
+XY_TOLERANCE = 0.035
+Z_TOLERANCE = 0.03
+# How far a nozzle gets into the bed before the probe stops it
+PROBE_DEPTH = 0.06
+
+Z_HOMING = """endstop_pin: probe:z_virtual_endstop
+position_min: -2
+homing_speed: 4
+second_homing_speed: 2
+homing_retract_dist: 1
+"""
+
+# The printer config: sim_toolchanger.cfg with a Z that homes with the
+# nozzle, the sections of sim_tool_offset.cfg and docks that are known
+def build_config(cfg):
+    with open(os.path.join(TEST_DIR, "sim_tool_offset.cfg")) as f:
+        extra = f.read()
+    old = "endstop_pin: gpio15\nposition_endstop: 0\n"
+    marker = "# (the last section"
+    check(old in cfg and marker in cfg, "sim_toolchanger.cfg changed")
+    cfg = cfg.replace(old, Z_HOMING).replace(marker, extra + "\n" + marker)
+    for i, x in enumerate(machine_sim.NOMINAL_DOCK_X[:len(NOZZLE_OFFSETS)]):
+        cfg += "dock%d_position: %.1f, %.1f\n" % (
+            i, x, machine_sim.NOMINAL_DOCK_Y)
+    return cfg
+
+class OffsetSession(Session):
+    def read_config(self):
+        return build_config(Session.read_config(self))
+
+# How a probe ends that did not get its load cell samples in time
+LATE_SAMPLES = ["Trigger analog error: MONITOR",
+                "Lost communication with the INDX head",
+                "Load cell sensor reported errors while probing"]
+
+def mean(values):
+    return sum(values) / len(values)
+
+class Tests(run_toolchanger_test.Tests):
+    def __init__(self, args, workdir):
+        link = os.path.join(workdir, "canfd")
+        run_toolchanger_test.Tests.__init__(
+            self, args, workdir, session_class=OffsetSession,
+            mcu_env={"CANFD_PORT_DEVICE": link}, dock_errors=[(0., 0.)] * 8)
+        machine = self.machine
+        machine.nozzle_offsets = (NOZZLE_OFFSETS + [(0., 0., 0.)] * 8)[:8]
+        self.sim.force_func = machine.nozzle_force
+        self.sensor = sensor_sim.SensorSim(link, signal=machine.coil_signal)
+        self.sensor.start()
+        self.log_pos = 0
+        self.home_height = 0.
+        self.home_error = [0., 0.]
+        self.errors = {}
+        self.late_probes = 0
+    def sensor_status(self):
+        return self.session.api.query("tool_offset_sensor")
+    def offset_status(self):
+        return self.session.api.query("indx_tool_offset")
+    def wait_sensor(self, state, timeout=10.):
+        wait_for(lambda: self.sensor_status()['state'] == state, timeout,
+                 "sensor state '%s' (it is '%s')"
+                 % (state, self.sensor_status()['state']))
+    # What klippy logged since the last call
+    def take_log(self):
+        with open(self.session.log_path) as f:
+            f.seek(self.log_pos)
+            text = f.read()
+            self.log_pos = f.tell()
+        return text
+    def run_script(self, script, timeout=60.):
+        api = self.session.api
+        pos = api.output_pos()
+        err = api.gcode(script, timeout)
+        return err, api.output_since(pos)
+    # Keep the largest deviations, for the report at the end
+    def note_error(self, what, got, expected):
+        error = max([abs(g - e) for g, e in zip(got, expected)])
+        self.errors[what] = max(self.errors.get(what, 0.), error)
+    def nozzle(self):
+        self.session.api.gcode_ok("M400")
+        time.sleep(0.05)
+        return self.machine.nozzle_position()
+    def true_offsets(self, tools=TOOLS):
+        offsets = [self.machine.nozzle_offsets[t] for t in tools]
+        average = [mean([o[axis] for o in offsets]) for axis in range(2)]
+        return offsets, average
+
+    def test_sensor(self):
+        api, sensor = self.session.api, self.sensor
+        self.session.wait_state("ready")
+        self.wait_checked()
+        # The bootloader of the sensor gets a node id and is told to
+        # start, and then the application gets its id and is configured
+        self.wait_sensor("ready")
+        status = self.sensor_status()
+        check(sensor.app_starts == 1 and sensor.allocations == 2,
+              "%d starts, %d allocations" % (sensor.app_starts,
+                                             sensor.allocations))
+        check(sensor.config_log and sensor.config_log[0] == (False, False),
+              "first configuration %s" % (sensor.config_log[:1],))
+        check(status['node_id'] == 1 and not status['measuring'],
+              "status %s" % (status,))
+        err, out = self.run_script("TOOL_OFFSET_SENSOR_STATUS")
+        check(err is None and "Tool offset sensor: ready" in out
+              and sensor_sim.cy.TOS_NAME in out and "bus: ok" in out,
+              "status report: %s %s" % (err, out))
+        # It watches the heartbeat of the master
+        time.sleep(4.)
+        status = self.sensor_status()
+        check(sensor.master_heartbeats >= 6 and not sensor.faults
+              and status['state'] == "ready" and not status['faults'],
+              "after 4s: %d heartbeats, faults %x, status %s"
+              % (sensor.master_heartbeats, sensor.faults, status))
+        # A sensor that waits in its bootloader is started
+        sensor.boot = "wait"
+        sensor.reset()
+        wait_for(lambda: sensor.app_starts == 2, 10., "the second start")
+        self.wait_sensor("ready")
+        check(sensor_sim.cy.COMMAND_START_APPLICATION in sensor.commands,
+              "commands %s" % (sensor.commands,))
+        # One without firmware is reported (it can not be helped here)
+        sensor.boot = "none"
+        sensor.reset()
+        self.wait_sensor("no_firmware")
+        sensor.boot = "auto"
+        sensor.reset()
+        self.wait_sensor("ready")
+        # Unplugged and back
+        sensor.silent = True
+        self.wait_sensor("offline")
+        sensor.silent = False
+        self.wait_sensor("ready")
+        wait_for(lambda: "heartbeat_missing" in self.sensor_status()['faults'],
+                 3., "the sensor reporting that it missed the master")
+        starts = sensor.app_starts
+        sensor.reset()
+        wait_for(lambda: sensor.app_starts > starts, 10., "the restart")
+        self.wait_sensor("ready")
+        check(not self.sensor_status()['faults'],
+              "faults %s" % (self.sensor_status()['faults'],))
+        check(self.session.state()[0] == "ready", "klippy still ready")
+
+    # Homing puts the head where klippy believes it to be, give or
+    # take a step: what is left is seen by every nozzle alike, as if
+    # the sensor were somewhere else
+    def home(self):
+        api = self.session.api
+        api.gcode_ok("G28 X Y", 60.)
+        api.gcode_ok("G1 X100 Y100 F12000")
+        api.gcode_ok("M400")
+        time.sleep(0.05)
+        believed = api.query("toolhead")['position']
+        self.home_error = [real - b for real, b in
+                           zip(self.machine.position(), believed)]
+        check(max([abs(e) for e in self.home_error]) < 0.05,
+              "after homing the head is off by %.3f, %.3f"
+              % tuple(self.home_error))
+    # The load cell probe gives up when samples come late or get lost,
+    # as it should. A simulation is not a real-time system: now and
+    # then the micro-controller or the simulated head is kept waiting
+    # for 10ms and more (on a virtual machine, for one, when it gets no
+    # CPU). A homing that ends that way is repeated, and counted.
+    def home_z(self):
+        api = self.session.api
+        api.gcode_ok("G1 X100 Y100 F12000")
+        for attempt in range(3):
+            err = api.gcode("G28 Z", 60.)
+            if err is None:
+                return
+            if not any([msg in err for msg in LATE_SAMPLES]):
+                break
+            self.late_probes += 1
+        raise TestFailure("'G28 Z' failed: %s" % (err,))
+    def test_homing(self):
+        api = self.session.api
+        self.home()
+        api.gcode_ok("T0", 60.)
+        # Z homes with the nozzle on the bed
+        self.home_z()
+        api.gcode_ok("G1 Z2 F600")
+        x, y, height = self.nozzle()
+        # (the load cell triggers when the nozzle already presses on
+        # the bed - a nozzle is a little lower than its Z)
+        check(-PROBE_DEPTH < height - 2. < 0.,
+              "the nozzle is %.3fmm above the bed and not 2" % (height,))
+        self.home_height = height
+        self.check_clean()
+
+    def parse_measured(self, out):
+        m = re.search(r"The nozzle is at x=(-?[0-9.]+) y=(-?[0-9.]+)", out)
+        check(m is not None, "no result in: %s" % (out,))
+        return float(m.group(1)), float(m.group(2))
+    def expected_measured(self, tool, sensor_position=NOMINAL_SENSOR):
+        return [o + assumed - real + e for o, assumed, real, e in zip(
+            self.machine.nozzle_offsets[tool], sensor_position,
+            machine_sim.SENSOR_POSITION, self.home_error)]
+    def test_measure(self):
+        api, sensor = self.session.api, self.sensor
+        # Not with a sensor that has no firmware
+        sensor.boot = "none"
+        sensor.reset()
+        self.wait_sensor("no_firmware")
+        err, out = self.run_script("INDX_TOOL_OFFSET_MEASURE")
+        check(err is not None and "firmware" in err,
+              "measuring without sensor firmware: %s" % (err,))
+        sensor.boot = "auto"
+        sensor.reset()
+        self.wait_sensor("ready")
+        sensor.config_log = []
+        self.take_log()
+        api.gcode_ok("M104 S50")
+        err, out = self.run_script("INDX_TOOL_OFFSET_MEASURE")
+        check(err is None, "measuring failed: %s" % (err,))
+        measured = self.parse_measured(out)
+        expected = self.expected_measured(0)
+        self.note_error("nozzle from sensor", measured, expected)
+        check(run_toolchanger_test.near(measured, expected, XY_TOLERANCE),
+              "measured %.3f, %.3f - the nozzle is at %.3f, %.3f"
+              % (measured + tuple(expected)))
+        # The sensor measured, with the right channel, and is off again
+        check((False, True) in sensor.config_log
+              and (True, False) not in sensor.config_log
+              and sensor.config_log[-1] == (False, False)
+              and not self.sensor_status()['measuring'],
+              "sensor configurations %s" % (sensor.config_log[-4:],))
+        check(sensor.max_sample_delay < 0.01,
+              "the simulated sensor was %.3fs late with a sample"
+              % (sensor.max_sample_delay,))
+        # The heater was off for it, and is on again
+        check(api.query("extruder")['target'] == 50.,
+              "target %s" % (api.query("extruder")['target'],))
+        api.gcode_ok("M104 S0")
+        # The sweeps were compared with the motion as it was planned,
+        # and the sample period is the real one, not what the sensor
+        # believes. (Only the median is checked: the simulated
+        # micro-controller's clock stands still while its process is
+        # kept waiting and makes up for that afterwards, which can
+        # spoil one sweep - that one then has a low confidence and is
+        # repeated.)
+        log = self.take_log()
+        sweeps = re.findall(r"sweep \d+ along (\w) at .*samples every"
+                            r" ([0-9.]+)s, (\w+) motion", log)
+        check(len(sweeps) >= 2 and all([s[2] == "planned" for s in sweeps]),
+              "sweeps %s" % (sweeps,))
+        period = sensor_sim.SAMPLE_PERIOD_US * 1e-6 * sensor.clock_scale
+        fitted = sorted([float(s[1]) for s in sweeps])[len(sweeps) // 2]
+        check(abs(fitted / period - 1.) < 0.002,
+              "sample periods %s, really %.6f" % (sweeps, period))
+        # The head is left above the sensor
+        x, y, height = self.nozzle()
+        check(height > 3., "the nozzle is %.2f above the sensor" % (height,))
+        # Lost samples: the sweep is made again
+        done = threading.Event()
+        def lose_frames():
+            wait_for(lambda: sensor.config_log[-1] == (False, True), 30.,
+                     "the start of the sensor")
+            time.sleep(1.5)
+            sensor.drop_data_frames = 2
+            done.set()
+        thread = threading.Thread(target=lose_frames)
+        thread.start()
+        err, out = self.run_script("INDX_TOOL_OFFSET_MEASURE")
+        thread.join()
+        check(err is None and done.is_set(),
+              "measuring with lost samples failed: %s" % (err,))
+        measured = self.parse_measured(out)
+        check(run_toolchanger_test.near(measured, expected, XY_TOLERANCE),
+              "measured %.3f, %.3f after lost samples" % measured)
+        check("were lost" in self.take_log(), "no lost samples noticed")
+        # A nozzle that is too hot for the sensor
+        api.gcode_ok("M109 S120", 60.)
+        err, out = self.run_script("INDX_TOOL_OFFSET_MEASURE")
+        check(err is not None and "too hot" in err,
+              "measuring a hot nozzle: %s" % (err,))
+        self.check_clean()
+
+    def check_offsets(self, tools=TOOLS):
+        offsets = self.changer()['offsets']
+        true, average = self.true_offsets(tools)
+        for tool, expected in zip(tools, true):
+            got = offsets[tool]
+            self.note_error("nozzle from nozzle", got[:2],
+                            [e - a for e, a in zip(expected, average)])
+            check(run_toolchanger_test.near(
+                got[:2], [e - a for e, a in zip(expected, average)],
+                XY_TOLERANCE), "tool %d: offset %s, the nozzle is at %s"
+                " (average %s)" % (tool, got, expected, average))
+            z = got[2] - offsets[tools[0]][2]
+            check(abs(z - (expected[2] - true[0][2])) < Z_TOLERANCE,
+                  "tool %d: Z offset %.3f, the nozzle is at %.3f"
+                  % (tool, z, expected[2] - true[0][2]))
+        # What the nozzles have in common was put down to the sensor
+        position = self.offset_status()['sensor_position']
+        expected = [real - a - e for real, a, e in
+                    zip(machine_sim.SENSOR_POSITION, average,
+                        self.home_error)]
+        self.note_error("sensor position", position, expected)
+        check(run_toolchanger_test.near(position, expected, XY_TOLERANCE),
+              "sensor at %s, expected %s (homing was off by %s)"
+              % (position, expected, self.home_error))
+        return offsets
+    def test_calibrate(self):
+        api = self.session.api
+        # (the nozzle is at 120C: it is cooled to the probing
+        # temperature first, with the fan)
+        fan_seen = []
+        done = threading.Event()
+        def watch_fan():
+            while not done.is_set():
+                fan_seen.append(api.query("fan")['speed'])
+                time.sleep(0.2)
+        thread = threading.Thread(target=watch_fan)
+        thread.start()
+        try:
+            err, out = self.run_script("INDX_TOOL_OFFSET_CALIBRATE"
+                                       " TOOLS=0,1,2", 600.)
+        finally:
+            done.set()
+            thread.join()
+        check(err is None, "calibration failed: %s\n%s" % (err, out))
+        check(max(fan_seen) == 1. and fan_seen[-1] == 0.,
+              "fan speeds %s" % (sorted(set(fan_seen)),))
+        offsets = self.check_offsets()
+        # A tool that was not measured stays where it was: its offset
+        # follows the sensor, which was found in another place
+        position = self.offset_status()['sensor_position']
+        moved = [new - old for new, old in zip(position, NOMINAL_SENSOR)]
+        check(offsets[0][2] == 0. and offsets[3][2] == 0.
+              and run_toolchanger_test.near(offsets[3][:2], moved, 0.001),
+              "offsets %s, sensor moved by %s" % (offsets, moved))
+        # The tool that was in the head is back in it, with the target
+        # that it had
+        status = self.changer()
+        check(status['tool'] == 0 and status['targets'][:3] == [120., 0., 0.]
+              and api.query("extruder")['target'] == 120.,
+              "after the calibration: %s, heater target %s"
+              % (status, api.query("extruder")['target']))
+        api.gcode_ok("M104 S0")
+        check(not self.offset_status()['running'], "still running")
+        # The same g-code position is the same place for every nozzle
+        places = []
+        for tool in TOOLS:
+            api.gcode_ok("T%d" % (tool,), 60.)
+            api.gcode_ok("G1 X120 Y60 Z1.5 F9000")
+            places.append(self.nozzle())
+        for tool, place in zip(TOOLS, places):
+            check(run_toolchanger_test.near(place[:2], places[0][:2],
+                                            XY_TOLERANCE)
+                  and abs(place[2] - places[0][2]) < Z_TOLERANCE
+                  and abs(place[2] - 1.5) < 0.08,
+                  "nozzle %d is at %.3f, %.3f, %.3f - nozzle 0 at"
+                  " %.3f, %.3f, %.3f" % ((tool,) + place + places[0]))
+        # Homing Z with a nozzle that is longer or shorter
+        for tool in (1, 2):
+            api.gcode_ok("T%d" % (tool,), 60.)
+            self.home_z()
+            api.gcode_ok("G1 Z2 F600")
+            x, y, height = self.nozzle()
+            check(abs(height - self.home_height) < Z_TOLERANCE,
+                  "nozzle %d is %.3fmm above the bed, nozzle 0 was %.3f"
+                  % (tool, height, self.home_height))
+        self.check_clean()
+
+    def test_save(self):
+        offsets = self.changer()['offsets']
+        position = self.offset_status()['sensor_position']
+        sensor = self.sensor
+        starts = sensor.app_starts, sensor.allocations
+        self.session.firmware_restart("gcode/script",
+                                      {"script": "SAVE_CONFIG"})
+        self.session.wait_state("ready")
+        status = self.wait_checked()
+        # (klippy restarts, the micro-controller and the sensor do not:
+        # the sensor is taken over with the node id that it has)
+        self.wait_sensor("ready")
+        check((sensor.app_starts, sensor.allocations) == starts,
+              "the sensor started over: %d starts, %d allocations, were %s"
+              % (sensor.app_starts, sensor.allocations, starts))
+        self.log_pos = 0
+        self.take_log()
+        check(status['tool'] == 2
+              and run_toolchanger_test.near(
+                  sum(status['offsets'], []), sum(offsets, []), 0.001),
+              "offsets after a restart: %s, were %s" % (status, offsets))
+        check(run_toolchanger_test.near(
+            self.offset_status()['sensor_position'], position, 0.001),
+            "sensor position after a restart: %s, was %s"
+            % (self.offset_status()['sensor_position'], position))
+        self.home()
+        self.home_z()
+        # Measured from where the sensor is now known to be, a nozzle
+        # is where its offset says
+        err, out = self.run_script("INDX_TOOL_OFFSET_MEASURE")
+        check(err is None, "measuring failed: %s" % (err,))
+        measured = self.parse_measured(out)
+        check(run_toolchanger_test.near(measured, offsets[2][:2],
+                                        XY_TOLERANCE),
+              "measured %.3f, %.3f - the offset is %s"
+              % (measured + (offsets[2],)))
+        self.check_clean()
+
+    def test_outlier(self):
+        api, machine = self.session.api, self.machine
+        # A nozzle that is not seated: all tools are measured again,
+        # and by then it is fine
+        good = list(machine.nozzle_offsets)
+        machine.nozzle_offsets[2] = (good[2][0] + 0.7,) + good[2][1:]
+        done = threading.Event()
+        pos = api.output_pos()
+        def reseat():
+            wait_for(lambda: "Measuring all tools again"
+                     in api.output_since(pos), 300., "the second pass")
+            machine.nozzle_offsets[2] = good[2]
+            done.set()
+        thread = threading.Thread(target=reseat)
+        thread.start()
+        err, out = self.run_script("G427", 600.)
+        thread.join()
+        check(err is None and done.is_set(),
+              "calibration failed: %s\n%s" % (err, out))
+        check("Tool 2 is the furthest off" in out, "no outlier in: %s" % (out,))
+        self.check_offsets()
+        check(self.changer()['tool'] == 2, "tool %s" % (self.changer(),))
+        self.check_clean()
+
+    def test_failure(self):
+        api, sensor = self.session.api, self.sensor
+        before = self.changer()['offsets']
+        position = self.offset_status()['sensor_position']
+        # The sensor goes away while the second tool is measured
+        pos = api.output_pos()
+        def unplug():
+            wait_for(lambda: "Tool 0: x=" in api.output_since(pos), 120.,
+                     "the first tool")
+            wait_for(lambda: sensor.config_log[-1] == (False, True), 60.,
+                     "the start of the sensor")
+            time.sleep(1.0)
+            sensor.silent = True
+        thread = threading.Thread(target=unplug)
+        thread.start()
+        err, out = self.run_script("INDX_TOOL_OFFSET_CALIBRATE TOOLS=0,1"
+                                   " Z=0", 600.)
+        thread.join()
+        check(err is not None and "Tool 1:" in err
+              and "does not answer" in err,
+              "calibration without sensor: %s" % (err,))
+        check("Measuring it again" in out, "no second attempt: %s" % (out,))
+        # Nothing has changed, and the head is out of the way
+        status = self.changer()
+        check(status['offsets'] == before and status['tool'] == 1
+              and self.offset_status()['sensor_position'] == position
+              and not self.offset_status()['running'],
+              "after a failed calibration: %s" % (status,))
+        x, y, height = self.nozzle()
+        check(height > 8., "the nozzle is %.2f above the sensor" % (height,))
+        check(api.query("extruder")['target'] == 0., "heater left on")
+        check(self.session.state()[0] == "ready", "klippy still ready")
+        sensor.silent = False
+        self.wait_sensor("ready")
+        self.check_clean()
+
+    def get_tests(self):
+        return [self.test_sensor, self.test_homing, self.test_measure,
+                self.test_calibrate, self.test_save, self.test_outlier,
+                self.test_failure]
+    def run(self):
+        try:
+            return run_toolchanger_test.Tests.run(self)
+        finally:
+            if self.errors:
+                print("largest errors: %s" % (", ".join(
+                    ["%s %.3fmm" % (what, self.errors[what])
+                     for what in sorted(self.errors)]),))
+            if self.late_probes:
+                print("%d Z homings were repeated: the simulation was late"
+                      " with load cell samples" % (self.late_probes,))
+            self.sensor.stop()
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--print-config"]:
+        # (for klippy's batch mode, see run_tests.sh)
+        with open(os.path.join(TEST_DIR, "sim_toolchanger.cfg")) as f:
+            sys.stdout.write(build_config(f.read()))
+        sys.exit(0)
+    sys.setswitchinterval(0.0005)
+    run_toolchanger_test.main(Tests, "indx_tool_offset_")

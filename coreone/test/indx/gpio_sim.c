@@ -6,8 +6,8 @@
 //
 //   1/2  step/dir of motor A (stepper_x)   9   X stop
 //   3/4  step/dir of motor B (stepper_y)   10  Y stop
-//   5/6  step/dir of Z                     11+ outputs without function
-//   7/8  step/dir of the extruder               (motor enable lines)
+//   5/6  step/dir of Z                     11-14 enable of A, B, Z, extruder
+//   7/8  step/dir of the extruder          15+ outputs without function
 //
 // The steps move a head that can not leave its frame: a step against a
 // stop is lost and raises that axis' stop line, the way a stalled motor
@@ -19,7 +19,10 @@
 // process on a busy machine is easily kept waiting for longer, so the
 // clock of the micro-controller is taken over as well: time that it
 // spent waiting for the processor is not counted at first, and made up
-// for by a clock that runs a little fast afterwards.
+// for by a clock that runs a little fast afterwards.  That is only
+// done while a motor is enabled: a clock that stood still while the
+// host measured its pace (when it connects) leaves the host with a
+// wrong pace, and with commands that arrive late ("Timer too close").
 //
 // This file may be distributed under the terms of the GNU GPLv3 license.
 
@@ -45,7 +48,8 @@
 #define SIM_MAGIC 0x494e4458
 
 enum { LINE_A_STEP=1, LINE_A_DIR, LINE_B_STEP, LINE_B_DIR, LINE_Z_STEP,
-       LINE_Z_DIR, LINE_E_STEP, LINE_E_DIR, LINE_X_STOP, LINE_Y_STOP };
+       LINE_Z_DIR, LINE_E_STEP, LINE_E_DIR, LINE_X_STOP, LINE_Y_STOP,
+       LINE_A_ENABLE, LINE_B_ENABLE, LINE_Z_ENABLE, LINE_E_ENABLE };
 
 // The layout is known to machine_sim.py
 struct sim_state {
@@ -257,6 +261,15 @@ ioctl(int fd, unsigned long request, ...)
 static int64_t lost_ns, last_real_ns, last_read_ns, wake_ns;
 static int have_wake, did_sleep;
 
+static int
+motors_enabled(void)
+{
+    struct sim_state *s = state;
+    return s && (s->out_level[LINE_A_ENABLE] || s->out_level[LINE_B_ENABLE]
+                 || s->out_level[LINE_Z_ENABLE]
+                 || s->out_level[LINE_E_ENABLE]);
+}
+
 static int64_t
 to_ns(const struct timespec *ts)
 {
@@ -296,7 +309,7 @@ clock_gettime(clockid_t clk, struct timespec *ts)
     }
     if (late > now - last_read_ns)
         late = now - last_read_ns;
-    if (late > 0) {
+    if (late > 0 && motors_enabled()) {
         lost_ns += late;
         now -= late;
         if (state) {

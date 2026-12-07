@@ -17,8 +17,8 @@ xBuddy-extension). It is the single source of record for the port — the host (
   - PuppyBus RS-485 link to the H503 (used to *flash* it; at runtime the H503 is a
     second Klipper MCU on its own USB) + TCA6408A I/O expander
   - belt tuning, build sheets, soft cancel, mesh progress
-  - INDX tool head support, tool changing, hotend temperature model and screen (work in progress,
-    **not yet run on hardware** — see `coreone/docs/INDX.md`)
+  - INDX tool head support, tool changing, tool offset calibration, hotend temperature model and
+    screen (work in progress, **not yet run on hardware** — see `coreone/docs/INDX.md`)
   - build wiring (Kconfig/Makefile) + `coreone/` build & flash tooling
 - **Deliberately NOT in the fork:** printer *configuration* (`printer.cfg`, `boards/xbuddy.cfg`,
   `h5/extension.cfg`). Those carry the real serials and live host-side in **`coreone-host`**

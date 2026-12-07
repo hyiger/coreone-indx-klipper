@@ -68,6 +68,7 @@ class HeadSim:
         self.corrupt_responses = 0
         self.loadcell_stalled = False
         self.force_counts = 0
+        self.force_func = None      # what presses on the nozzle (counts)
         self.nozzle = True
         self.ambient = 25.
         self.feedrate = 0.          # filament through the nozzle (mm/s)
@@ -161,7 +162,10 @@ class HeadSim:
             if len(self.loadcell_queue) >= LOADCELL_QUEUE:
                 self.samples_dropped += 1
                 continue
-            raw = int(self.force_counts + random.gauss(0., 20.))
+            force = self.force_counts
+            if self.force_func is not None:
+                force += self.force_func()
+            raw = int(force + random.gauss(0., 20.))
             self.loadcell_queue.append((int(sample_us) & 0xffffffff, raw))
 
     # Bootloader
