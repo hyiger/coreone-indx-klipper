@@ -245,25 +245,29 @@ class IndxToolchanger:
             pos[i] += offset
         return pos
     def move(self, newpos, speed):
+        extruded = 0.
         if self.finish_lock:
-            self._track_extrusion(newpos[3])
+            extruded = self._track_extrusion(newpos[3])
         pos = list(newpos)
         for i, offset in enumerate(self.applied_offset):
             pos[i] -= offset
         self.next_transform.move(pos, speed)
+        # (only now: a move that is refused extrudes nothing)
+        self.finish_lock = max(0., self.finish_lock - extruded)
     def _track_extrusion(self, new_e):
         # A lock is only tight after the nozzle saw some extrusion.  If a
         # retraction comes first then extrude (and retract) ahead of it -
-        # the nozzle could fall off otherwise.
+        # the nozzle could fall off otherwise.  Returns what the move
+        # extrudes.
         delta_e = new_e - self.toolhead.get_position()[3]
         if delta_e >= 0.:
-            self.finish_lock = max(0., self.finish_lock - delta_e)
-            return
+            return delta_e
         dist = self.finish_lock
         self.finish_lock = 0.
         self._enable_lock_motor()
         self._lock_move(dist, self.lock_speed)
         self._lock_move(-dist, self.lock_speed)
+        return 0.
 
     # Stored state
     def _read_state(self):

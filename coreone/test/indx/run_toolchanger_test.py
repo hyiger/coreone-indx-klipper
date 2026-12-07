@@ -404,6 +404,8 @@ class Tests:
         api.gcode_ok("T1", 60.)
         api.gcode_ok("G92 E0")
         start = machine.e_position()
+        # An extrusion that is refused tightens nothing
+        self.gcode_error("G1 E60 F1800", "Extrude only move too long")
         # A retraction right after a pick would open the lock
         api.gcode_ok("G1 E-1 F1800")
         api.gcode_ok("M400")
