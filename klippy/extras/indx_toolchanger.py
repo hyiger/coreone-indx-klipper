@@ -163,8 +163,8 @@ class IndxToolchanger:
         self.gcode.register_command("P0", self.cmd_P0, desc=self.cmd_P0_help)
         self.gcode.register_command("M1984", self.cmd_M1984,
                                     desc=self.cmd_INDX_PARK_NOZZLE_help)
-        for cmd in ["INDX_SET_TOOL", "INDX_PARK_NOZZLE",
-                    "INDX_TOOLCHANGER_STATUS",
+        for cmd in ["INDX_SET_TOOL", "INDX_PARK_NOZZLE", "INDX_PICK_TOOL",
+                    "SET_INDX_TOOL_TEMPERATURE", "INDX_TOOLCHANGER_STATUS",
                     "SET_INDX_TOOL_OFFSET", "INDX_DOCK_CALIBRATE",
                     "INDX_DOCK_ACCEPT", "INDX_DOCK_ABORT"]:
             self.gcode.register_command(
@@ -414,6 +414,19 @@ class IndxToolchanger:
         temp = gcmd.get_float('S', 0.)
         tool = self._map_tool(gcmd.get_int('T', None, minval=0,
                                            maxval=self.tool_count - 1))
+        self._set_target(gcmd, tool, temp, wait)
+    def cmd_M109(self, gcmd):
+        self.cmd_M104(gcmd, wait=True)
+    cmd_SET_INDX_TOOL_TEMPERATURE_help = (
+        "Set the temperature of a tool of the printer")
+    def cmd_SET_INDX_TOOL_TEMPERATURE(self, gcmd):
+        # Unlike M104, this is not for the tool of a g-code file: no
+        # tool mapping
+        temp = gcmd.get_float('TARGET', 0.)
+        tool = gcmd.get_int('TOOL', None, minval=0,
+                            maxval=self.tool_count - 1)
+        self._set_target(gcmd, tool, temp, False)
+    def _set_target(self, gcmd, tool, temp, wait):
         if tool is None:
             tool = self.tool
         if tool is None or tool != self.tool:
@@ -432,8 +445,6 @@ class IndxToolchanger:
             return
         self._set_heater(temp, wait)
         self.targets[tool] = temp
-    def cmd_M109(self, gcmd):
-        self.cmd_M104(gcmd, wait=True)
 
     # Motion helpers
     def _move(self, x=None, y=None, z=None, speed=None):
@@ -676,6 +687,12 @@ class IndxToolchanger:
     def cmd_T(self, gcmd, tool):
         self._change_tool(self._map_tool(tool),
                           **self._get_change_params(gcmd))
+    cmd_INDX_PICK_TOOL_help = "Pick a tool of the printer with the INDX head"
+    def cmd_INDX_PICK_TOOL(self, gcmd):
+        # Unlike T<n>, this is not for the tool of a g-code file: no tool
+        # mapping
+        tool = gcmd.get_int('TOOL', minval=0, maxval=self.tool_count - 1)
+        self._change_tool(tool, **self._get_change_params(gcmd))
     cmd_P0_help = "Park the tool that is in the INDX head"
     def cmd_P0(self, gcmd):
         self._change_tool(None, **self._get_change_params(gcmd))

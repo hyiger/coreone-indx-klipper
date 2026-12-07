@@ -721,10 +721,23 @@ class Tests:
         api.gcode_ok("M104 T0 S200")
         wait_for(lambda: sim.target == 200, 1., "the target of g-code T0")
         check(self.changer()['targets'][7] == 200., "targets")
-        api.gcode_ok("M104 S0")
         # A tool serves one g-code tool: nothing is behind T7 now
         self.gcode_error("T7", "not mapped")
         self.gcode_error("M104 T7 S200", "not mapped")
+        # The commands of the menu name the tools of the printer, whatever
+        # the mapping is
+        api.gcode_ok("SET_INDX_TOOL_TEMPERATURE TOOL=0 TARGET=190")
+        check(self.changer()['targets'][0] == 190. and sim.target == 200,
+              "the target of tool 0 of the printer")
+        api.gcode_ok("SET_INDX_TOOL_TEMPERATURE TOOL=0 TARGET=0")
+        api.gcode_ok("SET_INDX_TOOL_TEMPERATURE TOOL=7 TARGET=0")
+        wait_for(lambda: sim.target == 0, 1., "the target of tool 7")
+        check(self.changer()['targets'] == [0.] * 8, "targets")
+        self.gcode_error("INDX_PICK_TOOL", "TOOL")
+        self.gcode_error("INDX_PICK_TOOL TOOL=8", "TOOL")
+        api.gcode_ok("INDX_PICK_TOOL TOOL=0", 90.)
+        check(machine.head_nozzle == 0 and self.changer()['tool'] == 0,
+              "tool 0 of the printer is picked")
         status = api.query("indx_tool_mapping")
         check(status['enabled']
               and status['gcode_to_tool'] == [7, 1, 2, 3, 4, 5, 6, -1],
@@ -736,12 +749,14 @@ class Tests:
               and "Enabled: 1" in out, "M863: %s" % (out,))
         self.gcode_error("M863 M P8 L0", "P")
         api.gcode_ok("M863 E0")
-        api.gcode_ok("T0", 90.)
-        check(machine.head_nozzle == 0, "a mapping that was disabled")
-        api.gcode_ok("M863 R")
+        api.gcode_ok("M104 T7 S150")
+        check(self.changer()['targets'][7] == 150.,
+              "a mapping that was disabled")
+        api.gcode_ok("M104 T7 S0")
+        # Joined spools: 0, then 1, then 7. The mapping that is switched
+        # off is still stored (T0 is tool 7), and must not count in a join.
         check(api.query("indx_tool_mapping")['gcode_to_tool']
-              == list(range(8)), "reset")
-        # Joined spools: 0, then 1, then 7
+              == [7, 1, 2, 3, 4, 5, 6, -1], "the stored mapping")
         api.gcode_ok("M864 J A0 B1")
         api.gcode_ok("M864 J A0 B7")
         self.gcode_error("M864 J A7 B0", "Invalid join")
@@ -796,6 +811,9 @@ class Tests:
         self.check_clean()
         api.gcode_ok("M864 R")
         api.gcode_ok("M863 R")
+        status = api.query("indx_tool_mapping")
+        check(not status['enabled']
+              and status['gcode_to_tool'] == list(range(8)), "reset")
         api.gcode_ok("M104 S0")
         api.gcode_ok("M83")
         api.gcode_ok("SET_INDX_TOOL_OFFSET TOOL=1 X=0 Y=0 Z=0")

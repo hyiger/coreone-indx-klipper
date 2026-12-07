@@ -215,6 +215,11 @@ class IndxToolMapping:
         # Know that the change can be made before anything is changed
         changer._get_dock(old_tool)
         changer._get_dock(new_tool)
+        if not self.mapper.is_enabled():
+            # A mapping that is switched off does not count: the g-code
+            # names the tools of the printer. The join switches the
+            # mapping on, and that must change this one tool only.
+            self.mapper.reset()
         gcode_tool = self.mapper.to_gcode(old_tool)
         if gcode_tool is None:
             return False

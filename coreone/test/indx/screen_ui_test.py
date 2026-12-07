@@ -230,10 +230,16 @@ class FakeGCode:
         printer = self.printer
         changer = printer.objects['indx_toolchanger']
         name = gcmd.name
-        if re.match(r"T[0-7]$", name) or name == "P0":
-            tool = None if name == "P0" else int(name[1:])
-            check(tool is None or tool < changer.tool_count,
-                  "no tool is picked that the printer does not have")
+        if name in ("INDX_PICK_TOOL", "P0"):
+            # Not T<n>: the menu names the tools of the printer, and T<n>
+            # is the tool of a g-code file (M863)
+            tool = None
+            if name == "INDX_PICK_TOOL":
+                check(list(gcmd.params) == ['TOOL'],
+                      "INDX_PICK_TOOL parameters")
+                tool = gcmd.get_int('TOOL')
+                check(0 <= tool < changer.tool_count,
+                      "no tool is picked that the printer does not have")
             if changer.calibrating is not None:
                 raise gcmd.error("Dock %d is being calibrated"
                                  % (changer.calibrating,))
@@ -245,14 +251,24 @@ class FakeGCode:
                     raise gcmd.error("Dock %d has not been calibrated"
                                      % (t,))
             printer.set_tool(tool)
-        elif name == "M104":
-            temp = gcmd.get_float('S', 0.)
-            tool = gcmd.get_int('T', changer.tool)
+        elif name in ("M104", "SET_INDX_TOOL_TEMPERATURE"):
+            if name == "M104":
+                # The stock menus: the nozzle in the head. A tool is never
+                # named with M104, which is for the tools of a g-code file
+                check(list(gcmd.params) == ['S'], "M104 parameters")
+                temp = gcmd.get_float('S')
+                tool = changer.tool
+            else:
+                check(sorted(gcmd.params) == ['TARGET', 'TOOL'],
+                      "SET_INDX_TOOL_TEMPERATURE parameters")
+                temp = gcmd.get_float('TARGET')
+                tool = gcmd.get_int('TOOL')
+                check(0 <= tool < changer.tool_count,
+                      "a temperature is for a tool there is")
             if tool is None:
                 if temp:
                     raise gcmd.error("There is no nozzle in the INDX head")
                 return
-            check(tool < changer.tool_count, "M104 is for a tool there is")
             changer.targets[tool] = temp
             if tool == changer.tool:
                 printer.objects['extruder'].status['target'] = temp
@@ -924,7 +940,8 @@ def test_menu_tools(options):
     printer.menu_open(TOOLS_MENU)
     check(printer.menu_click("Park tool") == ["P0"] and changer.tool is None,
           "nothing to park")
-    check(printer.menu_click("Pick T1 PETG") == ["T1"] and changer.tool == 1,
+    check(printer.menu_click("Pick T1 PETG") == ["INDX_PICK_TOOL TOOL=1"]
+          and changer.tool == 1,
           "a tool is picked from the menu")
     rows = printer.menu_rows()
     check(rows[1:3] == ["Pick T0 PLA", "T1 PETG in head"]
@@ -949,7 +966,8 @@ def test_menu_tools(options):
     rows = printer.menu_rows()
     check(rows == [".."] + ["T%d:  0" % (i,) for i in range(8)]
           + ["All tools off"], "the temperatures (%r)" % (rows,))
-    check(printer.menu_edit("T2:  0", 215) == ["M104 T2 S215"]
+    check(printer.menu_edit("T2:  0", 215)
+          == ["SET_INDX_TOOL_TEMPERATURE TOOL=2 TARGET=215"]
           and changer.targets[2] == 215.
           and printer.objects['extruder'].status['target'] == 0.,
           "the target of a tool in its dock")
@@ -958,7 +976,8 @@ def test_menu_tools(options):
     printer.objects['extruder'].status['temperature'] = 150.
     check("T2:215 (150)" in printer.menu_rows(),
           "the temperature of the tool in the head")
-    check(printer.menu_edit("T2:215 (150)", -5) == ["M104 T2 S210"]
+    check(printer.menu_edit("T2:215 (150)", -5)
+          == ["SET_INDX_TOOL_TEMPERATURE TOOL=2 TARGET=210"]
           and printer.objects['extruder'].status['target'] == 210.,
           "the target of the tool in the head")
     item = printer.menu_select("T2:210 (150)")
@@ -975,7 +994,9 @@ def test_menu_tools(options):
     changer.targets[5] = 240.
     scripts = printer.menu_click("All tools off")
     check(len(scripts) == 1 and scripts[0].split()
-          == [w for i in range(8) for w in ("M104", "T%d" % (i,), "S0")]
+          == [w for i in range(8)
+              for w in ("SET_INDX_TOOL_TEMPERATURE", "TOOL=%d" % (i,),
+                        "TARGET=0")]
           and changer.targets == [0.] * 8
           and printer.objects['extruder'].status['target'] == 0.,
           "all tools off")
@@ -1181,19 +1202,17 @@ def test_menu_commands():
     # ran them all
     known = set()
     for name, pattern in (
-            ("extras/indx_toolchanger.py", r'"(INDX_[A-Z_]+|P0|M104)"'),
+            ("extras/indx_toolchanger.py", r'"((?:SET_)?INDX_[A-Z_]+|P0|M104)"'),
             ("extras/filaments.py", r'"(SET_FILAMENT)"'),
             ("configfile.py", r'"(SAVE_CONFIG)"')):
         with open(os.path.join(REPO_DIR, "klippy", name)) as f:
             source = f.read()
         known.update(re.findall(pattern, source))
-        if '"T%d" % (i,)' in source:
-            known.update(["T%d" % (i,) for i in range(8)])
     run = FakeGCode.commands_run
     check(run <= known, "the menu uses commands there are (%r)"
           % (sorted(run - known),))
-    want = set(["T1", "P0", "M104", "INDX_SET_TOOL", "INDX_PARK_NOZZLE",
-                "INDX_DOCK_CALIBRATE",
+    want = set(["INDX_PICK_TOOL", "P0", "M104", "SET_INDX_TOOL_TEMPERATURE",
+                "INDX_SET_TOOL", "INDX_PARK_NOZZLE", "INDX_DOCK_CALIBRATE",
                 "INDX_DOCK_ACCEPT", "INDX_DOCK_ABORT", "SET_FILAMENT",
                 "SAVE_CONFIG"])
     check(want <= run, "the tests run the commands of the menu (%r)"

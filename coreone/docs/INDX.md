@@ -318,6 +318,11 @@ a shorter `unlock_y_offset`; they are marked as provisional there and are not de
   `L0` no Z lift, `D0` do not return Z.
 - `P0` — park the tool, same parameters.
 - `M104` / `M109` with an optional `T<n>` — see above.
+- `INDX_PICK_TOOL TOOL=<n>` (with the parameters of `T`, as `S=1`, `L=0`, `D=0`) and
+  `SET_INDX_TOOL_TEMPERATURE TOOL=<n> [TARGET=<temperature>]` — the same as `T<n>` and
+  `M104 T<n>`, but always for tool *n* of the printer. `T` and `M104` are what a g-code file
+  says, and go through the [tool mapping](#tool-mapping-and-spool-join) if there is one; these two
+  are for menus and macros that name a dock.
 - `INDX_SET_TOOL TOOL=<n>` — tell which tool is in the head (`-1`: none). Checked against the
   nozzle sensor. **Nothing checks that it is the right one**; a wrong number parks the nozzle in
   a dock that may be occupied.
@@ -377,8 +382,8 @@ firmware does (`tool_mapper.cpp`, `spool_join.cpp`, `M863`, `M864`):
 
 - **Tool mapping.** The tool that the g-code asks for is taken from another dock: with tool 1
   mapped to dock 4, `T1` picks the nozzle of dock 4, and `M104 T1` / `M109 T1` set its target.
-  `P0`, `INDX_SET_TOOL`, the calibrations and everything else that names a dock or a nozzle are
-  not mapped.
+  `P0`, `INDX_SET_TOOL`, `INDX_PICK_TOOL`, `SET_INDX_TOOL_TEMPERATURE`, the menu of the screen,
+  the calibrations and everything else that names a dock or a nozzle are not mapped.
 - **Spool join.** Two tools carry the same filament. When the first one runs out, the print goes
   on with the second: the g-code tool of the first is mapped to the second (which switches the
   mapping on), the first is parked with its heater off, the second is picked with the target the
@@ -407,7 +412,8 @@ only waits for the temperature.
   g-code tool only: the one that had it before is left without a tool, and a `T` for it is an
   error until it gets one.
 - `M863 E<0|1>` — switch the mapping on or off. Off, every g-code tool is the tool of the same
-  number, and the table is kept.
+  number, and the table is kept — until a spool join: that one starts from no mapping when the
+  mapping is off, so that switching it on changes the joined tool only.
 - `M863 R` — back to no mapping, switched off. `M863` alone lists the mapping.
 - `M864 J A<tool> B<tool>` — when tool A runs out, B goes on. Joins form chains as in the
   firmware: with "0, then 1" set, `A0 B2` means "1, then 2". A tool takes over from one other
@@ -431,6 +437,9 @@ only waits for the temperature.
 - The mapping and the joins stay until `M863 R` / `M864 R` or a restart. The firmware sets them
   from its print dialog and resets them when the print ends; put the resets into the start or end
   g-code. A join that was made (`A0 B1`, and tool 0 ran out) stays in the table too.
+- A spool join while the mapping is switched off drops the table that was stored (`M863 E0`
+  keeps one). The firmware has no such case — its mapping is on whenever a print has one — and
+  using a table that the print does not use would leave the tool of the print without a tool.
 - The dialog of the firmware (which tool of the file is which dock, by filament type and color)
   is not there. `M863` / `M864` are what it would send.
 
@@ -438,7 +447,8 @@ only waits for the temperature.
 
 - A slicer that knows nothing of the mapping heats `T1` with `M104 T1` — which is mapped, so the
   right nozzle gets the target. A macro that works with `printer.indx_toolchanger.tool` sees the
-  tool of the printer, not the one of the g-code.
+  tool of the printer, not the one of the g-code, and must not hand that number to `T` or
+  `M104 T`: `INDX_PICK_TOOL` and `SET_INDX_TOOL_TEMPERATURE` take it.
 - The offsets, the filament (`[filaments]`) and the temperature model follow the tool of the
   printer, as they must.
 - The spool join moves Z only if Z is homed, and returns in X and Y before it goes down.
@@ -923,9 +933,9 @@ printer configuration like those of `menu.cfg`.
 
 | Line | Does |
 |---|---|
-| `Pick T0 PLA` … | `T<n>`. The tool in the head reads `T1 PETG in head`. |
+| `Pick T0 PLA` … | `INDX_PICK_TOOL TOOL=<n>`. The tool in the head reads `T1 PETG in head`. |
 | `Park T1` | `P0` |
-| `Tool temps` → `T0:215` … | The target of each tool (`M104 T<n>`); the tool in the head also shows its temperature. `All tools off`. |
+| `Tool temps` → `T0:215` … | The target of each tool (`SET_INDX_TOOL_TEMPERATURE TOOL=<n>`); the tool in the head also shows its temperature. `All tools off`. |
 | `Tool filaments` → `T0: PLA` … | Chooses the filament of a tool from the list of `[filaments]` (`SET_FILAMENT TOOL=<n>`); `---` clears it. Only with a `[filaments]` section. |
 | `Nozzle in head` → `It is T0` …, `Head is empty`, `Park in dock 0` | `INDX_SET_TOOL`, and `INDX_PARK_NOZZLE` with the dock that is dialed in — for a nozzle that is not known, see [Tool changing](#tool-changing) |
 | `Dock calibration` → `Dock 0: set` … | Starts the calibration of a dock. The line then reads `Accept dock 0`; push the head into the dock and click it. `Give up dock 0` ends it without a result, `Save & restart` (`SAVE_CONFIG`) keeps the positions. |
@@ -1064,7 +1074,8 @@ Everything below runs without a printer. See `coreone/test/indx/README.md`.
   the wall or purges somewhere else. Covered: every sequence and its way in and out, the offset
   of the tool, a flexible filament, the cleaning before a measurement with its temperatures
   (purged hot, wiped soft, cooled for probing), `INDX_CLEAN_TOOLS`, and what is refused.
-  Tool mapping and spool join: mapped `T` and `M104 T`, a tool without a mapping, a join in
+  Tool mapping and spool join: mapped `T` and `M104 T`, a tool without a mapping, the commands
+  of the menu (which are not mapped), a join with a mapping that is stored but switched off, in
   the middle of a move sequence — the old tool parked cold, the new one picked with its target,
   purged into the bin and back at the place and the extruder position of the print, with an
   `unload_gcode` — a second join down the chain, no join, and the resets.

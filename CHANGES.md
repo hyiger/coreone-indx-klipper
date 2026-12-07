@@ -1091,7 +1091,11 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   the old one is parked cold, the new one picked with its target, purged (in the nozzle cleaner, or by
   a `purge_gcode`) and returned to the position and the extruder position of the print. Unlike the
   firmware, nothing starts a join by itself (the per-tool filament sensors are not ported), there is no
-  unload procedure (`unload_gcode`), and mapping and joins stay until they are reset. Tests:
+  unload procedure (`unload_gcode`), and mapping and joins stay until they are reset. What names a
+  tool of the printer is not mapped: new `INDX_PICK_TOOL TOOL=` and `SET_INDX_TOOL_TEMPERATURE TOOL=
+  TARGET=` in `indx_toolchanger.py`, which the menu of the screen (`menu_indx.cfg`) now sends in
+  place of `T<n>` and `M104 T<n>`. A join while the mapping is switched off starts from no mapping,
+  not from the table that `M863 E0` keeps. Tests:
   `tool_mapping_test.py` (the tables), `prusa_join_xcheck` (20000 random operations through the
   functions cut out of Prusa's `spool_join.cpp` and through the port), `run_toolchanger_test.py` (mapped
   tool changes and a join on the simulated machine). — 2026-12-07
