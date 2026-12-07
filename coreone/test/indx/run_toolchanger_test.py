@@ -266,6 +266,20 @@ class Tests:
               "Z is at %.3f after a change without Z return"
               % (self.z_position(),))
         wait_for(lambda: sim.target == 215, 1., "the kept target of tool 0")
+        # What a web interface sends for the heater of the head is a
+        # target of the tool in the head as well
+        api.gcode_ok("SET_HEATER_TEMPERATURE HEATER=extruder TARGET=185")
+        wait_for(lambda: sim.target == 185, 1., "the target of the heater")
+        check(self.changer()['targets'][0] == 185., "the target of tool 0")
+        api.gcode_ok("T1", 60.)
+        check(sim.target == 0, "tool 1 is heated to %d" % (sim.target,))
+        api.gcode_ok("T0", 60.)
+        wait_for(lambda: sim.target == 185, 1., "the target of the heater"
+                 " is kept")
+        api.gcode_ok("SET_HEATER_TEMPERATURE HEATER=extruder")
+        wait_for(lambda: sim.target == 0, 1., "the heater is off")
+        check(self.changer()['targets'] == [0.] * 8, "targets")
+        api.gcode_ok("M104 S215")
         api.gcode_ok("P0", 60.)
         status = self.changer()
         check(status['tool'] == -1 and status['head_open']
@@ -274,6 +288,8 @@ class Tests:
               and machine.dock_nozzles == list(range(8)),
               "the nozzles are not back in their docks")
         self.gcode_error("M104 S200", "no nozzle")
+        self.gcode_error("SET_HEATER_TEMPERATURE HEATER=extruder TARGET=200",
+                         "no nozzle")
         api.gcode_ok("TURN_OFF_HEATERS")
         check(self.changer()['targets'] == [0.] * 8, "targets were kept")
         check(machine.lost_steps() == lost, "the motors lost steps")

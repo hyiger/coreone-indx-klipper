@@ -1083,6 +1083,11 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   the same with a known tool, and checks that a nozzle told to be another one is still reported as
   pushed into a nozzle; `screen_ui_test.py` covers the menu line. Unlike Prusa's firmware it needs a
   calibrated dock. — 2026-12-07
+- **INDX: `SET_HEATER_TEMPERATURE` sets the target of the tool in the head (host-side, NO reflash).**
+  `indx_toolchanger.py` takes over `SET_HEATER_TEMPERATURE HEATER=<the heater of the head>` (what the
+  web interfaces send; `heaters.py` is not changed) and handles it as `M104` without a tool. Before,
+  the heater followed it but the stored target of the tool did not, and the next park and pick
+  brought back the target of the last `M104`. — 2026-12-07
 - **INDX: tool mapping and spool join, ⚠ NOT RUN ON HARDWARE (host-side, NO reflash).** New
   `klippy/extras/indx_tool_mapping.py` (`[indx_tool_mapping]`), after `tool_mapper.cpp`,
   `spool_join.cpp`, `M863` and `M864` of Prusa's firmware: `M863` maps the tools that g-code names to

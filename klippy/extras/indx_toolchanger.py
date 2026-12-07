@@ -203,6 +203,10 @@ class IndxToolchanger:
             self.targets = [0.] * self.tool_count
             orig_turn_off(print_time)
         pheaters.turn_off_all_heaters = turn_off_all_heaters
+        # SET_HEATER_TEMPERATURE for the heater of the head (what the web
+        # interfaces send) is a target of the tool in the head, too
+        key, handlers = self.gcode.mux_commands["SET_HEATER_TEMPERATURE"]
+        handlers[self.heater.short_name] = self.cmd_SET_HEATER_TEMPERATURE
         gcode_move = self.printer.lookup_object('gcode_move')
         self.next_transform = gcode_move.set_move_transform(self, force=True)
         self._setup_probe_offset()
@@ -426,6 +430,8 @@ class IndxToolchanger:
         tool = gcmd.get_int('TOOL', None, minval=0,
                             maxval=self.tool_count - 1)
         self._set_target(gcmd, tool, temp, False)
+    def cmd_SET_HEATER_TEMPERATURE(self, gcmd):
+        self._set_target(gcmd, None, gcmd.get_float('TARGET', 0.), False)
     def _set_target(self, gcmd, tool, temp, wait):
         if tool is None:
             tool = self.tool

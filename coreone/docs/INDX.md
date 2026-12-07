@@ -241,6 +241,8 @@ checks in a row turns the heater off, clears the tool and pauses a running print
 **Temperatures** belong to tools. `M104`/`M109` with `T<n>` set the target of tool *n*; without `T`
 they mean the tool in the head. Only that one is heated — a parked nozzle is cold, and the target
 of a tool is applied when it is picked. `M109` for a parked tool does not wait.
+`SET_HEATER_TEMPERATURE HEATER=extruder`, which is what Mainsail and Fluidd send, is `M104`
+without a `T`: it sets the target of the tool in the head, and that target is kept with the tool.
 `TURN_OFF_HEATERS` clears all targets. Without a nozzle in the head the heater can not be turned
 on at all.
 
