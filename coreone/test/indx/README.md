@@ -4,7 +4,7 @@ Tests of the INDX tool head support (`coreone/docs/INDX.md`). They run on a PC; 
 printer or head involved, and passing them says nothing about the electrical side.
 
 ```bash
-coreone/test/indx/run_tests.sh --sim --prusa ~/src/Prusa-Firmware-Buddy
+coreone/test/indx/run_tests.sh --sim --emu --prusa ~/src/Prusa-Firmware-Buddy
 ```
 
 | File | What |
@@ -27,6 +27,11 @@ coreone/test/indx/run_tests.sh --sim --prusa ~/src/Prusa-Firmware-Buddy
 | `sensor_sim.py` | A simulated tool offset sensor on the CAN FD port of the Linux micro-controller (`src/linux/canfd_port.c`, device named by `CANFD_PORT_DEVICE`): bootloader and application as Cyphal nodes, the sample stream with a delay and a clock of its own |
 | `run_tool_offset_test.py` | Runs klippy and the micro-controller against the simulated machine (now with a bed, a load cell that feels it, nozzle offsets and a coil in `machine_sim.py`) and `sensor_sim.py`, and checks the tool offset sensor and the calibration |
 | `sim_tool_offset.cfg` | What that run adds to `sim_toolchanger.cfg` |
+| `cortexm_emu.py` | A Cortex-M machine for the firmware as it is built for the boards (the `unicorn` CPU emulator runs the code): virtual time counted in CPU cycles, the interrupt controller, the system timer, and a list of "problems" — things the hardware would not forgive |
+| `stm32_emu.py` | The peripherals of the STM32F427 and the STM32H503 as their registers behave, with what is wired to them: clocks, pins, USART with DMA and an RS-485 bus, FDCAN with its message RAM and a CAN bus (arbitration, acknowledge, error frames, error counters, bus off), the USB device with a host that enumerates it. Register names and addresses are read from the CMSIS headers in `lib/` |
+| `emu_host.py` | Klipper's host protocol, spoken to the emulated firmware in its virtual time |
+| `run_emu_test.py` | Runs the firmware of the xBuddy against `head_sim.py` on the emulated RS-485 bus, and the firmware of the extension board against `sensor_sim.py` and made-up traffic on the emulated CAN bus |
+| `prusa_hal_xcheck.py`, `prusa_hal_xcheck_h5.cpp`, `prusa_hal_xcheck_f4.c`, `prusa_hal_xcheck_start.c`, `prusa_hal_xcheck.ld` | Checks the models of `stm32_emu.py` with code that works on the real boards: the CAN FD driver and the clock setup of Prusa's firmware for the extension board, unchanged, and ST's HAL drivers for the USART and its DMA streams set up as Prusa's xBuddy firmware sets them up, both compiled from a Prusa-Firmware-Buddy checkout and run in the emulated chips. Compares the registers that the port's drivers set with what that code sets |
 
 The checks against Prusa's sources need `g++` with C++23 support. They were last run against
 Prusa-Firmware-Buddy `61ad4820` (2026-12). If it fails to *compile* against a newer checkout, Prusa has moved code
@@ -50,4 +55,83 @@ samples come late or go missing for some 10ms. That still happens now and then i
 homing that ends that way and says at its end how often it did; the calibration repeats such a
 tool by itself.
 
-What the simulation cannot cover is listed in `coreone/docs/INDX.md`.
+## The emulated boards (`--emu`)
+
+```bash
+coreone/test/indx/run_tests.sh --emu
+```
+
+The runs above use the Linux micro-controller: the head and the sensor are reached through
+`src/linux/puppybus.c` and `src/linux/canfd_port.c`, and the drivers that a printer uses
+(`src/stm32/puppybus.c`, `src/stm32/canfd_port.c`) are never executed. `--emu` executes them.
+It builds the two firmware images with `arm-none-eabi-gcc` — the extension board's exactly as
+`coreone/h5/.config-h503` makes it, the xBuddy's from `coreone/.config` with the console moved
+from USB to USART1, as there is no model of the F4's USB — and runs them, unchanged, in an
+emulated chip. Needs the python packages `unicorn` and `pyelftools`; without them or without the
+compiler it is skipped with a note.
+
+The chip is a model of registers, not of gates. What it is strict about:
+
+- **Clocks.** The firmware's own clock setup is followed through the RCC registers (PLL input and
+  VCO ranges, flash wait states, the voltage scale), and baud rates, bit timings and the 48MHz of
+  USB are worked out from what it set. A peripheral that is used without its clock is a problem.
+- **Pins.** A frame only leaves or arrives through pins that are in the right alternate function,
+  and through a transceiver that is enabled.
+- **Time.** Bytes and frames take the time they take on the wire. An RS-485 driver that is still
+  enabled when the other side starts to answer, or that is enabled on top of an answer, is a
+  problem. Overruns and bytes that arrive with nothing listening are counted, and the tests
+  want none.
+- **The rules of the registers**: FDCAN registers that may only be written in configuration mode,
+  a transmit buffer that is written while it is pending, a fifo element that is acknowledged out
+  of turn, a DMA stream that is set up while it is enabled, and so on.
+- **The stack.** The deepest stack use is reported and has to stay inside the stack.
+
+What the tests do with it: start-up and identification; the bus set-up as the host asks for it;
+blocking transfers (the flashing commands) and polling of a simulated head with load cell
+stream, heater refresh and stepper load at the same time; injected bus errors, a head that goes
+silent, shutdowns at two dozen points of a transfer. For the extension board: USB enumeration
+and hosts that poll at different paces; the bit timing against the one of Prusa's firmware;
+frames of every length in both directions with the arrival time checked; random traffic with
+destroyed frames; overflow; a bus with nobody on it; bus off and the way back; the transceiver
+pin; and the simulated tool offset sensor streaming samples.
+
+It found three faults in the port, all fixed (see `CHANGES.md`): after a shutdown in the middle of a
+transfer the "heater off" request went out on top of the head's answer; the CAN driver gave up
+frames with a register (`TXBCR`) that does not do that in the fifo mode it runs the controller
+in; and it never came back from "bus off" unless the host sent something.
+
+The models are written from the reference manuals and the CMSIS headers by the same reading
+that wrote the drivers: a register that is misunderstood the same way on both sides passes.
+With `--prusa`, `prusa_hal_xcheck.py` gives them a second opinion — code that is known to work
+on these boards has to work on the models too, without a complaint from them (it is compiled
+with `arm-none-eabi-g++`, which needs the C++ library for that compiler:
+`libstdc++-arm-none-eabi-newlib` on Debian and Ubuntu):
+
+- **STM32H503.** `hal_pub.cpp` and `hal_clock.cpp` of Prusa's firmware for the extension board
+  (on ST's HAL), compiled unchanged into a small program: clock setup, controller setup, frames
+  of every length there and back, a full Tx fifo, and reception announced by interrupt. Then the
+  registers of the controller and the pins are compared with what `src/stm32/canfd_port.c`
+  leaves: bit timing, frame format, filters, fifo mode.
+- **STM32F427.** ST's HAL drivers for the USART and the DMA streams, with the clock values,
+  pins, streams and modes of Prusa's xBuddy firmware (`core_init.cpp`, `hal_msp.cpp`), and its
+  handling of the direction pin and the receiver (`PuppyBus.cpp`): requests of 1 to 200 bytes
+  and their answers, received through a ring buffer. Then baud rate, frame format, streams and
+  pins are compared with what `src/stm32/puppybus.c` leaves.
+
+This found what was missing or wrong in the emulator itself (a controller could not join a CAN
+bus on which somebody was already sending; the Cortex-M4 had no bit-band region, which ST's
+clock code uses; DMA streams had no interrupts and no circular mode) and one difference in the
+port: Prusa's firmware switches the "protocol exception" handling of the CAN controller off,
+the port did not. It does now. Prusa's sources also say why the receiver of the xBuddy has to
+be off while the RS-485 transceiver drives the bus (some boards pull the receive pin down, and
+the receiver reads a break). The port's driver does that already; the bus model now insists on
+it.
+
+What is left: the cross-check covers what that code uses, which is not everything the port
+uses — the error counters, "bus off" and the reset of the fifos through configuration mode
+are only in the model as the documentation of the controller describes them. Analog matters —
+edges, levels, termination, the transceivers, oscillator tolerance, how long a real head or
+sensor takes to answer — are not there at all. The USB model was only ever checked by Klipper's
+own USB driver enumerating on it.
+
+What none of this can cover is listed in `coreone/docs/INDX.md`.

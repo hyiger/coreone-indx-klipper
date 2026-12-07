@@ -1,7 +1,7 @@
 #!/bin/bash
 # Run the tests of the INDX head support. None of them needs a printer.
 #
-#   run_tests.sh [--sim] [--prusa /path/to/Prusa-Firmware-Buddy]
+#   run_tests.sh [--sim] [--emu] [--prusa /path/to/Prusa-Firmware-Buddy]
 #
 #   (always)   unit tests of src/indx_proto.c and of the hotend model
 #   --prusa    check the protocol code, the hotend model, the tool offset
@@ -16,18 +16,28 @@
 #              calibration). Needs the python modules of klippy (see
 #              scripts/klippy-requirements.txt) and numpy; PYTHON selects
 #              the interpreter.
+#   --emu      build the firmware of the two boards and run it in a CPU
+#              emulator, against models of the STM32 peripherals that
+#              the bus drivers of the port use (USART with DMA and the
+#              RS-485 transceiver, FDCAN, USB). Needs arm-none-eabi-gcc
+#              and the python modules "unicorn" and "pyelftools"; skipped
+#              (with a note) without them. With --prusa the models are
+#              checked as well: drivers from the Prusa firmware sources
+#              that work on the real boards run in the same emulator.
 set -e
 
 TEST_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_DIR="$(cd "$TEST_DIR/../../.." && pwd)"
 PYTHON="${PYTHON:-python3}"
 RUN_SIM=0
+RUN_EMU=0
 PRUSA_DIR=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --sim) RUN_SIM=1 ;;
+        --emu) RUN_EMU=1 ;;
         --prusa) PRUSA_DIR="$2"; shift ;;
-        *) echo "usage: $0 [--sim] [--prusa DIR]" >&2; exit 1 ;;
+        *) echo "usage: $0 [--sim] [--emu] [--prusa DIR]" >&2; exit 1 ;;
     esac
     shift
 done
@@ -139,5 +149,45 @@ CFG
         --mcu "$SIM_DIR/out/klipper.elf" --gpio-sim "$SIM_DIR/gpio_sim.so" \
         --python "$PYTHON" --workdir "$LOG_DIR"
     rm -rf "$LOG_DIR"
+fi
+
+if [ "$RUN_EMU" = 1 ]; then
+    echo "=== firmware in the emulator"
+    if ! command -v arm-none-eabi-gcc > /dev/null; then
+        echo "SKIPPED run_emu_test.py: no arm-none-eabi-gcc"
+    elif ! "$PYTHON" -c "import unicorn, elftools" 2> /dev/null; then
+        echo "SKIPPED run_emu_test.py: no unicorn or elftools" \
+            "(pip install unicorn pyelftools)"
+    else
+        EMU_DIR="$WORK_DIR/emu"
+        mkdir -p "$EMU_DIR/f427" "$EMU_DIR/h503"
+        # The xBuddy firmware of the printer, but with its console on
+        # USART1 (there is no model of the USB controller of that chip)
+        grep -v -e "CONFIG_USBSERIAL" -e "CONFIG_STM32_USB_PA11_PA12" \
+            -e "CONFIG_STM32_SERIAL_USART1 " "$REPO_DIR/coreone/.config" \
+            > "$EMU_DIR/f427/.config"
+        printf '%s\n' "CONFIG_STM32_SERIAL_USART1=y" \
+            "CONFIG_SERIAL_BAUD=1000000" >> "$EMU_DIR/f427/.config"
+        # The firmware of the extension board as it is
+        cp "$REPO_DIR/coreone/h5/.config-h503" "$EMU_DIR/h503/.config"
+        for BOARD in f427 h503; do
+            make -C "$REPO_DIR" KCONFIG_CONFIG="$EMU_DIR/$BOARD/.config" \
+                OUT="$EMU_DIR/$BOARD/out/" olddefconfig > /dev/null
+            make -C "$REPO_DIR" KCONFIG_CONFIG="$EMU_DIR/$BOARD/.config" \
+                OUT="$EMU_DIR/$BOARD/out/" -j"$(nproc)" \
+                > "$EMU_DIR/$BOARD/build.log" 2>&1 \
+                || { tail -n 30 "$EMU_DIR/$BOARD/build.log"; exit 1; }
+        done
+        "$PYTHON" "$TEST_DIR/run_emu_test.py" \
+            --f427 "$EMU_DIR/f427/out/klipper.elf" \
+            --h503 "$EMU_DIR/h503/out/klipper.elf"
+        if [ -n "$PRUSA_DIR" ]; then
+            echo "=== the emulator against drivers that work on the boards"
+            "$PYTHON" "$TEST_DIR/prusa_hal_xcheck.py" "$PRUSA_DIR" \
+                --f427 "$EMU_DIR/f427/out/klipper.elf" \
+                --h503 "$EMU_DIR/h503/out/klipper.elf" \
+                --workdir "$EMU_DIR"
+        fi
+    fi
 fi
 echo "=== all passed"

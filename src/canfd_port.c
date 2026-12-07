@@ -48,6 +48,16 @@ canfd_port_note_lost(void)
 }
 
 void
+canfd_port_note_dropped(uint_fast8_t count)
+{
+    irqstatus_t flag = irq_save();
+    struct canfd_port *cp = canfd_port;
+    if (cp)
+        cp->tx_dropped += count;
+    irq_restore(flag);
+}
+
+void
 canfd_port_note_rx(uint32_t id, const void *data, uint_fast8_t len)
 {
     uint32_t clock = timer_read_time();
@@ -120,14 +130,14 @@ check_fd_length(uint_fast8_t len)
 void
 command_canfd_port_send(uint32_t *args)
 {
-    struct canfd_port *cp = oid_lookup(args[0], command_config_canfd_port);
+    oid_lookup(args[0], command_config_canfd_port);
     uint_fast8_t len = args[2];
     uint8_t *data = command_decode_ptr(args[3]);
     if (!check_fd_length(len))
         shutdown("Invalid canfd_port frame length");
     int ret = canfd_port_hw_send(args[1], data, len);
     if (ret < 0)
-        cp->tx_dropped++;
+        canfd_port_note_dropped(1);
 }
 DECL_COMMAND(command_canfd_port_send, "canfd_port_send oid=%c id=%u data=%*s");
 
@@ -137,10 +147,10 @@ command_query_canfd_port_status(uint32_t *args)
     uint8_t oid = args[0];
     struct canfd_port *cp = oid_lookup(oid, command_config_canfd_port);
     irq_disable();
-    uint32_t rx_lost = cp->rx_lost;
+    uint32_t rx_lost = cp->rx_lost, tx_dropped = cp->tx_dropped;
     irq_enable();
     sendf("canfd_port_status oid=%c rx_lost=%u tx_dropped=%u hw_status=%u"
-          , oid, rx_lost, cp->tx_dropped, canfd_port_hw_status());
+          , oid, rx_lost, tx_dropped, canfd_port_hw_status());
 }
 DECL_COMMAND(command_query_canfd_port_status,
              "query_canfd_port_status oid=%c");

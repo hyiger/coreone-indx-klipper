@@ -23,6 +23,11 @@ NOZZLE_OFFSETS = [(0.14, -0.10, 0.), (-0.16, 0.20, -0.12),
 NOMINAL_SENSOR = (257., 9.)
 XY_TOLERANCE = 0.035
 Z_TOLERANCE = 0.03
+# The motors of the simulated machine make steps of 0.04mm, which puts
+# the head up to 0.02mm from where it was sent, in X and in Y. Two
+# nozzles that are sent to the same place can be 0.04mm apart for that
+# alone; the rest is for the error of the offsets (checked on its own)
+PLACE_TOLERANCE = 0.04 + 0.015
 # How far a nozzle gets into the bed before the probe stops it
 PROBE_DEPTH = 0.06
 
@@ -368,7 +373,7 @@ class Tests(run_toolchanger_test.Tests):
             places.append(self.nozzle())
         for tool, place in zip(TOOLS, places):
             check(run_toolchanger_test.near(place[:2], places[0][:2],
-                                            XY_TOLERANCE)
+                                            PLACE_TOLERANCE)
                   and abs(place[2] - places[0][2]) < Z_TOLERANCE
                   and abs(place[2] - 1.5) < 0.08,
                   "nozzle %d is at %.3f, %.3f, %.3f - nozzle 0 at"

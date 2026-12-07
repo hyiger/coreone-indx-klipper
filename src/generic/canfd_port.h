@@ -26,5 +26,7 @@ uint32_t canfd_port_hw_status(void);
 void canfd_port_note_rx(uint32_t id, const void *data, uint_fast8_t len);
 // Note that a received frame was lost - may be called from irq context
 void canfd_port_note_lost(void);
+// Note that queued frames were not sent - may be called from irq context
+void canfd_port_note_dropped(uint_fast8_t count);
 
 #endif // canfd_port.h

@@ -399,6 +399,23 @@ against Prusa's libcanard and Prusa's generated message code.
 **The extension board needs new firmware** for this (`coreone/h5/` — the CAN FD port is in the
 build configurations there).
 
+What the port does with frames it cannot move, as `TOOL_OFFSET_SENSOR_STATUS` reports it:
+
+- Up to three frames wait in the controller to be sent. A frame that the host sends while three
+  are waiting is dropped. Frames that are still waiting 100ms after the last one was handed over
+  — nobody on the bus acknowledges, or the bus is disturbed — are dropped together. Both count in
+  `tx_dropped`.
+- After too many transmit errors the controller goes "bus off" and stops. The port restarts it
+  within those 100ms; from there the controller is back after the idle time that CAN demands
+  (some 11ms at 125kbit/s).
+- A received frame that finds the three places of the receive fifo taken is lost and counted in
+  `rx_lost`.
+- A received frame that does not fit into what the board has waiting for the USB host is lost
+  **without being counted**. That takes a burst of long frames faster than the host collects
+  them (in the emulator: 30 frames of 64 bytes back to back); the sample stream of the sensor is
+  one frame every 90ms or so. The sensor numbers its sample frames, and the capture notices a gap.
+- The host sends at most 48 bytes of data in a frame. Everything the sensor is told fits in that.
+
 ### Configuration
 
 ```ini
@@ -719,15 +736,54 @@ Everything below runs without a printer. See `coreone/test/indx/README.md`.
   A simulation is not a real-time system: a load cell probe that is aborted because samples
   came late is repeated by the test (and counted in its output), and the calibration repeats
   such a tool by itself (`tool_retries`).
+- `run_emu_test.py` (`run_tests.sh --emu`) — **the firmware of the two boards, as it is built for
+  them, in an emulated chip.** Everything above reaches the head and the sensor through drivers
+  of the Linux micro-controller; the drivers of the printer (`src/stm32/puppybus.c`: USART6 with
+  DMA and the RS-485 direction pin; `src/stm32/canfd_port.c`: FDCAN1) only run here. The ARM code
+  is executed instruction by instruction against models of the peripherals' registers
+  (`stm32_emu.py`), in a virtual time that follows the clock setup the firmware made. The
+  simulated head sits on a modeled RS-485 bus, the simulated sensor on a modeled CAN bus with
+  arbitration, acknowledge, error frames and error counters, and a modeled USB host enumerates
+  the extension board. The models complain about what hardware would not forgive: a bus driven
+  by two sides, a wrong baud rate or bit timing, a peripheral without clock or pins, registers
+  written when they must not be, an overrun, a stack that overflows. Covered for the xBuddy:
+  start-up; the bus as configured (230137 baud for the 230400 asked for); the blocking transfers
+  of the flashing commands; polling a head with load cell stream, heater refresh and 94000
+  steps per second of stepper load at the same time, with no sample lost; when the driver takes
+  and releases the bus around a request; bus errors, a silent head, and a shutdown at two dozen
+  points of a transfer. For the extension board: USB enumeration and hosts that poll at
+  different paces; the bit timing, which is register for register the one Prusa's firmware sets
+  on the same board; frames of every length both ways, with the noted arrival time within a
+  microsecond of the end of the frame; random traffic with destroyed frames; overflow; a bus
+  with nobody on it; bus off and the way back; the transceiver pin; and the sensor streaming
+  samples. The models are written from the reference manuals by the same reading that wrote the
+  drivers — see the notes on it below.
+- `prusa_hal_xcheck.py` — the second opinion on those models: **code that works on the real
+  boards, run in the same emulated chips.** For the extension board that is the CAN FD driver
+  and the clock setup of Prusa's own firmware for it (`hal_pub.cpp`, `hal_clock.cpp`, on ST's
+  HAL), compiled unchanged; for the xBuddy, ST's HAL drivers for the USART and its DMA streams
+  with the settings of Prusa's firmware. The models must carry their traffic and must find no
+  fault with them, and the registers that the drivers of this port leave behind are compared
+  with theirs (bit timing, frame format, filters and fifo mode of the CAN controller; baud
+  rate, frame format, DMA streams and channel of the USART; the pins).
 
 ## Not yet verified on hardware
 
-The simulated head is written from a reading of Prusa's sources. It cannot show any of this:
+The simulated head is written from a reading of Prusa's sources, and the emulated boards
+(`run_tests.sh --emu`) from a reading of ST's reference manuals, checked with drivers that are
+known to work on the boards as far as those drivers go (`prusa_hal_xcheck.py`). An error in a
+reading that the driver shares is not found. They cannot show any of this:
 
 - **RS-485 direction switching.** The driver releases the bus at "transmission complete" with no
-  extra delay, and starts transmitting 20µs after enabling the driver.
+  extra delay, and starts transmitting 20µs after enabling the driver. In the emulator the bus
+  is released within a microsecond of the last stop bit and nothing collides, a shutdown in
+  mid-transfer included. What the transceiver and the head make of those times is not modeled.
 - **USART6 DMA mapping** on the xBuddy (DMA2 stream 6 / stream 1, channel 5), shared with nothing
-  else in this fork as far as the sources show.
+  else in this fork as far as the sources show. Prusa's firmware uses the same streams and
+  channel for the same bus (`hal_msp.cpp`); the cross-check compares them.
+- **The xBuddy with its USB console.** The emulated xBuddy image talks to the host through
+  USART1, as there is no model of the F4's USB: the interrupt load of the real console is not
+  in those tests.
 - **The bus is shared with the extension board.** Its Klipper firmware must leave its RS-485
   transceiver in receive. The head is assumed to be wired to the same bus through that board.
 - **Head power and reset.** `mmu_power` on the extension board's I/O expander, and the polarity and
@@ -786,7 +842,12 @@ Of the tool offset calibration, nothing has seen a sensor:
 
 - **The CAN FD port of the extension board** (`src/stm32/canfd_port.c`): FDCAN1 on PB5/PB6 with
   the kernel clock from PLL1Q, 125kbit/s without bit rate switching, as read from Prusa's
-  sources for that board. It compiles. Whether a frame leaves or arrives is not known.
+  sources for that board. In the emulator the production image sets the same bit timing as
+  Prusa's firmware (and the same frame format, filters and fifo mode), and frames leave and
+  arrive on a modeled bus. Prusa's own driver for this controller works on the same model. What
+  that driver does not use — the error counters, "bus off", emptying the fifos through
+  configuration mode — is in the model as the documentation of the Bosch M_CAN core describes
+  it. On a real bus, whether a frame leaves or arrives is still not known.
 - **What switches the bus on.** Prusa's firmware drives PC15 of the extension board low at
   start-up ("enable"); the sources do not say what it enables. If the sensor stays `offline`,
   try `enable_pin: !extension:PC15` in `[tool_offset_sensor]`.

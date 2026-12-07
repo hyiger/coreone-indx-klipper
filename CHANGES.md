@@ -1014,6 +1014,41 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   without hardware: everything about the real sensor and bus (bit timing, bootloader behavior, signal
   level, whether the sensor needs a pin of the extension board to be powered) - see
   `coreone/docs/INDX.md`. — 2026-12-07
+- **INDX: the firmware of both boards run in an emulated chip, and the faults that this found
+  (⚠ still NOT RUN ON HARDWARE; the xBuddy and the extension board must be rebuilt and reflashed for the
+  fixes).** New test tooling in `coreone/test/indx/` (`run_tests.sh --emu`; needs `arm-none-eabi-gcc` and
+  the python packages `unicorn` and `pyelftools`): `cortexm_emu.py` executes the unchanged ARM image in a
+  virtual time counted in CPU cycles, with its own interrupt controller; `stm32_emu.py` models the
+  registers of the peripherals that the INDX drivers use - RCC with the clock tree, GPIO, USART with DMA
+  and an RS-485 bus for the STM32F427; RCC, FDCAN with its message RAM on a CAN bus (arbitration,
+  acknowledge, error frames, error counters, bus off) and the USB device with an enumerating host for the
+  STM32H503 - and reports what hardware would not forgive; `emu_host.py` speaks Klipper's host protocol
+  to the image; `run_emu_test.py` puts the simulated head and the simulated tool offset sensor on those
+  buses. This is the first time `src/stm32/puppybus.c` (non-blocking part) and `src/stm32/canfd_port.c`
+  are executed at all. Found and fixed: **(1)** `src/indx_head.c`: after a shutdown that hit a transfer
+  in flight, the "heater off" write was sent at once, on top of the head's answer - two drivers on the
+  bus, both frames destroyed, and the heater only off with a retry; the shutdown code now waits for the
+  answer or the response deadline, as the poller does. **(2)** `src/stm32/canfd_port.c` gave up frames by writing
+  `TXBCR`, which is not meant for the Tx fifo mode the controller runs in (it would have sent frames out
+  of order or not at all after a cancellation); frames that could not be sent are now dropped 100ms after
+  the last one was queued, by the fifo reset that comes with configuration mode, and a full fifo drops
+  the new frame only (`canfd_port_note_dropped()` in `src/canfd_port.c`; counted in `tx_dropped`).
+  **(3)** The same driver stayed "bus off" until the host sent a frame; it now restarts the controller
+  from the same timer. Known and left as it is: a received CAN frame that does not fit into the USB
+  transmit buffer of the extension board is dropped without being counted (documented). **The models
+  have a second opinion:** `prusa_hal_xcheck.py` (with `run_tests.sh --emu --prusa DIR`) compiles code
+  that works on the real boards from a Prusa-Firmware-Buddy checkout - the CAN FD driver and clock setup
+  of Prusa's extension board firmware (`hal_pub.cpp`, `hal_clock.cpp`), unchanged, and ST's HAL drivers
+  for the USART and its DMA streams with the settings of Prusa's xBuddy firmware - and runs it in the
+  same emulated chips, where it has to work without a complaint from the models; then it compares the
+  registers that the port's drivers set with what that code sets. That showed gaps in the emulator
+  (joining a busy CAN bus, the bit-band region of the Cortex-M4, DMA interrupts and circular mode) and
+  **(4)** one difference in the port: `src/stm32/canfd_port.c` now switches the protocol exception
+  handling of the controller off (`CCCR.PXHD`), as Prusa's firmware does. Also: the check of
+  `run_tool_offset_test.py` that every nozzle reaches the same place allowed less than what the 0.04mm
+  steps of the simulated motors can put between two nozzles, and failed once in a while; it now allows
+  for the steps. What the cross-check does not reach (error counters, "bus off", analog matters, the
+  USB model) is listed in `coreone/docs/INDX.md` and `coreone/test/indx/README.md`. — 2026-12-07
 
 ## Printing / SD card
 - **Paused-job SD guard** — loading a new print file over a **paused** job is now refused on both

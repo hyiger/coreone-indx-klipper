@@ -354,6 +354,17 @@ indx_head_shutdown(void)
     uint8_t oid;
     struct indx_head *ih;
     foreach_oid(oid, ih, command_config_indx_head) {
+        uint32_t now = timer_read_time(), next_poll = now;
+        if (ih->state == IS_WAIT) {
+            // The head may be answering (or about to): a request sent
+            // on top of that would be lost - wait as indx_head_poll()
+            const uint8_t *rx;
+            uint_fast8_t len = puppybus_xfer_read(&rx);
+            int ret = indx_resp_check(rx, len, ih->addr, ih->func);
+            if (ret != INDX_RESP_OK && ret != INDX_RESP_EXCEPTION
+                && timer_is_before(now, ih->deadline))
+                next_poll = ih->deadline;
+        }
         puppybus_xfer_end();
         ih->state = IS_IDLE;
         memset(&ih->config[INDX_CFG_TARGET * 2], 0, 2);
@@ -365,13 +376,12 @@ indx_head_shutdown(void)
             indx_head_hard_off(ih);
             continue;
         }
-        uint32_t now = timer_read_time();
         if (!(flags & IF_SAFE)) {
             ih->safe_acked = 0;
             ih->safe_deadline = now + timer_from_us(SAFE_TIMEOUT_US);
         }
         ih->flags = (flags & IF_HAS_RESET) | IF_ACTIVE | IF_SAFE;
-        ih->next_poll = now;
+        ih->next_poll = next_poll;
         ih->timer.waketime = now + ih->tick_ticks;
         sched_add_timer(&ih->timer);
     }
