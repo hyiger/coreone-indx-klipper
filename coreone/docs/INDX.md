@@ -248,8 +248,10 @@ on at all.
 
 **Tool offsets** (`tool<n>_offset`: where nozzle *n* is relative to where the tool head is taken
 to be) are applied as a move transform, so they do not touch `SET_GCODE_OFFSET`. After a change
-the head returns to where the g-code position was, with the new offset. Only the differences
-between the tools matter; the [calibration](#tool-offset-calibration) measures them.
+the head returns to where the g-code position was, with the new offset — as far as the axes go:
+at the end of an axis (right after homing, for one) the new nozzle may not reach the place of the
+last one, and the head then stops at the limit, as it does in Prusa's firmware. Only the
+differences between the tools matter; the [calibration](#tool-offset-calibration) measures them.
 
 With a nozzle that is its own Z probe (`[load_cell_probe]`), homing Z and every probe result take
 the Z offset of the tool in the head into account: the bed is where *the nozzle* touched it. A

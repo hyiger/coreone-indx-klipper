@@ -1089,6 +1089,13 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   the loaded mesh (`ZMesh.set_mesh_offsets()`, what `BED_MESH_OFFSET` sets), on a tool change, on a
   changed offset and when a mesh is loaded (it wraps `set_mesh()` of the `bed_mesh` object;
   `bed_mesh.py` is not changed). — 2026-12-07
+- **INDX: a tool change at the end of an axis no longer fails (host-side, NO reflash).** The head
+  returns to where the new nozzle is at the place of the last one. With tool offsets that can be
+  past the end of an axis — after `G28 X Y`, when the head stands at both endstops, or when a tool
+  change homes X and Y itself — and the change then ended with "Move out of range" after the pick.
+  `indx_toolchanger.py` now limits the return position to the range of the axes, as
+  `apply_motion_limits()` does in `final_tool_change_moves()` of Prusa's `toolchanger_indx.cpp`
+  (tested at a corner of the simulated machine). — 2026-12-07
 - **INDX: `SET_HEATER_TEMPERATURE` sets the target of the tool in the head (host-side, NO reflash).**
   `indx_toolchanger.py` takes over `SET_HEATER_TEMPERATURE HEATER=<the heater of the head>` (what the
   web interfaces send; `heaters.py` is not changed) and handles it as `M104` without a tool. Before,

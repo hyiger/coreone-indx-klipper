@@ -444,6 +444,19 @@ class Tests:
         check(abs(self.z_position() - 5.2) < 0.02,
               "Z is at %.3f with another offset" % (self.z_position(),))
         api.gcode_ok("BED_MESH_CLEAR")
+        # At the end of an axis the next nozzle may not reach the place
+        # of the last one: the head goes as far as it can
+        api.gcode_ok("SET_INDX_TOOL_OFFSET TOOL=0 X=0.5")
+        for tool, start, head, pos in (
+                (1, "X262.5 Y207.7", (262., 207.7), (262., 207.7, 5.)),
+                (0, "Y208", (261.5, 208.), (262., 207.7, 5.))):
+            api.gcode_ok("G1 %s Z5 F18000" % (start,))
+            api.gcode_ok("T%d" % (tool,), 60.)
+            self.check_head_at(head, "in the corner with tool %d" % (tool,))
+            gcode_pos = api.query("gcode_move")['gcode_position']
+            check(near(gcode_pos[:3], pos, 0.001),
+                  "g-code position %s in the corner with tool %d"
+                  % (gcode_pos, tool))
         api.gcode_ok("SET_INDX_TOOL_OFFSET TOOL=0 X=0 Y=0 Z=0")
         api.gcode_ok("G1 X100 Y100 Z5 F18000")
         api.gcode_ok("M400")

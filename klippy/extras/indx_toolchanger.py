@@ -683,10 +683,14 @@ class IndxToolchanger:
                 new_offset = self.offsets[new_tool]
             end_pos = [s + old - new for s, old, new
                        in zip(start_pos, self.applied_offset, new_offset)]
+            # ... as far as the axes go
+            kin_status = self.toolhead.get_kinematics().get_status(
+                self.reactor.monotonic())
+            end_pos = [min(max(pos, low), high) for pos, low, high
+                       in zip(end_pos, kin_status['axis_minimum'],
+                              kin_status['axis_maximum'])]
             z_homed = 'z' in self._homed_axes()
             if z_homed:
-                kin_status = self.toolhead.get_kinematics().get_status(
-                    self.reactor.monotonic())
                 lift_z = max(start_pos[2], end_pos[2])
                 if lift:
                     lift_z += self.z_hop
