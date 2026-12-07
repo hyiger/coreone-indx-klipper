@@ -236,7 +236,8 @@ longer homed (the motors lost steps). If nothing stops it, the nozzle is taken f
 dock and parked there. With all other docks occupied, only the right dock can be free.
 
 While a tool is selected the head is checked every five seconds; a nozzle that is gone for two
-checks in a row turns the heater off, clears the tool and pauses a running print.
+checks in a row turns the heater off, clears the tool and pauses a running print (a print from
+a file of `[virtual_sdcard]`, with `[pause_resume]` configured).
 
 **Temperatures** belong to tools. `M104`/`M109` with `T<n>` set the target of tool *n*; without `T`
 they mean the tool in the head. Only that one is heated — a parked nozzle is cold, and the target
@@ -1071,7 +1072,8 @@ Everything below runs without a printer. See `coreone/test/indx/README.md`.
   parking with return moves, per-tool targets, offsets, the first retraction after a pick, failed
   picks and parks with their retries, restarts with a known, an unknown and a missing nozzle, an
   unknown nozzle sent to an occupied dock (the head has to stop at the nozzle in it, within a
-  millimeter, and back out) and to its own, and a lost nozzle. That the simulation notices a
+  millimeter, and back out) and to its own, and a nozzle that is lost while a file is printed
+  (the print has to pause). That the simulation notices a
   nozzle that is pushed on is checked too, with a nozzle that is told to be another one. The model of the mechanics is a guess from Prusa's sequences: these tests check
   the logic, not the numbers. The hotend model runs along: the compensation that arrives at the
   head and what the head makes of it, the filament of a tool, the extrusion speed as taken from

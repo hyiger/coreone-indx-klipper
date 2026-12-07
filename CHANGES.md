@@ -1089,6 +1089,12 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   the loaded mesh (`ZMesh.set_mesh_offsets()`, what `BED_MESH_OFFSET` sets), on a tool change, on a
   changed offset and when a mesh is loaded (it wraps `set_mesh()` of the `bed_mesh` object;
   `bed_mesh.py` is not changed). — 2026-12-07
+- **INDX: a nozzle lost during a print no longer blocks g-code (host-side, NO reflash).** The check
+  for a lost nozzle paused a running print with `run_script("PAUSE")` while it held the mutex of the
+  g-code dispatcher, which that call takes again: the handler waited for itself, the print was not
+  paused and no further command ran. It now pauses with `run_script_from_command()`. The simulated
+  machine got `[virtual_sdcard]` and `[pause_resume]`, and the test loses its nozzle while a file is
+  printed. — 2026-12-07
 - **INDX: a tool change at the end of an axis no longer fails (host-side, NO reflash).** The head
   returns to where the new nozzle is at the place of the last one. With tool offsets that can be
   past the end of an axis — after `G28 X Y`, when the head stands at both endstops, or when a tool

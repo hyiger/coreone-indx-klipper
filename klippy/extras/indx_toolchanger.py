@@ -436,7 +436,8 @@ class IndxToolchanger:
             if (pause_resume is not None and print_stats is not None
                 and print_stats.get_status(eventtime)['state'] == "printing"):
                 try:
-                    self.gcode.run_script("PAUSE")
+                    # (the mutex of g-code is held here)
+                    self.gcode.run_script_from_command("PAUSE")
                 except self.printer.command_error as e:
                     logging.exception("%s: pause", self.name)
 

@@ -69,10 +69,14 @@ class Tests:
         if not mcu_args:
             print("no real-time priority for the micro-controller - it may"
                   " stop with 'Stepper too far in past' on a busy machine")
+        self.gcode_dir = os.path.join(workdir, "gcodes")
+        if not os.path.isdir(self.gcode_dir):
+            os.mkdir(self.gcode_dir)
         self.session = session_class(
             args, workdir, bus_path, cfg_name="sim_toolchanger.cfg",
             cfg_values={"STATE_FILE": self.state_file,
                         "BED_TEMP_FILE": self.bed_file,
+                        "GCODE_DIR": self.gcode_dir,
                         "VARS_FILE": os.path.join(workdir, "variables.cfg")},
             mcu_env=dict(mcu_env, LD_PRELOAD=args.gpio_sim,
                          GPIO_SIM_STATE=gpio_state), mcu_args=mcu_args)
@@ -1116,6 +1120,12 @@ class Tests:
         check(self.changer()['tool'] == 1, "no tool")
         api.gcode_ok("M104 S200")
         wait_for(lambda: sim.target == 200, 1., "the target")
+        # ... while a file is printed
+        print_state = lambda: api.query("print_stats")['state']
+        with open(os.path.join(self.gcode_dir, "lost.gcode"), "w") as f:
+            f.write("G4 P250\n" * 240)
+        api.gcode_ok("SDCARD_PRINT_FILE FILENAME=lost.gcode")
+        wait_for(lambda: print_state() == "printing", 2., "the print")
         pos = api.output_pos()
         machine.remove_nozzle()
         wait_for(lambda: sim.target == 0, 15., "the heater to be turned off")
@@ -1123,6 +1133,11 @@ class Tests:
         check("lost its nozzle" in api.output_since(pos), "no report")
         check(self.changer()['notice'] == "The head lost the nozzle of T1",
               "no notice for a screen")
+        # The print is paused, and g-code is taken as before
+        wait_for(lambda: print_state() == "paused", 2., "the print to pause")
+        self.gcode_error("M104 S200", "no nozzle", 10.)
+        api.gcode_ok("CANCEL_PRINT", 10.)
+        check(print_state() == "cancelled", "print %s" % (print_state(),))
         self.gcode_error("M104 S200", "no nozzle")
         check(self.stored_state()['tool'] is None, "stored state")
 
