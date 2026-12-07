@@ -133,7 +133,7 @@ def test_nozzle():
     test, heater = nozzle_test()
     pass_time = took = run(test, heater)
     check(test.result == hs.PASSED, "nozzle: %s" % (test.message,))
-    check(heater.targets == [290., 0.] and not heater.engaged
+    check(heater.targets == [0., 290., 0.] and not heater.engaged
           and heater.log == ["engage", "disengage"], "log %s" % (heater.log,))
     check("290C after" in test.message and "2.10A" in test.message
           and 10. < took < 30., "message '%s' after %.1fs"
@@ -142,13 +142,21 @@ def test_nozzle():
     test, heater = nozzle_test(temp=200.)
     heater.trip = "ignored"
     events = {5.: lambda: check(test.stage == "cooldown" and heater.cooling
-                                and not heater.engaged and not heater.targets,
+                                and not heater.engaged
+                                and heater.targets == [0.],
                                 "the cooldown"),
               6.: lambda: setattr(heater, 'trip', None)}
     run(test, heater, events)
     check(test.result == hs.PASSED, "hot nozzle: %s" % (test.message,))
     check(heater.log == ["cooling 1", "cooling 0", "engage", "disengage"]
-          and heater.targets == [290., 0.], "log %s" % (heater.log,))
+          and heater.targets == [0., 290., 0.], "log %s" % (heater.log,))
+    # ... and so is one that is being heated: the test turns it off
+    test, heater = nozzle_test(temp=200.)
+    heater.target = 220.
+    took = run(test, heater)
+    check(test.result == hs.PASSED and took < 200.
+          and heater.targets == [0., 290., 0.],
+          "a nozzle that is heated: %s after %.0fs" % (test.message, took))
     # ... but not for ever
     test, heater = nozzle_test(temp=200.)
     heater.loss = 0.
@@ -234,7 +242,7 @@ def test_bed():
     test, heater = bed_test()
     took = run(test, heater)
     check(test.result == hs.PASSED, "bed: %s" % (test.message,))
-    check(heater.targets == [110., 0.] and not heater.full_power
+    check(heater.targets == [0., 110., 0.] and not heater.full_power
           and heater.log == ["full power 1", "full power 0"],
           "log %s" % (heater.log,))
     check("C after 60s at full power" in test.message
@@ -243,10 +251,17 @@ def test_bed():
     test, heater = bed_test(temp=45.)
     heater.loss = 0.02
     events = {5.: lambda: check(test.stage == "cooldown"
-                                and not heater.targets, "the cooldown"),
+                                and heater.targets == [0.], "the cooldown"),
               30.: lambda: setattr(heater, 'loss', 0.002)}
     run(test, heater, events)
     check(test.result == hs.PASSED, "warm bed: %s" % (test.message,))
+    # ... and so is one that is being heated: the test turns it off
+    test, heater = bed_test(temp=45.)
+    heater.target = 60.
+    took = run(test, heater)
+    check(test.result == hs.PASSED and took < 600.
+          and heater.targets == [0., 110., 0.],
+          "a bed that is heated: %s after %.0fs" % (test.message, took))
     # Too little or too much heat in the time
     test, heater = bed_test(rate=0.12)
     run(test, heater)

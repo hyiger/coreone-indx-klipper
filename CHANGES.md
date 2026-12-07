@@ -1129,8 +1129,8 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   heated to 290°C and judged by the current of its coil (a nozzle that does not sit right takes
   little), by how it heats and by the hotend model, whose runaway check becomes the verdict of the
   test instead of a shutdown (`set_runaway_handler` in `indx_hotend_model.py`); the bed gets full
-  power for a minute and must end in a temperature window. A hot heater cools down first, and the
-  nozzle is not heated if the heatbreak fan does not turn in the head's self-test mode
+  power for a minute and must end in a temperature window. A hot heater is turned off and cools down
+  first, and the nozzle is not heated if the heatbreak fan does not turn in the head's self-test mode
   (`set_selftest_mode` in `indx_head.py`, a config bit that was always sent as 0). The test has a
   heating watch of its own (Prusa's `heater_watch.cpp`) so that a dead heater is a result before
   Klipper's `verify_heater` makes it a shutdown; thermal faults of the head and `verify_heater` itself

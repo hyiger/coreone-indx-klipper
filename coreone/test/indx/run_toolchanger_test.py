@@ -918,14 +918,17 @@ class Tests:
         # (it got all the way up; it is cooling by now, and the reading
         # that was at 290C is not the temperature of the nozzle)
         check(sim.temp > 265., "the nozzle is at %.0f" % (sim.temp,))
-        # The test itself.  The nozzle is hot: it is cooled down first,
-        # with the fans.  The bed is heated with all its power.
+        # The test itself.  The nozzle is hot, and it is being heated:
+        # it is turned off and cooled down first, with the fans.  The bed
+        # is heated with all its power.
+        api.gcode_ok("M104 S220")
+        wait_for(lambda: sim.target == 220, 1., "the target of the nozzle")
         self.bed_rate = 2.
         pos = api.output_pos()
         err, targets, configs = self.run_selftest()
         out = api.output_since(pos)
         check(err is None, "the self-test failed: %s" % (err,))
-        check(targets == [0, 290, 0], "targets %s" % (targets,))
+        check(targets == [220, 0, 290, 0], "targets %s" % (targets,))
         check(configs == [(0, 0), (1, 0), (1, 255), (1, 0), (0, 0)],
               "head %s" % (configs,))
         check(self.bed_powers == [0., 0.8, 0.], "the power of the bed: %s"

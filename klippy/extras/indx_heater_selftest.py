@@ -80,7 +80,7 @@ class HeaterTest:
         self.begin_temp = None
         self.stage_start = self.heat_start = 0.
         self.last_temp = None
-        self.torn_down = False
+        self.started = self.torn_down = False
     def running(self):
         return self.stage != "done"
     def finish(self, result, message):
@@ -108,6 +108,11 @@ class HeaterTest:
     def step(self, now):
         if self.stage == "done":
             return
+        if not self.started:
+            # It is the test that heats from here on: a heater that was
+            # left on would never cool down to where the test starts
+            self.started = True
+            self.io.set_target(0.)
         self.last_temp = temp = self.io.get_temp()
         if self.stage in ("preheat", "heat") and not self.check(now):
             return

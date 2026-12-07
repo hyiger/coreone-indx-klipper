@@ -846,9 +846,9 @@ heater, the sensor and the model of the two agree — before a print finds out.
 - **The bed** gets full power for `bed_heat_time`. After that its temperature must be between
   `bed_heat_min_temp` and `bed_heat_max_temp`: below, the heater is weak or the sensor is not on
   the bed; above, the same the other way around.
-- Both run at the same time. A heater that is hotter than its `..._start_temp` cools down first
-  (the nozzle with both fans) to `..._undercool_temp`; a test never starts on a hot heater,
-  where it would say nothing.
+- Both run at the same time. A test turns its heater off when it starts, whatever target it
+  had. A heater that is hotter than its `..._start_temp` cools down first (the nozzle with both
+  fans) to `..._undercool_temp`; a test never starts on a hot heater, where it would say nothing.
 - The heatbreak fan is checked first, for three seconds in the self-test mode of the head. The
   nozzle is not heated to 290°C behind a fan that does not turn.
 
