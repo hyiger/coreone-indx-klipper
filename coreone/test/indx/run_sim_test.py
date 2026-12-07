@@ -411,6 +411,8 @@ class Tests:
             return (x, -g, 0.25 * g if pushed else 0.)
         sim.accel_func = accel
         made_before = sim.accel_made
+        # (from here on: the first batches count as well)
+        sim.max_fifo_gap = 0.
         client = ApiClient(self.session.api_path)
         batches = client.subscribe(
             "indx_accelerometer/dump_indx_accelerometer",
@@ -418,7 +420,6 @@ class Tests:
         wait_for(lambda: len(batches) > 10, 5., "accelerometer data")
         est = api.query("toolhead")["estimated_print_time"]
         push[0] = time.monotonic()
-        sim.max_fifo_gap = 0.
         time.sleep(3.)
         # One fifo read is lost: klippy must notice
         late = sim.max_fifo_gap > 0.009
