@@ -36,7 +36,10 @@ class SensorSim:
     # boot: "auto" (the bootloader starts the application after a
     # moment), "wait" (it waits to be told to), "none" (there is no
     # application) or "app" (no bootloader at all)
-    def __init__(self, link_path, signal=None, boot="auto", seed=1):
+    # clock_lag: how far the clock that samples are taken by is behind
+    # time.monotonic() (seconds) - see machine_sim.py
+    def __init__(self, link_path, signal=None, boot="auto", seed=1,
+                 clock_lag=None):
         self.master_fd, slave_fd = pty.openpty()
         tty.setraw(slave_fd)
         self.slave_fd = slave_fd
@@ -44,6 +47,7 @@ class SensorSim:
             os.unlink(link_path)
         os.symlink(os.ttyname(slave_fd), link_path)
         self.signal = signal or (lambda now: 0x400000)
+        self.clock_lag = clock_lag or (lambda: 0.)
         self.boot = boot
         self.rnd = random.Random(seed)
         self.unique_id = bytes(bytearray(
@@ -172,7 +176,9 @@ class SensorSim:
                 self._flush_samples()
                 self.channels = channels
                 self.sequence = self.sample_count = 0
-                self.next_sample = now if True in channels else None
+                self.next_sample = None
+                if True in channels:
+                    self.next_sample = now - self.clock_lag()
             self.first_config = True
             self._respond(transfer, b'')
     # Samples
@@ -244,9 +250,11 @@ class SensorSim:
             self._send_message(cy.TOS_SUBJECT_STATUS, cy.tos_encode_status(
                 self.faults, False, measuring and self.channels[0],
                 measuring and self.channels[1], False, self.sensor_errors))
-        while self.next_sample is not None and now >= self.next_sample:
+        sample_now = now - self.clock_lag()
+        while (self.next_sample is not None
+               and sample_now >= self.next_sample):
             self.max_sample_delay = max(self.max_sample_delay,
-                                        now - self.next_sample)
+                                        sample_now - self.next_sample)
             self._take_sample(now)
             self.next_sample += SAMPLE_PERIOD_US * 1e-6 * self.clock_scale
     def _next_time(self, now):
@@ -256,7 +264,7 @@ class SensorSim:
         if self.in_app:
             times.append(self.next_status)
             if self.next_sample is not None:
-                times.append(self.next_sample)
+                times.append(self.next_sample + self.clock_lag())
         elif self.boot_time is not None:
             times.append(max(self.boot_time, now + 0.001))
         return min(times)

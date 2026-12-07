@@ -85,11 +85,13 @@ class Tests(run_toolchanger_test.Tests):
         machine = self.machine
         machine.nozzle_offsets = (NOZZLE_OFFSETS + [(0., 0., 0.)] * 8)[:8]
         self.sim.force_func = machine.nozzle_force
-        self.sensor = sensor_sim.SensorSim(link, signal=machine.coil_signal)
+        self.sensor = sensor_sim.SensorSim(link, signal=machine.coil_signal,
+                                           clock_lag=machine.clock_lag)
         self.sensor.start()
         self.log_pos = 0
         self.home_height = 0.
         self.home_error = [0., 0.]
+        self.calibration_home_error = [0., 0.]
         self.errors = {}
         self.late_probes = 0
         self.late_gap = self.probe_gap = 0.
@@ -192,16 +194,21 @@ class Tests(run_toolchanger_test.Tests):
 
     # Homing puts the head where klippy believes it to be, give or
     # take a step: what is left is seen by every nozzle alike, as if
-    # the sensor were somewhere else
+    # the sensor were somewhere else. (Compared is where klippy has
+    # the motors, which is up to half a step from where it sent the
+    # head.)
     def home(self):
         api = self.session.api
         api.gcode_ok("G28 X Y", 60.)
         api.gcode_ok("G1 X100 Y100 F12000")
         api.gcode_ok("M400")
         time.sleep(0.05)
-        believed = api.query("toolhead")['position']
-        self.home_error = [real - b for real, b in
-                           zip(self.machine.position(), believed)]
+        err, out = self.run_script("GET_POSITION")
+        m = re.search(r"kinematic: X:([-0-9.]+) Y:([-0-9.]+)", out)
+        check(err is None and m is not None,
+              "GET_POSITION: %s\n%s" % (err, out))
+        self.home_error = [real - float(believed) for real, believed in
+                           zip(self.machine.position(), m.groups())]
         check(max([abs(e) for e in self.home_error]) < 0.05,
               "after homing the head is off by %.3f, %.3f"
               % tuple(self.home_error))
@@ -212,7 +219,8 @@ class Tests(run_toolchanger_test.Tests):
     # CPU). A command that ends that way is run again, and counted - but
     # only if the simulated head was kept waiting during it: a probe
     # that gives up while the head was asked for its samples in time is
-    # a failure.
+    # a failure. (A calibration measures a tool again by itself after
+    # such an end, once: it is run again when that was not enough.)
     def run_probing(self, func):
         for attempt in range(3):
             self.sim.max_fifo_gap = 0.
@@ -226,10 +234,22 @@ class Tests(run_toolchanger_test.Tests):
             self.late_probes += 1
             self.late_gap = max(self.late_gap, gap)
         return err, out
+    # For what a test does while a command runs: wait for something
+    # that the command leads to, but not for longer than it runs
+    def wait_while_running(self, cond, ended):
+        while not cond():
+            if ended.wait(0.05):
+                return False
+        return True
     def home_z(self):
         api = self.session.api
-        api.gcode_ok("G1 X100 Y100 F12000")
-        err, out = self.run_probing(lambda: (api.gcode("G28 Z", 60.), None))
+        def home_z():
+            # (homing that fails turns the motors off)
+            if 'x' not in api.query("toolhead")['homed_axes']:
+                self.home()
+            api.gcode_ok("G1 X100 Y100 F12000")
+            return api.gcode("G28 Z", 60.), None
+        err, out = self.run_probing(home_z)
         if err is not None:
             raise TestFailure("'G28 Z' failed: %s" % (err,))
     def test_homing(self):
@@ -355,7 +375,9 @@ class Tests(run_toolchanger_test.Tests):
             check(abs(z - (expected[2] - true[0][2])) < Z_TOLERANCE,
                   "tool %d: Z offset %.3f, the nozzle is at %.3f"
                   % (tool, z, expected[2] - true[0][2]))
-        # What the nozzles have in common was put down to the sensor
+        # What the nozzles have in common was put down to the sensor,
+        # and with it what homing was off by
+        self.calibration_home_error = list(self.home_error)
         position = self.offset_status()['sensor_position']
         expected = [real - a - e for real, a, e in
                     zip(machine_sim.SENSOR_POSITION, average,
@@ -375,14 +397,20 @@ class Tests(run_toolchanger_test.Tests):
             while not done.is_set():
                 fan_seen.append(api.query("fan")['speed'])
                 time.sleep(0.2)
-        thread = threading.Thread(target=watch_fan)
-        thread.start()
-        try:
-            err, out = self.run_script("INDX_TOOL_OFFSET_CALIBRATE"
+        def calibrate():
+            api.gcode_ok("T0", 60.)
+            api.gcode_ok("M109 S120", 60.)
+            del fan_seen[:]
+            done.clear()
+            thread = threading.Thread(target=watch_fan)
+            thread.start()
+            try:
+                return self.run_script("INDX_TOOL_OFFSET_CALIBRATE"
                                        " TOOLS=0,1,2", 600.)
-        finally:
-            done.set()
-            thread.join()
+            finally:
+                done.set()
+                thread.join()
+        err, out = self.run_probing(calibrate)
         check(err is None, "calibration failed: %s\n%s" % (err, out))
         check(max(fan_seen) == 1. and fan_seen[-1] == 0.,
               "fan speeds %s" % (sorted(set(fan_seen)),))
@@ -458,15 +486,20 @@ class Tests(run_toolchanger_test.Tests):
         self.home()
         self.home_z()
         # Measured from where the sensor is now known to be, a nozzle
-        # is where its offset says
+        # is where its offset says - but for what homing does: the head
+        # was homed again, and that can end a step from where it did
+        # when the sensor was found
         err, out = self.run_probing(
             lambda: self.run_script("INDX_TOOL_OFFSET_MEASURE"))
         check(err is None, "measuring failed: %s" % (err,))
         measured = self.parse_measured(out)
-        check(run_toolchanger_test.near(measured, offsets[2][:2],
-                                        XY_TOLERANCE),
-              "measured %.3f, %.3f - the offset is %s"
-              % (measured + (offsets[2],)))
+        moved = [now - before for now, before
+                 in zip(self.home_error, self.calibration_home_error)]
+        expected = [o + m for o, m in zip(offsets[2], moved)]
+        self.note_error("nozzle after a restart", measured, expected)
+        check(run_toolchanger_test.near(measured, expected, XY_TOLERANCE),
+              "measured %.3f, %.3f - the offset is %s, and homing moved by"
+              " %.3f, %.3f" % (measured + (offsets[2],) + tuple(moved)))
         self.check_clean()
 
     def test_outlier(self):
@@ -474,18 +507,28 @@ class Tests(run_toolchanger_test.Tests):
         # A nozzle that is not seated: all tools are measured again,
         # and by then it is fine
         good = list(machine.nozzle_offsets)
-        machine.nozzle_offsets[2] = (good[2][0] + 0.7,) + good[2][1:]
-        done = threading.Event()
-        pos = api.output_pos()
-        def reseat():
-            wait_for(lambda: "Measuring all tools again"
-                     in api.output_since(pos), 300., "the second pass")
-            machine.nozzle_offsets[2] = good[2]
-            done.set()
-        thread = threading.Thread(target=reseat)
-        thread.start()
-        err, out = self.run_script("G427", 600.)
-        thread.join()
+        done, ended = threading.Event(), threading.Event()
+        def calibrate():
+            api.gcode_ok("T2", 60.)
+            machine.nozzle_offsets[2] = (good[2][0] + 0.7,) + good[2][1:]
+            done.clear()
+            ended.clear()
+            pos = api.output_pos()
+            def reseat():
+                if self.wait_while_running(
+                        lambda: "Measuring all tools again"
+                        in api.output_since(pos), ended):
+                    machine.nozzle_offsets[2] = good[2]
+                    done.set()
+            thread = threading.Thread(target=reseat)
+            thread.start()
+            try:
+                return self.run_script("G427", 600.)
+            finally:
+                ended.set()
+                thread.join()
+                machine.nozzle_offsets[2] = good[2]
+        err, out = self.run_probing(calibrate)
         check(err is None and done.is_set(),
               "calibration failed: %s\n%s" % (err, out))
         check("Tool 2 is the furthest off" in out, "no outlier in: %s" % (out,))
@@ -497,10 +540,14 @@ class Tests(run_toolchanger_test.Tests):
         api = self.session.api
         # The nozzles are purged and wiped before they are measured, and
         # the bed is probed three times at each place
-        self.take_cleaner()
-        before = api.query("indx_nozzle_cleaner")['sequence_counts']
-        err, out = self.run_script("INDX_TOOL_OFFSET_CALIBRATE TOOLS=0,1"
+        before = {}
+        def calibrate():
+            api.gcode_ok("T2", 60.)
+            self.take_cleaner()
+            before.update(api.query("indx_nozzle_cleaner")['sequence_counts'])
+            return self.run_script("INDX_TOOL_OFFSET_CALIBRATE TOOLS=0,1"
                                    " CLEAN=1 SAMPLES=3", 900.)
+        err, out = self.run_probing(calibrate)
         check(err is None, "calibration failed: %s\n%s" % (err, out))
         counts = self.bed_probe_counts(out)
         check(len(counts) >= 2 and all([c % 3 == 0
@@ -531,19 +578,29 @@ class Tests(run_toolchanger_test.Tests):
         before = self.changer()['offsets']
         position = self.offset_status()['sensor_position']
         # The sensor goes away while the second tool is measured
-        pos = api.output_pos()
-        def unplug():
-            wait_for(lambda: "Tool 0: x=" in api.output_since(pos), 120.,
-                     "the first tool")
-            wait_for(lambda: sensor.config_log[-1] == (False, True), 60.,
-                     "the start of the sensor")
-            time.sleep(1.0)
-            sensor.silent = True
-        thread = threading.Thread(target=unplug)
-        thread.start()
-        err, out = self.run_script("INDX_TOOL_OFFSET_CALIBRATE TOOLS=0,1"
-                                   " Z=0", 600.)
-        thread.join()
+        ended = threading.Event()
+        def calibrate():
+            sensor.silent = False
+            self.wait_sensor("ready")
+            ended.clear()
+            pos = api.output_pos()
+            def unplug():
+                if (self.wait_while_running(
+                        lambda: "Tool 0: x=" in api.output_since(pos), ended)
+                    and self.wait_while_running(
+                        lambda: sensor.config_log[-1] == (False, True),
+                        ended)):
+                    time.sleep(1.0)
+                    sensor.silent = True
+            thread = threading.Thread(target=unplug)
+            thread.start()
+            try:
+                return self.run_script("INDX_TOOL_OFFSET_CALIBRATE"
+                                       " TOOLS=0,1 Z=0", 600.)
+            finally:
+                ended.set()
+                thread.join()
+        err, out = self.run_probing(calibrate)
         check(err is not None and "Tool 1:" in err
               and "does not answer" in err,
               "calibration without sensor: %s" % (err,))

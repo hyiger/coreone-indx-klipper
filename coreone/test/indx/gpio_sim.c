@@ -70,6 +70,9 @@ struct sim_state {
     int32_t dock_x2[MAX_DOCKS], dock_y2[MAX_DOCKS];
     // The clock: time that was not counted, and how often
     int32_t clock_lost_us, clock_lost_count;
+    // ... and how far it was behind when it was last read (the real
+    // time of that in microseconds, the lower 32 bits)
+    int32_t clock_lag_us, clock_read_us;
 };
 
 static struct sim_state *state;
@@ -316,6 +319,10 @@ clock_gettime(clockid_t clk, struct timespec *ts)
             state->clock_lost_us += late / 1000;
             state->clock_lost_count++;
         }
+    }
+    if (state) {
+        state->clock_lag_us = lost_ns / 1000;
+        state->clock_read_us = (uint32_t)(real / 1000);
     }
     did_sleep = 0;
     last_read_ns = now;

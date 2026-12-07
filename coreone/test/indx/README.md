@@ -48,6 +48,9 @@ simulator on its own for manual experiments.
 The tool changer run makes real steps in real time. Klipper's stepper code gives up when a step
 is late by more than a millisecond, which a process on a shared machine easily is; hence the clock
 in `gpio_sim.c`, and real-time priority for the micro-controller where the user may ask for it.
+That clock runs behind the real time after a wait and makes up for it afterwards; the simulated
+tool offset sensor, which is compared with the motion sample by sample, takes its samples by the
+same clock (`clock_lag()` of `machine_sim.py`).
 The state of the simulated machine is memory shared with the micro-controller; its file is put
 in `/dev/shm` where there is one (as a mapped file on a disk it made the micro-controller wait
 while the system wrote it out).

@@ -28,7 +28,12 @@ DOCK_X2 = DOCK_WINDOW2 + 1
 DOCK_Y2 = DOCK_X2 + MAX_DOCKS
 CLOCK_LOST_US = DOCK_Y2 + MAX_DOCKS
 CLOCK_LOST_COUNT = CLOCK_LOST_US + 1
-STATE_SIZE = (CLOCK_LOST_COUNT + 1) * 4
+CLOCK_LAG_US = CLOCK_LOST_COUNT + 1
+CLOCK_READ_US = CLOCK_LAG_US + 1
+STATE_SIZE = (CLOCK_READ_US + 1) * 4
+# Lost time is made up for by a clock that is fast by one part in this
+# many (as in gpio_sim.c)
+CLOCK_RECOVER_DIV = 20.
 
 # Lines (as in sim_toolchanger.cfg)
 LINE_A_ENABLE, LINE_B_ENABLE = 11, 12
@@ -194,6 +199,14 @@ class MachineSim:
     # Time the micro-controller's clock did not count (seconds, events)
     def clock_lost(self):
         return self.mem[CLOCK_LOST_US] * 1e-6, self.mem[CLOCK_LOST_COUNT]
+    # ... and how far it is behind the real time now (seconds): what is
+    # to keep time with the motion has to go by a clock that is as late
+    def clock_lag(self):
+        lag_us, read_us = self.mem[CLOCK_LAG_US], self.mem[CLOCK_READ_US]
+        since_us = (int(time.monotonic() * 1e6) - read_us) & 0xffffffff
+        if since_us >= 0x80000000:
+            since_us = 0
+        return max(0., lag_us - since_us / CLOCK_RECOVER_DIV) * 1e-6
     def motors_enabled(self):
         return bool(self.mem[OUT_LEVEL + LINE_A_ENABLE]
                     or self.mem[OUT_LEVEL + LINE_B_ENABLE])
