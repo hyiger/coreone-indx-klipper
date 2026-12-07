@@ -264,6 +264,16 @@ class FakeGCode:
                 raise gcmd.error("There is %s nozzle in the INDX head"
                                  % ("a" if printer.nozzle_in_head else "no",))
             printer.set_tool(tool if tool >= 0 else None)
+        elif name == "INDX_PARK_NOZZLE":
+            check(list(gcmd.params) == ['DOCK'], "INDX_PARK_NOZZLE"
+                  " parameters")
+            dock = gcmd.get_int('DOCK')
+            check(0 <= dock < changer.tool_count, "INDX_PARK_NOZZLE dock")
+            if not printer.nozzle_in_head:
+                raise gcmd.error("There is no nozzle in the INDX head")
+            if changer.docks[dock] is None:
+                raise gcmd.error("Dock %d has not been calibrated" % (dock,))
+            printer.set_tool(None)
         elif name == "INDX_DOCK_CALIBRATE":
             check(list(gcmd.params) == ['DOCK'], "INDX_DOCK_CALIBRATE"
                   " parameters")
@@ -895,7 +905,7 @@ def test_menu_structure():
     check([r for r in rows if r.startswith("Pick")]
           == ["Pick T0", "Pick T1", "Pick T2"], "three tools to pick")
     for name, count in (("Tool temps", 3 + 1), ("Tool filaments", 3),
-                        ("Nozzle in head", 3 + 1),
+                        ("Nozzle in head", 3 + 2),
                         ("Dock calibration", 3 + 2)):
         printer.menu_click(name)
         check(len(printer.menu_rows()) == count + 1,
@@ -1078,7 +1088,7 @@ def test_menu_nozzle():
     printer.menu_click("Nozzle in head")
     rows = printer.menu_rows()
     check(rows == ["..", "Head is empty"]
-          + ["It is T%d" % (i,) for i in range(8)],
+          + ["It is T%d" % (i,) for i in range(8)] + ["Park in dock 0"],
           "the nozzle menu (%r)" % (rows,))
     printer.menu_click("Head is empty")
     check(changer.unknown_nozzle, "a nozzle can not be told away")
@@ -1091,6 +1101,17 @@ def test_menu_nozzle():
     printer.menu_click("Nozzle in head")
     check(printer.menu_click("Head is empty") == ["INDX_SET_TOOL TOOL=-1"]
           and changer.tool is None, "the head is told to be empty")
+    # ... or parked into its dock, which the tool changer checks first
+    changer.unknown_nozzle = printer.nozzle_in_head = True
+    check(printer.menu_edit("Park in dock 0", 3)
+          == ["INDX_PARK_NOZZLE DOCK=3"]
+          and changer.tool is None and not changer.unknown_nozzle
+          and not printer.nozzle_in_head, "the nozzle is parked")
+    printer.menu.back()
+    printer.set_tool(6)
+    printer.menu_click("Nozzle in head")
+    check("Park in dock 6" in printer.menu_rows(),
+          "the dock of a tool that is known is offered")
     printer.menu.exit()
 
 def test_menu_docks(options):
@@ -1171,7 +1192,8 @@ def test_menu_commands():
     run = FakeGCode.commands_run
     check(run <= known, "the menu uses commands there are (%r)"
           % (sorted(run - known),))
-    want = set(["T1", "P0", "M104", "INDX_SET_TOOL", "INDX_DOCK_CALIBRATE",
+    want = set(["T1", "P0", "M104", "INDX_SET_TOOL", "INDX_PARK_NOZZLE",
+                "INDX_DOCK_CALIBRATE",
                 "INDX_DOCK_ACCEPT", "INDX_DOCK_ABORT", "SET_FILAMENT",
                 "SAVE_CONFIG"])
     check(want <= run, "the tests run the commands of the menu (%r)"

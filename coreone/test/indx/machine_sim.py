@@ -51,8 +51,11 @@ NOMINAL_DOCK_Y = -29.
 DOCK_STOP_DEPTH = 1.
 # A head this far in front of a dock is clear of everything
 DOCK_CLEAR = 20.
-# The lock follows the extruder motor up to here
+# The lock follows the extruder motor up to here. It is also where a
+# nozzle in the head meets one that is in the dock.
 LOCK_ZONE = 11.
+# How far motors may push against that before something breaks
+MAX_NOZZLE_CRUSH = 1.
 # The side play of a head in a dock, and what a nozzle needs
 LANE_TOLERANCE = 1.2
 SEAT_TOLERANCE = 0.3
@@ -97,6 +100,7 @@ class MachineSim:
         for i, (x, y) in enumerate(self.docks):
             mem[DOCK_X2 + i] = self._to_steps2(x)
             mem[DOCK_Y2 + i] = self._to_steps2(y - DOCK_STOP_DEPTH)
+        self.blocked_lost = None
         self._set_position(*start)
         mem[0] = SIM_MAGIC
         self.lock = threading.RLock()
@@ -200,6 +204,11 @@ class MachineSim:
         with self.lock:
             self.head_nozzle = None
             self._update_head()
+    # ... or take the nozzle out of a dock, or put one in
+    def set_dock_nozzle(self, dock, nozzle):
+        with self.lock:
+            self.dock_nozzles[dock] = nozzle
+            self._update_head()
     # ... or close the lock of an empty head
     def close_lock(self):
         with self.lock:
@@ -220,6 +229,13 @@ class MachineSim:
         self.violations.append("%s (head at %.2f, %.2f)" % (msg, x, y))
     def _update_head(self):
         self.head_sim.nozzle = self.head_nozzle is not None
+        # A nozzle in the head does not get past one in a dock
+        for i, (x, y) in enumerate(self.docks):
+            stop = y - DOCK_STOP_DEPTH
+            if (self.head_nozzle is not None
+                and self.dock_nozzles[i] is not None):
+                stop = y + LOCK_ZONE
+            self.mem[DOCK_Y2 + i] = self._to_steps2(stop)
     def _update(self):
         x, y = self.position()
         e = self.mem[STEPS_E]
@@ -243,10 +259,19 @@ class MachineSim:
         in_dock = dock is not None and depth < DOCK_CLEAR
         dock_nozzle = self.dock_nozzles[dock] if in_dock else None
         # Things that come in the way of a head that goes into a dock
-        if in_dock and last_depth >= LOCK_ZONE > depth:
-            if self.head_nozzle is not None and dock_nozzle is not None:
+        if (in_dock and self.head_nozzle is not None
+            and dock_nozzle is not None and depth <= LOCK_ZONE + 0.1):
+            # Motors that go on after the nozzles met lose steps
+            lost = self.mem[LOST_STEPS]
+            if self.blocked_lost is None:
+                self.blocked_lost = lost
+            elif (lost - self.blocked_lost
+                  > MAX_NOZZLE_CRUSH * 2. * XY_STEPS):
+                self.blocked_lost = lost
                 self._violation("a nozzle was pushed into dock %d, which"
                                 " holds one" % (dock,))
+        else:
+            self.blocked_lost = None
         if in_dock and last_depth >= LOCK_ZONE / 2. > depth:
             if (self.head_nozzle is None and dock_nozzle is not None
                 and self.lock_pos > LOCK_SLACK):

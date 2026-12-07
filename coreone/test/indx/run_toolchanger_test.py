@@ -476,6 +476,77 @@ class Tests:
         self.take_events()
         self.check_clean()
 
+    def test_park_nozzle(self):
+        api, machine = self.session.api, self.machine
+        # A nozzle that is not known (it is the one of dock 1)
+        status = self.restart_klippy({'tool': None, 'changing': True})
+        check(status['state'] == "unknown_nozzle", "state %s" % (status,))
+        api = self.session.api
+        self.gcode_error("INDX_PARK_NOZZLE", "tell the dock")
+        self.gcode_error("INDX_PARK_NOZZLE DOCK=3", "not calibrated")
+        # Dock 0 holds a nozzle: the head has to come to a stop at it
+        lost = machine.lost_steps()
+        self.gcode_error("INDX_PARK_NOZZLE DOCK=0", "Dock 0 is not free",
+                         90.)
+        self.check_clean()
+        check(machine.head_nozzle == 1
+              and machine.dock_nozzles == [0, None] + list(range(2, 8)),
+              "the nozzles after a dock that was not free")
+        status = self.changer()
+        check(status['state'] == "unknown_nozzle" and not status['busy'],
+              "state %s" % (status,))
+        homed = api.query("toolhead")['homed_axes']
+        check('x' not in homed and 'y' not in homed,
+              "X and Y are still homed after a stop (%s)" % (homed,))
+        # Homing lost steps too, a push into the dock would lose many
+        pushed = (machine.lost_steps() - lost) / (2. * 25.)
+        check(pushed < 3., "%.2fmm of steps were lost" % (pushed,))
+        x, y = self.changer()['docks'][0]
+        self.check_head_at((x, y + SAFE_Y_OFFSET + 25.),
+                           "after a dock that was not free", 1.)
+        # Its own dock is free
+        self.take_events()
+        api.gcode_ok("INDX_PARK_NOZZLE DOCK=1", 90.)
+        check(self.take_events() == ["parked in 1"], "park")
+        check(machine.head_nozzle is None
+              and machine.dock_nozzles == list(range(8)), "nozzles")
+        status = self.changer()
+        check(status['state'] == "ready" and status['tool'] == -1
+              and status['head_open'], "state %s" % (status,))
+        self.check_head_at(self.dock_front(1), "after parking")
+        self.gcode_error("INDX_PARK_NOZZLE DOCK=1", "no nozzle")
+        self.check_clean()
+        # A tool that is known goes the same way, with Prusa's command
+        api.gcode_ok("T0", 90.)
+        self.take_events()
+        api.gcode_ok("M1984", 90.)
+        check(self.take_events() == ["parked in 0"], "park of a known tool")
+        api.gcode_ok("T7", 90.)
+        self.gcode_error("M1984 T1", "Dock 1 is not free", 90.)
+        self.check_clean()
+        check(self.changer()['tool'] == 7, "the tool after a stop")
+        api.gcode_ok("M1984 T7", 90.)
+        check(machine.dock_nozzles == list(range(8)), "nozzles")
+        self.check_clean()
+        # What the check is for: a nozzle that is told to be another one
+        # is pushed into a nozzle
+        api.gcode_ok("T1", 90.)
+        self.restart_klippy({'tool': 0, 'changing': False})
+        api = self.session.api
+        api.gcode("P0", 240.)
+        violations = machine.take_violations()
+        check(any(["dock 0, which holds one" in v for v in violations]),
+              "a push into a nozzle went unnoticed (%s)" % (violations,))
+        # Back to tool 1 in the head
+        with machine.lock:
+            machine.dock_nozzles[1] = None
+        machine.insert_nozzle(1)
+        self.restart_klippy({'tool': 1, 'changing': False})
+        self.session.api.gcode_ok("G28 X Y", 60.)
+        check(self.changer()['tool'] == 1, "tool")
+        self.take_events()
+        self.check_clean()
+
     def test_hotend_model(self):
         api, sim = self.session.api, self.sim
         check(self.changer()['tool'] == 1, "no tool")
@@ -624,6 +695,7 @@ class Tests:
                 self.test_tool_change, self.test_screen,
                 self.test_fresh_lock,
                 self.test_offsets, self.test_retries, self.test_restart,
+                self.test_park_nozzle,
                 self.test_hotend_model, self.test_lost_tool,
                 self.test_runaway]
     def run(self):

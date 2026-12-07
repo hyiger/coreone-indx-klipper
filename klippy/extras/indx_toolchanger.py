@@ -26,6 +26,10 @@ LAST_DOCK = MAX_TOOLS - 1
 LAST_DOCK_HOME_CLEARANCE = 40.
 
 EPSILON = 0.05
+UNKNOWN_NOZZLE_HELP = (
+    "Use INDX_PARK_NOZZLE DOCK=<n> to park it into its dock (which is"
+    " checked to be free first), or INDX_SET_TOOL TOOL=<n> to tell which"
+    " one it is.")
 LOST_TOOL_CHECK_TIME = 5.
 LOST_TOOL_CHECK_COUNT = 2
 
@@ -98,6 +102,13 @@ class IndxToolchanger:
         self.park_retries = config.getint('park_retries', 2, minval=0)
         self.pickup_retries = config.getint('pickup_retries', 1, minval=0)
         self.home_if_needed = config.getboolean('home_if_needed', True)
+        # The check that a dock is free (a move into it that stops when
+        # the Y motors stall)
+        self.bump_speed = config.getfloat('bump_speed', None, above=0.)
+        self.bump_current = config.getfloat('bump_current', None, above=0.)
+        self.bump_tolerance = config.getfloat('bump_tolerance', 0.5,
+                                              above=0.)
+        self.bump_retreat = config.getfloat('bump_retreat', 25., minval=0.)
         # Dock calibration
         self.calibration_current = config.getfloat('calibration_current',
                                                    0.35, above=0.)
@@ -149,7 +160,10 @@ class IndxToolchanger:
                 "T%d" % (i,), (lambda gcmd, tool=i: self.cmd_T(gcmd, tool)),
                 desc=self.cmd_T_help)
         self.gcode.register_command("P0", self.cmd_P0, desc=self.cmd_P0_help)
-        for cmd in ["INDX_SET_TOOL", "INDX_TOOLCHANGER_STATUS",
+        self.gcode.register_command("M1984", self.cmd_M1984,
+                                    desc=self.cmd_INDX_PARK_NOZZLE_help)
+        for cmd in ["INDX_SET_TOOL", "INDX_PARK_NOZZLE",
+                    "INDX_TOOLCHANGER_STATUS",
                     "SET_INDX_TOOL_OFFSET", "INDX_DOCK_CALIBRATE",
                     "INDX_DOCK_ACCEPT", "INDX_DOCK_ABORT"]:
             self.gcode.register_command(
@@ -320,7 +334,7 @@ class IndxToolchanger:
             self.head.set_heater_inhibit(None)
             self.gcode.respond_info(
                 "The INDX head holds a nozzle, but it is not known which"
-                " one. Use INDX_SET_TOOL TOOL=<n> to tell.")
+                " one. " + UNKNOWN_NOZZLE_HELP)
             return
         if stored_tool is not None and not present:
             self.gcode.respond_info(
@@ -337,7 +351,7 @@ class IndxToolchanger:
         if self.unknown_nozzle:
             raise self.printer.command_error(
                 "The INDX head holds a nozzle, but it is not known which"
-                " one. Use INDX_SET_TOOL TOOL=<n> to tell.")
+                " one. " + UNKNOWN_NOZZLE_HELP)
     # What is in the head: (there is a nozzle, its tool if that is known)
     def get_held_tool(self):
         has_nozzle = self.verified and (self.tool is not None
@@ -503,9 +517,10 @@ class IndxToolchanger:
         self._set_currents(currents, self.lock_current)
         self._lock_move(-self.partial_unlock_distance,
                         self.partial_unlock_speed)
-    def _park_moves(self, dock):
-        self._goto_dock_front(dock)
-        self._move(y=dock[1], speed=self.dock_speed)
+    def _park_moves(self, dock, in_dock=False):
+        if not in_dock:
+            self._goto_dock_front(dock)
+            self._move(y=dock[1], speed=self.dock_speed)
         self._enable_lock_motor()
         currents = self._get_currents([self.e_stepper.get_name()])
         try:
@@ -551,7 +566,7 @@ class IndxToolchanger:
         self._move(y=dock[1] + self.safe_y_offset, speed=self.dock_speed)
 
     # Tool changes
-    def _park(self, tool):
+    def _park(self, tool, in_dock=False):
         dock = self._get_dock(tool)
         self.verified = False
         self._write_state(None, changing=True)
@@ -562,7 +577,7 @@ class IndxToolchanger:
                     "Tool %d is still in the INDX head - parking it again"
                     % (tool,))
                 self._rehome_xy(tool)
-            self._park_moves(dock)
+            self._park_moves(dock, in_dock and not attempt)
             if not self._nozzle_present(False):
                 break
         else:
@@ -671,6 +686,95 @@ class IndxToolchanger:
         self._set_tool(tool)
         if tool is not None:
             self.finish_lock = self.finish_lock_distance
+    # Find out if a dock is free: go into it with the nozzle that is in
+    # the head, and see if something stops the head on the way. Returns
+    # with the head in the dock if it is free, and in front of it with X
+    # and Y no longer homed if it is not.
+    def _bump_to_dock(self, tool, dock):
+        kin = self.toolhead.get_kinematics()
+        y_rail = kin.rails[1]
+        speed = self.bump_speed
+        if speed is None:
+            speed = y_rail.get_homing_info().speed
+        self._goto_dock_front(dock)
+        self.toolhead.wait_moves()
+        pos = self.toolhead.get_position()
+        currents = {}
+        if self.bump_current is not None:
+            currents = self._get_currents(
+                [s.get_name() for s in self.xy_steppers])
+        try:
+            self._set_currents(currents, self.bump_current)
+            hmove = homing.HomingMove(self.printer, y_rail.get_endstops())
+            # A move that comes to its end is the good case here
+            hmove.homing_move([pos[0], dock[1], pos[2], pos[3]], speed,
+                              probe_pos=True, check_triggered=False)
+        finally:
+            self._set_currents(currents)
+        # The position is the one the motors were stopped at
+        pos = self.toolhead.get_position()
+        if pos[1] <= dock[1] + self.bump_tolerance:
+            self._move(y=dock[1], speed=speed)
+            return True
+        logging.info("%s: the head was stopped %.3fmm in front of dock %d",
+                     self.name, pos[1] - dock[1], tool)
+        self._move(y=dock[1] + self.safe_y_offset + self.bump_retreat,
+                   speed=self.dock_speed)
+        if tool == LAST_DOCK:
+            self._move(x=pos[0] - LAST_DOCK_HOME_CLEARANCE,
+                       speed=self.travel_speed)
+        self.toolhead.wait_moves()
+        # The motors lost steps
+        kin.clear_homing_state("xy")
+        return False
+    cmd_INDX_PARK_NOZZLE_help = ("Park the nozzle that is in the INDX head"
+                                 " into a dock, if the dock is free")
+    def cmd_INDX_PARK_NOZZLE(self, gcmd):
+        tool = gcmd.get_int('DOCK', None, minval=0,
+                            maxval=self.tool_count - 1)
+        self._park_nozzle(gcmd, tool)
+    def cmd_M1984(self, gcmd):
+        # As in Prusa's firmware: T - the dock
+        tool = gcmd.get_int('T', None, minval=0, maxval=self.tool_count - 1)
+        self._park_nozzle(gcmd, tool)
+    def _park_nozzle(self, gcmd, tool):
+        if self.calibrating is not None:
+            raise gcmd.error("A dock is being calibrated")
+        self._verify_state()
+        if not self.get_held_tool()[0]:
+            raise gcmd.error("There is no nozzle in the INDX head")
+        if tool is None:
+            tool = self.tool
+        if tool is None:
+            raise gcmd.error(
+                "It is not known which nozzle the INDX head holds - tell"
+                " the dock to park it in (INDX_PARK_NOZZLE DOCK=<n>)")
+        dock = self._get_dock(tool)
+        self.toolhead.wait_moves()
+        self._ensure_xy_homed()
+        self.busy = True
+        try:
+            pos = self.toolhead.get_position()
+            if 'z' in self._homed_axes():
+                kin_status = self.toolhead.get_kinematics().get_status(
+                    self.reactor.monotonic())
+                lift_z = min(pos[2] + self.z_hop,
+                             kin_status['axis_maximum'][2])
+                if lift_z > pos[2]:
+                    self._move(z=lift_z, speed=self.z_hop_speed)
+            if not self._bump_to_dock(tool, dock):
+                raise gcmd.error(
+                    "Dock %d is not free: something stopped the INDX head"
+                    " on its way in. The nozzle is still in the head. X and"
+                    " Y have to be homed again." % (tool,))
+            # The nozzle is the one of this dock from now on
+            self._set_tool(tool)
+            self._park(tool, in_dock=True)
+            self.toolhead.wait_moves()
+        finally:
+            self.busy = False
+            self._reset_gcode_position()
+        gcmd.respond_info("The nozzle is in dock %d" % (tool,))
     cmd_INDX_TOOLCHANGER_STATUS_help = "Report the state of the INDX tools"
     def cmd_INDX_TOOLCHANGER_STATUS(self, gcmd):
         if not self.verified:

@@ -1069,6 +1069,20 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   load cell samples in shorter messages while the accelerometer stream is on. Also: the simulated head
   no longer fails a request that it finds queued behind others because its thread was kept waiting
   (it answers the last one and counts the event). — 2026-12-07
+- **INDX: park a nozzle that is not known, after a check that the dock is free, ⚠ NOT RUN ON HARDWARE
+  (host-side, NO reflash).** `INDX_PARK_NOZZLE [DOCK=<n>]` and `M1984 [T<n>]` in
+  `klippy/extras/indx_toolchanger.py`, after `bump_to_dock()` and `manual_tool_park()` of Prusa's
+  firmware: the head goes in front of the dock and into it as a homing move on the Y end stop (the stall
+  detection). A head that is stopped short of the dock backs out, X and Y lose their homing and the
+  command fails; one that gets in parks the nozzle as the tool of that dock. Options `bump_speed`,
+  `bump_current`, `bump_tolerance`, `bump_retreat`. The message about an unknown nozzle names the
+  command, and the menu of the screen has it (`Nozzle in head` → `Park in dock`). Tests: in
+  `machine_sim.py` a nozzle in a dock now stops a head that holds one (through the limit that
+  `gpio_sim.c` already had for the docks), and only motors that push on for more than a millimeter count
+  as a crash; `run_toolchanger_test.py` sends an unknown nozzle to an occupied dock and to its own, does
+  the same with a known tool, and checks that a nozzle told to be another one is still reported as
+  pushed into a nozzle; `screen_ui_test.py` covers the menu line. Unlike Prusa's firmware it needs a
+  calibrated dock. — 2026-12-07
 
 ## Printing / SD card
 - **Paused-job SD guard** — loading a new print file over a **paused** job is now refused on both

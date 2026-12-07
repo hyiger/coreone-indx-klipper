@@ -31,9 +31,9 @@ way Prusa's firmware does, and the head keeps running its **stock Prusa firmware
 
 ## What is not ported
 
-- **Parts of Prusa's tool changer.** Docking, picking, dock calibration and tool offset
-  calibration are ported (below). Not ported: the check that a dock is free before an unknown
-  nozzle is parked in it, tool mapping and spool join, the speed limits of stealth mode, anything
+- **Parts of Prusa's tool changer.** Docking, picking, dock calibration, tool offset calibration
+  and the check that a dock is free before an unknown nozzle is parked in it are ported (below).
+  Not ported: tool mapping and spool join, the speed limits of stealth mode, anything
   about the nozzle cleaner and waste bin (so nothing cleans a nozzle before it is measured), and
   the dialogs — an error here ends the command (and with it a print) with a message. The
   [screen](#screen) shows that message; it does not ask.
@@ -215,7 +215,16 @@ head reports:
 | tool *n* | nozzle | tool *n* |
 | tool *n* | no nozzle | no tool (reported) |
 | no tool | no nozzle | no tool |
-| no tool, or a change was under way | nozzle | **unknown nozzle** — tool changes are refused until `INDX_SET_TOOL TOOL=<n>` |
+| no tool, or a change was under way | nozzle | **unknown nozzle** — tool changes are refused until it is parked with `INDX_PARK_NOZZLE DOCK=<n>` or told with `INDX_SET_TOOL TOOL=<n>` |
+
+**A nozzle that is not known** is parked with `INDX_PARK_NOZZLE DOCK=<n>` (Prusa's `M1984`). The
+head only knows that it holds a nozzle, so the dock is checked first, the way Prusa's firmware
+does it: the head goes in front of the dock and then into it as a homing move — at the homing
+speed of Y, with the Y end stop (the stall detection of the motors) watched. A nozzle in the dock
+is in the way of the one in the head. If the head is stopped before it is all the way in, it backs
+out, the command fails with "Dock *n* is not free", the nozzle stays unknown and X and Y are no
+longer homed (the motors lost steps). If nothing stops it, the nozzle is taken for the one of that
+dock and parked there. With all other docks occupied, only the right dock can be free.
 
 While a tool is selected the head is checked every five seconds; a nozzle that is gone for two
 checks in a row turns the heater off, clears the tool and pauses a running print.
@@ -278,6 +287,11 @@ Y from -34.5; the docks are at Y -29).
 #park_retries: 2
 #pickup_retries: 1
 #home_if_needed: True
+#bump_speed:                # the check that a dock is free; default:
+#                           # homing_speed of stepper_y
+#bump_current:              # X/Y motor current for it; default: unchanged
+#bump_tolerance: 0.5        # a head stopped further from the dock was stopped
+#bump_retreat: 25.0         # behind safe_y_offset, after a dock was not free
 #calibration_current: 0.35  # X/Y motor current for the push into the dock
 #calibration_speed:         # default: homing_speed of stepper_y
 #calibration_backoff: 2.0
@@ -298,6 +312,9 @@ a shorter `unlock_y_offset`; they are marked as provisional there and are not de
 - `INDX_SET_TOOL TOOL=<n>` — tell which tool is in the head (`-1`: none). Checked against the
   nozzle sensor. **Nothing checks that it is the right one**; a wrong number parks the nozzle in
   a dock that may be occupied.
+- `INDX_PARK_NOZZLE [DOCK=<n>]`, or `M1984 [T<n>]` as in Prusa's firmware — park the nozzle that
+  is in the head into dock *n*, after a check that the dock is free (above). The nozzle is tool
+  *n* from then on. Without a dock: the one of the tool in the head, if that is known.
 - `SET_INDX_TOOL_OFFSET TOOL=<n> [X=] [Y=] [Z=]`, then `SAVE_CONFIG`. The
   [calibration](#tool-offset-calibration) does this by itself.
 - `INDX_TOOLCHANGER_STATUS`
@@ -338,6 +355,11 @@ follow Prusa's instructions for the mechanical side.
   nozzle sensor again before it does anything.
 - The sequences rely on X/Y not having lost steps since homing. Nothing verifies the position in
   front of a dock.
+- The check that a dock is free is a controlled collision of two nozzles, and only as gentle as
+  the stall detection is quick. It is not made before an ordinary tool change — there the file
+  says which dock is free. It needs a calibrated dock (Prusa's firmware also does it at the
+  expected position of a dock that is not calibrated), and it trusts the move: a stall that is
+  not detected reads as a free dock.
 
 ## Tool offset calibration
 
@@ -633,7 +655,7 @@ printer configuration like those of `menu.cfg`.
 | `Park T1` | `P0` |
 | `Tool temps` → `T0:215` … | The target of each tool (`M104 T<n>`); the tool in the head also shows its temperature. `All tools off`. |
 | `Tool filaments` → `T0: PLA` … | Chooses the filament of a tool from the list of `[filaments]` (`SET_FILAMENT TOOL=<n>`); `---` clears it. Only with a `[filaments]` section. |
-| `Nozzle in head` → `It is T0` …, `Head is empty` | `INDX_SET_TOOL` — for a nozzle that is not known, see [Tool changing](#tool-changing) |
+| `Nozzle in head` → `It is T0` …, `Head is empty`, `Park in dock 0` | `INDX_SET_TOOL`, and `INDX_PARK_NOZZLE` with the dock that is dialed in — for a nozzle that is not known, see [Tool changing](#tool-changing) |
 | `Dock calibration` → `Dock 0: set` … | Starts the calibration of a dock. The line then reads `Accept dock 0`; push the head into the dock and click it. `Give up dock 0` ends it without a result, `Save & restart` (`SAVE_CONFIG`) keeps the positions. |
 
 "Ex0" in the *Temperature* and *Filament* lists of `menu.cfg` becomes the nozzle that is in the
@@ -743,8 +765,10 @@ Everything below runs without a printer. See `coreone/test/indx/README.md`.
   onto a nozzle, a nozzle that is carried off with an open lock. Covered: dock calibration (and a
   head that was not put in, a dock that is out of place, `SAVE_CONFIG`), picking, changing and
   parking with return moves, per-tool targets, offsets, the first retraction after a pick, failed
-  picks and parks with their retries, restarts with a known, an unknown and a missing nozzle, and
-  a lost nozzle. The model of the mechanics is a guess from Prusa's sequences: these tests check
+  picks and parks with their retries, restarts with a known, an unknown and a missing nozzle, an
+  unknown nozzle sent to an occupied dock (the head has to stop at the nozzle in it, within a
+  millimeter, and back out) and to its own, and a lost nozzle. That the simulation notices a
+  nozzle that is pushed on is checked too, with a nozzle that is told to be another one. The model of the mechanics is a guess from Prusa's sequences: these tests check
   the logic, not the numbers. The hotend model runs along: the compensation that arrives at the
   head and what the head makes of it, the filament of a tool, the extrusion speed as taken from
   the simulated motor (and a retraction that is not counted), parking and picking, a nozzle that
@@ -867,6 +891,12 @@ Of the tool changer, nothing is verified but its logic:
   configuration working at `calibration_current` and `calibration_speed`, over a 12mm move. Prusa
   tunes its own stall detection for this move; here it is whatever the Y end stop is configured
   to be.
+- **The check that a dock is free**: that the stall detection of the Y end stop notices a nozzle
+  that meets another one, at the homing speed and over the 28.6mm of that move, before something
+  gives; where the two meet (the simulation assumes 11mm in front of the parking position); and
+  that a head with a nozzle goes into an empty dock without tripping it. Prusa's sources carry a
+  note that this move is yet to be tried on hardware with lower currents and speeds
+  (`bump_current`, `bump_speed`).
 - **Nozzle detection in and near a dock**, and how long the head needs for it.
 - Whether the head survives a heater that is switched on right after a pick, as Prusa's firmware
   does it.
