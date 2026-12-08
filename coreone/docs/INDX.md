@@ -264,17 +264,18 @@ at the end of an axis (right after homing, for one) the new nozzle may not reach
 last one, and the head then stops at the limit, as it does in Prusa's firmware. Only the
 differences between the tools matter; the [calibration](#tool-offset-calibration) measures them.
 
-With a nozzle that is its own Z probe (`[load_cell_probe]`), homing Z and every probe result take
-the Z offset of the tool in the head into account: the bed is where *the nozzle* touched it. A
-bed mesh or a Z home is therefore right whichever tool it was made with. (`PROBE_CALIBRATE`, if
+With a nozzle that is its own Z probe (`[load_cell_probe]`), the offset of the tool in the head is
+the offset of the probe. Homing Z and every probe result take its Z into account: the bed is where
+*the nozzle* touched it. Its X and Y are the X and Y offset of the probe: what probes a list of
+points (`BED_MESH_CALIBRATE`, `Z_TILT_ADJUST`, …) puts the nozzle on them, and a probe result is
+for the place of the nozzle. A bed mesh or a Z home is therefore right whichever tool it was made
+with. (`PROBE_CALIBRATE`, if
 it is used at all, wants a tool with a Z offset of zero.)
 
 A `[bed_mesh]` is looked up where the nozzle is, not where the tool head is: the X/Y offset of the
 tool in the head is kept as the offset of the mesh lookup (what `BED_MESH_OFFSET X= Y=` sets — a
 value set by hand is replaced at the next tool change). Two tools at the same place of a print
-get the same correction. The mesh itself is taken as it was probed: it is displaced by the X/Y
-offset of the nozzle that probed it, which is tenths of a millimeter on a mesh with points
-centimeters apart.
+get the same correction.
 
 **Z** is raised by `z_hop` for a change and returned afterwards. Z is left alone when it is not
 homed. X and Y are homed if needed (`home_if_needed`).

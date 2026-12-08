@@ -244,10 +244,11 @@ class IndxToolchanger:
         z_mesh.set_mesh_offsets(offsets)
         return True
     def _setup_probe_offset(self):
-        # A nozzle that is the probe (load cell) touches the bed when
-        # the nozzle is there, not when the tool head is: have homing
-        # and every probe result take the Z offset of the tool into
-        # account
+        # A nozzle that is the probe (load cell) touches the bed where
+        # and when the nozzle is there, not the tool head: the offset of
+        # the tool is the offset of the probe.  Homing and every probe
+        # result take its Z into account, and what probes a list of
+        # points (a bed mesh) puts the nozzle on them.
         probe = self.printer.lookup_object('probe', None)
         offsets_helper = getattr(probe, '_probe_offsets', None)
         if offsets_helper is None or not hasattr(probe, '_tapping_move'):
@@ -255,7 +256,8 @@ class IndxToolchanger:
         orig_get_offsets = offsets_helper.get_offsets
         def get_offsets(gcmd=None):
             x, y, z = orig_get_offsets(gcmd)
-            return x, y, z - self.applied_offset[2]
+            tool_x, tool_y, tool_z = self.applied_offset
+            return x + tool_x, y + tool_y, z - tool_z
         offsets_helper.get_offsets = get_offsets
     def _handle_ready(self):
         self.reactor.register_callback(self._startup_check)

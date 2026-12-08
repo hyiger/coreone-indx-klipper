@@ -267,6 +267,20 @@ class Tests(run_toolchanger_test.Tests):
         check(-PROBE_DEPTH < height - 2. < 0.,
               "the nozzle is %.3fmm above the bed and not 2" % (height,))
         self.home_height = height
+        # A probe result is for the place of the nozzle, not of the tool
+        # head: what probes a list of points (a bed mesh) goes by it to
+        # put the nozzle on them, and notes the heights for those places
+        offset = self.changer()['offsets'][0]
+        api.gcode_ok("SET_INDX_TOOL_OFFSET TOOL=0 X=2 Y=-1")
+        api.gcode_ok("G1 X100 Y100 Z2 F6000")
+        err, out = self.run_probing(lambda: self.run_script("PROBE"))
+        check(err is None, "probing failed: %s" % (err,))
+        pos = api.query("probe")['last_probe_position']
+        check(run_toolchanger_test.near(pos[:2], (100., 100.), 0.001),
+              "probed at %s with the nozzle at 100, 100" % (pos,))
+        api.gcode_ok("SET_INDX_TOOL_OFFSET TOOL=0 X=%.6f Y=%.6f"
+                     % tuple(offset[:2]))
+        api.gcode_ok("G1 Z2 F600")
         self.check_clean()
 
     # The record for Grafana (coreone/telemetry): the collector reads this

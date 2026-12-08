@@ -1174,6 +1174,14 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   retraction of the print still extruded and retracted 1.2mm first, over the print. `G750` now reports
   what it extruded (`note_extruded()` of `indx_toolchanger.py`). The simulated machine notes the
   furthest that the extruder went, and the test failed without the fix. — 2026-12-08
+- **INDX: probing takes the X/Y offset of the nozzle into account (host-side, NO reflash).** With a
+  load cell probe the nozzle is the probe, and `indx_toolchanger.py` already reported the Z offset of
+  the tool in the head as part of the Z offset of the probe. Its X/Y offset was left out: what probes a
+  list of points (`BED_MESH_CALIBRATE`) moves the tool head directly, so the nozzle touched the bed
+  beside each point, by its offset, and the height was noted for the point — while the mesh is looked
+  up where the nozzle is. The X/Y offset of the tool is now the X/Y offset of the probe. Tested on the
+  simulated machine: `PROBE` with a nozzle at 100, 100 and an offset of 2, -1 reported 98, 101 without
+  the fix. — 2026-12-08
 - **INDX: telemetry for Grafana, ⚠ NOT RUN ON HARDWARE (new micro-controller code: the xBuddy has to
   be reflashed).** What it takes to watch a printer over days. In Klipper only the status grew:
   `printer.indx_head` has the error counters of the bus to the head (`bus_timeouts`, `bus_bad_frames`,
