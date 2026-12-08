@@ -33,7 +33,7 @@ CLOCK_READ_US = CLOCK_LAG_US + 1
 STATE_SIZE = (CLOCK_READ_US + 1) * 4
 # Lost time is made up for by a clock that is fast by one part in this
 # many (as in gpio_sim.c)
-CLOCK_RECOVER_DIV = 20.
+CLOCK_RECOVER_DIV = 4.
 
 # Lines (as in sim_toolchanger.cfg)
 LINE_A_ENABLE, LINE_B_ENABLE = 11, 12

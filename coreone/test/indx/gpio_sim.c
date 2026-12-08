@@ -258,8 +258,10 @@ ioctl(int fd, unsigned long request, ...)
 #define WAKE_SLACK_NS 100000LL
 #define RUN_SLACK_NS 500000LL
 // Lost time is made up for afterwards, by a clock that is fast by one
-// part in this many
-#define RECOVER_DIV 20
+// part in this many.  (Soon enough for the host not to take the clock
+// for a slow one: it follows a clock that stays behind, and is then
+// behind itself when the time is made up for.)
+#define RECOVER_DIV 4
 
 static int64_t lost_ns, last_real_ns, last_read_ns, wake_ns;
 static int have_wake, did_sleep;
