@@ -389,6 +389,12 @@ class FakePrinter:
             c.unknown_nozzle = c.busy = False
             c.head_open = True
             c.notice = c.calibrating = None
+            c.counts = {'changes': 0, 'failed_changes': 0,
+                        'park_retries': 0, 'pickup_retries': 0,
+                        'lost_nozzles': 0}
+            c.last_change = {'id': 0, 'from_tool': -1, 'to_tool': -1,
+                             'completed': False, 'duration': 0.,
+                             'park_time': 0., 'pickup_time': 0.}
             c.targets = [0.] * tools
             c.nominal_docks = [(x, indx_toolchanger.DEFAULT_DOCK_Y) for x
                                in indx_toolchanger.DEFAULT_DOCK_X[:tools]]
