@@ -1166,6 +1166,29 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   heater that can be weak and a heatbreak fan that can stall; a simulated bed). The simulated head
   regulates more tightly than before (it stayed a degree under a 290°C target). The current window
   (1.7A to 2.5A) is marked "to be tuned on hardware" in Prusa's sources. — 2026-12-07
+- **INDX: telemetry for Grafana, ⚠ NOT RUN ON HARDWARE (new micro-controller code: the xBuddy has to
+  be reflashed).** What it takes to watch a printer over days. In Klipper only the status grew:
+  `printer.indx_head` has the error counters of the bus to the head (`bus_timeouts`, `bus_bad_frames`,
+  `bus_exceptions`), the longest that the head took to answer in the last second and since its start
+  (`bus_response_time`, `bus_response_time_peak`; `src/indx_head.c` measures it and reports it with
+  `indx_head_stats`, which got the field `max_response`, and `indx_head.py` now asks for the
+  statistics once a second) and a count of status reports; `printer.indx_toolchanger` has `stats`
+  (tool changes, failed ones, retries of parking and picking, lost nozzles) and `last_change` (tools,
+  whether it completed, its duration and how much of it was parking and picking). `get_status()` of
+  the head now has all its keys from the start, as a subscription only sees the keys of the first
+  status. Everything else is outside Klipper, in the new `coreone/telemetry/`:
+  `klipper_telemetry.py` (Python 3, no packages) reads the status of the printer objects through
+  Klipper's API socket once a second and writes InfluxDB line protocol — over HTTP to InfluxDB 1.x or
+  2.x, as UDP datagrams, or in the framing of the metric handler of Prusa-Firmware-Buddy
+  (`utils/metrics`), so that a printer with Klipper lands in the same database as printers with
+  Prusa's firmware; a Grafana dashboard for a Core One with INDX, a `docker-compose.yml` for InfluxDB
+  and Grafana, and a systemd unit. Credentials of a database are read from the environment of the
+  collector only. The samples of the load cell and the accelerometer are not recorded. Tested with
+  `telemetry_test.py`, with the collector running against the simulated printer through tool changes
+  (every field that the dashboard asks for has to be in the record), and with the answer times
+  compared with the emulated RS-485 bus (reported 4 to 45µs longer than they are on the bus). Run
+  once by hand against a real InfluxDB 1.8 with Grafana and against Prusa's unchanged handler; that
+  is not part of `run_tests.sh`. See `coreone/telemetry/README.md`. — 2026-12-08
 
 ## Printing / SD card
 - **Paused-job SD guard** — loading a new print file over a **paused** job is now refused on both

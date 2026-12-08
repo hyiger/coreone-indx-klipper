@@ -29,6 +29,7 @@ way Prusa's firmware does, and the head keeps running its **stock Prusa firmware
 | Screen | The tool in the head, the tools and their filaments, tool changes, dock calibration and errors on the printer's screen and in its menu — see [Screen](#screen) |
 | Accelerometer | `[indx_accelerometer]`: the accelerometer of the head, for `[resonance_tester]` and the `ACCELEROMETER_*` commands — see [Accelerometer](#accelerometer) |
 | Heater self-test | `[indx_heater_selftest]`: `INDX_HEATER_SELFTEST` heats the nozzle and the bed and says whether they behave — see [Heater self-test](#heater-self-test) |
+| Telemetry | Bus statistics and tool change times in the status, and a collector with a Grafana dashboard that runs next to Klipper — see [Telemetry](#telemetry) |
 | Head LEDs | `SET_INDX_HEAD_LED` |
 | Faults | Thermal faults shut Klipper down and lock the heater out until acknowledged |
 
@@ -175,6 +176,13 @@ Also needed:
 - `SET_INDX_HEAD_LED MODE= RED= GREEN= BLUE= RED2= GREEN2= BLUE2= DELAY=`
 
 `printer.indx_head` carries the same data for macros.
+
+The bus to the head is counted there as well: `bus_timeouts`, `bus_bad_frames` and
+`bus_exceptions` since the firmware of the xBuddy started, `bus_response_time` (the longest that
+the head took to answer a request during the last second, measured in the xBuddy) and
+`bus_response_time_peak` (the longest since Klipper started the head), both in seconds, and
+`status_reports` (reports that arrived from the xBuddy). All keys are there from the start; those that only a
+running head can fill are `None` until then.
 
 ## Tool changing
 
@@ -350,7 +358,13 @@ a shorter `unlock_y_offset`; they are marked as provisional there and are not de
 
 `printer.indx_toolchanger` has `state` (`unchecked`, `ready`, `unknown_nozzle`), `tool` (-1: none),
 `head_open`, `busy` (a tool change is under way), `notice` (a lost nozzle, until the head holds a
-tool again), `targets`, `docks`, `offsets` and `calibrating`.
+tool again), `targets`, `docks`, `offsets`, `calibrating`, and for a record of how it does:
+
+- `stats` — since Klipper started: `changes`, `failed_changes` (a tool change that did not end
+  with the tool that was asked for), `park_retries`, `pickup_retries`, `lost_nozzles`.
+- `last_change` — `id` (counts up, 0: none yet), `from_tool`, `to_tool`, `completed`, and in
+  seconds `duration`, `park_time` and `pickup_time`. A change that fails half way keeps the
+  times of the parts that it did.
 
 With a `[filaments]` section, the filament of the printer is the one of the tool in the head:
 `printer.filaments.active_tool` follows the tool changer (-1 for an empty head or an unknown
@@ -1024,6 +1038,35 @@ What to keep in mind:
   reach the host in smaller messages (two full messages of samples do not fit in the transmit
   buffer of a serial console). Probing during a recording has not been tried.
 
+## Telemetry
+
+`coreone/telemetry/` has what it takes to watch a printer over days in Grafana: a collector
+(`klipper_telemetry.py`), a dashboard, and a `docker-compose.yml` for InfluxDB and Grafana. See
+`coreone/telemetry/README.md`.
+
+- The collector is not a part of Klipper. It reads the status of the printer objects through
+  Klipper's API socket once a second, as a web interface does, and writes them as InfluxDB line
+  protocol: to an InfluxDB server, as UDP datagrams, or to the metric handler that comes with
+  Prusa's firmware — a printer with Klipper and printers with Prusa's firmware can then be
+  compared in one database. It needs Python 3 and nothing else, and no Moonraker.
+- What Klipper adds for it is in the status of [`indx_head`](#commands) (errors on the bus and
+  how long the head takes to answer) and of [`indx_toolchanger`](#commands-1) (counts, and the
+  times of the last tool change). The collector writes each tool change once, as an event.
+- The samples of the load cell and of the accelerometer are not recorded, only what
+  `load_cell_probe` reports of them once a second.
+- A password or a token for the database is read from the environment of the collector. There
+  is none in this repository and none goes on a command line.
+
+What to keep in mind:
+
+- `bus_response_time` is the time from the end of the request to the end of the answer as the
+  xBuddy sees it: it has the length of the answer in it (a fifo read with samples is longer than
+  a status read) and, by up to some tens of microseconds, the time the interrupt took. The
+  timeout of a request is `response_timeout` (10ms).
+- The micro-controller forgets the longest answer when it is asked. A second program that sends
+  `query_indx_head_stats` takes values away from Klipper's own record.
+- Whether the numbers of a real head look like the simulated ones is not known: see below.
+
 ## Testing
 
 Everything below runs without a printer. See `coreone/test/indx/README.md`.
@@ -1041,6 +1084,9 @@ Everything below runs without a printer. See `coreone/test/indx/README.md`.
   thermal model of a Prusa-Firmware-Buddy checkout are compiled for the host and run through some
   60000 steps of random histories next to the port. The two agree to within what 32 bit floats
   lose. The filament table and the thresholds are compared with the sources as well.
+- `telemetry_test.py` — the collector by itself: the line protocol, the framing for Prusa's
+  metric handler (compared with the strings in the handler's source, with a checkout), writes
+  over HTTP with a server that is away for a while, and a Klipper that restarts.
 - `tool_mapping_test.py` — the tables of the tool mapping and of the spool joins: what a mapping
   does to the one it takes a tool from, chains of joins, loops, a spool taken out of a chain.
 - `prusa_join_xcheck` — the spool joins against **Prusa's own code**: the functions are cut out
@@ -1127,6 +1173,10 @@ Everything below runs without a printer. See `coreone/test/indx/README.md`.
   the sensor to within 0.02mm of where it is, once the error of the simulated homing is taken
   off (the analysis, like the firmware's, puts a peak that is not in the middle of a short
   sweep up to 0.02mm off — the same for every nozzle).
+  One scenario runs the telemetry collector against this klippy while the nozzle heats and the
+  tools change, and checks the record: the tool changes as events with their times, the
+  temperatures, the reports and answer times of the bus, and that every measurement and field
+  that the Grafana dashboard asks for is there.
   A simulation is not a real-time system: a load cell probe that is aborted because samples
   came late is repeated by the test (and counted in its output), and the calibration repeats
   such a tool by itself (`tool_retries`).

@@ -14,6 +14,7 @@ coreone/test/indx/run_tests.sh --sim --emu --prusa ~/src/Prusa-Firmware-Buddy
 | `hotend_model_test.py` | Unit test of `klippy/extras/indx_hotend_model.py`: Prusa's test cases of the thermal model, the compensation, and the model run as in klippy against a calculated nozzle |
 | `tool_mapping_test.py` | Unit test of the tables in `klippy/extras/indx_tool_mapping.py`: tool mapping and spool joins |
 | `prusa_join_xcheck.cpp`, `prusa_join_xcheck.py` | Cuts the spool join functions out of `spool_join.cpp` of a Prusa-Firmware-Buddy checkout, compiles them, and runs random operations through them and through the port |
+| `telemetry_test.py` | Unit test of the collector `coreone/telemetry/klipper_telemetry.py`: the line protocol, what of a status becomes a field, tool changes as events, the framing for Prusa's metric handler (with `--prusa DIR` compared with the strings in the handler's source), HTTP writes to a server that is away for a while, a Klipper that restarts |
 | `heater_selftest_test.py` | Unit test of the logic of `klippy/extras/indx_heater_selftest.py` against calculated heaters and a clock of its own |
 | `screen_ui_test.py` | The screen of a printer with a tool changer: the graphical status screen of `klippy/extras/ili9488_ui.py` drawn into a frame buffer, and the menu of `klippy/extras/display/menu_indx.cfg` run by klippy's menu code against a model of the tool changer. `--preview DIR` writes pictures. Needs klippy's python modules |
 | `prusa_model_xcheck.cpp`, `prusa_model_xcheck.py` | Compiles the temperature compensation and the thermal model of a Prusa-Firmware-Buddy checkout and runs random histories through them and through the port, step by step |
@@ -28,7 +29,7 @@ coreone/test/indx/run_tests.sh --sim --emu --prusa ~/src/Prusa-Firmware-Buddy
 | `prusa_sweep_xcheck.py`, `prusa_sweep_xcheck.cpp`, `prusa_scan_xcheck.cpp`, `xcheck_stubs/` | Cuts the sweep analysis and the sweep sequencing of the tool offset measurement out of a Prusa-Firmware-Buddy checkout, compiles them, and runs made-up sweeps through them and through `klippy/extras/tool_offset_sweep.py` |
 | `prusa_cyphal_xcheck.py`, `prusa_cyphal_xcheck.cpp` | Builds the libcanard of a Prusa-Firmware-Buddy checkout and the message code that `nnvg` generates from its DSDL files, and checks `klippy/extras/cyphal_can.py` against them, both ways. Skipped (with a note) without `nnvg` |
 | `sensor_sim.py` | A simulated tool offset sensor on the CAN FD port of the Linux micro-controller (`src/linux/canfd_port.c`, device named by `CANFD_PORT_DEVICE`): bootloader and application as Cyphal nodes, the sample stream with a delay and a clock of its own |
-| `run_tool_offset_test.py` | Runs klippy and the micro-controller against the simulated machine (now with a bed, a load cell that feels it, nozzle offsets and a coil in `machine_sim.py`) and `sensor_sim.py`, and checks the tool offset sensor and the calibration |
+| `run_tool_offset_test.py` | Runs klippy and the micro-controller against the simulated machine (now with a bed, a load cell that feels it, nozzle offsets and a coil in `machine_sim.py`) and `sensor_sim.py`, and checks the tool offset sensor and the calibration. One scenario runs the telemetry collector against this klippy through heating and tool changes, and checks the record and that it has every field that the Grafana dashboard asks for |
 | `sim_tool_offset.cfg` | What that run adds to `sim_toolchanger.cfg` |
 | `cortexm_emu.py` | A Cortex-M machine for the firmware as it is built for the boards (the `unicorn` CPU emulator runs the code): virtual time counted in CPU cycles, the interrupt controller, the system timer, and a list of "problems" — things the hardware would not forgive |
 | `stm32_emu.py` | The peripherals of the STM32F427 and the STM32H503 as their registers behave, with what is wired to them: clocks, pins, USART with DMA and an RS-485 bus, FDCAN with its message RAM and a CAN bus (arbitration, acknowledge, error frames, error counters, bus off), the USB device with a host that enumerates it. Register names and addresses are read from the CMSIS headers in `lib/` |
@@ -65,6 +66,11 @@ and a probe cannot run out of samples without at least 6ms there): a probe that 
 the head was read in time fails the test. Such a wait is needed for the simulation to be at
 fault, but does not prove it, as there are harmless ones — so a count that is not small, or
 that grows, wants a look.
+
+The telemetry scenario of `run_tool_offset_test.py` sends the record to a UDP socket of its own.
+With `TELEMETRY_TEST_INFLUX=http://127.0.0.1:8086` in the environment the collector writes to
+that InfluxDB server (database `klipper`) as well, for a look at the dashboard with the data of a
+simulated printer (`coreone/telemetry/docker-compose.yml` starts a server and a Grafana).
 
 ## The emulated boards (`--emu`)
 
