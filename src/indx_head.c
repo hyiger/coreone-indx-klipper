@@ -78,6 +78,8 @@ struct indx_head {
     uint32_t report_deadline;
     struct gpio_out reset_pin;
     uint32_t timeouts, bad_frames, exceptions;
+    // The longest that an answer took since the host last asked
+    uint32_t max_response;
     struct trigger_analog *ta;
     struct indx_head_accel *accel;
     struct sensor_bulk sb;
@@ -293,6 +295,11 @@ indx_head_handle_response(struct indx_head *ih, uint8_t oid, uint32_t now
     // Start the next request without delay, except after a fifo read
     // (the fifo is polled at a fixed pace).
     ih->next_poll = now;
+    // How long the answer took, as seen from here: from the end of the
+    // request to the pass of this task that found the answer complete.
+    if (ret == INDX_RESP_OK && timer_is_before(sent_time, now)
+        && now - sent_time > ih->max_response)
+        ih->max_response = now - sent_time;
 
     if (ret == INDX_RESP_OK && req == IR_FIFO) {
         ret = indx_head_handle_fifo(ih, oid, rx, len);
@@ -659,6 +666,9 @@ command_query_indx_head_stats(uint32_t *args)
     uint8_t oid = args[0];
     struct indx_head *ih = oid_lookup(oid, command_config_indx_head);
     sendf("indx_head_stats oid=%c timeouts=%u bad_frames=%u exceptions=%u"
-          , oid, ih->timeouts, ih->bad_frames, ih->exceptions);
+          " max_response=%u"
+          , oid, ih->timeouts, ih->bad_frames, ih->exceptions
+          , ih->max_response);
+    ih->max_response = 0;
 }
 DECL_COMMAND(command_query_indx_head_stats, "query_indx_head_stats oid=%c");

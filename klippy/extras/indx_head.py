@@ -66,6 +66,20 @@ HEATER_REFRESH_TIME = 0.25 * heaters.MAX_HEAT_TIME
 # The mcu only reports to a host that keeps telling that it listens
 KEEPALIVE_TIME = 0.250
 REPORT_TIME = 1.0
+# The statistics of the bus are read with every nth keepalive
+STATS_KEEPALIVES = 4
+NO_BUS_STATS = {'bus_timeouts': 0, 'bus_bad_frames': 0, 'bus_exceptions': 0,
+                'bus_response_time': 0., 'bus_response_time_peak': 0.}
+
+# What get_status() reports of the head before the head has reported it
+NO_STATUS = dict.fromkeys([
+    'protocol', 'hardware_type', 'hardware_revision', 'bootloader_version',
+    'firmware_size', 'read_time', 'nozzle_temp', 'nozzle_temp_raw',
+    'nozzle_temp_rate', 'ambient_temp', 'board_temp', 'mcu_temp',
+    'heater_power', 'heater_current', 'energy', 'print_fan_rpm',
+    'print_fan_speed', 'heatbreak_fan_rpm', 'heatbreak_fan_speed',
+    'heatbreak_fan_ok', 'voltage', 'nozzle_present', 'nozzle_token',
+    'ringdown_decay'])
 
 # Check if config sequence number "seq" is at or past "want" (they wrap)
 def seq_reached(seq, want):
@@ -375,6 +389,8 @@ class IndxHead:
         self.fault_lockout = False
         self.heater_inhibit = None
         self.boot_info = {}
+        self.bus_stats = dict(NO_BUS_STATS)
+        self.stats_count = self.stats_skip = 0
         self.temp_sensors = []
         self.heater = None
         # Head clock tracking
@@ -432,10 +448,12 @@ class IndxHead:
             cq=self.cmd_queue)
         self.keepalive_cmd = mcu.lookup_command(
             "indx_head_keepalive oid=%c report_ticks=%u", cq=self.cmd_queue)
-        self.stats_cmd = mcu.lookup_query_command(
-            "query_indx_head_stats oid=%c",
-            "indx_head_stats oid=%c timeouts=%u bad_frames=%u exceptions=%u",
-            oid=self.oid, cq=self.cmd_queue)
+        self.stats_cmd = mcu.lookup_command(
+            "query_indx_head_stats oid=%c", cq=self.cmd_queue)
+        mcu.register_serial_response(
+            self._handle_stats,
+            "indx_head_stats oid=%c timeouts=%u bad_frames=%u exceptions=%u"
+            " max_response=%u", self.oid)
         mcu.register_serial_response(
             self._handle_status,
             "indx_head_status oid=%c clock=%u offset=%c data=%*s", self.oid)
@@ -588,6 +606,9 @@ class IndxHead:
             return self.reactor.NEVER
         self.keepalive_cmd.send(
             [self.oid, self.mcu.seconds_to_clock(REPORT_TIME)])
+        self.stats_skip = (self.stats_skip + 1) % STATS_KEEPALIVES
+        if not self.stats_skip:
+            self.stats_cmd.send([self.oid])
         return eventtime + KEEPALIVE_TIME
     def _start_polling(self):
         s2c = self.mcu.seconds_to_clock
@@ -636,6 +657,7 @@ class IndxHead:
             self.clear_faults_seq = self.acked_seq = None
             self.sync_count = self.status_count = 0
             self.pending_status = None
+            self.bus_stats = dict(NO_BUS_STATS)
             seq = self._send_config()
         self._start_polling()
         self._wait_config_ack(seq)
@@ -847,6 +869,30 @@ class IndxHead:
         self.reported_faults = new_faults
         for sensor in self.temp_sensors:
             sensor.note_status(read_time, status)
+    # Statistics of the bus, as the mcu counts them
+    def _handle_stats(self, params):
+        # This is called from a background thread.  The mcu reports the
+        # longest answer since the last report.
+        response_time = (params['max_response']
+                         / self.mcu.seconds_to_clock(1.))
+        with self.lock:
+            self.bus_stats = {
+                'bus_timeouts': params['timeouts'],
+                'bus_bad_frames': params['bad_frames'],
+                'bus_exceptions': params['exceptions'],
+                'bus_response_time': response_time,
+                'bus_response_time_peak': max(
+                    response_time, self.bus_stats['bus_response_time_peak'])}
+            self.stats_count += 1
+    def _query_stats(self, timeout=1.):
+        count = self.stats_count
+        self.stats_cmd.send([self.oid])
+        endtime = self.reactor.monotonic() + timeout
+        while (self.stats_count == count and not self.is_shutdown
+               and not self.mcu.is_fileoutput()
+               and self.reactor.monotonic() < endtime):
+            self._pause(0.005)
+        return self.bus_stats
     # Head clock translation (for the load cell)
     def get_head_time_sync(self):
         with self.lock:
@@ -895,7 +941,7 @@ class IndxHead:
         status = self.get_status(self.reactor.monotonic())
         msg = ["INDX head: %s" % (status['state'],)]
         if self.state == "ready" and self.status:
-            stats = self.stats_cmd.send([self.oid])
+            stats = self._query_stats()
             msg.append("nozzle: %s (%s)" % (
                 "%.1fC" % (status['nozzle_temp'],)
                 if status['nozzle_temp'] is not None else "no reading",
@@ -908,9 +954,11 @@ class IndxHead:
             msg.append("print fan: %d rpm, heat break fan: %d rpm" % (
                 status['print_fan_rpm'], status['heatbreak_fan_rpm']))
             msg.append("bus errors: %d timeouts, %d bad frames,"
-                       " %d exceptions" % (stats['timeouts'],
-                                           stats['bad_frames'],
-                                           stats['exceptions']))
+                       " %d exceptions" % (stats['bus_timeouts'],
+                                           stats['bus_bad_frames'],
+                                           stats['bus_exceptions']))
+            msg.append("longest answer: %.1fms"
+                       % (stats['bus_response_time_peak'] * 1000.,))
         faults = status['faults'] + status['latched_faults']
         if faults:
             msg.append("faults: %s" % (", ".join(faults),))
@@ -968,10 +1016,15 @@ class IndxHead:
                                           minval=0, maxval=65535)
         self._update_config()
     def get_status(self, eventtime):
-        res = {'state': self.state,
-               'latched_faults': decode_faults(self.latched_faults),
-               'faults': [], 'target': self.cfg_target}
+        # (every key is there from the start: a client that subscribes
+        # to the status is only told of the keys that it found then)
+        res = dict(NO_STATUS)
+        res.update({'state': self.state,
+                    'latched_faults': decode_faults(self.latched_faults),
+                    'faults': [], 'target': self.cfg_target,
+                    'status_reports': self.status_count})
         res.update(self.boot_info)
+        res.update(self.bus_stats)
         res.update(self.status)
         return res
 

@@ -609,6 +609,23 @@ class Tests:
         check("bus errors:" in out and "bus errors: 0 timeouts, 0 bad" not in
               out, "error counters: %s" % (out,))
         check(self.session.state()[0] == "ready", "survived bus errors")
+        # The same in the status, for a record of the printer: counted by
+        # the micro-controller and read once a second
+        def counted():
+            st = api.query("indx_head")
+            return st["bus_timeouts"] >= 3 and st["bus_bad_frames"] >= 3
+        wait_for(counted, 3., "bus errors in the status")
+        st = api.query("indx_head")
+        check("bus errors: %d timeouts, %d bad frames, %d exceptions"
+              % (st["bus_timeouts"], st["bus_bad_frames"],
+                 st["bus_exceptions"]) in out,
+              "status %s, report %s" % (st, out))
+        check(0. < st["bus_response_time"] <= st["bus_response_time_peak"]
+              < 0.010, "answer times: %s" % (st,))
+        reports = st["status_reports"]
+        time.sleep(0.5)
+        check(api.query("indx_head")["status_reports"] >= reports + 3,
+              "status reports are counted")
         api.gcode_ok("SET_HEATER_TEMPERATURE HEATER=nozzle TARGET=100")
         self.wait_target(100)
         api.gcode_ok("SET_HEATER_TEMPERATURE HEATER=nozzle TARGET=0")

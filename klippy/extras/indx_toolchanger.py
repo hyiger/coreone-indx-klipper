@@ -138,6 +138,13 @@ class IndxToolchanger:
         self.busy = False
         self.notice = None
         self.lost_count = 0
+        # What a record of the printer wants to know (see get_status;
+        # not "stats", which klippy calls for its log)
+        self.counts = {'changes': 0, 'failed_changes': 0, 'park_retries': 0,
+                      'pickup_retries': 0, 'lost_nozzles': 0}
+        self.last_change = {'id': 0, 'from_tool': -1, 'to_tool': -1,
+                            'completed': False, 'duration': 0.,
+                            'park_time': 0., 'pickup_time': 0.}
         self.targets = [0.] * self.tool_count
         self.applied_offset = (0., 0., 0.)
         stored_tool = self.stored.get('tool')
@@ -419,6 +426,7 @@ class IndxToolchanger:
             if (self.busy or self.get_held_tool() != held
                 or self.printer.is_shutdown()):
                 return
+            self.counts['lost_nozzles'] += 1
             try:
                 self._set_tool(None)
             except self.printer.command_error as e:
@@ -627,6 +635,7 @@ class IndxToolchanger:
                 self.gcode.respond_info(
                     "Tool %d is still in the INDX head - parking it again"
                     % (tool,))
+                self.counts['park_retries'] += 1
                 self._rehome_xy(tool)
             self._park_moves(dock, in_dock and not attempt)
             if not self._nozzle_present(False):
@@ -648,6 +657,7 @@ class IndxToolchanger:
                 self.gcode.respond_info(
                     "The INDX head did not get tool %d - picking it again"
                     % (tool,))
+                self.counts['pickup_retries'] += 1
                 self._rehome_xy(tool)
             if not self.head_open:
                 self._open_head_moves(dock)
@@ -675,6 +685,12 @@ class IndxToolchanger:
         self.toolhead.wait_moves()
         self._ensure_xy_homed()
         self.busy = True
+        change = {'id': self.last_change['id'] + 1,
+                  'from_tool': -1 if old_tool is None else old_tool,
+                  'to_tool': -1 if new_tool is None else new_tool,
+                  'completed': False, 'duration': 0.,
+                  'park_time': 0., 'pickup_time': 0.}
+        start_time = self.reactor.monotonic()
         try:
             start_pos = self.toolhead.get_position()
             # Where the head has to be to get the new nozzle to where
@@ -699,18 +715,31 @@ class IndxToolchanger:
                 if lift_z > start_pos[2]:
                     self._move(z=lift_z, speed=self.z_hop_speed)
             if old_tool is not None:
-                self._park(old_tool)
+                self._timed(change, 'park_time', self._park, old_tool)
             if new_tool is not None:
-                self._pickup(new_tool)
+                self._timed(change, 'pickup_time', self._pickup, new_tool)
                 if xy_return and old_tool is not None:
                     self._move(x=end_pos[0], y=end_pos[1],
                                speed=self.travel_speed)
             if z_homed and z_return:
                 self._move(z=end_pos[2], speed=self.z_hop_speed)
             self.toolhead.wait_moves()
+            change['completed'] = True
         finally:
             self.busy = False
+            change['duration'] = self.reactor.monotonic() - start_time
+            self.last_change = change
+            self.counts['changes' if change['completed']
+                       else 'failed_changes'] += 1
             self._reset_gcode_position()
+    # How long a part of a tool change took, with the way to the dock and
+    # the check of the nozzle (also noted when that part failed)
+    def _timed(self, change, key, func, tool):
+        start_time = self.reactor.monotonic()
+        try:
+            func(tool)
+        finally:
+            change[key] = self.reactor.monotonic() - start_time
     # The tools that g-code names may be mapped to other tools
     # (indx_tool_mapping.py)
     def set_tool_mapping(self, tool_mapping):
@@ -1044,7 +1073,9 @@ class IndxToolchanger:
                 'docks': [list(d) if d is not None else None
                           for d in self.docks],
                 'offsets': [list(o) for o in self.offsets],
-                'calibrating': self.calibrating}
+                'calibrating': self.calibrating,
+                'stats': dict(self.counts),
+                'last_change': dict(self.last_change)}
 
 def load_config(config):
     return IndxToolchanger(config)

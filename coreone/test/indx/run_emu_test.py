@@ -155,7 +155,21 @@ class XBuddy:
     def stats(self):
         res = self.host.query("query_indx_head_stats oid=0"
                               , "indx_head_stats")
+        # (the longest answer since the statistics were last read)
+        self.longest_answer = res['max_response'] / self.freq
         return res['timeouts'], res['bad_frames'], res['exceptions']
+    def answer_times(self, first_request=0):
+        # From the end of each request to the end of its answer, as the
+        # bus saw them (in seconds)
+        hclk = self.emu.hclk
+        ends = [end for start, end, frame
+                in self.bus.requests[first_request:]]
+        res = []
+        for start, end, resp in self.bus.responses:
+            sent = [e for e in ends if e <= start]
+            if sent:
+                res.append((end - sent[-1]) / hclk)
+        return res
     # The bus as the test saw it
     def de_times(self, first_request=0):
         # For each request: how long the bus was driven before its first
@@ -501,6 +515,7 @@ class XBuddyTests:
         # Heads that answer sooner or later, transceivers that echo, and
         # a receiver that does or does not see an idle line when enabled
         fastest = None
+        lates = []
         for turnaround in (5e-6, 50e-6, 152e-6, 1e-3, 4e-3):
             for echo, idle in ((False, True), (True, False)):
                 xb = self.board()
@@ -509,14 +524,26 @@ class XBuddyTests:
                 xb.usart.idle_after_enable = idle
                 xb.setup_head()
                 xb.host.run(0.05)
+                xb.stats()
                 first = xb.mark()
                 xb.host.run(0.4)
                 self._check_polling(xb, first, 0.4)
-                check(xb.stats() == (0, 0, 0)
+                stats = xb.stats()
+                check(stats == (0, 0, 0)
                       , "Errors with an answer after %.6fs: %s"
-                      % (turnaround, xb.stats()))
+                      % (turnaround, stats))
+                # The longest answer as the firmware reports it: taken
+                # when the poller finds the answer, which it looks for
+                # every 0.5ms
+                on_bus = max(xb.answer_times(first))
+                late = xb.longest_answer - on_bus
+                check(-50e-6 < late < 0.0005 + 150e-6
+                      , "An answer of %.6fs on the bus is reported as"
+                      " %.6fs" % (on_bus, xb.longest_answer))
+                lates.append(late)
                 self.finish(xb)
-        return "answers 5us to 4ms after a request"
+        return ("answers 5us to 4ms after a request, reported %.0f to"
+                " %.0fus late" % (min(lates) * 1e6, max(lates) * 1e6))
 
     def test_load(self):
         # Steppers at work: their timers hold off the bus interrupt

@@ -236,6 +236,12 @@ class Tests:
               "state %s" % (status,))
         check(self.stored_state() == {'tool': 0, 'changing': False},
               "stored state %s" % (self.stored_state(),))
+        # What a record of the printer gets to know of the change
+        first, stats = status['last_change'], status['stats']
+        check(first['from_tool'] == -1 and first['to_tool'] == 0
+              and first['completed'] and first['park_time'] == 0.
+              and 1. < first['pickup_time'] <= first['duration'] < 60.,
+              "record of the pick: %s" % (first,))
         self.check_head_at(self.dock_front(0), "after the first pick")
         check(abs(self.z_position() - 5.) < 0.02,
               "Z is at %.3f" % (self.z_position(),))
@@ -243,9 +249,21 @@ class Tests:
         # Tool -> tool: the head comes back
         api.gcode_ok("G1 X100 Y100 F18000")
         api.gcode_ok("G1 E2 F600")
+        start = time.monotonic()
         api.gcode_ok("T1", 60.)
+        taken = time.monotonic() - start
         check(self.take_events() == ["lock tight", "parked in 0", "picked 1"],
               "change")
+        status = self.changer()
+        change = status['last_change']
+        check(change['id'] == first['id'] + 1 and change['from_tool'] == 0
+              and change['to_tool'] == 1 and change['completed']
+              and change['park_time'] > 1. and change['pickup_time'] > 1.
+              and (change['park_time'] + change['pickup_time']
+                   < change['duration'] < taken),
+              "record of the change: %s (it took %.3fs)" % (change, taken))
+        check(status['stats'] == dict(stats, changes=stats['changes'] + 1),
+              "counts: %s after %s" % (status['stats'], stats))
         check(machine.dock_nozzles[0] == 0 and machine.head_nozzle == 1,
               "the nozzles are in the wrong places")
         self.check_head_at((100., 100.), "after the change")
@@ -471,6 +489,7 @@ class Tests:
         api, machine = self.session.api, self.machine
         api.gcode_ok("P0", 60.)
         self.take_events()
+        stats = self.changer()['stats']
         machine.fail_pickups = 1
         pos = api.output_pos()
         api.gcode_ok("T0", 90.)
@@ -482,6 +501,11 @@ class Tests:
         check(self.take_events() == ["park failed", "parked in 0"], "park")
         check("parking it again" in api.output_since(pos), "no report")
         self.check_clean()
+        counted = dict(stats, changes=stats['changes'] + 2,
+                       pickup_retries=stats['pickup_retries'] + 1,
+                       park_retries=stats['park_retries'] + 1)
+        check(self.changer()['stats'] == counted,
+              "counts: %s, not %s" % (self.changer()['stats'], counted))
         # A dock without a nozzle
         machine.fail_pickups = 100
         self.gcode_error("T0", "Unable to pick tool 0", 120.)
@@ -489,6 +513,13 @@ class Tests:
         status = self.changer()
         check(status['tool'] == -1 and not status['head_open'],
               "state %s" % (status,))
+        change = status['last_change']
+        check(status['stats']['failed_changes'] == stats['failed_changes'] + 1
+              and status['stats']['changes'] == counted['changes']
+              and status['stats']['pickup_retries'] > counted['pickup_retries']
+              and not change['completed'] and change['to_tool'] == 0
+              and 1. < change['pickup_time'] <= change['duration'],
+              "record of a failed pick: %s" % (status,))
         self.gcode_error("M104 S200", "no nozzle")
         api.gcode_ok("T0", 90.)
         # A nozzle that does not come off
@@ -1147,12 +1178,15 @@ class Tests:
         api.gcode_ok("SDCARD_PRINT_FILE FILENAME=lost.gcode")
         wait_for(lambda: print_state() == "printing", 2., "the print")
         pos = api.output_pos()
+        lost = self.changer()['stats']['lost_nozzles']
         machine.remove_nozzle()
         wait_for(lambda: sim.target == 0, 15., "the heater to be turned off")
         wait_for(lambda: self.changer()['tool'] == -1, 2., "the tool state")
         check("lost its nozzle" in api.output_since(pos), "no report")
         check(self.changer()['notice'] == "The head lost the nozzle of T1",
               "no notice for a screen")
+        check(self.changer()['stats']['lost_nozzles'] == lost + 1,
+              "the lost nozzle was not counted")
         # The print is paused, and g-code is taken as before
         wait_for(lambda: print_state() == "paused", 2., "the print to pause")
         self.gcode_error("M104 S200", "no nozzle", 10.)
