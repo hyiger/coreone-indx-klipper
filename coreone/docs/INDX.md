@@ -1062,7 +1062,8 @@ What to keep in mind:
 - `bus_response_time` is the time from the end of the request to the end of the answer as the
   xBuddy sees it: it has the length of the answer in it (a fifo read with samples is longer than
   a status read) and, by up to some tens of microseconds, the time the interrupt took. The
-  timeout of a request is `response_timeout` (10ms).
+  timeout of a request is `response_timeout` (10ms); an answer that is complete just as that
+  runs out is still taken, so a value can be a little over it.
 - The micro-controller forgets the longest answer when it is asked. A second program that sends
   `query_indx_head_stats` takes values away from Klipper's own record.
 - Whether the numbers of a real head look like the simulated ones is not known: see below.

@@ -74,7 +74,10 @@ class HeadSim:
         self.sticky_faults = 0      # faults that can not be cleared
         self.corrupt_responses = 0
         self.loadcell_stalled = False
-        self.force_counts = 0
+        # What the load cell reads (ADC counts; see force_counts), what
+        # it read before that, and when it changed (time.monotonic())
+        self._force_counts = self._last_force_counts = 0
+        self._force_time = 0.
         self.force_func = None      # what presses on the nozzle (counts)
         # What the accelerometer reads (16 bits per axis of the chip) at
         # a time of time.monotonic(), and how far its clock is off
@@ -176,8 +179,20 @@ class HeadSim:
                             + self.heat_capacity * self.feedrate * 0.001)
             self.temp += ((power * 0.94 - conductivity
                            * (self.temp - self.ambient)) / 1.68 * dt)
+    # The force on the load cell.  Samples are only made when the fifo
+    # is read: one that was due before the force changed has the force
+    # of that time.
+    @property
+    def force_counts(self):
+        return self._force_counts
+    @force_counts.setter
+    def force_counts(self, value):
+        self._last_force_counts = self._force_counts
+        self._force_time = time.monotonic()
+        self._force_counts = value
     # Load cell sampling
     def _update_loadcell(self, now_us):
+        force_us = self.clock_us(self._force_time)
         if self.loadcell_next_us is None:
             self.loadcell_next_us = now_us
         while self.loadcell_next_us <= now_us:
@@ -189,7 +204,9 @@ class HeadSim:
             if len(self.loadcell_queue) >= LOADCELL_QUEUE:
                 self.samples_dropped += 1
                 continue
-            force = self.force_counts
+            force = self._force_counts
+            if sample_us < force_us:
+                force = self._last_force_counts
             if self.force_func is not None:
                 force += self.force_func()
             raw = int(force + random.gauss(0., 20.))
