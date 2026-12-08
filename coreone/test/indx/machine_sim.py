@@ -133,6 +133,8 @@ class MachineSim:
         self.seat_handled = False
         self.last_depth = None
         self.last_e = 0
+        # The furthest that the extruder was (mm; a test sets it back)
+        self.e_peak = 0.
         # Where each nozzle is relative to the head (x, y, z)
         self.nozzle_offsets = [(0., 0., 0.)] * len(self.docks)
         self.rnd = random.Random(2)
@@ -288,6 +290,7 @@ class MachineSim:
         e = self.mem[STEPS_E]
         delta_e = (e - self.last_e) / E_STEPS
         self.last_e = e
+        self.e_peak = max(self.e_peak, e / E_STEPS)
         self._update_cleaner(delta_e)
         dock = depth = None
         for i, (dock_x, dock_y) in enumerate(self.docks):

@@ -143,6 +143,16 @@ class Tests:
         self.z_origin = self.machine.z_position() - 10.
     def z_position(self):
         return self.machine.z_position() - self.z_origin
+    # Where the extruder is once it stands (the simulated motors may be
+    # some milliseconds behind what klippy takes for the end of a move)
+    def e_position(self):
+        pos = self.machine.e_position()
+        for i in range(50):
+            time.sleep(0.02)
+            last, pos = pos, self.machine.e_position()
+            if pos == last:
+                break
+        return pos
     def stored_state(self):
         with open(self.state_file) as f:
             return json.load(f)
@@ -425,15 +435,36 @@ class Tests:
         self.take_events()
         api.gcode_ok("T1", 60.)
         api.gcode_ok("G92 E0")
-        start = machine.e_position()
+        start = self.e_position()
         # An extrusion that is refused tightens nothing
         self.gcode_error("G1 E60 F1800", "Extrude only move too long")
         # A retraction right after a pick would open the lock
         api.gcode_ok("G1 E-1 F1800")
         api.gcode_ok("M400")
         check(self.take_events() == ["picked 1", "lock tight"], "lock")
-        check(abs(machine.e_position() - start + 1.) < 0.02,
-              "the extruder moved by %.3f" % (machine.e_position() - start,))
+        moved = self.e_position() - start
+        check(abs(moved + 1.) < 0.02,
+              "the extruder moved by %.3f" % (moved,))
+        # A purge in the nozzle cleaner tightens the lock as well (it does
+        # not go through the moves of g-code): the retraction after it
+        # needs nothing done first
+        api.gcode_ok("T0", 60.)
+        api.gcode_ok("G750 E2 F5")
+        api.gcode_ok("G92 E0")
+        start = self.e_position()
+        with machine.lock:
+            machine.e_peak = start
+        api.gcode_ok("G1 E-1 F1800")
+        api.gcode_ok("M400")
+        moved = self.e_position() - start
+        check(abs(moved + 1.) < 0.02 and machine.e_peak - start < 0.1,
+              "after a purge the extruder moved by %.3f, with %.3f forth"
+              " first" % (moved, machine.e_peak - start))
+        check(self.take_events() == ["parked in 1", "picked 0", "lock tight"],
+              "lock after a purge")
+        api.gcode_ok("T1", 60.)
+        api.gcode_ok("G92 E0")
+        api.gcode_ok("G1 E1.5 F1800")
         self.check_clean()
 
     def test_offsets(self):

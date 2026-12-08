@@ -241,12 +241,13 @@ class IndxNozzleCleaner:
         newpos = [p if t is None else t for p, t in zip(pos, target)]
         gcode_move = self.printer.lookup_object('gcode_move')
         currents = {}
+        extruded = 0.
         if e is not None:
             newpos[3] += e
             currents = self._extruder_currents()
             if self.changer.finish_lock:
                 # The first extrusion after a pick tightens the lock
-                self.changer._track_extrusion(newpos[3])
+                extruded = self.changer._track_extrusion(newpos[3])
         try:
             if currents:
                 helper, current = list(currents.values())[0]
@@ -255,6 +256,9 @@ class IndxNozzleCleaner:
             # Past the tool offset and the bed mesh: the bin is not on
             # the bed
             toolhead.manual_move(newpos, speed)
+            # (this move does not pass the tool changer, which counts
+            # the extrusion otherwise)
+            self.changer.note_extruded(extruded)
             if 'A' not in params or currents:
                 toolhead.wait_moves()
         finally:

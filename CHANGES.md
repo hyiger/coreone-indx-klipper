@@ -1166,6 +1166,14 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   heater that can be weak and a heatbreak fan that can stall; a simulated bed). The simulated head
   regulates more tightly than before (it stayed a degree under a 290°C target). The current window
   (1.7A to 2.5A) is marked "to be tuned on hardware" in Prusa's sources. — 2026-12-07
+- **INDX: a purge in the nozzle cleaner counts for the lock of a fresh nozzle (host-side, NO reflash).**
+  The lock of a nozzle that was just picked is only tight after some extrusion, and a retraction that
+  comes first is preceded by an extrusion of `finish_lock_distance` and back. An extrusion of `G750`
+  does not pass the tool changer's moves and was not counted since the change that counts an
+  extrusion only once its move is accepted: after a purge in the bin (a spool join does one) the next
+  retraction of the print still extruded and retracted 1.2mm first, over the print. `G750` now reports
+  what it extruded (`note_extruded()` of `indx_toolchanger.py`). The simulated machine notes the
+  furthest that the extruder went, and the test failed without the fix. — 2026-12-08
 - **INDX: telemetry for Grafana, ⚠ NOT RUN ON HARDWARE (new micro-controller code: the xBuddy has to
   be reflashed).** What it takes to watch a printer over days. In Klipper only the status grew:
   `printer.indx_head` has the error counters of the bus to the head (`bus_timeouts`, `bus_bad_frames`,

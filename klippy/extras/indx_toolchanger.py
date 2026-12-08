@@ -286,6 +286,10 @@ class IndxToolchanger:
             pos[i] -= offset
         self.next_transform.move(pos, speed)
         # (only now: a move that is refused extrudes nothing)
+        self.note_extruded(extruded)
+    # What a move that was made has extruded, for the lock of a nozzle
+    # that was just picked
+    def note_extruded(self, extruded):
         self.finish_lock = max(0., self.finish_lock - extruded)
     def _track_extrusion(self, new_e):
         # A lock is only tight after the nozzle saw some extrusion.  If a
