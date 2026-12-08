@@ -56,6 +56,13 @@ echo "=== tool mapping unit test"
 echo "=== heater self-test unit test"
 "$PYTHON" "$TEST_DIR/heater_selftest_test.py"
 
+echo "=== telemetry collector unit test"
+if [ -n "$PRUSA_DIR" ]; then
+    "$PYTHON" "$TEST_DIR/telemetry_test.py" --prusa "$PRUSA_DIR"
+else
+    "$PYTHON" "$TEST_DIR/telemetry_test.py"
+fi
+
 echo "=== indx_proto unit test"
 gcc -Wall -Werror -g -fsanitize=address,undefined -I"$REPO_DIR/src" \
     "$TEST_DIR/indx_proto_test.c" "$REPO_DIR/src/indx_proto.c" \

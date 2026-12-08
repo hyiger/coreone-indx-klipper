@@ -9,13 +9,15 @@
 #   run_tool_offset_test.py --mcu out/klipper.elf --gpio-sim gpio_sim.so
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import os, re, sys, threading, time
+import json, os, re, subprocess, sys, threading, time
 
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TEST_DIR)
-import machine_sim, run_toolchanger_test, sensor_sim
+import machine_sim, run_toolchanger_test, sensor_sim, telemetry_test
 from run_sim_test import Session, TestFailure, check, wait_for
 
+TELEMETRY_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..",
+                                              "telemetry"))
 TOOLS = (0, 1, 2)
 # Where the nozzles are relative to the head
 NOZZLE_OFFSETS = [(0.14, -0.10, 0.), (-0.16, 0.20, -0.12),
@@ -265,6 +267,105 @@ class Tests(run_toolchanger_test.Tests):
         check(-PROBE_DEPTH < height - 2. < 0.,
               "the nozzle is %.3fmm above the bed and not 2" % (height,))
         self.home_height = height
+        self.check_clean()
+
+    # The record for Grafana (coreone/telemetry): the collector reads this
+    # Klipper while a tool is changed, and what the dashboard asks for
+    # has to be in what it wrote
+    def test_telemetry(self):
+        api = self.session.api
+        sink = telemetry_test.UdpSink()
+        cmd = [sys.executable, os.path.join(TELEMETRY_DIR,
+                                            "klipper_telemetry.py"),
+               "--socket", self.session.api_path, "--interval", "0.25",
+               "--printer", "simulated one", "--udp", sink.address]
+        # (to look at the dashboard: a server to write this record to)
+        influx = os.environ.get("TELEMETRY_TEST_INFLUX")
+        if influx:
+            cmd += ["--influx", influx, "--database", "klipper"]
+        lines = []
+        def take():
+            lines.extend(sink.lines())
+        log = open(os.path.join(self.session.workdir, "telemetry.log"), "w")
+        proc = subprocess.Popen(cmd, stderr=log)
+        try:
+            for script in ("M104 S60", "G4 P1500", "T1", "G4 P1500", "T0",
+                           "M104 S0", "G4 P1500"):
+                errors = []
+                thread = threading.Thread(
+                    target=lambda: errors.append(api.gcode(script, 60.)))
+                thread.start()
+                while thread.is_alive():
+                    take()
+                check(errors == [None], "'%s' failed: %s" % (script, errors))
+                check(proc.poll() is None, "the collector ended")
+            changer = self.changer()
+            head = api.query("indx_head")
+        finally:
+            proc.terminate()
+            proc.wait()
+            log.close()
+        take()
+        try:
+            points = telemetry_test.merge_lines(lines)
+        except SystemExit as e:
+            raise TestFailure(str(e))
+        series = {}
+        for key in sorted(points, key=lambda k: k[2]):
+            measurement, tags, timestamp = key
+            check(dict(tags).get('printer') == "simulated one",
+                  "tags %s" % (tags,))
+            series.setdefault(measurement, []).append(points[key])
+        def values(measurement, field):
+            return [p[field] for p in series.get(measurement, [])
+                    if field in p]
+        # The tool changes, each once, as the tool changer reports them
+        changes = [(p['from_tool'], p['to_tool'], p['completed'])
+                   for p in series.get("klipper_indx_tool_change", [])]
+        check(changes == [(0., 1., 1.), (1., 0., 1.)],
+              "tool changes in the record: %s" % (changes,))
+        last = series["klipper_indx_tool_change"][-1]
+        check(all([abs(last[k] - changer['last_change'][k]) < 1e-6
+                   for k in ('duration', 'park_time', 'pickup_time')]),
+              "the last change: %s, not %s" % (last, changer['last_change']))
+        tools = values("klipper_indx_toolchanger", "tool")
+        check(tools[0] == 0. and tools[-1] == 0. and 1. in tools
+              and -1. in tools, "tools %s" % (sorted(set(tools)),))
+        counts = values("klipper_indx_toolchanger", "stats_changes")
+        check(counts[-1] == counts[0] + 2 == changer['stats']['changes'],
+              "counted changes: %s to %s" % (counts[0], counts[-1]))
+        # The head: its temperature and its bus
+        temps = values("klipper_indx_head", "nozzle_temp")
+        check(len(temps) > 40 and max(temps) > min(temps) + 5.
+              and max(temps) < 70., "nozzle temperatures %.1f to %.1f in"
+              " %d samples" % (min(temps), max(temps), len(temps)))
+        reports = values("klipper_indx_head", "status_reports")
+        check(reports == sorted(reports) and reports[-1] > reports[0] + 100,
+              "status reports: %s to %s" % (reports[0], reports[-1]))
+        answers = values("klipper_indx_head", "bus_response_time")
+        check(0. < max(answers) <= head['bus_response_time_peak'] < 0.010,
+              "answers of up to %.6fs" % (max(answers),))
+        check(values("klipper_collector", "connected")
+              == [1.] * len(series["klipper_collector"]), "connected")
+        # The dashboard
+        with open(os.path.join(TELEMETRY_DIR, "grafana", "dashboards",
+                               "klipper-indx.json")) as f:
+            dashboard = json.load(f)
+        queries = [(panel['title'], target['query'])
+                   for panel in dashboard['panels']
+                   for target in panel.get('targets', [])]
+        check(len(queries) > 25, "%d queries" % (len(queries),))
+        for title, query in queries:
+            match = re.match(r'^SELECT (.*) FROM "([^"]+)" WHERE'
+                             r' \("printer" =~ /\^\$printer\$/\)'
+                             r' AND \$timeFilter', query)
+            check(match is not None, "'%s' asks: %s" % (title, query))
+            fields = re.findall(r'"([^"]+)"', match.group(1))
+            check(fields, "'%s' asks for nothing: %s" % (title, query))
+            for field in fields:
+                check(values(match.group(2), field),
+                      "'%s' asks for '%s' of %s, which is not in the record"
+                      % (title, field, match.group(2)))
         self.check_clean()
 
     def parse_measured(self, out):
@@ -620,7 +721,8 @@ class Tests(run_toolchanger_test.Tests):
         self.check_clean()
 
     def get_tests(self):
-        return [self.test_sensor, self.test_homing, self.test_measure,
+        return [self.test_sensor, self.test_homing, self.test_telemetry,
+                self.test_measure,
                 self.test_calibrate, self.test_save, self.test_outlier,
                 self.test_cleaned, self.test_failure]
     def run(self):

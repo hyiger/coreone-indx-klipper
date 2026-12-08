@@ -1,0 +1,26 @@
+# Runs klipper_telemetry.py on the host of the printer.  Copy to
+# /etc/systemd/system/, set the user, the paths and the server, then:
+#   sudo systemctl enable --now klipper-telemetry
+#
+# A user name, password or token for the server goes in the file that
+# EnvironmentFile names (INFLUX_USERNAME, INFLUX_PASSWORD, INFLUX_TOKEN;
+# one NAME=value on each line), readable by that user only - not here
+# and not on the command line.
+[Unit]
+Description=Record of Klipper's status for Grafana
+After=network-online.target klipper.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pi
+EnvironmentFile=-/home/pi/printer_data/config/telemetry.env
+ExecStart=/usr/bin/python3 /home/pi/klipper/coreone/telemetry/klipper_telemetry.py \
+    --socket /home/pi/printer_data/comms/klippy.sock \
+    --printer coreone \
+    --influx http://SERVER:8086 --database klipper
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
