@@ -35,6 +35,10 @@ COMPENSATION_FADE_TIME = 6.
 FAULT_NOZZLE_MAX_TEMP = 1 << 3
 FAULT_WATCHDOG_RESET = 1 << 8
 WATCHDOG_TIME = 0.95
+# How often it is checked that this process is not kept waiting, and the
+# wait that is counted (10 requests without an answer take some 0.1s)
+STALL_PROBE_TIME = 0.002
+STALL_NOTED_TIME = 0.050
 FAULT_PIN_RESET = 1 << 9
 FAULT_POWER_RESET = 1 << 10
 
@@ -105,6 +109,9 @@ class HeadSim:
         # reads it every 2ms; the tests reset this)
         self.last_fifo_time = None
         self.max_fifo_gap = 0.
+        # The longest time this process was kept waiting, and how often
+        # it was for long
+        self.max_stall, self.stalls = 0., 0
         self.faults = FAULT_POWER_RESET
         self.thread = None
         self.running = False
@@ -491,14 +498,31 @@ class HeadSim:
             resp = self._handle_frame(frame)
             if resp is not None:
                 os.write(fd, resp)
+    # How long this process is kept waiting (by the machine or by its
+    # own other threads): a head that is kept waiting answers late or
+    # not at all, which the master takes for a head that is gone
+    def _watch_stalls(self):
+        last = time.monotonic()
+        while self.running:
+            time.sleep(STALL_PROBE_TIME)
+            now = time.monotonic()
+            stall = now - last - STALL_PROBE_TIME
+            last = now
+            self.max_stall = max(self.max_stall, stall)
+            if stall > STALL_NOTED_TIME:
+                self.stalls += 1
     def start(self):
         self.running = True
         self.thread = threading.Thread(target=self._run, daemon=True)
         self.thread.start()
+        self.stall_thread = threading.Thread(target=self._watch_stalls,
+                                             daemon=True)
+        self.stall_thread.start()
     def stop(self):
         self.running = False
         if self.thread is not None:
             self.thread.join()
+            self.stall_thread.join()
 
 if __name__ == '__main__':
     import sys

@@ -1353,6 +1353,10 @@ class Tests:
             print("the clock of the micro-controller skipped %.3fs in %d"
                   " stalls" % self.machine.clock_lost())
             self.sim.stop()
+            print("the simulated head was kept waiting for up to %.3fs (%d"
+                  " times for more than %.3fs)"
+                  % (self.sim.max_stall, self.sim.stalls,
+                     head_sim.STALL_NOTED_TIME))
             if self.shm_file is not None:
                 os.remove(self.shm_file)
         return failed
