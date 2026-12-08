@@ -123,8 +123,19 @@ class Tests:
     def check_clean(self):
         violations = self.machine.take_violations()
         check(not violations, "; ".join(violations))
+    # Where a simulated motor is once it stands.  (The motors may be
+    # some milliseconds behind what klippy takes for the end of a move,
+    # more on a machine that keeps the micro-controller waiting.)
+    def settled(self, read):
+        pos = read()
+        for i in range(50):
+            time.sleep(0.02)
+            last, pos = pos, read()
+            if pos == last:
+                break
+        return pos
     def check_head_at(self, pos, what, tolerance=0.1):
-        head = self.machine.position()
+        head = self.settled(self.machine.position)
         check(near(head, pos, tolerance), "%s: the head is at %.2f, %.2f and"
               " not at %.2f, %.2f" % ((what,) + head + tuple(pos)))
     def dock_front(self, dock):
@@ -142,17 +153,9 @@ class Tests:
         # Where the Z motor is when the nozzle is at zero
         self.z_origin = self.machine.z_position() - 10.
     def z_position(self):
-        return self.machine.z_position() - self.z_origin
-    # Where the extruder is once it stands (the simulated motors may be
-    # some milliseconds behind what klippy takes for the end of a move)
+        return self.settled(self.machine.z_position) - self.z_origin
     def e_position(self):
-        pos = self.machine.e_position()
-        for i in range(50):
-            time.sleep(0.02)
-            last, pos = pos, self.machine.e_position()
-            if pos == last:
-                break
-        return pos
+        return self.settled(self.machine.e_position)
     def stored_state(self):
         with open(self.state_file) as f:
             return json.load(f)
