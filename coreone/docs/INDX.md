@@ -166,6 +166,9 @@ Also needed:
   xBuddy build config (on BOM < 37 boards the polarity is the opposite).
 - Remove the config sections that used the tool head pins of the Nextruder (heater, thermistor,
   fans, HX717 load cell).
+- A firmware file for the USB stick has to be packed for the printer it goes to: the bootloader
+  of a Core One with INDX refuses a file for a Core One with error #36611. Pack with
+  `PRINTER_VERSION=10` (see `OWNERS_GUIDE.md`).
 
 ### Commands
 

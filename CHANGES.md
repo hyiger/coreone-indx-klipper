@@ -1182,6 +1182,12 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   up where the nozzle is. The X/Y offset of the tool is now the X/Y offset of the probe. Tested on the
   simulated machine: `PROBE` with a nozzle at 100, 100 and an offset of 2, -1 reported 98, 101 without
   the fix. — 2026-12-08
+- **INDX: a firmware file that the bootloader of a Core One with INDX takes (build tooling).** The
+  BBF of `pack-bbf.sh` said "Core One, version 1". The bootloader of a printer that was converted to
+  INDX expects version 10, as Prusa's `COREONE_INDX` firmware has it (`CMakeLists.txt` of
+  Prusa-Firmware-Buddy), and refused the file with error #36611 — seen on a printer.
+  `PRINTER_VERSION=10 pack-bbf.sh` packs for it (that the bootloader takes that file is yet to be
+  seen); the default is unchanged. — 2026-12-09
 - **INDX: telemetry for Grafana, ⚠ NOT RUN ON HARDWARE (new micro-controller code: the xBuddy has to
   be reflashed).** What it takes to watch a printer over days. In Klipper only the status grew:
   `printer.indx_head` has the error counters of the bus to the head (`bus_timeouts`, `bus_bad_frames`,
