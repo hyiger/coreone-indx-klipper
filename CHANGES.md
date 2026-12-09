@@ -1190,6 +1190,18 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   the bootloader took the file packed so, and the firmware (coexist, INDX head support compiled
   in) answered `identify` over USB with its version. The screen went on showing the bootloader's
   last picture, as nothing draws on it before the host connects. — 2026-12-09
+- **A Klipper host in containers, ⚠ NOT RUN ON DOCKER DESKTOP OR WITH A REAL BOARD (host tooling,
+  nothing in Klipper changed).** New `coreone/docker/`: for a computer with Docker Desktop, which
+  cannot give a container the USB port of the board. `serial_bridge.py` (Python 3, no packages)
+  carries the port over TCP — `serve` on the computer offers it to one client, `attach` in the
+  container joins it to a pseudo terminal that klippy opens as its `serial`; both ends wait when
+  the other is away, as on a `FIRMWARE_RESTART`. `Dockerfile` builds klippy of the checkout and
+  Moonraker (from PyPI), `docker-compose.yml` adds the Mainsail image and offers the web interface
+  and Moonraker to the computer itself only. Configuration and logs are in
+  `coreone/docker/printer_data/`, which is not committed. Meant for bringing a printer up: the
+  delay that the bridge adds to every message is not measured. Checked on Linux against the
+  simulated micro-controller: connect, commands from Mainsail in a browser, loss and return of the
+  board. — 2026-12-09
 - **INDX: telemetry for Grafana, ⚠ NOT RUN ON HARDWARE (new micro-controller code: the xBuddy has to
   be reflashed).** What it takes to watch a printer over days. In Klipper only the status grew:
   `printer.indx_head` has the error counters of the bus to the head (`bus_timeouts`, `bus_bad_frames`,

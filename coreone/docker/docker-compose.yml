@@ -1,0 +1,52 @@
+# A Klipper host in containers, for a computer that cannot give them the
+# USB port of the board (see README.md).  The board comes over TCP from
+# "serial_bridge.py serve" on the computer itself.
+services:
+  klipper:
+    build:
+      context: ../..
+      dockerfile: coreone/docker/Dockerfile
+      target: klipper
+      args:
+        KLIPPER_VERSION: ${KLIPPER_VERSION:-?}
+    init: true
+    restart: unless-stopped
+    environment:
+      - MCU_ADDRESS=${MCU_ADDRESS:-host.docker.internal:5577}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - data:/opt/printer_data
+      - ./printer_data/config:/opt/printer_data/config
+      - ./printer_data/logs:/opt/printer_data/logs
+
+  moonraker:
+    build:
+      context: ../..
+      dockerfile: coreone/docker/Dockerfile
+      target: moonraker
+    init: true
+    restart: unless-stopped
+    depends_on:
+      - klipper
+    ports:
+      - "127.0.0.1:7125:7125"
+    volumes:
+      - data:/opt/printer_data
+      - ./printer_data/config:/opt/printer_data/config
+      - ./printer_data/logs:/opt/printer_data/logs
+
+  mainsail:
+    image: ghcr.io/mainsail-crew/mainsail:latest
+    restart: unless-stopped
+    depends_on:
+      - moonraker
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./mainsail-config.json:/usr/share/nginx/html/config.json:ro
+
+volumes:
+  # Sockets and the database: not on a folder of the computer, where
+  # Docker Desktop cannot keep a socket
+  data:

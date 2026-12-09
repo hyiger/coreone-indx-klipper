@@ -1,0 +1,180 @@
+#!/usr/bin/env python3
+# Carry a serial port over TCP, for a Klipper host in a container that
+# cannot be given the USB port (Docker Desktop on macOS and Windows).
+#
+#   serial_bridge.py serve /dev/cu.usbmodemXXXX     where the board is
+#   serial_bridge.py attach HOST:PORT /tmp/mcu      where klippy runs
+#
+# "serve" offers the port to one TCP client at a time; "attach" makes a
+# pseudo terminal, links it at the given path and joins it to the
+# server.  Both sides keep trying when the other end goes away, as it
+# does on every FIRMWARE_RESTART (the board leaves the USB bus and
+# comes back).  Python 3 only, no packages.
+#
+# Copyright (C) 2026  hyiger
+#
+# This file may be distributed under the terms of the GNU GPLv3 license.
+import argparse, errno, logging, os, select, socket, sys, termios, time, tty
+
+DEFAULT_PORT = 5577
+RETRY_TIME = 0.5
+CHUNK = 4096
+
+
+def split_address(text, default_host):
+    host, sep, port = text.rpartition(":")
+    if not sep:
+        return default_host, int(text)
+    return host or default_host, int(port)
+
+
+def write_all(fd, data):
+    # The descriptors are non-blocking; wait when one is full
+    while data:
+        try:
+            done = os.write(fd, data)
+        except BlockingIOError:
+            select.select([], [fd], [], 1.)
+            continue
+        data = data[done:]
+
+
+def pump(fd_a, fd_b):
+    # Copy both ways until either end fails or closes; says which did
+    while 1:
+        ready = select.select([fd_a, fd_b], [], [])[0]
+        for fd, other in ((fd_a, fd_b), (fd_b, fd_a)):
+            if fd not in ready:
+                continue
+            try:
+                data = os.read(fd, CHUNK)
+            except BlockingIOError:
+                continue
+            except OSError:
+                return fd
+            if not data:
+                return fd
+            try:
+                write_all(other, data)
+            except OSError:
+                return other
+
+
+def open_serial(device):
+    fd = os.open(device, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+    try:
+        tty.setraw(fd)
+        termios.tcflush(fd, termios.TCIOFLUSH)
+    except Exception:
+        os.close(fd)
+        raise
+    return fd
+
+
+def tune(sock):
+    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+    sock.setblocking(False)
+
+
+def serve(device, listen):
+    host, port = split_address(listen, "127.0.0.1")
+    server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    server.bind((host, port))
+    server.listen(1)
+    logging.info("offering %s on %s:%d", device, host, port)
+    waiting = False
+    while 1:
+        client, peer = server.accept()
+        tune(client)
+        logging.info("client %s:%d", peer[0], peer[1])
+        while 1:
+            # A client that left while the port was away is not served
+            ready = select.select([client], [], [], 0.)[0]
+            if ready and not client.recv(CHUNK, socket.MSG_PEEK):
+                break
+            try:
+                fd = open_serial(device)
+            except OSError as e:
+                if not waiting:
+                    logging.info("waiting for %s (%s)", device, e.strerror)
+                    waiting = True
+                time.sleep(RETRY_TIME)
+                continue
+            waiting = False
+            logging.info("%s open", device)
+            failed = pump(fd, client.fileno())
+            os.close(fd)
+            # Either way the client starts over: what it sent meanwhile
+            # was for a board that is gone
+            logging.info("%s", "serial port lost" if failed == fd
+                         else "client left")
+            break
+        client.close()
+
+
+def attach(address, link):
+    host, port = split_address(address, "127.0.0.1")
+    master, slave = os.openpty()
+    tty.setraw(slave)
+    os.set_blocking(master, False)
+    # The other side of the terminal stays open here, so that it is not
+    # reported as hung up whenever klippy closes it
+    try:
+        os.unlink(link)
+    except OSError as e:
+        if e.errno != errno.ENOENT:
+            raise
+    os.symlink(os.ttyname(slave), link)
+    logging.info("%s is %s", link, os.ttyname(slave))
+    waiting = False
+    while 1:
+        try:
+            sock = socket.create_connection((host, port), timeout=5.)
+        except OSError as e:
+            if not waiting:
+                logging.info("waiting for %s:%d (%s)", host, port, e)
+                waiting = True
+            time.sleep(RETRY_TIME)
+            continue
+        waiting = False
+        tune(sock)
+        # What was written while nobody listened is not for this session
+        termios.tcflush(master, termios.TCIOFLUSH)
+        logging.info("joined to %s:%d", host, port)
+        pump(master, sock.fileno())
+        sock.close()
+        logging.info("connection lost")
+        time.sleep(RETRY_TIME)
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Carry a serial port over TCP for a Klipper host")
+    sub = parser.add_subparsers(dest="mode", required=True)
+    p_serve = sub.add_parser("serve", help="offer a serial port over TCP")
+    p_serve.add_argument("device", help="the serial port of the board")
+    p_serve.add_argument("--listen", default="127.0.0.1:%d" % DEFAULT_PORT,
+                         metavar="[HOST:]PORT",
+                         help="where to listen (default %(default)s; only"
+                         " this computer can reach that)")
+    p_attach = sub.add_parser("attach", help="join a served port to a"
+                              " pseudo terminal")
+    p_attach.add_argument("address", metavar="HOST:PORT")
+    p_attach.add_argument("link", help="path the terminal is linked at,"
+                          " the 'serial' of [mcu]")
+    args = parser.parse_args()
+    logging.basicConfig(level=logging.INFO, stream=sys.stderr,
+                        format="%(asctime)s serial_bridge: %(message)s")
+    try:
+        if args.mode == "serve":
+            serve(args.device, args.listen)
+        else:
+            attach(args.address, args.link)
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

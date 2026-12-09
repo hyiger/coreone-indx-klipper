@@ -1,0 +1,10 @@
+# The build context is the top of the repository; this is what the
+# images take from it
+*
+!klippy
+!scripts/klippy-requirements.txt
+!coreone/docker
+**/__pycache__
+**/*.pyc
+klippy/chelper/c_helper.so
+coreone/docker/printer_data

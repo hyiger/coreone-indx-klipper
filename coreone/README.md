@@ -55,6 +55,7 @@ enclosure subsystem and is re-flashable without an ST-Link (USB-DFU or over RS-4
 | `h5/extension.cfg`, `h5/tca6408a.py` | H503 board config (2nd MCU) + I2C fan-enable module |
 | `out/` | built artifacts |
 | `identify.py` | host-side klippy `IDENTIFY` check |
+| `docker/` | a Klipper host in containers (klippy, Moonraker, Mainsail) for a computer that cannot give them the USB port — see `docker/README.md` |
 
 ## Build & flash — F427 main board
 ```

@@ -1,0 +1,18 @@
+# The least that connects: the board, and no machine.  Add the sections
+# of the printer (see coreone/docs) once this starts without an error.
+[mcu]
+# The pseudo terminal that serial_bridge.py makes in the container
+serial: /tmp/klipper_mcu
+
+[printer]
+kinematics: none
+max_velocity: 1
+max_accel: 1
+
+# What the web interface asks for
+[virtual_sdcard]
+path: /opt/printer_data/gcodes
+
+[pause_resume]
+
+[display_status]
