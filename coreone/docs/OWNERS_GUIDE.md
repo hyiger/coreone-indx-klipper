@@ -93,6 +93,11 @@ Prusa's `COREONE_INDX` firmware has it) and refuses the default with error **#36
 `PRINTER_VERSION=10 flash.sh f427-coexist-bbf` (or `PRINTER_VERSION=10 pack-bbf.sh` for an image
 that is already built). The firmware in the file is the same.
 
+After the flash the screen goes on showing the bootloader's last picture: the firmware draws
+nothing by itself, the display is driven from the Klipper host once it connects. Whether the
+firmware runs is seen on USB — the board enumerates as `usb-Klipper_stm32f427xx_…`, and
+`identify.py` gets its version.
+
 **F427 via SWD** — `flash.sh f427-coexist-swd` or `flash.sh f427-noboot-swd`
 Needs a genuine STLINK-V3 with NRST wired (running Klipper hijacks the SWD pins, so the
 flasher connects under reset). coexist writes @0x08020000 (never the bootloader); noboot
