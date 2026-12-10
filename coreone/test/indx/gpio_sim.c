@@ -10,7 +10,7 @@
 //   7/8  step/dir of the extruder          15+ outputs without function
 //   40   an output that is high while klippy measures with one motor:
 //        a test may have that blind the stall lines, or move the stops
-//        (below)
+//        (below); a head that the home of X moves is not moved then
 //
 // The steps move a head that can not leave its frame.  A motor that is
 // held up by a stop falls behind what it was asked for, the way a rotor
@@ -114,6 +114,11 @@ struct sim_state {
     // are further out by this much (nearer, if negative): one motor
     // does not find the stops of a printer where two do
     int32_t single_x2, single_y2;
+    // Not zero: the home of X moves the head along the low stop of X,
+    // towards the high stop of Y, by up to this many cycles at random
+    // (see slide_along_stop() below).  And the cycles that it has
+    // moved it by, in all.
+    int32_t home_slide, home_slid;
 };
 
 static struct sim_state *state;
@@ -259,6 +264,33 @@ motor_turns(int motor)
     return step_ns[motor] && last_read_ns - step_ns[motor] <= STALL_HOLD_NS;
 }
 
+// When an axis homes a printer looks at the stall of one motor only,
+// and until that is noted the two motors can move the head along the
+// stop that it stands at: on a first printer the home of X left the
+// head up to 3.4mm nearer to the stop of Y.  So, if the test asks for
+// it: when the stall line of motor A rises with the head run into the
+// low stop of X by both motors, each of them is in step again some
+// cycles further along that stop (as far as the frame lets it).
+static void
+slide_along_stop(int motor)
+{
+    struct sim_state *s = state;
+    int32_t cycle = s->cycle_steps > 0 ? s->cycle_steps : DEFAULT_CYCLE_STEPS;
+    if (motor || s->home_slide <= 0 || s->out_level[LINE_BLIND]
+        || !motor_turns(1) || s->pos_a + s->pos_b > s->x2_min + 1)
+        return;
+    stall_rnd = stall_rnd * 1103515245 + 12345;
+    int32_t cycles = (stall_rnd >> 16) % (s->home_slide + 1);
+    while (cycles > 0
+           && s->pos_a - s->pos_b + 2 * cycles * cycle > s->y2_max)
+        cycles--;
+    s->pos_a += cycles * cycle;
+    s->off_a += cycles * cycle;
+    s->pos_b -= cycles * cycle;
+    s->off_b -= cycles * cycle;
+    s->home_slid += cycles;
+}
+
 // One step of motor A (0) or B (1)
 static void
 motor_step(int motor, int32_t dir)
@@ -298,7 +330,10 @@ motor_step(int motor, int32_t dir)
         } else if (stall_wait[motor] > 0) {
             stall_wait[motor]--;
         }
+        int32_t was_stalled = *stall;
         *stall = !stall_wait[motor];
+        if (*stall && !was_stalled)
+            slide_along_stop(motor);
     } else {
         stall_wait[motor] = -1;
         *stall = 0;

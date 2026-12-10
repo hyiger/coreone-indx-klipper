@@ -34,6 +34,11 @@ ORIGIN_OFFSET = 8.
 # the calibration that is closest to the stop, four of the coarse
 # cycles of these motors from the origin point, would be at it.
 SINGLE_MOTOR_STOPS = (2., -3.5)
+# How far the home of X moves the head towards the stop of Y, in the
+# test of that: up to this many cycles each time X homes, which is
+# twice per home (on a first printer: up to 3.4mm in all, of 5mm).
+# Two of them stay short of the stop.
+HOME_SLIDE = 3
 
 # (An electrical cycle of the simulated motors is 1.28mm of belt, four
 # times that of the printer's: max_error is as much larger.)
@@ -355,10 +360,48 @@ class Tests(run_toolchanger_test.Tests):
               "it expects the stops after %s steps and not %s ('%s')"
               % (expected, steps, out))
         self.check_clean()
+    # The home of one axis moves the other.  When an axis homes only
+    # the stall of one motor is looked at, and until it is noted the two
+    # motors can move the head along the stop it stands at: on a first
+    # printer the home of X left Y up to 3.4mm off, more than a precise
+    # home takes.  So the axis that homed first homes again after the
+    # other one, and a coarse home is as good as it is without that.
+    def test_home_slide(self):
+        api, machine = self.session.api, self.machine
+        machine.set_home_slide(HOME_SLIDE)
+        slid, failures = machine.get_home_slid(), self.refine()['failures']
+        for i in range(6):
+            self.move_away()
+            api.gcode_ok("G28 X Y", 120.)
+            status = self.refine()
+            check(status['refined'] and status['failures'] == failures,
+                  "status %s with a head that the home of X moves"
+                  % (status,))
+            self.check_reference("home %d with a head that the home of X"
+                                 " moves (grid point %s)"
+                                 % (i, status['grid']))
+        coarse = []
+        for i in range(6):
+            self.move_away()
+            api.gcode_ok("COREXY_HOME REFINE=0", 120.)
+            coarse.append(self.head_at_test_point())
+        spread = max([max(values) - min(values) for values in zip(*coarse)])
+        check(spread < 0.5, "coarse homes are %.3fmm apart with a head that"
+              " the home of X moves (%s)" % (spread, coarse))
+        # ... and it did move (or this test would not show anything)
+        slid = machine.get_home_slid() - slid
+        check(slid >= 12, "the home of X moved the head by %d cycles in"
+              " 12 homes" % (slid,))
+        print("     the homes of X moved the head by %d cycles, coarse"
+              " homes %.2fmm apart" % (slid, spread))
+        machine.set_home_slide(0)
+        self.home()
+        self.check_reference("after homes that moved the head")
+        self.check_clean()
     def get_tests(self):
         return [self.test_startup, self.test_measure, self.test_calibrate,
                 self.test_precision, self.test_skipped_cycles,
-                self.test_failures, self.test_dock,
+                self.test_failures, self.test_home_slide, self.test_dock,
                 self.test_single_motor_stops]
     def get_setup_tests(self):
         return [self.test_startup, self.test_calibrate]

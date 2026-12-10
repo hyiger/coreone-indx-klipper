@@ -1319,6 +1319,21 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   the same limit (`get_max_target_temp()`). The simulated heaters have a `max_temp` of 320 for this;
   the test of the simulated head fails without the fix. — 2026-12-10
 
+- **INDX: the coarse home of precise homing homes its first axis again (host-side, NO reflash).**
+  The calibration and precise homes ran on the first printer. Two calibrations came out 0.03 of a
+  cycle apart (0.01mm of belt), and six `G28` from all over the bed ended precise - but only with
+  `max_error` at 2.5mm, and one of them had to home twice. The entry above has the reason wrong:
+  it is not that one motor finds the back stop 2mm from where two do, it is that the home of X moves
+  Y. Klipper looks at the stall of one motor when an axis homes, and until that is noted the two
+  motors move the head along the stop it stands at. Homing Y and then X, the back stop was between
+  less than 2.1 and 5.5mm from the origin point over 24 homes (the left one 4.7 to 6.2mm); homing X
+  and then Y, it was at 4.4 to 4.6mm (the left one 5.1 to 5.9mm, 4 homes). `_home_coarse()` in
+  `corexy_home_refine.py` now homes the first axis once, the second one twice and the first one
+  twice again (new option `home_first_again`, default on; Y stays first, as that takes the head
+  away from the docks). The simulated machine (`gpio_sim.c`: `home_slide`) can have the home of X
+  move the head along its stop by a number of cycles, and `run_homing_test.py` homes with that
+  (`test_home_slide`). The new order has not run on hardware yet. — 2026-12-10
+
 ## Printing / SD card
 - **Paused-job SD guard** — loading a new print file over a **paused** job is now refused on both
   klippy load paths (`SDCARD_PRINT_FILE` and `M23`) through a shared `_check_can_load`, which

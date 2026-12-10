@@ -23,11 +23,17 @@
 #   of the head is known to the microstep.  A second point is measured
 #   to check them.
 #
-# One motor does not find the stops where two do: on a first printer
-# the back one was 1.5 to 2.4mm nearer and the left one 0.6 to 1.2mm
-# further than the home of both motors had them.  So the calibration
-# looks for the stops first, in a wide window, and from then on they
-# are expected where it found them.
+# One motor does not find the stops quite where two do: on a first
+# printer the back one was 0.4 to 0.6mm nearer and the left one 0.1 to
+# 0.9mm further than the home of both motors had them.  So the
+# calibration looks for the stops first, in a wide window, and from
+# then on they are expected where it found them.
+#
+# The coarse home has to be good enough for that, and the axis that
+# homes first is not: on the same printer the home of the second axis
+# left the first one up to 3.4mm off (only one motor's stall is looked
+# at, and until it is noted the head can move along the stop it stands
+# at).  So the first axis homes once more after the second.
 import logging, math
 from . import homing
 
@@ -102,6 +108,7 @@ class CoreXYHomeRefine:
             raise config.error("%s is for corexy kinematics" % (self.name,))
         # The coarse home
         self.home_y_first = config.getboolean('home_y_first', True)
+        self.home_first_again = config.getboolean('home_first_again', True)
         self.retract_dist = config.getfloat('retract_dist', 30., minval=0.)
         self.settle_time = config.getfloat('settle_time', 1., minval=0.)
         self.speed = config.getfloat('speed', 50., above=0.)
@@ -471,7 +478,10 @@ class CoreXYHomeRefine:
         return len(passes)
 
     # The coarse home: each axis twice, the second time from a set
-    # distance, and then to the origin point
+    # distance, and then to the origin point.  The home of the second
+    # axis moves the first one, so that one homes again after it (and
+    # only once before it: that home just gets the head to where the
+    # second axis is free to home).
     def _home_coarse(self):
         toolhead = self.toolhead
         self.refined = self.unstable = False
@@ -483,8 +493,13 @@ class CoreXYHomeRefine:
         dists = [self.origin_offset]
         if self.retract_dist:
             dists.insert(0, self.retract_dist)
-        for axis in ((1, 0) if self.home_y_first else (0, 1)):
-            for dist in dists:
+        first, second = (1, 0) if self.home_y_first else (0, 1)
+        if self.home_first_again:
+            passes = [(first, dists[-1:]), (second, dists), (first, dists)]
+        else:
+            passes = [(first, dists), (second, dists)]
+        for axis, axis_dists in passes:
+            for dist in axis_dists:
                 toolhead.dwell(self.settle_time)
                 phoming.cmd_G28(self.gcode.create_gcode_command(
                     "G28", "G28", {"XY"[axis]: "0"}))
