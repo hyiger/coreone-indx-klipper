@@ -1,0 +1,256 @@
+# Prusa's extension board (xBuddy extension) on its stock firmware
+#
+# The INDX head gets its power from a port of the extension board, and
+# that port is off until the firmware of the board is told to turn it
+# on.  This module does what the stock printer firmware does at its
+# start: it gets the board from its bootloader into its firmware and
+# writes the registers that set its outputs.  Nothing is flashed.
+#
+# The bus can not be shared with [indx_head] once the head is polled,
+# so the outputs are set once, while klippy connects.
+#
+# This file may be distributed under the terms of the GNU GPLv3 license.
+import logging, os, struct
+from . import puppybus
+
+ADDR_BOOTLOADER = puppybus.ADDR_XBE_BOOTLOADER
+ADDR_APPLICATION = 0x21
+HARDWARE_TYPE = 44
+BL_GET_FINGERPRINT = 0x0e
+FINGERPRINT_SIZE = 32
+FINGERPRINT_TIME = 1.0
+FINGERPRINT_RETRIES = 10
+START_RETRIES = 40
+
+MODBUS_READ_INPUT = 0x04
+MODBUS_WRITE_MULTIPLE = 0x10
+# The "Status" register file of the board (read only)
+STATUS_ADDRESS = 0x8000
+STATUS_REGS = 15
+FAN_COUNT = 3
+# The "Config" register file - it can only be written as a whole
+CONFIG_ADDRESS = 0x9000
+CONFIG_REGS = 13
+
+# The registers of the status file
+def decode_status(regs):
+    return {
+        'fan_rpm': list(regs[:FAN_COUNT]),
+        'temperature': regs[3] * .1,
+        'filament_sensor': regs[4],
+        'fan_power_fault': bool(regs[13]),
+    }
+
+class StockExtension:
+    def __init__(self, config):
+        self.printer = printer = config.get_printer()
+        self.reactor = printer.get_reactor()
+        self.name = config.get_name()
+        self.bus = printer.load_object(config, config.get('puppybus',
+                                                          'puppybus'))
+        if self.bus.port_control:
+            raise config.error(
+                "[%s] needs 'port_control: False' in [puppybus]: the"
+                " extension board is powered through the extension port"
+                % (self.name,))
+        self.address = config.getint('address', ADDR_APPLICATION,
+                                     minval=1, maxval=247)
+        self.bootloader_address = config.getint(
+            'bootloader_address', ADDR_BOOTLOADER, minval=1, maxval=247)
+        # Outputs (set once, at startup)
+        self.head_power = config.getboolean('head_power', True)
+        self.port_nreset = config.getboolean('port_nreset', False)
+        self.usb_power = config.getboolean('usb_power', False)
+        self.fan_pwm = [
+            int(config.getfloat('fan%d_speed' % (i + 1,), 0.,
+                                minval=0., maxval=1.) * 255. + .5)
+            for i in range(FAN_COUNT)]
+        self.white_led = int(config.getfloat('white_led', 0., minval=0.,
+                                             maxval=1.) * 255. + .5)
+        rgbw = config.getfloatlist('rgbw_led', (0., 0., 0., 0.), count=4)
+        if min(rgbw) < 0. or max(rgbw) > 1.:
+            raise config.error("rgbw_led values of [%s] must be between 0"
+                               " and 1" % (self.name,))
+        self.rgbw_led = [int(v * 255. + .5) for v in rgbw]
+        self.power_on_delay = config.getfloat('power_on_delay', 0.5,
+                                              minval=0., maxval=5.)
+        self.state = "startup"
+        self.boot_info = {}
+        # What the board reported last (all keys from the start: a
+        # subscription only sees the keys of the first status)
+        self.status = decode_status([0] * STATUS_REGS)
+        self.have_status = False
+        printer.register_event_handler("klippy:connect",
+                                       self._handle_connect)
+        gcode = printer.lookup_object('gcode')
+        gcode.register_command("STOCK_EXTENSION_STATUS",
+                               self.cmd_STOCK_EXTENSION_STATUS,
+                               desc=self.cmd_STOCK_EXTENSION_STATUS_help)
+    def _pause(self, delay):
+        self.reactor.pause(self.reactor.monotonic() + delay)
+    def _config_registers(self):
+        return (self.fan_pwm + [self.white_led] + self.rgbw_led
+                + [int(self.usb_power), int(self.head_power),
+                   int(self.port_nreset),
+                   0,       # frequency of the white led (0: the default)
+                   1])      # activity
+    # Modbus requests to the firmware of the board (blocking)
+    def _read_status(self, retries=1):
+        request = struct.pack(">BBHH", self.address, MODBUS_READ_INPUT,
+                              STATUS_ADDRESS, STATUS_REGS)
+        size = 3 + STATUS_REGS * 2 + 2
+        for i in range(retries):
+            resp = self.bus.txrx(request)
+            if (len(resp) == size
+                and resp[:3] == request[:2] + bytes([STATUS_REGS * 2])
+                and puppybus.crc16_ibm(resp[:-2])
+                    == resp[-2] | (resp[-1] << 8)):
+                return struct.unpack(">%dH" % (STATUS_REGS,), resp[3:-2])
+            if i + 1 < retries:
+                self._pause(0.100)
+        return None
+    def _write_config(self):
+        regs = self._config_registers()
+        header = struct.pack(">BBHH", self.address, MODBUS_WRITE_MULTIPLE,
+                             CONFIG_ADDRESS, CONFIG_REGS)
+        request = (header + bytes([CONFIG_REGS * 2])
+                   + struct.pack(">%dH" % (CONFIG_REGS,), *regs))
+        resp = b''
+        for i in range(3):
+            resp = self.bus.txrx(request)
+            if (len(resp) == 8 and resp[:6] == header
+                and puppybus.crc16_ibm(resp[:6]) == resp[6] | (resp[7] << 8)):
+                return
+            self._pause(0.050)
+        raise self.printer.command_error(
+            "the board did not accept its settings (answer: %s)"
+            % (resp.hex() or "none",))
+    # Bootloader
+    def _bl_command(self, cmd, data=b'', read_timeout=None):
+        status, body = self.bus.bl_command(self.bootloader_address, cmd,
+                                           data, read_timeout)
+        if status != 0:
+            raise self.printer.command_error(
+                "bootloader command 0x%02x failed with status %s"
+                % (cmd, puppybus.STATUS_NAMES.get(status, status)))
+        return body
+    # Get the board from its bootloader into its firmware.  The
+    # bootloader only starts a firmware that the printer vouches for (by
+    # presenting a salted hash of it).  It does not check a signature,
+    # so the hash that the bootloader itself calculates is handed back.
+    def _start_application(self):
+        for i in range(10):
+            try:
+                body = self._bl_command(puppybus.BL_GET_PROTOCOL_VERSION)
+                break
+            except self.printer.command_error as e:
+                if i == 9:
+                    raise self.printer.command_error(
+                        "no answer from the board's firmware nor from its"
+                        " bootloader (%s)" % (str(e),))
+            self._pause(0.050)
+        info = {}
+        if len(body) >= 2:
+            info['protocol'] = "0x%04x" % (struct.unpack(">H", body[:2])[0],)
+        body = self._bl_command(puppybus.BL_GET_HARDWARE_INFO)
+        if len(body) < 11:
+            raise self.printer.command_error("invalid hardware info")
+        hw_type, hw_rev, bl_ver, app_size = struct.unpack(">BHII", body[:11])
+        info.update({'hardware_type': hw_type, 'hardware_revision': hw_rev,
+                     'bootloader_version': bl_ver, 'firmware_size': app_size})
+        self.boot_info = info
+        logging.info("%s: bootloader %s", self.name, info)
+        if hw_type != HARDWARE_TYPE:
+            raise self.printer.command_error(
+                "device at bootloader address %d is not an extension board"
+                " (hardware type %d)" % (self.bootloader_address, hw_type))
+        if not app_size:
+            raise self.printer.command_error(
+                "the board has no firmware (it must be installed by the"
+                " stock printer firmware)")
+        salt = os.urandom(4)
+        self._bl_command(puppybus.BL_COMPUTE_FINGERPRINT, salt,
+                         read_timeout=100000)
+        self._pause(FINGERPRINT_TIME)
+        for i in range(FINGERPRINT_RETRIES):
+            try:
+                fingerprint = self._bl_command(BL_GET_FINGERPRINT,
+                                               bytes([0, FINGERPRINT_SIZE]))
+                break
+            except self.printer.command_error as e:
+                # The bootloader is still calculating
+                if i == FINGERPRINT_RETRIES - 1:
+                    raise
+            self._pause(0.200)
+        if len(fingerprint) != FINGERPRINT_SIZE:
+            raise self.printer.command_error("invalid firmware fingerprint")
+        body = self._bl_command(puppybus.BL_START_APPLICATION,
+                                salt + fingerprint, read_timeout=100000)
+        if not body or body[0] != 1:
+            raise self.printer.command_error(
+                "the bootloader refused to start the firmware")
+    def _start_board(self):
+        # A micro-controller that was not reset may still poll the head
+        if self.bus.runtime_user is not None:
+            self.printer.lookup_object(self.bus.runtime_user).stop_polling()
+        regs = self._read_status(2)
+        was_running = regs is not None
+        if not was_running:
+            self._start_application()
+            regs = self._read_status(START_RETRIES)
+            if regs is None:
+                raise self.printer.command_error(
+                    "the board's firmware did not start")
+        self.status = decode_status(regs)
+        self.have_status = True
+        self._write_config()
+        logging.info("%s: %s, head power %s, %s", self.name,
+                     "firmware was running" if was_running
+                     else "firmware started",
+                     "on" if self.head_power else "off", self.status)
+        if self.head_power and not was_running:
+            # Let the head power up before [indx_head] looks for it
+            self._pause(self.power_on_delay)
+        self.state = "ready"
+    def _handle_connect(self):
+        if self.bus.mcu.is_fileoutput():
+            self.state = "ready"
+            return
+        try:
+            self._start_board()
+        except self.printer.command_error as e:
+            raise self.printer.config_error(
+                "Unable to start the extension board: %s\nCheck that the"
+                " board is connected to the extension port and that it"
+                " still has the firmware and the bootloader of the stock"
+                " printer firmware." % (str(e),))
+    def get_status(self, eventtime):
+        res = {'state': self.state, 'head_power': self.head_power}
+        res.update(self.status)
+        return res
+    cmd_STOCK_EXTENSION_STATUS_help = "Report the state of the extension board"
+    def cmd_STOCK_EXTENSION_STATUS(self, gcmd):
+        when = "at startup"
+        if self.bus.runtime_user is None and self.state == "ready":
+            # Nothing polls the bus: the board can be asked
+            regs = self._read_status(2)
+            if regs is None:
+                raise gcmd.error("No answer from the extension board")
+            self.status = decode_status(regs)
+            when = "now"
+        status = self.status
+        msg = ["Extension board: %s, head power %s"
+               % (self.state, "on" if self.head_power else "off")]
+        if self.have_status:
+            msg.append(
+                "%s: %.1fC, fans %s rpm, filament sensor %d%s"
+                % (when, status['temperature'],
+                   "/".join(["%d" % (rpm,) for rpm in status['fan_rpm']]),
+                   status['filament_sensor'],
+                   ", fan power fault" if status['fan_power_fault'] else ""))
+        if self.boot_info:
+            msg.append("bootloader: %s" % (self.boot_info,))
+        gcmd.respond_info("\n".join(msg))
+
+def load_config(config):
+    return StockExtension(config)

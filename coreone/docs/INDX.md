@@ -157,9 +157,9 @@ accel_chip: indx_accelerometer
 
 Also needed:
 
-- The head is powered through the extension board: add the `mmu_power` output (bit 2) to
-  `enable_bits` of `[tca6408a]`. `[indx_head]` starts the head only after all other sections have
-  connected, so the power is on by then.
+- The head is powered through the extension board, and that power is off until something turns
+  it on. There are two ways, see "Head power" below. `[indx_head]` starts the head only after
+  all other sections have connected, so the power is on by then.
 - Configure `reset_pin`. Without it the only thing that stops the heater when the xBuddy itself
   crashes is the head's own watchdog (above), which has not been confirmed on hardware.
   `reset_pin` should hold the head in reset from power-on. Add `!PE9` to `INITIAL_PINS` in the
@@ -170,8 +170,67 @@ Also needed:
   of a Core One with INDX refuses a file for a Core One with error #36611. Pack with
   `PRINTER_VERSION=10` (see `OWNERS_GUIDE.md`).
 
+### Head power
+
+The head hangs on a port of the extension board. The board keeps that port without power until
+its firmware is told otherwise, and after every reset of the xBuddy (a `FIRMWARE_RESTART`
+included) the board starts over with the port off. What turns it on depends on the firmware of
+the board:
+
+**The board runs this fork's Klipper firmware** (it was flashed, see `OWNERS_GUIDE.md`): add the
+`mmu_power` output (bit 2) to `enable_bits` of `[tca6408a]`.
+
+**The board still has Prusa's stock firmware** (nothing was flashed): add
+
+```ini
+[stock_extension]
+#puppybus: puppybus
+#head_power: True       # the power of the port that the head hangs on
+#fan1_speed: 0          # the three fan outputs of the board, 0 to 1
+#fan2_speed: 0
+#fan3_speed: 0
+#white_led: 0           # the white led strip, 0 to 1
+#rgbw_led: 0, 0, 0, 0   # the RGBW led strip, 0 to 1 each
+#usb_power: False       # the power of the board's USB port
+#port_nreset: False     # the reset line of the port (Prusa's firmware leaves it low with INDX)
+#power_on_delay: 0.5    # seconds between power and the first word to the head
+```
+
+While klippy connects, the section does what Prusa's firmware does at its start: it asks the
+board's bootloader (bus address `0x11`) to start the firmware that is on the board, waits for
+that firmware to answer (address `0x21`), and writes its settings register file, the power of
+the port among them. The bootloader starts a firmware when the printer presents a salted hash
+of it; it calculates that hash itself and checks no signature, so nothing has to be known
+about the firmware and nothing is written to the board.
+
+What to keep in mind:
+
+- **The outputs are set once, at startup.** The micro-controller code can not share the bus
+  between the head, which it polls every 2ms, and requests of the host to another device. So
+  the fans and leds of the board keep what the config says for the whole session, the board's
+  readings (chamber temperature, fan speeds, its filament sensor) are those from startup, and
+  `[stock_extension]` has no heater, fan or sensor that other sections could use.
+  `STOCK_EXTENSION_STATUS` says which of the two it reports ("at startup" or "now"; without
+  `[indx_head]` the board can be asked at any time).
+- **The fans are off unless the config turns them on.** The board's firmware runs them at the
+  speeds in its settings, and this section writes 0 for a fan that the config does not name.
+- **Nothing else of the board is reachable**: the tool offset sensor and whatever hangs on the
+  board's CAN bus need the board on this fork's firmware.
+- The stock firmware has no timeout that would turn the port off when nobody talks to it (it
+  only marks itself "not healthy" on its CAN bus), as far as its sources show.
+- A board that is not there, that is not an extension board, or that has no firmware stops
+  klippy with a config error that says so.
+
+Seen on one Core One with INDX (2026-12-10, by hand with `PUPPY_RAW`, before this section
+existed): the bootloader answers at `0x11` (protocol `0x0302`, hardware type 44), takes its own
+hash and starts the firmware; the firmware answers at `0x21` with a plausible chamber
+temperature and accepts the settings; after a `FIRMWARE_RESTART` the board is in its
+bootloader again. **Not seen yet: the head answering once the port is powered this way.**
+
 ### Commands
 
+- `STOCK_EXTENSION_STATUS` — the state of an extension board on stock firmware, and its readings
+  (see "Head power").
 - `INDX_HEAD_STATUS` — state, temperatures, heater power and current, supply voltage, fan speeds,
   bus error counters, faults.
 - `INDX_HEAD_CLEAR_FAULTS` — acknowledge latched faults (required after a thermal fault).
@@ -1236,8 +1295,9 @@ reading that the driver shares is not found. They cannot show any of this:
   in those tests.
 - **The bus is shared with the extension board.** Its Klipper firmware must leave its RS-485
   transceiver in receive. The head is assumed to be wired to the same bus through that board.
-- **Head power and reset.** `mmu_power` on the extension board's I/O expander, and the polarity and
-  power-on state of PE9.
+- **Head power and reset.** `mmu_power` on the extension board's I/O expander (or, with the
+  board on stock firmware, through `[stock_extension]`, whose requests have only been sent by
+  hand on a printer so far), and the polarity and power-on state of PE9.
 - **All timing**: the head's response times, 2ms polling next to a 100ms status read, the 10ms
   response timeout, load cell sample jitter, the 250ms safe-state timeout.
 - **The reset fallback** after a shutdown (the Linux micro-controller used for the tests has no

@@ -13,7 +13,8 @@
 #              the PATH) and is skipped without it.
 #   --sim      test the screen (status screen and menu), build a
 #              Linux-process micro-controller and run klippy and that
-#              micro-controller against a simulated head, and then
+#              micro-controller against a simulated head, against a
+#              simulated extension board on stock firmware, and then
 #              against a simulated machine (tool changer, tool offset
 #              calibration). Needs the python modules of klippy (see
 #              scripts/klippy-requirements.txt) and numpy; PYTHON selects
@@ -160,6 +161,12 @@ CFG
     LOG_DIR="$(mktemp -d -t indx_sim_logs.XXXXXX)"
     "$PYTHON" "$TEST_DIR/run_sim_test.py" --mcu "$SIM_DIR/out/klipper.elf" \
         --python "$PYTHON" --workdir "$LOG_DIR"
+    rm -rf "$LOG_DIR"
+    echo "=== simulated extension board on stock firmware"
+    LOG_DIR="$(mktemp -d -t indx_extension_logs.XXXXXX)"
+    "$PYTHON" "$TEST_DIR/run_stock_extension_test.py" \
+        --mcu "$SIM_DIR/out/klipper.elf" --python "$PYTHON" \
+        --workdir "$LOG_DIR"
     rm -rf "$LOG_DIR"
     echo "=== simulated machine"
     gcc -Wall -Werror -O2 -shared -fPIC "$TEST_DIR/gpio_sim.c" \

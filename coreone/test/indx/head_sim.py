@@ -113,6 +113,10 @@ class HeadSim:
         # it was for long
         self.max_stall, self.stalls = 0., 0
         self.faults = FAULT_POWER_RESET
+        # A board that switches the power of the head and shares its bus
+        # (see extension_sim.py) - without one the head is always powered
+        self.extension = None
+        self.powered = True
         self.thread = None
         self.running = False
         self._power_on()
@@ -473,6 +477,8 @@ class HeadSim:
     def _check_watchdog(self):
         with self.lock:
             now = time.monotonic()
+            if not self.powered:
+                return
             if self.mode == "starting" and now >= self.app_start_time:
                 self.mode = "app"
                 self.last_frame_time = max(self.last_frame_time,
@@ -481,20 +487,43 @@ class HeadSim:
                 and now > self.last_frame_time + WATCHDOG_TIME):
                 self.watchdog_resets += 1
                 self.reset(FAULT_WATCHDOG_RESET)
+    # Follow the power that the extension board gives to the head
+    def _check_power(self):
+        ext = self.extension
+        powered = ext is None or ext.head_power
+        with self.lock:
+            if powered and not self.powered:
+                self._power_on()
+                self.faults = FAULT_POWER_RESET
+                self.last_frame_time = time.monotonic()
+            self.powered = powered
+        return powered
     def _run(self):
         fd = self.master_fd
         while self.running:
+            ext = self.extension
+            powered = self._check_power()
             self._check_watchdog()
             if not select.select([fd], [], [], 0.02)[0]:
                 continue
             frame = os.read(fd, 256)
-            if self.silent:
-                # Nothing reaches the head
-                continue
-            self.last_frame_time = time.monotonic()
+            if ext is None:
+                if self.silent:
+                    # Nothing reaches the head
+                    continue
+                self.last_frame_time = time.monotonic()
             # A request ends when the line goes quiet
             while select.select([fd], [], [], 0.0003)[0]:
                 frame += os.read(fd, 256)
+            if ext is not None:
+                resp = ext.handle_frame(frame)
+                if resp is not None:
+                    os.write(fd, resp)
+                if not powered or self.silent:
+                    continue
+                self.last_frame_time = time.monotonic()
+                if resp is not None:
+                    continue
             resp = self._handle_frame(frame)
             if resp is not None:
                 os.write(fd, resp)

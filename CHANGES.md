@@ -1225,6 +1225,27 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   compared with the emulated RS-485 bus (reported 4 to 45µs longer than they are on the bus). Run
   once by hand against a real InfluxDB 1.8 with Grafana and against Prusa's unchanged handler; that
   is not part of `run_tests.sh`. See `coreone/telemetry/README.md`. — 2026-12-08
+- **INDX: head power through an extension board on Prusa's stock firmware, ⚠ THE MODULE HAS NOT RUN
+  ON HARDWARE (host-side, NO reflash).** The head is powered from a port of the extension board, which
+  is off until the board's firmware is told to turn it on - so far that took the board on this fork's
+  firmware (`[tca6408a]`), which has to be flashed with a strap or a programmer. New
+  `klippy/extras/stock_extension.py` (`[stock_extension]`) leaves the board as it is: while klippy
+  connects it has the board's bootloader (bus address 0x11) start the firmware that is on the board
+  (the bootloader takes back the salted hash that it calculates itself), waits for the firmware at
+  0x21 and writes its settings register file (0x9000: fans, leds, USB power, the power and the reset
+  line of the port), as Prusa's `PuppyBootstrap` and `indx_head_power_on()` do. It registers its
+  connect handler while the config is read, so it is done before `[indx_head]` starts the head.
+  `STOCK_EXTENSION_STATUS` and `printer.stock_extension` report the board's readings. The outputs are
+  set once: the bus can not be shared with a head that is polled, and nothing else of the board (tool
+  offset sensor, CAN) is reachable this way. `indx_head.py` gained `stop_polling()`, used before the
+  board is talked to when a micro-controller that was not reset still polls the head. Tests:
+  `extension_sim.py` (bootloader and the two register files of the stock firmware, on the bus of the
+  simulated head, which now only hears and answers while the board powers it) and
+  `run_stock_extension_test.py` (first start, a host restart with a board that keeps running, a
+  firmware restart, a slow bootloader, no board, a wrong board, settings refused, every output from
+  the config), in `run_tests.sh --sim`. The requests themselves were sent by hand on one Core One with
+  INDX and worked up to the write of the power; the head has not answered through this route yet. See
+  `coreone/docs/INDX.md`, "Head power". — 2026-12-10
 
 ## Printing / SD card
 - **Paused-job SD guard** — loading a new print file over a **paused** job is now refused on both

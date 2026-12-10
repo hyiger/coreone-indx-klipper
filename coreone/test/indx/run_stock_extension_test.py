@@ -1,0 +1,246 @@
+#!/usr/bin/env python3
+# Test [stock_extension] against a simulated extension board
+#
+# The extension board on Prusa's stock firmware switches the power of
+# the INDX head.  This starts extension_sim.py and head_sim.py (in this
+# process, on one bus), a Klipper micro-controller built for linux and
+# klippy, and checks that klippy starts the board, powers the head
+# through it and only then starts the head.
+#
+#   run_stock_extension_test.py --mcu out/klipper.elf [--workdir DIR]
+#
+# This file may be distributed under the terms of the GNU GPLv3 license.
+import argparse, os, sys, tempfile, time
+
+TEST_DIR = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, TEST_DIR)
+import head_sim, extension_sim
+from run_sim_test import Session, TestFailure, check, wait_for
+
+HEAD_SECTIONS = """
+[indx_head]
+heater: nozzle
+tick_interval: 0.0005
+poll_interval: 0.002
+status_interval: 0.050
+
+[heater_generic nozzle]
+heater_pin: indx_head:heater
+sensor_type: indx_head
+control: watermark
+min_temp: 0
+max_temp: 300
+"""
+
+# The registers a config without any option must write: everything off
+# but the power of the head (and the "activity" value)
+DEFAULT_CONFIG = [0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 1]
+
+class Tests:
+    def __init__(self, args, workdir):
+        self.args = args
+        self.workdir = workdir
+        self.bus_path = os.path.join(workdir, "puppybus")
+        self.ext = extension_sim.ExtensionSim()
+        self.sim = head_sim.HeadSim(self.bus_path)
+        self.sim.extension = self.ext
+        self.sim.start()
+        self.session = self.new_session("head", "", HEAD_SECTIONS)
+    def new_session(self, name, options, head_sections):
+        workdir = os.path.join(self.workdir, name)
+        os.makedirs(workdir, exist_ok=True)
+        return Session(self.args, workdir, self.bus_path,
+                       cfg_name="sim_stock_extension.cfg",
+                       cfg_values={'EXTENSION_OPTIONS': options,
+                                   'HEAD_SECTIONS': head_sections})
+    def board(self):
+        return self.session.api.query("stock_extension")
+    def head(self):
+        return self.session.api.query("indx_head")
+    # A FIRMWARE_RESTART resets the xBuddy, which takes the power of the
+    # extension port away for a moment: the board starts over
+    def firmware_restart(self):
+        self.ext.power_on()
+        self.session.firmware_restart()
+    def restart_fails_with(self, text):
+        self.firmware_restart()
+        msg = self.session.wait_state("error")
+        check(text in msg, "error names the cause (%s): %s" % (text, msg))
+        check("Unable to start the extension board" in msg,
+              "error names the board: %s" % (msg,))
+
+    def test_startup(self):
+        ext, sim, s = self.ext, self.sim, self.session
+        check(ext.mode == "bootloader" and not ext.head_power,
+              "board starts in its bootloader, head without power")
+        s.start()
+        s.wait_state("ready")
+        check(ext.mode == "app" and ext.app_starts == 1,
+              "host started the firmware of the board")
+        check(ext.config == DEFAULT_CONFIG,
+              "outputs of the board: %s" % (ext.config,))
+        check(ext.head_power and sim.powered, "head is powered")
+        check(sim.mode == "app" and sim.app_starts == 1,
+              "host started the head firmware")
+        check(self.head()["state"] == "ready", "head is ready")
+        board = self.board()
+        check(board["state"] == "ready" and board["head_power"] is True,
+              "board status %s" % (board,))
+        check(abs(board["temperature"] - 22.4) < .01
+              and board["fan_rpm"] == [0, 0, 0],
+              "board readings %s" % (board,))
+
+    def test_status(self):
+        # The head is polled: the board can not be asked, the command
+        # reports what was read at startup
+        ext, api = self.ext, self.session.api
+        ext.temperature = 30.
+        pos = api.output_pos()
+        api.gcode_ok("STOCK_EXTENSION_STATUS")
+        out = api.output_since(pos)
+        check("at startup: 22.4C" in out and "head power on" in out,
+              "status output: %s" % (out,))
+        err = api.gcode("PUPPY_RAW ADDR=33 CMD=4 DATA=8000000F")
+        check(err is not None and "in use" in err,
+              "raw bus access is refused while the head is polled")
+        ext.temperature = 22.4
+
+    def test_host_restart(self):
+        # RESTART: the micro-controller is not reset and keeps polling
+        # the head.  The board and the head keep running, the outputs
+        # are written again.
+        ext, sim, s = self.ext, self.sim, self.session
+        starts, writes = sim.app_starts, ext.config_writes
+        s.firmware_restart("gcode/restart")
+        s.wait_state("ready")
+        check(ext.app_starts == 1, "firmware of the board kept running")
+        check(ext.config_writes == writes + 1 and ext.config == DEFAULT_CONFIG,
+              "outputs written again")
+        check(sim.app_starts == starts, "head firmware was not restarted")
+        check(self.head()["state"] == "ready", "head ready after restart")
+
+    def test_firmware_restart(self):
+        ext, sim, s = self.ext, self.sim, self.session
+        starts = sim.app_starts
+        self.firmware_restart()
+        s.wait_state("ready")
+        check(ext.app_starts == 2 and ext.head_power,
+              "board started again, head powered")
+        check(sim.app_starts == starts + 1, "head started again")
+        check(self.head()["state"] == "ready", "head ready after restart")
+
+    def test_slow_fingerprint(self):
+        # A bootloader that takes longer than expected for its hash
+        ext, s = self.ext, self.session
+        ext.fingerprint_time = 1.7
+        waits = ext.fingerprint_waits
+        try:
+            self.firmware_restart()
+            s.wait_state("ready")
+        finally:
+            ext.fingerprint_time = 0.6
+        check(ext.fingerprint_waits > waits, "host waited for the hash")
+        check(self.head()["state"] == "ready", "head ready")
+
+    def test_no_board(self):
+        ext = self.ext
+        ext.silent = True
+        try:
+            self.restart_fails_with("no answer from the board")
+        finally:
+            ext.silent = False
+        check(not self.sim.powered, "head stays without power")
+
+    def test_wrong_board(self):
+        ext = self.ext
+        ext.hardware_type = 45
+        try:
+            self.restart_fails_with("is not an extension board")
+        finally:
+            ext.hardware_type = extension_sim.HARDWARE_TYPE
+
+    def test_settings_refused(self):
+        ext = self.ext
+        ext.reject_config = True
+        try:
+            self.restart_fails_with("did not accept its settings")
+        finally:
+            ext.reject_config = False
+        check(not self.sim.powered, "head stays without power")
+        self.firmware_restart()
+        self.session.wait_state("ready")
+        check(self.head()["state"] == "ready", "head ready again")
+
+    def test_outputs(self):
+        # Without a head: every output from the config, the board can be
+        # asked at any time
+        ext = self.ext
+        self.session.stop()
+        ext.power_on()
+        options = "\n".join([
+            "head_power: False", "fan1_speed: 0.5", "fan3_speed: 1",
+            "white_led: 0.2", "rgbw_led: 1, 0, 0.5, 0.1",
+            "usb_power: True", "port_nreset: True"])
+        self.session = s = self.new_session("outputs", options, "")
+        s.start()
+        s.wait_state("ready")
+        check(ext.config == [128, 0, 255, 51, 255, 0, 128, 26, 1, 0, 1, 0, 1],
+              "outputs of the board: %s" % (ext.config,))
+        check(not self.sim.powered, "head without power")
+        ext.temperature, ext.fan_rpm = 31.5, [1200, 0, 3400]
+        pos = s.api.output_pos()
+        s.api.gcode_ok("STOCK_EXTENSION_STATUS")
+        out = s.api.output_since(pos)
+        check("now: 31.5C, fans 1200/0/3400 rpm" in out
+              and "head power off" in out, "status output: %s" % (out,))
+        board = self.board()
+        check(board["fan_rpm"] == [1200, 0, 3400]
+              and board["head_power"] is False, "board status %s" % (board,))
+
+    def run(self):
+        tests = [
+            self.test_startup, self.test_status, self.test_host_restart,
+            self.test_firmware_restart, self.test_slow_fingerprint,
+            self.test_no_board, self.test_wrong_board,
+            self.test_settings_refused, self.test_outputs]
+        failed = 0
+        try:
+            for test in tests:
+                name = test.__name__
+                start = time.monotonic()
+                try:
+                    test()
+                except TestFailure as e:
+                    failed += 1
+                    print("FAIL %s: %s" % (name, e))
+                    if name == "test_startup" or self.args.stop:
+                        break
+                else:
+                    print("ok   %s (%.1fs)" % (name, time.monotonic() - start))
+                sys.stdout.flush()
+        finally:
+            self.session.stop()
+            self.sim.stop()
+        return failed
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--mcu", required=True,
+                        help="klipper.elf built for the linux process mcu")
+    parser.add_argument("--python", default=sys.executable,
+                        help="python interpreter for klippy")
+    parser.add_argument("--workdir", help="directory for logs and sockets")
+    parser.add_argument("--stop", action="store_true",
+                        help="stop at the first failure")
+    args = parser.parse_args()
+    args.mcu = os.path.abspath(args.mcu)
+    workdir = args.workdir
+    if workdir is None:
+        workdir = tempfile.mkdtemp(prefix="indx_ext_")
+    os.makedirs(workdir, exist_ok=True)
+    failed = Tests(args, workdir).run()
+    print("%s - logs are in %s" % ("FAILED" if failed else "PASSED", workdir))
+    sys.exit(1 if failed else 0)
+
+if __name__ == "__main__":
+    main()

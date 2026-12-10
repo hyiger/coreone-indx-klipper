@@ -621,6 +621,10 @@ class IndxHead:
             self.oid, s2c(self.tick_interval), s2c(self.poll_interval),
             s2c(self.status_interval), s2c(self.response_timeout),
             self.max_errors])
+    # Stop a poller that a previous host session left running (for a
+    # section that uses the bus before the head is started)
+    def stop_polling(self):
+        self.query_cmd.send([self.oid, 0, 0, 0, 0, 0])
     def _start_head(self):
         self.state = "startup"
         faults = None
