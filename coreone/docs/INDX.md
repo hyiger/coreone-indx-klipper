@@ -485,7 +485,7 @@ each time, and its position is off by that much until the next home. A tool chan
 than that: on a first printer the head stood about 1 mm beside a docked nozzle after a home that
 had started close to the frame, and did not pick it up.
 
-> ⚠ This has run on one printer: two calibrations and some thirty homes (see
+> ⚠ This has run on one printer: two calibrations and some forty homes (see
 > [Not yet verified on hardware](#not-yet-verified-on-hardware)). It runs one motor into the frame
 > while the other one holds, on purpose and many times over, and it trusts the stall detection
 > to stop each of those moves. Read [What to keep in mind](#what-to-keep-in-mind-1) first.
@@ -541,7 +541,8 @@ stalled) and the back one anywhere from under 2.1 to 5.5 mm, over 24 homes: the 
 moved the head towards the back by up to 3.4 mm, a different amount each time. Homing X and
 then Y, the back stop was at 4.4 to 4.6 mm and the left one at 5.1 to 5.9 mm (4 homes). The
 axis that homes last is the one that can be trusted, so the first one homes again
-(`home_first_again`).
+(`home_first_again`): with that the back stop was at 4.4 to 4.6 mm and the left one at 5.2 to
+6.3 mm over ten homes.
 
 The **calibration** (`COREXY_HOME_CALIBRATE`) first looks for the stops, as one motor does not
 find them quite where two do (by some tenths of a millimeter on that printer, see above), and
@@ -1554,7 +1555,9 @@ run this much, cold and without filament:
   24 homes, and the left one between 4.7 and 6.2mm. With the order turned around (X, then Y;
   4 homes) the back stop was at 4.4 to 4.6mm and the left one at 5.1 to 5.9mm: the home of X
   moves Y, by up to 3.4mm. The first axis homes again after the second since
-  (`home_first_again`); that order has not run on the printer yet. Whether a precise home puts
+  (`home_first_again`). With that, four measured homes and six `G28` from all over the bed had
+  the back stop at 4.4 to 4.6mm and the left one at 5.2 to 6.3mm, and the six `G28` all ended
+  precise at the first try with `max_error` at its default of 1mm. Whether a precise home puts
   the head at the same place each time was not checked against anything but the method itself.
 
 Nothing has been heated, Z has not been homed and no filament has moved. What is not in the
@@ -1625,11 +1628,12 @@ the lock, the stall in the dock, one pick and one park):
 Of precise homing, the measurement, the calibration and precise homes have run (see above).
 What is open:
 
-- **A coarse home whose first axis homes again**, on the printer, and with it how small
-  `max_error` can be there.
+- **How often a home has to be made again** with `max_error` at its default: none of six did,
+  but the left stop was up to 0.8 mm from where the calibration had it, of the 1.2 mm that a
+  home takes.
 - **A check of a precise home against something else**: a dial gauge, or the docks.
 - **Stall detection with one motor**, which the method stands on: over two calibrations and
-  some thirty homes every stall was noted, and the numbers of one direction were up to half a
+  some forty homes every stall was noted, and the numbers of one direction were up to half a
   cycle and a step apart, which is as much as two measurements in a row may differ.
   Prusa's firmware calibrates the sensitivity for these moves on every printer (and tries
   -6 to -4 at 70mm/s where it homes with -2); here it is what the config sets.
@@ -1637,8 +1641,8 @@ What is open:
   enabled and after every homing move) against where the motor stands, and the direction that
   goes with `dir_pin`. That two homes came out whole cycles apart speaks for it.
 - **How much a real coarse home is off.** It has to stay within `max_error` of the home of the
-  calibration. On the first printer Y was within 0.2 mm when it homed last (4 homes) and up
-  to 3.4 mm off when it homed first; X was within 1.6 mm when it homed last (24 homes).
+  calibration. On the first printer Y was within 0.2 mm when it homed last (14 homes) and up
+  to 3.4 mm off when it homed first; X was within 1.6 mm, whenever it homed (38 homes).
 - The simulated motors skip by whole cycles and are stopped dead by the frame. Belts that
   stretch, a frame that gives, and a motor that bounces back are not in the model, other than
   as stops that are somewhere else for one motor and a head that the home of X moves by a

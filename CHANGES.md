@@ -1332,7 +1332,9 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   twice again (new option `home_first_again`, default on; Y stays first, as that takes the head
   away from the docks). The simulated machine (`gpio_sim.c`: `home_slide`) can have the home of X
   move the head along its stop by a number of cycles, and `run_homing_test.py` homes with that
-  (`test_home_slide`). The new order has not run on hardware yet. — 2026-12-10
+  (`test_home_slide`). The new order then ran on the printer: over four measured homes and six `G28`
+  the back stop was at 4.4 to 4.6mm and the left one at 5.2 to 6.3mm, and all six `G28` ended precise
+  at the first try with `max_error` back at its default of 1mm. — 2026-12-10
 
 ## Printing / SD card
 - **Paused-job SD guard** — loading a new print file over a **paused** job is now refused on both
