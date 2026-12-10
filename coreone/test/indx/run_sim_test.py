@@ -512,16 +512,29 @@ class Tests:
         # The head holds 80ms of samples (less, here).  When it is not
         # read for longer, it marks the first sample after the gap
         sim.accel_queue_size = 32
+        sim.accel_gaps = []
         client = ApiClient(self.session.api_path)
         batches = client.subscribe(
             "indx_accelerometer/dump_indx_accelerometer",
             {"sensor": "indx_accelerometer"}, "accel")
         wait_for(lambda: len(batches) > 5, 5., "accelerometer data")
+        before = len(sim.accel_gaps)
         sim.fail_function = 0x18
         time.sleep(0.04)
         sim.fail_function = None
-        wait_for(lambda: batches[-1]["errors"] == 1, 2.,
-                 "the gap to be noticed (%d)" % (batches[-1]["errors"],))
+        # Every gap that the head marks is counted, and this is one.
+        # (There may be another: the few samples that this head holds
+        # leave it six to an answer for as long as samples of the load
+        # cell wait as well, and a read that then takes 4ms - a
+        # simulation is kept waiting for that long - overruns it again.)
+        try:
+            wait_for(lambda: before < len(sim.accel_gaps)
+                     == batches[-1]["errors"], 2., "the gap")
+        except TestFailure:
+            raise TestFailure(
+                "gaps marked after %s, %d before the reads failed: %d"
+                " noticed" % (["%.4fs" % (gap,) for gap in sim.accel_gaps],
+                              before, batches[-1]["errors"]))
         client.close()
         sim.accel_queue_size = head_sim.ACCEL_QUEUE
         wait_for(lambda: not sim.accel_enabled, 2., "the samples to end")
@@ -532,6 +545,9 @@ class Tests:
         # 2g that the accelerometer measures, which the user is told
         sim.accel_func = lambda t: (
             3. * g * math.sin(2. * math.pi * 40. * t), -g, 0.)
+        path = "/tmp/indx_accelerometer-simtest.csv"
+        if os.path.exists(path):
+            os.remove(path)
         api.gcode_ok("ACCELEROMETER_MEASURE")
         time.sleep(1.)
         pos = api.output_pos()
@@ -539,14 +555,20 @@ class Tests:
         sim.accel_func = lambda t: head_sim.ACCEL_REST
         wait_for(lambda: "at the limit" in api.output_since(pos), 2.,
                  "a word about samples at the limit")
-        path = "/tmp/indx_accelerometer-simtest.csv"
-        wait_for(lambda: os.path.exists(path)
-                 and os.path.getsize(path) > 20000, 5., "the recording")
-        with open(path) as f:
-            lines = f.read().split("\n")
+        # (the file is written by a process of its own, piece by piece)
+        lines = []
+        def recorded():
+            if os.path.exists(path):
+                with open(path) as f:
+                    lines[:] = f.read().split("\n")
+            return len(lines) > 1200
+        try:
+            wait_for(recorded, 5., "the recording")
+        except TestFailure:
+            raise TestFailure("a recording of %d lines" % len(lines))
         os.remove(path)
-        check(lines[0] == "#time,accel_x,accel_y,accel_z"
-              and len(lines) > 1200, "a recording of %d lines" % len(lines))
+        check(lines[0] == "#time,accel_x,accel_y,accel_z",
+              "a recording that starts with %s" % (lines[0],))
         err = api.gcode("ACCELEROMETER_DEBUG_READ REG=0x20")
         check(err is not None and "access" in err, "register read: %s" % err)
 

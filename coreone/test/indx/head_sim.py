@@ -108,7 +108,7 @@ class HeadSim:
         # The longest time between two reads of the fifo (the master
         # reads it every 2ms; the tests reset this)
         self.last_fifo_time = None
-        self.max_fifo_gap = 0.
+        self.last_fifo_gap = self.max_fifo_gap = 0.
         # The longest time this process was kept waiting, and how often
         # it was for long
         self.max_stall, self.stalls = 0., 0
@@ -139,7 +139,12 @@ class HeadSim:
         self.accel_queue = []
         self.accel_next_us = None
         self.accel_overflow = False
+        self.accel_overflow_gap = 0.
         self.accel_made = self.accel_counter = 0
+        # For how long the fifo had not been read at each gap that was
+        # marked in the samples of the accelerometer (the tests reset
+        # this)
+        self.accel_gaps = []
         self.heater_pwm = 0
         self.energy_uj = 0.
         self.temp = self.ambient
@@ -237,6 +242,8 @@ class HeadSim:
             self.accel_next_us += period_us
             self.accel_made += 1
             if len(self.accel_queue) >= self.accel_queue_size:
+                if not self.accel_overflow:
+                    self.accel_overflow_gap = self.last_fifo_gap
                 self.accel_overflow = True
                 continue
             when = self.start_time + ((sample_us - self.clock_offset_us)
@@ -248,6 +255,7 @@ class HeadSim:
             if self.accel_overflow:
                 sample |= ACCEL_BUFFER_OVERFLOW
                 self.accel_overflow = False
+                self.accel_gaps.append(self.accel_overflow_gap)
             self.accel_queue.append(sample)
 
     # Bootloader
@@ -424,8 +432,9 @@ class HeadSim:
         if func == 0x18 and len(frame) == 6:
             self.requests['fifo'] += 1
             if self.last_fifo_time is not None:
+                self.last_fifo_gap = now - self.last_fifo_time
                 self.max_fifo_gap = max(self.max_fifo_gap,
-                                        now - self.last_fifo_time)
+                                        self.last_fifo_gap)
             self.last_fifo_time = now
             return add_crc(bytes([addr, func]) + self._fifo_response(now))
         return exception(1)

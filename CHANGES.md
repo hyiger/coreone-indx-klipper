@@ -1074,6 +1074,13 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   load cell samples in shorter messages while the accelerometer stream is on. Also: the simulated head
   no longer fails a request that it finds queued behind others because its thread was kept waiting
   (it answers the last one and counts the event). — 2026-12-07
+  *Later (2026-12-10), two faults of this test, none of the port:* it expected exactly one marked gap
+  after reads that fail for 40ms. The simulated head, with the few samples it is given there, gets six
+  of them into an answer for as long as load cell samples wait as well, and marks a second gap when a
+  read then takes 4ms (seen once in a whole run, and in about 3 of 100 on a machine that is kept busy;
+  klippy counted two each time). The head now notes each gap that it marks and the test compares
+  klippy's count with that. And the recording was read as soon as the file had 20kB, while the process
+  that writes it was still at it; the test now waits for its lines.
 - **INDX: park a nozzle that is not known, after a check that the dock is free, ⚠ NOT RUN ON HARDWARE
   (host-side, NO reflash).** `INDX_PARK_NOZZLE [DOCK=<n>]` and `M1984 [T<n>]` in
   `klippy/extras/indx_toolchanger.py`, after `bump_to_dock()` and `manual_tool_park()` of Prusa's
