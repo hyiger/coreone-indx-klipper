@@ -22,7 +22,7 @@ OUT_LEVEL = 1
 IN_LEVEL = OUT_LEVEL + MAX_LINES
 STEPS_A, STEPS_B, STEPS_Z, STEPS_E, POS_A, POS_B, LOST_STEPS = range(
     IN_LEVEL + MAX_LINES, IN_LEVEL + MAX_LINES + 7)
-STALL_X, STALL_Y, X2_MIN, X2_MAX, Y2_MIN, Y2_MAX, DOCK_COUNT, DOCK_WINDOW2 = (
+STALL_A, STALL_B, X2_MIN, X2_MAX, Y2_MIN, Y2_MAX, DOCK_COUNT, DOCK_WINDOW2 = (
     range(LOST_STEPS + 1, LOST_STEPS + 9))
 DOCK_X2 = DOCK_WINDOW2 + 1
 DOCK_Y2 = DOCK_X2 + MAX_DOCKS
@@ -30,7 +30,9 @@ CLOCK_LOST_US = DOCK_Y2 + MAX_DOCKS
 CLOCK_LOST_COUNT = CLOCK_LOST_US + 1
 CLOCK_LAG_US = CLOCK_LOST_COUNT + 1
 CLOCK_READ_US = CLOCK_LAG_US + 1
-STATE_SIZE = (CLOCK_READ_US + 1) * 4
+(OFF_A, OFF_B, CYCLE_STEPS, STALL_LOAD, STALL_JITTER, DRIVERS_RESTART,
+ BLIND_ONCE) = range(CLOCK_READ_US + 1, CLOCK_READ_US + 8)
+STATE_SIZE = (BLIND_ONCE + 1) * 4
 # Lost time is made up for by a clock that is fast by one part in this
 # many (as in gpio_sim.c)
 CLOCK_RECOVER_DIV = 4.
@@ -39,8 +41,14 @@ CLOCK_RECOVER_DIV = 4.
 LINE_A_ENABLE, LINE_B_ENABLE = 11, 12
 BUTTON_CLICK, BUTTON_UP, BUTTON_DOWN, BUTTON_BACK = 26, 27, 28, 29
 
-# Steps per mm (as in sim_toolchanger.cfg)
+# Steps per mm, and the steps of an electrical cycle of the X and Y
+# motors: four full steps (as in sim_toolchanger.cfg)
 XY_STEPS = 25.
+XY_CYCLE_STEPS = 32
+# How far a motor is behind when its stall line rises (steps).  The
+# frame is that much smaller than the config has it: an owner sets
+# position_endstop to where the printer homes, not to where the stop is.
+STALL_STEPS = 2
 Z_STEPS = 100.
 E_STEPS = 100.
 
@@ -105,9 +113,12 @@ class MachineSim:
         self.docks = [(x + ex, NOMINAL_DOCK_Y + ey) for x, (ex, ey)
                       in zip(NOMINAL_DOCK_X, dock_errors)]
         mem = self.mem
-        for index, mm in ((X2_MIN, X_MIN), (X2_MAX, X_MAX), (Y2_MIN, Y_MIN),
-                          (Y2_MAX, Y_MAX)):
+        inset = STALL_STEPS / XY_STEPS
+        for index, mm in ((X2_MIN, X_MIN + inset), (X2_MAX, X_MAX - inset),
+                          (Y2_MIN, Y_MIN + inset), (Y2_MAX, Y_MAX - inset)):
             mem[index] = self._to_steps2(mm)
+        mem[CYCLE_STEPS] = XY_CYCLE_STEPS
+        mem[STALL_LOAD] = STALL_STEPS
         mem[DOCK_COUNT] = len(self.docks)
         mem[DOCK_WINDOW2] = self._to_steps2(LANE_TOLERANCE)
         for i, (x, y) in enumerate(self.docks):
@@ -115,11 +126,13 @@ class MachineSim:
             mem[DOCK_Y2 + i] = self._to_steps2(y - DOCK_STOP_DEPTH)
         self.blocked_lost = None
         self.cleaner_sides = None
+        self.fixed_phase = False
         # What the nozzle cleaner saw: filament that went into the bin
         # (mm), and passes of a nozzle over the brush
         self.purged = 0.
         self.brush_strokes = 0
         self._set_position(*start)
+        self._set_in_step()
         mem[0] = SIM_MAGIC
         self.lock = threading.RLock()
         # Each dock holds the nozzle of its number, the head is empty
@@ -148,8 +161,14 @@ class MachineSim:
     def _to_steps2(self, mm):
         return int(round(mm * XY_STEPS * 2.))
     def _set_position(self, x, y):
-        self.mem[POS_A] = int(round((x + y) * XY_STEPS))
-        self.mem[POS_B] = int(round((x - y) * XY_STEPS))
+        mem = self.mem
+        mem[POS_A] = int(round((x + y) * XY_STEPS))
+        mem[POS_B] = int(round((x - y) * XY_STEPS))
+    # Have the motors be in step where the head is
+    def _set_in_step(self):
+        mem = self.mem
+        mem[OFF_A] = mem[POS_A] - mem[STEPS_A]
+        mem[OFF_B] = mem[POS_B] - mem[STEPS_B]
     def position(self):
         a, b = self.mem[POS_A], self.mem[POS_B]
         return (a + b) / (2. * XY_STEPS), (a - b) / (2. * XY_STEPS)
@@ -218,15 +237,61 @@ class MachineSim:
         time.sleep(duration)
         self.mem[IN_LEVEL + line] = 0
         time.sleep(duration)
-    # ... or move the head by hand (motors off)
+    # ... or move the head by hand (motors off).  Motors that are switched
+    # on pull the head to the nearest place that fits the phase of their
+    # drivers: up to half an electrical cycle of each (gpio_sim.c), which
+    # is four times as much here as on the printer.  Only tests of the
+    # phases ask for that ("fixed_phase").  Without it the motors are
+    # taken to be in step wherever the head is put.
     def push_head(self, x, y):
         if self.motors_enabled():
             raise ValueError("the motors hold the head")
         with self.lock:
             self._set_position(x, y)
-    def push_head_into_dock(self, dock):
+            if not self.fixed_phase:
+                self._set_in_step()
+    # The place nearest to a given one where the motors are in step, on
+    # the phases that their drivers have
+    def nearest_in_step(self, x, y):
+        mem = self.mem
+        res = []
+        for want, steps, off in (((x + y) * XY_STEPS, STEPS_A, OFF_A),
+                                 ((x - y) * XY_STEPS, STEPS_B, OFF_B)):
+            have = mem[steps] + mem[off]
+            res.append(have + XY_CYCLE_STEPS * int(round(
+                (want - have) / float(XY_CYCLE_STEPS))))
+        return ((res[0] + res[1]) / (2. * XY_STEPS),
+                (res[0] - res[1]) / (2. * XY_STEPS))
+    # ... or what a crash does: motors that are in step again some
+    # electrical cycles from where they were
+    def skip_cycles(self, cycles_a, cycles_b):
+        mem = self.mem
+        with self.lock:
+            for pos, off, cycles in ((POS_A, OFF_A, cycles_a),
+                                     (POS_B, OFF_B, cycles_b)):
+                mem[pos] += cycles * XY_CYCLE_STEPS
+                mem[off] += cycles * XY_CYCLE_STEPS
+    # Tests of homing: stalls that are noted late (by up to that many
+    # steps), drivers that start anew with the micro-controller, and
+    # stall lines that stay low the next time klippy measures
+    def set_stall_jitter(self, steps):
+        self.mem[STALL_JITTER] = steps
+    def set_drivers_restart(self, enable):
+        self.mem[DRIVERS_RESTART] = int(enable)
+    def blind_next_measurement(self):
+        self.mem[BLIND_ONCE] = 1
+    # Where a head is that was put into a dock by hand
+    def dock_seat(self, dock):
         x, y = self.docks[dock]
-        self.push_head(x, y - DOCK_STOP_DEPTH + 0.4)
+        return x, y - DOCK_STOP_DEPTH + 0.4
+    def push_head_into_dock(self, dock):
+        self.push_head(*self.dock_seat(dock))
+    # Put a dock somewhere else
+    def move_dock(self, dock, x, y):
+        with self.lock:
+            self.docks[dock] = (x, y)
+            self.mem[DOCK_X2 + dock] = self._to_steps2(x)
+            self._update_head()
     # ... or take the nozzle out of the head
     def remove_nozzle(self):
         with self.lock:

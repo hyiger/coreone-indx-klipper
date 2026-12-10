@@ -4,15 +4,31 @@
 // Loaded with LD_PRELOAD, this stands in for /dev/gpiochip0.  The
 // lines are the motors and end stops of a CoreXY printer:
 //
-//   1/2  step/dir of motor A (stepper_x)   9   X stop
-//   3/4  step/dir of motor B (stepper_y)   10  Y stop
+//   1/2  step/dir of motor A (stepper_x)   9   stall of motor A
+//   3/4  step/dir of motor B (stepper_y)   10  stall of motor B
 //   5/6  step/dir of Z                     11-14 enable of A, B, Z, extruder
 //   7/8  step/dir of the extruder          15+ outputs without function
+//   40   an output that a test may have blind the stall lines (below)
 //
-// The steps move a head that can not leave its frame: a step against a
-// stop is lost and raises that axis' stop line, the way a stalled motor
-// does with sensorless homing.  Everything is kept in a file that the
-// test maps as well (see machine_sim.py) - named by GPIO_SIM_STATE.
+// The steps move a head that can not leave its frame.  A motor that is
+// held up by a stop falls behind what it was asked for, the way a rotor
+// falls behind the field, and pulls on the head with a force that grows
+// with that distance.  (So a motor that pushes the head against a stop
+// alone moves it along that stop until the other one holds as much, and
+// a head that was left pressed against a stop still runs along it.)
+// The stall line of a motor rises when the distance has grown by
+// "stall_load" steps within its last few steps - the way the driver of
+// a stalled motor signals with sensorless homing; the line of a motor
+// that stands is low.  A motor that is behind by more than half an
+// electrical cycle gives way: it is then in step again a whole cycle
+// back, and the head jumps back with it.  So steps are only ever lost
+// by the cycle, and a motor that stands on a given phase is on a grid
+// of places that does not move.  A head that was moved while the motors
+// were off is pulled to the nearest of those places when they are
+// switched on.
+//
+// Everything is kept in a file that the test maps as well (see
+// machine_sim.py) - named by GPIO_SIM_STATE.
 //
 // The micro-controller makes its steps in real time and gives up when
 // it is late by more than a millisecond ("Stepper too far in past").  A
@@ -48,8 +64,11 @@
 #define SIM_MAGIC 0x494e4458
 
 enum { LINE_A_STEP=1, LINE_A_DIR, LINE_B_STEP, LINE_B_DIR, LINE_Z_STEP,
-       LINE_Z_DIR, LINE_E_STEP, LINE_E_DIR, LINE_X_STOP, LINE_Y_STOP,
-       LINE_A_ENABLE, LINE_B_ENABLE, LINE_Z_ENABLE, LINE_E_ENABLE };
+       LINE_Z_DIR, LINE_E_STEP, LINE_E_DIR, LINE_A_STALL, LINE_B_STALL,
+       LINE_A_ENABLE, LINE_B_ENABLE, LINE_Z_ENABLE, LINE_E_ENABLE,
+       LINE_BLIND=40 };
+// Steps of an electrical cycle, if the test does not give them
+#define DEFAULT_CYCLE_STEPS 16
 
 // The layout is known to machine_sim.py
 struct sim_state {
@@ -61,8 +80,9 @@ struct sim_state {
     // Where the motors are - these two give the place of the head, in
     // half steps: x2 = pos_a + pos_b, y2 = pos_a - pos_b
     int32_t pos_a, pos_b;
+    // Steps of a motor that a stop held up
     int32_t lost_steps;
-    int32_t stall_x, stall_y;
+    int32_t stall_a, stall_b;
     // The frame, and the docks: within dock_window2 of dock_x2 the
     // head only gets as far as dock_y2
     int32_t x2_min, x2_max, y2_min, y2_max;
@@ -73,6 +93,21 @@ struct sim_state {
     // ... and how far it was behind when it was last read (the real
     // time of that in microseconds, the lower 32 bits)
     int32_t clock_lag_us, clock_read_us;
+    // A motor that nothing holds up is at steps_a + off_a (off_a changes
+    // by a cycle when it gives way)
+    int32_t off_a, off_b;
+    // Steps of an electrical cycle, how much the load of a motor has to
+    // grow for its stall line to rise, and how much later than that it
+    // may be (the line then rises up to this many steps late, at random)
+    int32_t cycle_steps, stall_load, stall_jitter;
+    // Not zero: the drivers start anew with the micro-controller, on the
+    // phase that it counts as zero (and their motors go to the nearest
+    // place for that) - what drivers without a phase register do when
+    // they are powered up.  Zero: they stay as they are.
+    int32_t drivers_restart;
+    // Not zero: the next time that line 40 rises the stall lines stay
+    // low for as long as it is high (and this is zero again)
+    int32_t blind_once;
 };
 
 static struct sim_state *state;
@@ -80,6 +115,16 @@ static struct sim_state no_state;
 static int chip_fd = -1;
 // The line of a file descriptor, plus one
 static int8_t fd_line[MAX_FDS];
+
+// The multiple of a cycle that is nearest to a place
+static int32_t
+nearest_cycle(int32_t pos, int32_t cycle)
+{
+    int32_t rem = pos % cycle;
+    if (rem < 0)
+        rem += cycle;
+    return pos - rem + (rem * 2 >= cycle ? cycle : 0);
+}
 
 static void
 sim_init(void)
@@ -103,11 +148,19 @@ sim_init(void)
         return;
     }
     state = p;
+    if (state->drivers_restart) {
+        // The steps that the micro-controller counts start at zero
+        int32_t cycle = (state->cycle_steps > 0 ? state->cycle_steps
+                         : DEFAULT_CYCLE_STEPS);
+        state->off_a = nearest_cycle(state->pos_a, cycle) - state->steps_a;
+        state->off_b = nearest_cycle(state->pos_b, cycle) - state->steps_b;
+    }
 }
 
-// One step of motor A or B
-static void
-move_head(int32_t step_a, int32_t step_b)
+// Move the head by a step of motor A, of motor B or of both, if the
+// frame lets it
+static int
+try_move(int32_t step_a, int32_t step_b)
 {
     struct sim_state *s = state;
     int32_t a = s->pos_a + step_a, b = s->pos_b + step_b;
@@ -121,21 +174,150 @@ move_head(int32_t step_a, int32_t step_b)
     // A motor step moves the head diagonally, so a head that runs along
     // a stop needs half a step of room
     if ((x2 < s->x2_min - 1 && x2 < old_x2)
-        || (x2 > s->x2_max + 1 && x2 > old_x2)) {
-        s->stall_x = 1;
-        s->lost_steps++;
-        return;
-    }
+        || (x2 > s->x2_max + 1 && x2 > old_x2))
+        return 0;
     if ((y2 < y2_min - 1 && y2 < old_y2)
-        || (y2 > s->y2_max + 1 && y2 > old_y2)) {
-        s->stall_y = 1;
-        s->lost_steps++;
-        return;
-    }
+        || (y2 > s->y2_max + 1 && y2 > old_y2))
+        return 0;
     s->pos_a = a;
     s->pos_b = b;
-    s->stall_x = s->stall_y = 0;
+    return 1;
 }
+
+// How far motor A (0) or B (1) is behind what it was asked for
+static int32_t
+motor_lag(int motor)
+{
+    struct sim_state *s = state;
+    if (motor)
+        return s->steps_b + s->off_b - s->pos_b;
+    return s->steps_a + s->off_a - s->pos_a;
+}
+
+// The head goes where the two motors pull it: as long as there is a
+// move the frame allows that brings them closer to what they were
+// asked for (by the sum of the squares), it makes the best such move
+static void
+settle(void)
+{
+    static const int8_t moves[8][2] = {
+        { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 },
+        { 1, 1 }, { -1, -1 }, { 1, -1 }, { -1, 1 } };
+    struct sim_state *s = state;
+    for (;;) {
+        int32_t lag_a = motor_lag(0), lag_b = motor_lag(1);
+        int32_t best = -1, best_gain = 0, i;
+        if (!lag_a && !lag_b)
+            return;
+        for (i = 0; i < 8; i++) {
+            int32_t da = moves[i][0], db = moves[i][1];
+            int32_t gain = 2 * (lag_a * da + lag_b * db) - da * da - db * db;
+            if (gain <= best_gain)
+                continue;
+            // (try_move changes the place only if it may)
+            int32_t pos_a = s->pos_a, pos_b = s->pos_b;
+            if (!try_move(da, db))
+                continue;
+            s->pos_a = pos_a;
+            s->pos_b = pos_b;
+            best = i;
+            best_gain = gain;
+        }
+        if (best < 0)
+            return;
+        try_move(moves[best][0], moves[best][1]);
+    }
+}
+
+// A motor counts as turning if its last step was within this time
+#define STALL_HOLD_NS 50000000LL
+// The steps of a motor over which its load is compared
+#define STALL_WINDOW 4
+#define DEFAULT_STALL_LOAD 2
+static int64_t last_read_ns;
+static int64_t step_ns[2];
+// How far behind each motor was after its last steps (in the direction
+// it goes), and how many more steps a new stall is noted late (if the
+// test asks for that; -1 without a stall)
+static int32_t load_hist[2][STALL_WINDOW], load_dir[2], stall_wait[2];
+static uint32_t stall_rnd = 12345;
+
+static int
+motor_turns(int motor)
+{
+    return step_ns[motor] && last_read_ns - step_ns[motor] <= STALL_HOLD_NS;
+}
+
+// One step of motor A (0) or B (1)
+static void
+motor_step(int motor, int32_t dir)
+{
+    struct sim_state *s = state;
+    int32_t cycle = s->cycle_steps > 0 ? s->cycle_steps : DEFAULT_CYCLE_STEPS;
+    int32_t need = s->stall_load > 0 ? s->stall_load : DEFAULT_STALL_LOAD;
+    int32_t *hist = load_hist[motor], i;
+    if (dir != load_dir[motor] || !motor_turns(motor)) {
+        // It sets off
+        for (i = 0; i < STALL_WINDOW; i++)
+            hist[i] = abs(motor_lag(motor));
+        load_dir[motor] = dir;
+        stall_wait[motor] = -1;
+    }
+    step_ns[motor] = last_read_ns ? last_read_ns : 1;
+    if (motor)
+        s->steps_b += dir;
+    else
+        s->steps_a += dir;
+    settle();
+    int32_t lag = motor_lag(motor), load = abs(lag), low = load;
+    for (i = 0; i < STALL_WINDOW; i++)
+        if (hist[i] < low)
+            low = hist[i];
+    for (i = 0; i < STALL_WINDOW - 1; i++)
+        hist[i] = hist[i + 1];
+    hist[STALL_WINDOW - 1] = load;
+    int32_t *stall = motor ? &s->stall_b : &s->stall_a;
+    if (load - low >= need) {
+        s->lost_steps++;
+        if (stall_wait[motor] < 0) {
+            stall_rnd = stall_rnd * 1103515245 + 12345;
+            stall_wait[motor] = 0;
+            if (s->stall_jitter > 0)
+                stall_wait[motor] = (stall_rnd >> 16) % (s->stall_jitter + 1);
+        } else if (stall_wait[motor] > 0) {
+            stall_wait[motor]--;
+        }
+        *stall = !stall_wait[motor];
+    } else {
+        stall_wait[motor] = -1;
+        *stall = 0;
+    }
+    if (load > cycle / 2) {
+        // It gives way, and falls back to where it is in step again
+        int32_t *off = motor ? &s->off_b : &s->off_a;
+        *off -= lag > 0 ? cycle : -cycle;
+        settle();
+        for (i = 0; i < STALL_WINDOW; i++)
+            hist[i] = abs(motor_lag(motor));
+    }
+}
+
+// Motors that are switched on: each rotor goes to the nearest place
+// that fits the phase of its driver.  (The head may have been moved by
+// hand meanwhile, to anywhere.)
+static void
+motors_switched_on(void)
+{
+    struct sim_state *s = state;
+    int32_t cycle = s->cycle_steps > 0 ? s->cycle_steps : DEFAULT_CYCLE_STEPS;
+    s->off_a -= nearest_cycle(motor_lag(0), cycle);
+    s->off_b -= nearest_cycle(motor_lag(1), cycle);
+    settle();
+    step_ns[0] = step_ns[1] = 0;
+}
+
+// The stall lines are kept low (see "blind_once")
+static int stall_blind;
 
 static void
 set_line(int line, int value)
@@ -143,21 +325,26 @@ set_line(int line, int value)
     struct sim_state *s = state;
     int rising = value && !s->out_level[line];
     s->out_level[line] = value;
+    if (line == LINE_BLIND) {
+        stall_blind = rising && s->blind_once;
+        if (rising)
+            s->blind_once = 0;
+    }
     if (!rising)
         return;
     switch (line) {
     case LINE_A_STEP: {
-        int32_t dir = s->out_level[LINE_A_DIR] ? 1 : -1;
-        s->steps_a += dir;
-        move_head(dir, 0);
+        motor_step(0, s->out_level[LINE_A_DIR] ? 1 : -1);
         break;
     }
     case LINE_B_STEP: {
-        int32_t dir = s->out_level[LINE_B_DIR] ? 1 : -1;
-        s->steps_b += dir;
-        move_head(0, dir);
+        motor_step(1, s->out_level[LINE_B_DIR] ? 1 : -1);
         break;
     }
+    case LINE_A_ENABLE:
+    case LINE_B_ENABLE:
+        motors_switched_on();
+        break;
     case LINE_Z_STEP:
         s->steps_z += s->out_level[LINE_Z_DIR] ? 1 : -1;
         break;
@@ -170,10 +357,10 @@ set_line(int line, int value)
 static int
 get_line(int line)
 {
-    if (line == LINE_X_STOP)
-        return state->stall_x;
-    if (line == LINE_Y_STOP)
-        return state->stall_y;
+    if (line == LINE_A_STALL)
+        return state->stall_a && motor_turns(0) && !stall_blind;
+    if (line == LINE_B_STALL)
+        return state->stall_b && motor_turns(1) && !stall_blind;
     return state->in_level[line];
 }
 
@@ -263,7 +450,7 @@ ioctl(int fd, unsigned long request, ...)
 // behind itself when the time is made up for.)
 #define RECOVER_DIV 4
 
-static int64_t lost_ns, last_real_ns, last_read_ns, wake_ns;
+static int64_t lost_ns, last_real_ns, wake_ns;
 static int have_wake, did_sleep;
 
 static int

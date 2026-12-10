@@ -1,0 +1,550 @@
+# Precise homing of a CoreXY printer that homes against its frame
+#
+# Copyright (C) 2026  coreone-firmware contributors
+#
+# This file may be distributed under the terms of the GNU GPLv3 license.
+#
+# A motor that stalls against the frame is not noted at the same place
+# each time: homing without switches is good to a few tenths of a
+# millimeter.  But a stepper motor that stands on a given phase of its
+# electrical cycle can only be at places that are a whole cycle (four
+# full steps) apart, and a coarse home is good enough to tell which of
+# those it is.  This follows Prusa's firmware (homing_corexy.cpp):
+#
+# - The head goes to a point close to the home corner, and both motors
+#   go to a set phase.
+# - One motor alone then runs the head into the frame, once in each
+#   direction.  (That moves the head diagonally: into one stop, and
+#   back into the other.)  The two distances give the place of the head
+#   in cycles of each motor - plus a fraction that is the same every
+#   time, as the frame does not move.  That fraction is measured once,
+#   at several points and several times over: the calibration.
+# - Without the fraction whole numbers are left, and with them the place
+#   of the head is known to the microstep.  A second point is measured
+#   to check them.
+import logging, math
+from . import homing
+
+# The phase that the motors are put on, as the MSCNT of a TMC driver: a
+# full step with the same current in both coils
+ZERO_PHASE_MSCNT = 896
+# Grid points, in cycles of the other and of the measured motor: those
+# of the calibration, and the one that a home is checked at
+CALIBRATION_POINTS = ((1, -3), (-3, -1), (3, 1), (-1, 3), (0, 0))
+VALIDATION_POINT = (-1, 3)
+# The calibration goes over its points until each is known to this
+# (width of the 95% confidence interval, in cycles)
+CALIBRATION_MIN_CI = 0.5
+CALIBRATION_MAX_PASSES = 10
+ORIGIN_SWEEP = 128
+# A point that is within this of the middle between two grid points (in
+# all) may be taken for either
+UNSTABLE_THRESHOLD = 0.25
+# How many measurements at a point have to agree
+MEASURE_PROBES = 2
+
+# Two-sided 95% value of Student's t
+T95 = (12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228)
+
+def t95_value(dof):
+    if dof <= len(T95):
+        return T95[dof - 1]
+    if dof <= 15:
+        return 2.131
+    if dof <= 20:
+        return 2.086
+    if dof <= 30:
+        return 2.042
+    return 1.96
+
+# The fraction that a set of values in cycles has in common: the one
+# with the least sum of squared distances, going around the cycle
+def common_fraction(values):
+    fracs = [v - math.floor(v) for v in values]
+    def wrap(d):
+        return d - math.floor(d + .5)
+    best = min([float(i) / ORIGIN_SWEEP for i in range(ORIGIN_SWEEP)],
+               key=lambda f: sum([wrap(v - f)**2 for v in fracs]))
+    best += sum([wrap(v - best) for v in fracs]) / len(fracs)
+    return best - math.floor(best)
+
+def is_unstable(cycles, origin):
+    for c, o in zip(cycles, origin):
+        d = abs(c - o)
+        if abs(d - math.floor(d) - .5) < UNSTABLE_THRESHOLD / 2.:
+            return True
+    return False
+
+# A measurement that failed - the home may be tried again
+class RefineError(Exception):
+    pass
+
+class CoreXYHomeRefine:
+    def __init__(self, config):
+        self.printer = config.get_printer()
+        self.name = config.get_name()
+        self.gcode = self.printer.lookup_object('gcode')
+        if config.getsection('printer').get('kinematics') != 'corexy':
+            raise config.error("%s is for corexy kinematics" % (self.name,))
+        # The coarse home
+        self.home_y_first = config.getboolean('home_y_first', True)
+        self.retract_dist = config.getfloat('retract_dist', 30., minval=0.)
+        self.settle_time = config.getfloat('settle_time', 1., minval=0.)
+        self.speed = config.getfloat('speed', 50., above=0.)
+        # The measurements
+        self.origin_offset = config.getfloat('origin_offset', 5., above=0.)
+        self.measure_speed = config.getfloat('measure_speed', None, above=0.)
+        self.max_error = config.getfloat('max_error', 1., above=0.)
+        self.measure_retries = config.getint('measure_retries', 10, minval=0)
+        self.retries = config.getint('retries', 6, minval=1)
+        gcode_macro = self.printer.load_object(config, 'gcode_macro')
+        self.start_gcode = gcode_macro.load_template(
+            config, 'measure_start_gcode', '')
+        self.end_gcode = gcode_macro.load_template(
+            config, 'measure_end_gcode', '')
+        self.microsteps = [
+            config.getsection('stepper_' + axis).getint('microsteps',
+                                                        note_valid=False)
+            for axis in 'xy']
+        self.origin = config.getfloatlist('calibrated_origin', None, count=2)
+        # State
+        self.toolhead = None
+        self.refined = self.unstable = False
+        self.grid = None
+        self.homes = self.failures = 0
+        self.printer.register_event_handler("klippy:connect",
+                                            self._handle_connect)
+        self.gcode.register_command("COREXY_HOME", self.cmd_COREXY_HOME,
+                                    desc=self.cmd_COREXY_HOME_help)
+        self.gcode.register_command(
+            "COREXY_HOME_CALIBRATE", self.cmd_COREXY_HOME_CALIBRATE,
+            desc=self.cmd_COREXY_HOME_CALIBRATE_help)
+        self.gcode.register_command(
+            "COREXY_HOME_MEASURE", self.cmd_COREXY_HOME_MEASURE,
+            desc=self.cmd_COREXY_HOME_MEASURE_help)
+    def _handle_connect(self):
+        self.toolhead = self.printer.lookup_object('toolhead')
+        kin = self.toolhead.get_kinematics()
+        self.rails = kin.rails[:2]
+        # Motor A turns with X + Y, motor B with X - Y
+        self.steppers = [rail.get_steppers()[0] for rail in self.rails]
+        step_dists = [s.get_step_dist() for s in self.steppers]
+        if (abs(step_dists[0] - step_dists[1]) > 1e-9
+            or self.microsteps[0] != self.microsteps[1]):
+            raise self.printer.config_error(
+                "%s needs the same steps on stepper_x and stepper_y"
+                % (self.name,))
+        self.step_dist = step_dists[0]
+        infos = [rail.get_homing_info() for rail in self.rails]
+        self.home_pos = [info.position_endstop for info in infos]
+        self.home_dir = [1 if info.positive_dir else -1 for info in infos]
+        # The motor that runs the head into one stop each way, and the
+        # way that Y goes when it takes X up
+        self.m = int(self.home_dir[0] == self.home_dir[1])
+        self.o = 1 - self.m
+        self.m_dir_y = -1 if self.m else 1
+        # ... and the stop it finds each way
+        self.plus_axis = int(self.home_dir[0] < 0)
+        # (a motor that turns alone moves the head diagonally)
+        if self.measure_speed is None:
+            self.measure_speed = infos[self.m].speed
+        self.measure_head_speed = self.measure_speed / math.sqrt(2.)
+        self.tmcs = [self._lookup_tmc(s.get_name()) for s in self.steppers]
+        # Steps of an electrical cycle
+        self.cycle = 4 * self.microsteps[0]
+    def _lookup_tmc(self, stepper_name):
+        for name, obj in self.printer.lookup_objects():
+            parts = name.split()
+            if (len(parts) == 2 and parts[0].startswith('tmc')
+                and parts[1] == stepper_name):
+                return obj
+        return None
+
+    # The motors, by their steps
+    def _steps_at(self, pos):
+        return [s.get_mcu_position(s.calc_position_from_coord(pos))
+                for s in self.steppers]
+    def _get_steps(self):
+        return self._steps_at(self.toolhead.get_position())
+    def _move_to_steps(self, steps):
+        cmd_a, cmd_b = [s.mcu_to_commanded_position(mcu_pos)
+                        for s, mcu_pos in zip(self.steppers, steps)]
+        pos = self.toolhead.get_position()
+        pos[0] = .5 * (cmd_a + cmd_b)
+        pos[1] = .5 * (cmd_a - cmd_b)
+        if self._steps_at(pos) != list(steps):
+            raise self.printer.command_error(
+                "%s: no place for steps %s" % (self.name, steps))
+        self.toolhead.manual_move(pos[:2], self.speed)
+    def _grid_steps(self, origin, grid):
+        steps = list(origin)
+        steps[self.o] -= self.home_dir[0] * grid[0] * self.cycle
+        steps[self.m] -= grid[1] * self.cycle
+        return steps
+    def _get_phase(self, index, mcu_pos):
+        stepper = self.steppers[index]
+        tmc = self.tmcs[index]
+        if tmc is None:
+            # A driver that can not be asked: it is taken to have
+            # started with the micro-controller
+            offset, phases = 0, self.cycle
+        else:
+            offset, phases = tmc.get_phase_offset()
+            if offset is None or phases != self.cycle:
+                raise self.printer.command_error(
+                    "The phase of %s is not known" % (stepper.get_name(),))
+        zero = ZERO_PHASE_MSCNT
+        if not stepper.get_dir_inverted()[0]:
+            zero = 1023 - zero
+        zero = int(zero / 1024. * phases + .5) % phases
+        return (mcu_pos + offset) % phases, zero
+    # Put both motors on the set phase (each by less than a cycle, and
+    # always the same way)
+    def _phase_align(self):
+        steps = self._get_steps()
+        for index in (0, 1):
+            phase, zero = self._get_phase(index, steps[index])
+            if self.home_dir[index] < 0:
+                steps[index] += (zero - phase) % self.cycle
+            else:
+                steps[index] -= (phase - zero) % self.cycle
+        self._move_to_steps(steps)
+        return steps
+
+    # Run the measured motor alone by up to that many steps, and back.
+    # Returns the steps after which it stalled (None if it did not).
+    def _measure_axis_distance(self, start, travel):
+        pos = self.toolhead.get_position()
+        pos[0] += .5 * travel * self.step_dist
+        pos[1] += .5 * self.m_dir_y * travel * self.step_dist
+        hmove = homing.HomingMove(self.printer,
+                                  self.rails[self.m].get_endstops())
+        hit = True
+        try:
+            hmove.homing_move(pos, self.measure_head_speed, probe_pos=True)
+        except self.printer.command_error as e:
+            if self.printer.is_shutdown() or "No trigger on" not in str(e):
+                raise
+            hit = False
+        steps = {sp.stepper_name: (sp.trig_pos - sp.start_pos,
+                                   sp.halt_pos - sp.start_pos)
+                 for sp in hmove.stepper_positions}
+        if steps.get(self.steppers[self.o].get_name()) != (0, 0):
+            raise self.printer.command_error(
+                "%s: %s moved with a measurement"
+                % (self.name, self.steppers[self.o].get_name()))
+        self._move_to_steps(start)
+        if not hit:
+            return None
+        return steps[self.steppers[self.m].get_name()][0]
+    # What is expected at a grid point: the steps to the stop each way,
+    # how far off they may be and what the motor needs to get to speed
+    def _get_expected(self, grid):
+        nominal = 2. * self.origin_offset / self.step_dist
+        expected = [nominal + (grid[0] + grid[1]) * self.cycle,
+                    nominal + (grid[0] - grid[1]) * self.cycle]
+        eps = 2. * self.max_error / self.step_dist + 1.5 * self.cycle
+        eventtime = self.printer.get_reactor().monotonic()
+        accel = self.toolhead.get_status(eventtime)['max_accel']
+        accel_steps = (self.measure_head_speed**2 / (2. * accel)
+                       * math.sqrt(2.) / self.step_dist)
+        if min(expected) - eps <= accel_steps:
+            raise self.printer.command_error(
+                "%s: origin_offset is too small for measure_speed and the"
+                " acceleration" % (self.name,))
+        return expected, eps, accel_steps
+    # Measure the place of the head, which is at a grid point: in cycles
+    # of the other motor and of the measured one
+    def _measure_point(self, origin, grid):
+        start = self._grid_steps(origin, grid)
+        expected, eps, accel_steps = self._get_expected(grid)
+        probes = []
+        retries = 0
+        while 1:
+            probe = []
+            for sign, exp_steps in zip((1, -1), expected):
+                travel = sign * int(math.ceil(exp_steps + eps + accel_steps))
+                while 1:
+                    steps = self._measure_axis_distance(start, travel)
+                    if steps is None:
+                        raise RefineError("a stop was not reached")
+                    steps *= sign
+                    if steps > exp_steps + eps:
+                        raise RefineError("a stop is further than expected")
+                    if steps >= exp_steps - eps:
+                        break
+                    retries += 1
+                    if retries > self.measure_retries:
+                        raise RefineError("the motor stalled before a stop")
+                probe.append(steps)
+            probes.append(probe)
+            # (the first one at a point is not used)
+            if len(probes) <= MEASURE_PROBES:
+                continue
+            last = probes[-MEASURE_PROBES:]
+            diff = max([abs(a - b) for prev, cur in zip(last, last[1:])
+                        for a, b in zip(prev, cur)])
+            if diff < .5 * self.cycle:
+                break
+            retries += 1
+            if retries > self.measure_retries:
+                raise RefineError("the measurements do not agree")
+        logging.info("%s: point %s, steps to the stops %s", self.name,
+                     tuple(grid), probes)
+        d_plus, d_minus = [sum(values) / float(len(last))
+                           for values in zip(*last)]
+        return (.5 * (d_plus + d_minus) / self.cycle,
+                .5 * (d_plus - d_minus) / self.cycle)
+    # Run a function that measures, with the head at the origin point.
+    # It gets the steps of that point and returns the place of the point
+    # in cycles (or None, to leave the position alone).
+    def _run_measurements(self, func):
+        toolhead = self.toolhead
+        eventtime = self.printer.get_reactor().monotonic()
+        homed = toolhead.get_status(eventtime)['homed_axes']
+        if 'x' not in homed or 'y' not in homed:
+            raise self.printer.command_error("Must home X and Y first")
+        # The measured motor is sent past the stops: for that the
+        # position is taken to the middle of the range meanwhile
+        pos = toolhead.get_position()
+        shift = [.5 * sum(rail.get_range()) - pos[axis]
+                 for axis, rail in enumerate(self.rails)]
+        self._shift_position(shift)
+        cycles = error = None
+        try:
+            self.start_gcode.run_gcode_from_command()
+            origin = self._phase_align()
+            cycles = func(origin)
+            self._move_to_steps(origin)
+        except (RefineError, self.printer.command_error) as e:
+            error = e
+        if not self.printer.is_shutdown():
+            try:
+                self.end_gcode.run_gcode_from_command()
+            except self.printer.command_error as e:
+                if error is None:
+                    error = e
+        if error is not None or cycles is None:
+            self._shift_position([-shift[0], -shift[1]])
+            if error is not None:
+                raise error
+            return
+        # The place of the origin point, from its distance to the stops
+        dists = [0., 0.]
+        dists[self.plus_axis] = (cycles[0] + cycles[1]) * self.cycle
+        dists[1 - self.plus_axis] = (cycles[0] - cycles[1]) * self.cycle
+        pos = toolhead.get_position()
+        for axis in (0, 1):
+            pos[axis] = (self.home_pos[axis] - self.home_dir[axis]
+                         * .5 * dists[axis] * self.step_dist)
+        toolhead.set_position(pos)
+    def _shift_position(self, shift):
+        pos = self.toolhead.get_position()
+        pos[0] += shift[0]
+        pos[1] += shift[1]
+        self.toolhead.set_position(pos)
+    # Find the grid point that the origin point is on, and check that
+    # with a second one
+    def _measure_home(self, origin):
+        cycles = self._measure_point(origin, (0, 0))
+        grid = [int(round(c - o)) for c, o in zip(cycles, self.origin)]
+        unstable = is_unstable(cycles, self.origin)
+        self._move_to_steps(self._grid_steps(origin, VALIDATION_POINT))
+        cycles = self._measure_point(origin, VALIDATION_POINT)
+        check = [int(round(c - o)) - g
+                 for c, o, g in zip(cycles, self.origin, VALIDATION_POINT)]
+        if check != grid:
+            raise RefineError("two points do not agree (%s and %s)"
+                              % (grid, check))
+        self.grid = grid
+        self.unstable = unstable and is_unstable(cycles, self.origin)
+        return [g + o for g, o in zip(grid, self.origin)]
+    def _measure_origin(self, origin):
+        passes = []
+        converged = False
+        while not converged:
+            if len(passes) >= CALIBRATION_MAX_PASSES:
+                raise RefineError("the measurements did not settle")
+            points = []
+            for grid in CALIBRATION_POINTS:
+                self._move_to_steps(self._grid_steps(origin, grid))
+                points.append(self._measure_point(origin, grid))
+            passes.append(points)
+            if len(passes) < 2:
+                continue
+            converged = True
+            count = len(passes)
+            for index, grid in enumerate(CALIBRATION_POINTS):
+                for axis in (0, 1):
+                    values = [points[index][axis] for points in passes]
+                    if max(values) - min(values) >= 1.:
+                        raise RefineError(
+                            "point %s differs by more than a cycle between"
+                            " passes" % (grid,))
+                    mean = sum(values) / count
+                    stddev = math.sqrt(sum([(v - mean)**2 for v in values])
+                                       / (count - 1))
+                    ci = 2. * t95_value(count - 1) * stddev / math.sqrt(count)
+                    if ci >= CALIBRATION_MIN_CI:
+                        converged = False
+        # Every measurement, as one of the origin point
+        cal_origin = []
+        for axis in (0, 1):
+            values = [cycles[axis] - grid[axis] for points in passes
+                      for grid, cycles in zip(CALIBRATION_POINTS, points)]
+            frac = common_fraction(values)
+            value = round(values[0] - frac) + frac
+            if [v for v in values if abs(v - value) >= .5]:
+                raise RefineError("the points are not on a grid")
+            cal_origin.append(value)
+        self.origin = cal_origin
+        self._move_to_steps(origin)
+        return len(passes)
+
+    # The coarse home: each axis twice, the second time from a set
+    # distance, and then to the origin point
+    def _home_coarse(self):
+        toolhead = self.toolhead
+        self.refined = self.unstable = False
+        self.grid = None
+        stepper_enable = self.printer.lookup_object('stepper_enable')
+        stepper_enable.set_motors_enable(
+            [s.get_name() for s in self.steppers], True)
+        phoming = self.printer.lookup_object('homing')
+        dists = [self.origin_offset]
+        if self.retract_dist:
+            dists.insert(0, self.retract_dist)
+        for axis in ((1, 0) if self.home_y_first else (0, 1)):
+            for dist in dists:
+                toolhead.dwell(self.settle_time)
+                phoming.cmd_G28(self.gcode.create_gcode_command(
+                    "G28", "G28", {"XY"[axis]: "0"}))
+                pos = [None, None]
+                pos[axis] = (self.home_pos[axis]
+                             - self.home_dir[axis] * dist)
+                toolhead.manual_move(pos, self.speed)
+    # To the origin point, with a home that there is
+    def _goto_origin(self):
+        eventtime = self.printer.get_reactor().monotonic()
+        homed = self.toolhead.get_status(eventtime)['homed_axes']
+        if 'x' not in homed or 'y' not in homed:
+            raise self.printer.command_error("Must home X and Y first")
+        self.refined = self.unstable = False
+        self.grid = None
+        self.toolhead.manual_move(
+            [pos - home_dir * self.origin_offset
+             for pos, home_dir in zip(self.home_pos, self.home_dir)],
+            self.speed)
+    def _with_retries(self, gcmd, func, retries=None):
+        error = None
+        if retries is None:
+            retries = self.retries
+        for attempt in range(retries):
+            if attempt:
+                self._home_coarse()
+            try:
+                return self._run_measurements(func)
+            except RefineError as e:
+                error = str(e)
+                self.failures += 1
+                logging.info("%s: attempt %d failed: %s", self.name,
+                             attempt + 1, error)
+        raise gcmd.error("Precise homing failed: %s. X and Y are homed"
+                         " coarsely." % (error,))
+
+    cmd_COREXY_HOME_help = "Home X and Y, to the microstep"
+    def cmd_COREXY_HOME(self, gcmd):
+        refine = gcmd.get_int('REFINE', 1, minval=0, maxval=1)
+        coarse = gcmd.get_int('COARSE', 1, minval=0, maxval=1)
+        if coarse:
+            self._home_coarse()
+            self.homes += 1
+        if not refine:
+            return
+        if self.origin is None:
+            if not coarse:
+                raise gcmd.error("Precise homing is not calibrated"
+                                 " (COREXY_HOME_CALIBRATE)")
+            gcmd.respond_info(
+                "X and Y are homed coarsely: precise homing is not"
+                " calibrated (COREXY_HOME_CALIBRATE)")
+            return
+        if not coarse:
+            # The home that there is gets precise (or stays as it is)
+            self._goto_origin()
+        self._with_retries(gcmd, self._measure_home,
+                           None if coarse else 1)
+        self.refined = True
+        if self.unstable:
+            gcmd.respond_info(
+                "The home is close to the middle between two grid points."
+                " If this goes on, calibrate again (COREXY_HOME_CALIBRATE).")
+    cmd_COREXY_HOME_CALIBRATE_help = "Calibrate precise homing"
+    def cmd_COREXY_HOME_CALIBRATE(self, gcmd):
+        self._home_coarse()
+        prev_origin = self.origin
+        result = {}
+        def calibrate(origin):
+            self.origin = prev_origin
+            result['passes'] = self._measure_origin(origin)
+            return self._measure_home(origin)
+        try:
+            self._with_retries(gcmd, calibrate)
+        except self.printer.command_error:
+            self.origin = prev_origin
+            raise
+        self.refined = True
+        self.homes += 1
+        configfile = self.printer.lookup_object('configfile')
+        configfile.set(self.name, 'calibrated_origin',
+                       "%.4f, %.4f" % tuple(self.origin))
+        gcmd.respond_info(
+            "Precise homing is calibrated (%d passes): the origin point is"
+            " at %.3f, %.3f cycles. SAVE_CONFIG keeps that."
+            % (result['passes'], self.origin[0], self.origin[1]))
+    cmd_COREXY_HOME_MEASURE_help = "Measure the distances to the stops"
+    def cmd_COREXY_HOME_MEASURE(self, gcmd):
+        samples = gcmd.get_int('SAMPLES', 5, minval=1, maxval=100)
+        if gcmd.get_int('HOME', 1, minval=0, maxval=1):
+            self._home_coarse()
+        names = ["XY"[self.plus_axis], "XY"[1 - self.plus_axis]]
+        def measure(origin):
+            expected, eps, accel_steps = self._get_expected((0, 0))
+            rows = []
+            for i in range(samples):
+                row = []
+                for sign, exp_steps in zip((1, -1), expected):
+                    travel = sign * int(math.ceil(exp_steps + eps
+                                                  + accel_steps))
+                    steps = self._measure_axis_distance(origin, travel)
+                    row.append(None if steps is None else steps * sign)
+                rows.append(row)
+                gcmd.respond_info("%d: %s" % (i + 1, ", ".join(
+                    ["%s after %s steps" % (name, steps)
+                     for name, steps in zip(names, row)])))
+            good = [row for row in rows if None not in row]
+            if not good:
+                return None
+            msg = ["Expected %.0f steps each way (a cycle is %d steps)."
+                   % (expected[0], self.cycle)]
+            for name, values in zip(names, zip(*good)):
+                msg.append("%s: %d to %d steps (%.2f cycles apart)"
+                           % (name, min(values), max(values),
+                              (max(values) - min(values))
+                              / float(self.cycle)))
+            mean = [sum(values) / float(len(good)) for values in zip(*good)]
+            msg.append("The point is at %.3f, %.3f cycles"
+                       % (.5 * (mean[0] + mean[1]) / self.cycle,
+                          .5 * (mean[0] - mean[1]) / self.cycle))
+            gcmd.respond_info("\n".join(msg))
+            return None
+        self._run_measurements(measure)
+    def get_status(self, eventtime):
+        return {'calibrated': self.origin is not None,
+                'origin': None if self.origin is None else list(self.origin),
+                'refined': self.refined, 'unstable': self.unstable,
+                'grid': self.grid, 'homes': self.homes,
+                'failures': self.failures}
+
+def load_config(config):
+    return CoreXYHomeRefine(config)

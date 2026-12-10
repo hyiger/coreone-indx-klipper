@@ -15,10 +15,10 @@
 #              Linux-process micro-controller and run klippy and that
 #              micro-controller against a simulated head, against a
 #              simulated extension board on stock firmware, and then
-#              against a simulated machine (tool changer, tool offset
-#              calibration). Needs the python modules of klippy (see
-#              scripts/klippy-requirements.txt) and numpy; PYTHON selects
-#              the interpreter.
+#              against a simulated machine (tool changer, precise
+#              homing, tool offset calibration). Needs the python
+#              modules of klippy (see scripts/klippy-requirements.txt)
+#              and numpy; PYTHON selects the interpreter.
 #   --emu      build the firmware of the two boards and run it in a CPU
 #              emulator, against models of the STM32 peripherals that
 #              the bus drivers of the port use (USART with DMA and the
@@ -156,6 +156,18 @@ CFG
         -i "$SIM_DIR/batch_to.gcode" -o "$SIM_DIR/batch_to.serial" \
         -d "$SIM_DIR/out/klipper.dict" -l "$SIM_DIR/batch_to.log" \
         || { tail -n 30 "$SIM_DIR/batch_to.log"; exit 1; }
+    "$PYTHON" "$TEST_DIR/run_homing_test.py" --print-config \
+        | sed -e "s|@MCU_SERIAL@|/tmp/none|" -e "s|@STATE_FILE@|/tmp/none|" \
+        -e "s|@VARS_FILE@|$SIM_DIR/batch_variables.cfg|" \
+        -e "s|@BED_TEMP_FILE@|/tmp/none|" \
+        -e "s|@GCODE_DIR@|$SIM_DIR|" \
+        > "$SIM_DIR/batch_home.cfg"
+    printf '%s\n' "G28" "COREXY_HOME REFINE=0" "G1 X100 Y100 Z5 F6000" \
+        > "$SIM_DIR/batch_home.gcode"
+    "$PYTHON" "$REPO_DIR/klippy/klippy.py" "$SIM_DIR/batch_home.cfg" \
+        -i "$SIM_DIR/batch_home.gcode" -o "$SIM_DIR/batch_home.serial" \
+        -d "$SIM_DIR/out/klipper.dict" -l "$SIM_DIR/batch_home.log" \
+        || { tail -n 30 "$SIM_DIR/batch_home.log"; exit 1; }
     echo "ok   batch mode"
     # Keep the logs of a failed run
     LOG_DIR="$(mktemp -d -t indx_sim_logs.XXXXXX)"
@@ -173,6 +185,12 @@ CFG
         -o "$SIM_DIR/gpio_sim.so" -ldl
     LOG_DIR="$(mktemp -d -t indx_toolchanger_logs.XXXXXX)"
     "$PYTHON" "$TEST_DIR/run_toolchanger_test.py" \
+        --mcu "$SIM_DIR/out/klipper.elf" --gpio-sim "$SIM_DIR/gpio_sim.so" \
+        --python "$PYTHON" --workdir "$LOG_DIR"
+    rm -rf "$LOG_DIR"
+    echo "=== simulated machine with precise homing"
+    LOG_DIR="$(mktemp -d -t corexy_homing_logs.XXXXXX)"
+    "$PYTHON" "$TEST_DIR/run_homing_test.py" \
         --mcu "$SIM_DIR/out/klipper.elf" --gpio-sim "$SIM_DIR/gpio_sim.so" \
         --python "$PYTHON" --workdir "$LOG_DIR"
     rm -rf "$LOG_DIR"

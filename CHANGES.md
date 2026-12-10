@@ -1256,6 +1256,26 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   without bus errors (communication only; see "Head power" and "Not yet verified on hardware" in
   `coreone/docs/INDX.md`). — 2026-12-10
 
+- **INDX: precise homing of X and Y, ⚠ NOT RUN ON HARDWARE (host-side, NO reflash).** On the first
+  printer a tool pick failed after a home that had started a few millimeters from the frame: the head
+  stood about 1mm beside the docked nozzle. Homing against the frame is only good to some tenths of a
+  millimeter there. New `klippy/extras/corexy_home_refine.py` (`[corexy_home_refine]`: `COREXY_HOME`,
+  `COREXY_HOME_CALIBRATE`, `COREXY_HOME_MEASURE`) follows the precise homing of Prusa's firmware for
+  CoreXY printers (`homing_corexy.cpp`): after a coarse home both motors go to a set phase, one motor
+  alone runs the head into the frame once each way, and the two distances - less a fraction that a
+  calibration has measured - give the whole electrical cycles that each motor stands on, checked at a
+  second point. X and Y are then set to the microstep. It differs from the fork's `mscnt_home.py`,
+  which corrects one axis at a time by the phase at its stall and can not tell which way a home that
+  is half a cycle off has to go. The measuring moves are Klipper homing moves of one stepper
+  (`HomingMove` on that rail's end stops), so they stop on the driver's stall line as any sensorless
+  home does. To test it the motors of the simulated machine (`coreone/test/indx/gpio_sim.c`) no longer
+  lose single steps at a stop: they stay behind and push, skip by whole cycles, raise their stall
+  line when the push grows, and pull a head that was moved while they were off to their phase when
+  they are switched on; `sim_toolchanger.cfg` backs each axis off its stop after homing, as a
+  motor that still presses the head on one stop is noted late at the other (0.1mm in the simulation).
+  Tests: `coreone/test/indx/run_homing_test.py`. See "Precise homing" in `coreone/docs/INDX.md`.
+  — 2026-12-10
+
 ## Printing / SD card
 - **Paused-job SD guard** — loading a new print file over a **paused** job is now refused on both
   klippy load paths (`SDCARD_PRINT_FILE` and `M23`) through a shared `_check_can_load`, which
