@@ -38,6 +38,8 @@ class SensorSim:
     # application) or "app" (no bootloader at all)
     # clock_lag: how far the clock that samples are taken by is behind
     # time.monotonic() (seconds) - see machine_sim.py
+    # signal: what the coil sees now, called with the time and with how
+    # long ago the sample was due (a simulation is no real-time system)
     def __init__(self, link_path, signal=None, boot="auto", seed=1,
                  clock_lag=None):
         self.master_fd, slave_fd = pty.openpty()
@@ -46,7 +48,7 @@ class SensorSim:
         if os.path.lexists(link_path):
             os.unlink(link_path)
         os.symlink(os.ttyname(slave_fd), link_path)
-        self.signal = signal or (lambda now: 0x400000)
+        self.signal = signal or (lambda now, late: 0x400000)
         self.clock_lag = clock_lag or (lambda: 0.)
         self.boot = boot
         self.rnd = random.Random(seed)
@@ -66,6 +68,10 @@ class SensorSim:
         self.silent = False             # unplugged
         self.drop_data_frames = 0       # lose this many frames of samples
         self.sensor_errors = 0
+        # ... a process that is kept waiting: every stall_period seconds
+        # the sensor does nothing for stall_time
+        self.stall_period = self.stall_time = 0.
+        self.next_stall = 0.
         # Test observations
         self.config_log = []
         self.app_starts = 0
@@ -197,8 +203,8 @@ class SensorSim:
         self.frames_sent += 1
         channel = 1 if self.channels[1] else 0
         self._send_message(cy.TOS_SUBJECT_DATA[channel], payload)
-    def _take_sample(self, now):
-        self.delay_line.append(int(self.signal(now)) & 0x0fffffff)
+    def _take_sample(self, now, late):
+        self.delay_line.append(int(self.signal(now, late)) & 0x0fffffff)
         while len(self.delay_line) > self.delay_samples + 1:
             self.delay_line.popleft()
         value = self.delay_line[0]
@@ -253,9 +259,9 @@ class SensorSim:
         sample_now = now - self.clock_lag()
         while (self.next_sample is not None
                and sample_now >= self.next_sample):
-            self.max_sample_delay = max(self.max_sample_delay,
-                                        sample_now - self.next_sample)
-            self._take_sample(now)
+            late = sample_now - self.next_sample
+            self.max_sample_delay = max(self.max_sample_delay, late)
+            self._take_sample(now, late)
             self.next_sample += SAMPLE_PERIOD_US * 1e-6 * self.clock_scale
     def _next_time(self, now):
         if self.node_id is None:
@@ -294,6 +300,9 @@ class SensorSim:
                 if ready:
                     self._handle_input(now)
                 self._update(now)
+            if self.stall_period and now >= self.next_stall:
+                self.next_stall = now + self.stall_period
+                time.sleep(self.stall_time)
     def start(self):
         self.running = True
         self.thread = threading.Thread(target=self._run, daemon=True)

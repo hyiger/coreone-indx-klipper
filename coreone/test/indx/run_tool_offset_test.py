@@ -24,6 +24,9 @@ NOZZLE_OFFSETS = [(0.14, -0.10, 0.), (-0.16, 0.20, -0.12),
                   (0.05, 0.08, 0.08), (0., 0., 0.)]
 NOMINAL_SENSOR = (257., 9.)
 XY_TOLERANCE = 0.035
+# A sensor that is kept waiting, for a test: how often and for how long
+STALL_PERIOD = 0.3
+STALL_TIME = 0.05
 Z_TOLERANCE = 0.03
 # The motors of the simulated machine make steps of 0.04mm, which puts
 # the head up to 0.02mm from where it was sent, in X and in Y. Two
@@ -472,6 +475,25 @@ class Tests(run_toolchanger_test.Tests):
         check(run_toolchanger_test.near(measured, expected, XY_TOLERANCE),
               "measured %.3f, %.3f after lost samples" % measured)
         check("were lost" in self.take_log(), "no lost samples noticed")
+        # A simulation that is kept waiting (which a loaded computer does
+        # to it at times): the sensor then takes its samples late, of a
+        # nozzle that has moved on by a millimeter or more.  They have to
+        # be of where the nozzle was when they were due, or it is the
+        # simulation that puts the result off.
+        delay = sensor.max_sample_delay
+        sensor.stall_period, sensor.stall_time = STALL_PERIOD, STALL_TIME
+        err, out = self.run_probing(
+            lambda: self.run_script("INDX_TOOL_OFFSET_MEASURE"))
+        sensor.stall_period = 0.
+        check(err is None, "measuring with a late sensor failed: %s" % (err,))
+        check(sensor.max_sample_delay > STALL_TIME / 2.,
+              "the sensor was not late (%.3fs)" % (sensor.max_sample_delay,))
+        sensor.max_sample_delay = delay
+        measured = self.parse_measured(out)
+        self.note_error("nozzle from a late sensor", measured, expected)
+        check(run_toolchanger_test.near(measured, expected, XY_TOLERANCE),
+              "measured %.3f, %.3f with a sensor that is late - the nozzle"
+              " is at %.3f, %.3f" % (measured + tuple(expected)))
         # A nozzle that is too hot for the sensor
         api.gcode_ok("M109 S120", 60.)
         err, out = self.run_script("INDX_TOOL_OFFSET_MEASURE")

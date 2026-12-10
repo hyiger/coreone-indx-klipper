@@ -127,6 +127,7 @@ class MachineSim:
         self.blocked_lost = None
         self.cleaner_sides = None
         self.fixed_phase = False
+        self.coil_seen = None
         # What the nozzle cleaner saw: filament that went into the bin
         # (mm), and passes of a nozzle over the brush
         self.purged = 0.
@@ -202,10 +203,22 @@ class MachineSim:
                             " %.1f, %.1f" % (-nozzle[2], nozzle[0],
                                              nozzle[1]))
         return -nozzle[2] * NOZZLE_STIFFNESS
-    # What the coil of the tool offset sensor sees (for sensor_sim)
-    def coil_signal(self, now=None):
+    # What the coil of the tool offset sensor sees (for sensor_sim).
+    # late: how long ago the sample was due (seconds).  A sensor that is
+    # kept waiting takes its samples late, all at once: each of them is
+    # of where the nozzle was when it was due, which is taken to be on
+    # an even way from where the sensor saw it the time before.
+    def coil_signal(self, now, late=0.):
         value = COIL_BASE + self.rnd.gauss(0., COIL_NOISE)
-        nozzle = self.nozzle_position()
+        seen = self.coil_seen
+        if seen is None or seen[1][0] != now:
+            before = seen[1] if seen is not None else None
+            seen = self.coil_seen = (before, (now, self.nozzle_position()))
+        before, (when, nozzle) = seen
+        if (late > 0. and nozzle is not None and before is not None
+            and before[1] is not None and when > before[0]):
+            back = min(1., late / (when - before[0]))
+            nozzle = [n + (b - n) * back for n, b in zip(nozzle, before[1])]
         if nozzle is None:
             return value
         x, y, height = nozzle

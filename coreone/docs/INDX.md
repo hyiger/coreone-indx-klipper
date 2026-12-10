@@ -1421,7 +1421,10 @@ Everything below runs without a printer. See `coreone/test/indx/README.md`.
   that the Grafana dashboard asks for is there.
   A simulation is not a real-time system: a load cell probe that is aborted because samples
   came late is repeated by the test (and counted in its output), and the calibration repeats
-  such a tool by itself (`tool_retries`).
+  such a tool by itself (`tool_retries`). The simulated sensor takes its samples late when its
+  process is kept waiting, of a nozzle that has moved on by a millimeter in 50ms. Each such
+  sample is then worked out for where the nozzle was when it was due; one measurement runs with
+  a sensor that is held up on purpose every 0.3s, and has to come out as the others.
 - `run_emu_test.py` (`run_tests.sh --emu`) — **the firmware of the two boards, as it is built for
   them, in an emulated chip.** Everything above reaches the head and the sensor through drivers
   of the Linux micro-controller; the drivers of the printer (`src/stm32/puppybus.c`: USART6 with

@@ -1331,7 +1331,7 @@ class ExtensionTests:
         xb = self.board()
         host, bus, emu = xb.host, xb.bus, xb.emu
         xb.setup_can()
-        signal = lambda now: 0x400000 + int(1000. * now)
+        signal = lambda now, late: 0x400000 + int(1000. * now)
         sensor = EmuSensor(emu, bus, self.workdir, signal=signal)
         reassembler = cy.Reassembler()
         tids = {}

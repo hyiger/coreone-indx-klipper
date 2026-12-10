@@ -1014,6 +1014,11 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   without hardware: everything about the real sensor and bus (bit timing, bootloader behavior, signal
   level, whether the sensor needs a pin of the extension board to be powered) - see
   `coreone/docs/INDX.md`. — 2026-12-07
+  A third fault of the simulator: a simulated sensor that was kept waiting took its samples late, of
+  a nozzle that had moved on, and one such stall of 51ms put an offset 0.041mm off in a run on a
+  loaded computer. A late sample is now of where the nozzle was when it was due (`sensor_sim.py`,
+  `machine_sim.py`); a measurement with a sensor that is held up on purpose is 0.1mm off without
+  that and as good as the others with it. — 2026-12-10
 - **INDX: the firmware of both boards run in an emulated chip, and the faults that this found
   (⚠ still NOT RUN ON HARDWARE; the xBuddy and the extension board must be rebuilt and reflashed for the
   fixes).** New test tooling in `coreone/test/indx/` (`run_tests.sh --emu`; needs `arm-none-eabi-gcc` and
