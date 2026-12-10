@@ -1456,13 +1456,41 @@ Everything below runs without a printer. See `coreone/test/indx/README.md`.
 
 ## Not yet verified on hardware
 
-A first printer (a Core One with INDX, 2026-12-10) has run the bus so far, and nothing else of
-the head: with the extension board on stock firmware (`[stock_extension]`) the head starts,
-reports its readings and is polled at 2ms without timeouts, bad frames or exceptions, at an
-answer time of just under 3ms. That covers the direction switching and the DMA mapping below
-as far as an idle head goes, and the reset polarity of PE9 on that xBuddy. The longest answer
-was 23ms, once, with no error counted: where that comes from is open. Everything else in this
-list stands.
+A first printer (a Core One with INDX, 2026-12-10, its extension board on stock firmware) has
+run this much, cold and without filament:
+
+- **The bus and the head.** `[stock_extension]` starts the board and powers the head at every
+  start of Klipper. The head starts, reports its readings and is polled at 2ms without timeouts,
+  bad frames or exceptions, at an answer time of just under 3ms. That covers the direction
+  switching and the DMA mapping below as far as an idle head goes, and the reset polarity of PE9
+  on that xBuddy. The longest answer is 23ms, once after each start and with no error counted:
+  where that comes from is open. The LED follows its command. The load cell stream arrives at
+  the expected 366 samples per second, and its reading goes *down* when the empty head is
+  pressed upward.
+- **The screen**: the graphical status screen comes up, and the knob is read
+  (`click_pin: ^!PG3`). With `encoder_pins: ^PD13, ^PD12` it turned the wrong way; the printer
+  now runs `^PD12, ^PD13`.
+- **Motion**: the drivers of X, Y and Z over SPI, the directions and the steps
+  (`full_steps_per_rotation: 400` and `rotation_distance: 31.5` for X and Y;
+  `rotation_distance: 8` for Z, where a positive move takes the bed down).
+- **Homing X and Y against the frame**, with two things that the config has to see to. The
+  stall outputs of the drivers are open drain and read as triggered until `diag1_pushpull` is
+  set (`SET_TMC_FIELD` after start-up). And the drivers run on a 16MHz clock where Klipper's
+  `tmc2130.py` reckons with 13.2MHz: `coolstep_threshold` and every other speed of the driver
+  are off by 21% unless they are corrected by hand. With stall detection that works above
+  about 40mm/s and a homing speed of 50mm/s, homes that start in the middle of the bed repeat
+  within 0.2 to 0.5mm. A home that starts a few millimeters from the frame can be a millimeter
+  off.
+- **The tool changer, as far as one tool.** The direction of the lock. Dock calibration of all
+  eight docks: the stall in the dock is noted at `calibration_current`, a dock that was measured
+  twice with its screws tight came out 0.15mm apart, and the docks are 0.7mm from Prusa's
+  nominal positions on average and up to 1.6mm, which takes a larger `dock_tolerance` than the
+  default. One pick and one park of a tool, with the nozzle detection reading right each time.
+  A later pick failed twice, after a home that had started close to the frame: see
+  [Precise homing](#precise-homing).
+
+Nothing has been heated, Z has not been homed and no filament has moved. What is not in the
+list above stands as it is below.
 
 The simulated head is written from a reading of Prusa's sources, and the emulated boards
 (`run_tests.sh --emu`) from a reading of ST's reference manuals, checked with drivers that are
@@ -1481,9 +1509,9 @@ reading that the driver shares is not found. They cannot show any of this:
   in those tests.
 - **The bus is shared with the extension board.** Its Klipper firmware must leave its RS-485
   transceiver in receive. The head is assumed to be wired to the same bus through that board.
-- **Head power and reset.** `mmu_power` on the extension board's I/O expander (or, with the
-  board on stock firmware, through `[stock_extension]`, whose requests have only been sent by
-  hand on a printer so far), and the polarity and power-on state of PE9.
+- **Head power and reset.** `mmu_power` on the extension board's I/O expander (the
+  board's own Klipper firmware has not powered a head yet; `[stock_extension]` has), and the
+  power-on state of PE9.
 - **All timing**: the head's response times, 2ms polling next to a 100ms status read, the 10ms
   response timeout, load cell sample jitter, the 250ms safe-state timeout.
 - **The reset fallback** after a shutdown (the Linux micro-controller used for the tests has no
@@ -1505,7 +1533,8 @@ reading that the driver shares is not found. They cannot show any of this:
   sources), the rate of a real chip, and whether the bus keeps up with both streams of a real
   head, which answers slower than the simulated one.
 
-Of the tool changer, nothing is verified but its logic:
+Of the tool changer, little is verified but its logic (the first printer above: the direction of
+the lock, the stall in the dock, one pick and one park):
 
 - **Every distance, speed and current of the lock and the docks.** They are Prusa's constants for
   the Core One, read from the sources, applied through Klipper's motion code instead of Marlin's.
