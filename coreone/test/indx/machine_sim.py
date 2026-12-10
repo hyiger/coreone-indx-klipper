@@ -31,8 +31,9 @@ CLOCK_LOST_COUNT = CLOCK_LOST_US + 1
 CLOCK_LAG_US = CLOCK_LOST_COUNT + 1
 CLOCK_READ_US = CLOCK_LAG_US + 1
 (OFF_A, OFF_B, CYCLE_STEPS, STALL_LOAD, STALL_JITTER, DRIVERS_RESTART,
- BLIND_ONCE) = range(CLOCK_READ_US + 1, CLOCK_READ_US + 8)
-STATE_SIZE = (BLIND_ONCE + 1) * 4
+ BLIND_ONCE, SINGLE_X2, SINGLE_Y2) = range(CLOCK_READ_US + 1,
+                                           CLOCK_READ_US + 10)
+STATE_SIZE = (SINGLE_Y2 + 1) * 4
 # Lost time is made up for by a clock that is fast by one part in this
 # many (as in gpio_sim.c)
 CLOCK_RECOVER_DIV = 4.
@@ -293,6 +294,12 @@ class MachineSim:
         self.mem[DRIVERS_RESTART] = int(enable)
     def blind_next_measurement(self):
         self.mem[BLIND_ONCE] = 1
+    # One motor does not find the stops where two do: while klippy
+    # measures, the low stop of X and the high stop of Y are further out
+    # by this much (mm; nearer, if negative)
+    def set_single_motor_stops(self, x, y):
+        self.mem[SINGLE_X2] = self._to_steps2(x)
+        self.mem[SINGLE_Y2] = self._to_steps2(y)
     # Where a head is that was put into a dock by hand
     def dock_seat(self, dock):
         x, y = self.docks[dock]

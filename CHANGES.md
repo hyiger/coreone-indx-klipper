@@ -1284,6 +1284,26 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   Tests: `coreone/test/indx/run_homing_test.py`. See "Precise homing" in `coreone/docs/INDX.md`.
   — 2026-12-10
 
+- **INDX: precise homing looks for the stops (host-side, NO reflash).** The measurement ran on the
+  first printer (`COREXY_HOME_MEASURE`): every stall was noted and the numbers repeat, but one motor
+  does not find the stops where two do - the back one after 2.6 to 3.5mm and the left one after 5.6
+  to 6.2mm, with the origin point 5mm from where both motors had stalled. `corexy_home_refine.py`
+  expected them at 5mm give or take 1.2mm, as Prusa's firmware does, and would have refused every
+  calibration and every home ("the motor stalled before a stop"). The first measurement of a
+  calibration now takes a stop anywhere within the new `max_stop_offset` (3mm) of `origin_offset`,
+  the rest of the calibration expects the stops where that found them (give or take one and a half
+  cycles, which also bounds a missed stall there), and a home expects them where the calibration had
+  them, give or take `max_error`. `calibrated_origin` holds those distances already, so nothing new
+  is saved. After a precise home the position counts from where one motor finds the stops, so a home
+  that is made precise once more (`COARSE=0`) expects them `origin_offset` away. A stop that is
+  nearer than the motor needs to get to speed is refused with a message of its own. Two measurements in a row agree when they are half a cycle and a step apart (they came
+  out 0, 16, 17, 32 and 33 steps apart, as a driver looks for a stall once per full step; under
+  "less than half a cycle" three of four pairs would have been repeated). `COREXY_HOME_CALIBRATE`
+  and `COREXY_HOME_MEASURE` say how far the stops are. The simulated
+  frame (`gpio_sim.c`) can move its stops while klippy measures, and `run_homing_test.py` calibrates
+  and homes with such stops. The calibration and a precise home have still not run on hardware.
+  — 2026-12-10
+
 ## Printing / SD card
 - **Paused-job SD guard** — loading a new print file over a **paused** job is now refused on both
   klippy load paths (`SDCARD_PRINT_FILE` and `M23`) through a shared `_check_can_load`, which

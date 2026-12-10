@@ -26,15 +26,25 @@ STEP_TOLERANCE = 0.001
 # The dock that is measured (one that is where Prusa has it)
 TEST_DOCK = 3
 
+# Where the head goes to measure, from both stops
+ORIGIN_OFFSET = 8.
+# How much further out one motor finds the low stop of X and the high
+# stop of Y than two do, in the test of that (on a first printer: 1mm
+# further and 2mm nearer, of 5mm).  Nearer than this and the point of
+# the calibration that is closest to the stop, four of the coarse
+# cycles of these motors from the origin point, would be at it.
+SINGLE_MOTOR_STOPS = (2., -3.5)
+
 # (An electrical cycle of the simulated motors is 1.28mm of belt, four
 # times that of the printer's: max_error is as much larger.)
 HOMING_CONFIG = """
 [corexy_home_refine]
-origin_offset: 8
+origin_offset: %.0f
 retract_dist: 15
 settle_time: 0.1
 speed: 100
 max_error: 3
+max_stop_offset: 5
 measure_start_gcode:
     SET_PIN PIN=measuring VALUE=1
 measure_end_gcode:
@@ -43,7 +53,7 @@ measure_end_gcode:
 # (gpio_sim.c knows the line)
 [output_pin measuring]
 pin: gpio40
-"""
+""" % (ORIGIN_OFFSET,)
 
 # What G28 does to X and Y in sim_toolchanger.cfg, and here
 PLAIN_HOME = """    G90
@@ -76,6 +86,7 @@ class Tests(run_toolchanger_test.Tests):
         self.machine.fixed_phase = True
         self.rnd = random.Random(7)
         self.reference = None
+        self.stops = None
     def refine(self):
         return self.session.api.query("corexy_home_refine")
     def run_output(self, script, timeout=300.):
@@ -94,6 +105,12 @@ class Tests(run_toolchanger_test.Tests):
         check(run_toolchanger_test.near(head, self.reference, STEP_TOLERANCE),
               "%s: the head is at %.3f, %.3f and not at %.3f, %.3f"
               % ((what,) + head + self.reference))
+    # Where a calibration says that one motor found the stops (mm from
+    # the origin point)
+    def found_stops(self, out):
+        found = [float(v) for v in re.findall(r"stop ([0-9.]+)mm", out)]
+        check(len(found) == 2, "the calibration said '%s'" % (out,))
+        return found
     def move_away(self):
         self.session.api.gcode_ok("G1 X%.2f Y%.2f F18000" % (
             self.rnd.uniform(20., 240.), self.rnd.uniform(10., 190.)))
@@ -138,6 +155,7 @@ class Tests(run_toolchanger_test.Tests):
     def test_calibrate(self):
         out = self.run_output("COREXY_HOME_CALIBRATE", 600.)
         check("Precise homing is calibrated" in out, "it said '%s'" % (out,))
+        self.stops = self.found_stops(out)
         status = self.refine()
         check(status['calibrated'] and status['refined']
               and status['grid'] == [0, 0], "status %s" % (status,))
@@ -277,10 +295,71 @@ class Tests(run_toolchanger_test.Tests):
         check(machine.lost_steps() == lost, "the motors lost steps")
         self.check_reference("after a tool change")
         self.check_clean()
+    # One motor does not find the stops where two do.  On a first
+    # printer the back one was up to 2.4mm nearer than the coarse home
+    # had it, which was more than a measurement took: nothing could be
+    # calibrated.  The calibration now looks for the stops, the homes
+    # after it expect them where it found them, and the position counts
+    # from there.
+    def test_single_motor_stops(self):
+        api, machine = self.session.api, self.machine
+        near = run_toolchanger_test.near
+        further_x, further_y = SINGLE_MOTOR_STOPS
+        machine.set_single_motor_stops(further_x, further_y)
+        self.move_away()
+        out = self.run_output("COREXY_HOME_CALIBRATE", 600.)
+        check("Precise homing is calibrated" in out, "it said '%s'" % (out,))
+        # (Y, then X.  The phase of the motors puts the head up to a
+        # cycle of each from where a coarse home has the origin point)
+        found = self.found_stops(out)
+        want = [self.stops[0] + further_y, self.stops[1] + further_x]
+        check(near(found, want, 0.8),
+              "it found the stops at %s and not at %s ('%s')"
+              % (found, want, out))
+        status = self.refine()
+        check(status['calibrated'] and status['refined']
+              and status['grid'] == [0, 0], "status %s" % (status,))
+        # The position counts from where one motor finds the stops
+        self.reference = self.head_at_test_point()
+        want = (TEST_POINT[0] - further_x, TEST_POINT[1] + further_y)
+        check(near(self.reference, want, 0.2),
+              "the head is at %.3f, %.3f and not at %.3f, %.3f after a"
+              " calibration with such stops" % (self.reference + want))
+        for i in range(4):
+            self.move_away()
+            api.gcode_ok("G28 X Y", 120.)
+            status = self.refine()
+            check(status['refined'], "status %s" % (status,))
+            self.check_reference("home %d with stops that one motor finds"
+                                 " elsewhere (grid point %s)"
+                                 % (i, status['grid']))
+        # A home that is precise is made precise again from where the
+        # position has the origin point, which is not where a coarse
+        # home has it - with belts that skipped as well
+        for skip in ((0, 0), (1, -1)):
+            self.move_away()
+            api.gcode_ok("M400")
+            machine.skip_cycles(*skip)
+            api.gcode_ok("COREXY_HOME COARSE=0", 120.)
+            status = self.refine()
+            check(status['refined'], "status %s" % (status,))
+            self.check_reference("a precise home made precise again, with"
+                                 " motors that skipped %s cycles (grid"
+                                 " point %s)" % (skip, status['grid']))
+        # What a measurement expects, from a coarse home
+        out = self.run_output("COREXY_HOME_MEASURE SAMPLES=2")
+        expected = [float(v) for v in re.findall(
+            r"Expected . after ([0-9]+) and . after ([0-9]+) steps", out)[0]]
+        steps = [stop / STEP_SIZE for stop in found]
+        check("None" not in out and near(expected, steps, 1.),
+              "it expects the stops after %s steps and not %s ('%s')"
+              % (expected, steps, out))
+        self.check_clean()
     def get_tests(self):
         return [self.test_startup, self.test_measure, self.test_calibrate,
                 self.test_precision, self.test_skipped_cycles,
-                self.test_failures, self.test_dock]
+                self.test_failures, self.test_dock,
+                self.test_single_motor_stops]
     def get_setup_tests(self):
         return [self.test_startup, self.test_calibrate]
 

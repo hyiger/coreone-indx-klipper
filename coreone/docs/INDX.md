@@ -485,9 +485,10 @@ each time, and its position is off by that much until the next home. A tool chan
 than that: on a first printer the head stood about 1 mm beside a docked nozzle after a home that
 had started close to the frame, and did not pick it up.
 
-> ⚠ This has only ever moved a **simulated** machine. It runs one motor into the frame while
-> the other one holds, on purpose and many times over, and it trusts the stall detection to stop
-> each of those moves. Read [What to keep in mind](#what-to-keep-in-mind-1) first.
+> ⚠ On a printer only the measurement has run (`COREXY_HOME_MEASURE`); the calibration and a
+> precise home have only ever moved a **simulated** machine. It runs one motor into the frame
+> while the other one holds, on purpose and many times over, and it trusts the stall detection
+> to stop each of those moves. Read [What to keep in mind](#what-to-keep-in-mind-1) first.
 
 The fork has two older modules for the same end, `[mscnt_home]` and `[precise_home]`. They work
 on one axis at a time: a home counts when a second one from a set distance travels that
@@ -512,8 +513,9 @@ head is on.
    the same current in both coils), each away from its stop.
 3. **Measure.** One motor alone runs the head into the frame, once each way, while the other one
    holds. That moves the head diagonally: into one stop, and back into the other. Each pair of
-   distances is taken at least three times, until two in a row agree to half a cycle; the first
-   one is not used. A stall before the expected place is tried again (`measure_retries`).
+   distances is taken at least three times, until two in a row agree to half a cycle (and a
+   step); the first one is not used. A stall before the expected place is tried again (`measure_retries`). The
+   stops are expected where the calibration found them, give or take `max_error`.
 4. **Count.** The two distances give the place of the origin point between the stops, in cycles
    of each motor. Their fractions are the same on every home, as the frame and the motors are the
    same: the calibration has measured them. Without the fractions whole numbers are left — which
@@ -524,12 +526,22 @@ head is on.
 6. **Position.** X and Y are set from the result, to the microstep. The position counts from
    where the one motor stalls, which is not quite where two motors stall in a coarse home: X and
    Y differ by a constant from what `G28` alone gives. Measure the docks (and anything else that
-   was measured) again after turning this on.
+   was measured) again after turning this on. For the same reason the origin point of a precise
+   home is not quite the one of a coarse home: a home that is made precise once more
+   (`COARSE=0`) expects the stops `origin_offset` away there, and not where the calibration
+   found them from a coarse home.
 
-The **calibration** (`COREXY_HOME_CALIBRATE`) measures five points around the origin point, pass
-after pass, until each is known to half a cycle with 95% confidence (two to ten passes), and
-takes the fraction that fits all of them best. A point that moves by a cycle between passes, or
-points that are not on one grid, fail it. `SAVE_CONFIG` keeps the result.
+The **calibration** (`COREXY_HOME_CALIBRATE`) first looks for the stops, as one motor does not
+find them where two do. On a first printer, with the origin point 5 mm from where both motors
+had stalled, one motor met the back stop after 2.6 to 3.5 mm and the left one after 5.6 to
+6.2 mm: the two-motor home and the one-motor measurement do not push the frame and the belts
+alike. So the first measurement of a calibration takes a stop anywhere within
+`max_stop_offset` of `origin_offset`, and everything after it expects the stops where that
+found them. It then measures five points around the origin point, pass after pass, until each
+is known to half a cycle with 95% confidence (two to ten passes), and takes the fraction that
+fits all of them best. A point that moves by a cycle between passes, or points that are not on
+one grid, fail it. `SAVE_CONFIG` keeps the result, which holds the distances to the stops as
+well.
 
 The phase comes from the TMC driver of each motor (the same reading that `[endstop_phase]`
 uses). A motor without a TMC section is taken to have started on phase zero with the
@@ -546,7 +558,10 @@ micro-controller.
 #origin_offset: 5           # the origin point, from both stops
 #measure_speed:             # of the motor that measures (the head moves
 #                           # at 0.7 times that); default: its homing_speed
-#max_error: 1.0             # how far off a coarse home may be
+#max_error: 1.0             # how far a coarse home may be from the one of
+#                           # the calibration
+#max_stop_offset: 3.0       # how far from origin_offset one motor may find
+#                           # a stop (looked for by the calibration)
 #measure_retries: 10
 #retries: 6
 #measure_start_gcode:       # run before and after the measurements, for
@@ -588,11 +603,14 @@ stop of the nearest point; the command says so if it does not.
   calibration it homes coarsely and says so. `REFINE=0` leaves it at the coarse home.
   `COARSE=0` makes the home that there is precise, without homing again (and without a second
   try).
-- `COREXY_HOME_CALIBRATE` — home, measure the fractions and home precisely with them.
-  `SAVE_CONFIG` afterwards.
+- `COREXY_HOME_CALIBRATE` — home, find the stops, measure the fractions and home precisely with
+  them. It says where one motor found the stops. `SAVE_CONFIG` afterwards.
 - `COREXY_HOME_MEASURE [SAMPLES=5] [HOME=0]` — home coarsely (unless `HOME=0`) and report the
-  steps to each stop, `SAMPLES` times, and how far apart they are in cycles. It changes
-  nothing: this is the command to tune stall detection for one motor with.
+  steps to each stop, `SAMPLES` times, how far apart they are in cycles and how far that is
+  from the origin point. It changes nothing: this is the command to tune stall detection for
+  one motor with. With `HOME=0` it measures from where the head is, which should be where a
+  home left it. Two coarse homes give numbers that differ by whole cycles of the motors (as
+  each home ends on another of their places); from one home they should be the same.
 
 The status (`corexy_home_refine`) has `calibrated`, `origin`, `refined`, `unstable`, `grid` (the
 whole numbers of the last home, relative to the calibration), `homes` and `failures`.
@@ -607,15 +625,27 @@ whole numbers of the last home, relative to the calibration), `homes` and `failu
 - Prusa's firmware calibrates the stall sensitivity of the measuring moves per printer and
   raises the motor current when that fails. Here both are what the config sets.
 - A new calibration is not compared with the one before it.
+- Prusa's firmware expects one motor to find the stops `origin_offset` away, as two do, give or
+  take what a coarse home may be off (and, for a long gantry that gives, a few cycles more on
+  the far side). Here the calibration finds them, and a home expects them there.
 
 ### What to keep in mind
 
 - **Stall detection has to work for one motor at `measure_speed`.** A stall that is not noted
   ends with the motor pushing the head into the frame for the rest of the move: at most
   `max_error` and one and a half cycles further than the stop was expected, plus the distance
-  that the motor needs to get to speed. Run `COREXY_HOME_MEASURE` with a hand on the power
-  switch before anything else, and look at how far apart its numbers are: they have to stay
-  well within half a cycle.
+  that the motor needs to get to speed. Where the stops have yet to be found (the first
+  measurement of a calibration, and `COREXY_HOME_MEASURE` without one) that is
+  `max_stop_offset` in place of `max_error`; at the other points of a calibration it is the
+  one and a half cycles alone. Run `COREXY_HOME_MEASURE` with a hand on the power switch
+  before anything else, and look at how far apart its numbers are: they have to stay within
+  half a cycle.
+- A driver looks for a stall once per full step, so the numbers of one direction come in
+  steps of a quarter of a cycle. On the first printer they were spread over three such steps:
+  0, 16, 17, 32 and 33 of 64 steps apart. Two measurements that are 33 steps apart count as
+  agreeing for that reason. A sensitivity that leaves them closer together is the better one.
+- A stall is only noted at speed. A stop that one motor meets before it is at `measure_speed`
+  can not be measured (the command says so): take a larger `origin_offset` then.
 - One motor moves the head less than two do, and it moves it alone: the stall sensitivity that
   suits a coarse home is a start, not more. `measure_speed` is the speed of the belt, so stall
   detection that only works above a speed sees the same speed as in a coarse home.
@@ -1385,7 +1415,10 @@ Everything below runs without a printer. See `coreone/test/indx/README.md`.
   are some tenths of a millimeter apart, belts that skipped by whole cycles under a home that
   is then made precise, a home that is too far off for that, a measurement that fails and is
   tried again, and a dock that is measured and a tool that is fetched from it and put back with
-  `G28` as the precise home. Motors that are switched on pull a head that was put into a dock by
+  `G28` as the precise home. Last, stops that one motor finds elsewhere than two (the simulated
+  frame moves them while klippy measures: one 2 mm further, one 3.5 mm nearer of 8 mm): the
+  calibration finds them, says where, and the homes after it are precise again, with a position
+  that counts from those stops. Motors that are switched on pull a head that was put into a dock by
   hand to the phase of their drivers, as real ones do: at most 0.16 mm on the printer, four
   times that with the coarse motors of the simulated machine, so the test puts its dock where
   the head stays.
@@ -1491,6 +1524,15 @@ run this much, cold and without filament:
   default. One pick and one park of a tool, with the nozzle detection reading right each time.
   A later pick failed twice, after a home that had started close to the frame: see
   [Precise homing](#precise-homing).
+- **The measurement of precise homing** (`COREXY_HOME_MEASURE`, 16 pairs of moves, at 50mm/s
+  of belt with 0.55A and `sgt` -2 on the motor that measures and 0.9A on the one that holds).
+  Every stall was noted, no step was lost, and from one home the numbers of each direction
+  were within half a cycle (33 of 64 steps), in three steps of a full step. Two coarse homes,
+  one from the middle of the bed and one from 5mm, gave numbers that differ by exactly five
+  cycles of one motor and one of the other: the homes were 0.6mm and 0.9mm apart, and the
+  measurement saw the same frame from both. One motor does not find the stops where two do
+  (2.6 to 3.5mm to the back one and 5.6 to 6.2mm to the left one, for 5mm), which the first
+  version of the module did not take; the calibration looks for them since.
 
 Nothing has been heated, Z has not been homed and no filament has moved. What is not in the
 list above stands as it is below.
@@ -1557,21 +1599,24 @@ the lock, the stall in the dock, one pick and one park):
   (`bump_current`, `bump_speed`).
 - **Nozzle detection in and near a dock**, and how long the head needs for it.
 
-Of precise homing, nothing:
+Of precise homing, the measurement has run (see above). The calibration and a precise home have
+not:
 
-- **Stall detection with one motor**, which the method stands on: that the driver of the motor
-  that measures notes the frame at `measure_speed` while the other motor holds, close enough
-  to the same step each time, and what current and sensitivity that takes. Prusa's firmware
-  calibrates the sensitivity for these moves on every printer.
+- **Stall detection with one motor**, which the method stands on, over more than 16 moves and
+  at the other points of a calibration: the numbers of one direction were up to half a cycle
+  and a step apart, which is as much as two measurements in a row may differ.
+  Prusa's firmware calibrates the sensitivity for these moves on every printer (and tries
+  -6 to -4 at 70mm/s where it homes with -2); here it is what the config sets.
 - **The phase** that Klipper has for a motor (read from the driver's MSCNT when the motor is
   enabled and after every homing move) against where the motor stands, and the direction that
-  goes with `dir_pin`.
-- **How much a real coarse home is off.** It has to stay within `max_error` and well within a
-  cycle of the motors between two homes (0.3 mm of belt) for the count to be right; the first
-  printer was at 0.2 to 0.5 mm with a single homing move per axis, and at about 1 mm when that
-  move started a few millimeters from the frame.
+  goes with `dir_pin`. That two homes came out whole cycles apart speaks for it.
+- **How much a real coarse home is off.** It has to stay within `max_error` of the home of the
+  calibration; the first printer was at 0.2 to 0.5 mm with a single homing move per axis, at
+  about 1 mm when that move started a few millimeters from the frame, and at 0.6 and 0.9 mm
+  between two homes of two moves per axis.
 - The simulated motors skip by whole cycles and are stopped dead by the frame. Belts that
-  stretch, a frame that gives, and a motor that bounces back are not in the model.
+  stretch, a frame that gives, and a motor that bounces back are not in the model, other than
+  as stops that are somewhere else for one motor.
 - Whether the head survives a heater that is switched on right after a pick, as Prusa's firmware
   does it.
 - The coordinates: the default dock positions are only right for a configuration with Prusa's

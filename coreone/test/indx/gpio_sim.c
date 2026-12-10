@@ -8,7 +8,9 @@
 //   3/4  step/dir of motor B (stepper_y)   10  stall of motor B
 //   5/6  step/dir of Z                     11-14 enable of A, B, Z, extruder
 //   7/8  step/dir of the extruder          15+ outputs without function
-//   40   an output that a test may have blind the stall lines (below)
+//   40   an output that is high while klippy measures with one motor:
+//        a test may have that blind the stall lines, or move the stops
+//        (below)
 //
 // The steps move a head that can not leave its frame.  A motor that is
 // held up by a stop falls behind what it was asked for, the way a rotor
@@ -108,6 +110,10 @@ struct sim_state {
     // Not zero: the next time that line 40 rises the stall lines stay
     // low for as long as it is high (and this is zero again)
     int32_t blind_once;
+    // While line 40 is high the low stop of X and the high stop of Y
+    // are further out by this much (nearer, if negative): one motor
+    // does not find the stops of a printer where two do
+    int32_t single_x2, single_y2;
 };
 
 static struct sim_state *state;
@@ -166,6 +172,11 @@ try_move(int32_t step_a, int32_t step_b)
     int32_t a = s->pos_a + step_a, b = s->pos_b + step_b;
     int32_t old_x2 = s->pos_a + s->pos_b, old_y2 = s->pos_a - s->pos_b;
     int32_t x2 = a + b, y2 = a - b, y2_min = s->y2_min, i;
+    int32_t x2_min = s->x2_min, y2_max = s->y2_max;
+    if (s->out_level[LINE_BLIND]) {
+        x2_min -= s->single_x2;
+        y2_max += s->single_y2;
+    }
     for (i = 0; i < s->dock_count && i < MAX_DOCKS; i++) {
         int32_t d = x2 - s->dock_x2[i];
         if (d >= -s->dock_window2 && d <= s->dock_window2)
@@ -173,11 +184,11 @@ try_move(int32_t step_a, int32_t step_b)
     }
     // A motor step moves the head diagonally, so a head that runs along
     // a stop needs half a step of room
-    if ((x2 < s->x2_min - 1 && x2 < old_x2)
+    if ((x2 < x2_min - 1 && x2 < old_x2)
         || (x2 > s->x2_max + 1 && x2 > old_x2))
         return 0;
     if ((y2 < y2_min - 1 && y2 < old_y2)
-        || (y2 > s->y2_max + 1 && y2 > old_y2))
+        || (y2 > y2_max + 1 && y2 > old_y2))
         return 0;
     s->pos_a = a;
     s->pos_b = b;

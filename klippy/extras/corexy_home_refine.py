@@ -22,6 +22,12 @@
 # - Without the fraction whole numbers are left, and with them the place
 #   of the head is known to the microstep.  A second point is measured
 #   to check them.
+#
+# One motor does not find the stops where two do: on a first printer
+# the back one was 1.5 to 2.4mm nearer and the left one 0.6 to 1.2mm
+# further than the home of both motors had them.  So the calibration
+# looks for the stops first, in a wide window, and from then on they
+# are expected where it found them.
 import logging, math
 from . import homing
 
@@ -40,8 +46,16 @@ ORIGIN_SWEEP = 128
 # A point that is within this of the middle between two grid points (in
 # all) may be taken for either
 UNSTABLE_THRESHOLD = 0.25
-# How many measurements at a point have to agree
+# How many measurements at a point have to agree, and to what (cycles).
+# A driver looks for a stall once per full step, a quarter of a cycle:
+# measurements of one stop are a multiple of that apart, give or take a
+# step for the time at which the stall line is read.  (On a first
+# printer they were 0, 16, 17, 32 and 33 of 64 steps apart.)
 MEASURE_PROBES = 2
+MEASURE_AGREE = 0.5
+# How far off a stop may be at a point whose distance to another point
+# of the same home is known (cycles): the measurement itself
+POINT_ERROR = 1.5
 
 # Two-sided 95% value of Student's t
 T95 = (12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228)
@@ -95,6 +109,8 @@ class CoreXYHomeRefine:
         self.origin_offset = config.getfloat('origin_offset', 5., above=0.)
         self.measure_speed = config.getfloat('measure_speed', None, above=0.)
         self.max_error = config.getfloat('max_error', 1., above=0.)
+        self.max_stop_offset = config.getfloat('max_stop_offset', 3.,
+                                               above=0.)
         self.measure_retries = config.getint('measure_retries', 10, minval=0)
         self.retries = config.getint('retries', 6, minval=1)
         gcode_macro = self.printer.load_object(config, 'gcode_macro')
@@ -112,8 +128,15 @@ class CoreXYHomeRefine:
         self.refined = self.unstable = False
         self.grid = None
         self.homes = self.failures = 0
+        # The position counts from where one motor finds the stops (a
+        # precise home) and not from where two do (a coarse one)
+        self.precise_pos = False
         self.printer.register_event_handler("klippy:connect",
                                             self._handle_connect)
+        self.printer.register_event_handler("homing:home_rails_end",
+                                            self._handle_home_rails_end)
+        self.printer.register_event_handler("stepper_enable:motor_off",
+                                            self._handle_motor_off)
         self.gcode.register_command("COREXY_HOME", self.cmd_COREXY_HOME,
                                     desc=self.cmd_COREXY_HOME_help)
         self.gcode.register_command(
@@ -152,6 +175,19 @@ class CoreXYHomeRefine:
         self.tmcs = [self._lookup_tmc(s.get_name()) for s in self.steppers]
         # Steps of an electrical cycle
         self.cycle = 4 * self.microsteps[0]
+        # How far off a stop may be (steps): at a point of a home whose
+        # stops are known, after a new home, and before a calibration
+        # has found where one motor meets the stops
+        self.point_eps = POINT_ERROR * self.cycle
+        self.home_eps = (2. * self.max_error / self.step_dist
+                         + self.point_eps)
+        self.search_eps = (2. * self.max_stop_offset / self.step_dist
+                           + self.point_eps)
+    def _handle_home_rails_end(self, homing_state, rails):
+        if [rail for rail in rails if rail in self.rails]:
+            self.precise_pos = False
+    def _handle_motor_off(self):
+        self.precise_pos = False
     def _lookup_tmc(self, stepper_name):
         for name, obj in self.printer.lookup_objects():
             parts = name.split()
@@ -237,32 +273,55 @@ class CoreXYHomeRefine:
         if not hit:
             return None
         return steps[self.steppers[self.m].get_name()][0]
-    # What is expected at a grid point: the steps to the stop each way,
-    # how far off they may be and what the motor needs to get to speed
-    def _get_expected(self, grid):
+    # The steps from the origin point to the stop each way: where two
+    # motors have them, and where the calibration found them for one
+    def _nominal_stops(self):
         nominal = 2. * self.origin_offset / self.step_dist
-        expected = [nominal + (grid[0] + grid[1]) * self.cycle,
-                    nominal + (grid[0] - grid[1]) * self.cycle]
-        eps = 2. * self.max_error / self.step_dist + 1.5 * self.cycle
+        return [nominal, nominal]
+    def _calibrated_stops(self):
+        if self.origin is None:
+            return None
+        return [(self.origin[0] + self.origin[1]) * self.cycle,
+                (self.origin[0] - self.origin[1]) * self.cycle]
+    # ... and where they are expected from the origin point as the
+    # position has it.  After a precise home the position counts from
+    # where one motor finds the stops: they are origin_offset away.
+    def _expected_stops(self):
+        if self.precise_pos or self.origin is None:
+            return self._nominal_stops()
+        return self._calibrated_stops()
+    def _stops_from_cycles(self, cycles):
+        return [(cycles[0] + cycles[1]) * self.cycle,
+                (cycles[0] - cycles[1]) * self.cycle]
+    # What is expected at a grid point, with the steps to the stops at
+    # the origin point and how far off they may be: the steps to the
+    # stop each way, the least that counts and what the motor needs to
+    # get to speed
+    def _get_expected(self, grid, stops, eps):
+        expected = [stops[0] + (grid[0] + grid[1]) * self.cycle,
+                    stops[1] + (grid[0] - grid[1]) * self.cycle]
         eventtime = self.printer.get_reactor().monotonic()
         accel = self.toolhead.get_status(eventtime)['max_accel']
         accel_steps = (self.measure_head_speed**2 / (2. * accel)
                        * math.sqrt(2.) / self.step_dist)
-        if min(expected) - eps <= accel_steps:
+        # A stall is only noted at speed: a stop has to be further than
+        # the motor needs to get there
+        if min(expected) - .5 * self.cycle <= accel_steps:
             raise self.printer.command_error(
-                "%s: origin_offset is too small for measure_speed and the"
-                " acceleration" % (self.name,))
-        return expected, eps, accel_steps
+                "%s: a stop is too near for measure_speed and the"
+                " acceleration (origin_offset)" % (self.name,))
+        lowest = [max(e - eps, accel_steps) for e in expected]
+        return expected, lowest, accel_steps
     # Measure the place of the head, which is at a grid point: in cycles
     # of the other motor and of the measured one
-    def _measure_point(self, origin, grid):
+    def _measure_point(self, origin, grid, stops, eps):
         start = self._grid_steps(origin, grid)
-        expected, eps, accel_steps = self._get_expected(grid)
+        expected, lowest, accel_steps = self._get_expected(grid, stops, eps)
         probes = []
         retries = 0
         while 1:
             probe = []
-            for sign, exp_steps in zip((1, -1), expected):
+            for sign, exp_steps, low_steps in zip((1, -1), expected, lowest):
                 travel = sign * int(math.ceil(exp_steps + eps + accel_steps))
                 while 1:
                     steps = self._measure_axis_distance(start, travel)
@@ -271,7 +330,7 @@ class CoreXYHomeRefine:
                     steps *= sign
                     if steps > exp_steps + eps:
                         raise RefineError("a stop is further than expected")
-                    if steps >= exp_steps - eps:
+                    if steps >= low_steps:
                         break
                     retries += 1
                     if retries > self.measure_retries:
@@ -284,7 +343,7 @@ class CoreXYHomeRefine:
             last = probes[-MEASURE_PROBES:]
             diff = max([abs(a - b) for prev, cur in zip(last, last[1:])
                         for a, b in zip(prev, cur)])
-            if diff < .5 * self.cycle:
+            if diff <= MEASURE_AGREE * self.cycle + 1:
                 break
             retries += 1
             if retries > self.measure_retries:
@@ -338,6 +397,7 @@ class CoreXYHomeRefine:
             pos[axis] = (self.home_pos[axis] - self.home_dir[axis]
                          * .5 * dists[axis] * self.step_dist)
         toolhead.set_position(pos)
+        self.precise_pos = True
     def _shift_position(self, shift):
         pos = self.toolhead.get_position()
         pos[0] += shift[0]
@@ -346,11 +406,13 @@ class CoreXYHomeRefine:
     # Find the grid point that the origin point is on, and check that
     # with a second one
     def _measure_home(self, origin):
-        cycles = self._measure_point(origin, (0, 0))
+        stops = self._expected_stops()
+        cycles = self._measure_point(origin, (0, 0), stops, self.home_eps)
         grid = [int(round(c - o)) for c, o in zip(cycles, self.origin)]
         unstable = is_unstable(cycles, self.origin)
         self._move_to_steps(self._grid_steps(origin, VALIDATION_POINT))
-        cycles = self._measure_point(origin, VALIDATION_POINT)
+        cycles = self._measure_point(origin, VALIDATION_POINT, stops,
+                                     self.home_eps)
         check = [int(round(c - o)) - g
                  for c, o, g in zip(cycles, self.origin, VALIDATION_POINT)]
         if check != grid:
@@ -360,6 +422,12 @@ class CoreXYHomeRefine:
         self.unstable = unstable and is_unstable(cycles, self.origin)
         return [g + o for g, o in zip(grid, self.origin)]
     def _measure_origin(self, origin):
+        # Where one motor finds the stops, which is not where two do
+        stops = self._stops_from_cycles(self._measure_point(
+            origin, (0, 0), self._nominal_stops(), self.search_eps))
+        logging.info("%s: one motor finds the stops after %.0f and %.0f"
+                     " steps (two after %.0f)", self.name, stops[0],
+                     stops[1], self._nominal_stops()[0])
         passes = []
         converged = False
         while not converged:
@@ -368,7 +436,8 @@ class CoreXYHomeRefine:
             points = []
             for grid in CALIBRATION_POINTS:
                 self._move_to_steps(self._grid_steps(origin, grid))
-                points.append(self._measure_point(origin, grid))
+                points.append(self._measure_point(origin, grid, stops,
+                                                  self.point_eps))
             passes.append(points)
             if len(passes) < 2:
                 continue
@@ -498,10 +567,16 @@ class CoreXYHomeRefine:
         configfile = self.printer.lookup_object('configfile')
         configfile.set(self.name, 'calibrated_origin',
                        "%.4f, %.4f" % tuple(self.origin))
+        names = ["XY"[self.plus_axis], "XY"[1 - self.plus_axis]]
+        dists = [.5 * steps * self.step_dist
+                 for steps in self._calibrated_stops()]
         gcmd.respond_info(
             "Precise homing is calibrated (%d passes): the origin point is"
-            " at %.3f, %.3f cycles. SAVE_CONFIG keeps that."
-            % (result['passes'], self.origin[0], self.origin[1]))
+            " at %.3f, %.3f cycles. One motor finds the %s stop %.2fmm and"
+            " the %s stop %.2fmm from it (two motors: %.2fmm)."
+            " SAVE_CONFIG keeps that."
+            % (result['passes'], self.origin[0], self.origin[1],
+               names[0], dists[0], names[1], dists[1], self.origin_offset))
     cmd_COREXY_HOME_MEASURE_help = "Measure the distances to the stops"
     def cmd_COREXY_HOME_MEASURE(self, gcmd):
         samples = gcmd.get_int('SAMPLES', 5, minval=1, maxval=100)
@@ -509,7 +584,13 @@ class CoreXYHomeRefine:
             self._home_coarse()
         names = ["XY"[self.plus_axis], "XY"[1 - self.plus_axis]]
         def measure(origin):
-            expected, eps, accel_steps = self._get_expected((0, 0))
+            # The stops are where the calibration found them, or have
+            # yet to be found
+            stops, eps = self._expected_stops(), self.home_eps
+            if self.origin is None:
+                eps = self.search_eps
+            expected, lowest, accel_steps = self._get_expected(
+                (0, 0), stops, eps)
             rows = []
             for i in range(samples):
                 row = []
@@ -525,14 +606,19 @@ class CoreXYHomeRefine:
             good = [row for row in rows if None not in row]
             if not good:
                 return None
-            msg = ["Expected %.0f steps each way (a cycle is %d steps)."
-                   % (expected[0], self.cycle)]
-            for name, values in zip(names, zip(*good)):
-                msg.append("%s: %d to %d steps (%.2f cycles apart)"
+            msg = ["Expected %s after %.0f and %s after %.0f steps (a cycle"
+                   " is %d steps)." % (names[0], expected[0], names[1],
+                                       expected[1], self.cycle)]
+            if self.origin is None:
+                msg.append("Without a calibration that is where two motors"
+                           " find the stops.")
+            mean = [sum(values) / float(len(good)) for values in zip(*good)]
+            for name, values, avg in zip(names, zip(*good), mean):
+                msg.append("%s: %d to %d steps (%.2f cycles apart), %.2fmm"
                            % (name, min(values), max(values),
                               (max(values) - min(values))
-                              / float(self.cycle)))
-            mean = [sum(values) / float(len(good)) for values in zip(*good)]
+                              / float(self.cycle),
+                              .5 * avg * self.step_dist))
             msg.append("The point is at %.3f, %.3f cycles"
                        % (.5 * (mean[0] + mean[1]) / self.cycle,
                           .5 * (mean[0] - mean[1]) / self.cycle))
