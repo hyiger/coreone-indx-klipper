@@ -985,6 +985,28 @@ class IndxToolchanger:
     def _get_xy_steps(self):
         self.toolhead.flush_step_generation()
         return {s.get_name(): s.get_mcu_position() for s in self.xy_steppers}
+    # Where the head is, after it was in a dock: the way from the dock
+    # to here is counted in steps of the motors.  A home loses steps -
+    # whole cycles of a motor that the other one pushes back while both
+    # stand at a stop - and a dock then comes out that much off (1.3 to
+    # 2.5mm in X and in Y on a first printer, which had every pick
+    # fail).  Precise homing makes the position precise without a home,
+    # with moves that lose no steps.  Without it there is only the home.
+    def _locate_xy(self, gcmd, dock_id):
+        refine = self.printer.lookup_object('corexy_home_refine', None)
+        try:
+            if refine is None or not refine.locate(gcmd):
+                self._home_xy()
+            return
+        except self.printer.command_error as e:
+            if self.printer.is_shutdown():
+                raise
+            error = str(e)
+        self._home_xy()
+        raise gcmd.error(
+            "Dock %d was not measured: the head was not found where that"
+            " dock is expected (%s) Start over with INDX_DOCK_CALIBRATE."
+            % (dock_id, error))
     cmd_INDX_DOCK_ACCEPT_help = "Measure the INDX dock the head was put into"
     def cmd_INDX_DOCK_ACCEPT(self, gcmd):
         dock_id = self.calibrating
@@ -1019,8 +1041,14 @@ class IndxToolchanger:
             dock_steps = self._get_xy_steps()
             self._set_currents(currents)
             currents = {}
-            # Leave the docks before anything else: X is homed next
+            # The head is in the dock, so it is about where that dock is
+            # expected - close enough for precise homing to find out
+            # where without a home (see _locate_xy)
             pos = self.toolhead.get_position()
+            pos[0] = nominal[0]
+            pos[1] = nominal[1] - self.calibration_y_correction
+            self.toolhead.set_position(pos, homing_axes="xy")
+            # Leave the docks before anything else
             self._move(y=pos[1] + self.calibration_retreat, speed=speed)
             if dock_id == LAST_DOCK:
                 # Also after a failure: the next homing starts from where
@@ -1030,7 +1058,7 @@ class IndxToolchanger:
                 raise gcmd.error(
                     "The head did not come to a stop in dock %d. Start over"
                     " with INDX_DOCK_CALIBRATE." % (dock_id,))
-            self._home_xy()
+            self._locate_xy(gcmd, dock_id)
             home_steps = self._get_xy_steps()
             home_pos = self.toolhead.get_position()
         except Exception:

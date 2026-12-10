@@ -411,15 +411,21 @@ class CoreXYHomeRefine:
         pos[1] += shift[1]
         self.toolhead.set_position(pos)
     # Find the grid point that the origin point is on, and check that
-    # with a second one
-    def _measure_home(self, origin):
-        stops = self._expected_stops()
-        cycles = self._measure_point(origin, (0, 0), stops, self.home_eps)
+    # with a second one.  A position that did not come from a home may
+    # be off by more than a home is: the stops are then looked for as
+    # at the start of a calibration, and the second point is expected
+    # from the first.
+    def _measure_home(self, origin, search=False):
+        stops, eps = self._expected_stops(), self.home_eps
+        if search:
+            stops, eps = self._nominal_stops(), self.search_eps
+        cycles = self._measure_point(origin, (0, 0), stops, eps)
         grid = [int(round(c - o)) for c, o in zip(cycles, self.origin)]
         unstable = is_unstable(cycles, self.origin)
+        if search:
+            stops, eps = self._stops_from_cycles(cycles), self.point_eps
         self._move_to_steps(self._grid_steps(origin, VALIDATION_POINT))
-        cycles = self._measure_point(origin, VALIDATION_POINT, stops,
-                                     self.home_eps)
+        cycles = self._measure_point(origin, VALIDATION_POINT, stops, eps)
         check = [int(round(c - o)) - g
                  for c, o, g in zip(cycles, self.origin, VALIDATION_POINT)]
         if check != grid:
@@ -519,9 +525,27 @@ class CoreXYHomeRefine:
             [pos - home_dir * self.origin_offset
              for pos, home_dir in zip(self.home_pos, self.home_dir)],
             self.speed)
+    # Make a position precise that is only known to max_stop_offset,
+    # without a coarse home.  A coarse home loses steps: whole cycles of
+    # a motor that the other one pushes back while both stand at a stop
+    # (16 of one motor in a home, on a first printer).  The moves to
+    # the origin point and the measurements there lose none, so steps
+    # that were counted from somewhere else - a dock that the head was
+    # put into by hand - still say where that is.  False without a
+    # calibration.
+    def locate(self, gcmd):
+        if self.origin is None:
+            return False
+        self._goto_origin()
+        self._with_retries(gcmd, self._measure_located, 1)
+        self.refined = True
+        return True
+    def _measure_located(self, origin):
+        return self._measure_home(origin, search=True)
     def _with_retries(self, gcmd, func, retries=None):
         error = None
-        if retries is None:
+        rehome = retries is None
+        if rehome:
             retries = self.retries
         for attempt in range(retries):
             if attempt:
@@ -533,13 +557,21 @@ class CoreXYHomeRefine:
                 self.failures += 1
                 logging.info("%s: attempt %d failed: %s", self.name,
                              attempt + 1, error)
-        raise gcmd.error("Precise homing failed: %s. X and Y are homed"
-                         " coarsely." % (error,))
+        raise gcmd.error("Precise homing failed: %s. X and Y are %s."
+                         % (error, "homed coarsely" if rehome
+                            else "as they were"))
 
     cmd_COREXY_HOME_help = "Home X and Y, to the microstep"
     def cmd_COREXY_HOME(self, gcmd):
         refine = gcmd.get_int('REFINE', 1, minval=0, maxval=1)
         coarse = gcmd.get_int('COARSE', 1, minval=0, maxval=1)
+        if gcmd.get_int('SEARCH', 0, minval=0, maxval=1):
+            if coarse or not refine:
+                raise gcmd.error("SEARCH=1 is for COARSE=0")
+            if not self.locate(gcmd):
+                raise gcmd.error("Precise homing is not calibrated"
+                                 " (COREXY_HOME_CALIBRATE)")
+            return
         if coarse:
             self._home_coarse()
             self.homes += 1

@@ -450,10 +450,25 @@ The measurement lets the dock position the head, as Prusa's wizard does:
 2. Push the head into the dock by hand until it stops.
 3. `INDX_DOCK_ACCEPT` backs off by `calibration_backoff`, pushes `calibration_push` into the dock
    at `calibration_current` and expects the motors to stall there (the Y end stop of the
-   configuration, i.e. sensorless homing). It then retreats, homes X and Y and counts the motor
-   steps between the two places. `calibration_y_correction` is added to the result.
+   configuration, i.e. sensorless homing). It then retreats, finds out where the head is and
+   counts the motor steps between the two places. `calibration_y_correction` is added to the
+   result.
 4. A dock that is further than `dock_tolerance` from where it is expected is refused. Otherwise
    the position is used from now on, and `SAVE_CONFIG` keeps it.
+
+**The steps from the dock only say where it is if none are lost on the way**, and a home
+against the frame loses some: whole cycles of a motor that the other one pushes back while both
+stand at a stop. On a first printer that was 16 cycles of one motor in a `G28` (5 mm of its
+belt), every time, and none of the other: a dock that was measured twice came out at the same
+place to 0.1 mm, 2.4 mm in X and 1.1 mm in Y from where Prusa's firmware expects it, and no
+pick from it worked - the head met the nozzle 2 to 3 mm short and to one side. Prusa's wizard
+measures the same way, with a home that is faster and whose stall detection is set per printer.
+So with a calibrated [`[corexy_home_refine]`](#precise-homing) there is no home: the head goes
+to the origin point of precise homing with the dock taken to be where it is expected, and the
+measurement there, which loses no steps, makes that precise
+(`COREXY_HOME COARSE=0 SEARCH=1`). It takes a dock that is up to `max_stop_offset` from where
+it is expected. Without precise homing the head homes as before, and the docks are only as good
+as that home.
 
 **Tighten the silver screws of the docks before measuring, and loosen each by exactly one turn
 afterwards**, as Prusa's wizard asks. A loose dock gives way sideways when the head is pushed in,
@@ -612,10 +627,13 @@ stop of the nearest point; the command says so if it does not.
 
 ### Commands
 
-- `COREXY_HOME [REFINE=0] [COARSE=0]` — home X and Y, coarsely and then precisely. Without a
-  calibration it homes coarsely and says so. `REFINE=0` leaves it at the coarse home.
+- `COREXY_HOME [REFINE=0] [COARSE=0 [SEARCH=1]]` — home X and Y, coarsely and then precisely.
+  Without a calibration it homes coarsely and says so. `REFINE=0` leaves it at the coarse home.
   `COARSE=0` makes the home that there is precise, without homing again (and without a second
-  try).
+  try). With `SEARCH=1` the position may be off by up to `max_stop_offset`, as one that did
+  not come from a home is: the stops are looked for as at the start of a calibration. No
+  motor runs into the frame together with the other one then, so no step is lost - which is
+  what the dock calibration needs.
 - `COREXY_HOME_CALIBRATE` — home, find the stops, measure the fractions and home precisely with
   them. It says where one motor found the stops. `SAVE_CONFIG` afterwards.
 - `COREXY_HOME_MEASURE [SAMPLES=5] [HOME=0]` — home coarsely (unless `HOME=0`) and report the
@@ -1430,7 +1448,9 @@ Everything below runs without a printer. See `coreone/test/indx/README.md`.
   tried again, and a dock that is measured and a tool that is fetched from it and put back with
   `G28` as the precise home, and a head that the home of X moves along its stop by up to three
   cycles each time (as on the printer: the homes stay precise, and coarse ones as close to each
-  other as without). Last, stops that one motor finds elsewhere than two (the simulated
+  other as without). The dock is measured with that on: a home after it would put it
+  millimeters off (7 mm in the test), so the test has there be none. A position that is too far
+  off for `COARSE=0` is made precise with `SEARCH=1`. Last, stops that one motor finds elsewhere than two (the simulated
   frame moves them while klippy measures: one 2 mm further, one 3.5 mm nearer of 8 mm): the
   calibration finds them, says where, and the homes after it are precise again, with a position
   that counts from those stops. Motors that are switched on pull a head that was put into a dock by
@@ -1539,6 +1559,13 @@ run this much, cold and without filament:
   default. One pick and one park of a tool, with the nozzle detection reading right each time.
   A later pick failed twice, after a home that had started close to the frame: see
   [Precise homing](#precise-homing).
+- **A dock measured with precise homing, and picks from it: all four failed.** Dock 0 came out
+  at 4.36, -27.82 and at 4.36, -27.90 (2.4mm and 1.1mm from Prusa's default, which Prusa's
+  firmware would refuse), with tight and with loosened screws. At 20mm/s the open head stood 2
+  to 3mm short of its seat; at 50mm/s it met the nozzle to one side, one motor stalled and the
+  other one took the head 3.9mm sideways. The steps that a home loses (below) explain the
+  place: the dock calibration now does without a home, see
+  [Dock calibration](#dock-calibration). That has not run on the printer yet.
 - **The measurement of precise homing** (`COREXY_HOME_MEASURE`, 16 pairs of moves, at 50mm/s
   of belt with 0.55A and `sgt` -2 on the motor that measures and 0.9A on the one that holds).
   Every stall was noted, no step was lost, and from one home the numbers of each direction
@@ -1555,7 +1582,10 @@ run this much, cold and without filament:
   24 homes, and the left one between 4.7 and 6.2mm. With the order turned around (X, then Y;
   4 homes) the back stop was at 4.4 to 4.6mm and the left one at 5.1 to 5.9mm: the home of X
   moves Y, by up to 3.4mm. The first axis homes again after the second since
-  (`home_first_again`). With that, four measured homes and six `G28` from all over the bed had
+  (`home_first_again`). **A home loses steps:** two `G28` in a row ended at the same position
+  to the microstep, with the step count of one motor 16 cycles (1024 steps, 5mm of belt) from
+  where it was and the other one where it was. Whatever counts steps through a home is off by
+  that. With `home_first_again`, four measured homes and six `G28` from all over the bed had
   the back stop at 4.4 to 4.6mm and the left one at 5.2 to 6.3mm, and the six `G28` all ended
   precise at the first try with `max_error` at its default of 1mm. Whether a precise home puts
   the head at the same place each time was not checked against anything but the method itself.
@@ -1629,8 +1659,11 @@ Of precise homing, the measurement, the calibration and precise homes have run (
 What is open:
 
 - **How often a home has to be made again** with `max_error` at its default: none of six did,
-  but the left stop was up to 0.8 mm from where the calibration had it, of the 1.2 mm that a
-  home takes.
+  and then two of two that started at the origin point did (once each). The left stop was up
+  to 0.8 mm from where the calibration had it in the six, of the 1.2 mm that a home takes.
+- **A dock measured without a home**, and a pick from it. And the speeds: Prusa's firmware goes
+  into a dock at 100 mm/s and homes at 70 mm/s with a stall sensitivity of -2 on both motors
+  and 1250 mm/s² ; the first printer is at 20, 50, 0 and -1, and 500.
 - **A check of a precise home against something else**: a dial gauge, or the docks.
 - **Stall detection with one motor**, which the method stands on: over two calibrations and
   some forty homes every stall was noted, and the numbers of one direction were up to half a

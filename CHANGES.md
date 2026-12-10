@@ -1336,6 +1336,27 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   the back stop was at 4.4 to 4.6mm and the left one at 5.2 to 6.3mm, and all six `G28` ended precise
   at the first try with `max_error` back at its default of 1mm. — 2026-12-10
 
+- **INDX: a dock is measured without a home (host-side, NO reflash).** With precise homing in
+  place dock 0 of the first printer was measured twice (4.36, -27.82 and 4.36, -27.90) and four
+  picks from it failed: the open head stood 2 to 3mm short of its seat and met the nozzle to one
+  side. `INDX_DOCK_ACCEPT` counts the motor steps from the dock to where the head is homed, as
+  Prusa's wizard does (`indx_dock_calibration.cpp`), and a home against the frame loses steps here:
+  two `G28` in a row ended at the same position to the microstep with the step count of one motor
+  16 cycles (1024 steps, 5mm of belt) further and the other one unchanged - a motor that the other
+  one pushes back while both stand at a stop. That puts a dock 1.3 to 2.5mm off in X and in Y, the
+  same way each time, and it explains docks that were 0.5 to 1.6mm from Prusa's positions before.
+  New `locate()` in `corexy_home_refine.py` (`COREXY_HOME COARSE=0 SEARCH=1`) makes a position
+  precise that is only known to `max_stop_offset`, by looking for the stops as a calibration does
+  and without a coarse home; `indx_toolchanger.py` takes the head to be where the dock is expected
+  once it has stalled in it, and uses that in place of the home (new `_locate_xy()`; without a
+  calibrated `[corexy_home_refine]` it homes as before, and it homes and refuses the dock if the
+  head is not found). `run_homing_test.py` measures its dock with a home of X that moves the head
+  (7mm off with the old code) and makes a position precise that `COARSE=0` alone refuses. Not run
+  on hardware yet. Read against Prusa-Firmware-Buddy 7d9a6f1e13: the sequence, distances and
+  currents of the dock calibration and of a pick are the same there; the speeds are not (into a dock
+  at 100mm/s, homing at 70mm/s with sensitivity -2 and 1250mm/s2; the first printer runs 20, 50,
+  0/-1 and 500 for its bring-up). — 2026-12-10
+
 ## Printing / SD card
 - **Paused-job SD guard** — loading a new print file over a **paused** job is now refused on both
   klippy load paths (`SDCARD_PRINT_FILE` and `M23`) through a shared `_check_can_load`, which

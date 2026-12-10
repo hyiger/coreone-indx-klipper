@@ -236,6 +236,21 @@ class Tests(run_toolchanger_test.Tests):
               "status %s" % (status,))
         homed = api.query("toolhead")['homed_axes']
         check('x' in homed and 'y' in homed, "homed axes %s" % (homed,))
+        # ... unless the stops are looked for, as for a position that
+        # did not come from a home
+        homes = self.refine()['homes']
+        api.gcode_ok("COREXY_HOME COARSE=0 SEARCH=1", 120.)
+        status = self.refine()
+        check(status['refined'] and status['homes'] == homes,
+              "status %s" % (status,))
+        self.check_reference("a position that was far off and made precise"
+                             " without a home (grid point %s)"
+                             % (status['grid'],))
+        self.gcode_error("COREXY_HOME SEARCH=1", "COARSE=0")
+        api.gcode_ok("COREXY_HOME REFINE=0", 120.)
+        api.gcode_ok("M400")
+        machine.skip_cycles(8, 0)
+        self.gcode_error("COREXY_HOME COARSE=0", "Precise homing failed", 120.)
         api.gcode_ok("G28 X Y", 120.)
         self.check_reference("after a home that could not be made precise")
         # A measurement that fails: the home is tried again
@@ -248,7 +263,12 @@ class Tests(run_toolchanger_test.Tests):
               "status %s" % (status,))
         self.check_reference("after a measurement that failed")
         self.check_clean()
-    # The tool changer homes with G28 after a dock that it measured.
+    # The tool changer counts the steps from a dock that it measures to
+    # where the head is known.  A home in between loses steps on a
+    # printer (the head that the home of X moves along its stop, above:
+    # the motors are in step again some cycles from where they were),
+    # and the dock comes out that far off.  So there is no home: precise
+    # homing makes the position precise from where the dock is expected.
     #
     # Motors that are switched on pull a head that was put into a dock by
     # hand to the phase of their drivers.  That is up to 0.16mm on the
@@ -268,9 +288,16 @@ class Tests(run_toolchanger_test.Tests):
         machine.push_head_into_dock(dock)
         pushed = machine.position()
         lost = machine.lost_steps()
+        machine.set_home_slide(HOME_SLIDE)
+        homes, slid = self.refine()['homes'], machine.get_home_slid()
         api.gcode_ok("INDX_DOCK_ACCEPT", 180.)
+        machine.set_home_slide(0)
         check(machine.lost_steps() > lost, "the head did not stall")
-        check(self.refine()['refined'], "the home after the dock is coarse")
+        status = self.refine()
+        check(status['refined'], "the position after the dock is coarse")
+        check(status['homes'] == homes and machine.get_home_slid() == slid,
+              "the dock was measured with a home (%s, %d cycles)"
+              % (status, machine.get_home_slid() - slid))
         # Where the head goes for the dock that was found: as deep as
         # the dock is, or deeper by a stall that was noted late
         found = self.changer()['docks'][dock]
