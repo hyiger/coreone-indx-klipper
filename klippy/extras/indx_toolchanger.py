@@ -1022,12 +1022,14 @@ class IndxToolchanger:
             # Leave the docks before anything else: X is homed next
             pos = self.toolhead.get_position()
             self._move(y=pos[1] + self.calibration_retreat, speed=speed)
+            if dock_id == LAST_DOCK:
+                # Also after a failure: the next homing starts from where
+                # the head is left
+                self._move(x=pos[0] - LAST_DOCK_HOME_CLEARANCE, speed=speed)
             if not stalled:
                 raise gcmd.error(
                     "The head did not come to a stop in dock %d. Start over"
                     " with INDX_DOCK_CALIBRATE." % (dock_id,))
-            if dock_id == LAST_DOCK:
-                self._move(x=pos[0] - LAST_DOCK_HOME_CLEARANCE, speed=speed)
             self._home_xy()
             home_steps = self._get_xy_steps()
             home_pos = self.toolhead.get_position()

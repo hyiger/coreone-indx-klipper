@@ -454,8 +454,13 @@ The measurement lets the dock position the head, as Prusa's wizard does:
 4. A dock that is further than `dock_tolerance` from where it is expected is refused. Otherwise
    the position is used from now on, and `SAVE_CONFIG` keeps it.
 
-Prusa's wizard also has the user tighten the dock screws before and loosen them again afterwards;
-follow Prusa's instructions for the mechanical side.
+**Tighten the silver screws of the docks before measuring, and loosen each by exactly one turn
+afterwards**, as Prusa's wizard asks. A loose dock gives way sideways when the head is pushed in,
+and the measurement records wherever it came to rest: on a first printer five loose docks read
++1, 0, +1, 0 and -1 mm from the expected X, while a tight dock repeated to 0.15 mm.
+
+After a measurement at the last dock the head steps aside before it homes or reports a failed
+measurement, as homing from in front of that dock runs into what is behind it.
 
 ### What to keep in mind
 

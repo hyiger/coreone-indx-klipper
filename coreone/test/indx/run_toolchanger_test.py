@@ -206,6 +206,12 @@ class Tests:
         api.gcode_ok("INDX_DOCK_CALIBRATE DOCK=3", 60.)
         self.gcode_error("INDX_DOCK_ACCEPT", "did not come to a stop")
         self.gcode_error("INDX_DOCK_ACCEPT", "No dock is being calibrated")
+        # ... at the last dock: the head may not be left in front of it,
+        # as homing from there goes straight to the back
+        api.gcode_ok("INDX_DOCK_CALIBRATE DOCK=7", 60.)
+        self.gcode_error("INDX_DOCK_ACCEPT", "did not come to a stop")
+        wait_for(lambda: machine.position()[0] < machine.docks[7][0] - 30.,
+                 5., "the head to step aside from the last dock")
         # A dock that is not where it belongs
         api.gcode_ok("INDX_DOCK_CALIBRATE DOCK=2", 60.)
         machine.push_head_into_dock(2)
