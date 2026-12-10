@@ -37,7 +37,7 @@ class ExtensionSim:
         # Test observations
         self.app_starts = 0
         self.config_writes = 0
-        self.fingerprint_waits = 0  # asked for a hash that was not ready
+        self.fingerprint_waits = 0  # asked while it calculated its hash
         self.head_power_time = None
         self.power_on()
     # A reset of the board: all outputs go to their safe state
@@ -46,6 +46,7 @@ class ExtensionSim:
             self.mode = "bootloader"
             self.bl_salt = None
             self.bl_fingerprint_time = None
+            self.late_answer = None     # (when, what)
             self.app_start_time = None
             self.config = [0] * CONFIG_REGS
     @property
@@ -56,22 +57,27 @@ class ExtensionSim:
         return add_crc(bytes([BL_ADDRESS, status, len(data)]) + data)
     def _handle_bootloader(self, frame, now):
         cmd, data = frame[1], frame[2:-2]
+        if self.bl_salt is not None and now < self.bl_fingerprint_time:
+            self.fingerprint_waits += 1
+            return None
         if cmd == 0x00:
             return self._bl_reply(0, struct.pack(">H", BL_PROTOCOL_VERSION))
         if cmd == 0x03:
             return self._bl_reply(0, struct.pack(
                 ">BHII", self.hardware_type, 1, 0x129, len(self.firmware)))
         if cmd == 0x0f and len(data) == 4:
+            # The bootloader is busy while it calculates, and answers
+            # when it is done
             self.bl_salt = struct.unpack(">I", data)[0]
             self.bl_fingerprint_time = now + self.fingerprint_time
-            return self._bl_reply(0)
+            self.late_answer = (self.bl_fingerprint_time, self._bl_reply(0))
+            return None
         fingerprint = None
-        if self.bl_salt is not None and now >= self.bl_fingerprint_time:
+        if self.bl_salt is not None:
             fingerprint = hashlib.sha256(
                 struct.pack("<I", self.bl_salt) + self.firmware).digest()
         if cmd == 0x0e and len(data) == 2:
             if fingerprint is None:
-                self.fingerprint_waits += 1
                 return self._bl_reply(1)
             return self._bl_reply(0, fingerprint[data[0]:data[0] + data[1]])
         if cmd == 0x05 and len(data) == 36:

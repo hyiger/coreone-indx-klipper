@@ -57,6 +57,39 @@ STATUS_NAMES = {
 }
 
 
+# Have a bootloader calculate the salted hash of its firmware and read
+# it (blocking; salt: 4 bytes as sent).  The bootloader is busy while it
+# calculates and answers the request only when it is done - Prusa's
+# firmware does not wait for that answer either, it asks for the result
+# a second later.
+BL_GET_FINGERPRINT = 0x0e
+FINGERPRINT_SIZE = 32
+FINGERPRINT_TIME = 1.0
+FINGERPRINT_RETRIES = 10
+
+def read_fingerprint(printer, bus, addr, salt):
+    reactor = printer.get_reactor()
+    bus.txrx(bytes([addr, BL_COMPUTE_FINGERPRINT]) + bytes(salt),
+             read_timeout=2000)
+    reactor.pause(reactor.monotonic() + FINGERPRINT_TIME)
+    reason = "no answer"
+    for i in range(FINGERPRINT_RETRIES):
+        try:
+            status, body = bus.bl_command(
+                addr, BL_GET_FINGERPRINT, bytes([0, FINGERPRINT_SIZE]))
+        except printer.command_error as e:
+            reason = str(e)
+        else:
+            # A late answer to the request above has no data
+            if status == 0 and len(body) == FINGERPRINT_SIZE:
+                return body
+            reason = ("status %s, %d bytes"
+                      % (STATUS_NAMES.get(status, status), len(body)))
+        reactor.pause(reactor.monotonic() + 0.200)
+    raise printer.command_error(
+        "the bootloader did not give the hash of its firmware (%s)"
+        % (reason,))
+
 class PuppyBus:
     def __init__(self, config):
         self.printer = config.get_printer()

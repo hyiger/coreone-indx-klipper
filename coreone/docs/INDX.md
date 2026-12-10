@@ -225,7 +225,10 @@ Seen on one Core One with INDX (2026-12-10, by hand with `PUPPY_RAW`, before thi
 existed): the bootloader answers at `0x11` (protocol `0x0302`, hardware type 44), takes its own
 hash and starts the firmware; the firmware answers at `0x21` with a plausible chamber
 temperature and accepts the settings; after a `FIRMWARE_RESTART` the board is in its
-bootloader again. **Not seen yet: the head answering once the port is powered this way.**
+bootloader again. The bootloader does not answer the request to calculate its hash within
+100ms: it is busy until the hash is done, and so the hash is asked for a second later, as
+Prusa's firmware does (`[indx_head]` starts the head the same way).
+**Not seen yet: the head answering once the port is powered this way.**
 
 ### Commands
 

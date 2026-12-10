@@ -16,10 +16,6 @@ from . import puppybus
 ADDR_BOOTLOADER = puppybus.ADDR_XBE_BOOTLOADER
 ADDR_APPLICATION = 0x21
 HARDWARE_TYPE = 44
-BL_GET_FINGERPRINT = 0x0e
-FINGERPRINT_SIZE = 32
-FINGERPRINT_TIME = 1.0
-FINGERPRINT_RETRIES = 10
 START_RETRIES = 40
 
 MODBUS_READ_INPUT = 0x04
@@ -169,21 +165,8 @@ class StockExtension:
                 "the board has no firmware (it must be installed by the"
                 " stock printer firmware)")
         salt = os.urandom(4)
-        self._bl_command(puppybus.BL_COMPUTE_FINGERPRINT, salt,
-                         read_timeout=100000)
-        self._pause(FINGERPRINT_TIME)
-        for i in range(FINGERPRINT_RETRIES):
-            try:
-                fingerprint = self._bl_command(BL_GET_FINGERPRINT,
-                                               bytes([0, FINGERPRINT_SIZE]))
-                break
-            except self.printer.command_error as e:
-                # The bootloader is still calculating
-                if i == FINGERPRINT_RETRIES - 1:
-                    raise
-            self._pause(0.200)
-        if len(fingerprint) != FINGERPRINT_SIZE:
-            raise self.printer.command_error("invalid firmware fingerprint")
+        fingerprint = puppybus.read_fingerprint(
+            self.printer, self.bus, self.bootloader_address, salt)
         body = self._bl_command(puppybus.BL_START_APPLICATION,
                                 salt + fingerprint, read_timeout=100000)
         if not body or body[0] != 1:

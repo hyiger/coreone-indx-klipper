@@ -125,6 +125,7 @@ class HeadSim:
         self.bl_address = BL_DEFAULT_ADDRESS
         self.bl_salt = None
         self.bl_fingerprint_time = None
+        self.late_answer = None     # (when, what)
         self.app_start_time = None
         self.config = bytearray(CONFIG_REGS * 2)
         self.target = self.fan_pwm = 0
@@ -261,6 +262,8 @@ class HeadSim:
             return None
         if addr != self.bl_address or addr == BL_DEFAULT_ADDRESS:
             return None
+        if self.bl_salt is not None and now < self.bl_fingerprint_time:
+            return None
         self.requests['bootloader'] += 1
         if cmd == 0x00:
             return self._bl_reply(0, struct.pack(">H", BL_PROTOCOL_VERSION))
@@ -268,11 +271,14 @@ class HeadSim:
             return self._bl_reply(0, struct.pack(
                 ">BHII", HARDWARE_TYPE, 7, 0x00030003, len(self.firmware)))
         if cmd == 0x0f and len(data) == 4:
+            # The bootloader is busy while it calculates, and answers
+            # when it is done
             self.bl_salt = struct.unpack(">I", data)[0]
             self.bl_fingerprint_time = now + 0.6
-            return self._bl_reply(0)
+            self.late_answer = (self.bl_fingerprint_time, self._bl_reply(0))
+            return None
         fingerprint = None
-        if (self.bl_salt is not None and now >= self.bl_fingerprint_time):
+        if self.bl_salt is not None:
             fingerprint = hashlib.sha256(
                 struct.pack("<I", self.bl_salt) + self.firmware).digest()
         if cmd == 0x0e and len(data) == 2:
@@ -498,12 +504,27 @@ class HeadSim:
                 self.last_frame_time = time.monotonic()
             self.powered = powered
         return powered
+    # An answer that a device (the head, or the board that powers it)
+    # only gives some time after the request
+    def _take_late_answer(self, dev):
+        if dev is None:
+            return None
+        with dev.lock:
+            late = dev.late_answer
+            if late is None or time.monotonic() < late[0]:
+                return None
+            dev.late_answer = None
+            return None if dev.silent else late[1]
     def _run(self):
         fd = self.master_fd
         while self.running:
             ext = self.extension
             powered = self._check_power()
             self._check_watchdog()
+            for dev in (self, ext):
+                late = self._take_late_answer(dev)
+                if late is not None and (dev is ext or powered):
+                    os.write(fd, late)
             if not select.select([fd], [], [], 0.02)[0]:
                 continue
             frame = os.read(fd, 256)

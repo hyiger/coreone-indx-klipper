@@ -1246,6 +1246,15 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   the config), in `run_tests.sh --sim`. The requests themselves were sent by hand on one Core One with
   INDX and worked up to the write of the power; the head has not answered through this route yet. See
   `coreone/docs/INDX.md`, "Head power". — 2026-12-10
+- **INDX: a bootloader that is busy while it calculates its hash (host-side, NO reflash).** The first
+  run of `[stock_extension]` on a printer stopped with "no response from addr 0x11 cmd 0x0f": the
+  board's bootloader answers the request to calculate the hash of its firmware only when it is done,
+  not at once as the simulated bootloaders did, and `[indx_head]` waited for the same answer from the
+  head's bootloader. Both now use `read_fingerprint()` in `puppybus.py`, which does what Prusa's
+  `PuppyBootstrap` does: send the request without waiting for an answer, ask for the hash a second
+  later, and ask again when the bootloader is still busy or when the late answer to the request comes
+  in its place. The simulated head and the simulated extension board are busy and answer late now.
+  — 2026-12-10
 
 ## Printing / SD card
 - **Paused-job SD guard** — loading a new print file over a **paused** job is now refused on both

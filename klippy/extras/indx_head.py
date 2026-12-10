@@ -17,9 +17,6 @@ ADDR_APPLICATION = 0x22
 ADDR_BOOTLOADER = puppybus.ADDR_FIRST + 8
 HARDWARE_TYPE = 45
 
-BL_GET_FINGERPRINT = 0x0e
-FINGERPRINT_SIZE = 32
-FINGERPRINT_TIME = 1.0
 
 MODBUS_READ_INPUT = 0x04
 STATUS_ADDRESS = 0x8060
@@ -589,13 +586,7 @@ class IndxHead:
                 "the head has no firmware (it must be installed by the"
                 " stock printer firmware)")
         salt = os.urandom(4)
-        self._bl_command(puppybus.BL_COMPUTE_FINGERPRINT, salt,
-                         read_timeout=100000)
-        self._pause(FINGERPRINT_TIME)
-        fingerprint = self._bl_command(BL_GET_FINGERPRINT,
-                                       bytes([0, FINGERPRINT_SIZE]))
-        if len(fingerprint) != FINGERPRINT_SIZE:
-            raise self.printer.command_error("invalid firmware fingerprint")
+        fingerprint = puppybus.read_fingerprint(self.printer, bus, addr, salt)
         body = self._bl_command(puppybus.BL_START_APPLICATION,
                                 salt + fingerprint, read_timeout=100000)
         if not body or body[0] != 1:
