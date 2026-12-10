@@ -221,14 +221,16 @@ What to keep in mind:
 - A board that is not there, that is not an extension board, or that has no firmware stops
   klippy with a config error that says so.
 
-Seen on one Core One with INDX (2026-12-10, by hand with `PUPPY_RAW`, before this section
-existed): the bootloader answers at `0x11` (protocol `0x0302`, hardware type 44), takes its own
-hash and starts the firmware; the firmware answers at `0x21` with a plausible chamber
-temperature and accepts the settings; after a `FIRMWARE_RESTART` the board is in its
-bootloader again. The bootloader does not answer the request to calculate its hash within
-100ms: it is busy until the hash is done, and so the hash is asked for a second later, as
-Prusa's firmware does (`[indx_head]` starts the head the same way).
-**Not seen yet: the head answering once the port is powered this way.**
+Run on one Core One with INDX (2026-12-10; xBuddy on the coexist image with
+`INITIAL_PINS="PG2,!PE9"`, extension board and head on the firmware that Prusa's firmware had
+installed): the board's bootloader (version 297, protocol `0x0302`, hardware type 44) starts
+the firmware, the firmware reports a plausible chamber temperature and takes the settings, and
+with `reset_pin: !PE9` the head then starts at the first attempt (bootloader version 303,
+hardware type 45) and is polled without a single bus error. After a `FIRMWARE_RESTART` the
+board is in its bootloader again and the whole sequence runs again. The bootloader does not
+answer the request to calculate its hash within 100ms: it is busy until the hash is done, and
+so the hash is asked for a second later, as Prusa's firmware does (`[indx_head]` starts the
+head the same way). Only communication was tried: no heating, no fan, no load cell.
 
 ### Commands
 
@@ -1280,6 +1282,14 @@ Everything below runs without a printer. See `coreone/test/indx/README.md`.
   rate, frame format, DMA streams and channel of the USART; the pins).
 
 ## Not yet verified on hardware
+
+A first printer (a Core One with INDX, 2026-12-10) has run the bus so far, and nothing else of
+the head: with the extension board on stock firmware (`[stock_extension]`) the head starts,
+reports its readings and is polled at 2ms without timeouts, bad frames or exceptions, at an
+answer time of just under 3ms. That covers the direction switching and the DMA mapping below
+as far as an idle head goes, and the reset polarity of PE9 on that xBuddy. The longest answer
+was 23ms, once, with no error counted: where that comes from is open. Everything else in this
+list stands.
 
 The simulated head is written from a reading of Prusa's sources, and the emulated boards
 (`run_tests.sh --emu`) from a reading of ST's reference manuals, checked with drivers that are
