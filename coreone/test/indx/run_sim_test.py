@@ -294,8 +294,19 @@ class Tests:
         gaps = [b - a for a, b in zip(times, times[1:])]
         check(max(gaps) < 1.5, "target refresh gaps %s" % (gaps,))
         check(self.session.state()[0] == "ready", "still ready")
+        # A target that the heater would take (its max_temp leaves room
+        # for an overshoot) and the head does not: the head would be sent
+        # its highest target and the heater would wait for the other one
+        err = api.gcode("SET_HEATER_TEMPERATURE HEATER=nozzle TARGET=310")
+        check(err is not None and "INDX head heats to" in err,
+              "a target above what the head takes: %s" % (err,))
+        st = api.query("heater_generic nozzle")
+        check(st["target"] == 215. and sim.target == 215,
+              "the target stays: %s, the head has %s" % (st, sim.target))
+        api.gcode_ok("SET_HEATER_TEMPERATURE HEATER=nozzle TARGET=300")
+        self.wait_target(300)
         # Target above the limit of the heater
-        err = api.gcode("SET_HEATER_TEMPERATURE HEATER=nozzle TARGET=320")
+        err = api.gcode("SET_HEATER_TEMPERATURE HEATER=nozzle TARGET=330")
         check(err is not None, "over temperature target accepted")
         api.gcode_ok("SET_HEATER_TEMPERATURE HEATER=nozzle TARGET=0")
         self.wait_target(0)

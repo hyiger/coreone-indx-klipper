@@ -536,7 +536,7 @@ class IndxHeaterSelftest:
     def _get_nozzle_params(self):
         params = dict(self.nozzle_params)
         params['target_temp'] = min(params['target_temp'],
-                                    self.head.heater.max_temp)
+                                    self.head.get_max_target_temp())
         return params
     def _run(self, gcmd, tests):
         next_report = self.reactor.monotonic() + REPORT_TIME

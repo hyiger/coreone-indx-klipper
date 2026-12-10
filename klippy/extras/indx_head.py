@@ -503,11 +503,26 @@ class IndxHead:
             raise self.printer.config_error(
                 "Unable to start the INDX head: %s\nCheck that the head is"
                 " powered and that its reset_pin is correct." % (str(e),))
-    # Refuse to heat a head that has reported a thermal fault
+    # The highest target that can be asked for.  The head takes none
+    # above MAX_TARGET_TEMP, whatever max_temp of the heater is (which
+    # may leave room for an overshoot).
+    def get_max_target_temp(self):
+        if self.heater is None:
+            return float(MAX_TARGET_TEMP)
+        return min(self.heater.max_temp, float(MAX_TARGET_TEMP))
+    # Refuse a target that the head does not take, and to heat a head
+    # that has reported a thermal fault
     def _guard_heater(self, heater):
         orig_set_temp = heater.set_temp
         def set_temp(degrees):
             if degrees:
+                # (the head would be sent its highest target and the
+                # heater would wait for one that is never reached)
+                if degrees > MAX_TARGET_TEMP:
+                    raise self.printer.command_error(
+                        "Requested temperature (%.1f) is above what the"
+                        " INDX head heats to (%d)"
+                        % (degrees, MAX_TARGET_TEMP))
                 if self.fault_lockout:
                     raise self.printer.command_error(
                         "The INDX head stopped on a thermal fault (%s). Fix"

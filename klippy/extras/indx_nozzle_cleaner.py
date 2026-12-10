@@ -477,7 +477,7 @@ class IndxNozzleCleaner:
                 raise gcmd.error("No such tool")
         heater = changer.heater
         temp = gcmd.get_float('TEMP', None, minval=heater.min_temp,
-                              maxval=heater.max_temp)
+                              maxval=changer.head.get_max_target_temp())
         print_stats = self.printer.lookup_object('print_stats', None)
         if (print_stats is not None and print_stats.get_status(
                 self.reactor.monotonic())['state'] == "printing"):

@@ -872,6 +872,14 @@ class Tests:
         api.gcode_ok("SET_INDX_TOOL_TEMPERATURE TOOL=0 TARGET=190")
         check(self.changer()['targets'][0] == 190. and sim.target == 200,
               "the target of tool 0 of the printer")
+        # No tool takes a target that the head does not, in its dock or
+        # in the head (max_temp of the extruder is above that)
+        self.gcode_error("SET_INDX_TOOL_TEMPERATURE TOOL=0 TARGET=310",
+                         "out of range")
+        self.gcode_error("M104 T0 S310", "INDX head heats to")
+        targets = self.changer()['targets']
+        check(targets[0] == 190. and targets[7] == 200. and sim.target == 200,
+              "targets that were refused are not kept: %s" % (targets,))
         api.gcode_ok("SET_INDX_TOOL_TEMPERATURE TOOL=0 TARGET=0")
         api.gcode_ok("SET_INDX_TOOL_TEMPERATURE TOOL=7 TARGET=0")
         wait_for(lambda: sim.target == 0, 1., "the target of tool 7")

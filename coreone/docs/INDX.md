@@ -135,7 +135,7 @@ sensor_type: indx_head
 #indx_head_sensor: nozzle    # nozzle, nozzle_raw, ambient, board, mcu
 control: watermark           # required by Klipper, not used
 min_temp: ...
-max_temp: ...
+max_temp: ...                # a target above 300 is refused whatever this is
 
 [fan]
 pin: indx_head:print_fan

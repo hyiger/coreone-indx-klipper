@@ -1303,6 +1303,14 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   frame (`gpio_sim.c`) can move its stops while klippy measures, and `run_homing_test.py` calibrates
   and homes with such stops. The calibration and a precise home have still not run on hardware.
   — 2026-12-10
+- **INDX: a target above what the head takes is refused (host-side, NO reflash).** The head takes
+  targets up to 300°C and `indx_head.py` sent it no more than that, without a word. With a `max_temp`
+  of the extruder above 300 (room for an overshoot) Klipper took `M109 S310`, the head got 300, the
+  heater waited for 310 that never came and `verify_heater` ended in a shutdown. The guarded
+  `set_temp()` of the heater now refuses such a target at once. The tool changer (a target that is
+  kept for a tool in its dock), the nozzle cleaner (`TEMP`) and the heater self-test check against
+  the same limit (`get_max_target_temp()`). The simulated heaters have a `max_temp` of 320 for this;
+  the test of the simulated head fails without the fix. — 2026-12-10
 
 ## Printing / SD card
 - **Paused-job SD guard** — loading a new print file over a **paused** job is now refused on both

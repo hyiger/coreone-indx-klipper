@@ -482,11 +482,11 @@ class IndxToolchanger:
         if tool is None:
             tool = self.tool
         if tool is None or tool != self.tool:
-            if temp and (temp < self.heater.min_temp
-                         or temp > self.heater.max_temp):
+            max_temp = self.head.get_max_target_temp()
+            if temp and (temp < self.heater.min_temp or temp > max_temp):
                 raise gcmd.error(
                     "Requested temperature (%.1f) out of range (%.1f:%.1f)"
-                    % (temp, self.heater.min_temp, self.heater.max_temp))
+                    % (temp, self.heater.min_temp, max_temp))
             if tool is not None:
                 self.targets[tool] = temp
             elif temp and not self.unknown_nozzle:
