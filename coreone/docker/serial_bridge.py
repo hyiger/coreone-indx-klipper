@@ -77,6 +77,18 @@ def tune(sock):
     sock.setblocking(False)
 
 
+def client_gone(client):
+    # A client that closed or reset its connection while the port was
+    # away
+    try:
+        ready = select.select([client], [], [], 0.)[0]
+        return bool(ready) and not client.recv(CHUNK, socket.MSG_PEEK)
+    except BlockingIOError:
+        return False
+    except OSError:
+        return True
+
+
 def serve(device, listen):
     host, port = split_address(listen, "127.0.0.1")
     server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -87,12 +99,17 @@ def serve(device, listen):
     waiting = False
     while 1:
         client, peer = server.accept()
-        tune(client)
         logging.info("client %s:%d", peer[0], peer[1])
+        try:
+            tune(client)
+        except OSError:
+            # (some systems refuse the options of a connection that was
+            # reset already)
+            client.close()
+            continue
         while 1:
             # A client that left while the port was away is not served
-            ready = select.select([client], [], [], 0.)[0]
-            if ready and not client.recv(CHUNK, socket.MSG_PEEK):
+            if client_gone(client):
                 break
             try:
                 fd = open_serial(device)
@@ -139,7 +156,12 @@ def attach(address, link):
             time.sleep(RETRY_TIME)
             continue
         waiting = False
-        tune(sock)
+        try:
+            tune(sock)
+        except OSError:
+            sock.close()
+            time.sleep(RETRY_TIME)
+            continue
         # What was written while nobody listened is not for this session
         termios.tcflush(master, termios.TCIOFLUSH)
         logging.info("joined to %s:%d", host, port)

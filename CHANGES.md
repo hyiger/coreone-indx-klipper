@@ -1202,6 +1202,9 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   delay that the bridge adds to every message is not measured. Checked on Linux against the
   simulated micro-controller: connect, commands from Mainsail in a browser, loss and return of the
   board. — 2026-12-09
+  A client that reset its connection while the port was away ended the bridge's server (an error
+  of the socket that was not caught); it now goes on to the next client. Test:
+  `coreone/docker/serial_bridge_test.py`. — 2026-12-10
 - **INDX: telemetry for Grafana, ⚠ NOT RUN ON HARDWARE (new micro-controller code: the xBuddy has to
   be reflashed).** What it takes to watch a printer over days. In Klipper only the status grew:
   `printer.indx_head` has the error counters of the bus to the head (`bus_timeouts`, `bus_bad_frames`,

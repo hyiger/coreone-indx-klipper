@@ -47,6 +47,9 @@ this repository.
 - Stop: `docker compose down` (the bridge with Ctrl-C).
 - `FIRMWARE_RESTART` takes the board off the USB bus for some seconds (the bootloader runs
   first). Both ends of the bridge wait for it; nothing has to be restarted by hand.
+- `python3 coreone/docker/serial_bridge_test.py` tests the bridge's server without a board: a
+  client that closes or resets its connection while the port is away, and the next client once
+  the port is back.
 - The web interface and Moonraker are offered to this computer only (`127.0.0.1` in
   `docker-compose.yml`), and so is the bridge: Moonraker trusts every client it sees, and the
   bridge is the printer's serial port. Think twice before opening either to the network.
