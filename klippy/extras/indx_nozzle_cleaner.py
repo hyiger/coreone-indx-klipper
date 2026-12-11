@@ -88,7 +88,7 @@ SEQUENCES = {
         G750 Y91.5 F21000
     """,
     'eject_blob': """
-        SET_VELOCITY_LIMIT ACCEL=5000
+        SET_INDX_CLEANER_ACCEL ACCEL=5000
         G750 X0 F21000 A
         G750 Y86 F21000 A
         G750 Y93 F21000 A
@@ -172,6 +172,13 @@ class IndxNozzleCleaner:
                                     desc=self.cmd_G750_help)
         self.gcode.register_command("G12", self.cmd_G12,
                                     desc=self.cmd_G12_help)
+        self.gcode.register_command(
+            "SET_INDX_CLEANER_ACCEL", self.cmd_SET_INDX_CLEANER_ACCEL,
+            desc=self.cmd_SET_INDX_CLEANER_ACCEL_help)
+        # The max_accel of the printer configuration
+        self.config_accel = None
+        self.printer.register_event_handler("klippy:connect",
+                                            self._handle_connect)
         for cmd in ["INDX_CLEAN_NOZZLE", "INDX_CLEAN_TOOLS"]:
             self.gcode.register_command(
                 cmd, getattr(self, "cmd_" + cmd),
@@ -296,6 +303,22 @@ class IndxNozzleCleaner:
                 self.gcode.run_script_from_command(
                     "SET_VELOCITY_LIMIT ACCEL=%.3f" % (max_accel,))
         self.sequence_counts[name] += 1
+    def _handle_connect(self):
+        self.config_accel = self._toolhead().get_max_velocity()[1]
+    # The acceleration of a sequence (the one that shakes a blob off a
+    # nozzle has its own): what it asks for, but no more than the
+    # printer configuration has.  What was set before is back when the
+    # sequence ends.
+    cmd_SET_INDX_CLEANER_ACCEL_help = (
+        "Set the acceleration of a sequence of the nozzle cleaner")
+    def cmd_SET_INDX_CLEANER_ACCEL(self, gcmd):
+        accel = gcmd.get_float('ACCEL', above=0.)
+        if self.running is None:
+            raise gcmd.error("SET_INDX_CLEANER_ACCEL is for the sequences of"
+                             " the nozzle cleaner")
+        if self.config_accel is not None:
+            accel = min(accel, self.config_accel)
+        self._toolhead().set_max_velocities(None, accel, None, None)
     cmd_G12_help = "Clean the nozzle on the nozzle cleaner"
     def cmd_G12(self, gcmd):
         number = gcmd.get_int('S', 0)

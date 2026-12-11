@@ -1,0 +1,96 @@
+# A PrusaSlicer profile for a Core One with INDX on Klipper
+
+> ⚠ Tried in the simulator only (`coreone/test/indx/run_print_test.py`). Nothing sliced with this
+> has been printed on a printer yet.
+
+Prusa's profile for the printer is written for Prusa's firmware: its start, tool change and end
+g-code use commands that only that firmware has. This directory has those three sequences in a
+form that Klipper with this fork takes, and a script that puts them into a configuration of
+PrusaSlicer.
+
+| File | What it is |
+|---|---|
+| `klipper_start.gcode`, `klipper_toolchange.gcode`, `klipper_end.gcode`, `klipper_before_layer.gcode`, `klipper_layer.gcode` | The g-code of the printer profile, in PrusaSlicer's own macro language |
+| `make_profile.py` | Makes a configuration for Klipper out of one for Prusa's firmware |
+| `make_multicolor_3mf.py` | Makes a model that is printed with several tools, to try tool changes with |
+
+## Making the profile
+
+Export the configuration that you print with on Prusa's firmware (printer, print and filament
+profile in one file), and convert it:
+
+```
+PrusaSlicer --printer-profile "Prusa CORE One INDX 8T HF0.4 nozzle" \
+    --print-profile "0.20mm Balanced ★ @COREONEINDX HF0.4" \
+    --material-profile "Generic PLA @COREONEINDX HF0.4" --save prusa.ini
+python3 make_profile.py prusa.ini klipper.ini
+```
+
+("File > Export > Export Config" of PrusaSlicer writes the same kind of file.) Then either slice
+with it from the command line (`PrusaSlicer --load klipper.ini --export-gcode model.3mf`), or
+load it with "File > Import > Import Config" and save the printer profile that comes up under a
+name of its own. The print and filament profiles of Prusa stay as they are: only the printer
+profile differs.
+
+What `make_profile.py` changes: the five g-code settings above, `gcode_flavor` (Klipper),
+`binary_gcode` (off: Klipper reads text), `machine_limits_usage` (PrusaSlicer does not write
+limits for Klipper), and the g-code of a colour change and of a pause (`PAUSE`).
+
+## What the sequences do
+
+They are Prusa's, step for step, with these differences:
+
+- **Left out**, because only Prusa's firmware has them: the checks of printer, firmware and
+  nozzles (`M862.x`, `M115 U`), the print area (`M555`: the mesh gets its area as parameters),
+  stuck filament detection (`M591`), the chamber (`M141`, `M191`), the fan of the docks
+  (`M106 P6`), the driver mode of the extruder (`M569`), `G29 G`, and `M574`.
+- **The tool offsets are not measured** at the start of a print (`G427`). The sensor for that
+  can not be reached while the extension board runs Prusa's firmware; the offsets are the ones
+  of the printer configuration.
+- **The mesh** is one `BED_MESH_CALIBRATE` over the part of the bed that the first layer is on
+  (four to seven points each way), where the firmware has four `G29`.
+- **The lock of a tool that was picked** is tightened with `INDX_FINISH_LOCK`, where Prusa's
+  profile has `G1 E1.6`. That extrusion comes while the nozzle is still below the lowest
+  temperature for extruding: Prusa's firmware drops such a move, Klipper stops the print for it.
+- `M190 S` for `M190 R`, `SET_STEPPER_ENABLE STEPPER=extruder ENABLE=0` for `M84 E`, `M400` for
+  `G4 S0`, `G28 X Y` for `G28 XY`, and at the end `M84` for all motors.
+- **Accelerations.** PrusaSlicer does not write the machine limits of a profile for Klipper, so
+  the start g-code has the `M201` that sets the limit of the acceleration. With `[indx_gcode]`
+  that limit, and the `max_accel` of the printer configuration, are what the `M204` of the
+  print can not go beyond; Klipper by itself takes an `M204` for the acceleration whatever its
+  configuration says. A printer that is set up to move slowly stays slow, and the time that
+  the slicer estimates is then too short.
+
+Kept as they are, and so needed in the printer configuration: `T<n>` and `P0` with `S`, `L` and
+`D`, `G27 W3` (to the dock, with the filament pulled back on the way), `G12` and `G750`
+(`[indx_nozzle_cleaner]`), `M109` with `R` and `C`, and from `[indx_gcode]` `M906 P` (the current
+of the extruder for a purge), `M201` and `M204` (above) and `M572` (pressure advance, which
+Prusa's filament profiles set as well, next to an `M573` that is ignored).
+
+## What the printer configuration needs
+
+Besides the sections of `coreone/docs/INDX.md` ("Configuration", "Z homing and bed leveling"):
+
+```ini
+[extruder]
+# A purge is a lot of filament on a short way
+max_extrude_cross_section: 50
+max_extrude_only_distance: 100
+
+[exclude_object]        # PrusaSlicer names the objects of a print for Klipper
+[gcode_arcs]            # Prusa's print profiles have "arc fitting" on: G2 and G3
+resolution: 0.1
+[indx_gcode]
+[virtual_sdcard]
+path: ...
+[pause_resume]
+[heater_bed]
+...
+```
+
+## The source of the sequences
+
+The g-code files here are derived from Prusa Research's profile for the printer (PrusaSlicer's
+"PrusaResearch" settings bundle, version 2.5.18, printer "Prusa CORE One INDX 8T HF0.4 nozzle"),
+which is their work. PrusaSlicer, which that bundle comes with, is distributed under the terms
+of the GNU AGPLv3; under which terms the bundle itself may be passed on was not looked up.

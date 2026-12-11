@@ -12,7 +12,7 @@
 #
 # The sequences and their numbers follow Prusa's firmware
 # (toolchanger_indx.cpp, indx_dock_calibration.cpp).
-import os, json, logging
+import os, json, logging, math
 from . import homing
 
 # Position of the docks of a Core One (indx_dock_position_defaults.hpp)
@@ -26,6 +26,10 @@ LAST_DOCK = MAX_TOOLS - 1
 LAST_DOCK_HOME_CLEARANCE = 40.
 
 EPSILON = 0.05
+# M109 R and M109 C: how close to a temperature the nozzle counts as
+# there, and how often it is looked at
+WAIT_TEMP_TOLERANCE = 3.
+WAIT_TEMP_INTERVAL = 0.25
 UNKNOWN_NOZZLE_HELP = (
     "Use INDX_PARK_NOZZLE DOCK=<n> to park it into its dock (which is"
     " checked to be free first), or INDX_SET_TOOL TOOL=<n> to tell which"
@@ -173,7 +177,10 @@ class IndxToolchanger:
         self.gcode.register_command("P0", self.cmd_P0, desc=self.cmd_P0_help)
         self.gcode.register_command("M1984", self.cmd_M1984,
                                     desc=self.cmd_INDX_PARK_NOZZLE_help)
+        self.gcode.register_command("G27", self.cmd_G27,
+                                    desc=self.cmd_G27_help)
         for cmd in ["INDX_SET_TOOL", "INDX_PARK_NOZZLE", "INDX_PICK_TOOL",
+                    "INDX_FINISH_LOCK",
                     "SET_INDX_TOOL_TEMPERATURE", "INDX_TOOLCHANGER_STATUS",
                     "SET_INDX_TOOL_OFFSET", "INDX_DOCK_CALIBRATE",
                     "INDX_DOCK_ACCEPT", "INDX_DOCK_ABORT"]:
@@ -490,8 +497,41 @@ class IndxToolchanger:
         tool = self._map_tool(gcmd.get_int('T', None, minval=0,
                                            maxval=self.tool_count - 1))
         self._set_target(gcmd, tool, temp, wait)
+    # M109 as in Prusa's firmware: S sets the target and waits for the
+    # nozzle to heat up to it, R waits for it to cool down to it as
+    # well, and C waits for the nozzle to get to a temperature on its
+    # way up without a change of the target.  (Without these two a
+    # "M109 C200" would be a target of zero: the g-code of a tool change
+    # is full of them.)
     def cmd_M109(self, gcmd):
-        self.cmd_M104(gcmd, wait=True)
+        tool = self._map_tool(gcmd.get_int('T', None, minval=0,
+                                           maxval=self.tool_count - 1))
+        in_head = tool is None or tool == self.tool
+        reach = gcmd.get_float('C', None)
+        cool = gcmd.get_float('R', None)
+        if gcmd.get_float('S', None) is not None or (reach is None
+                                                     and cool is None):
+            self.cmd_M104(gcmd, wait=True)
+        elif cool is not None:
+            self._set_target(gcmd, tool, cool, False)
+            if in_head:
+                self._wait_nozzle(cool, both_ways=True)
+        elif in_head:
+            self._wait_nozzle(reach, both_ways=False)
+    def _wait_nozzle(self, temp, both_ways):
+        if self.printer.get_start_args().get('debugoutput') is not None:
+            return
+        while not self.printer.is_shutdown():
+            now = self.reactor.monotonic()
+            cur, target = self.heater.get_temp(now)
+            if cur >= temp - WAIT_TEMP_TOLERANCE and (
+                    not both_ways or cur <= temp + WAIT_TEMP_TOLERANCE):
+                return
+            if cur < temp and target < temp - WAIT_TEMP_TOLERANCE:
+                # It is not being heated to there: nothing to wait for
+                return
+            self.reactor.pause(now + WAIT_TEMP_INTERVAL)
+        raise self.printer.command_error("Printer is shutdown")
     cmd_SET_INDX_TOOL_TEMPERATURE_help = (
         "Set the temperature of a tool of the printer")
     def cmd_SET_INDX_TOOL_TEMPERATURE(self, gcmd):
@@ -814,6 +854,111 @@ class IndxToolchanger:
     cmd_P0_help = "Park the tool that is in the INDX head"
     def cmd_P0(self, gcmd):
         self._change_tool(None, **self._get_change_params(gcmd))
+    # G27 of Prusa's firmware, as far as a tool change in a print uses
+    # it: W3 - to the front of the dock of the tool in the head.  Z and
+    # P are the lift (P2: by Z; P1: to Z; P0: to Z if it is below), A
+    # the angle of the ramp that Z is raised on while X and Y move, R a
+    # retraction that is made on the way and V its speed.  The filament
+    # of a nozzle that is put away is pulled back like this: on the
+    # move, so that nothing is left behind on the print.
+    cmd_G27_help = "Go to the dock of the tool in the INDX head (W3)"
+    def cmd_G27(self, gcmd):
+        if gcmd.get_int('W', 0) != 3:
+            raise gcmd.error("G27 only has W3 here: to the front of the dock"
+                             " of the tool in the INDX head")
+        self._check_usable()
+        if self.tool is None:
+            return
+        dock = self._get_dock(self.tool)
+        homed = self._homed_axes()
+        if 'x' not in homed or 'y' not in homed:
+            raise gcmd.error("Must home X and Y first")
+        lift = gcmd.get_float('Z', 0., minval=0.)
+        lift_mode = gcmd.get_int('P', 0, minval=0, maxval=2)
+        angle = gcmd.get_float('A', 90., above=0., maxval=90.)
+        retract = gcmd.get_float('R', 0., minval=0.)
+        retract_speed = gcmd.get_float('V', 40., above=0.)
+        self.toolhead.wait_moves()
+        start = self.get_position()
+        end = list(start)
+        for i in (0, 1):
+            end[i] = dock[i] + self.applied_offset[i]
+        end[1] += self.safe_y_offset
+        if 'z' in homed:
+            kin_status = self.toolhead.get_kinematics().get_status(
+                self.reactor.monotonic())
+            top = kin_status['axis_maximum'][2] + self.applied_offset[2]
+            if lift_mode == 2:
+                end[2] = min(start[2] + lift, top)
+            elif lift_mode == 1 or start[2] < lift:
+                end[2] = min(lift, top)
+        end[3] = start[3] - retract
+        dist = math.hypot(end[0] - start[0], end[1] - start[1])
+        speed = self.travel_speed
+        self.busy = True
+        try:
+            if dist < EPSILON:
+                # Already there: up, and the retraction by itself
+                if end[2] != start[2]:
+                    self.move(end[:3] + [start[3]], self.z_hop_speed)
+                if retract:
+                    self.move(end, retract_speed)
+                return
+            # How far along the way Z is up and the filament is back
+            ramp = 0.
+            if end[2] != start[2] and angle < 90.:
+                ramp = min(1., (end[2] - start[2])
+                           / math.tan(math.radians(angle)) / dist)
+            elif end[2] != start[2]:
+                self.move(start[:2] + [end[2], start[3]], self.z_hop_speed)
+            back = 0.
+            if retract:
+                back = retract / retract_speed * speed / dist
+                if back > 1.:
+                    # A short way: slower, so that the filament is back
+                    # at the end of it
+                    speed /= back
+                    back = 1.
+            last = 0.
+            for part in sorted(set([ramp, back, 1.])):
+                if part <= last:
+                    continue
+                pos = [start[0] + (end[0] - start[0]) * part,
+                       start[1] + (end[1] - start[1]) * part,
+                       end[2] if not ramp else start[2]
+                       + (end[2] - start[2]) * min(1., part / ramp),
+                       start[3] if not back else start[3]
+                       - retract * min(1., part / back)]
+                self.move(pos, speed)
+                last = part
+        finally:
+            self.busy = False
+            self.toolhead.wait_moves()
+            self._reset_gcode_position()
+    # The lock of a nozzle that was just picked is only tight after the
+    # motor has gone on for a little (finish_lock_distance).  The first
+    # extrusion does that, and a retraction that comes first is made to
+    # do it (_track_extrusion).  A tool change in a print wants it tight
+    # before the nozzle is shaken in the waste bin, and has a nozzle
+    # there that is not hot enough for an extrusion: this is the move of
+    # the motor alone, with the filament pulled back as the g-code of
+    # the tool change had left it.  (Prusa's profile has "G1 E1.6" for
+    # it, which its firmware drops when the nozzle is too cold.)
+    cmd_INDX_FINISH_LOCK_help = "Tighten the lock of the nozzle in the head"
+    def cmd_INDX_FINISH_LOCK(self, gcmd):
+        self._check_usable()
+        if self.tool is None or not self.finish_lock:
+            return
+        self.toolhead.wait_moves()
+        dist = self.finish_lock
+        self.finish_lock = 0.
+        self._enable_lock_motor()
+        currents = self._get_currents([self.e_stepper.get_name()])
+        try:
+            self._set_currents(currents, self.lock_current)
+            self._lock_move(dist, self.lock_speed)
+        finally:
+            self._set_currents(currents)
     cmd_INDX_SET_TOOL_help = "Tell which tool is in the INDX head"
     def cmd_INDX_SET_TOOL(self, gcmd):
         tool = gcmd.get_int('TOOL', minval=-1, maxval=self.tool_count - 1)

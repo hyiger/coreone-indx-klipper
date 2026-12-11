@@ -1,0 +1,166 @@
+{
+global retract_toolchange = 8;
+global tool_init = (0,0,0,0,0,0,0,0);
+global used_tools = 0 ;
+}
+
+; number of used tools
+{if is_extruder_used[0]}{used_tools = used_tools + 1}{endif}
+{if is_extruder_used[1]}{used_tools = used_tools + 1}{endif}
+{if is_extruder_used[2]}{used_tools = used_tools + 1}{endif}
+{if is_extruder_used[3]}{used_tools = used_tools + 1}{endif}
+{if is_extruder_used[4]}{used_tools = used_tools + 1}{endif}
+{if is_extruder_used[5]}{used_tools = used_tools + 1}{endif}
+{if is_extruder_used[6]}{used_tools = used_tools + 1}{endif}
+{if is_extruder_used[7]}{used_tools = used_tools + 1}{endif}
+
+{local probe_temp = "" + ((filament_notes[initial_tool]=~/.*MBL160.*/) ? 160 : (filament_notes[initial_tool]=~/.*HT_MBL10.*/) ? (first_layer_temperature[initial_tool] - 10) : (filament_type[initial_tool] == "PC" or filament_type[initial_tool] == "PA") ? (first_layer_temperature[initial_tool] - 55) : (filament_type[initial_tool] == "FLEX") ? 170 : (filament_type[initial_tool]=~/.*PET.*/) ? 170 : 170) + "";}
+
+; The part of the bed that the first layer is on, for the mesh (the
+; bed_mesh section of the printer configuration has the whole of it)
+{local mesh_x0 = max(10, first_layer_print_min[0] - 10)}
+{local mesh_y0 = max(10, first_layer_print_min[1] - 10)}
+{local mesh_x1 = min(240, max(mesh_x0 + 30, first_layer_print_max[0] + 10))}
+{local mesh_y1 = min(195, max(mesh_y0 + 30, first_layer_print_max[1] + 10))}
+{local mesh_nx = min(7, max(4, int((mesh_x1 - mesh_x0) / 35) + 2))}
+{local mesh_ny = min(7, max(4, int((mesh_y1 - mesh_y0) / 35) + 2))}
+
+; Klipper on a Core One with INDX (coreone-indx-klipper).  This is the
+; start g-code of Prusa's profile for the printer with what Prusa's
+; firmware alone understands taken out or said in Klipper's words; see
+; coreone/slicer/README.md.
+
+G90 ; use absolute coordinates
+M83 ; extruder relative mode
+; The limit of the acceleration: what the machine limits of the profile
+; say (a print before this one may have left it lower), and never more
+; than the max_accel of the printer configuration
+M201 X{machine_max_acceleration_x[0]} Y{machine_max_acceleration_y[0]}
+
+M140 S{first_layer_bed_temperature[initial_tool]} ; set bed temp
+
+; Home XY
+G28 X Y
+
+; Pick tool for Z homing
+{if is_extruder_used[0]}T0 S1 L2 D0
+{elsif is_extruder_used[1]}T1 S1 L2 D0
+{elsif is_extruder_used[2]}T2 S1 L2 D0
+{elsif is_extruder_used[3]}T3 S1 L2 D0
+{elsif is_extruder_used[4]}T4 S1 L2 D0
+{elsif is_extruder_used[5]}T5 S1 L2 D0
+{elsif is_extruder_used[6]}T6 S1 L2 D0
+{elsif is_extruder_used[7]}T7 S1 L2 D0
+{endif}
+
+M104 S120
+
+; Home Z
+G28 Z
+
+G0 Z40 F10000
+M190 S{first_layer_bed_temperature[initial_tool]} ; wait for bed temp
+G1 F10000
+
+; (Prusa's profile measures the tool offsets here, G427.  The sensor for
+; that is not reachable while the extension board runs Prusa's firmware:
+; the offsets are the ones of the printer configuration.)
+
+T{initial_tool} S1 L0 D0
+
+{if first_layer_bed_temperature[initial_tool] <= 60}M106 S70{endif}
+G0 Z40 F10000
+M104 S{if is_nil(idle_temperature[initial_tool])}100{else}{idle_temperature[initial_tool]}{endif}
+M190 S{first_layer_bed_temperature[initial_tool]} ; wait for bed temp
+M107
+
+M109 R{probe_temp} ; wait for temp
+
+;
+; MBL
+;
+SET_STEPPER_ENABLE STEPPER=extruder ENABLE=0 ; turn off E motor
+BED_MESH_CALIBRATE MESH_MIN={mesh_x0},{mesh_y0} MESH_MAX={mesh_x1},{mesh_y1} PROBE_COUNT={mesh_nx},{mesh_ny}
+
+G0 Z1 ; add Z clearance
+
+G92 E0 ; reset extruder position
+
+;-------Clean and prime initial tool------
+{
+local speed_tc = min(travel_speed, 350.0) * 60;
+local deretract_length = 1.6;
+local target_temp = first_layer_temperature[initial_tool];
+local eject_temp = max(160,target_temp - 60);
+local filament_area = 3.14 * filament_diameter[initial_tool] * filament_diameter[initial_tool] / 4.0;
+local purge_mm = 12 / filament_area;
+local purge_speed_fast = 60.0 * min(6,max(1.5,0.6*filament_max_volumetric_speed[initial_tool]/filament_area));
+local purge_speed_slow = 60.0 * min(3,max(1.5,0.3*filament_max_volumetric_speed[initial_tool]/filament_area));
+local tc_deretract_speed = 60.0 * min(20,max(5,deretract_speed[initial_tool]));
+}
+
+{if filament_flush_speed[initial_tool] > 0}
+  {purge_speed_fast = 60.0 * min(10,max(1,filament_flush_speed[initial_tool]))}
+  {purge_speed_slow = 60.0 * min(10,max(1,filament_flush_speed[initial_tool] / 2))}
+{endif}
+
+{if filament_type[initial_tool]=="FLEX"}
+  {tc_deretract_speed = 60*10}
+{endif}
+
+M83
+
+G1 F{speed_tc}
+
+M204 S7000
+
+M104 S{eject_temp+15}
+
+G12 S90 ; enter cleaner
+
+M109 C{eject_temp} ; Skip residency
+
+M104 S{target_temp + 5}
+
+G12 S30 ; eject poop
+
+M106 S{255 / 100 * max_fan_speed[initial_tool]}
+
+M906 P1 ; Set extruder current
+
+M109 C{target_temp}
+
+M104 S{target_temp}
+
+G1 E{deretract_length} F{tc_deretract_speed}
+
+G91 ; use relative coordinates
+M83 ; extruder relative mode
+M572 S0.0 ; Disable PressureAdvance
+
+;FLUSH_START
+G1 X-0.2 E{0.15 * purge_mm} F{0.20 / (0.15 * purge_mm) * purge_speed_slow}
+G1 X0.40 E{0.30 * purge_mm} F{0.40 / (0.30 * purge_mm) * purge_speed_slow}
+G1 Y-0.5 E{0.10 * purge_mm} F{0.50 / (0.10 * purge_mm) * purge_speed_slow}
+G1 Y-0.5 E{0.10 * purge_mm} F{0.50 / (0.10 * purge_mm) * purge_speed_fast}
+G1 X-0.4 E{0.20 * purge_mm} F{0.40 / (0.20 * purge_mm) * purge_speed_fast}
+G1 Y1.00 E{0.18 * purge_mm} F{1.00 / (0.18 * purge_mm) * purge_speed_fast}
+G1 X0.20 E{0.05 * purge_mm} F{0.20 / (0.05 * purge_mm) * purge_speed_fast}
+G1 Y0.20 E{0.02 * purge_mm} F{0.20 / (0.02 * purge_mm) * purge_speed_slow}
+;FLUSH_END
+
+M400
+M906 P0 ; Revert extruder current
+
+G1 Y0 E-{retract_length[initial_tool]} F{retract_speed[initial_tool] * 60}
+{e_retracted[initial_tool] = retract_length[initial_tool] + retract_restart_extra_toolchange[initial_tool]}
+
+G1 Y5 F{speed_tc}
+
+{tool_init[initial_tool] = 1}
+G90 ; use absolute coordinates
+M83 ; extruder relative mode
+G12 S91 ; Exit cleaning station
+G0 Z1.2 ; Lift
+M400
+M221 S100 ; set flow to 100%

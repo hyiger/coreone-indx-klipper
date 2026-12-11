@@ -1,0 +1,241 @@
+# G-code that a slicer writes for a Prusa Core One with INDX
+#
+# Copyright (C) 2026  coreone-firmware contributors
+#
+# This file may be distributed under the terms of the GNU GPLv3 license.
+#
+# A profile of PrusaSlicer for the printer - the printer's start, tool
+# change and end g-code, and the g-code that its filament profiles
+# bring - is written for Prusa's firmware.  Klipper answers what it
+# does not know with "Unknown command" and goes on, and takes some of
+# what it does know for something else: "M84 E" turns all motors off,
+# "M190 R60" sets the bed to zero, "M106 P6 S255" is the print fan at
+# full speed.  This has the commands of such a file that mean something
+# here, and takes the ones that mean nothing without a word:
+#
+#   M572 S<K> [W<s>]   pressure advance (SET_PRESSURE_ADVANCE)
+#   M906 P<0|1|2>      the current of the extruder motor: as configured,
+#                      at least purge_current, at most flexible_current
+#   M84/M18 [X] [Y] [Z] [E]   only the motors that are named
+#   M190 R<t>          set the bed and wait, also for it to cool down
+#   M106 P<n>          a fan other than the print fan: not there
+#   M555 X Y W H       the part of the bed that is printed on
+#   G29 P1             BED_MESH_CALIBRATE (on that part, if it was given)
+#   M600, M601         PAUSE
+#   M201 X<a> Y<a>     a limit of the acceleration
+#   M204 S<a>          the acceleration, up to that limit and up to the
+#                      max_accel of the printer configuration
+#
+# coreone/slicer has a profile that needs less of this.
+import logging
+
+# Of Prusa's firmware, with nothing to do here: checks of the printer
+# and of its firmware, its chamber, drivers and limits, its print
+# timer, and the calibration of the pressure advance that it has
+IGNORED = [
+    'M862.1', 'M862.2', 'M862.3', 'M862.4', 'M862.5', 'M862.6',
+    'M573', 'M574', 'M569', 'M591', 'M141', 'M191', 'M142', 'M870',
+    'M75', 'M76', 'M77', 'M17', 'M900', 'M203', 'M205', 'M302', 'M486',
+]
+# G29 of the firmware's mesh leveling: all but P1 are steps of what
+# BED_MESH_CALIBRATE does in one
+BED_TEMP_TOLERANCE = 2.
+
+class IndxGcode:
+    def __init__(self, config):
+        self.printer = config.get_printer()
+        self.name = config.get_name()
+        self.gcode = self.printer.lookup_object('gcode')
+        self.changer = self.printer.load_object(config, 'indx_toolchanger')
+        self.purge_current = config.getfloat('purge_current', 0.65, above=0.)
+        self.flexible_current = config.getfloat('flexible_current', 0.45,
+                                                above=0.)
+        # The part of the bed that M555 named (x0, y0, x1, y1)
+        self.print_area = None
+        self.e_currents = None
+        # Accelerations: the firmware has a limit (M201) and what a print
+        # asks for (M204), a slicer sets both, and Klipper's M204 is the
+        # acceleration whatever the configuration says.  Here a print
+        # gets what it asks for up to the limit, and never more than the
+        # max_accel that the configuration has.
+        self.config_accel = None
+        self.accel_limit = self.accel_asked = None
+        self.prev = {}
+        self.ignored = {}
+        self.printer.register_event_handler("klippy:connect",
+                                            self._handle_connect)
+    # Other sections have their commands by the time klippy connects:
+    # what is there is kept (or wrapped), what is not is added
+    def _handle_connect(self):
+        for cmd in IGNORED:
+            self._register(cmd, self.cmd_ignored)
+        self._register('M572', self.cmd_M572)
+        self._register('M906', self.cmd_M906)
+        self._register('M555', self.cmd_M555)
+        self._register('G29', self.cmd_G29)
+        self._register('M600', self.cmd_pause)
+        self._register('M601', self.cmd_pause)
+        self._register('M201', self.cmd_M201)
+        toolhead = self.printer.lookup_object('toolhead')
+        self.config_accel = toolhead.get_max_velocity()[1]
+        self._wrap('M204', self.cmd_M204)
+        self._wrap('M84', self.cmd_M84)
+        self._wrap('M18', self.cmd_M84)
+        self._wrap('M190', self.cmd_M190)
+        self._wrap('M106', self.cmd_M106)
+    def _has_command(self, cmd):
+        return cmd in self.gcode.ready_gcode_handlers
+    def _register(self, cmd, func):
+        if not self._has_command(cmd):
+            self.gcode.register_command(cmd, func)
+    def _wrap(self, cmd, func):
+        if not self._has_command(cmd):
+            return
+        self.prev[cmd] = self.gcode.register_command(cmd, None)
+        self.gcode.register_command(cmd, func)
+    def _run(self, script):
+        self.gcode.run_script_from_command(script)
+    def cmd_ignored(self, gcmd):
+        cmd = gcmd.get_command()
+        self.ignored[cmd] = self.ignored.get(cmd, 0) + 1
+    def cmd_M572(self, gcmd):
+        advance = gcmd.get_float('S', None, minval=0.)
+        if advance is None:
+            return
+        script = "SET_PRESSURE_ADVANCE ADVANCE=%.6f" % (advance,)
+        smooth_time = gcmd.get_float('W', None, minval=0.)
+        if smooth_time is not None:
+            script += " SMOOTH_TIME=%.6f" % (smooth_time,)
+        self._run(script)
+    # M906 P: Prusa's "motor current profile" (1 for a purge, 2 for a
+    # flexible filament).  Without P it sets currents in mA, which is
+    # the business of the driver's config section here.
+    def cmd_M906(self, gcmd):
+        profile = gcmd.get_int('P', None, minval=0, maxval=2)
+        if profile is None:
+            return
+        changer = self.changer
+        if self.e_currents is None:
+            self.e_currents = changer._get_currents(
+                [changer.e_stepper.get_name()])
+        currents = self.e_currents
+        if not currents:
+            # (a motor without a driver that can be told)
+            return
+        changer.toolhead.wait_moves()
+        orig = max([current for helper, current in currents.values()])
+        if profile == 1:
+            changer._set_currents(currents, max(orig, self.purge_current))
+        elif profile == 2:
+            changer._set_currents(currents, min(orig, self.flexible_current))
+        else:
+            changer._set_currents(currents)
+    # M84 with axes turns those motors off, not all of them.  (X or Y
+    # is both motors of a CoreXY printer.)  An axis whose motor is off
+    # is not homed any more; the extruder has no home to lose.
+    def cmd_M84(self, gcmd):
+        axes = [axis for axis in "XYZE" if gcmd.get(axis, None) is not None]
+        if not axes:
+            self.prev[gcmd.get_command()](gcmd)
+            return
+        toolhead = self.printer.lookup_object('toolhead')
+        toolhead.wait_moves()
+        kin = toolhead.get_kinematics()
+        names, clear = [], ""
+        if 'X' in axes or 'Y' in axes:
+            names += ['stepper_x', 'stepper_y']
+            clear += "xy"
+        if 'Z' in axes:
+            names += [s.get_name() for s in kin.get_steppers()
+                      if s.get_name().startswith('stepper_z')]
+            clear += "z"
+        if 'E' in axes:
+            names.append(self.changer.e_stepper.get_name())
+        stepper_enable = self.printer.lookup_object('stepper_enable')
+        toolhead.dwell(0.100)
+        stepper_enable.set_motors_enable(names, False)
+        toolhead.dwell(0.100)
+        if clear:
+            kin.clear_homing_state(clear)
+    # M190 R waits for the bed to cool down as well (S: only to heat up)
+    def cmd_M190(self, gcmd):
+        temp = gcmd.get_float('R', None, minval=0.)
+        if temp is None or gcmd.get_float('S', None) is not None:
+            self.prev['M190'](gcmd)
+            return
+        self._run("M140 S%.1f" % (temp,))
+        if temp and self.printer.get_start_args().get('debugoutput') is None:
+            self._run("TEMPERATURE_WAIT SENSOR=heater_bed MINIMUM=%.1f"
+                      " MAXIMUM=%.1f" % (temp - BED_TEMP_TOLERANCE,
+                                         temp + BED_TEMP_TOLERANCE))
+    # M106 P<n> is another fan than the print fan in Prusa's firmware
+    # (6: the fan of the docks), and none of them is in reach here
+    def cmd_M106(self, gcmd):
+        if gcmd.get_int('P', 0, minval=0):
+            return
+        self.prev['M106'](gcmd)
+    def _apply_accel(self):
+        accel = self.accel_asked
+        if accel is None:
+            accel = self.config_accel
+        if self.accel_limit is not None:
+            accel = min(accel, self.accel_limit)
+        accel = min(accel, self.config_accel)
+        toolhead = self.printer.lookup_object('toolhead')
+        toolhead.set_max_velocities(None, accel, None, None)
+    def cmd_M201(self, gcmd):
+        limits = [gcmd.get_float(axis, None, above=0.) for axis in "XY"]
+        limits = [limit for limit in limits if limit is not None]
+        if not limits:
+            return
+        self.accel_limit = min(limits)
+        self._apply_accel()
+    def cmd_M204(self, gcmd):
+        accel = gcmd.get_float('S', None, above=0.)
+        if accel is None:
+            # (as Klipper's own: the lower one of P and T)
+            p = gcmd.get_float('P', None, above=0.)
+            t = gcmd.get_float('T', None, above=0.)
+            if p is None or t is None:
+                self.prev['M204'](gcmd)
+                return
+            accel = min(p, t)
+        self.accel_asked = accel
+        self._apply_accel()
+    def cmd_M555(self, gcmd):
+        x, y = gcmd.get_float('X', None), gcmd.get_float('Y', None)
+        w, h = gcmd.get_float('W', None), gcmd.get_float('H', None)
+        if None in (x, y, w, h) or w <= 0. or h <= 0.:
+            self.print_area = None
+            return
+        self.print_area = (x, y, x + w, y + h)
+    def cmd_G29(self, gcmd):
+        if gcmd.get('P', None) is None or int(float(gcmd.get('P'))) != 1:
+            # (waiting for the frame, filling in and switching on)
+            return
+        script = "BED_MESH_CALIBRATE"
+        bed_mesh = self.printer.lookup_object('bed_mesh', None)
+        if self.print_area is not None and bed_mesh is not None:
+            # No further than the mesh of the configuration goes
+            mesh_min = bed_mesh.bmc.orig_config['mesh_min']
+            mesh_max = bed_mesh.bmc.orig_config['mesh_max']
+            x0, y0, x1, y1 = self.print_area
+            low = (max(mesh_min[0], min(x0, mesh_max[0])),
+                   max(mesh_min[1], min(y0, mesh_max[1])))
+            high = (min(mesh_max[0], max(x1, mesh_min[0])),
+                    min(mesh_max[1], max(y1, mesh_min[1])))
+            if high[0] - low[0] > 1. and high[1] - low[1] > 1.:
+                script += (" MESH_MIN=%.2f,%.2f MESH_MAX=%.2f,%.2f"
+                           % (low + high))
+        self._run(script)
+    def cmd_pause(self, gcmd):
+        if self.printer.lookup_object('pause_resume', None) is None:
+            raise gcmd.error("%s: there is no [pause_resume]"
+                             % (gcmd.get_command(),))
+        self._run("PAUSE")
+    def get_status(self, eventtime):
+        return {'print_area': self.print_area, 'ignored': self.ignored,
+                'accel_limit': self.accel_limit}
+
+def load_config(config):
+    return IndxGcode(config)

@@ -854,6 +854,128 @@ class Tests:
         self.take_cleaner()
         self.check_clean()
 
+    # What the g-code of a print has around a tool change: M109 with
+    # the R and C of Prusa's firmware, and G27 - to the dock of the tool,
+    # with the filament pulled back on the way
+    def test_print_commands(self):
+        api, machine, sim = self.session.api, self.machine, self.sim
+        before = self.changer()['tool']
+        self.home()
+        api.gcode_ok("T0", 90.)
+        # (the head gets a target of the heater with its next reading)
+        def wait_target(target):
+            wait_for(lambda: sim.target == target, 2.,
+                     "a target of %d (it is %d)" % (target, sim.target))
+        # R sets a target and waits for the nozzle to cool down to it
+        api.gcode_ok("M104 S150")
+        api.gcode_ok("M106 S255")
+        api.gcode_ok("M109 R85", 240.)
+        wait_target(85)
+        check(abs(sim.temp - 85.) < 3.5, "after M109 R85: %.1fC" % (sim.temp,))
+        api.gcode_ok("M107")
+        # C waits for a temperature on the way up, and leaves the target
+        api.gcode_ok("M104 S120")
+        api.gcode_ok("M109 C100", 90.)
+        wait_target(120)
+        check(96.5 < sim.temp < 121.,
+              "after M109 C100: %.1fC, target %d" % (sim.temp, sim.target))
+        # ... but not for one that the nozzle is not on its way to
+        start = time.monotonic()
+        api.gcode_ok("M109 C200", 90.)
+        check(time.monotonic() - start < 3. and sim.target == 120,
+              "M109 C200 with a target of 120 took %.1fs (target %d)"
+              % (time.monotonic() - start, sim.target))
+        api.gcode_ok("M109 S120", 90.)
+        api.gcode_ok("M104 S0")
+        # G27: to the front of the dock, Z up on a ramp and the filament
+        # back by the time the head is there
+        api.gcode_ok("M83")
+        api.gcode_ok("G1 X100 Y100 Z5 F18000")
+        api.gcode_ok("G1 E3 F600")
+        api.gcode_ok("M400")
+        e = machine.e_position()
+        api.gcode_ok("G27 W3 Z2 P2 R8 V20 A30", 60.)
+        self.check_head_at(self.dock_front(0), "after G27")
+        check(abs(machine.e_position() - (e - 8.)) < 0.02,
+              "the extruder went by %.3fmm with G27 R8"
+              % (machine.e_position() - e,))
+        check(abs(self.z_position() - 7.) < 0.02,
+              "Z is at %.3f after G27 Z2 P2 from 5" % (self.z_position(),))
+        gcode_pos = api.query("gcode_move")['gcode_position']
+        check(near(gcode_pos[:3], self.dock_front(0) + (7.,), 0.001),
+              "g-code position %s after G27" % (gcode_pos,))
+        # From where it is already: the retraction alone
+        api.gcode_ok("G27 W3 R2 V20", 60.)
+        self.check_head_at(self.dock_front(0), "after a second G27")
+        check(abs(machine.e_position() - (e - 10.)) < 0.02,
+              "the extruder is at %.3fmm after another G27 R2"
+              % (machine.e_position() - e,))
+        self.gcode_error("G27", "W3")
+        api.gcode_ok("G1 E10 F600")
+        api.gcode_ok("M82")
+        # What else a file that was sliced for Prusa's firmware has
+        # (indx_gcode.py).  Checks and settings of that firmware are
+        # taken without a word ...
+        pos = api.output_pos()
+        for script in ('M862.3 P "COREONEINDX"', 'M862.6 P"INDX lock"',
+                       "M862.1 T0 P0.4 A0 F1", "M574 S0 V35 T215 F4.2",
+                       "M573 R", "M591 S0", "M569 S0 E", "M141 S0", "M77",
+                       "G29 G", "G29 P3.2", "G29 A"):
+            api.gcode_ok(script)
+        out = api.output_since(pos)
+        check("Unknown" not in out and "!!" not in out,
+              "g-code of Prusa's firmware: %s" % (out,))
+        api.gcode_ok("M555 X10 Y12 W100 H80")
+        area = api.query("indx_gcode")['print_area']
+        check(near(area, (10., 12., 110., 92.), 0.001), "M555: %s" % (area,))
+        # ... pressure advance is set ...
+        api.gcode_ok("M572 S0.027")
+        advance = api.query("extruder")['pressure_advance']
+        check(abs(advance - 0.027) < 1e-6, "M572: %s" % (advance,))
+        api.gcode_ok("M572 S0")
+        api.gcode_ok("M906 P1")
+        api.gcode_ok("M906 P0")
+        # ... and a print gets the acceleration that it asks for (M204)
+        # up to the limit that it sets (M201), and never more than the
+        # configuration has
+        def accel():
+            return api.query("toolhead")['max_accel']
+        config_accel = accel()
+        api.gcode_ok("M204 S1250")
+        check(accel() == 1250., "M204 S1250: %s" % (accel(),))
+        api.gcode_ok("M204 S%d" % (config_accel + 3000.,))
+        check(accel() == config_accel, "M204 above the configuration: %s"
+              % (accel(),))
+        api.gcode_ok("M201 X2000 Y2500 Z200 E2500")
+        check(accel() == 2000. and api.query("indx_gcode")['accel_limit']
+              == 2000., "M201: %s" % (accel(),))
+        api.gcode_ok("M204 P1500 T900")
+        check(accel() == 900., "M204 P T: %s" % (accel(),))
+        api.gcode_ok("M201 X%d Y%d" % (config_accel + 3000.,
+                                         config_accel + 3000.))
+        api.gcode_ok("M204 S%d" % (config_accel,))
+        check(accel() == config_accel, "the acceleration is %s, the"
+              " configuration has %s" % (accel(), config_accel))
+        # ... "M84 E" is the motor of the extruder alone, and "M106 P6"
+        # is not the print fan
+        api.gcode_ok("M84 E")
+        homed = api.query("toolhead")['homed_axes']
+        check(homed == "xyz", "homed axes '%s' after M84 E" % (homed,))
+        api.gcode_ok("M106 P6 S255")
+        check(api.query("fan")['speed'] == 0., "the print fan runs after"
+              " M106 P6")
+        api.gcode_ok("M106 S128")
+        check(abs(api.query("fan")['speed'] - 128. / 255.) < 0.01,
+              "the print fan after M106 S128")
+        api.gcode_ok("M107")
+        api.gcode_ok("M84 X")
+        homed = api.query("toolhead")['homed_axes']
+        check(homed == "z", "homed axes '%s' after M84 X" % (homed,))
+        self.home()
+        api.gcode_ok("P0", 90.)
+        if before >= 0:
+            api.gcode_ok("T%d" % (before,), 90.)
+        self.check_clean()
     def test_tool_mapping(self):
         api, machine, sim = self.session.api, self.machine, self.sim
         check(self.changer()['tool'] == 1, "no tool")
@@ -1399,6 +1521,7 @@ class Tests:
                 self.test_fresh_lock,
                 self.test_offsets, self.test_retries, self.test_restart,
                 self.test_park_nozzle, self.test_cleaner,
+                self.test_print_commands,
                 self.test_tool_mapping, self.test_heater_selftest,
                 self.test_hotend_model, self.test_lost_tool,
                 self.test_runaway]
