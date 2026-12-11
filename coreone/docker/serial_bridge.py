@@ -79,14 +79,18 @@ def tune(sock):
 
 def client_gone(client):
     # A client that closed or reset its connection while the port was
-    # away
+    # away.  What it sent meanwhile is read and dropped: it was for a
+    # board that is not there, and left unread it would hide that the
+    # client has closed.
     try:
-        ready = select.select([client], [], [], 0.)[0]
-        return bool(ready) and not client.recv(CHUNK, socket.MSG_PEEK)
+        while select.select([client], [], [], 0.)[0]:
+            if not client.recv(CHUNK):
+                return True
     except BlockingIOError:
         return False
     except OSError:
         return True
+    return False
 
 
 def serve(device, listen):
@@ -108,15 +112,16 @@ def serve(device, listen):
             client.close()
             continue
         while 1:
-            # A client that left while the port was away is not served
-            if client_gone(client):
-                break
             try:
                 fd = open_serial(device)
             except OSError as e:
                 if not waiting:
                     logging.info("waiting for %s (%s)", device, e.strerror)
                     waiting = True
+                # A client that left while the port is away is not
+                # waited for (and what one sends meanwhile is dropped)
+                if client_gone(client):
+                    break
                 time.sleep(RETRY_TIME)
                 continue
             waiting = False

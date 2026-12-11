@@ -70,6 +70,15 @@ def main():
         time.sleep(SETTLE_TIME)
         check(server.poll() is None, "the server ended when a client reset"
               " its connection")
+        # ... and one that had sent something before it left: that was
+        # for a board that is not there, and hides nothing
+        sock = connect(port)
+        sock.sendall(b"for a board that is gone")
+        time.sleep(SETTLE_TIME)
+        sock.close()
+        time.sleep(SETTLE_TIME)
+        check(server.poll() is None, "the server ended when a client that"
+              " had sent something left")
         # The port comes back: the next client gets it
         master, slave = os.openpty()
         tty.setraw(slave)
