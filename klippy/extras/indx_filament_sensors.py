@@ -199,11 +199,23 @@ class IndxFilamentSensors:
                 logging.info("%s: no status from the extension board (%s)",
                              self.name, self.extension.status_error)
         self._check_runout()
+    # "printing", "paused", or something else.  A print is a file that
+    # the printer prints, or one that a host prints by sending its
+    # g-code (the tool changer tells those from g-code that a user
+    # types).
     def _print_state(self):
+        now = self.reactor.monotonic()
+        pause_resume = self.printer.lookup_object('pause_resume', None)
+        if (pause_resume is not None
+            and pause_resume.get_status(now)['is_paused']):
+            return "paused"
+        changer = self.printer.lookup_object('indx_toolchanger', None)
+        if changer is not None:
+            return "printing" if changer.is_printing() else "standby"
         print_stats = self.printer.lookup_object('print_stats', None)
         if print_stats is None:
             return "standby"
-        return print_stats.get_status(self.reactor.monotonic())['state']
+        return print_stats.get_status(now)['state']
     def _tool_in_head(self):
         changer = self.printer.lookup_object('indx_toolchanger', None)
         if changer is None or changer.tool is None:

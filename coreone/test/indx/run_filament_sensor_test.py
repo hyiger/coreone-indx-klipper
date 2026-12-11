@@ -12,7 +12,7 @@
 #   run_filament_sensor_test.py --mcu out/klipper.elf --gpio-sim gpio_sim.so
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import os, sys, time
+import os, select, sys, time, tty
 
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TEST_DIR)
@@ -68,7 +68,7 @@ class Tests(run_bed_test.Tests):
                                     session_class=session_class)
         self.ext = extension_sim.ExtensionSim()
         self.sim.extension = self.ext
-        self.runout_time = self.join_time = 0.
+        self.runout_time = self.join_time = self.stream_runout_time = 0.
         self.idle_gap = 0.
         self.probe_requests = 0
     def sensors(self):
@@ -323,6 +323,81 @@ class Tests(run_bed_test.Tests):
         api.gcode_ok("M863 R")
         api.gcode_ok("M400")
         self.check_clean()
+    # A host that prints a file itself sends its g-code to klippy line
+    # by line: that is a print as well, and the host is told to stop.
+    # G-code that a user types is none.
+    def test_streamed(self):
+        api = self.session.api
+        tool = self.changer()['tool']
+        paused = lambda: api.query("pause_resume")['is_paused']
+        moves = ("G1 X100 Y100 F1200", "G1 X120 Y100 F1200")
+        check(tool >= 0 and not paused(), "tool %d, paused %s"
+              % (tool, paused()))
+        self.set_filament(tool, False)
+        start = time.monotonic()
+        while time.monotonic() < start + 4.:
+            for move in moves:
+                api.gcode_ok(move)
+        check(not paused() and self.sensors()['sensors'][tool]
+              == "no_filament", "moves by hand without filament were"
+              " paused: %s" % (self.sensors(),))
+        self.set_filament(tool, True)
+        self.wait_sensors(["has_filament"] * 8)
+        api.gcode_ok("M400")
+        fd = os.open(self.session.gcode_pty,
+                     os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+        try:
+            tty.setraw(fd)
+            def read_stream(timeout):
+                if not select.select([fd], [], [], timeout)[0]:
+                    return ""
+                try:
+                    return os.read(fd, 4096).decode(errors="replace")
+                except BlockingIOError:
+                    return ""
+            # (what klippy wrote there before)
+            while read_stream(0.):
+                pass
+            def send_stream(line):
+                os.write(fd, (line + "\n").encode())
+                # A host waits for the "ok" of a line
+                answer, deadline = "", time.monotonic() + 10.
+                while "ok" not in answer.split("\n"):
+                    check(time.monotonic() < deadline,
+                          "no ok for '%s'" % (line,))
+                    answer += read_stream(0.1)
+            pos = api.output_pos()
+            start, removed = time.monotonic(), None
+            while not paused():
+                now = time.monotonic()
+                check(now < start + 40., "the host was not told to stop")
+                # (the tool changer looks every five seconds for g-code
+                # that a host sends)
+                if removed is None and now > start + 12.:
+                    check(self.sensors()['runout_tool'] != tool,
+                          "a runout before the filament ran out")
+                    self.set_filament(tool, False)
+                    removed = now
+                for move in moves:
+                    send_stream(move)
+            check(removed is not None, "paused with filament")
+            self.stream_runout_time = time.monotonic() - removed
+            out = api.output_since(pos)
+            check("The filament of tool %d ran out" % (tool,) in out
+                  and "action:paused" in out
+                  and self.sensors()['runout_tool'] == tool,
+                  "the host was not told: %s" % (out,))
+        finally:
+            os.close(fd)
+        # (a print that goes on without filament is stopped again: the
+        # filament first)
+        self.set_filament(tool, True)
+        self.wait_sensors(["has_filament"] * 8)
+        api.gcode_ok("CLEAR_PAUSE")
+        api.gcode_ok("M400")
+        time.sleep(4 * POLL_INTERVAL)
+        check(not paused(), "the pause stays")
+        self.check_clean()
     # A micro-controller whose firmware can not ask the board while it
     # polls the head (one that was flashed before): the sensors are
     # what they were when klippy started
@@ -360,15 +435,16 @@ class Tests(run_bed_test.Tests):
               and "what they saw when klippy started" in out,
               "reports with an old firmware: %s" % (out,))
         self.check_clean()
-        print("     a runout paused the print after %.1fs, a join took"
-              " %.0fs; a board that does not answer kept the head waiting"
-              " for up to %.1fms, and was asked at most %d times in a probe"
-              % (self.runout_time, self.join_time, self.idle_gap * 1000.,
-                 self.probe_requests))
+        print("     a runout paused the print after %.1fs (one that a host"
+              " streams: %.1fs), a join took %.0fs; a board that does not"
+              " answer kept the head waiting for up to %.1fms, and was"
+              " asked at most %d times in a probe"
+              % (self.runout_time, self.stream_runout_time, self.join_time,
+                 self.idle_gap * 1000., self.probe_requests))
     def get_tests(self):
         return [self.test_startup, self.test_calibrate, self.test_removal,
                 self.test_probing, self.test_runout, self.test_join,
-                self.test_old_firmware]
+                self.test_streamed, self.test_old_firmware]
     def get_setup_tests(self):
         return [self.test_startup, self.test_calibrate]
 

@@ -930,7 +930,10 @@ so within a second):
   no filament is paused again.
 
 The sensor of a tool that waits in its dock stops nothing. The print is paused when that tool
-is picked and still has no filament.
+is picked and still has no filament. A print is a file that the printer prints from its
+virtual SD card, or one that a host prints by sending its g-code line by line (the host is told
+to stop: `action:paused`); g-code that a user types is none, and a tool without filament can be
+moved about.
 
 ### Configuration
 
@@ -1793,7 +1796,8 @@ Everything below runs without a printer. See `coreone/test/indx/README.md`.
   that does not answer, the head waits for its turn everywhere but in a probing move; a runout
   of the tool that prints pauses the print, again after a `RESUME` without filament, and not
   for another tool or without a print; with a joined spool the other tool takes over and the
-  print ends; a sensor that is switched off stops nothing; and with the requests through the
+  print ends; a sensor that is switched off stops nothing; a host that streams a print is told
+  to stop, and moves that are typed are not paused; and with the requests through the
   micro-controller switched off (a firmware from before them) the sensors are those of the
   start.
 - `prusa_sweep_xcheck` — the analysis of a sweep and the sequence of sweeps against **Prusa's own

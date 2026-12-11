@@ -441,6 +441,9 @@ class IndxToolchanger:
         idle_timeout = self.printer.lookup_object('idle_timeout', None)
         return (streamed and idle_timeout is not None
                 and idle_timeout.get_status(eventtime)['state'] == "Printing")
+    # For other sections, as the filament sensors
+    def is_printing(self):
+        return self._is_printing(self.streamed)
     def _lost_tool_event(self, eventtime):
         self.streamed = self._check_stream()
         if (self.busy or not self.get_held_tool()[0]
