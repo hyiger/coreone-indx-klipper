@@ -263,8 +263,23 @@ class IndxFilamentSensors:
         try:
             # Between two commands of the print
             self.gcode.run_script(script + "\nM400")
+            return
         except Exception:
             logging.exception("%s: runout script", self.name)
+        # A join (or a script) that failed must not leave the print going
+        # on without filament
+        if (script == "PAUSE" or not self.runout_pause
+            or self.printer.is_shutdown()):
+            return
+        self.gcode.respond_info(
+            "What was to be done about it failed (see the log): the print"
+            " is paused")
+        try:
+            self.printer.lookup_object('pause_resume').send_pause_command()
+            self.gcode.run_script("PAUSE\nM400")
+        except Exception:
+            logging.exception("%s: pause after a failed runout script",
+                              self.name)
     def describe(self, sensor):
         text = {"has_filament": "filament detected",
                 "no_filament": "filament not detected",

@@ -925,7 +925,7 @@ When the filament of **the tool in the head** runs out during a print (two readi
 so within a second):
 
 - if a spool is [joined](#tool-mapping-and-spool-join) to that tool (`M864 J`), the print goes
-  on with it (`INDX_SPOOL_JOIN`);
+  on with it (`INDX_SPOOL_JOIN`), and is paused if that join fails;
 - otherwise the print is paused (`PAUSE`). A print that is resumed while the sensor still sees
   no filament is paused again.
 

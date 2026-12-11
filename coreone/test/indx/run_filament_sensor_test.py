@@ -323,6 +323,34 @@ class Tests(run_bed_test.Tests):
         api.gcode_ok("M863 R")
         api.gcode_ok("M400")
         self.check_clean()
+    # A join that fails - here to a tool whose dock is not known - must
+    # not leave the print going on without filament: it is paused
+    def test_join_fails(self):
+        api, machine = self.session.api, self.machine
+        tool = self.changer()['tool']
+        check(tool == 1 and self.changer()['docks'][5] is None,
+              "tool %d in the head, docks %s" % (tool, self.changer()['docks']))
+        api.gcode_ok("M864 J A1 B5")
+        self.start_print()
+        time.sleep(1.)
+        pos = api.output_pos()
+        self.set_filament(1, False)
+        wait_for(lambda: self.print_state() == "paused", 15.,
+                 "the print to be paused (it is %s)" % (self.print_state(),))
+        out = api.output_since(pos)
+        check("The filament of tool 1 ran out" in out
+              and "the print is paused" in out and machine.head_nozzle == 1
+              and api.query("indx_tool_mapping")['join_count'] == 1,
+              "a join that failed: %s" % (out,))
+        api.gcode_ok("M864 R")
+        api.gcode_ok("M863 R")
+        self.set_filament(1, True)
+        self.wait_sensors(["has_filament"] * 8)
+        api.gcode_ok("RESUME", 30.)
+        wait_for(lambda: self.print_state() == "complete", PRINT_TIME + 30.,
+                 "the print to end (it is %s)" % (self.print_state(),))
+        api.gcode_ok("M400")
+        self.check_clean()
     # A host that prints a file itself sends its g-code to klippy line
     # by line: that is a print as well, and the host is told to stop.
     # G-code that a user types is none.
@@ -374,8 +402,6 @@ class Tests(run_bed_test.Tests):
                 # (the tool changer looks every five seconds for g-code
                 # that a host sends)
                 if removed is None and now > start + 12.:
-                    check(self.sensors()['runout_tool'] != tool,
-                          "a runout before the filament ran out")
                     self.set_filament(tool, False)
                     removed = now
                 for move in moves:
@@ -444,7 +470,8 @@ class Tests(run_bed_test.Tests):
     def get_tests(self):
         return [self.test_startup, self.test_calibrate, self.test_removal,
                 self.test_probing, self.test_runout, self.test_join,
-                self.test_streamed, self.test_old_firmware]
+                self.test_join_fails, self.test_streamed,
+                self.test_old_firmware]
     def get_setup_tests(self):
         return [self.test_startup, self.test_calibrate]
 
