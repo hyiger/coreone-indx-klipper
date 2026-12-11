@@ -42,8 +42,8 @@ They are Prusa's, step for step, with these differences:
 
 - **Left out**, because only Prusa's firmware has them: the checks of printer, firmware and
   nozzles (`M862.x`, `M115 U`), the print area (`M555`: the mesh gets its area as parameters),
-  stuck filament detection (`M591`), the chamber (`M141`, `M191`), the fan of the docks
-  (`M106 P6`), the driver mode of the extruder (`M569`), `G29 G`, and `M574`.
+  stuck filament detection (`M591`), the chamber (`M141`, `M191`), the driver mode of the
+  extruder (`M569`), `G29 G`, and `M574`.
 - **The tool offsets are not measured** at the start of a print (`G427`). The sensor for that
   can not be reached while the extension board runs Prusa's firmware; the offsets are the ones
   of the printer configuration.
@@ -65,7 +65,14 @@ Kept as they are, and so needed in the printer configuration: `T<n>` and `P0` wi
 `D`, `G27 W3` (to the dock, with the filament pulled back on the way), `G12` and `G750`
 (`[indx_nozzle_cleaner]`), `M109` with `R` and `C`, and from `[indx_gcode]` `M906 P` (the current
 of the extruder for a purge), `M201` and `M204` (above) and `M572` (pressure advance, which
-Prusa's filament profiles set as well, next to an `M573` that is ignored).
+Prusa's filament profiles set as well, next to an `M573` that is ignored) and `M106 P6` (the
+fan of the docks).
+
+**The fan of the docks** is run by the layer g-code, as in Prusa's profile: for a print with
+more than one tool, at full speed from the second layer if PLA, PVA, BVOH, PVB or a flexible
+filament is in it, else at `S100` from the fourth layer if PETG, CPE or PCTG is; not for a print
+with one tool, and not for other materials. The end g-code turns it off. Without `[indx_gcode]`
+Klipper takes `M106 P6` for the print fan.
 
 ## What the printer configuration needs
 
@@ -81,6 +88,8 @@ max_extrude_only_distance: 100
 [gcode_arcs]            # Prusa's print profiles have "arc fitting" on: G2 and G3
 resolution: 0.1
 [indx_gcode]
+[fan_generic dock_fan]  # the fan of the docks, see "Printing from PrusaSlicer" in INDX.md
+pin: PE11
 [virtual_sdcard]
 path: ...
 [pause_resume]

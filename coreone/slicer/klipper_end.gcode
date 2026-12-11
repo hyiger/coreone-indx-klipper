@@ -12,6 +12,7 @@
 
 M140 S0 ; turn off heatbed
 M107 ; turn off fan
+M106 P6 S0 ; turn off dock fan
 
 P0 S1 ; park tool
 

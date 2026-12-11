@@ -2,6 +2,7 @@
 global retract_toolchange = 8;
 global tool_init = (0,0,0,0,0,0,0,0);
 global used_tools = 0 ;
+global low_temp_types = "PLA|PVA|BVOH|FLEX|TPU|TPE|PVB";
 }
 
 ; number of used tools
