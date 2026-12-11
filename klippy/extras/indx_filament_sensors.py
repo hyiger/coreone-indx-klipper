@@ -240,12 +240,29 @@ class IndxFilamentSensors:
         sensor = self.sensors[tool]
         if sensor.state != "no_filament" or not sensor.enabled:
             return
+        changer = self.printer.lookup_object('indx_toolchanger', None)
+        if changer is not None and changer.busy:
+            # (a tool change is under way: the tool is looked at again
+            # once it is clear which one prints)
+            return
         self.handled.add(tool)
-        self.runout_tool = tool
-        logging.info("%s: the filament of tool %d ran out", self.name, tool)
         self.reactor.register_callback(lambda e: self._runout(tool))
     def _runout(self, tool):
+        # Between two commands of the print
+        with self.gcode.get_mutex():
+            self._handle_runout(tool)
+    def _handle_runout(self, tool):
+        # What was seen may be over by now: this had to wait for the
+        # command that was running, which may have been a tool change
+        sensor = self.sensors[tool]
+        if (self._tool_in_head() != tool or sensor.state != "no_filament"
+            or not sensor.enabled or self._print_state() != "printing"):
+            self.handled.discard(tool)
+            return
+        self.runout_tool = tool
+        logging.info("%s: the filament of tool %d ran out", self.name, tool)
         script = "PAUSE"
+        pause_resume = self.printer.lookup_object('pause_resume', None)
         mapping = self.printer.lookup_object('indx_tool_mapping', None)
         if self.runout_gcode is not None:
             context = self.runout_gcode.create_template_context()
@@ -255,14 +272,12 @@ class IndxFilamentSensors:
               and mapping.joins.get_spool_2(tool) is not None):
             script = "INDX_SPOOL_JOIN"
         elif self.runout_pause:
-            # (a pause from an event has to stop the file right away)
-            self.printer.lookup_object('pause_resume').send_pause_command()
+            pause_resume.send_pause_command()
         else:
             script = ""
         self.gcode.respond_info("The filament of tool %d ran out" % (tool,))
         try:
-            # Between two commands of the print
-            self.gcode.run_script(script + "\nM400")
+            self.gcode.run_script_from_command(script + "\nM400")
             return
         except Exception:
             logging.exception("%s: runout script", self.name)
@@ -275,8 +290,8 @@ class IndxFilamentSensors:
             "What was to be done about it failed (see the log): the print"
             " is paused")
         try:
-            self.printer.lookup_object('pause_resume').send_pause_command()
-            self.gcode.run_script("PAUSE\nM400")
+            pause_resume.send_pause_command()
+            self.gcode.run_script_from_command("PAUSE\nM400")
         except Exception:
             logging.exception("%s: pause after a failed runout script",
                               self.name)

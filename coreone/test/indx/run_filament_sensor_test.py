@@ -12,7 +12,7 @@
 #   run_filament_sensor_test.py --mcu out/klipper.elf --gpio-sim gpio_sim.so
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import os, select, sys, time, tty
+import os, select, sys, threading, time, tty
 
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TEST_DIR)
@@ -351,6 +351,43 @@ class Tests(run_bed_test.Tests):
                  "the print to end (it is %s)" % (self.print_state(),))
         api.gcode_ok("M400")
         self.check_clean()
+    # A filament that runs out while its tool is put away is not the
+    # filament of the tool that prints next: nothing is joined to that
+    # one, and nothing is paused
+    def test_change(self):
+        api, machine = self.session.api, self.machine
+        check(self.changer()['tool'] == 1, "tool 1 is not in the head")
+        api.gcode_ok("M864 J A1 B2")
+        api.gcode_ok("M864 J A0 B3")
+        joins = api.query("indx_tool_mapping")['join_count']
+        self.start_print()
+        time.sleep(1.)
+        errors = []
+        thread = threading.Thread(
+            target=lambda: errors.append(api.gcode("T0", 90.)))
+        thread.start()
+        wait_for(lambda: self.changer()['busy'], 20.,
+                 "the tool change to start")
+        self.set_filament(1, False)
+        thread.join()
+        check(errors == [None], "the tool change: %s" % (errors,))
+        time.sleep(3.)
+        status = api.query("indx_tool_mapping")
+        check(machine.head_nozzle == 0 and status['join_count'] == joins
+              and not status['enabled']
+              and self.print_state() == "printing"
+              and not api.query("pause_resume")['is_paused'],
+              "after a runout during a tool change: nozzle %s, print %s,"
+              " mapping %s" % (machine.head_nozzle, self.print_state(),
+                               status))
+        self.set_filament(1, True)
+        self.wait_sensors(["has_filament"] * 8)
+        api.gcode_ok("M864 R")
+        api.gcode_ok("M863 R")
+        wait_for(lambda: self.print_state() == "complete", PRINT_TIME + 30.,
+                 "the print to end (it is %s)" % (self.print_state(),))
+        api.gcode_ok("M400")
+        self.check_clean()
     # A host that prints a file itself sends its g-code to klippy line
     # by line: that is a print as well, and the host is told to stop.
     # G-code that a user types is none.
@@ -470,7 +507,7 @@ class Tests(run_bed_test.Tests):
     def get_tests(self):
         return [self.test_startup, self.test_calibrate, self.test_removal,
                 self.test_probing, self.test_runout, self.test_join,
-                self.test_join_fails, self.test_streamed,
+                self.test_join_fails, self.test_change, self.test_streamed,
                 self.test_old_firmware]
     def get_setup_tests(self):
         return [self.test_startup, self.test_calibrate]
