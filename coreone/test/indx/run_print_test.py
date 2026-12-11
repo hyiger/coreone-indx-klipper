@@ -135,6 +135,8 @@ class Tests(run_filament_test.Tests):
             last = now
     def print_state(self):
         return self.session.api.query("print_stats")['state']
+    def dock_fan(self):
+        return self.session.api.query("fan_generic dock_fan")['speed']
 
     def test_startup(self):
         api, machine = self.session.api, self.machine
@@ -159,8 +161,11 @@ class Tests(run_filament_test.Tests):
         start = time.monotonic()
         pos = api.output_pos()
         api.gcode_ok("SDCARD_PRINT_FILE FILENAME=%s" % (PRINT_FILE,), 30.)
-        wait_for(lambda: self.print_state() != "printing", 1200.,
-                 "the print to end")
+        dock_fan = []
+        def ended():
+            dock_fan.append(self.dock_fan())
+            return self.print_state() != "printing"
+        wait_for(ended, 1200., "the print to end")
         self.print_time = time.monotonic() - start
         out = api.output_since(pos)
         check(self.print_state() == "complete" and "!!" not in out,
@@ -230,6 +235,13 @@ class Tests(run_filament_test.Tests):
               % (sim.target, api.query("heater_bed")['target'],
                  status['targets']))
         check(not machine.motors_enabled(), "the motors are on")
+        # Two tools with PLA: the fan of the docks ran (from the second
+        # layer on), and the end of the file turned it off
+        check(dock_fan[0] == 0. and max(dock_fan) == 1.
+              and self.dock_fan() == 0.,
+              "the fan of the docks was at %s at the start of the print, at"
+              " up to %s in it and is at %s now"
+              % (dock_fan[0], max(dock_fan), self.dock_fan()))
         self.max_blob = max([machine.get_filament(tool).blob
                              for tool in PRINT_TOOLS])
         print("     the print took %.0fs: %s printed, %.1fmm purged, %d tool"
@@ -237,8 +249,35 @@ class Tests(run_filament_test.Tests):
                             ", ".join(["%.1fmm" % (machine.printed[t],)
                                        for t in PRINT_TOOLS]),
                             machine.bin_fill, changes))
+    # A file that leaves the fan of the docks on: it is turned off when
+    # the print is over, as Prusa's firmware does it - not while the
+    # print is paused, and also when it is cancelled then
+    def test_dock_fan(self):
+        api = self.session.api
+        for name, lines in (("fan.gcode", 10), ("fan_long.gcode", 600)):
+            with open(os.path.join(self.gcode_dir, name), "w") as f:
+                f.write("M106 P6 S255\n" + "G4 P200\n" * lines)
+        api.gcode_ok("SDCARD_PRINT_FILE FILENAME=fan.gcode", 30.)
+        wait_for(lambda: self.dock_fan() == 1., 10., "the fan of the docks")
+        wait_for(lambda: self.print_state() == "complete", 30.,
+                 "the print to end")
+        wait_for(lambda: self.dock_fan() == 0., 5.,
+                 "the fan of the docks to stop after the print")
+        api.gcode_ok("SDCARD_PRINT_FILE FILENAME=fan_long.gcode", 30.)
+        wait_for(lambda: self.dock_fan() == 1., 10., "the fan of the docks")
+        api.gcode_ok("PAUSE", 30.)
+        check(self.print_state() == "paused", "the print is '%s' after"
+              " PAUSE" % (self.print_state(),))
+        time.sleep(3.)
+        check(self.dock_fan() == 1., "the fan of the docks is at %s while"
+              " the print is paused" % (self.dock_fan(),))
+        api.gcode_ok("SDCARD_RESET_FILE", 30.)
+        wait_for(lambda: self.dock_fan() == 0., 5.,
+                 "the fan of the docks to stop after SDCARD_RESET_FILE")
+        api.gcode_ok("CLEAR_PAUSE")
+        self.check_clean()
     def get_tests(self):
-        return [self.test_startup, self.test_print]
+        return [self.test_startup, self.test_print, self.test_dock_fan]
     def run(self):
         try:
             return run_filament_test.Tests.run(self)
