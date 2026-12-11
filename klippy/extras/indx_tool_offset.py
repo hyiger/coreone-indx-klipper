@@ -35,7 +35,10 @@ class IndxToolOffset:
         self.gcode = printer.lookup_object('gcode')
         self.name = config.get_name()
         self.changer = printer.load_object(config, 'indx_toolchanger')
-        self.sensor = printer.load_object(config, 'tool_offset_sensor')
+        # (without the sensor only Z is measured: XY=0)
+        self.sensor = None
+        if config.has_section('tool_offset_sensor'):
+            self.sensor = printer.load_object(config, 'tool_offset_sensor')
         # Where the sensor is: the coil, and the height of its top
         self.nominal_sensor_position = tuple(config.getfloatlist(
             'sensor_position', (257., 9.), count=2))
@@ -450,6 +453,9 @@ class IndxToolOffset:
                 expected = z0 + (z1 - z0) * (x - x0) / (x1 - x0)
                 z = expected - measured
         seed = state['previous'][tool][:2]
+        if not state['measure_xy']:
+            # X and Y stay what they were
+            return seed[0], seed[1], z
         x, y = self._measure_xy(seed)
         return x, y, z
 
@@ -461,7 +467,11 @@ class IndxToolOffset:
         results = {}
         for step, tool in enumerate(tools):
             # While it is measured, a nozzle is where the tool head is
-            changer.set_tool_offset(tool, (0., 0., 0.), save=False)
+            # (in X and Y only if those are measured)
+            start = (0., 0., 0.)
+            if not state['measure_xy']:
+                start = tuple(state['previous'][tool][:2]) + (0.,)
+            changer.set_tool_offset(tool, start, save=False)
             changer._change_tool(tool, xy_return=False)
             now = self.reactor.monotonic()
             target = changer.heater.get_temp(now)[1]
@@ -485,22 +495,28 @@ class IndxToolOffset:
                 if not self.printer.is_shutdown():
                     self.printer.lookup_object('heaters').set_temperature(
                         changer.heater, target)
-            self.gcode.respond_info(
-                "Tool %d: x=%.3f y=%.3f%s" % (
-                    (tool,) + results[tool][:2]
-                    + ("" if results[tool][2] is None
-                       else " z=%.3f" % (results[tool][2],),)))
+            if state['measure_xy']:
+                self.gcode.respond_info(
+                    "Tool %d: x=%.3f y=%.3f%s" % (
+                        (tool,) + results[tool][:2]
+                        + ("" if results[tool][2] is None
+                           else " z=%.3f" % (results[tool][2],),)))
+            else:
+                self.gcode.respond_info("Tool %d: z=%.3f"
+                                        % (tool, results[tool][2]))
         return results
     # Check what a pass found. Returns None if it is fine, else what
     # is wrong with it.
-    def _check_pass(self, results, measure_z):
+    def _check_pass(self, results, measure_z, measure_xy=True):
         tools = sorted(results)
         if len(tools) < 2:
             return None
         def spread(tool_list, axis):
             values = [results[t][axis] for t in tool_list]
             return max(values) - min(values)
-        xy_spread = max(spread(tools, 0), spread(tools, 1))
+        xy_spread = 0.
+        if measure_xy:
+            xy_spread = max(spread(tools, 0), spread(tools, 1))
         if xy_spread > self.max_xy_spread:
             msg = ("The nozzles are %.2fmm apart (at most %.2fmm)"
                    % (xy_spread, self.max_xy_spread))
@@ -513,7 +529,8 @@ class IndxToolOffset:
             return msg + ". Check that the nozzles are clean and seated."
         average = [sum([results[t][axis] for t in tools]) / len(tools)
                    for axis in range(2)]
-        if max([abs(a) for a in average]) > self.sensor_position_error:
+        if (measure_xy
+            and max([abs(a) for a in average]) > self.sensor_position_error):
             return ("The tool offset sensor is %.2f, %.2fmm from where it is"
                     " expected (at most %.2fmm)"
                     % (-average[0], -average[1], self.sensor_position_error))
@@ -527,7 +544,7 @@ class IndxToolOffset:
         tools = sorted(results)
         previous = state['previous']
         shift = [0., 0.]
-        if len(tools) >= 2:
+        if len(tools) >= 2 and state['measure_xy']:
             average = [sum([results[t][axis] for t in tools]) / len(tools)
                        for axis in range(2)]
             if max([abs(a) for a in average]) > self.sensor_position_update:
@@ -553,10 +570,19 @@ class IndxToolOffset:
             elif not shift[0] and not shift[1]:
                 continue
             changer.set_tool_offset(tool, (x - shift[0], y - shift[1], z))
-    def _calibrate(self, tools, measure_z, jitter, samples, clean=None):
+    def _calibrate(self, tools, measure_z, jitter, samples, clean=None,
+                   measure_xy=True):
         changer = self.changer
         if self.running:
             raise self._error("A tool offset calibration is running")
+        if measure_xy and self.sensor is None:
+            raise self._error(
+                "There is no [tool_offset_sensor] to measure X and Y with"
+                " (INDX_TOOL_OFFSET_CALIBRATE XY=0 measures Z alone)")
+        if not measure_xy and (not measure_z or len(tools) < 2):
+            raise self._error(
+                "Without X and Y there is only Z to measure, which is the"
+                " difference between two or more tools")
         cleaner = self.printer.lookup_object('indx_nozzle_cleaner', None)
         if clean is None:
             clean = cleaner is not None and cleaner.clean_before_measuring
@@ -569,19 +595,20 @@ class IndxToolOffset:
         if 'z' not in changer._homed_axes():
             raise self._error("Must home Z first")
         changer._ensure_xy_homed()
-        if self.printer.get_start_args().get('debugoutput') is None:
+        if (measure_xy
+            and self.printer.get_start_args().get('debugoutput') is None):
             self.sensor.wait_ready()
         if len(tools) < 2:
             measure_z = False
         state = {'tools': tools, 'measure_z': measure_z, 'jitter': jitter,
                  'samples': samples, 'previous': list(changer.offsets),
-                 'clean': bool(clean)}
+                 'clean': bool(clean), 'measure_xy': measure_xy}
         original_tool = changer.tool
         self.running = True
         try:
             for attempt in range(1 + self.pass_retries):
                 results = self._run_pass(state)
-                problem = self._check_pass(results, measure_z)
+                problem = self._check_pass(results, measure_z, measure_xy)
                 if problem is None:
                     break
                 if attempt >= self.pass_retries:
@@ -651,8 +678,11 @@ class IndxToolOffset:
                                 maxval=5.)
         samples = gcmd.get_int('SAMPLES', self.probe_samples, minval=1)
         clean = gcmd.get_int('CLEAN', None, minval=0, maxval=1)
+        # X and Y take the sensor; Z alone is measured without it
+        measure_xy = bool(gcmd.get_int('XY', int(self.sensor is not None),
+                                       minval=0, maxval=1))
         self._set_dump(gcmd)
-        self._calibrate(tools, measure_z, jitter, samples, clean)
+        self._calibrate(tools, measure_z, jitter, samples, clean, measure_xy)
     cmd_G427_help = "Measure the nozzle offsets of the INDX tools"
     def cmd_G427(self, gcmd):
         # As in Prusa's firmware: R - move each Z probe by up to this
@@ -671,6 +701,8 @@ class IndxToolOffset:
         changer._check_usable()
         if not changer.get_held_tool()[0]:
             raise gcmd.error("There is no nozzle in the INDX head")
+        if self.sensor is None:
+            raise gcmd.error("There is no [tool_offset_sensor]")
         homed_axes = changer._homed_axes()
         if [a for a in "xyz" if a not in homed_axes]:
             raise gcmd.error("Must home first")

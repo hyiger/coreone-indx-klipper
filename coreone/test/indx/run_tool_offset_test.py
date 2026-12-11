@@ -810,11 +810,53 @@ class Tests(run_toolchanger_test.Tests):
         self.wait_sensor("ready")
         self.check_clean()
 
+    # Z alone is measured without the sensor (XY=0): for a printer whose
+    # sensor is not in reach.  X and Y stay what they were.
+    def test_z_only(self):
+        api, sensor = self.session.api, self.sensor
+        before = self.changer()['offsets']
+        position = self.offset_status()['sensor_position']
+        api.gcode_ok("SET_INDX_TOOL_OFFSET TOOL=1 Z=%.3f"
+                     % (before[1][2] + 0.31,))
+        api.gcode_ok("SET_INDX_TOOL_OFFSET TOOL=2 Z=%.3f"
+                     % (before[2][2] - 0.27,))
+        self.gcode_error("INDX_TOOL_OFFSET_CALIBRATE TOOLS=1 XY=0",
+                         "two or more tools")
+        self.gcode_error("INDX_TOOL_OFFSET_CALIBRATE TOOLS=0,1 XY=0 Z=0",
+                         "only Z to measure")
+        sensor.silent = True
+        try:
+            err, out = self.run_probing(lambda: self.run_script(
+                "INDX_TOOL_OFFSET_CALIBRATE TOOLS=0,1,2 XY=0 CLEAN=0", 600.))
+        finally:
+            sensor.silent = False
+        check(err is None, "calibration of Z alone failed: %s\n%s"
+              % (err, out))
+        check("Tool 1: z=" in out and "x=" not in out.split("Tool offsets:")[0],
+              "what was measured: %s" % (out,))
+        offsets = self.changer()['offsets']
+        true = self.true_offsets()[0]
+        for tool in TOOLS:
+            check(offsets[tool][:2] == before[tool][:2],
+                  "tool %d: X and Y went from %s to %s"
+                  % (tool, before[tool][:2], offsets[tool][:2]))
+            z = offsets[tool][2] - offsets[0][2]
+            check(abs(z - (true[tool][2] - true[0][2])) < Z_TOLERANCE,
+                  "tool %d: Z offset %.3f, the nozzle is at %.3f"
+                  % (tool, z, true[tool][2] - true[0][2]))
+        check(self.offset_status()['sensor_position'] == position
+              and offsets[0][2] == before[0][2],
+              "the sensor went from %s to %s, the Z of the first tool from"
+              " %s to %s" % (position, self.offset_status()['sensor_position'],
+                             before[0][2], offsets[0][2]))
+        self.wait_sensor("ready")
+        self.check_clean()
+
     def get_tests(self):
         return [self.test_sensor, self.test_homing, self.test_telemetry,
                 self.test_measure,
                 self.test_calibrate, self.test_save, self.test_outlier,
-                self.test_cleaned, self.test_failure]
+                self.test_cleaned, self.test_failure, self.test_z_only]
     def run(self):
         try:
             return run_toolchanger_test.Tests.run(self)
