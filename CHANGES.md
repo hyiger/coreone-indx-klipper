@@ -1358,6 +1358,18 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   currents of the dock calibration and of a pick are the same there; the speeds are not (into a dock
   at 100mm/s, homing at 70mm/s with sensitivity -2 and 1250mm/s2; the first printer runs 20, 50,
   0/-1 and 500 for its bring-up). — 2026-12-10
+- **INDX: a lost nozzle also pauses a print that a host streams (host-side, NO reflash).** A lost
+  nozzle paused a print only when `print_stats` said "printing", which only a file of
+  `[virtual_sdcard]` makes it say. A host that prints a file itself (OctoPrint) got the message and
+  a heater that was off, and went on sending moves. `indx_toolchanger.py` now also pauses when
+  g-code arrived at the pseudo-terminal of klippy lately (or runs from there) and the printer is
+  "Printing" for `idle_timeout` - how `filament_switch_sensor.py` tells a print. `PAUSE` then sends
+  that host `action:paused`. G-code of the API alone pauses nothing, on purpose: `PAUSE` without a
+  print leaves `pause_resume` paused, and the next `PAUSE` (of a print, or of its user) then only
+  says "Print already paused". The sessions of the tests give klippy a pseudo-terminal of their own
+  (`-I`, they shared `/tmp/printer`), and the test of the simulated machine loses a nozzle while it
+  moves by g-code of the API (no pause) and by g-code sent to that pseudo-terminal (paused, the
+  host told); the second fails without the fix. — 2026-12-11
 
 ## Printing / SD card
 - **Paused-job SD guard** — loading a new print file over a **paused** job is now refused on both

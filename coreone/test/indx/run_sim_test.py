@@ -137,6 +137,8 @@ class Session:
         self.api_path = os.path.join(workdir, "klippy_api")
         self.log_path = os.path.join(workdir, "klippy.log")
         self.cfg_path = os.path.join(workdir, "printer.cfg")
+        # Where a host would send its g-code (and not to the API)
+        self.gcode_pty = os.path.join(workdir, "gcode_pty")
         self.mcu = self.klippy = self.api = None
     def start_mcu(self):
         if os.path.lexists(self.mcu_serial):
@@ -162,7 +164,8 @@ class Session:
             os.unlink(self.api_path)
         self.klippy = subprocess.Popen(
             [self.args.python, os.path.join(REPO_DIR, "klippy", "klippy.py"),
-             self.cfg_path, "-l", self.log_path, "-a", self.api_path],
+             self.cfg_path, "-l", self.log_path, "-a", self.api_path,
+             "-I", self.gcode_pty],
             stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
         wait_for(lambda: os.path.exists(self.api_path), 10., "klippy api")
         time.sleep(0.1)

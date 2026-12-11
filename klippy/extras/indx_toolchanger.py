@@ -138,6 +138,8 @@ class IndxToolchanger:
         self.busy = False
         self.notice = None
         self.lost_count = 0
+        self.stream_count = 0
+        self.streamed = False
         # What a record of the printer wants to know (see get_status;
         # not "stats", which klippy calls for its log)
         self.counts = {'changes': 0, 'failed_changes': 0, 'park_retries': 0,
@@ -410,7 +412,30 @@ class IndxToolchanger:
     def note_lost_tool(self):
         if self.head.status.get('nozzle_present') == "absent":
             self._handle_lost_tool(self.reactor.monotonic())
+    # Whether g-code arrived at the pseudo-terminal of klippy since this
+    # was last asked, or runs now: that is where a host sends its
+    # g-code that prints a file itself (and not one that has the
+    # printer print it, or that sends what its user types to the API)
+    def _check_stream(self):
+        gcode_io = self.printer.lookup_object('gcode_io', None)
+        last_count = self.stream_count
+        self.stream_count = getattr(gcode_io, 'bytes_read', 0)
+        return (self.stream_count != last_count
+                or getattr(gcode_io, 'is_processing_data', False))
+    # Whether there is a print to pause: a file that the printer prints,
+    # or one of such a host - then as a filament sensor of klippy tells
+    # it, by a printer that is moving
+    def _is_printing(self, streamed):
+        eventtime = self.reactor.monotonic()
+        print_stats = self.printer.lookup_object('print_stats', None)
+        if (print_stats is not None
+            and print_stats.get_status(eventtime)['state'] == "printing"):
+            return True
+        idle_timeout = self.printer.lookup_object('idle_timeout', None)
+        return (streamed and idle_timeout is not None
+                and idle_timeout.get_status(eventtime)['state'] == "Printing")
     def _lost_tool_event(self, eventtime):
+        self.streamed = self._check_stream()
         if (self.busy or not self.get_held_tool()[0]
             or self.head.state != "ready"
             or self.head.status.get('nozzle_present') != "absent"):
@@ -424,6 +449,8 @@ class IndxToolchanger:
         held = self.get_held_tool()
         if self.busy or not held[0]:
             return
+        # (before the wait below, which may be for that g-code)
+        streamed = self._check_stream() or self.streamed
         # Stop heating at once - the rest has to wait for the g-code
         # that is running
         self.heater.set_temp(0.)
@@ -445,10 +472,8 @@ class IndxToolchanger:
             self.notice = "The head lost its nozzle"
             if held[1] is not None:
                 self.notice = "The head lost the nozzle of T%d" % (held[1],)
-            print_stats = self.printer.lookup_object('print_stats', None)
             pause_resume = self.printer.lookup_object('pause_resume', None)
-            if (pause_resume is not None and print_stats is not None
-                and print_stats.get_status(eventtime)['state'] == "printing"):
+            if pause_resume is not None and self._is_printing(streamed):
                 try:
                     # (the mutex of g-code is held here)
                     self.gcode.run_script_from_command("PAUSE")

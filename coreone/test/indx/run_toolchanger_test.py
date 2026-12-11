@@ -8,8 +8,8 @@
 #   run_toolchanger_test.py --mcu out/klipper.elf --gpio-sim gpio_sim.so
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import argparse, json, math, os, re, subprocess, sys, tempfile, threading
-import time
+import argparse, json, math, os, re, select, subprocess, sys, tempfile
+import threading, time, tty
 
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TEST_DIR)
@@ -1242,6 +1242,63 @@ class Tests:
         check(print_state() == "cancelled", "print %s" % (print_state(),))
         self.gcode_error("M104 S200", "no nozzle")
         check(self.stored_state()['tool'] is None, "stored state")
+        # ... while the printer is moved by g-code of the API (as a
+        # user types it): nothing is paused.  (A pause that no print
+        # ends would have the next one "already paused".)
+        paused = lambda: api.query("pause_resume")['is_paused']
+        def lose_nozzle(send, done, what):
+            machine.set_dock_nozzle(1, 1)
+            api.gcode_ok("T1", 60.)
+            machine.remove_nozzle()
+            deadline = time.monotonic() + 30.
+            while not done():
+                check(time.monotonic() < deadline, what)
+                send("G1 X100 Y100 F1200")
+                send("G1 X120 Y100 F1200")
+        check(not paused(), "paused before")
+        lose_nozzle(api.gcode_ok, lambda: self.changer()['tool'] == -1,
+                    "the lost nozzle was not noticed")
+        self.wait_idle()
+        check(not paused(), "a move by hand was paused")
+        # ... and while a host prints a file itself, which sends its
+        # g-code to the pseudo-terminal of klippy: it is told to stop
+        fd = os.open(self.session.gcode_pty,
+                     os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+        try:
+            tty.setraw(fd)
+            def read_stream(timeout):
+                if not select.select([fd], [], [], timeout)[0]:
+                    return ""
+                try:
+                    return os.read(fd, 4096).decode(errors="replace")
+                except BlockingIOError:
+                    return ""
+            # (what klippy wrote there before)
+            while read_stream(0.):
+                pass
+            def send_stream(line):
+                os.write(fd, (line + "\n").encode())
+                # A host waits for the "ok" of a line
+                answer, deadline = "", time.monotonic() + 10.
+                while "ok" not in answer.split("\n"):
+                    check(time.monotonic() < deadline,
+                          "no ok for '%s'" % (line,))
+                    answer += read_stream(0.1)
+            pos = api.output_pos()
+            lose_nozzle(send_stream, paused, "the host was not told to stop")
+            check(self.changer()['tool'] == -1, "the tool state")
+            out = api.output_since(pos)
+            check("lost its nozzle" in out and "action:paused" in out,
+                  "the host was not told: %s" % (out,))
+        finally:
+            os.close(fd)
+        api.gcode_ok("CLEAR_PAUSE")
+        check(not paused(), "the pause stays")
+        self.wait_idle()
+        self.gcode_error("M104 S200", "no nozzle")
+        # (g-code is taken for that of such a host for two more looks
+        # for a lost nozzle, which are five seconds apart)
+        time.sleep(11.)
 
     def test_runaway(self):
         api, machine, sim = self.session.api, self.machine, self.sim

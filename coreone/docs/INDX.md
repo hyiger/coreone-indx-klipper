@@ -312,8 +312,13 @@ longer homed (the motors lost steps). If nothing stops it, the nozzle is taken f
 dock and parked there. With all other docks occupied, only the right dock can be free.
 
 While a tool is selected the head is checked every five seconds; a nozzle that is gone for two
-checks in a row turns the heater off, clears the tool and pauses a running print (a print from
-a file of `[virtual_sdcard]`, with `[pause_resume]` configured). An `M109` that waits for that
+checks in a row turns the heater off, clears the tool and pauses a running print (with
+`[pause_resume]` configured). A print is a file that the printer prints (`[virtual_sdcard]`), or
+one that a host prints itself by sending its g-code to the pseudo-terminal of Klipper (OctoPrint):
+that host is told to stop (`action:paused`). Such a host is taken to print while its g-code moves
+the printer, which is how a filament sensor of Klipper takes it. G-code of the API that is no print
+(typed in Mainsail or Fluidd, a macro of a screen) pauses nothing: a pause that no print ends would
+leave the next one "already paused". An `M109` that waits for that
 nozzle ends, so that the print can be paused; the nozzle cleaner and the tool offset calibration
 end with an error when the heater is turned off while they heat the nozzle.
 
