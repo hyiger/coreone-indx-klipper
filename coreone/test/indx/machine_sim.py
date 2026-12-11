@@ -109,11 +109,48 @@ BIN_WALL_Y = (CLEANER_ORIGIN[1] - 8., CLEANER_ORIGIN[1] + 95.)
 BIN_PURGE_Y = (CLEANER_ORIGIN[1] + 70., CLEANER_ORIGIN[1] + 96.)
 BRUSH_X = (CLEANER_ORIGIN[0] - 9.5, CLEANER_ORIGIN[0] + 1.)
 BRUSH_Y = CLEANER_ORIGIN[1] + 108.
+# Filament in a nozzle, for a test that puts some in (set_filament).
+# Of what is pushed out of a nozzle, this share stays hanging on it, up
+# to BLOB_MAX (mm of filament).  A nozzle that is hot enough for its
+# filament to flow oozes (mm of filament per second) unless the
+# filament is pulled back by OOZE_STOP.  One pass over the brush takes
+# WIPE_SHARE of a blob that is soft off, and nothing of one that has
+# set.  A blob that has set makes the nozzle that much longer (mm per
+# mm of filament in it): that is what the bed is probed with then.
+FILAMENT_EPSILON = 1e-6
+BLOB_SHARE = 0.02
+BLOB_MAX = 1.5
+OOZE_RATE = 0.02
+OOZE_STOP = 0.6
+WIPE_SHARE = 0.5
+BLOB_HEIGHT = 0.5
+# How far filament may be pushed against a nozzle that is too cold for
+# it, and how far over the bed - or over what was printed there before,
+# by the millimeter of the bed - a nozzle that extrudes is still
+# printing.  Anything further up is extruded into the air.
+COLD_PUSH = 0.5
+PRINT_GAP = 0.6
+# Up to this far over the bare bed it is the first layer of a print (a
+# later layer gets to bare bed too, at the edge of what is below it)
+FIRST_LAYER_MAX = 0.35
 # Travel of the lock: open at zero
 LOCK_RANGE = 12.
 LOCK_SLACK = 0.5
 # Extrusion that a fresh lock needs before it holds against a retraction
 TIGHT_DISTANCE = 1.2
+
+# The filament in one nozzle
+class SimFilament:
+    def __init__(self, melt_temp, soft_temp):
+        # It flows above the one, and a blob of it is soft above the other
+        self.melt_temp = melt_temp
+        self.soft_temp = soft_temp
+        # How far it is pulled back from the tip of the nozzle, and what
+        # hangs on that tip (mm of filament)
+        self.retracted = 0.
+        self.blob = 0.
+        self.cold_push = 0.
+        self.cold_reported = self.spill_reported = False
 
 class MachineSim:
     def __init__(self, state_path, head_sim, dock_errors, start=(120., 100.)):
@@ -157,6 +194,19 @@ class MachineSim:
         self.tight_need = 0.
         self.stuck = False
         self.pushed = False
+        # Filament by nozzle (see set_filament), what went into the
+        # waste bin and what went somewhere else (mm of filament)
+        self.filaments = {}
+        self.filament_time = None
+        self.bin_fill = self.spilled = 0.
+        # What was printed: how high it is by now over each millimeter
+        # of the bed, and by nozzle how much filament went into it, the
+        # box that it is in (x0, y0, x1, y1) and the lowest and highest
+        # that the nozzle was over the bare bed while it printed there
+        self.print_top = {}
+        self.printed = {}
+        self.printed_box = {}
+        self.first_layer = {}
         # The bed (for a test to set): a function of x and y that is
         # added to its height, and where it ends (see BED_SHEET)
         self.bed_shape = None
@@ -209,7 +259,97 @@ class MachineSim:
         if floor is None:
             # (nothing down there)
             return x, y, 1000.
-        return x, y, self.z_position() + oz - floor
+        return x, y, self.z_position() + oz - floor - self.blob_height()
+    # Filament: a nozzle gets some, of a kind that flows above one
+    # temperature and is soft above another
+    def set_filament(self, nozzle, melt_temp=170., soft_temp=120.):
+        with self.lock:
+            self.filaments[nozzle] = SimFilament(melt_temp, soft_temp)
+    def get_filament(self, nozzle=None):
+        if nozzle is None:
+            nozzle = self.head_nozzle
+        return self.filaments.get(nozzle)
+    # How much longer the nozzle in the head is for what has set on it
+    def blob_height(self):
+        filament = self.filaments.get(self.head_nozzle)
+        if filament is None or self.head_sim.temp >= filament.soft_temp:
+            return 0.
+        return filament.blob * BLOB_HEIGHT
+    def _note_printed(self, nozzle, x, y, height, top, out):
+        self.printed[nozzle] = self.printed.get(nozzle, 0.) + out
+        box = self.printed_box.get(nozzle)
+        if box is None:
+            self.printed_box[nozzle] = [x, y, x, y]
+        else:
+            box[0], box[1] = min(box[0], x), min(box[1], y)
+            box[2], box[3] = max(box[2], x), max(box[3], y)
+        if not top and height <= FIRST_LAYER_MAX:
+            span = self.first_layer.get(nozzle)
+            if span is None:
+                self.first_layer[nozzle] = [height, height]
+            else:
+                span[0], span[1] = min(span[0], height), max(span[1], height)
+    # The extruder motor moved filament (not the lock), and time passed
+    def _update_filament(self, delta_e):
+        now = time.monotonic()
+        last, self.filament_time = self.filament_time, now
+        filament = self.filaments.get(self.head_nozzle)
+        if filament is None:
+            return
+        temp = self.head_sim.temp
+        if delta_e < 0.:
+            filament.retracted -= delta_e
+        elif delta_e > 0.:
+            back = min(filament.retracted, delta_e)
+            filament.retracted -= back
+            out = delta_e - back
+            # (the motor makes whole steps, the sums of their lengths
+            # are not as exact)
+            if filament.retracted < FILAMENT_EPSILON:
+                filament.retracted = 0.
+            if out < FILAMENT_EPSILON:
+                out = 0.
+            if out > 0. and temp < filament.melt_temp:
+                filament.cold_push += out
+                if (filament.cold_push > COLD_PUSH
+                    and not filament.cold_reported):
+                    filament.cold_reported = True
+                    self._violation(
+                        "filament was pushed into a nozzle of %.0fC, and"
+                        " flows at %.0fC" % (temp, filament.melt_temp))
+            elif out > 0.:
+                filament.cold_push = 0.
+                filament.cold_reported = False
+                x, y, height = self.nozzle_position()
+                cell = (int(math.floor(x)), int(math.floor(y)))
+                top = self.print_top.get(cell, 0.)
+                if x > BIN_WALL_X and BIN_PURGE_Y[0] <= y <= BIN_PURGE_Y[1]:
+                    self.bin_fill += out
+                elif height - top > PRINT_GAP:
+                    self.spilled += out
+                    if not filament.spill_reported:
+                        filament.spill_reported = True
+                        self._violation(
+                            "filament was extruded at %.1f, %.1f, %.1fmm"
+                            " above what is below: not into the waste bin"
+                            % (x, y, min(height - top, 999.)))
+                else:
+                    self._note_printed(self.head_nozzle, x, y, height, top,
+                                       out)
+                    self.print_top[cell] = max(top, height)
+                    # (what hangs on a nozzle that prints goes into the
+                    # print with what it lays down)
+                    filament.blob = max(0., filament.blob - out)
+                    return
+                # What comes out into the air does not all fall off
+                filament.blob = min(BLOB_MAX,
+                                    filament.blob + out * BLOB_SHARE)
+        # (what oozes while the motor pushes is part of what it pushes)
+        if (last is not None and not delta_e
+            and temp >= filament.melt_temp
+            and filament.retracted < OOZE_STOP):
+            filament.blob = min(BLOB_MAX,
+                                filament.blob + OOZE_RATE * (now - last))
     # Where the Z motor is when a nozzle touches what is below a place:
     # the bed, or the block of the tool offset sensor.  None where
     # there is nothing.
@@ -445,6 +585,11 @@ class MachineSim:
                             " bin")
         if sides[1] != last[1] and BRUSH_X[0] <= x <= BRUSH_X[1]:
             self.brush_strokes += 1
+            # The brush takes off what is soft
+            filament = self.filaments.get(self.head_nozzle)
+            if (filament is not None
+                and self.head_sim.temp >= filament.soft_temp):
+                filament.blob *= 1. - WIPE_SHARE
         if x > BIN_WALL_X and BIN_PURGE_Y[0] <= y <= BIN_PURGE_Y[1]:
             self.purged += delta_e
     def _update(self):
@@ -491,6 +636,8 @@ class MachineSim:
                 self._violation("a closed head was pushed onto the nozzle"
                                 " in dock %d" % (dock,))
         # The extruder motor
+        if not (in_dock and depth <= LOCK_ZONE):
+            self._update_filament(delta_e)
         if in_dock and depth <= LOCK_ZONE:
             self.lock_pos = max(0., min(LOCK_RANGE, self.lock_pos + delta_e))
         elif self.head_nozzle is not None and self.tight_need:
