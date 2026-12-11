@@ -538,6 +538,17 @@ class IndxToolchanger:
         if not self.home_if_needed:
             raise self.printer.command_error("Must home X and Y first")
         self._home_xy()
+    # In front of the last dock the head has the waste bin beside it
+    # and the back of the printer behind it, and a home goes back first.
+    # A head that is left there is homed into that once the motors have
+    # been off or klippy has started anew - an ordinary G28, that knows
+    # nothing of where the head is.  Prusa's firmware steps aside there
+    # before it homes (ensure_tool_homeable); here the head does not
+    # stay there after a tool change.
+    def _leave_last_dock(self):
+        pos = self.toolhead.get_position()
+        self._move(x=pos[0] - LAST_DOCK_HOME_CLEARANCE,
+                   speed=self.travel_speed)
     def _rehome_xy(self, tool):
         # After a failed attempt - the motors may have lost steps
         pos = self.toolhead.get_position()
@@ -747,11 +758,16 @@ class IndxToolchanger:
                     self._move(z=lift_z, speed=self.z_hop_speed)
             if old_tool is not None:
                 self._timed(change, 'park_time', self._park, old_tool)
+            at_dock = old_tool
             if new_tool is not None:
                 self._timed(change, 'pickup_time', self._pickup, new_tool)
+                at_dock = new_tool
                 if xy_return and old_tool is not None:
                     self._move(x=end_pos[0], y=end_pos[1],
                                speed=self.travel_speed)
+                    at_dock = None
+            if at_dock == LAST_DOCK:
+                self._leave_last_dock()
             if z_homed and z_return:
                 self._move(z=end_pos[2], speed=self.z_hop_speed)
             self.toolhead.wait_moves()
@@ -900,6 +916,8 @@ class IndxToolchanger:
             # The nozzle is the one of this dock from now on
             self._set_tool(tool)
             self._park(tool, in_dock=True)
+            if tool == LAST_DOCK:
+                self._leave_last_dock()
             self.toolhead.wait_moves()
         finally:
             self.busy = False

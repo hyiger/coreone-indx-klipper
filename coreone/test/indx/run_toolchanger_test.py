@@ -22,6 +22,9 @@ DOCK_ERRORS = [(0.4, -0.3), (-0.5, 0.6), (1.6, 0.), (0., 0.), (0.2, 0.2),
                (-0.2, -0.4), (0.6, 0.1), (-0.3, 0.2)]
 CALIBRATED_DOCKS = (0, 1, 7)
 SAFE_Y_OFFSET = 28.6
+# How far the head goes from the front of the last dock after a tool
+# change that would leave it there (as in indx_toolchanger.py)
+LAST_DOCK_CLEARANCE = 40.
 
 def near(a, b, tolerance):
     return all([abs(x - y) <= tolerance for x, y in zip(a, b)])
@@ -297,10 +300,13 @@ class Tests:
         wait_for(lambda: sim.target == 180, 1., "the target of tool 1")
         api.gcode_ok("M104 T1 S0")
         wait_for(lambda: sim.target == 0, 1., "no target")
-        # Prusa's parameters: stay at the dock, no lift, no return of Z
+        # Prusa's parameters: stay at the dock, no lift, no return of Z.
+        # (Not in front of the last dock, though: a home from there goes
+        # into what is behind it, so the head steps aside.)
         api.gcode_ok("T7 S1 L0 D0", 60.)
-        self.check_head_at(self.dock_front(7), "after a change without"
-                           " return")
+        x, y = self.dock_front(7)
+        self.check_head_at((x - LAST_DOCK_CLEARANCE, y), "after a change to"
+                           " the last tool without return")
         api.gcode_ok("G1 Z5")
         api.gcode_ok("T0 D0", 60.)
         check(abs(self.z_position() - 7.) < 0.02,
@@ -664,6 +670,9 @@ class Tests:
         check(self.changer()['tool'] == 7, "the tool after a stop")
         api.gcode_ok("M1984 T7", 90.)
         check(machine.dock_nozzles == list(range(8)), "nozzles")
+        x, y = self.dock_front(7)
+        self.check_head_at((x - LAST_DOCK_CLEARANCE, y), "after the last"
+                           " tool was parked")
         self.check_clean()
         # What the check is for: a nozzle that is told to be another one
         # is pushed into a nozzle

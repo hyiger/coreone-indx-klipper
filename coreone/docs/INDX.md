@@ -487,6 +487,11 @@ measurement, as homing from in front of that dock runs into what is behind it.
 
 - Do not home X or Y with the head inside the dock area. Homing X moves sideways first. The tool
   changer backs out of a dock before it homes; a `G28` from anywhere else does not.
+- Do not home with the head in front of the last dock either: a home goes back first, and what
+  is beside and behind that dock is in the way. A tool change that would leave the head there
+  (the last tool parked, or picked with nowhere to go back to) ends 40 mm to the side of it,
+  so that the home after a restart or after the motors were off starts from a safe place.
+  Prusa's firmware steps aside there before a home that it starts itself.
 - An error in the middle of a change leaves the head where it was. The next command checks the
   nozzle sensor again before it does anything.
 - The sequences rely on X/Y not having lost steps since homing. Nothing verifies the position in
@@ -1581,11 +1586,15 @@ run this much, cold and without filament:
   loosened by a turn, each of the eight tools was picked and parked four times at
   `dock_speed: 20` and once at `dock_speed: 50` (a pick in 4 seconds, a park in 3.5): eighty
   moves into a dock, none of them tried twice, and the nozzle detection read right every time.
-- **A home that starts in front of the last dock goes into the waste bin**: seen in time, not
-  tried. The coarse home of `[corexy_home_refine]` goes back (Y) first, the bin is behind that
-  dock, and the head rests there after the last tool was parked. The tool changer steps aside
-  before a home after a dock measurement or a change that failed there, but a first home after
-  a restart, or once the motors have timed out, is an ordinary `G28`.
+- **A home that starts in front of the last dock is not safe**: seen in time, not tried. The
+  home goes back (Y) first, as that of Prusa's firmware does on this printer
+  (`HOME_Y_BEFORE_X`), the waste bin is beside that dock and the back of the printer behind it,
+  and Prusa's firmware steps 40mm aside there before it homes ("to avoid hardware collision
+  with motor during homing"). The tool changer did the same before a home after a dock
+  measurement or a change that failed there - but the head also rested in front of that dock
+  after the last tool was parked, and a first home after a restart, or once the motors have
+  timed out, is an ordinary `G28`. A tool change no longer leaves the head there: see
+  [What to keep in mind](#what-to-keep-in-mind).
 - **The measurement of precise homing** (`COREXY_HOME_MEASURE`, 16 pairs of moves, at 50mm/s
   of belt with 0.55A and `sgt` -2 on the motor that measures and 0.9A on the one that holds).
   Every stall was noted, no step was lost, and from one home the numbers of each direction
@@ -1681,10 +1690,9 @@ What is open:
 - **How often a home has to be made again** with `max_error` at its default: none of six did,
   and then two of two that started at the origin point did (once each). The left stop was up
   to 0.8 mm from where the calibration had it in the six, of the 1.2 mm that a home takes.
-- **A home from in front of the last dock** (above). Prusa's firmware homes X first, which
-  gets the head away from the bin; `home_y_first` is the default here so that a head inside a
-  dock is pulled straight out of it. One of the two has to give, or the tool changer has to
-  leave the last dock by itself.
+- **A home from in front of the last dock** (above) is still what happens when the head got
+  there some other way: moved by hand with the motors off, or after an emergency stop in the
+  middle of a change. A `G28` does not know where the head is.
 - **Tool changes at speed**: five rounds over all tools worked, the last one at 50 mm/s, which
   is as fast as the `max_velocity` of the bring-up lets it. Prusa's
   firmware goes into a dock at 100 mm/s and homes at 70 mm/s with a stall sensitivity of -2 on

@@ -1371,6 +1371,19 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   moves by g-code of the API (no pause) and by g-code sent to that pseudo-terminal (paused, the
   host told); the second fails without the fix. — 2026-12-11
 
+- **INDX: a tool change does not leave the head in front of the last dock (host-side, NO reflash).**
+  A home goes back (Y) first, on this fork as in Prusa's firmware for the printer
+  (`HOME_Y_BEFORE_X`), and what is beside and behind the last dock is in the way of that: Prusa's
+  firmware steps 40mm aside there before a home that it starts itself (`ensure_tool_homeable()`,
+  and in the dock calibration "to avoid hardware collision with motor during homing"), and so did
+  `indx_toolchanger.py` after a dock measurement or a failed change. But the head also rested in
+  front of that dock after the last tool was parked - and once the motors have been off, or after a
+  restart, the next home is an ordinary `G28` that knows nothing of where the head is. On the first
+  printer that was noticed with the head standing there, before a home was sent. New
+  `_leave_last_dock()`: a tool change (`T`, `P0`, `M1984`, `INDX_PARK_NOZZLE`) that would end in
+  front of the last dock ends `LAST_DOCK_HOME_CLEARANCE` (40mm) to the side of it.
+  `run_toolchanger_test.py` checks both ways there. — 2026-12-10
+
 ## Printing / SD card
 - **Paused-job SD guard** — loading a new print file over a **paused** job is now refused on both
   klippy load paths (`SDCARD_PRINT_FILE` and `M23`) through a shared `_check_can_load`, which
