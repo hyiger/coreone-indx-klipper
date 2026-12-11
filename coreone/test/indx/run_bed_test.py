@@ -34,6 +34,11 @@ MESH_COUNT = (7, 7)
 BED_TILT = (0.25, -0.15)
 BED_BOW = 0.12
 BED_TWIST = 0.08
+# How far the reading of the load cell at rest is moved in the test
+# (counts; the configuration of the test has 100 counts per gram, and a
+# force_safety_limit can be 5000g at most).  On a printer it was 5750g
+# from where it had been a few hours before.
+REST_SHIFT = 600000
 # A probe ends with the nozzle up to PROBE_DEPTH in the bed, a little
 # deeper or less deep each time, and Z moves in steps of 0.01mm
 MESH_TOLERANCE = 0.03
@@ -183,6 +188,23 @@ class Tests(run_tool_offset_test.Tests):
               "the nozzle is %.3fmm above the bed and not %.0f"
               % (height, Z_HOP))
         self.home_height = height - Z_HOP
+        # The load cell does not rest where it did - by more than the
+        # safety limit of the probe, as on a printer, where the reading
+        # at rest moves with the temperature of the nozzle, from one
+        # nozzle to the next and when the head is powered up.  The
+        # limit counts from the tare of a probe
+        # (force_safety_limit_from_tare), and Z homes as before.  The
+        # rest of this test runs with the reading moved the other way.
+        for shift in (REST_SHIFT, -REST_SHIFT):
+            self.sim.force_counts = shift
+            time.sleep(0.5)
+            self.home_all()
+            x, y, height = self.nozzle()
+            check(near((x, y), HOME_POINT, 0.05)
+                  and -PROBE_DEPTH < height - Z_HOP < 0.,
+                  "with the load cell resting %d counts from its reference"
+                  " the nozzle is at %.3f, %.3f, %.3fmm above the bed after"
+                  " homing" % (shift, x, y, height))
         # A home that starts with the nozzle on the bed: nothing drags
         # it over the bed, and Z homes as from anywhere else
         api.gcode_ok("G1 Z-0.03 F300")
