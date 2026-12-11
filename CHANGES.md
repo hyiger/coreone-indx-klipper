@@ -1452,7 +1452,10 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   its xBuddy has a firmware with `indx_head_aux_request` (2026-12-11; 21 °C in a cold chamber).
   Prusa's correction for the temperature of the bed is not ported. `run_stock_extension_test.py`
   has the sensor follow the board, with and without a head that is polled, ask no more often
-  than it should, and keep its reading while the board does not answer. — 2026-12-11
+  than it should, and keep its reading while the board does not answer. `heaters.py` loads the
+  section of the board when a sensor of the type is set up, as it does for `[indx_head]`, so
+  the sensor may come before `[stock_extension]` in the configuration (the test has it there
+  once; without that it ends with "Unknown temperature sensor"). — 2026-12-11
 
 - **INDX: filament in the simulated machine (tests only).** `machine_sim.py` has filament in a
   nozzle: it flows only from a hot one, what comes out is in the waste bin, on the print or

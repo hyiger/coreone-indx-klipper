@@ -53,13 +53,14 @@ class Tests:
         self.sim.extension = self.ext
         self.sim.start()
         self.session = self.new_session("head", "", HEAD_SECTIONS)
-    def new_session(self, name, options, head_sections):
+    def new_session(self, name, options, head_sections, early_sections=""):
         workdir = os.path.join(self.workdir, name)
         os.makedirs(workdir, exist_ok=True)
         return Session(self.args, workdir, self.bus_path,
                        cfg_name="sim_stock_extension.cfg",
                        cfg_values={'EXTENSION_OPTIONS': options,
-                                   'HEAD_SECTIONS': head_sections})
+                                   'HEAD_SECTIONS': head_sections,
+                                   'EARLY_SECTIONS': early_sections})
     def board(self):
         return self.session.api.query("stock_extension")
     def head(self):
@@ -233,7 +234,9 @@ class Tests:
             "head_power: False", "fan1_speed: 0.5", "fan3_speed: 1",
             "white_led: 0.2", "rgbw_led: 1, 0, 0.5, 0.1",
             "usb_power: True", "port_nreset: True"])
-        self.session = s = self.new_session("outputs", options,
+        # (the temperature sensor comes before the section of the board
+        # in this configuration: the order of the two does not matter)
+        self.session = s = self.new_session("outputs", options, "",
                                             CHAMBER_SECTION)
         s.start()
         s.wait_state("ready")
@@ -250,6 +253,11 @@ class Tests:
         check(board["fan_rpm"] == [1200, 0, 3400]
               and board["head_power"] is False, "board status %s" % (board,))
         # (without a head that is polled the board is asked directly)
+        with open(s.cfg_path) as f:
+            cfg = f.read()
+        check(0 <= cfg.find("[temperature_sensor chamber]")
+              < cfg.find("[stock_extension]"),
+              "the test has the sensor in front of the board")
         ext.temperature = 27.
         self.wait_chamber(27.)
 
