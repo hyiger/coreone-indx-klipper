@@ -1351,8 +1351,10 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   once it has stalled in it, and uses that in place of the home (new `_locate_xy()`; without a
   calibrated `[corexy_home_refine]` it homes as before, and it homes and refuses the dock if the
   head is not found). `run_homing_test.py` measures its dock with a home of X that moves the head
-  (7mm off with the old code) and makes a position precise that `COARSE=0` alone refuses. Not run
-  on hardware yet. Read against Prusa-Firmware-Buddy 7d9a6f1e13: the sequence, distances and
+  (7mm off with the old code) and makes a position precise that `COARSE=0` alone refuses. On the
+  printer, after that: dock 0 at 3.10, -29.00 (1.26mm and 1.10mm from where the home had put it),
+  the open head seated there, all eight docks found at the first try and within 1.1mm of Prusa's
+  positions, and every tool picked and parked once at 20mm/s without a second try. Read against Prusa-Firmware-Buddy 7d9a6f1e13: the sequence, distances and
   currents of the dock calibration and of a pick are the same there; the speeds are not (into a dock
   at 100mm/s, homing at 70mm/s with sensitivity -2 and 1250mm/s2; the first printer runs 20, 50,
   0/-1 and 500 for its bring-up). — 2026-12-10

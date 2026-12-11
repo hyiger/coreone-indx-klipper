@@ -1565,7 +1565,16 @@ run this much, cold and without filament:
   to 3mm short of its seat; at 50mm/s it met the nozzle to one side, one motor stalled and the
   other one took the head 3.9mm sideways. The steps that a home loses (below) explain the
   place: the dock calibration now does without a home, see
-  [Dock calibration](#dock-calibration). That has not run on the printer yet.
+  [Dock calibration](#dock-calibration).
+- **The eight docks measured without a home, and a pick and a park of every tool.** Dock 0 came
+  out at 3.10, -29.00: 1.26mm (eight cycles of a motor) and 1.10mm from where the home had put
+  it, and the open head, driven there at 20mm/s, sat on the nozzle as it does when it is pushed
+  in by hand. All eight docks were found at the first try and are within 1.1mm of Prusa's
+  positions (X: +1.10, +0.63, +1.10, +0.79, +0.63, +0.31, +0.47 and -0.16mm; Y: 0.00, +0.11,
+  +0.62, +0.26, +0.25, +0.83, +0.63 and +1.06mm - the row of docks and the gantry are 1mm out
+  of square over its length, as the measurements with a home had it as well). With the screws
+  loosened by a turn, each of the eight tools was picked and parked once at `dock_speed: 20`:
+  sixteen moves, none of them tried twice, and the nozzle detection read right every time.
 - **The measurement of precise homing** (`COREXY_HOME_MEASURE`, 16 pairs of moves, at 50mm/s
   of belt with 0.55A and `sgt` -2 on the motor that measures and 0.9A on the one that holds).
   Every stall was noted, no step was lost, and from one home the numbers of each direction
@@ -1661,9 +1670,13 @@ What is open:
 - **How often a home has to be made again** with `max_error` at its default: none of six did,
   and then two of two that started at the origin point did (once each). The left stop was up
   to 0.8 mm from where the calibration had it in the six, of the 1.2 mm that a home takes.
-- **A dock measured without a home**, and a pick from it. And the speeds: Prusa's firmware goes
-  into a dock at 100 mm/s and homes at 70 mm/s with a stall sensitivity of -2 on both motors
-  and 1250 mm/s² ; the first printer is at 20, 50, 0 and -1, and 500.
+- **Tool changes over and over**, and at speed: each tool was picked and parked once. Prusa's
+  firmware goes into a dock at 100 mm/s and homes at 70 mm/s with a stall sensitivity of -2 on
+  both motors and 1250 mm/s² ; the first printer is at 20, 50, 0 and -1, and 500.
+- **A check of the gantry against the row of docks**, as Prusa's firmware has it
+  (`indx_gantry_squareness.cpp`: the empty head stalls in the first and in the last dock, and
+  more than 0.5 mm between the two is for the user to set right). The docks of the first
+  printer are 1.06 mm apart in Y from the first to the last.
 - **A check of a precise home against something else**: a dial gauge, or the docks.
 - **Stall detection with one motor**, which the method stands on: over two calibrations and
   some forty homes every stall was noted, and the numbers of one direction were up to half a
