@@ -1443,6 +1443,25 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   not part of the tests. See "Printing from PrusaSlicer" in `coreone/docs/INDX.md` and
   `coreone/slicer/README.md`. — 2026-12-10
 
+- **INDX: the fan of the docks (host-side, NO reflash; the pins were checked on a printer, the
+  g-code is ⚠ SIMULATED ONLY).** The fan hangs on the print fan output of the xBuddy (PE11,
+  tachometer PE10 with PF13 low), which no section drove: it ran all the time. With a
+  `[fan_generic dock_fan]` on that pin it is off until asked for (on a printer, 2026-12-11: off
+  after a restart, about 5800 rpm at full speed). `indx_gcode.py` passes `M106 P6` and
+  `M107 P6` on to that fan (they were dropped; `M107 P<n>` was Klipper's own and turned the
+  print fan off), gives it no less than 9 % when it is to run, and turns it off when a print
+  from the virtual SD card is over that left it on - complete, cancelled or in error, not
+  paused. That is what Prusa's firmware does (`M106_M107.cpp`, `finalize_print()`); it has no
+  rule of its own for this fan. The rules are in the layer g-code of Prusa's profile, which
+  `coreone/slicer` now has as well (`klipper_layer.gcode`, with `low_temp_types` in the start
+  and `M106 P6 S0` in the end g-code): on from the second layer for a print with more than one
+  tool and PLA or the like, at `S100` from the fourth for PETG and the like, else off.
+  `print_two_tools.gcode` is sliced again with that. Tests: `M106 P6`, `M107 P6`, the least
+  speed, other fan numbers and the print fan next to it (`run_toolchanger_test.py`); the fan
+  runs in the print with two tools and is off after it, and a file that leaves it on has it
+  stopped when it ends, not while it is paused, and when it is cancelled then
+  (`run_print_test.py`). — 2026-12-11
+
 - **Load cell probe: a safety limit that counts from the tare (host-side, NO reflash; found on
   a printer).** `klippy/extras/load_cell_probe.py` refuses a probe when the load cell reads
   more than `force_safety_limit` (5000 g at most) from the `reference_tare_counts` of the

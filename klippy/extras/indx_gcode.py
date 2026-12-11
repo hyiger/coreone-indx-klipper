@@ -18,7 +18,9 @@
 #                      at least purge_current, at most flexible_current
 #   M84/M18 [X] [Y] [Z] [E]   only the motors that are named
 #   M190 R<t>          set the bed and wait, also for it to cool down
-#   M106 P<n>          a fan other than the print fan: not there
+#   M106 P6 S<0-255>   the fan of the docks (M107 P6: off); it is turned
+#                      off when the print is over
+#   M106 P<n>          another fan that is not the print fan: not there
 #   M555 X Y W H       the part of the bed that is printed on
 #   G29 P1             BED_MESH_CALIBRATE (on that part, if it was given)
 #   M600, M601         PAUSE
@@ -40,6 +42,11 @@ IGNORED = [
 # G29 of the firmware's mesh leveling: all but P1 are steps of what
 # BED_MESH_CALIBRATE does in one
 BED_TEMP_TOLERANCE = 2.
+# The fan of the docks in Prusa's firmware (M106 P6), and the least that
+# it gets there when it is to run at all
+DOCK_FAN = 6
+DOCK_FAN_MIN = 0.09
+DOCK_FAN_CHECK_TIME = 1.
 
 class IndxGcode:
     def __init__(self, config):
@@ -50,6 +57,16 @@ class IndxGcode:
         self.purge_current = config.getfloat('purge_current', 0.65, above=0.)
         self.flexible_current = config.getfloat('flexible_current', 0.45,
                                                 above=0.)
+        # The fan of the docks: a [fan_generic] section.  Without the
+        # option it is [fan_generic dock_fan], if there is one.
+        self.reactor = self.printer.get_reactor()
+        self.dock_fan = None
+        self.dock_fan_in_print = False
+        self.dock_fan_timer = None
+        dock_fan = config.get('dock_fan', None)
+        if dock_fan is not None:
+            self.dock_fan = self.printer.load_object(
+                config, 'fan_generic ' + dock_fan)
         # The part of the bed that M555 named (x0, y0, x1, y1)
         self.print_area = None
         self.e_currents = None
@@ -82,7 +99,18 @@ class IndxGcode:
         self._wrap('M84', self.cmd_M84)
         self._wrap('M18', self.cmd_M84)
         self._wrap('M190', self.cmd_M190)
-        self._wrap('M106', self.cmd_M106)
+        if self.dock_fan is None:
+            self.dock_fan = self.printer.lookup_object(
+                'fan_generic dock_fan', None)
+        if self.dock_fan is not None:
+            self.dock_fan_timer = self.reactor.register_timer(
+                self._check_dock_fan)
+        for cmd, func in (('M106', self.cmd_M106), ('M107', self.cmd_M107)):
+            if self._has_command(cmd):
+                self._wrap(cmd, func)
+            elif self.dock_fan is not None:
+                # (a printer without [fan] has no M106 to wrap)
+                self.gcode.register_command(cmd, func)
     def _has_command(self, cmd):
         return cmd in self.gcode.ready_gcode_handlers
     def _register(self, cmd, func):
@@ -168,12 +196,57 @@ class IndxGcode:
             self._run("TEMPERATURE_WAIT SENSOR=heater_bed MINIMUM=%.1f"
                       " MAXIMUM=%.1f" % (temp - BED_TEMP_TOLERANCE,
                                          temp + BED_TEMP_TOLERANCE))
-    # M106 P<n> is another fan than the print fan in Prusa's firmware
-    # (6: the fan of the docks), and none of them is in reach here
+    # M106 P<n> is another fan than the print fan in Prusa's firmware.
+    # 6 is the fan of the docks; the others are not in reach here.
+    def _in_print(self, eventtime):
+        print_stats = self.printer.lookup_object('print_stats', None)
+        return (print_stats is not None and print_stats.get_status(
+            eventtime)['state'] in ("printing", "paused"))
+    def _set_dock_fan(self, value):
+        if value:
+            value = max(DOCK_FAN_MIN, min(1., value))
+        self.dock_fan.fan.set_speed_from_command(value)
+        # Prusa's firmware stops this fan when a print is over, whatever
+        # the end g-code of the file says (and a print that is cancelled
+        # does not get to its end g-code)
+        now = self.reactor.monotonic()
+        self.dock_fan_in_print = bool(value) and self._in_print(now)
+        if self.dock_fan_in_print:
+            self.reactor.update_timer(self.dock_fan_timer,
+                                      now + DOCK_FAN_CHECK_TIME)
+    def _check_dock_fan(self, eventtime):
+        if not self.dock_fan_in_print:
+            return self.reactor.NEVER
+        if self._in_print(eventtime):
+            return eventtime + DOCK_FAN_CHECK_TIME
+        self.dock_fan_in_print = False
+        self.dock_fan.fan.set_speed(0.)
+        return self.reactor.NEVER
+    def _other_fan(self, gcmd, off):
+        fan = gcmd.get_int('P', 0, minval=0)
+        if fan == DOCK_FAN and self.dock_fan is not None:
+            if off:
+                self._set_dock_fan(0.)
+            elif gcmd.get('R', None) is None:
+                # (R: "as the firmware sees fit", which it does not do
+                # for this fan)
+                self._set_dock_fan(gcmd.get_float('S', 255., minval=0.)
+                                   / 255.)
+        return fan
+    def _print_fan(self, gcmd, off):
+        cmd = gcmd.get_command()
+        if cmd in self.prev:
+            self.prev[cmd](gcmd)
+        elif not off:
+            # As klippy answers what it does not have (to turn a fan off
+            # that is not there is nothing to speak of)
+            gcmd.respond_info('Unknown command:"%s"' % (cmd,))
     def cmd_M106(self, gcmd):
-        if gcmd.get_int('P', 0, minval=0):
-            return
-        self.prev['M106'](gcmd)
+        if not self._other_fan(gcmd, False):
+            self._print_fan(gcmd, not gcmd.get_float('S', 1.))
+    def cmd_M107(self, gcmd):
+        if not self._other_fan(gcmd, True):
+            self._print_fan(gcmd, True)
     def _apply_accel(self):
         accel = self.accel_asked
         if accel is None:

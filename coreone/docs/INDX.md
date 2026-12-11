@@ -1322,6 +1322,7 @@ something else. There are two things for that:
 [indx_gcode]
 #purge_current: 0.65        # M906 P1: the extruder gets at least this (A, RMS)
 #flexible_current: 0.45     # M906 P2: ... at most this
+#dock_fan: dock_fan         # M106 P6: the [fan_generic] section of the fan of the docks
 ```
 
 | Command | What it does here |
@@ -1330,7 +1331,8 @@ something else. There are two things for that:
 | `M906 P<0\|1\|2>` | The current of the extruder motor: as configured, raised for a purge, lowered for a flexible filament. Without `P` nothing: currents are the driver's section |
 | `M84` / `M18` with `X`, `Y`, `Z`, `E` | Only the motors that are named are turned off (X or Y: both motors of the CoreXY). An axis whose motor is off is not homed any more. Without an axis: Klipper's own, all motors |
 | `M190 R<temperature>` | Set the bed and wait until it is there, also from above (`S`: Klipper's own) |
-| `M106 P<n>` | A fan other than the print fan (`P6`: the fan of the docks): nothing |
+| `M106 P6 S<0–255>`, `M107 P6` | The fan of the docks, if the configuration has it (below). Not the print fan, which Klipper's own `M106` would take it for |
+| `M106 P<n>`, `M107 P<n>` | Another fan that is not the print fan (the chamber, the filtration): nothing |
 | `M555 X Y W H` | Remembers the part of the bed that is printed on |
 | `G29 P1` | `BED_MESH_CALIBRATE`, on that part if it was given (no further than the mesh of the configuration). Other `G29` are steps of the firmware's leveling: nothing |
 | `M600`, `M601` | `PAUSE` |
@@ -1339,7 +1341,34 @@ something else. There are two things for that:
 | `M862.1`–`M862.6`, `M573`, `M574`, `M569`, `M591`, `M141`, `M191`, `M142`, `M870`, `M75`–`M77`, `M17`, `M900`, `M203`, `M205`, `M302`, `M486` | Nothing (`printer.indx_gcode.ignored` counts them) |
 
 A command that another section of the configuration already has is left to it; `M84`, `M18`,
-`M190` and `M106` are wrapped, and do what they did before for anything but the cases above.
+`M190`, `M106` and `M107` are wrapped, and do what they did before for anything but the cases
+above.
+
+**The fan of the docks** blows over the nozzles that wait in their docks. It hangs on the print
+fan output of the xBuddy itself, which is free because the print fan is on the head:
+
+```
+[fan_generic dock_fan]
+pin: PE11
+tachometer_pin: ^PE10
+tachometer_ppr: 2
+
+# The tachometer line is shared on the board; low selects this fan
+[static_digital_output dock_fan_tach_select]
+pins: !PF13
+```
+
+**Without that section nothing drives the pin and the fan runs all the time.** With it the fan
+is off until it is asked for: `SET_FAN_SPEED FAN=dock_fan SPEED=1` by hand, `M106 P6` in a
+print. (Checked on a printer on 2026-12-11: off after a restart, about 5800 rpm at full speed.
+`M106 P6` is simulated only.) Prusa's firmware has no rule of its own for this fan either: it
+does what `M106 P6` says, gives it no less than 9 % when it is to run, and turns it off when a
+print is over. `[indx_gcode]` does the same; "over" is a print from the virtual SD card that is
+complete, cancelled or in error, and the fan stays on while a print is paused. When the fan runs
+is the slicer's business: Prusa's profile, and the one of `coreone/slicer`, turn it on at full
+speed from the second layer for a print with more than one tool that has PLA, PVA, BVOH, PVB or
+a flexible filament in it, at `S100` from the fourth layer for one with PETG, CPE or PCTG, and
+not at all for a print with one tool or with other materials.
 
 For a print from the slicer the configuration needs, besides the sections above:
 `[virtual_sdcard]`, `[pause_resume]`, `[exclude_object]`, `[gcode_arcs]` (Prusa's print profiles
@@ -1356,6 +1385,8 @@ a purge is a lot of filament on a short way.
 - `M84 X` (or `Y`) takes the homing of X and Y away. Prusa's firmware keeps its position.
 - The chamber, the filtration, the checks of printer model and nozzle diameter, and stuck
   filament detection are ignored, not done.
+- **The fan of the docks knows nothing of temperatures.** It runs when the file says so, as with
+  Prusa's firmware. A fan that does not turn is not noticed (Prusa's firmware warns).
 - **The printer configuration has the last word on speed.** A move is never faster than
   `max_velocity`, and with `[indx_gcode]` a print never accelerates harder than `max_accel`,
   whatever the slicer asks for. `SET_VELOCITY_LIMIT` is not held back: it is the command to
