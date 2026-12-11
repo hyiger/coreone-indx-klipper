@@ -250,6 +250,12 @@ class LoadCellProbeConfigHelper:
             default=75, minval=10, maxval=250)
         self._force_safety_limit_param = floatParamHelper(config,
             'force_safety_limit', minval=100, maxval=5000, default=2000)
+        # A load cell whose reading at rest moves by more than the safety
+        # limit (with the temperature, from one nozzle to the next, when
+        # it is powered up): the limit is then counted from the tare of
+        # each probe and not from reference_tare_counts
+        self._safety_limit_from_tare = config.getboolean(
+            'force_safety_limit_from_tare', False)
 
     def get_tare_samples(self, gcmd=None):
         tare_time = self._tare_time_param.get(gcmd)
@@ -262,10 +268,12 @@ class LoadCellProbeConfigHelper:
     def get_safety_limit_grams(self, gcmd=None):
         return self._force_safety_limit_param.get(gcmd)
 
-    def get_safety_range(self, gcmd=None):
+    def get_safety_range(self, gcmd=None, tare_counts=None):
         counts_per_gram = self._load_cell.get_counts_per_gram()
         # calculate the safety band
         zero = self._load_cell.get_reference_tare_counts()
+        if self._safety_limit_from_tare and tare_counts is not None:
+            zero = tare_counts
         safety_counts = int(counts_per_gram * self.get_safety_limit_grams(gcmd))
         safety_min = int(zero - safety_counts)
         safety_max = int(zero + safety_counts)
@@ -327,7 +335,8 @@ class LoadCellProbingMove:
         # update the load cell so it reflects the new tare value
         self._load_cell.tare(tare_counts)
         # update raw range
-        safety_min, safety_max = self._config_helper.get_safety_range(gcmd)
+        safety_min, safety_max = self._config_helper.get_safety_range(
+            gcmd, tare_counts)
         self._mcu_trigger_analog.set_raw_range(safety_min, safety_max)
         # update internal tare value
         gpc = self._config_helper.get_grams_per_count() * FRAC_GRAMS_CONV

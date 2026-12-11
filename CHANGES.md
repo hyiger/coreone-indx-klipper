@@ -1462,6 +1462,19 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   stopped when it ends, not while it is paused, and when it is cancelled then
   (`run_print_test.py`). — 2026-12-11
 
+- **Load cell probe: a safety limit that counts from the tare (host-side, NO reflash; found on
+  a printer).** `klippy/extras/load_cell_probe.py` refuses a probe when the load cell reads
+  more than `force_safety_limit` (5000 g at most) from the `reference_tare_counts` of the
+  configuration. The load cell of an INDX head does not rest at one reading: on the first
+  printer it rested between 10.8 % and 17.2 % of its range within a day, and after heating,
+  wiping and a power cycle 5750 g from where the reference had been set that morning - a Z
+  home ended with "Trigger analog error: RAW_RANGE" before anything had touched. New option
+  `force_safety_limit_from_tare` in `[load_cell_probe]` (default off: Klipper's behaviour): the
+  limit is counted from the tare that every probing move starts with, as Prusa's firmware
+  does it. `run_bed_test.py` homes Z with the reading at rest moved 6000 g either way and runs
+  on with it moved; without the option in the configuration of the test that home fails with
+  RAW_RANGE. See "Z homing and bed leveling" in `coreone/docs/INDX.md`. — 2026-12-11
+
 - **INDX: filament in the simulated machine (tests only).** `machine_sim.py` has filament in a
   nozzle: it flows only from a hot one, what comes out is in the waste bin, on the print or
   spilled, a hot nozzle oozes unless the filament is pulled back, a blob stays on the nozzle

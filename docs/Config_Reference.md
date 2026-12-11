@@ -5342,6 +5342,11 @@ sensor_type:
 #force_safety_limit: 2000
 #   The safe limit for probing force relative to the reference_tare_counts on
 #   the load_cell. The default is +/-2Kg.
+#force_safety_limit_from_tare: False
+#   Count the force_safety_limit from the tare that is taken before each
+#   probing move instead of from reference_tare_counts. For a load cell
+#   whose reading at rest moves by more than the limit (with temperature,
+#   or from one nozzle to the next). The default is False.
 #trigger_force: 75.0
 #   The force that the probe will trigger at. 75g is the default.
 #drift_filter_cutoff_frequency: 0.8

@@ -814,6 +814,16 @@ to find.
 - Klipper's load cell probe tares before every probing move. A nozzle that already presses on
   something then reads as free. The home above raises Z first for that; a `PROBE` by hand does
   not.
+- **The load cell of the head does not rest at one reading.** On the first printer it rested
+  between 10.8 % and 17.2 % of its range within a day - after heating, after a wipe on the
+  brush, after the head had been powered up again - and 5750 g from where it had been that
+  morning. Klipper refuses a probe ("Trigger analog error: RAW_RANGE") when the reading is more
+  than `force_safety_limit` (5000 g at most) from the `reference_tare_counts` of the
+  configuration. With `force_safety_limit_from_tare: True` in `[load_cell_probe]` the limit is
+  counted from the tare that is taken before each probing move instead, which is what Prusa's
+  firmware does (it tares before every probe and clears the offset of the load cell when a
+  nozzle is picked). The price: a load cell that has moved towards the end of its range is
+  only noticed when the limit no longer fits into that range.
 - A probe beside the bed finds nothing and ends at `position_min` with "No trigger on probe".
   Keep `position_min` of Z small.
 - Not ported: the detection of a missing sheet (Prusa's firmware probes at X0 Y0 for it), the
