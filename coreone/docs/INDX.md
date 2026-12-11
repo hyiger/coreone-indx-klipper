@@ -198,6 +198,11 @@ the board:
 #usb_power: False       # the power of the board's USB port
 #port_nreset: False     # the reset line of the port (Prusa's firmware leaves it low with INDX)
 #power_on_delay: 0.5    # seconds between power and the first word to the head
+
+# The thermistor of the chamber hangs on the board
+[temperature_sensor chamber]
+sensor_type: stock_extension
+#report_time: 5         # seconds between two readings
 ```
 
 While klippy connects, the section does what Prusa's firmware does at its start: it asks the
@@ -219,6 +224,11 @@ What to keep in mind:
   the [filament sensors](#filament-sensors) are read all the time. With an older firmware on
   the xBuddy the readings (chamber temperature, fan speeds, filament sensors) are those from
   startup, and the command says so. Without `[indx_head]` the board can be asked at any time.
+- **The chamber temperature is the thermistor as it reads.** `sensor_type: stock_extension`
+  asks the board once in `report_time`, or takes what `[indx_filament_sensors]` read in that
+  time, and does not ask during a probing move. Prusa's firmware adds a correction on a Core
+  One that grows with the temperature of the bed (up to 6 °C; `chamber.cpp`); that is not
+  ported. With an older firmware on the xBuddy the sensor shows the reading from startup.
 - **The fans are off unless the config turns them on.** The board's firmware runs them at the
   speeds in its settings, and this section writes 0 for a fan that the config does not name.
 - **Nothing else of the board is reachable**: the tool offset sensor and whatever hangs on the

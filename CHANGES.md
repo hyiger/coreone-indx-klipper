@@ -1475,6 +1475,20 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   on with it moved; without the option in the configuration of the test that home fails with
   RAW_RANGE. See "Z homing and bed leveling" in `coreone/docs/INDX.md`. — 2026-12-11
 
+- **INDX: the thermistor of the chamber as a temperature sensor (host-side, NO reflash).** The
+  thermistor hangs on the extension board, whose status `[stock_extension]` already read; it
+  was in `printer.stock_extension.temperature` only. New `sensor_type: stock_extension` for a
+  `[temperature_sensor]` (`klippy/extras/stock_extension.py`): it asks the board once in its
+  `report_time` (5 s), takes what somebody else read in that time, and leaves the bus alone
+  during a probing move. On the first printer the board is read while the head is polled since
+  its xBuddy has a firmware with `indx_head_aux_request` (2026-12-11; 21 °C in a cold chamber).
+  Prusa's correction for the temperature of the bed is not ported. `run_stock_extension_test.py`
+  has the sensor follow the board, with and without a head that is polled, ask no more often
+  than it should, and keep its reading while the board does not answer. `heaters.py` loads the
+  section of the board when a sensor of the type is set up, as it does for `[indx_head]`, so
+  the sensor may come before `[stock_extension]` in the configuration (the test has it there
+  once; without that it ends with "Unknown temperature sensor"). — 2026-12-11
+
 - **INDX: filament in the simulated machine (tests only).** `machine_sim.py` has filament in a
   nozzle: it flows only from a hot one, what comes out is in the waste bin, on the print or
   spilled, a hot nozzle oozes unless the filament is pulled back, a blob stays on the nozzle
