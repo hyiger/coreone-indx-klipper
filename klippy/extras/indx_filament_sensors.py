@@ -248,9 +248,13 @@ class IndxFilamentSensors:
         self.handled.add(tool)
         self.reactor.register_callback(lambda e: self._runout(tool))
     def _runout(self, tool):
-        # Between two commands of the print
-        with self.gcode.get_mutex():
-            self._handle_runout(tool)
+        # (an error in a callback of the reactor would stop klippy)
+        try:
+            # Between two commands of the print
+            with self.gcode.get_mutex():
+                self._handle_runout(tool)
+        except Exception:
+            logging.exception("%s: runout of tool %d", self.name, tool)
     def _handle_runout(self, tool):
         # What was seen may be over by now: this had to wait for the
         # command that was running, which may have been a tool change
@@ -261,22 +265,23 @@ class IndxFilamentSensors:
             return
         self.runout_tool = tool
         logging.info("%s: the filament of tool %d ran out", self.name, tool)
-        script = "PAUSE"
+        self.gcode.respond_info("The filament of tool %d ran out" % (tool,))
         pause_resume = self.printer.lookup_object('pause_resume', None)
         mapping = self.printer.lookup_object('indx_tool_mapping', None)
-        if self.runout_gcode is not None:
-            context = self.runout_gcode.create_template_context()
-            context['tool'] = tool
-            script = self.runout_gcode.render(context)
-        elif (mapping is not None
-              and mapping.joins.get_spool_2(tool) is not None):
-            script = "INDX_SPOOL_JOIN"
-        elif self.runout_pause:
-            pause_resume.send_pause_command()
-        else:
-            script = ""
-        self.gcode.respond_info("The filament of tool %d ran out" % (tool,))
+        script = None
         try:
+            if self.runout_gcode is not None:
+                context = self.runout_gcode.create_template_context()
+                context['tool'] = tool
+                script = self.runout_gcode.render(context)
+            elif (mapping is not None
+                  and mapping.joins.get_spool_2(tool) is not None):
+                script = "INDX_SPOOL_JOIN"
+            elif self.runout_pause:
+                script = "PAUSE"
+                pause_resume.send_pause_command()
+            else:
+                script = ""
             self.gcode.run_script_from_command(script + "\nM400")
             return
         except Exception:

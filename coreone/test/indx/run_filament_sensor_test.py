@@ -45,6 +45,17 @@ OLD_FILAMENTS = "[filaments]\ntools: 8\n"
 NEW_FILAMENTS = OLD_FILAMENTS + "".join(
     ["sensor_tool%d: filament_switch_sensor tool%d\n" % (i, i)
      for i in range(8)])
+# A script of the printer's own for a runout: it has a spool for tool
+# 0 only
+OLD_SENSORS = "[indx_filament_sensors]\npoll_interval: %.2f\n" % (
+    POLL_INTERVAL,)
+RUNOUT_SENSORS = OLD_SENSORS + """runout_gcode:
+    {% if tool == 0 %}
+    SAVE_VARIABLE VARIABLE=runout_seen VALUE={tool + 10}
+    {% else %}
+    {action_raise_error("no spool for tool %d" % (tool,))}
+    {% endif %}
+"""
 OLD_HEAD = "[indx_head]\nheater: extruder\n"
 # (a micro-controller with a firmware that can not ask the board while
 # it polls the head)
@@ -461,6 +472,55 @@ class Tests(run_bed_test.Tests):
         time.sleep(4 * POLL_INTERVAL)
         check(not paused(), "the pause stays")
         self.check_clean()
+    # A runout_gcode takes the place of the join and of the pause - and
+    # one that ends with an error, be it while it is put together, has
+    # the print paused
+    def test_runout_gcode(self):
+        s = self.session
+        tool = self.changer()['tool']
+        check(tool == 0, "tool %d is in the head" % (tool,))
+        s.stop_klippy()
+        with open(s.cfg_path) as f:
+            cfg = f.read()
+        check(cfg.count(OLD_SENSORS) == 1, "the config of the sensors changed")
+        with open(s.cfg_path, "w") as f:
+            f.write(cfg.replace(OLD_SENSORS, RUNOUT_SENSORS))
+        s.start_klippy()
+        s.wait_state("ready")
+        self.wait_checked()
+        self.wait_sensor("ready")
+        api = s.api
+        self.wait_sensors(["has_filament"] * 8)
+        api.gcode_ok("G28 X Y", 60.)
+        self.start_print()
+        time.sleep(1.)
+        self.set_filament(0, False)
+        wait_for(lambda: api.query("save_variables")['variables'].get(
+            'runout_seen') == 10, 10., "the script of a runout to run")
+        time.sleep(2.)
+        check(self.print_state() == "printing"
+              and not api.query("pause_resume")['is_paused'],
+              "the print is %s after a runout with a script"
+              % (self.print_state(),))
+        # ... and with the tool that the script has nothing for
+        api.gcode_ok("T1", 90.)
+        self.set_filament(0, True)
+        pos = api.output_pos()
+        self.set_filament(1, False)
+        wait_for(lambda: self.print_state() == "paused", 15.,
+                 "the print to be paused (it is %s)" % (self.print_state(),))
+        out = api.output_since(pos)
+        check("The filament of tool 1 ran out" in out
+              and "the print is paused" in out
+              and s.state()[0] == "ready",
+              "a script that failed: %s, klippy is %s" % (out, s.state()))
+        self.set_filament(1, True)
+        self.wait_sensors(["has_filament"] * 8)
+        api.gcode_ok("RESUME", 30.)
+        wait_for(lambda: self.print_state() == "complete", PRINT_TIME + 30.,
+                 "the print to end (it is %s)" % (self.print_state(),))
+        api.gcode_ok("M400")
+        self.check_clean()
     # A micro-controller whose firmware can not ask the board while it
     # polls the head (one that was flashed before): the sensors are
     # what they were when klippy started
@@ -508,7 +568,7 @@ class Tests(run_bed_test.Tests):
         return [self.test_startup, self.test_calibrate, self.test_removal,
                 self.test_probing, self.test_runout, self.test_join,
                 self.test_join_fails, self.test_change, self.test_streamed,
-                self.test_old_firmware]
+                self.test_runout_gcode, self.test_old_firmware]
     def get_setup_tests(self):
         return [self.test_startup, self.test_calibrate]
 
