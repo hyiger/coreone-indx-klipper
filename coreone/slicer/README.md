@@ -88,9 +88,16 @@ path: ...
 ...
 ```
 
-## The source of the sequences
+## The source of the sequences, and their license
 
-The g-code files here are derived from Prusa Research's profile for the printer (PrusaSlicer's
-"PrusaResearch" settings bundle, version 2.5.18, printer "Prusa CORE One INDX 8T HF0.4 nozzle"),
-which is their work. PrusaSlicer, which that bundle comes with, is distributed under the terms
-of the GNU AGPLv3; under which terms the bundle itself may be passed on was not looked up.
+The g-code files here are derived from Prusa Research's profile for the printer: PrusaSlicer's
+"PrusaResearch" settings bundle, version 2.5.18, printer "Prusa CORE One INDX 8T HF0.4 nozzle".
+They are Prusa Research's work with the changes listed above.
+
+That bundle (`PrusaResearch.ini`) is part of PrusaSlicer's source tree
+(`resources/profiles/`), which is distributed under the GNU AGPLv3; the version that has the
+INDX printer is a later one of the same file, which PrusaSlicer downloads from Prusa's settings
+repository, and that repository states no license of its own. The g-code files of this
+directory (`klipper_*.gcode`) and the print that was sliced with them
+(`coreone/test/indx/print_two_tools.gcode`) are passed on under the terms of the GNU AGPLv3 on
+that understanding. The scripts are under the GNU GPLv3, as the rest of this fork.

@@ -24,6 +24,8 @@ way Prusa's firmware does, and the head keeps running its **stock Prusa firmware
 | Precise homing | `[corexy_home_refine]`: `COREXY_HOME` homes X and Y against the frame and then finds the place of the head to the microstep, from the phase of the motors — see [Precise homing](#precise-homing) |
 | Tool offset calibration | `[indx_tool_offset]`: `INDX_TOOL_OFFSET_CALIBRATE` / `G427` measure where each nozzle is — Z with the load cell on the bed, X and Y with the tool offset sensor — see [Tool offset calibration](#tool-offset-calibration) |
 | Tool mapping, spool join | `[indx_tool_mapping]`: `M863`, `M864` and `INDX_SPOOL_JOIN` — the tools of a g-code file taken from other docks, and a second tool that goes on when the first runs out — see [Tool mapping and spool join](#tool-mapping-and-spool-join) |
+| Filament sensors | `[indx_filament_sensors]`: the sensors of the eight tools, read from the extension board while the head is polled; a runout pauses the print or joins a spool — see [Filament sensors](#filament-sensors) |
+| Printing from PrusaSlicer | `[indx_gcode]`, `G27`, `M109 R`/`C` and a printer profile for Klipper in `coreone/slicer` — see [Printing from PrusaSlicer](#printing-from-prusaslicer) |
 | Nozzle cleaner | `[indx_nozzle_cleaner]`: `G12`, `G750`, `INDX_CLEAN_NOZZLE`, `INDX_CLEAN_TOOLS` — purging into the waste bin, wiping on the brush, and a nozzle that is cleaned before it is measured — see [Nozzle cleaner](#nozzle-cleaner) |
 | Tool offset sensor | `[tool_offset_sensor]`: Klipper is the Cyphal master of the CAN FD bus of the extension board, which now forwards its frames |
 | Temperature compensation | `[indx_hotend_model]`: corrects the head's nozzle reading for extrusion, fan and heating — see [Hotend temperature model](#hotend-temperature-model) |
@@ -43,10 +45,10 @@ way Prusa's firmware does, and the head keeps running its **stock Prusa firmware
   the calibration of the cleaner's position, the fill level of the waste bin, and the dialogs —
   an error here ends the command (and with it a print) with a message. The [screen](#screen)
   shows that message; it does not ask.
-- **The per-tool filament sensors.** Nothing here notices that a filament ran out: a spool join
-  is a command (`INDX_SPOOL_JOIN`) for whatever does notice. The filament procedures of Prusa's
-  firmware (load, unload, the automatic retraction after a purge) are not ported either; they
-  are g-code of the printer configuration.
+- **The filament procedures of Prusa's firmware** (load, unload, the automatic retraction after
+  a purge, the change of a filament that ran out): they are g-code of the printer configuration.
+  The [sensors of the tools](#filament-sensors) are read, and a runout pauses the print or joins
+  a spool.
 - **Parts of the hotend temperature model.** The compensation, the runaway check and the heater
   self-test are ported (below). Not ported: the look at the filament named in the G-code file
   when nothing is known about the filament in a tool.
@@ -207,13 +209,16 @@ about the firmware and nothing is written to the board.
 
 What to keep in mind:
 
-- **The outputs are set once, at startup.** The micro-controller code can not share the bus
-  between the head, which it polls every 2ms, and requests of the host to another device. So
-  the fans and leds of the board keep what the config says for the whole session, the board's
-  readings (chamber temperature, fan speeds, its filament sensor) are those from startup, and
-  `[stock_extension]` has no heater, fan or sensor that other sections could use.
-  `STOCK_EXTENSION_STATUS` says which of the two it reports ("at startup" or "now"; without
-  `[indx_head]` the board can be asked at any time).
+- **The outputs are set once, at startup.** The fans and leds of the board keep what the config
+  says for the whole session, and `[stock_extension]` has no heater or fan that other sections
+  could use.
+- **The readings need a micro-controller that can ask for them.** The bus has one master, and
+  while the head is polled (every 2ms) that is the micro-controller. A firmware built from this
+  revision sends a request of the host to another device between two requests to the head
+  (`indx_head_aux_request`); `STOCK_EXTENSION_STATUS` then reports the board as it is "now", and
+  the [filament sensors](#filament-sensors) are read all the time. With an older firmware on
+  the xBuddy the readings (chamber temperature, fan speeds, filament sensors) are those from
+  startup, and the command says so. Without `[indx_head]` the board can be asked at any time.
 - **The fans are off unless the config turns them on.** The board's firmware runs them at the
   speeds in its settings, and this section writes 0 for a fan that the config does not name.
 - **Nothing else of the board is reachable**: the tool offset sensor and whatever hangs on the
@@ -414,7 +419,20 @@ a shorter `unlock_y_offset`; they are marked as provisional there and are not de
 - `T0`…`T7` — change to a tool. Prusa's parameters are understood: `S1` do not return in X/Y,
   `L0` no Z lift, `D0` do not return Z.
 - `P0` — park the tool, same parameters.
-- `M104` / `M109` with an optional `T<n>` — see above.
+- `M104` / `M109` with an optional `T<n>` — see above. `M109 R<temperature>` sets the target and
+  waits for the nozzle to get there from either side (`S` only waits for it to heat up), and
+  `M109 C<temperature>` waits for the nozzle to reach a temperature on its way up without
+  changing the target — both as Prusa's start g-code uses them, and both only wait for the
+  nozzle in the head.
+- `G27 W3 [Z<mm>] [P<0|1|2>] [A<angle>] [R<mm>] [V<mm/s>]` — go to the front of the dock of the
+  tool in the head, as the tool change of Prusa's slicer profile does before `T`: `Z` and `P`
+  are the lift (`P2` by `Z`, `P1` to `Z`, `P0` to `Z` if the nozzle is below), `A` the angle of
+  the ramp that Z is raised on while X and Y move, `R` a retraction that is made on the way and
+  `V` its speed — the filament of a nozzle that is put away is pulled back on the move, so that
+  nothing is left on the print. Other `W` are an error.
+- `INDX_FINISH_LOCK` — tighten the lock of a nozzle that was just picked, without extruding. The
+  first extrusion after a pick does this by itself; Prusa's profile makes that extrusion
+  (`G1 E1.6`) while the nozzle is still below the temperature that Klipper extrudes at.
 - `INDX_PICK_TOOL TOOL=<n>` (with the parameters of `T`, as `S=1`, `L=0`, `D=0`) and
   `SET_INDX_TOOL_TEMPERATURE TOOL=<n> [TARGET=<temperature>]` — the same as `T<n>` and
   `M104 T<n>`, but always for tool *n* of the printer. `T` and `M104` are what a g-code file
@@ -855,9 +873,10 @@ only waits for the temperature.
 
 ### Where it differs from Prusa's firmware
 
-- **Nothing starts a spool join by itself.** The firmware joins when the filament sensor of the
-  tool reports a runout. The per-tool sensors are not ported; a `runout_gcode` of whatever
-  sensor the printer has can call `INDX_SPOOL_JOIN`.
+- **A join starts with `[indx_filament_sensors]`**, as in the firmware: when the sensor of the
+  tool in the head reports a runout during a print and a spool is joined to that tool. Without
+  that section nothing starts one by itself; `INDX_SPOOL_JOIN` is the command for whatever
+  notices.
 - There is no unload procedure: the old tool is parked as it is, with what is left of its
   filament, unless `unload_gcode` does something about it. The firmware unloads it, and restores
   the retraction the print had made; here the extruder position of the print is restored
@@ -881,11 +900,111 @@ only waits for the temperature.
   printer, as they must.
 - The spool join moves Z only if Z is homed, and returns in X and Y before it goes down.
 
+## Filament sensors
+
+> ⚠ Simulated only (`run_filament_sensor_test.py`). The sensors of the first printer have not
+> been read yet, and reading them during a print needs **the xBuddy flashed** with a firmware
+> built from this revision.
+
+Each tool has a sensor where its filament goes into the printer (the "side" sensors of Prusa's
+firmware; the head has none). They are wired to the extension board, which reports all eight in
+one register of its status, two bits each: not read yet, no filament, filament, not connected.
+`[indx_filament_sensors]` asks the board for its status twice a second and makes a filament
+sensor of Klipper out of each of them — `filament_switch_sensor tool0` … `tool7`, which a
+frontend shows and `QUERY_FILAMENT_SENSOR` / `SET_FILAMENT_SENSOR` work on.
+
+The request to the board goes through the micro-controller, which sends it between two requests
+to the head ([Head power](#head-power)). That keeps the head waiting for one exchange — the
+request, and an answer of 35 bytes — so no request is made while a homing or probing move runs:
+the load cell samples of the head are what such a move ends on.
+
+**Which reading means "filament" differs from sensor to sensor**, so each has to be told once.
+Until then a sensor is "not calibrated" and counts for nothing.
+
+When the filament of **the tool in the head** runs out during a print (two readings in a row,
+so within a second):
+
+- if a spool is [joined](#tool-mapping-and-spool-join) to that tool (`M864 J`), the print goes
+  on with it (`INDX_SPOOL_JOIN`);
+- otherwise the print is paused (`PAUSE`). A print that is resumed while the sensor still sees
+  no filament is paused again.
+
+The sensor of a tool that waits in its dock stops nothing. The print is paused when that tool
+is picked and still has no filament.
+
+### Configuration
+
+```
+[indx_filament_sensors]
+#extension: stock_extension     # the section of the board
+#poll_interval: 0.5
+#pause_on_runout: True
+#runout_gcode:                  # instead of the join and the pause; gets `tool`
+#polarity: unknown, unknown, unknown, unknown, unknown, unknown, unknown, unknown
+#                               # "normal" or "inverted" for each tool: written by
+#                               # INDX_FILAMENT_SENSOR_CALIBRATE and SAVE_CONFIG
+
+[filaments]                     # forgets what a tool had loaded when its filament is pulled out
+sensor_tool0: filament_switch_sensor tool0
+sensor_tool1: filament_switch_sensor tool1
+# ...
+
+[indx_head]
+#aux_requests: True             # False: as with a firmware that has no such requests
+```
+
+### Commands
+
+- `INDX_FILAMENT_SENSORS` — what each sensor says, and whether that is from now or from the
+  start of Klipper.
+- `INDX_FILAMENT_SENSOR_CALIBRATE FILAMENT=<0|1> [TOOLS=<n>,<n>,...]` — tell the sensors what
+  they see now: `FILAMENT=1` with filament in all of them (or in the ones named), `FILAMENT=0`
+  with none. A sensor that is not connected, or that the board has not read yet, is left out
+  and named. `SAVE_CONFIG` keeps the result.
+- `QUERY_FILAMENT_SENSOR SENSOR=tool<n>`, `SET_FILAMENT_SENSOR SENSOR=tool<n> ENABLE=<0|1>` —
+  as for any filament sensor of Klipper. A sensor that is switched off stops no print.
+- `STOCK_EXTENSION_STATUS` lists the eight readings as the board reports them.
+
+`printer.indx_filament_sensors` has `state` (`ok`; `no_answer`: the board stopped answering,
+and the sensors are what they were; `startup_only`: the firmware of the micro-controller can
+not ask the board, the sensors are what they were when Klipper started), `sensors` (for each
+tool `has_filament`, `no_filament`, `not_calibrated`, `uninitialized`, `disconnected` or
+`unknown`), `filament_detected` and `runout_tool`. Each `filament_switch_sensor tool<n>` has
+`filament_detected`, `enabled` and `state`.
+
+### Where it differs from Prusa's firmware
+
+- The firmware learns the polarity in its self-test, sensor by sensor, with the filament put in
+  and taken out. Here one command takes what is there for filament (or for none).
+- A runout in the firmware starts its filament change (`M600`: unload, ask, load, purge). Here
+  the print is paused, and what happens then is the `PAUSE` and `RESUME` of the printer
+  configuration.
+- The sensor is where the filament enters the printer. The print stops (or joins) when the end
+  of the filament passes it; what is still in the tube to the nozzle is not printed.
+- Not ported: the check for filament before a print starts, autoload, the remapping of sensors
+  to tools, and the detection of stuck filament.
+
+### What to keep in mind
+
+- **A sensor that was calibrated the wrong way** reports filament where there is none, and
+  pauses a print that has filament. Calibrate with all filaments in (or all out), and look at
+  `INDX_FILAMENT_SENSORS` afterwards.
+- A sensor that drops off the board (`disconnected`), and a board that stops answering, keep
+  what was known: neither is a runout. `state` and the sensor's `state` tell.
+- A board that does not answer keeps the bus for the 10ms that its answer may take, twice a
+  second, and the head is not asked for anything in that time. No such request is made during a
+  homing or probing move; the temperature and the samples for anything else arrive that much
+  later.
+- The register is read as Prusa's firmware of 2026 has it (the status of the board is 15
+  registers, the sensors are the sixth). A firmware of the board with another layout is not
+  recognized.
+
 ## Tool offset calibration
 
 Every nozzle sits a little differently in the head. `[indx_tool_offset]` measures where, the way
 Prusa's firmware does (`tool_offset_calibration.cpp`, `contactless_offset.cpp`), and stores the
-result as the `tool<n>_offset` of `[indx_toolchanger]`.
+result as the `tool<n>_offset` of `[indx_toolchanger]`. X and Y take the tool offset sensor; the
+heights of the nozzles are measured on the bed and can be had without it (`XY=0` below).
 
 ### How it works
 
@@ -1014,8 +1133,11 @@ be able to go a little below zero for the probe on the sensor (`position_min` of
 
 ### Commands
 
-- `INDX_TOOL_OFFSET_CALIBRATE [TOOLS=<n>,<n>,...] [Z=0|1] [CLEAN=0|1] [SAMPLES=<n>] [JITTER=<mm>]
-  [DUMP=1]` — measure the tools (default: every tool with a calibrated dock). Needs Z homed (X
+- `INDX_TOOL_OFFSET_CALIBRATE [TOOLS=<n>,<n>,...] [XY=0|1] [Z=0|1] [CLEAN=0|1] [SAMPLES=<n>]
+  [JITTER=<mm>] [DUMP=1]` — measure the tools (default: every tool with a calibrated dock).
+  **`XY=0` measures Z alone, on the bed, without the tool offset sensor** — what a printer can
+  do whose sensor is out of reach (an extension board on Prusa's firmware); it is the default
+  when the configuration has no `[tool_offset_sensor]`, and X and Y stay what they were. Needs Z homed (X
   and Y are homed if needed) and takes about a minute per tool in the simulation, with little to
   heat. `CLEAN=1` purges and wipes every nozzle on the [nozzle cleaner](#nozzle-cleaner) before
   it is measured; that is the default with an `[indx_nozzle_cleaner]` section
@@ -1146,8 +1268,10 @@ tightens the tool lock if it is the first extrusion after a pick.
   the firmware makes when the power fails is not there.
 - A sequence is refused with an error while X or Y are not homed; the firmware skips it without
   a word.
-- `eject_blob` sets its own acceleration, as in the firmware. Here the acceleration that was set
-  before is back when the sequence ends.
+- `eject_blob` sets its own acceleration, as in the firmware (5000 mm/s²) — but no more than
+  the `max_accel` of the printer configuration (`SET_INDX_CLEANER_ACCEL` in the sequence; a
+  `SET_VELOCITY_LIMIT` there is not held back). The acceleration that was set before is back
+  when the sequence ends.
 
 ### What to keep in mind
 
@@ -1163,6 +1287,66 @@ tightens the tool lock if it is the first extrusion after a pick.
 - The temperatures of `FOR_PROBING=1` come from the `[filaments]` table (`nozzle` and `preheat`
   of the filament of the tool). A tool with the wrong filament set is purged at the wrong
   temperature.
+
+## Printing from PrusaSlicer
+
+> ⚠ Simulated only. `run_print_test.py` prints a file that PrusaSlicer made with the profile of
+> `coreone/slicer` on the simulated machine; nothing has been printed on a printer.
+
+Prusa's profile for the printer is written for Prusa's firmware. Klipper answers a command that
+it does not know with "Unknown command" and goes on, and takes some of what it does know for
+something else. There are two things for that:
+
+- **`coreone/slicer`** has a printer profile for Klipper: Prusa's start, tool change and end
+  g-code with the commands of this fork, and a script that puts it into a configuration of
+  PrusaSlicer. See its `README.md`. This is the way to print.
+- **`[indx_gcode]`** has the commands of Prusa's g-code that mean something here, and takes the
+  ones that mean nothing without a word. The profile above needs it for a few
+  (`M572`, `M906 P`, `M201`, `M573`), and it keeps a file that was sliced for Prusa's firmware
+  from doing harm.
+
+```
+[indx_gcode]
+#purge_current: 0.65        # M906 P1: the extruder gets at least this (A, RMS)
+#flexible_current: 0.45     # M906 P2: ... at most this
+```
+
+| Command | What it does here |
+|---|---|
+| `M572 S<K> [W<s>]` | Pressure advance (`SET_PRESSURE_ADVANCE ADVANCE= SMOOTH_TIME=`) |
+| `M906 P<0\|1\|2>` | The current of the extruder motor: as configured, raised for a purge, lowered for a flexible filament. Without `P` nothing: currents are the driver's section |
+| `M84` / `M18` with `X`, `Y`, `Z`, `E` | Only the motors that are named are turned off (X or Y: both motors of the CoreXY). An axis whose motor is off is not homed any more. Without an axis: Klipper's own, all motors |
+| `M190 R<temperature>` | Set the bed and wait until it is there, also from above (`S`: Klipper's own) |
+| `M106 P<n>` | A fan other than the print fan (`P6`: the fan of the docks): nothing |
+| `M555 X Y W H` | Remembers the part of the bed that is printed on |
+| `G29 P1` | `BED_MESH_CALIBRATE`, on that part if it was given (no further than the mesh of the configuration). Other `G29` are steps of the firmware's leveling: nothing |
+| `M600`, `M601` | `PAUSE` |
+| `M201 X<a> Y<a>` | A limit of the acceleration (the lower of the two) |
+| `M204 S<a>` (or `P` and `T`) | The acceleration, up to that limit and **up to the `max_accel` of the printer configuration**. Klipper's own `M204` sets whatever it is given |
+| `M862.1`–`M862.6`, `M573`, `M574`, `M569`, `M591`, `M141`, `M191`, `M142`, `M870`, `M75`–`M77`, `M17`, `M900`, `M203`, `M205`, `M302`, `M486` | Nothing (`printer.indx_gcode.ignored` counts them) |
+
+A command that another section of the configuration already has is left to it; `M84`, `M18`,
+`M190` and `M106` are wrapped, and do what they did before for anything but the cases above.
+
+For a print from the slicer the configuration needs, besides the sections above:
+`[virtual_sdcard]`, `[pause_resume]`, `[exclude_object]`, `[gcode_arcs]` (Prusa's print profiles
+have arc fitting on, and Klipper knows `G2` and `G3` only with that section), a `[heater_bed]`,
+and an `[extruder]` with `max_extrude_cross_section: 50` and `max_extrude_only_distance: 100` —
+a purge is a lot of filament on a short way.
+
+### What to keep in mind
+
+- **A file sliced for Prusa's firmware is not a file for this printer**, with or without
+  `[indx_gcode]`. Its start g-code measures the tool offsets (`G427`), which is an error while
+  the extension board runs Prusa's firmware, and its tool change tightens the lock with an
+  extrusion at a temperature that Klipper refuses. Slice with the profile of `coreone/slicer`.
+- `M84 X` (or `Y`) takes the homing of X and Y away. Prusa's firmware keeps its position.
+- The chamber, the filtration, the checks of printer model and nozzle diameter, and stuck
+  filament detection are ignored, not done.
+- **The printer configuration has the last word on speed.** A move is never faster than
+  `max_velocity`, and with `[indx_gcode]` a print never accelerates harder than `max_accel`,
+  whatever the slicer asks for. `SET_VELOCITY_LIMIT` is not held back: it is the command to
+  change either by hand. `M203` and `M205` are ignored.
 
 ## Hotend temperature model
 
@@ -1582,6 +1766,36 @@ Everything below runs without a printer. See `coreone/test/indx/README.md`.
   0.01 mm of the bed, and with that mesh the nozzle of either of two tools was within 0.01 mm
   of its height at eleven places, on the probed points and between them; without the mesh it
   is not. A probe beside the bed ends with an error.
+- `run_filament_test.py` — the same machine with filament in a nozzle. The model is a simple
+  one: filament flows from a nozzle above 170°C; what is pushed out lands in the waste bin, on
+  the bed (or on what was printed there), or in the air, which the machine reports; a part of
+  what comes out into the air stays on the nozzle, a hot nozzle that is not retracted oozes,
+  the brush takes off half of a soft blob with each pass, and a blob that has set makes the
+  nozzle longer for the bed. Checked: nothing is extruded into a cold nozzle; `G12 S20` purges
+  25 mm into the bin; more passes over the brush leave less; a retraction stops the oozing;
+  with a blob that has set, Z homes off by the height of that blob, and after
+  `INDX_CLEAN_NOZZLE FOR_PROBING=1` it homes where a clean nozzle does, hot and cold.
+- `run_print_test.py` — **a print with two tools, from a file that PrusaSlicer made** with the
+  profile of `coreone/slicer` (`print_two_tools.gcode`: two boxes of three layers side by side,
+  a tool change in each layer). klippy prints it from the virtual SD card on the simulated
+  machine with a bed that heats and is not flat: home, mesh, the first tool primed in the
+  bin, the layers, the end. The test reads the file for what each tool prints and purges and
+  compares that with what came out of which nozzle where: each tool printed its box and no
+  other place, the first layer is as high over the bed as it was sliced, the purges are in the
+  bin and nothing is anywhere else, and the printer ends with all nozzles in their docks,
+  heaters and motors off. The same file goes through klippy's batch mode in `run_tests.sh`,
+  where an unknown command or an error is a failure.
+- `run_filament_sensor_test.py` — the machine with a simulated extension board on the bus of
+  the head, and on it the filament sensors of the tools, four of them of the opposite polarity.
+  The board is asked at the pace that is set while the head is polled, without a failed request
+  to the head; the sensors are calibrated with filament and without, and keep that over a
+  `SAVE_CONFIG`; a filament that is pulled out is forgotten by `[filaments]`; with a board
+  that does not answer, the head waits for its turn everywhere but in a probing move; a runout
+  of the tool that prints pauses the print, again after a `RESUME` without filament, and not
+  for another tool or without a print; with a joined spool the other tool takes over and the
+  print ends; a sensor that is switched off stops nothing; and with the requests through the
+  micro-controller switched off (a firmware from before them) the sensors are those of the
+  start.
 - `prusa_sweep_xcheck` — the analysis of a sweep and the sequence of sweeps against **Prusa's own
   code**, cut out of `contactless_offset.cpp` and compiled for the host: made-up sweeps (signal
   shapes, noise, drift, delays, clipped and missing passes) through both, pass by pass and as a
@@ -1633,7 +1847,10 @@ Everything below runs without a printer. See `coreone/test/indx/README.md`.
   of the flashing commands; polling a head with load cell stream, heater refresh and 94000
   steps per second of stepper load at the same time, with no sample lost; the accelerometer
   stream next to it, sample for sample what was on the bus and counted at the right fifo read;
-  when the driver takes and releases the bus around a request; bus errors, a silent head, and a shutdown at two dozen
+  when the driver takes and releases the bus around a request; a request of the host to the
+  extension board between the requests to the head (its answer as it was on the bus, a refused
+  one, a device that is not there, two at once) with every sample of the head still arriving;
+  bus errors, a silent head, and a shutdown at two dozen
   points of a transfer. For the extension board: USB enumeration and hosts that poll at
   different paces; the bit timing, which is register for register the one Prusa's firmware sets
   on the same board; frames of every length both ways, with the noted arrival time within a
@@ -1848,9 +2065,31 @@ code); the join itself has only moved a simulated machine:
 - **That a print goes on well after a join**: where the nozzle comes back to, what the purge
   leaves on it, and how the seam looks. The return is a straight move over the print at the
   height of the lift.
-- What starts a join. No filament sensor was at hand, and `INDX_SPOOL_JOIN` from a
-  `runout_gcode` during a print has not been tried — a runout sensor of Klipper pauses first
-  unless told not to (`pause_on_runout: False`).
+- What starts a join: the [filament sensors](#filament-sensors) do, in the simulation.
+
+Of the filament sensors, everything:
+
+- **The register.** That the board on the printer reports the eight sensors where Prusa's
+  sources of 2026 have them, and what a sensor reads with and without filament.
+  `STOCK_EXTENSION_STATUS` shows the readings; that needs no new firmware.
+- **The request between the requests to the head** (`indx_head_aux_request`) on a real bus:
+  how fast the board answers, and what the exchange does to the load cell samples. The firmware
+  of the xBuddy with it has run in the emulator only, and is not on the printer.
+- **A runout in a real print**: where the head is when the print pauses, and what the `PAUSE`
+  of the printer configuration does there.
+
+Of printing from PrusaSlicer, everything as well: the simulated print shows that klippy takes
+the file and that the nozzles end up where the file sends them, not that plastic sticks.
+
+- **The start**: Z homed and the bed probed with a nozzle that has old filament on it; how
+  long the bed and the nozzle take; the prime in the bin.
+- **The tool change**: the retraction on the way to the dock, the lock tightened without an
+  extrusion (`INDX_FINISH_LOCK`), the purge of 4mm, and the wipe, at the speeds of the profile
+  or at whatever the printer configuration allows.
+- **The numbers of the profile** that the firmware took from its own tables and that are fixed
+  in the g-code here (the retraction of a tool change, the place of the purge).
+- **Tool offsets.** A print with several tools is as well aligned as the offsets are. Without
+  the tool offset sensor only Z is measured (`XY=0`).
 
 Of the nozzle cleaner, the sequences are Prusa's lists, and nothing else is known:
 

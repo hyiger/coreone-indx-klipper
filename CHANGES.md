@@ -1417,6 +1417,68 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   does not raise Z first, the test fails. See "Z homing and bed leveling" in
   `coreone/docs/INDX.md`. — 2026-12-10
 
+- **INDX: the g-code of a PrusaSlicer profile, and a printer profile for Klipper (host-side, NO
+  reflash; ⚠ SIMULATED ONLY, nothing has been printed).** New `klippy/extras/indx_gcode.py`
+  (`[indx_gcode]`): `M572` (pressure advance), `M906 P` (the extruder current of a purge),
+  `M84`/`M18` with axes (only those motors), `M190 R`, `M106 P<n>` (not the print fan), `M555`
+  and `G29 P1` (a mesh on the part of the bed that is printed on), `M600`/`M601` (`PAUSE`),
+  `M201` and `M204` (the acceleration of a print stays within the `max_accel` of the printer
+  configuration, which Klipper's own `M204` does not mind), and some two dozen commands of
+  Prusa's firmware that are taken without a word. The sequence of `indx_nozzle_cleaner.py`
+  that shakes a blob off a nozzle asked for 5000 mm/s² with `SET_VELOCITY_LIMIT`, on any
+  printer; it now asks with the new `SET_INDX_CLEANER_ACCEL`, which gives it no more than the
+  configuration has. In
+  `indx_toolchanger.py`: `M109 R` and `M109 C` (both were read as a target of zero), `G27 W3`
+  (to the dock of the tool in the head, with the lift, the ramp and the retraction on the way
+  that Prusa's tool change g-code asks for) and `INDX_FINISH_LOCK` (tightens the lock of a
+  picked nozzle without an extrusion: Prusa's profile extrudes for that below the temperature
+  that Klipper extrudes at). New `coreone/slicer/`: Prusa's start, tool change and end g-code
+  for the printer in a form that this fork takes, `make_profile.py`, which puts them into an
+  exported PrusaSlicer configuration, and `make_multicolor_3mf.py` for models to try tool
+  changes with. New `coreone/test/indx/run_print_test.py` with `print_two_tools.gcode`: klippy
+  prints a file that PrusaSlicer 2.9 made with that profile on the simulated machine — home,
+  mesh, prime, three layers with a tool change each, end — and what came out of which nozzle
+  where is what the file has. A four-tool 3DBenchy sliced the same way (250000 lines, 408 tool
+  changes) goes through klippy's batch mode without an unknown command or an error; that is
+  not part of the tests. See "Printing from PrusaSlicer" in `coreone/docs/INDX.md` and
+  `coreone/slicer/README.md`. — 2026-12-10
+
+- **INDX: filament in the simulated machine (tests only).** `machine_sim.py` has filament in a
+  nozzle: it flows only from a hot one, what comes out is in the waste bin, on the print or
+  spilled, a hot nozzle oozes unless the filament is pulled back, a blob stays on the nozzle
+  that the brush takes off while it is soft, and a blob that has set is what the bed is probed
+  with. New `coreone/test/indx/run_filament_test.py` (`run_tests.sh --sim`): purge, wipe, ooze,
+  a spill, and Z homed with a dirty nozzle and with one that was cleaned for probing. No change
+  to the port came out of it. — 2026-12-10
+
+- **INDX: the filament sensors of the tools (MCU + host; ⚠ REFLASH of the xBuddy needed to read
+  them during a print; SIMULATED AND EMULATED ONLY).** The eight sensors hang on the extension
+  board, which reports them in a register of its status; the bus to that board is the one the
+  micro-controller polls the head on. `src/indx_head.c` gets `indx_head_aux_request` /
+  `indx_head_aux_response`: a Modbus request of the host to another device of the bus is sent
+  between two requests to the head, and its answer (or that there was none) goes back to the
+  host; it counts for nothing in the error handling of the head, and is dropped at a shutdown.
+  `indx_head.py` offers that as `aux_request()` (and does without on a micro-controller whose
+  firmware has no such command), `stock_extension.py` reads the status of the board through it
+  (`STOCK_EXTENSION_STATUS` now reports the board as it is, and lists the sensors), and the new
+  `klippy/extras/indx_filament_sensors.py` (`[indx_filament_sensors]`) makes a Klipper filament
+  sensor of each (`filament_switch_sensor tool<n>`, for frontends and for `[filaments]`), learns
+  their polarity (`INDX_FILAMENT_SENSOR_CALIBRATE`), and on a runout of the tool in the head
+  during a print joins a spool or pauses. No request is made during a homing or probing move.
+  With an older firmware on the xBuddy the sensors are read once, at the start of klippy. Tests:
+  `run_filament_sensor_test.py` (`run_tests.sh --sim`, with `extension_sim.py` on the bus of the
+  simulated machine) and `test_aux` in `run_emu_test.py` (`--emu`: the xBuddy firmware as built
+  for the board, where the head waited at most 5.6ms for its turn, as it does for its own
+  status). See "Filament sensors" in `coreone/docs/INDX.md`. — 2026-12-10
+
+- **INDX: the heights of the nozzles can be measured without the tool offset sensor (host-side,
+  NO reflash; ⚠ SIMULATED ONLY).** `INDX_TOOL_OFFSET_CALIBRATE XY=0` in `indx_tool_offset.py`
+  probes the bed with each tool, as the full calibration does for Z, and leaves X and Y as they
+  are; `[indx_tool_offset]` no longer needs a `[tool_offset_sensor]` section, and measures Z
+  alone without one. For a printer whose extension board runs Prusa's firmware, where the sensor
+  is out of reach and a first layer printed with several tools still needs their heights.
+  `test_z_only` in `run_tool_offset_test.py`. — 2026-12-10
+
 ## Printing / SD card
 - **Paused-job SD guard** — loading a new print file over a **paused** job is now refused on both
   klippy load paths (`SDCARD_PRINT_FILE` and `M23`) through a shared `_check_can_load`, which

@@ -17,7 +17,8 @@
 #              simulated extension board on stock firmware, and then
 #              against a simulated machine (tool changer, precise
 #              homing, tool offset calibration, Z homing and bed
-#              leveling). Needs the python
+#              leveling, purging and wiping with filament, a print
+#              with two tools, the filament sensors). Needs the python
 #              modules of klippy (see scripts/klippy-requirements.txt)
 #              and numpy; PYTHON selects the interpreter.
 #   --emu      build the firmware of the two boards and run it in a CPU
@@ -157,6 +158,17 @@ CFG
         -i "$SIM_DIR/batch_to.gcode" -o "$SIM_DIR/batch_to.serial" \
         -d "$SIM_DIR/out/klipper.dict" -l "$SIM_DIR/batch_to.log" \
         || { tail -n 30 "$SIM_DIR/batch_to.log"; exit 1; }
+    # (a printer without the tool offset sensor: Z alone is measured)
+    sed -e '/^\[tool_offset_sensor\]$/,/^$/d' "$SIM_DIR/batch_to.cfg" \
+        > "$SIM_DIR/batch_toz.cfg"
+    printf '%s\n' "G28 X Y" "SET_KINEMATIC_POSITION Z=10 SET_HOMED=z" "T1" \
+        "INDX_TOOL_OFFSET_CALIBRATE TOOLS=0,1" \
+        "INDX_TOOL_OFFSET_CALIBRATE TOOLS=0,1 XY=0 CLEAN=0" "P0" \
+        > "$SIM_DIR/batch_toz.gcode"
+    "$PYTHON" "$REPO_DIR/klippy/klippy.py" "$SIM_DIR/batch_toz.cfg" \
+        -i "$SIM_DIR/batch_toz.gcode" -o "$SIM_DIR/batch_toz.serial" \
+        -d "$SIM_DIR/out/klipper.dict" -l "$SIM_DIR/batch_toz.log" \
+        || { tail -n 30 "$SIM_DIR/batch_toz.log"; exit 1; }
     "$PYTHON" "$TEST_DIR/run_homing_test.py" --print-config \
         | sed -e "s|@MCU_SERIAL@|/tmp/none|" -e "s|@STATE_FILE@|/tmp/none|" \
         -e "s|@VARS_FILE@|$SIM_DIR/batch_variables.cfg|" \
@@ -182,6 +194,38 @@ CFG
         -i "$SIM_DIR/batch_bed.gcode" -o "$SIM_DIR/batch_bed.serial" \
         -d "$SIM_DIR/out/klipper.dict" -l "$SIM_DIR/batch_bed.log" \
         || { tail -n 30 "$SIM_DIR/batch_bed.log"; exit 1; }
+    # A print with two tools, as PrusaSlicer writes it with the profile
+    # of coreone/slicer: every command of it is one that klippy takes
+    "$PYTHON" "$TEST_DIR/run_print_test.py" --print-config \
+        | sed -e "s|@MCU_SERIAL@|/tmp/none|" -e "s|@STATE_FILE@|/tmp/none|" \
+        -e "s|@VARS_FILE@|$SIM_DIR/batch_variables.cfg|" \
+        -e "s|@BED_TEMP_FILE@|/tmp/none|" \
+        -e "s|@GCODE_DIR@|$SIM_DIR|" \
+        > "$SIM_DIR/batch_print.cfg"
+    "$PYTHON" "$REPO_DIR/klippy/klippy.py" "$SIM_DIR/batch_print.cfg" \
+        -i "$TEST_DIR/print_two_tools.gcode" \
+        -o "$SIM_DIR/batch_print.serial" \
+        -d "$SIM_DIR/out/klipper.dict" -l "$SIM_DIR/batch_print.log" \
+        || { tail -n 30 "$SIM_DIR/batch_print.log"; exit 1; }
+    if grep -q "Unknown command\|^!! " "$SIM_DIR/batch_print.log"; then
+        grep "Unknown command\|^!! " "$SIM_DIR/batch_print.log" | sort -u \
+            | head -n 20
+        exit 1
+    fi
+    "$PYTHON" "$TEST_DIR/run_filament_sensor_test.py" --print-config \
+        | sed -e "s|@MCU_SERIAL@|/tmp/none|" -e "s|@STATE_FILE@|/tmp/none|" \
+        -e "s|@VARS_FILE@|$SIM_DIR/batch_variables.cfg|" \
+        -e "s|@BED_TEMP_FILE@|/tmp/none|" \
+        -e "s|@GCODE_DIR@|$SIM_DIR|" \
+        > "$SIM_DIR/batch_fs.cfg"
+    printf '%s\n' "G28 X Y" "INDX_FILAMENT_SENSORS" "STOCK_EXTENSION_STATUS" \
+        "QUERY_FILAMENT_SENSOR SENSOR=tool3" \
+        "SET_FILAMENT_SENSOR SENSOR=tool3 ENABLE=0" \
+        > "$SIM_DIR/batch_fs.gcode"
+    "$PYTHON" "$REPO_DIR/klippy/klippy.py" "$SIM_DIR/batch_fs.cfg" \
+        -i "$SIM_DIR/batch_fs.gcode" -o "$SIM_DIR/batch_fs.serial" \
+        -d "$SIM_DIR/out/klipper.dict" -l "$SIM_DIR/batch_fs.log" \
+        || { tail -n 30 "$SIM_DIR/batch_fs.log"; exit 1; }
     echo "ok   batch mode"
     # Keep the logs of a failed run
     LOG_DIR="$(mktemp -d -t indx_sim_logs.XXXXXX)"
@@ -217,6 +261,24 @@ CFG
     echo "=== simulated machine with a bed that is not flat"
     LOG_DIR="$(mktemp -d -t indx_bed_logs.XXXXXX)"
     "$PYTHON" "$TEST_DIR/run_bed_test.py" \
+        --mcu "$SIM_DIR/out/klipper.elf" --gpio-sim "$SIM_DIR/gpio_sim.so" \
+        --python "$PYTHON" --workdir "$LOG_DIR"
+    rm -rf "$LOG_DIR"
+    echo "=== simulated machine with filament"
+    LOG_DIR="$(mktemp -d -t indx_filament_logs.XXXXXX)"
+    "$PYTHON" "$TEST_DIR/run_filament_test.py" \
+        --mcu "$SIM_DIR/out/klipper.elf" --gpio-sim "$SIM_DIR/gpio_sim.so" \
+        --python "$PYTHON" --workdir "$LOG_DIR"
+    rm -rf "$LOG_DIR"
+    echo "=== simulated machine that prints with two tools"
+    LOG_DIR="$(mktemp -d -t indx_print_logs.XXXXXX)"
+    "$PYTHON" "$TEST_DIR/run_print_test.py" \
+        --mcu "$SIM_DIR/out/klipper.elf" --gpio-sim "$SIM_DIR/gpio_sim.so" \
+        --python "$PYTHON" --workdir "$LOG_DIR"
+    rm -rf "$LOG_DIR"
+    echo "=== simulated machine with the filament sensors of the tools"
+    LOG_DIR="$(mktemp -d -t indx_fsensor_logs.XXXXXX)"
+    "$PYTHON" "$TEST_DIR/run_filament_sensor_test.py" \
         --mcu "$SIM_DIR/out/klipper.elf" --gpio-sim "$SIM_DIR/gpio_sim.so" \
         --python "$PYTHON" --workdir "$LOG_DIR"
     rm -rf "$LOG_DIR"
