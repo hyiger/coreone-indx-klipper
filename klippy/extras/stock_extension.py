@@ -11,6 +11,10 @@
 # asked then (its status, with the filament sensors of the tools - see
 # [indx_filament_sensors]) goes through [indx_head].
 #
+# The thermistor of the chamber hangs on the board:
+#   [temperature_sensor chamber]
+#   sensor_type: stock_extension
+#
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import logging, os, struct
 from . import puppybus
@@ -33,6 +37,46 @@ FILAMENT_SENSOR_STATES = {0: "uninitialized", 1: "no_filament",
 # The "Config" register file - it can only be written as a whole
 CONFIG_ADDRESS = 0x9000
 CONFIG_REGS = 13
+
+# The thermistor of the board as a temperature sensor: asks the board
+# every report_time, unless somebody else did in that time
+class ExtensionTemperature:
+    def __init__(self, config, extension):
+        self.printer = config.get_printer()
+        self.reactor = self.printer.get_reactor()
+        self.extension = extension
+        self.report_time = config.getfloat('report_time', 5., minval=1.,
+                                           maxval=60.)
+        self.temp = self.min_temp = self.max_temp = 0.
+        self._callback = None
+        if self.printer.get_start_args().get('debugoutput') is not None:
+            return
+        self.sample_timer = self.reactor.register_timer(self._sample)
+        self.printer.register_event_handler("klippy:ready",
+                                            self._handle_ready)
+    def _handle_ready(self):
+        self.reactor.update_timer(self.sample_timer, self.reactor.NOW)
+    def setup_minmax(self, min_temp, max_temp):
+        self.min_temp = min_temp
+        self.max_temp = max_temp
+    def setup_callback(self, cb):
+        self._callback = cb
+    def get_report_time_delta(self):
+        return self.report_time
+    def _sample(self, eventtime):
+        status = self.extension.poll_status(self.report_time)
+        measured_time = self.reactor.monotonic()
+        if status is None:
+            # (not read yet)
+            return measured_time + self.report_time
+        self.temp = status['temperature']
+        if self.temp < self.min_temp or self.temp > self.max_temp:
+            self.printer.invoke_shutdown(
+                "Extension board temperature %0.1f outside of %0.1f to %0.1f"
+                % (self.temp, self.min_temp, self.max_temp))
+        mcu = self.extension.bus.mcu
+        self._callback(mcu.estimated_print_time(measured_time), self.temp)
+        return measured_time + self.report_time
 
 # The registers of the status file
 def decode_status(regs):
@@ -87,8 +131,17 @@ class StockExtension:
         self.have_status = False
         self.status_time = None
         self.status_from_start = True
+        # Probing moves in progress: the board is not asked then (a
+        # request to it takes the place of one to the head)
+        self.hold = 0
         printer.register_event_handler("klippy:connect",
                                        self._handle_connect)
+        printer.register_event_handler("homing:homing_move_begin",
+                                       self._handle_homing_move_begin)
+        printer.register_event_handler("homing:homing_move_end",
+                                       self._handle_homing_move_end)
+        pheaters = printer.load_object(config, 'heaters')
+        pheaters.add_sensor_factory('stock_extension', self._create_sensor)
         gcode = printer.lookup_object('gcode')
         gcode.register_command("STOCK_EXTENSION_STATUS",
                                self.cmd_STOCK_EXTENSION_STATUS,
@@ -250,6 +303,30 @@ class StockExtension:
         self.status_time = self.reactor.monotonic()
         self.status_from_start = False
         return self.status
+    # The status for something that wants it now and then: what was
+    # read last if that is no older than max_age (or if the board is
+    # not to be asked right now), else what the board says.  None if
+    # the board has not been read at all.
+    def poll_status(self, max_age):
+        age = None
+        if self.status_time is not None:
+            age = self.reactor.monotonic() - self.status_time
+        if not self.hold and (age is None or age >= max_age):
+            self.read_status()
+        if not self.have_status:
+            return None
+        return self.status
+    def _handle_homing_move_begin(self, hmove):
+        self.hold += 1
+        head = None
+        if self.bus.runtime_user is not None:
+            head = self.printer.lookup_object(self.bus.runtime_user, None)
+        if head is not None and head.has_aux_requests():
+            head.aux_wait_idle()
+    def _handle_homing_move_end(self, hmove):
+        self.hold = max(0, self.hold - 1)
+    def _create_sensor(self, config):
+        return ExtensionTemperature(config, self)
     def get_status(self, eventtime):
         res = {'state': self.state, 'head_power': self.head_power}
         res.update(self.status)

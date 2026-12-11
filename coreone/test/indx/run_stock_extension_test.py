@@ -31,6 +31,13 @@ control: watermark
 min_temp: 0
 max_temp: 300
 """
+# The thermistor of the board (the chamber of the printer)
+CHAMBER_SECTION = """
+[temperature_sensor chamber]
+sensor_type: stock_extension
+report_time: 1
+"""
+HEAD_SECTIONS += CHAMBER_SECTION
 
 # The registers a config without any option must write: everything off
 # but the power of the head (and the "activity" value)
@@ -57,6 +64,13 @@ class Tests:
         return self.session.api.query("stock_extension")
     def head(self):
         return self.session.api.query("indx_head")
+    def chamber(self):
+        return self.session.api.query(
+            "temperature_sensor chamber")['temperature']
+    def wait_chamber(self, temp):
+        wait_for(lambda: abs(self.chamber() - temp) < 0.06, 5.,
+                 "the chamber sensor to read %.1f (it reads %.1f)"
+                 % (temp, self.chamber()))
     # A FIRMWARE_RESTART resets the xBuddy, which takes the power of the
     # extension port away for a moment: the board starts over
     def firmware_restart(self):
@@ -89,6 +103,7 @@ class Tests:
         check(abs(board["temperature"] - 22.4) < .01
               and board["fan_rpm"] == [0, 0, 0],
               "board readings %s" % (board,))
+        self.wait_chamber(22.4)
 
     def test_status(self):
         # The head is polled: the bus is the micro-controller's, which
@@ -107,14 +122,31 @@ class Tests:
         check(abs(status['temperature'] - 30.) < 0.01
               and status['filament_sensors'] == [1] * 5 + [2, 1, 1],
               "status: %s" % (status,))
+        # The thermistor of the board as a temperature sensor: it
+        # follows, and the board is asked once in its report_time (1s
+        # here), not more
+        ext.temperature = 41.5
+        self.wait_chamber(41.5)
+        reads = ext.status_reads
+        time.sleep(3.5)
+        reads = ext.status_reads - reads
+        check(3 <= reads <= 4, "the board was asked %d times in 3.5s for"
+              " the temperature sensor" % (reads,))
+        ext.temperature = 30.
+        self.wait_chamber(30.)
         # A board that stopped answering: what was read last, and why
         ext.silent = True
         pos = api.output_pos()
         api.gcode_ok("STOCK_EXTENSION_STATUS")
         out = api.output_since(pos)
+        time.sleep(1.5)
         ext.silent = False
         check("s ago (no answer): 30.0C" in out,
               "status output without an answer: %s" % (out,))
+        check(abs(self.chamber() - 30.) < 0.06
+              and self.session.api.query("webhooks")['state'] == "ready",
+              "the chamber sensor reads %.1f while the board does not"
+              " answer" % (self.chamber(),))
         err = api.gcode("PUPPY_RAW ADDR=33 CMD=4 DATA=8000000F")
         check(err is not None and "in use" in err,
               "raw bus access is refused while the head is polled")
@@ -201,7 +233,8 @@ class Tests:
             "head_power: False", "fan1_speed: 0.5", "fan3_speed: 1",
             "white_led: 0.2", "rgbw_led: 1, 0, 0.5, 0.1",
             "usb_power: True", "port_nreset: True"])
-        self.session = s = self.new_session("outputs", options, "")
+        self.session = s = self.new_session("outputs", options,
+                                            CHAMBER_SECTION)
         s.start()
         s.wait_state("ready")
         check(ext.config == [128, 0, 255, 51, 255, 0, 128, 26, 1, 0, 1, 0, 1],
@@ -216,6 +249,9 @@ class Tests:
         board = self.board()
         check(board["fan_rpm"] == [1200, 0, 3400]
               and board["head_power"] is False, "board status %s" % (board,))
+        # (without a head that is polled the board is asked directly)
+        ext.temperature = 27.
+        self.wait_chamber(27.)
 
     def run(self):
         tests = [

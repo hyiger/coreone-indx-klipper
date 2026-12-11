@@ -1443,6 +1443,17 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   not part of the tests. See "Printing from PrusaSlicer" in `coreone/docs/INDX.md` and
   `coreone/slicer/README.md`. — 2026-12-10
 
+- **INDX: the thermistor of the chamber as a temperature sensor (host-side, NO reflash).** The
+  thermistor hangs on the extension board, whose status `[stock_extension]` already read; it
+  was in `printer.stock_extension.temperature` only. New `sensor_type: stock_extension` for a
+  `[temperature_sensor]` (`klippy/extras/stock_extension.py`): it asks the board once in its
+  `report_time` (5 s), takes what somebody else read in that time, and leaves the bus alone
+  during a probing move. On the first printer the board is read while the head is polled since
+  its xBuddy has a firmware with `indx_head_aux_request` (2026-12-11; 21 °C in a cold chamber).
+  Prusa's correction for the temperature of the bed is not ported. `run_stock_extension_test.py`
+  has the sensor follow the board, with and without a head that is polled, ask no more often
+  than it should, and keep its reading while the board does not answer. — 2026-12-11
+
 - **INDX: filament in the simulated machine (tests only).** `machine_sim.py` has filament in a
   nozzle: it flows only from a hot one, what comes out is in the waste bin, on the print or
   spilled, a hot nozzle oozes unless the filament is pulled back, a blob stays on the nozzle
