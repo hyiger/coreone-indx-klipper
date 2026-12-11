@@ -957,17 +957,45 @@ class Tests:
         check(accel() == config_accel, "the acceleration is %s, the"
               " configuration has %s" % (accel(), config_accel))
         # ... "M84 E" is the motor of the extruder alone, and "M106 P6"
-        # is not the print fan
+        # is not the print fan but the fan of the docks
         api.gcode_ok("M84 E")
         homed = api.query("toolhead")['homed_axes']
         check(homed == "xyz", "homed axes '%s' after M84 E" % (homed,))
+        def fans():
+            return (api.query("fan")['speed'],
+                    api.query("fan_generic dock_fan")['speed'])
+        def check_fans(want, msg):
+            api.gcode_ok("M400")
+            check(near(fans(), want, 0.01), "the print fan and the fan of"
+                  " the docks are at %s %s" % (fans(), msg))
+        check_fans((0., 0.), "before M106")
         api.gcode_ok("M106 P6 S255")
-        check(api.query("fan")['speed'] == 0., "the print fan runs after"
-              " M106 P6")
+        check_fans((0., 1.), "after M106 P6 S255")
         api.gcode_ok("M106 S128")
-        check(abs(api.query("fan")['speed'] - 128. / 255.) < 0.01,
-              "the print fan after M106 S128")
+        check_fans((128. / 255., 1.), "after M106 S128")
+        api.gcode_ok("M106 P6 S100")
+        check_fans((128. / 255., 100. / 255.), "after M106 P6 S100")
+        # (as little as Prusa's firmware gives it, "R" is not for this
+        # fan, and other fans of that firmware are not there)
+        api.gcode_ok("M106 P6 S5")
+        check_fans((128. / 255., 0.09), "after M106 P6 S5")
+        api.gcode_ok("M106 P6 R")
+        api.gcode_ok("M106 P3 S255")
+        api.gcode_ok("M107 P4")
+        check_fans((128. / 255., 0.09), "after M106 P6 R, M106 P3 and"
+                   " M107 P4")
+        api.gcode_ok("M106 P6")
+        check_fans((128. / 255., 1.), "after M106 P6")
+        # No print is on: the fan runs until it is told otherwise
+        time.sleep(2.5)
+        check_fans((128. / 255., 1.), "a while after M106 P6")
+        api.gcode_ok("M107 P6")
+        check_fans((128. / 255., 0.), "after M107 P6")
+        api.gcode_ok("M106 P6 S255")
         api.gcode_ok("M107")
+        check_fans((0., 1.), "after M107")
+        api.gcode_ok("M106 P6 S0")
+        check_fans((0., 0.), "after M106 P6 S0")
         api.gcode_ok("M84 X")
         homed = api.query("toolhead")['homed_axes']
         check(homed == "z", "homed axes '%s' after M84 X" % (homed,))
