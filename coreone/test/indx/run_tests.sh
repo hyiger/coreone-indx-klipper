@@ -16,7 +16,8 @@
 #              micro-controller against a simulated head, against a
 #              simulated extension board on stock firmware, and then
 #              against a simulated machine (tool changer, precise
-#              homing, tool offset calibration). Needs the python
+#              homing, tool offset calibration, Z homing and bed
+#              leveling). Needs the python
 #              modules of klippy (see scripts/klippy-requirements.txt)
 #              and numpy; PYTHON selects the interpreter.
 #   --emu      build the firmware of the two boards and run it in a CPU
@@ -168,6 +169,19 @@ CFG
         -i "$SIM_DIR/batch_home.gcode" -o "$SIM_DIR/batch_home.serial" \
         -d "$SIM_DIR/out/klipper.dict" -l "$SIM_DIR/batch_home.log" \
         || { tail -n 30 "$SIM_DIR/batch_home.log"; exit 1; }
+    "$PYTHON" "$TEST_DIR/run_bed_test.py" --print-config \
+        | sed -e "s|@MCU_SERIAL@|/tmp/none|" -e "s|@STATE_FILE@|/tmp/none|" \
+        -e "s|@VARS_FILE@|$SIM_DIR/batch_variables.cfg|" \
+        -e "s|@BED_TEMP_FILE@|/tmp/none|" \
+        -e "s|@GCODE_DIR@|$SIM_DIR|" \
+        > "$SIM_DIR/batch_bed.cfg"
+    printf '%s\n' "G28 X Y" "T0" "G28" "BED_MESH_CALIBRATE" \
+        "G1 X100 Y100 Z1 F6000" "G28 Z" "P0" \
+        > "$SIM_DIR/batch_bed.gcode"
+    "$PYTHON" "$REPO_DIR/klippy/klippy.py" "$SIM_DIR/batch_bed.cfg" \
+        -i "$SIM_DIR/batch_bed.gcode" -o "$SIM_DIR/batch_bed.serial" \
+        -d "$SIM_DIR/out/klipper.dict" -l "$SIM_DIR/batch_bed.log" \
+        || { tail -n 30 "$SIM_DIR/batch_bed.log"; exit 1; }
     echo "ok   batch mode"
     # Keep the logs of a failed run
     LOG_DIR="$(mktemp -d -t indx_sim_logs.XXXXXX)"
@@ -197,6 +211,12 @@ CFG
     echo "=== simulated machine with tool offset sensor"
     LOG_DIR="$(mktemp -d -t indx_tool_offset_logs.XXXXXX)"
     "$PYTHON" "$TEST_DIR/run_tool_offset_test.py" \
+        --mcu "$SIM_DIR/out/klipper.elf" --gpio-sim "$SIM_DIR/gpio_sim.so" \
+        --python "$PYTHON" --workdir "$LOG_DIR"
+    rm -rf "$LOG_DIR"
+    echo "=== simulated machine with a bed that is not flat"
+    LOG_DIR="$(mktemp -d -t indx_bed_logs.XXXXXX)"
+    "$PYTHON" "$TEST_DIR/run_bed_test.py" \
         --mcu "$SIM_DIR/out/klipper.elf" --gpio-sim "$SIM_DIR/gpio_sim.so" \
         --python "$PYTHON" --workdir "$LOG_DIR"
     rm -rf "$LOG_DIR"

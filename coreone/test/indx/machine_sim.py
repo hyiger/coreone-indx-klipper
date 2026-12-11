@@ -84,6 +84,11 @@ SEAT_TOLERANCE = 0.3
 # and how much it is out of level (mm per mm)
 BED_Z = -6.
 BED_SLOPE = (0.0006, -0.0004)
+# The sheet of a Core One with INDX (Prusa's X_BED_SIZE, Y_BED_SIZE): a
+# test that sets "bed_edges" to it has nothing to touch beside it
+BED_SHEET = ((0., 250.), (0., 205.5))
+# How far a nozzle may be moved over the bed while it is pushed into it
+MAX_NOZZLE_DRAG = 1.
 # The load cell: counts per mm that a nozzle is pushed into something
 NOZZLE_STIFFNESS = 300000.
 MAX_NOZZLE_PUSH = 0.6
@@ -152,6 +157,12 @@ class MachineSim:
         self.tight_need = 0.
         self.stuck = False
         self.pushed = False
+        # The bed (for a test to set): a function of x and y that is
+        # added to its height, and where it ends (see BED_SHEET)
+        self.bed_shape = None
+        self.bed_edges = None
+        self.drag_from = None
+        self.dragged = self.empty_hit = False
         self.seat_handled = False
         self.last_depth = None
         self.last_e = 0
@@ -194,17 +205,53 @@ class MachineSim:
         x, y = self.position()
         x += ox
         y += oy
-        (x0, x1), (y0, y1) = SENSOR_BLOCK
-        floor = BED_Z + BED_SLOPE[0] * x + BED_SLOPE[1] * y
-        if x0 <= x <= x1 and y0 <= y <= y1:
-            floor = BED_Z + SENSOR_TOP
+        floor = self.bed_floor(x, y)
+        if floor is None:
+            # (nothing down there)
+            return x, y, 1000.
         return x, y, self.z_position() + oz - floor
+    # Where the Z motor is when a nozzle touches what is below a place:
+    # the bed, or the block of the tool offset sensor.  None where
+    # there is nothing.
+    def bed_floor(self, x, y):
+        (x0, x1), (y0, y1) = SENSOR_BLOCK
+        if x0 <= x <= x1 and y0 <= y <= y1:
+            return BED_Z + SENSOR_TOP
+        edges = self.bed_edges
+        if edges is not None and not (edges[0][0] <= x <= edges[0][1]
+                                      and edges[1][0] <= y <= edges[1][1]):
+            return None
+        floor = BED_Z + BED_SLOPE[0] * x + BED_SLOPE[1] * y
+        if self.bed_shape is not None:
+            floor += self.bed_shape(x, y)
+        return floor
     # What the load cell of the head sees (for head_sim.force_func)
     def nozzle_force(self):
         nozzle = self.nozzle_position()
+        if nozzle is None:
+            # An empty head feels nothing - and a bed that comes up to
+            # where a nozzle would be does not stop for it
+            x, y = self.position()
+            floor = self.bed_floor(x, y)
+            if (floor is not None and self.z_position() < floor
+                and not self.empty_hit):
+                self.empty_hit = True
+                self._violation("the bed was moved up into a head without"
+                                " a nozzle")
         if nozzle is None or nozzle[2] >= 0.:
             self.pushed = False
+            self.drag_from = None
+            self.dragged = False
             return 0.
+        # A nozzle that is on the bed stays where it is
+        if self.drag_from is None:
+            self.drag_from = nozzle[:2]
+        elif (not self.dragged and max(
+                [abs(n - d) for n, d in zip(nozzle, self.drag_from)])
+              > MAX_NOZZLE_DRAG):
+            self.dragged = True
+            self._violation("the nozzle was moved over the bed while it"
+                            " was pushed %.2fmm into it" % (-nozzle[2],))
         if nozzle[2] < -MAX_NOZZLE_PUSH and not self.pushed:
             self.pushed = True
             self._violation("the nozzle was pushed %.2fmm into the bed at"

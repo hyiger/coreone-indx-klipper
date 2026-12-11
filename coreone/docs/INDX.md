@@ -20,6 +20,7 @@ way Prusa's firmware does, and the head keeps running its **stock Prusa firmware
 | Nozzle presence | `INDX_HEAD_QUERY_NOZZLE` |
 | Tool changing | `[indx_toolchanger]`: `T0`…`T7`, `P0`, per-tool temperature targets and offsets — see [Tool changing](#tool-changing) |
 | Dock calibration | `INDX_DOCK_CALIBRATE` / `INDX_DOCK_ACCEPT` |
+| Z homing and bed leveling | Klipper's `[load_cell_probe]` and `[bed_mesh]` with the nozzle as the probe; nothing is probed with an empty head — see [Z homing and bed leveling](#z-homing-and-bed-leveling) |
 | Precise homing | `[corexy_home_refine]`: `COREXY_HOME` homes X and Y against the frame and then finds the place of the head to the microstep, from the phase of the motors — see [Precise homing](#precise-homing) |
 | Tool offset calibration | `[indx_tool_offset]`: `INDX_TOOL_OFFSET_CALIBRATE` / `G427` measure where each nozzle is — Z with the load cell on the bed, X and Y with the tool offset sensor — see [Tool offset calibration](#tool-offset-calibration) |
 | Tool mapping, spool join | `[indx_tool_mapping]`: `M863`, `M864` and `INDX_SPOOL_JOIN` — the tools of a g-code file taken from other docks, and a second tool that goes on when the first runs out — see [Tool mapping and spool join](#tool-mapping-and-spool-join) |
@@ -697,6 +698,110 @@ whole numbers of the last home, relative to the calibration), `homes` and `failu
   motors or drivers were not changed: calibrate again after work on either.
 - Precise is not the same as true: the position repeats to the microstep, but where the stops
   are is still what `position_endstop` says.
+
+## Z homing and bed leveling
+
+> ⚠ Simulated only. On the first printer Z has never been homed and the bed has never been moved
+> up: its configuration refuses `G28 Z`. Read [What to keep in mind](#what-to-keep-in-mind-2)
+> before that changes.
+
+The nozzle is the probe: the load cell of the head feels it touch the bed. Homing Z and a bed
+mesh are Klipper's own (`[load_cell_probe]`, `endstop_pin: probe:z_virtual_endstop`,
+`[bed_mesh]`); what the port has for them is the load cell of the head as the sensor, the
+[offset of the tool in the head](#tool-changing) as the offset of the probe, and this:
+
+- **Nothing is probed with an empty head.** A head without a nozzle has nothing to feel the bed
+  with, and a bed that homes would go on up into the head. A probing move (`G28 Z`, `PROBE`,
+  `BED_MESH_CALIBRATE`, the Z of the tool offset calibration) ends with an error before anything
+  moves while the head reports that it holds no nozzle. Prusa's firmware picks a tool before it
+  homes Z; here a tool has to be picked first.
+
+### A home that is safe to start
+
+What a home does is the `[homing_override]` of the printer configuration. With a nozzle that is
+the probe it has to do more than home three axes:
+
+```ini
+[stepper_z]
+endstop_pin: probe:z_virtual_endstop
+position_min: -2            # how far a probe may go below where Z homed
+homing_speed: 4
+second_homing_speed: 2
+homing_retract_dist: 1
+
+[homing_override]
+axes: xyz
+gcode:
+    {% set z_homed = 'z' in printer.toolhead.homed_axes %}
+    {% set z_asked = 'Z' in params or not ('X' in params or 'Y' in params) %}
+    G90
+    {% if not z_homed %}
+    SET_KINEMATIC_POSITION Z=0 SET_HOMED=z
+    G1 Z3 F600
+    {% elif printer.toolhead.position.z < 3 %}
+    G1 Z3 F600
+    {% endif %}
+    COREXY_HOME
+    {% if z_asked %}
+    G1 X10 Y10 F12000
+    G28 Z
+    G1 Z3 F600
+    {% elif not z_homed %}
+    SET_KINEMATIC_POSITION CLEAR_HOMED=z
+    {% endif %}
+```
+
+- **Z gets out of the way first.** A nozzle that stands on the bed (after a print, or because
+  the printer was switched off like that) would be dragged over it by the home of X and Y, and
+  a load cell that is tared with the nozzle on the bed feels nothing when the bed goes on up.
+  Z is not known then, so it is taken for homed for as long as it is raised, and is not homed
+  afterwards unless this home made it so. (`[safe_z_home]` does the same with its `z_hop`, but
+  can not be had together with a `[homing_override]`; `SET_KINEMATIC_POSITION` needs
+  `[force_move]` with `enable_force_move`.)
+- **`axes: xyz`**, so that a `G28 Z` alone goes this way as well, and not straight down from
+  wherever the head is.
+- **Z homes where there is a bed**: X10 Y10 is the `Z_SAFE_HOMING` point of Prusa's firmware
+  for a Core One with INDX. In front of the bed are the docks, to its right the tool offset
+  sensor and the waste bin.
+
+### The mesh
+
+Prusa's firmware probes seven by seven points of the sheet (250 by 205.5 mm; `GRID_MAJOR_POINTS`)
+and fills in the rest:
+
+```ini
+[bed_mesh]
+mesh_min: 10, 10
+mesh_max: 240, 195
+probe_count: 7, 7
+algorithm: bicubic
+horizontal_move_z: 2
+```
+
+Its speeds, for a `[load_cell_probe]`: Z homes at 19 mm/s, a probe goes down at 10 mm/s first
+and at 1.2 mm/s for the measurement, 5 mm above the bed before the first point and 0.3 mm
+between two of them. None of these has been tried with Klipper's load cell probe on this head;
+`speed`, `lift_speed`, `sample_retract_dist` and the `trigger_force` are for the first printer
+to find.
+
+### What to keep in mind
+
+- **+Z moves the bed down** on a Core One: a home of Z moves it up, towards the nozzle, and the
+  only thing that stops it is the load cell. Try `LOAD_CELL_DIAGNOSTIC` and `LOAD_CELL_TEST_TAP`
+  with a nozzle in the head first, then a `PROBE` from a few millimeters with a hand on the
+  power switch, before the first `G28 Z`.
+- A probe is as good as the nozzle is clean. Prusa's firmware heats the nozzle and wipes it
+  before it probes; here `[indx_nozzle_cleaner]` does that for the tool offset calibration
+  (`clean_before_measuring`) and nothing does it for a home or a mesh.
+- Klipper's load cell probe tares before every probing move. A nozzle that already presses on
+  something then reads as free. The home above raises Z first for that; a `PROBE` by hand does
+  not.
+- A probe beside the bed finds nothing and ends at `position_min` with "No trigger on probe".
+  Keep `position_min` of Z small.
+- Not ported: the detection of a missing sheet (Prusa's firmware probes at X0 Y0 for it), the
+  check that the bed is not further out of level than 2 mm (`MBL_Z_DIFF_CALIB_WARNING_THRESHOLD`,
+  after which it offers to align Z), and the bottom of Z, which Prusa's firmware finds with the
+  stall detection of the Z driver.
 
 ## Tool mapping and spool join
 
@@ -1467,6 +1572,16 @@ Everything below runs without a printer. See `coreone/test/indx/README.md`.
   hand to the phase of their drivers, as real ones do: at most 0.16 mm on the printer, four
   times that with the coarse motors of the simulated machine, so the test puts its dock where
   the head stays.
+- `run_bed_test` — the same machine with a bed that ends where the sheet of a Core One with
+  INDX does and that is tilted, bowed and twisted, 0.58 mm from its lowest point to its
+  highest. Z is not homed with an empty head (the simulated machine reports a bed that is
+  moved up into one). A home raises Z before anything else moves and homes it with the nozzle
+  at Prusa's place for that, also when it starts with the nozzle on the bed (the machine
+  reports a nozzle that is moved over the bed while it is pushed into it) and with a tool
+  whose nozzle sits lower. `BED_MESH_CALIBRATE` with seven by seven points came out within
+  0.01 mm of the bed, and with that mesh the nozzle of either of two tools was within 0.01 mm
+  of its height at eleven places, on the probed points and between them; without the mesh it
+  is not. A probe beside the bed ends with an error.
 - `prusa_sweep_xcheck` — the analysis of a sweep and the sequence of sweeps against **Prusa's own
   code**, cut out of `contactless_offset.cpp` and compiled for the host: made-up sweeps (signal
   shapes, noise, drift, delays, clipped and missing passes) through both, pass by pass and as a
@@ -1690,6 +1805,11 @@ What is open:
 - **How often a home has to be made again** with `max_error` at its default: none of six did,
   and then two of two that started at the origin point did (once each). The left stop was up
   to 0.8 mm from where the calibration had it in the six, of the 1.2 mm that a home takes.
+- **Z, all of it.** Nothing has been probed on the first printer, Z has not been homed and the
+  bed has not been moved up; see [Z homing and bed leveling](#z-homing-and-bed-leveling) for
+  the order to try things in. The simulated bed is stiff and cold, and its load cell is as
+  good as its numbers: what a real nozzle with filament on it, a sheet that is not there, a
+  bed that heats up or a load cell that drifts do to a probe is not in it.
 - **A home from in front of the last dock** (above) is still what happens when the head got
   there some other way: moved by hand with the motors off, or after an emergency stop in the
   middle of a change. A `G28` does not know where the head is.

@@ -231,6 +231,16 @@ class IndxLoadCell:
             % (self.head.oid, trigger_analog_oid), is_init=True)
     def get_mcu(self):
         return self.mcu
+    # (for load_cell_probe.py, before a probing move)  The load cell
+    # feels the bed through the nozzle.  A head without one has nothing
+    # to probe with: the bed would be run into the head itself.
+    # Prusa's firmware picks a tool before it homes Z.
+    def check_can_probe(self):
+        status = self.head.status or {}
+        if status.get('nozzle_present') == "absent":
+            raise self.printer.command_error(
+                "There is no nozzle in the INDX head: nothing to probe the"
+                " bed with. Pick a tool first.")
     def get_samples_per_second(self):
         return LOADCELL_SAMPLE_RATE
     def get_range(self):

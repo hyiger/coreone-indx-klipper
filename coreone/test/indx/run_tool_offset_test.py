@@ -82,10 +82,10 @@ def mean(values):
     return sum(values) / len(values)
 
 class Tests(run_toolchanger_test.Tests):
-    def __init__(self, args, workdir):
+    def __init__(self, args, workdir, session_class=OffsetSession):
         link = os.path.join(workdir, "canfd")
         run_toolchanger_test.Tests.__init__(
-            self, args, workdir, session_class=OffsetSession,
+            self, args, workdir, session_class=session_class,
             mcu_env={"CANFD_PORT_DEVICE": link}, dock_errors=[(0., 0.)] * 8)
         machine = self.machine
         machine.nozzle_offsets = (NOZZLE_OFFSETS + [(0., 0., 0.)] * 8)[:8]

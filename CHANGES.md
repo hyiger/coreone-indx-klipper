@@ -1400,6 +1400,23 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   front of the last dock ends `LAST_DOCK_HOME_CLEARANCE` (40mm) to the side of it.
   `run_toolchanger_test.py` checks both ways there. — 2026-12-10
 
+- **INDX: nothing is probed with an empty head, and a simulated bed that is not flat (host-side, NO
+  reflash; ⚠ Z homing and bed leveling have NOT RUN ON HARDWARE).** The nozzle is the Z probe, and a
+  head without one has nothing to feel the bed with: `G28 Z` would have moved the bed up into the
+  head (Prusa's firmware picks a tool before it homes Z). `IndxLoadCell.check_can_probe()` in
+  `indx_head.py` refuses while the head reports no nozzle, and `load_cell_probe.py` asks its sensor
+  for that before a probing move (a sensor without the method is not asked). For the tests the bed
+  of `machine_sim.py` can end where the sheet of a Core One with INDX does and have a shape, and
+  the simulated machine reports a bed that is moved up into an empty head and a nozzle that is
+  moved over the bed while it is pushed into it. New `coreone/test/indx/run_bed_test.py`
+  (`run_tests.sh --sim`): a home that raises Z before anything else moves and homes Z at Prusa's
+  `Z_SAFE_HOMING` point, also from a start with the nozzle on the bed; a mesh of seven by seven
+  points on a bed that is tilted, bowed and twisted (0.58mm from its lowest to its highest point),
+  which came out within 0.009mm of the bed; the nozzle within 0.006mm of its height over it with
+  two tools; a probe beside the bed. With the check for a nozzle taken out, and with a home that
+  does not raise Z first, the test fails. See "Z homing and bed leveling" in
+  `coreone/docs/INDX.md`. — 2026-12-10
+
 ## Printing / SD card
 - **Paused-job SD guard** — loading a new print file over a **paused** job is now refused on both
   klippy load paths (`SDCARD_PRINT_FILE` and `M23`) through a shared `_check_can_load`, which

@@ -343,6 +343,11 @@ class LoadCellProbingMove:
         # do not permit probing if the load cell is not calibrated
         if not self._load_cell.is_calibrated():
             raise self._printer.command_error("Load Cell not calibrated")
+        # a sensor may know that there is nothing to probe with
+        check_can_probe = getattr(self._load_cell.get_sensor(),
+                                  'check_can_probe', None)
+        if check_can_probe is not None:
+            check_can_probe()
         # tare the sensor just before probing
         self._pause_and_tare(gcmd)
         # get params for the homing move
