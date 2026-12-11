@@ -68,6 +68,24 @@ STATS_KEEPALIVES = 4
 NO_BUS_STATS = {'bus_timeouts': 0, 'bus_bad_frames': 0, 'bus_exceptions': 0,
                 'bus_response_time': 0., 'bus_response_time_peak': 0.}
 
+# Requests to other devices of the bus (aux_request): how long their
+# answer may take, how much longer the micro-controller may take to
+# tell, and what can come of it besides a valid answer (0)
+AUX_RESPONSE_TIME = 0.010
+AUX_HOST_TIME = 0.250
+AUX_EXCEPTION = -3
+AUX_NOT_SENT = -16
+AUX_NO_REPLY = -17
+AUX_NO_FIRMWARE = -18
+AUX_RESULTS = {
+    1: "no answer", -1: "an answer from another address",
+    -2: "an answer to another request", AUX_EXCEPTION: "request refused",
+    -4: "a malformed answer", -5: "an answer with a wrong checksum",
+    AUX_NOT_SENT: "the head is not polled",
+    AUX_NO_REPLY: "the micro-controller did not answer",
+    AUX_NO_FIRMWARE: "the firmware of the micro-controller is too old",
+}
+
 # What get_status() reports of the head before the head has reported it
 NO_STATUS = dict.fromkeys([
     'protocol', 'hardware_type', 'hardware_revision', 'bootloader_version',
@@ -342,6 +360,10 @@ class IndxHead:
         self.bootloader_address = config.getint(
             'bootloader_address', ADDR_BOOTLOADER, minval=1, maxval=247)
         self.heater_name = config.get('heater', 'extruder')
+        # Ask other devices of the bus through the micro-controller
+        # while it polls the head (off: as with a firmware that has no
+        # such thing)
+        self.use_aux = config.getboolean('aux_requests', True)
         # Reset pin
         self.reset_pin = self.reset_asserted = None
         reset_pin = config.get('reset_pin', None)
@@ -409,6 +431,10 @@ class IndxHead:
         self.cmd_queue = mcu.alloc_command_queue()
         self.query_cmd = self.set_config_cmd = self.set_reset_cmd = None
         self.stats_cmd = None
+        # Requests to other devices of the bus (see aux_request)
+        self.aux_cmd = self.aux_completion = None
+        self.aux_id = 0
+        self.aux_mutex = self.reactor.mutex()
         mcu.register_config_callback(self._build_config)
         # Register as a provider of pins and temperature sensors
         ppins = printer.lookup_object('pins')
@@ -467,6 +493,17 @@ class IndxHead:
         mcu.register_serial_response(
             self._handle_config_ack, "indx_head_config_ack oid=%c seq=%c",
             self.oid)
+        # (not in the firmware of a micro-controller that was flashed
+        # before there was such a thing)
+        if self.use_aux:
+            self.aux_cmd = mcu.try_lookup_command(
+                "indx_head_aux_request oid=%c id=%c response_ticks=%u"
+                " data=%*s")
+        if self.aux_cmd is not None:
+            mcu.register_serial_response(
+                self._handle_aux_response,
+                "indx_head_aux_response oid=%c id=%c result=%i data=%*s",
+                self.oid)
     # Pins and sensors offered to other config sections
     def setup_pin(self, pin_type, pin_params):
         pin = pin_params['pin']
@@ -751,6 +788,47 @@ class IndxHead:
                 self.cfg_clear_faults = 0
                 self.clear_faults_seq = None
         self.acked_seq = seq
+    # Other devices of the bus.  While the head is polled, the bus is
+    # the micro-controller's: it sends a request to another device
+    # between two requests to the head, and hands back the answer.
+    # 'frame' is a Modbus request without its crc.  Returns (result,
+    # answer without crc): result is 0 for a valid answer, AUX_EXCEPTION
+    # for an exception response, and anything else (see AUX_RESULTS)
+    # means that there is no answer to speak of.
+    def has_aux_requests(self):
+        return self.aux_cmd is not None
+    def describe_aux_result(self, result):
+        return AUX_RESULTS.get(result, "result %d" % (result,))
+    # Wait for a request that is on its way (before something that must
+    # not be delayed by one starts)
+    def aux_wait_idle(self):
+        with self.aux_mutex:
+            pass
+    def aux_request(self, frame, response_time=AUX_RESPONSE_TIME):
+        if self.aux_cmd is None:
+            return AUX_NO_FIRMWARE, b''
+        if (self.is_shutdown or self.state != "ready"
+            or self.mcu.is_fileoutput()):
+            return AUX_NOT_SENT, b''
+        crc = puppybus.crc16_ibm(frame)
+        data = list(frame) + [crc & 0xff, crc >> 8]
+        with self.aux_mutex:
+            self.aux_id = aux_id = (self.aux_id + 1) & 0xff
+            self.aux_completion = completion = self.reactor.completion()
+            self.aux_cmd.send([self.oid, aux_id,
+                               self.mcu.seconds_to_clock(response_time),
+                               data])
+            params = completion.wait(self.reactor.monotonic() + response_time
+                                     + AUX_HOST_TIME)
+            self.aux_completion = None
+        if params is None:
+            return AUX_NO_REPLY, b''
+        return params['result'], bytes(params['data'])[:-2]
+    def _handle_aux_response(self, params):
+        # This is called from a background thread
+        completion = self.aux_completion
+        if completion is not None and params['id'] == self.aux_id:
+            self.reactor.async_complete(completion, params)
     # Called (from a background thread) with the target of the heater -
     # returns the current heater power
     def note_heater_target(self, target_temp):

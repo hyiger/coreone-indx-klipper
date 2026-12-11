@@ -16,6 +16,12 @@
 // The head does not turn its heater off when its master goes silent.
 // The code here is therefore responsible for doing that - both when the
 // host stops refreshing the config and when the mcu enters shutdown.
+//
+// The bus has other devices (the extension board, with the filament
+// sensors of the tools), and it has one master.  So while the head is
+// polled, the host hands what it wants to ask another device to the
+// code here ("aux" requests), which sends it between two requests to
+// the head.
 
 #include <string.h> // memcpy
 #include "basecmd.h" // oid_alloc
@@ -30,7 +36,8 @@
 #include "trigger_analog.h" // trigger_analog_update
 
 enum { IS_IDLE, IS_WAIT };
-enum { IR_FIFO, IR_STATUS, IR_CONFIG, IR_COUNT };
+enum { IR_FIFO, IR_STATUS, IR_CONFIG, IR_COUNT, IR_AUX = IR_COUNT };
+enum { AS_NONE, AS_PENDING, AS_SENT };
 enum {
     IF_ACTIVE = 1<<0, IF_VALID = 1<<1, IF_DIRTY = 1<<2, IF_HEATING = 1<<3,
     IF_FIFO_NEXT = 1<<4, IF_STREAM = 1<<5, IF_HAS_RESET = 1<<6,
@@ -47,6 +54,16 @@ enum { IE_COMMS };
 #define LOADCELL_MSG_SIZE 9
 #define CONFIG_SIZE (INDX_CONFIG_REGS * 2)
 #define STATUS_SIZE (INDX_STATUS_REGS * 2)
+// The largest request to another device, and how much of its answer is
+// sent to the host (what fits in a message)
+#define AUX_REQ_MAX INDX_REQ_MAX
+#define AUX_RESP_MAX 40
+// The longest that such an answer may take: the head is not asked
+// for anything in that time
+#define AUX_TIMEOUT_US 50000
+// Result of a request to another device that was not sent (the others
+// are the results of indx_resp_check)
+#define AUX_NOT_SENT (-16)
 
 // The accelerometer stream of a head (it has an oid of its own, for
 // its sensor_bulk messages)
@@ -65,7 +82,7 @@ struct indx_head {
     uint32_t max_duration;
     uint32_t next_poll, next_status, next_write, start_time, deadline;
     uint32_t heat_deadline, safe_deadline;
-    uint8_t addr, flags, state, req, func;
+    uint8_t addr, flags, state, req, func, resp_addr;
     uint8_t max_errors, config_seq, write_seq;
     // Consecutive failures of each type of request
     uint8_t error_count[IR_COUNT];
@@ -84,6 +101,10 @@ struct indx_head {
     struct indx_head_accel *accel;
     struct sensor_bulk sb;
     uint8_t config[CONFIG_SIZE];
+    // A request of the host to another device of the bus
+    uint8_t aux_state, aux_id, aux_len;
+    uint32_t aux_ticks;
+    uint8_t aux[AUX_REQ_MAX];
 };
 
 static struct task_wake indx_head_wake;
@@ -136,6 +157,7 @@ indx_head_hard_off(struct indx_head *ih)
     gpio_out_write(ih->reset_pin, ih->reset_asserted);
     puppybus_xfer_end();
     ih->state = IS_IDLE;
+    ih->aux_state = AS_NONE;
     ih->flags &= ~(IF_ACTIVE | IF_HEATING | IF_STREAM);
     ih->hot = 0;
     memset(&ih->config[INDX_CFG_TARGET * 2], 0, 2);
@@ -153,6 +175,8 @@ indx_head_send_request(struct indx_head *ih, uint32_t now)
     else if (flags & IF_DIRTY
              || (flags & IF_VALID && !timer_is_before(now, ih->next_write)))
         req = IR_CONFIG;
+    else if (ih->aux_state == AS_PENDING)
+        req = IR_AUX;
     else if (!timer_is_before(now, ih->next_status))
         req = IR_STATUS;
     else
@@ -160,7 +184,18 @@ indx_head_send_request(struct indx_head *ih, uint32_t now)
 
     uint8_t buf[INDX_REQ_MAX];
     uint_fast8_t len;
-    if (req == IR_CONFIG) {
+    uint32_t response_ticks = ih->response_ticks;
+    ih->resp_addr = ih->addr;
+    if (req == IR_AUX) {
+        // The frame is the host's: only where its answer comes from and
+        // what kind of answer that is matters here
+        len = ih->aux_len;
+        memcpy(buf, ih->aux, len);
+        ih->resp_addr = buf[0];
+        ih->func = buf[1];
+        ih->aux_state = AS_SENT;
+        response_ticks = ih->aux_ticks;
+    } else if (req == IR_CONFIG) {
         ih->write_seq = ih->config_seq;
         ih->write_hot = (ih->config[INDX_CFG_TARGET * 2]
                          | ih->config[INDX_CFG_TARGET * 2 + 1]);
@@ -186,7 +221,7 @@ indx_head_send_request(struct indx_head *ih, uint32_t now)
     ih->flags = flags;
     ih->req = req;
     ih->start_time = now;
-    ih->deadline = now + ih->response_ticks;
+    ih->deadline = now + response_ticks;
     ih->state = IS_WAIT;
     if (puppybus_xfer_start(buf, len, &indx_head_wake) < 0)
         // No bus - this is handled as a response timeout
@@ -295,6 +330,17 @@ indx_head_handle_response(struct indx_head *ih, uint8_t oid, uint32_t now
     // Start the next request without delay, except after a fifo read
     // (the fifo is polled at a fixed pace).
     ih->next_poll = now;
+    if (req == IR_AUX) {
+        // The answer of another device (or that there is none) is the
+        // business of the host: it says nothing about the head
+        ih->aux_state = AS_NONE;
+        if (len > AUX_RESP_MAX)
+            len = AUX_RESP_MAX;
+        if (ih->report)
+            sendf("indx_head_aux_response oid=%c id=%c result=%i data=%*s"
+                  , oid, ih->aux_id, ret, len, rx);
+        return;
+    }
     // How long the answer took, as seen from here: from the end of the
     // request to the pass of this task that found the answer complete.
     if (ret == INDX_RESP_OK && timer_is_before(sent_time, now)
@@ -392,7 +438,7 @@ indx_head_poll(struct indx_head *ih, uint8_t oid)
     if (ih->state == IS_WAIT) {
         const uint8_t *rx;
         uint_fast8_t len = puppybus_xfer_read(&rx);
-        int ret = indx_resp_check(rx, len, ih->addr, ih->func);
+        int ret = indx_resp_check(rx, len, ih->resp_addr, ih->func);
         // Wait out the response window on a bad frame, as the head may
         // still be transmitting.
         if (ret != INDX_RESP_OK && ret != INDX_RESP_EXCEPTION
@@ -437,13 +483,14 @@ indx_head_shutdown(void)
             // on top of that would be lost - wait as indx_head_poll()
             const uint8_t *rx;
             uint_fast8_t len = puppybus_xfer_read(&rx);
-            int ret = indx_resp_check(rx, len, ih->addr, ih->func);
+            int ret = indx_resp_check(rx, len, ih->resp_addr, ih->func);
             if (ret != INDX_RESP_OK && ret != INDX_RESP_EXCEPTION
                 && timer_is_before(now, ih->deadline))
                 next_poll = ih->deadline;
         }
         puppybus_xfer_end();
         ih->state = IS_IDLE;
+        ih->aux_state = AS_NONE;
         memset(&ih->config[INDX_CFG_TARGET * 2], 0, 2);
         memset(&ih->config[INDX_CFG_PRINT_FAN * 2], 0, 2);
         memset(&ih->config[INDX_CFG_CLEAR_FAULTS * 2], 0, 2);
@@ -523,6 +570,7 @@ command_query_indx_head(uint32_t *args)
     sched_del_timer(&ih->timer);
     puppybus_xfer_end();
     ih->state = IS_IDLE;
+    ih->aux_state = AS_NONE;
     uint8_t flags = ih->flags;
     if (!args[1]) {
         // The head would keep heating with nobody watching it
@@ -591,6 +639,39 @@ command_indx_head_keepalive(uint32_t *args)
 }
 DECL_COMMAND(command_indx_head_keepalive
              , "indx_head_keepalive oid=%c report_ticks=%u");
+
+// A request to another device of the bus, sent between two requests to
+// the head: "data" is the whole frame (with its crc), and its answer
+// has "response_ticks" to arrive.  One at a time; indx_head_aux_response
+// has the answer as it came, with the result of indx_resp_check (or
+// AUX_NOT_SENT: the head is not polled, or the last request is not done).
+// This delays what is read from the head by the time that the exchange
+// takes, so it is not for the time of a probing move.
+void
+command_indx_head_aux_request(uint32_t *args)
+{
+    uint8_t oid = args[0];
+    struct indx_head *ih = oid_lookup(oid, command_config_indx_head);
+    uint8_t id = args[1], data_len = args[3];
+    uint8_t *data = command_decode_ptr(args[4]);
+    if (data_len < 4 || data_len > AUX_REQ_MAX
+        || args[2] > timer_from_us(AUX_TIMEOUT_US))
+        shutdown("Invalid INDX head aux request");
+    if ((ih->flags & (IF_ACTIVE | IF_SAFE)) != IF_ACTIVE
+        || ih->aux_state != AS_NONE) {
+        sendf("indx_head_aux_response oid=%c id=%c result=%i data=%*s"
+              , oid, id, AUX_NOT_SENT, 0, data);
+        return;
+    }
+    memcpy(ih->aux, data, data_len);
+    ih->aux_len = data_len;
+    ih->aux_id = id;
+    ih->aux_ticks = args[2];
+    ih->aux_state = AS_PENDING;
+}
+DECL_COMMAND(command_indx_head_aux_request
+             , "indx_head_aux_request oid=%c id=%c response_ticks=%u"
+             " data=%*s");
 
 // Start (or stop) forwarding load cell samples to the host
 void

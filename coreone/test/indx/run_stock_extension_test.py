@@ -91,18 +91,38 @@ class Tests:
               "board readings %s" % (board,))
 
     def test_status(self):
-        # The head is polled: the board can not be asked, the command
-        # reports what was read at startup
+        # The head is polled: the bus is the micro-controller's, which
+        # asks the board between two requests to the head
         ext, api = self.ext, self.session.api
         ext.temperature = 30.
+        with ext.lock:
+            ext.filament_sensors[5] = extension_sim.FS_HAS_FILAMENT
         pos = api.output_pos()
         api.gcode_ok("STOCK_EXTENSION_STATUS")
         out = api.output_since(pos)
-        check("at startup: 22.4C" in out and "head power on" in out,
+        check("now: 30.0C" in out and "head power on" in out
+              and "4 no_filament, 5 has_filament, 6 no_filament" in out,
               "status output: %s" % (out,))
+        status = self.board()
+        check(abs(status['temperature'] - 30.) < 0.01
+              and status['filament_sensors'] == [1] * 5 + [2, 1, 1],
+              "status: %s" % (status,))
+        # A board that stopped answering: what was read last, and why
+        ext.silent = True
+        pos = api.output_pos()
+        api.gcode_ok("STOCK_EXTENSION_STATUS")
+        out = api.output_since(pos)
+        ext.silent = False
+        check("s ago (no answer): 30.0C" in out,
+              "status output without an answer: %s" % (out,))
         err = api.gcode("PUPPY_RAW ADDR=33 CMD=4 DATA=8000000F")
         check(err is not None and "in use" in err,
               "raw bus access is refused while the head is polled")
+        head = self.head()
+        check(head['bus_timeouts'] == 0 and head['bus_bad_frames'] == 0,
+              "the bus of the head: %s" % (head,))
+        with ext.lock:
+            ext.filament_sensors[5] = extension_sim.FS_NO_FILAMENT
         ext.temperature = 22.4
 
     def test_host_restart(self):

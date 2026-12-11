@@ -6,8 +6,10 @@
 # start: it gets the board from its bootloader into its firmware and
 # writes the registers that set its outputs.  Nothing is flashed.
 #
-# The bus can not be shared with [indx_head] once the head is polled,
-# so the outputs are set once, while klippy connects.
+# The outputs are set once, while klippy connects.  After that the bus
+# is the micro-controller's, which polls the head: what the board is
+# asked then (its status, with the filament sensors of the tools - see
+# [indx_filament_sensors]) goes through [indx_head].
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import logging, os, struct
@@ -24,6 +26,10 @@ MODBUS_WRITE_MULTIPLE = 0x10
 STATUS_ADDRESS = 0x8000
 STATUS_REGS = 15
 FAN_COUNT = 3
+# The sensors of the tools ("side" sensors): two bits of a register each
+FILAMENT_SENSOR_COUNT = 8
+FILAMENT_SENSOR_STATES = {0: "uninitialized", 1: "no_filament",
+                          2: "has_filament", 3: "disconnected"}
 # The "Config" register file - it can only be written as a whole
 CONFIG_ADDRESS = 0x9000
 CONFIG_REGS = 13
@@ -34,6 +40,8 @@ def decode_status(regs):
         'fan_rpm': list(regs[:FAN_COUNT]),
         'temperature': regs[3] * .1,
         'filament_sensor': regs[4],
+        'filament_sensors': [(regs[5] >> (2 * i)) & 3
+                             for i in range(FILAMENT_SENSOR_COUNT)],
         'fan_power_fault': bool(regs[13]),
     }
 
@@ -71,11 +79,14 @@ class StockExtension:
         self.power_on_delay = config.getfloat('power_on_delay', 0.5,
                                               minval=0., maxval=5.)
         self.state = "startup"
+        self.status_error = None
         self.boot_info = {}
         # What the board reported last (all keys from the start: a
         # subscription only sees the keys of the first status)
         self.status = decode_status([0] * STATUS_REGS)
         self.have_status = False
+        self.status_time = None
+        self.status_from_start = True
         printer.register_event_handler("klippy:connect",
                                        self._handle_connect)
         gcode = printer.lookup_object('gcode')
@@ -186,6 +197,7 @@ class StockExtension:
                     "the board's firmware did not start")
         self.status = decode_status(regs)
         self.have_status = True
+        self.status_time = self.reactor.monotonic()
         self._write_config()
         logging.info("%s: %s, head power %s, %s", self.name,
                      "firmware was running" if was_running
@@ -207,20 +219,55 @@ class StockExtension:
                 " board is connected to the extension port and that it"
                 " still has the firmware and the bootloader of the stock"
                 " printer firmware." % (str(e),))
+    # Ask the board for its status now, whoever has the bus.  Returns
+    # None if that is not to be had (and says why in self.status_error).
+    def read_status(self):
+        self.status_error = None
+        if self.state != "ready" or self.bus.mcu.is_fileoutput():
+            self.status_error = "the board is not started"
+            return None
+        head = None
+        if self.bus.runtime_user is not None:
+            head = self.printer.lookup_object(self.bus.runtime_user, None)
+        if head is None:
+            regs = self._read_status(2)
+        else:
+            request = struct.pack(">BBHH", self.address, MODBUS_READ_INPUT,
+                                  STATUS_ADDRESS, STATUS_REGS)
+            result, resp = head.aux_request(request)
+            regs = None
+            if (not result and len(resp) == 3 + STATUS_REGS * 2
+                and resp[2] == STATUS_REGS * 2):
+                regs = struct.unpack(">%dH" % (STATUS_REGS,), resp[3:])
+            elif result:
+                self.status_error = head.describe_aux_result(result)
+        if regs is None:
+            if self.status_error is None:
+                self.status_error = "no answer from the extension board"
+            return None
+        self.status = decode_status(regs)
+        self.have_status = True
+        self.status_time = self.reactor.monotonic()
+        self.status_from_start = False
+        return self.status
     def get_status(self, eventtime):
         res = {'state': self.state, 'head_power': self.head_power}
         res.update(self.status)
         return res
     cmd_STOCK_EXTENSION_STATUS_help = "Report the state of the extension board"
     def cmd_STOCK_EXTENSION_STATUS(self, gcmd):
-        when = "at startup"
-        if self.bus.runtime_user is None and self.state == "ready":
-            # Nothing polls the bus: the board can be asked
-            regs = self._read_status(2)
-            if regs is None:
+        when = "now"
+        if self.read_status() is None:
+            if self.bus.runtime_user is None and self.state == "ready":
                 raise gcmd.error("No answer from the extension board")
-            self.status = decode_status(regs)
-            when = "now"
+            # (the head is polled by a micro-controller with a firmware
+            # that can not ask the board in between, or the board did
+            # not answer)
+            when = "at startup (%s)" % (self.status_error,)
+            if not self.status_from_start:
+                when = "%.0fs ago (%s)" % (
+                    self.reactor.monotonic() - self.status_time,
+                    self.status_error)
         status = self.status
         msg = ["Extension board: %s, head power %s"
                % (self.state, "on" if self.head_power else "off")]
@@ -231,6 +278,9 @@ class StockExtension:
                    "/".join(["%d" % (rpm,) for rpm in status['fan_rpm']]),
                    status['filament_sensor'],
                    ", fan power fault" if status['fan_power_fault'] else ""))
+            msg.append("filament sensors of the tools: %s" % (", ".join(
+                ["%d %s" % (i, FILAMENT_SENSOR_STATES[state])
+                 for i, state in enumerate(status['filament_sensors'])]),))
         if self.boot_info:
             msg.append("bootloader: %s" % (self.boot_info,))
         gcmd.respond_info("\n".join(msg))

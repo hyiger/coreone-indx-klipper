@@ -18,7 +18,7 @@
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import argparse, os, random, struct, sys, tempfile, time, types
 
-import cortexm_emu, emu_host, head_sim, sensor_sim, stm32_emu
+import cortexm_emu, emu_host, extension_sim, head_sim, sensor_sim, stm32_emu
 import cyphal_can as cy
 
 class TestFailure(Exception):
@@ -74,6 +74,20 @@ class EmuHead:
         if resp is not None and self.cut_response is not None:
             resp, self.cut_response = resp[:self.cut_response], None
         return resp
+
+class EmuExtension:
+    # The simulated extension board with its firmware running, in the
+    # emulator's time, on the bus of the head
+    def __init__(self, emu, head):
+        extension_sim.time = types.SimpleNamespace(monotonic=emu.time)
+        self.sim = extension_sim.ExtensionSim()
+        self.sim.mode = "app"
+        self.head = head
+    def handle_frame(self, frame):
+        resp = self.sim.handle_frame(frame)
+        if resp is not None:
+            return resp
+        return self.head.handle_frame(frame)
 
 class XBuddy:
     identify_blob = None
@@ -428,6 +442,89 @@ class XBuddyTests:
         return ("%d requests, %d samples, bus released %.1fus after a"
                 " request" % (count, samples, tail * 1e6))
 
+    def test_aux(self):
+        # What the host asks another device of the bus (the extension
+        # board) is sent between two requests to the head
+        xb = self.board()
+        bus, host, sim, emu = xb.bus, xb.host, xb.head.sim, xb.emu
+        ext = EmuExtension(emu, xb.head)
+        bus.device = ext
+        board = extension_sim.APP_ADDRESS
+        status = struct.pack(">BBHH", board, 0x04
+                             , extension_sim.STATUS_ADDRESS
+                             , extension_sim.STATUS_REGS)
+        def request(frame, aux_id, response=0.010):
+            return ("indx_head_aux_request oid=0 id=%d response_ticks=%d"
+                    " data=%s" % (aux_id, xb.ticks(response)
+                                  , head_sim.add_crc(frame).hex()))
+        def answer(aux_id):
+            return host.wait_for("indx_head_aux_response", id=aux_id
+                                 , timeout=0.1)
+        # Not while the head is not polled
+        xb.setup_bus()
+        host.send("config_indx_head oid=0 addr=%d max_duration=%d"
+                  % (head_sim.APP_ADDRESS, xb.ticks(5.)))
+        host.send("finalize_config crc=0")
+        xb.head.start_app()
+        host.send(request(status, 1))
+        res = answer(1)
+        check(res['result'] == -16 and not res['data'] and not bus.requests
+              , "Without a poller: %s" % (res,))
+        seq = xb.start_polling()
+        host.wait_for("indx_head_config_ack", seq=seq)
+        # The status of the board, while the head is polled as ever
+        ext.sim.filament_sensors[3] = extension_sim.FS_HAS_FILAMENT
+        first = xb.mark()
+        start = emu.time()
+        answers = []
+        for i in range(8):
+            host.send(request(status, 10 + i))
+            res = answer(10 + i)
+            check(res['result'] == 0, "Status %d of the board: %s" % (i, res))
+            answers.append(res['data'])
+            host.run(0.0437)
+        on_bus = [r[2] for r in bus.responses if r[2][0] == board]
+        check(answers == on_bus, "%d answers for the host, %d on the bus"
+              % (len(answers), len(on_bus)))
+        regs = struct.unpack(">%dH" % (extension_sim.STATUS_REGS,)
+                             , answers[0][3:-2])
+        check(regs[5] == 0x5555 + (1 << 6), "Sensors 0x%04x" % (regs[5],))
+        duration = emu.time() - start
+        self._check_polling(xb, first, duration)
+        check(xb.stats() == (0, 0, 0), "Errors: %s" % (xb.stats(),))
+        # How long the head waited for its turn (it is asked every 2ms)
+        fifo = [s for s, e, f in bus.requests[first:]
+                if f[0] == head_sim.APP_ADDRESS and f[1] == 0x18]
+        gap = max(b - a for a, b in zip(fifo, fifo[1:])) / emu.hclk
+        check(gap < 0.006, "The head was not asked for %.1fms" % (gap * 1e3,))
+        # A request that the board refuses, one to a device that is not
+        # there, and one while another is on its way
+        host.send(request(status[:-1] + b"\x01", 30))
+        res = answer(30)
+        check(res['result'] == -3 and len(res['data']) == 5
+              and res['data'][1] == 0x84, "A refused request: %s" % (res,))
+        sent = emu.time()
+        host.send(request(bytes([0x30]) + status[1:], 31, response=0.005))
+        res = answer(31)
+        check(res['result'] == 1 and not res['data']
+              and 0.005 <= emu.time() - sent < 0.012
+              , "No device: %s after %.1fms"
+              % (res, (emu.time() - sent) * 1e3))
+        host.send(request(status, 40), request(status, 41))
+        late, res = answer(41), answer(40)
+        check(late['result'] == -16 and res['result'] == 0
+              , "Two requests at once: %s, %s" % (res, late))
+        # ... and none of it is an error of the head
+        first = xb.mark()
+        host.run(0.3)
+        self._check_polling(xb, first, 0.3)
+        check(xb.stats() == (0, 0, 0) and sim.watchdog_resets == 0
+              and sim.samples_dropped == 0
+              , "Errors: %s, head %s" % (xb.stats(), sim.requests))
+        self.finish(xb)
+        return ("%d answers of the board; the head waited up to %.1fms for"
+                " its turn" % (len(answers), gap * 1e3))
+
     def test_accelerometer(self):
         # The samples of the accelerometer: forwarded as they are, next
         # to those of the load cell, and counted for the host
@@ -740,7 +837,8 @@ class XBuddyTests:
 
     def tests(self):
         return [self.test_boot, self.test_setup, self.test_blocking
-                , self.test_port, self.test_polling, self.test_accelerometer
+                , self.test_port, self.test_polling, self.test_aux
+                , self.test_accelerometer
                 , self.test_bus_timing
                 , self.test_load, self.test_errors, self.test_lost_head
                 , self.test_shutdown, self.test_mixed]

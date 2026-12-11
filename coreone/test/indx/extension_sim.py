@@ -19,6 +19,9 @@ CONFIG_ADDRESS = 0x9000
 CONFIG_REGS = 13
 # Where the outputs are in the config registers
 REG_HEAD_POWER = 9
+# What the board says of a filament sensor of a tool (two bits each)
+FS_UNINITIALIZED, FS_NO_FILAMENT, FS_HAS_FILAMENT, FS_DISCONNECTED = range(4)
+FS_COUNT = 8
 
 class ExtensionSim:
     def __init__(self):
@@ -34,9 +37,13 @@ class ExtensionSim:
         self.reject_config = False
         self.temperature = 22.4
         self.fan_rpm = [0, 0, 0]
+        self.filament_sensors = [FS_NO_FILAMENT] * FS_COUNT
         # Test observations
         self.app_starts = 0
         self.config_writes = 0
+        self.status_reads = 0
+        self.status_read_time = None
+        self.app_requests = 0       # also those that it did not answer
         self.fingerprint_waits = 0  # asked while it calculated its hash
         self.head_power_time = None
         self.power_on()
@@ -98,8 +105,12 @@ class ExtensionSim:
             address, count = struct.unpack(">HH", data)
             if address != STATUS_ADDRESS or count != STATUS_REGS:
                 return self._exception(function, 2)
+            self.status_reads += 1
+            self.status_read_time = now
+            sensors = sum([state << (2 * i) for i, state
+                           in enumerate(self.filament_sensors)])
             regs = (list(self.fan_rpm)
-                    + [int(self.temperature * 10. + .5), 3, 0x5555]
+                    + [int(self.temperature * 10. + .5), 3, sensors]
                     + [0] * 8 + [1])
             return add_crc(bytes([APP_ADDRESS, function, count * 2])
                            + struct.pack(">%dH" % (count,), *regs))
@@ -123,6 +134,8 @@ class ExtensionSim:
         with self.lock:
             if self.mode == "starting" and now >= self.app_start_time:
                 self.mode = "app"
+            if frame[:1] == bytes([APP_ADDRESS]):
+                self.app_requests += 1
             if (len(frame) < 4 or self.silent
                 or crc16(frame[:-2]) != frame[-2] | (frame[-1] << 8)):
                 return None
