@@ -1573,8 +1573,14 @@ run this much, cold and without filament:
   positions (X: +1.10, +0.63, +1.10, +0.79, +0.63, +0.31, +0.47 and -0.16mm; Y: 0.00, +0.11,
   +0.62, +0.26, +0.25, +0.83, +0.63 and +1.06mm - the row of docks and the gantry are 1mm out
   of square over its length, as the measurements with a home had it as well). With the screws
-  loosened by a turn, each of the eight tools was picked and parked once at `dock_speed: 20`:
-  sixteen moves, none of them tried twice, and the nozzle detection read right every time.
+  loosened by a turn, each of the eight tools was picked and parked four times at
+  `dock_speed: 20` and once at `dock_speed: 50` (a pick in 4 seconds, a park in 3.5): eighty
+  moves into a dock, none of them tried twice, and the nozzle detection read right every time.
+- **A home that starts in front of the last dock goes into the waste bin**: seen in time, not
+  tried. The coarse home of `[corexy_home_refine]` goes back (Y) first, the bin is behind that
+  dock, and the head rests there after the last tool was parked. The tool changer steps aside
+  before a home after a dock measurement or a change that failed there, but a first home after
+  a restart, or once the motors have timed out, is an ordinary `G28`.
 - **The measurement of precise homing** (`COREXY_HOME_MEASURE`, 16 pairs of moves, at 50mm/s
   of belt with 0.55A and `sgt` -2 on the motor that measures and 0.9A on the one that holds).
   Every stall was noted, no step was lost, and from one home the numbers of each direction
@@ -1670,7 +1676,12 @@ What is open:
 - **How often a home has to be made again** with `max_error` at its default: none of six did,
   and then two of two that started at the origin point did (once each). The left stop was up
   to 0.8 mm from where the calibration had it in the six, of the 1.2 mm that a home takes.
-- **Tool changes over and over**, and at speed: each tool was picked and parked once. Prusa's
+- **A home from in front of the last dock** (above). Prusa's firmware homes X first, which
+  gets the head away from the bin; `home_y_first` is the default here so that a head inside a
+  dock is pulled straight out of it. One of the two has to give, or the tool changer has to
+  leave the last dock by itself.
+- **Tool changes at speed**: five rounds over all tools worked, the last one at 50 mm/s, which
+  is as fast as the `max_velocity` of the bring-up lets it. Prusa's
   firmware goes into a dock at 100 mm/s and homes at 70 mm/s with a stall sensitivity of -2 on
   both motors and 1250 mm/s² ; the first printer is at 20, 50, 0 and -1, and 500.
 - **A check of the gantry against the row of docks**, as Prusa's firmware has it
