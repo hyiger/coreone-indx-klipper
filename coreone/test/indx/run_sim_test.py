@@ -20,6 +20,9 @@ import head_sim
 class TestFailure(Exception):
     pass
 
+# The longest path a Unix socket can have
+MAX_SOCKET_PATH = 107
+
 def check(cond, msg):
     if not cond:
         raise TestFailure(msg)
@@ -162,6 +165,12 @@ class Session:
             self.write_config()
         if os.path.exists(self.api_path):
             os.unlink(self.api_path)
+        # klippy would end at once, and all its output is its log
+        path_len = len(os.fsencode(self.api_path))
+        check(path_len <= MAX_SOCKET_PATH,
+              "the path of klippy's API socket has %d bytes and may have %d:"
+              " use a shorter directory (--workdir, TMPDIR): %s"
+              % (path_len, MAX_SOCKET_PATH, self.api_path))
         self.klippy = subprocess.Popen(
             [self.args.python, os.path.join(REPO_DIR, "klippy", "klippy.py"),
              self.cfg_path, "-l", self.log_path, "-a", self.api_path,
