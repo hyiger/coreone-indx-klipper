@@ -1393,6 +1393,29 @@ class Tests:
                 self.test_tool_mapping, self.test_heater_selftest,
                 self.test_hotend_model, self.test_lost_tool,
                 self.test_runaway]
+    # What the clock of the micro-controller did before the motors were
+    # last turned off - which a micro-controller that finds itself late
+    # ("Stepper too far in past") does at once.  It is late when its
+    # clock goes on by a lot between two looks, or when it is kept from
+    # its timers for long (it sleeps when there is nothing to do).
+    def report_clock_trace(self):
+        trace = self.machine.clock_trace()
+        if not trace:
+            return
+        with open(os.path.join(self.session.workdir, "clock_trace.txt"),
+                  "w") as f:
+            for step, lost, kind, slept in trace:
+                f.write("%.6f %.6f %s%s\n" % (step, lost, kind,
+                                              ", slept" if slept else ""))
+        awake = longest = 0.
+        for step, lost, kind, slept in trace:
+            awake = step if slept else awake + step
+            longest = max(longest, awake)
+        step, lost, kind, slept = max(trace)
+        print("in its last %d looks at that clock with a motor on, it went"
+              " on by up to %.6fs at once (%s; %.6fs not counted), and the"
+              " micro-controller was awake for up to %.6fs"
+              % (len(trace), step, kind, lost, longest))
     def run(self):
         tests = self.get_tests()[:self.args.count]
         if self.args.start is not None:
@@ -1423,6 +1446,8 @@ class Tests:
             self.machine.stop()
             print("the clock of the micro-controller skipped %.3fs in %d"
                   " stalls" % self.machine.clock_lost())
+            if failed:
+                self.report_clock_trace()
             self.sim.stop()
             print("the simulated head was kept waiting for up to %.3fs (%d"
                   " times for more than %.3fs)"

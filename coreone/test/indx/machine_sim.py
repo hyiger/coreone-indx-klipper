@@ -33,7 +33,14 @@ CLOCK_READ_US = CLOCK_LAG_US + 1
 (OFF_A, OFF_B, CYCLE_STEPS, STALL_LOAD, STALL_JITTER, DRIVERS_RESTART,
  BLIND_ONCE, SINGLE_X2, SINGLE_Y2, HOME_SLIDE,
  HOME_SLID) = range(CLOCK_READ_US + 1, CLOCK_READ_US + 12)
-STATE_SIZE = (HOME_SLID + 1) * 4
+CLOCK_TRACE_COUNT = HOME_SLID + 1
+CLOCK_TRACE = CLOCK_TRACE_COUNT + 1
+CLOCK_TRACE_SIZE = 256
+STATE_SIZE = (CLOCK_TRACE + 3 * CLOCK_TRACE_SIZE) * 4
+# What was known at a look at the clock (as in gpio_sim.c)
+CLOCK_TRACE_KINDS = {1: "after its timer was due", 2: "before its timer",
+                     3: "no timer set, no sleep", 4: "no timer set, slept"}
+CLOCK_TRACE_DID_SLEEP = 16
 # Lost time is made up for by a clock that is fast by one part in this
 # many (as in gpio_sim.c)
 CLOCK_RECOVER_DIV = 4.
@@ -234,6 +241,21 @@ class MachineSim:
     # Time the micro-controller's clock did not count (seconds, events)
     def clock_lost(self):
         return self.mem[CLOCK_LOST_US] * 1e-6, self.mem[CLOCK_LOST_COUNT]
+    # The last looks at that clock with a motor on, oldest first: by how
+    # much it had gone on since the look before and how much time was
+    # not counted (seconds), what was known then, and whether the
+    # micro-controller had slept.  (Not of use while the motors turn:
+    # the looks go on.)
+    def clock_trace(self):
+        total = self.mem[CLOCK_TRACE_COUNT] & 0xffffffff
+        res = []
+        for i in range(max(0, total - CLOCK_TRACE_SIZE), total):
+            at = CLOCK_TRACE + 3 * (i % CLOCK_TRACE_SIZE)
+            step_us, lost_us, kind = self.mem[at:at + 3]
+            res.append((step_us * 1e-6, lost_us * 1e-6,
+                        CLOCK_TRACE_KINDS.get(kind & 15, "?"),
+                        bool(kind & CLOCK_TRACE_DID_SLEEP)))
+        return res
     # ... and how far it is behind the real time now (seconds): what is
     # to keep time with the motion has to go by a clock that is as late
     def clock_lag(self):

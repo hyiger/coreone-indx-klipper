@@ -73,6 +73,13 @@ enum { LINE_A_STEP=1, LINE_A_DIR, LINE_B_STEP, LINE_B_DIR, LINE_Z_STEP,
 #define DEFAULT_CYCLE_STEPS 16
 
 // The layout is known to machine_sim.py
+#define CLOCK_TRACE_SIZE 256
+// A look at the clock: the first one after the timer was due, one
+// before it was due, one with no timer set and no sleep since the look
+// before, and one with no timer set after a sleep (the only one of
+// which no time is taken for lost).  And whether there was a sleep.
+enum { CT_WAKE = 1, CT_EARLY, CT_RUN, CT_SLEPT, CT_DID_SLEEP = 16 };
+
 struct sim_state {
     int32_t magic;
     int32_t out_level[MAX_LINES];
@@ -119,6 +126,13 @@ struct sim_state {
     // (see slide_along_stop() below).  And the cycles that it has
     // moved it by, in all.
     int32_t home_slide, home_slid;
+    // The last looks at the clock that were taken with a motor on (how
+    // many there were in all, and of each: by how many microseconds
+    // the clock had gone on since the look before, how many were not
+    // counted, and what was known, CT_*) - for a test to tell why the
+    // micro-controller found itself late
+    int32_t clock_trace_count;
+    int32_t clock_trace[CLOCK_TRACE_SIZE][3];
 };
 
 static struct sim_state *state;
@@ -536,28 +550,39 @@ clock_gettime(clockid_t clk, struct timespec *ts)
     lost_ns = gain >= lost_ns ? 0 : lost_ns - gain;
     last_real_ns = real;
     int64_t now = real - lost_ns, late = 0;
+    int kind = did_sleep ? CT_SLEPT : CT_RUN, motors = motors_enabled();
     if (have_wake) {
+        kind = CT_EARLY;
         // The first look at the clock after the timer was due
         if (now >= wake_ns) {
             late = now - wake_ns - WAKE_SLACK_NS;
             have_wake = 0;
+            kind = CT_WAKE;
         }
     } else if (!did_sleep) {
         late = now - last_read_ns - RUN_SLACK_NS;
     }
     if (late > now - last_read_ns)
         late = now - last_read_ns;
-    if (late > 0 && motors_enabled()) {
-        lost_ns += late;
-        now -= late;
-        if (state) {
+    if (late <= 0 || !motors)
+        late = 0;
+    lost_ns += late;
+    now -= late;
+    if (state) {
+        if (late) {
             state->clock_lost_us += late / 1000;
             state->clock_lost_count++;
         }
-    }
-    if (state) {
         state->clock_lag_us = lost_ns / 1000;
         state->clock_read_us = (uint32_t)(real / 1000);
+    }
+    if (state && motors) {
+        int32_t *t = state->clock_trace[(uint32_t)state->clock_trace_count
+                                        % CLOCK_TRACE_SIZE];
+        t[0] = (now - last_read_ns) / 1000;
+        t[1] = late / 1000;
+        t[2] = kind | (did_sleep ? CT_DID_SLEEP : 0);
+        state->clock_trace_count++;
     }
     did_sleep = 0;
     last_read_ns = now;
