@@ -97,6 +97,10 @@ class Tests(run_toolchanger_test.Tests):
         self.home_height = 0.
         self.home_error = [0., 0.]
         self.calibration_home_error = [0., 0.]
+        self.sensor_found = None
+        self.found_average = [0., 0.]
+        self.offset_moved = {}
+        self.max_moved = 0.
         self.errors = {}
         self.late_probes = 0
         self.late_gap = self.probe_gap = 0.
@@ -203,8 +207,13 @@ class Tests(run_toolchanger_test.Tests):
     # the motors, which is up to half a step from where it sent the
     # head.)
     def home(self):
+        self.session.api.gcode_ok("G28 X Y", 60.)
+        self.note_home_error()
+        check(max([abs(e) for e in self.home_error]) < 0.05,
+              "after homing the head is off by %.3f, %.3f"
+              % tuple(self.home_error))
+    def note_home_error(self):
         api = self.session.api
-        api.gcode_ok("G28 X Y", 60.)
         api.gcode_ok("G1 X100 Y100 F12000")
         api.gcode_ok("M400")
         time.sleep(0.05)
@@ -214,9 +223,23 @@ class Tests(run_toolchanger_test.Tests):
               "GET_POSITION: %s\n%s" % (err, out))
         self.home_error = [real - float(believed) for real, believed in
                            zip(self.machine.position(), m.groups())]
-        check(max([abs(e) for e in self.home_error]) < 0.05,
-              "after homing the head is off by %.3f, %.3f"
-              % tuple(self.home_error))
+    # What homing has moved by since the sensor was found
+    def home_moved(self):
+        return [now - before for now, before
+                in zip(self.home_error, self.calibration_home_error)]
+    # A home can end a step of each motor from where the one before it
+    # did, which is 0.04mm of Y, and it does so in one run of a few. So
+    # that every run has offsets that are measured after such a home,
+    # klippy is told that the head is two steps further that way than
+    # it is.
+    def shift_home(self, dist=0.08):
+        api = self.session.api
+        if self.home_moved()[1] < 0.:
+            dist = -dist
+        y = api.query("toolhead")['position'][1]
+        api.gcode_ok("SET_KINEMATIC_POSITION Y=%.3f SET_HOMED=xy"
+                     % (y - dist,))
+        self.note_home_error()
     # The load cell probe gives up when samples come late or get lost,
     # as it should. A simulation is not a real-time system: now and
     # then the micro-controller or the simulated head is kept waiting
@@ -501,32 +524,57 @@ class Tests(run_toolchanger_test.Tests):
               "measuring a hot nozzle: %s" % (err,))
         self.check_clean()
 
-    def check_offsets(self, tools=TOOLS):
+    # A calibration puts what its nozzles have in common down to the
+    # sensor only when that is a lot (sensor_position_update), as it is
+    # the first time. After that the sensor stays where it was found,
+    # and an offset that is measured after another home comes with
+    # what that home ended off by.
+    def check_offsets(self, tools=TOOLS, measured=None):
+        if measured is None:
+            measured = tools
         offsets = self.changer()['offsets']
-        true, average = self.true_offsets(tools)
-        for tool, expected in zip(tools, true):
-            got = offsets[tool]
-            self.note_error("nozzle from nozzle", got[:2],
-                            [e - a for e, a in zip(expected, average)])
-            check(run_toolchanger_test.near(
-                got[:2], [e - a for e, a in zip(expected, average)],
-                XY_TOLERANCE), "tool %d: offset %s, the nozzle is at %s"
-                " (average %s)" % (tool, got, expected, average))
-            z = got[2] - offsets[tools[0]][2]
-            check(abs(z - (expected[2] - true[0][2])) < Z_TOLERANCE,
-                  "tool %d: Z offset %.3f, the nozzle is at %.3f"
-                  % (tool, z, expected[2] - true[0][2]))
-        # What the nozzles have in common was put down to the sensor,
-        # and with it what homing was off by
-        self.calibration_home_error = list(self.home_error)
         position = self.offset_status()['sensor_position']
-        expected = [real - a - e for real, a, e in
-                    zip(machine_sim.SENSOR_POSITION, average,
-                        self.home_error)]
-        self.note_error("sensor position", position, expected)
-        check(run_toolchanger_test.near(position, expected, XY_TOLERANCE),
-              "sensor at %s, expected %s (homing was off by %s)"
-              % (position, expected, self.home_error))
+        found = (self.sensor_found is None
+                 or not run_toolchanger_test.near(position, self.sensor_found,
+                                                  0.0005))
+        if found:
+            check(set(tools) <= set(measured),
+                  "the sensor was found with tools %s, checked are %s"
+                  % (measured, tools))
+            self.sensor_found = list(position)
+            self.found_average = self.true_offsets(measured)[1]
+            self.calibration_home_error = list(self.home_error)
+            self.offset_moved = {}
+        moved = self.home_moved()
+        self.max_moved = max([self.max_moved] + [abs(m) for m in moved])
+        for tool in measured:
+            self.offset_moved[tool] = moved
+        true, average = self.true_offsets(tools)[0], self.found_average
+        for tool, real in zip(tools, true):
+            got = offsets[tool]
+            tool_moved = self.offset_moved.get(tool, [0., 0.])
+            expected = [r - a + m
+                        for r, a, m in zip(real, average, tool_moved)]
+            self.note_error("nozzle from nozzle", got[:2], expected)
+            check(run_toolchanger_test.near(got[:2], expected, XY_TOLERANCE),
+                  "tool %d: offset %s, the nozzle is at %s (average %s,"
+                  " homing moved by %s)"
+                  % (tool, got, real, average, tool_moved))
+            z = got[2] - offsets[tools[0]][2]
+            check(abs(z - (real[2] - true[0][2])) < Z_TOLERANCE,
+                  "tool %d: Z offset %.3f, the nozzle is at %.3f"
+                  % (tool, z, real[2] - true[0][2]))
+        if found:
+            # What the nozzles have in common was put down to the
+            # sensor, and with it what homing was off by
+            expected = [real - a - e for real, a, e in
+                        zip(machine_sim.SENSOR_POSITION, average,
+                            self.home_error)]
+            self.note_error("sensor position", position, expected)
+            check(run_toolchanger_test.near(position, expected,
+                                            XY_TOLERANCE),
+                  "sensor at %s, expected %s (homing was off by %s)"
+                  % (position, expected, self.home_error))
         return offsets
     def test_calibrate(self):
         api = self.session.api
@@ -625,6 +673,7 @@ class Tests(run_toolchanger_test.Tests):
             "sensor position after a restart: %s, was %s"
             % (self.offset_status()['sensor_position'], position))
         self.home()
+        self.shift_home()
         self.home_z()
         # Measured from where the sensor is now known to be, a nozzle
         # is where its offset says - but for what homing does: the head
@@ -634,8 +683,7 @@ class Tests(run_toolchanger_test.Tests):
             lambda: self.run_script("INDX_TOOL_OFFSET_MEASURE"))
         check(err is None, "measuring failed: %s" % (err,))
         measured = self.parse_measured(out)
-        moved = [now - before for now, before
-                 in zip(self.home_error, self.calibration_home_error)]
+        moved = self.home_moved()
         expected = [o + m for o, m in zip(offsets[2], moved)]
         self.note_error("nozzle after a restart", measured, expected)
         check(run_toolchanger_test.near(measured, expected, XY_TOLERANCE),
@@ -673,7 +721,8 @@ class Tests(run_toolchanger_test.Tests):
         check(err is None and done.is_set(),
               "calibration failed: %s\n%s" % (err, out))
         check("Tool 2 is the furthest off" in out, "no outlier in: %s" % (out,))
-        self.check_offsets()
+        # (every tool that has a dock was measured)
+        self.check_offsets(tools=(0, 1, 2, 3))
         check(self.changer()['tool'] == 2, "tool %s" % (self.changer(),))
         self.check_clean()
 
@@ -705,7 +754,8 @@ class Tests(run_toolchanger_test.Tests):
               and counts['exit_cleaner'] - before['exit_cleaner'] == cleaned,
               "%d nozzles cleaned: %.2fmm purged, %d strokes, %s (were %s)"
               % (cleaned, purged, strokes, counts, before))
-        self.check_offsets()
+        # (tool 2 has what it was given before)
+        self.check_offsets(measured=(0, 1))
         status = self.changer()
         check(status['tool'] == 2 and status['targets'] == [0.] * 8
               and api.query("extruder")['target'] == 0.,
@@ -773,6 +823,9 @@ class Tests(run_toolchanger_test.Tests):
                 print("largest errors: %s" % (", ".join(
                     ["%s %.3fmm" % (what, self.errors[what])
                      for what in sorted(self.errors)]),))
+            print("offsets were measured after a home that had ended up to"
+                  " %.3fmm from the one that the sensor was found with"
+                  % (self.max_moved,))
             if self.late_probes:
                 print("%d probes were repeated: the simulation was late"
                       " with load cell samples (the simulated head was"

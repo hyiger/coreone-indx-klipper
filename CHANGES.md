@@ -1019,6 +1019,22 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   loaded computer. A late sample is now of where the nozzle was when it was due (`sensor_sim.py`,
   `machine_sim.py`); a measurement with a sensor that is held up on purpose is 0.1mm off without
   that and as good as the others with it. — 2026-12-10
+  *Later (2026-12-11), faults of the tests, none of the port.* A whole run failed where the
+  calibration with an outlier checks its offsets: one was 0.038mm off, of 0.035mm. A calibration
+  moves the sensor only when its nozzles have more than `sensor_position_update` in common. After
+  that the offsets are from where the sensor was found, and a home that ends a step of each motor
+  from the one before it (0.04mm of Y in the simulated machine, after the restart that the test
+  does) is in every one of them alike. The check did not allow for that and passed whenever the
+  home had ended less far off. It now expects what homing had moved by when each tool was
+  measured. So that every run has such offsets, the test tells klippy after that home that the
+  head is 0.08mm further the same way than it is; with the check as it was, that run fails.
+  A whole run before that one ended in this stage with the simulated micro-controller shut down:
+  "Stepper too far in past", a step that was handled 1.9ms late in a tool change. **Its cause is
+  not found**, and it has not shown again. `gpio_sim.c` now keeps the last 256 looks of the
+  micro-controller at its clock while a motor is on; a test that fails prints the longest step
+  among them and writes them to `clock_trace.txt`. And a session of the tests now names an API
+  socket whose path is too long for a Unix socket (107 bytes): klippy ended at once with it, and
+  the test only said that it had waited for klippy's API. — 2026-12-11
 - **INDX: the firmware of both boards run in an emulated chip, and the faults that this found
   (⚠ still NOT RUN ON HARDWARE; the xBuddy and the extension board must be rebuilt and reflashed for the
   fixes).** New test tooling in `coreone/test/indx/` (`run_tests.sh --emu`; needs `arm-none-eabi-gcc` and
