@@ -120,6 +120,7 @@ serialflash: $(OUT)klipper.bin
 
 # PuppyBus master (xBuddy extension) — added by klipper-port overlay
 src-$(CONFIG_MACH_STM32F427) += stm32/puppybus.c
+src-$(CONFIG_WANT_CANFD_PORT) += stm32/canfd_port.c
 
 # ILI9488 SPI6 TX-DMA engine — added by klipper-port overlay
 src-$(CONFIG_MACH_STM32F427) += stm32/display_dma.c

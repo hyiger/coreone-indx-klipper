@@ -37,12 +37,35 @@ GREY = color(0x5c6773)
 
 HEADER_H = 44
 MENU_ROW_H = 46
-# Background between the status screen widgets: x, y, w, h
-STATUS_GAPS = [(0, 44, 480, 8), (0, 52, 10, 120), (158, 52, 8, 120),
-               (314, 52, 8, 120), (470, 52, 10, 120), (0, 172, 480, 8),
-               (0, 180, 10, 80), (470, 180, 10, 80), (0, 260, 480, 8),
-               (0, 268, 10, 44), (470, 268, 10, 44), (0, 312, 480, 8)]
+SCREEN_W, SCREEN_H = 480, 320
+MARGIN = 10          # left and right of the status screen widgets
+TILE_PITCH, TILE_W = 156, 148
+STRIP_GAP = 4        # between the tools of the tool strip
+# Rows of the status screen below the header: name, y, height.  A printer
+# with a tool changer has a row of tools between the tiles and the panel.
+STATUS_ROWS = [('tiles', 52, 120), ('panel', 180, 80), ('buttons', 268, 44)]
+TOOL_STATUS_ROWS = [('tiles', 50, 98), ('strip', 154, 40),
+                    ('panel', 200, 62), ('buttons', 268, 44)]
 DRAIN_TIME = 0.050   # seconds between queue drains while a budget applies
+ERROR_SHOW_TIME = 30.     # seconds an error stays on the status screen
+MENU_ERROR_TIME = 8.      # seconds an error replaces the menu title
+
+def status_gaps(rows):
+    # Background between the status screen widgets: x, y, w, h
+    gaps = []
+    bottom = HEADER_H
+    for name, y, h in rows:
+        gaps.append((0, bottom, SCREEN_W, y - bottom))
+        gaps.append((0, y, MARGIN, h))
+        if name == 'tiles':
+            for i in (1, 2):
+                x = MARGIN + i * TILE_PITCH
+                gaps.append((x - (TILE_PITCH - TILE_W), y,
+                             TILE_PITCH - TILE_W, h))
+        gaps.append((SCREEN_W - MARGIN, y, MARGIN, h))
+        bottom = y + h
+    gaps.append((0, bottom, SCREEN_W, SCREEN_H - bottom))
+    return gaps
 
 ######################################################################
 # Fonts
@@ -208,6 +231,10 @@ class GraphicUI:
         self.enabled = False
         self.chamber_name = config.get('chamber_sensor', None)
         self.title = config.get('status_title', 'CORE One L')
+        # The last error the printer reported: [text, time, time first shown]
+        self.last_error = None
+        gcode = self.printer.lookup_object('gcode')
+        gcode.register_output_handler(self._handle_response)
         self.width, self.height = lcd.width, lcd.height
         self.shown = {}                            # key -> drawn signature
         self.pending = collections.OrderedDict()   # key -> [ops]
@@ -223,6 +250,11 @@ class GraphicUI:
         # Repaint everything on the next flush
         self.shown = {}
     # Printer state
+    def _handle_response(self, msg):
+        if msg.startswith("!!"):
+            lines = msg[2:].strip().split('\n')
+            self.last_error = [lines[0].strip(), self.reactor.monotonic(),
+                               None]
     def _lookup(self, name):
         return self.printer.lookup_object(name, None)
     def _heater(self, name, eventtime):
@@ -260,19 +292,66 @@ class GraphicUI:
         if self.printer.is_shutdown():
             state = 'shutdown'
         return state, st, dst
+    def _tools(self, eventtime):
+        # The state of a tool changer, None on a printer without one
+        changer = self._lookup('indx_toolchanger')
+        if changer is None:
+            return None
+        ts = dict(changer.get_status(eventtime))
+        count = ts['tool_count']
+        filaments = self._lookup('filaments')
+        loaded = []
+        if filaments is not None:
+            loaded = filaments.get_status(eventtime).get('loaded', [])
+        ts['filaments'] = [
+            loaded[i] if i < len(loaded) and loaded[i] != '---' else None
+            for i in range(count)]
+        ts['held'] = ts['tool'] if ts['state'] == 'ready' else -1
+        return ts
+    def _notice(self, state, ts, eventtime):
+        # What the user has to know before anything else: text, color
+        if state == 'shutdown':
+            msg = self.printer.get_state_message()[0]
+            return msg.strip().split('\n')[0], RED
+        err = self.last_error
+        if err is not None:
+            if err[2] is None:
+                err[2] = eventtime
+            if eventtime < err[2] + ERROR_SHOW_TIME:
+                return err[0], RED
+            self.last_error = None
+        if ts is None:
+            return None
+        if ts['notice']:
+            return ts['notice'], RED
+        if ts['calibrating'] is not None:
+            return ("Push the head into dock %d, then accept in the menu"
+                    % (ts['calibrating'],), AMBER)
+        if ts['state'] == 'unknown_nozzle':
+            return "Unknown nozzle in the head - tell which in the menu", AMBER
+        return None
     # Frame building
     def _status_frame(self, w, eventtime):
         state, st, dst = self._job(eventtime)
+        ts = self._tools(eventtime)
+        notice = self._notice(state, ts, eventtime)
         active = state in ('printing', 'paused')
         names = {'printing': ("Printing", ORANGE), 'paused': ("Paused", AMBER),
                  'complete': ("Finished", GREEN),
                  'cancelled': ("Cancelled", GREY), 'error': ("Error", RED),
                  'shutdown': ("Shutdown", RED)}
         label, dot = names.get(state, ("Ready", GREEN))
+        if ts is not None and not active and state != 'shutdown':
+            if ts['calibrating'] is not None:
+                label, dot = "Dock calibration", AMBER
+            elif ts['busy']:
+                label, dot = "Changing tool", BLUE
         # The widgets tile the whole screen, so nothing needs a background
         # fill underneath; these are the gaps between them
-        for i, (x, y, gw, gh) in enumerate(STATUS_GAPS):
+        rows = STATUS_ROWS if ts is None else TOOL_STATUS_ROWS
+        for i, (x, y, gw, gh) in enumerate(status_gaps(rows)):
             w.fill('gap%d' % (i,), x, y, gw, gh, BG)
+        rows = {name: (y, h) for name, y, h in rows}
         # Header
         w.fill('hdr.lead', 0, 0, 32, HEADER_H, HEADER)
         w.fill('hdr.dot', 14, 17, 10, 10, dot)
@@ -285,30 +364,42 @@ class GraphicUI:
         w.text('hdr.right', 232, 0, 248, HEADER_H, right, 'small', DIM,
                HEADER, 'right', 14)
         # Temperature tiles
-        tiles = [("NOZZLE", self._heater('extruder', eventtime)),
-                 ("BED", self._heater('heater_bed', eventtime)),
-                 ("CHAMBER", self._chamber(eventtime))]
-        for i, (name, val) in enumerate(tiles):
-            self._tile(w, i, 10 + i * 156, 52, name, val)
+        nozzle = ("NOZZLE", self._heater('extruder', eventtime), "No sensor")
+        if ts is not None:
+            nozzle = self._nozzle_tile(ts, nozzle[1])
+        tiles = [nozzle,
+                 ("BED", self._heater('heater_bed', eventtime), "No sensor"),
+                 ("CHAMBER", self._chamber(eventtime), "No sensor")]
+        ty, th = rows['tiles']
+        for i, (name, val, missing) in enumerate(tiles):
+            self._tile(w, i, MARGIN + i * TILE_PITCH, ty, th, name, val,
+                       missing)
+        if ts is not None:
+            self._tool_strip(w, rows['strip'], ts)
         # Job / position panel
-        px, py, pw = 10, 180, 460
+        px, pw = MARGIN, SCREEN_W - 2 * MARGIN
+        py, ph = rows['panel']
         if active:
             fname = st.get('filename', '') or "Printing"
             fname = fname.split('/')[-1]
             if fname.lower().endswith('.gcode'):
                 fname = fname[:-6]
-            w.text('job.name', px, py, pw, 38, fname, 'normal', TEXT, PANEL,
-                   'left', 12)
+            info_h = 26 if ph >= 80 else 20
+            name_h = ph - 16 - info_h
+            w.text('job.name', px, py, pw, name_h, fname, 'normal', TEXT,
+                   PANEL, 'left', 12)
             prog = min(max(dst.get('progress', 0.) or 0., 0.), 1.)
-            bx, by, bar_w = px + 12, py + 41, pw - 24
+            bx, by, bar_w = px + 12, py + name_h + 3, pw - 24
             done = int(bar_w * prog)
             barcol = AMBER if state == 'paused' else ORANGE
-            w.fill('job.l', px, py + 38, 12, 16, PANEL)
-            w.fill('job.r', bx + bar_w, py + 38, 12, 16, PANEL)
-            w.fill('job.t', bx, py + 38, bar_w, 3, PANEL)
-            w.fill('job.b', bx, py + 51, bar_w, 3, PANEL)
-            w.fill('job.bar', bx, by, done, 10, barcol)
-            w.fill('job.track', bx + done, by, bar_w - done, 10, TRACK)
+            w.fill('job.l', px, py + name_h, 12, 16, PANEL)
+            w.fill('job.r', bx + bar_w, py + name_h, 12, 16, PANEL)
+            w.fill('job.t', bx, py + name_h, bar_w, 3, PANEL)
+            w.fill('job.b', bx, py + name_h + 13, bar_w, 3, PANEL)
+            if done:
+                w.fill('job.bar', bx, by, done, 10, barcol)
+            if bar_w - done:
+                w.fill('job.track', bx + done, by, bar_w - done, 10, TRACK)
             elapsed = st.get('print_duration', 0.)
             left = ""
             if prog > 0.01 and elapsed > 0.:
@@ -316,8 +407,11 @@ class GraphicUI:
                     fmt_time(elapsed / prog - elapsed),)
             info = "%d%%  \xb7  %s%s" % (int(prog * 100.), fmt_time(elapsed),
                                          left)
-            w.text('job.info', px, py + 54, pw, 26, info, 'small', DIM, PANEL,
-                   'left', 12)
+            infocol = DIM
+            if notice is not None:
+                info, infocol = notice
+            w.text('job.info', px, py + name_h + 16, pw, info_h, info,
+                   'small', infocol, PANEL, 'left', 12)
         else:
             th = self._lookup('toolhead')
             pos = homed = None
@@ -328,29 +422,76 @@ class GraphicUI:
                 txt = "X %.1f   Y %.1f   Z %.2f" % (pos[0], pos[1], pos[2])
             else:
                 txt = ""
-            w.text('pos.xyz', px, py, pw, 40, txt, 'normal', TEXT, PANEL,
+            w.text('pos.xyz', px, py, pw, ph // 2, txt, 'normal', TEXT, PANEL,
                    'left', 12)
             msg = dst.get('message') or (
                 "Homed" if homed == 'xyz' else "Not homed")
-            w.text('pos.msg', px, py + 40, pw, 40, msg, 'small', DIM, PANEL,
-                   'left', 12)
+            msgcol = DIM
+            if notice is not None:
+                msg, msgcol = notice
+            w.text('pos.msg', px, py + ph // 2, pw, ph - ph // 2, msg,
+                   'small', msgcol, PANEL, 'left', 12)
         # Buttons
         self.buttons = []
+        by, bh = rows['buttons']
         if active:
             act = 'resume' if state == 'paused' else 'pause'
-            self._button(w, 'btn.menu', 10, 268, 226, 44, "Menu", 'menu',
+            self._button(w, 'btn.menu', 10, by, 226, bh, "Menu", 'menu',
                          PANEL)
-            w.fill('btn.gap', 236, 268, 8, 44, BG)
-            self._button(w, 'btn.job', 244, 268, 226, 44,
+            w.fill('btn.gap', 236, by, 8, bh, BG)
+            self._button(w, 'btn.job', 244, by, 226, bh,
                          act.capitalize(), act,
                          GREEN if act == 'resume' else AMBER)
         else:
-            self._button(w, 'btn.menu', 10, 268, 460, 44, "Menu", 'menu',
+            self._button(w, 'btn.menu', 10, by, 460, bh, "Menu", 'menu',
                          PANEL)
-    def _tile(self, w, i, x, y, name, val):
-        tw, th = 148, 120
+    def _nozzle_tile(self, ts, val):
+        # The nozzle tile of a tool changer: name, temperatures, what to
+        # show without them
+        if ts['state'] == 'unchecked':
+            return "NOZZLE", val, "No sensor"
+        if ts['state'] == 'unknown_nozzle':
+            return "NOZZLE ?", val, "No sensor"
+        tool = ts['held']
+        if tool < 0:
+            return "NOZZLE", None, "No nozzle"
+        name = "T%d" % (tool,)
+        if ts['filaments'][tool]:
+            name = "%s  %s" % (name, ts['filaments'][tool])
+        return name, val, "No sensor"
+    def _tool_strip(self, w, row, ts):
+        # One cell a tool: its name, and its filament or its target
+        y, h = row
+        count = ts['tool_count']
+        pitch = (SCREEN_W - 2 * MARGIN + STRIP_GAP) // count
+        cw = pitch - STRIP_GAP
+        for i in range(count):
+            x = MARGIN + i * pitch
+            held = i == ts['held']
+            sub = ts['filaments'][i]
+            if ts['docks'][i] is None:
+                sub = "unset"
+            elif not sub:
+                sub = ""
+                if ts['targets'][i] > 0.:
+                    sub = fmt_temp(ts['targets'][i])
+            bg = ORANGE if held else PANEL
+            fg = GREY if ts['docks'][i] is None else TEXT
+            k = 'tool%d.' % (i,)
+            w.text(k + 'name', x, y, cw, h // 2, "T%d" % (i,), 'small', fg,
+                   bg, 'center')
+            w.text(k + 'sub', x, y + h // 2, cw, h - h // 2, sub, 'small',
+                   TEXT if held else DIM, bg, 'center')
+            gap = STRIP_GAP
+            if i == count - 1:
+                gap = SCREEN_W - MARGIN - (x + cw)
+            if gap:
+                w.fill(k + 'gap', x + cw, y, gap, h, BG)
+    def _tile(self, w, i, x, y, th, name, val, missing):
+        tw = TILE_W
+        name_h = 26 if th >= 120 else 22
         if val is None:
-            cur, target, col = "--", "No sensor", GREY
+            cur, target, col = "--", missing, GREY
         else:
             t, tgt = val
             cur = fmt_temp(t)
@@ -364,12 +505,12 @@ class GraphicUI:
                 col = RED if t >= 50. else BLUE
         k = 'tile%d.' % (i,)
         w.fill(k + 'accent', x, y, tw, 4, col)
-        w.text(k + 'name', x, y + 4, tw, 26, name, 'small', DIM, PANEL,
+        w.text(k + 'name', x, y + 4, tw, name_h, name, 'small', DIM, PANEL,
                'center')
-        w.text(k + 'temp', x, y + 30, tw, 50, cur, 'large', TEXT, PANEL,
-               'center')
-        w.text(k + 'target', x, y + 80, tw, th - 80, target, 'small', col,
+        w.text(k + 'temp', x, y + 4 + name_h, tw, 50, cur, 'large', TEXT,
                PANEL, 'center')
+        w.text(k + 'target', x, y + 54 + name_h, tw, th - 54 - name_h,
+               target, 'small', col, PANEL, 'center')
     def _button(self, w, key, x, y, bw, bh, label, action, col):
         w.text(key, x, y, bw, bh, label, 'bold', TEXT, col, 'center')
         self.buttons.append((x, y, bw, bh, action))
@@ -384,8 +525,14 @@ class GraphicUI:
         except Exception:
             depth = 1
         back = "<  " if depth > 1 else ""
-        w.text('menu.title', 0, 0, self.width, HEADER_H, back + title, 'bold',
-               TEXT, HEADER, 'left', 14)
+        err = self.last_error
+        if err is not None and eventtime < err[1] + MENU_ERROR_TIME:
+            # What a menu entry ran did not work - say so where it was asked
+            w.text('menu.title', 0, 0, self.width, HEADER_H, err[0], 'small',
+                   TEXT, RED, 'left', 14)
+        else:
+            w.text('menu.title', 0, 0, self.width, HEADER_H, back + title,
+                   'bold', TEXT, HEADER, 'left', 14)
         self.menu_rows = lcd.rows
         for row in range(lcd.rows):
             chars = lcd.chars[row]

@@ -909,6 +909,575 @@ copyright notices and per-file license headers are **retained unchanged**; the l
     validated feature. Overlay `3fed8e39a`; host-only, deployed by a repin. — 2026-11-27
 - PuppyBus RS-485 master, used to *flash* the H503 enclosure MCU (at runtime the H503 is a
   second Klipper MCU on its own USB); TCA6408A I/O expander. — 2026-06
+- **INDX tool head support — first milestone, ⚠ NOT RUN ON HARDWARE.** Klipper drives a Prusa/Bondtech INDX
+  head that keeps its stock Prusa firmware, by speaking the head's Modbus RTU protocol on the RS-485 bus.
+  MCU side: `src/stm32/puppybus.c` gains an interrupt/DMA driven, non-blocking transfer engine next to the
+  blocking flashing commands (`src/generic/puppybus.h`; `config_puppybus_bus` configures the bus without
+  touching the extension port's power pins), `src/indx_head.c` polls the head (load cell FIFO →
+  `trigger_analog` + `sensor_bulk`, status registers, config registers) and owns the heater watchdog and the
+  safe state after a shutdown, `src/indx_proto.c` holds the framing. `src/linux/puppybus.c` gives the Linux
+  micro-controller the same bus over a serial device, for tests. Host side: `klippy/extras/indx_head.py`
+  (bootloader handshake, `indx_head:heater` / `indx_head:print_fan` pins, `sensor_type: indx_head` for
+  temperatures and load cells, faults, nozzle presence, LEDs), `[puppybus] port_control: False`, and the
+  hooks that make the sensor types known (`heaters.py`, `load_cell.py`, `load_cell_probe.py`). Not ported:
+  tool changing, Prusa's hotend temperature compensation model, the accelerometer stream. Verified only by
+  builds, by `coreone/test/indx/` (unit test, a check against Prusa's own Modbus server / register structs /
+  FIFO encoder, and klippy + a Linux micro-controller against a simulated head), never on a printer — see
+  `coreone/docs/INDX.md` for the list of what that leaves open. — 2026-12-06
+- **INDX tool changing and dock calibration, ⚠ NOT RUN ON HARDWARE.** New host module
+  `klippy/extras/indx_toolchanger.py` (`[indx_toolchanger]`), a port of the sequences and constants of
+  Prusa's `toolchanger_indx.cpp` / `indx_dock_calibration.cpp`: `T0`…`T7` and `P0` (park) with the lock moves
+  of the extruder motor (through `force_move`, with the TMC run current changed around them), the nozzle
+  check after each park and pick with retries after re-homing, the extrusion that tightens a fresh lock
+  before a first retraction, a Z hop and return, per-tool temperature targets (`M104`/`M109` are taken over;
+  only the nozzle in the head is heated; `TURN_OFF_HEATERS` clears all targets), per-tool offsets as a move
+  transform, the tool in the head kept in a state file and reconciled with the nozzle sensor at start-up
+  and after an unfinished change, a periodic check for a lost nozzle, and dock calibration by a low-current
+  stall in the dock followed by homing (`INDX_DOCK_CALIBRATE` / `INDX_DOCK_ACCEPT`, stored by
+  `SAVE_CONFIG`). `indx_head.py` gains `set_heater_inhibit()`, which keeps the heater off while there is no
+  nozzle in the head. Tests: `coreone/test/indx/run_toolchanger_test.py` runs klippy and a Linux
+  micro-controller against a simulated CoreXY machine (`gpio_sim.c`, preloaded into the micro-controller:
+  step/dir/end stop lines, hard stops, and a clock that ignores time the process was descheduled;
+  `machine_sim.py`: docks, lock, nozzles, and a record of every move that would have been a crash). The
+  mechanics model is a guess from Prusa's sequences - see `coreone/docs/INDX.md`. — 2026-12-06
+- **INDX hotend temperature compensation and thermal model, ⚠ NOT RUN ON HARDWARE (host-side, no reflash).**
+  New host module `klippy/extras/indx_hotend_model.py` (`[indx_hotend_model]`), a port of Prusa's
+  `src/feature/indx_hotend_temp_model/`: on every status report of the head it estimates how far the head's
+  contact-less nozzle reading is from the melt (extrusion speed from the extruder motor's step history with
+  retractions left out, print fan, heating slope, chamber temperature, the heat capacity of the filament from
+  `[filaments]`) and sends that to the head, which regulates on the corrected reading. Without the section
+  the compensation stays zero, as before. A second model integrates the energy the head reports against the
+  expected losses; if it ends up above 200°C and 60°C above the reading the heater is stopped, the nozzle is
+  checked, and Klipper shuts down - unless the nozzle fell off, which is handed to the tool changer
+  (`runaway_check: False` leaves only the compensation). One deliberate difference: a filament that is not
+  known counts as an average one, where Prusa calculates without filament - Klipper prints without knowing
+  what is loaded, and that would read as a runaway. `indx_head.py` reports the slope of the nozzle reading
+  and the time of each status read, only sends a compensation that changed, and `query_nozzle()` accepts
+  the answer to a later request; `indx_toolchanger.py` gains `get_held_tool()` / `note_lost_tool()` and its
+  lost-nozzle handling now covers a nozzle of unknown identity; `filaments.py` gains `base_preset()`.
+  `INDX_HOTEND_MODEL_STATUS` and `printer.indx_hotend_model` report the model. Tests:
+  `hotend_model_test.py` (Prusa's test cases of the thermal model, and the model run as in klippy),
+  `prusa_model_xcheck` (Prusa's own compensation and thermal model compiled for the host and compared with
+  the port step by step over random histories), and new scenarios in `run_toolchanger_test.py`, for which
+  `head_sim.py` got a nozzle with the thermal properties the model assumes. — 2026-12-06
+- **INDX on the printer's screen, ⚠ NOT RUN ON HARDWARE (host-side, no reflash).** A printer with an
+  `[indx_toolchanger]` section gets a "Tools" list in Klipper's menu
+  (`klippy/extras/display/menu_indx.cfg`, loaded by `display/menu.py` after `menu.cfg`): pick and park a
+  tool, the target and the filament of each tool, telling which nozzle is in the head, and dock calibration
+  (start, accept, give up, `SAVE_CONFIG`). The "Ex0" lines of `menu.cfg` become the nozzle in the head. The
+  graphical status screen (`ili9488_ui.py`) names the nozzle tile after the tool in the head and its
+  filament, shows a row of tools (filament or target, the tool in the head highlighted, docks that are not
+  calibrated), "Changing tool" / "Dock calibration" in the header, and a line for what needs attention: a
+  lost nozzle, the next step of a dock calibration, a nozzle that is not known. **Two additions apply to
+  every printer with the graphical screen:** the last error of a command is shown on the status screen for
+  30 seconds and in place of the menu title for 8 (a menu line that fails used to fail silently), and a
+  shutdown shows its reason. The screen of a printer without a tool changer is otherwise unchanged, pixel
+  for pixel (zero-width fills are no longer sent for an empty or a full progress bar). `filaments.py`:
+  `active_tool()` - the seam left for INDX - follows the tool changer (`NO_TOOL` for an empty head or an
+  unknown nozzle), and `SET_FILAMENT` without `TOOL=` then says that it needs one. `indx_toolchanger.py`
+  reports `busy` and `notice` (a lost nozzle). Tests: `coreone/test/indx/screen_ui_test.py` (the status
+  screen drawn into a frame buffer through the real drawing code; the menu run by klippy's menu code
+  against a model of the tool changer) and a scenario in `run_toolchanger_test.py` that works the menu
+  with simulated buttons in real klippy. The menu and status layout of the printer configuration
+  (`coreone-host`) were not available; see `coreone/docs/INDX.md`. — 2026-12-07
+- **INDX tool offset calibration, ⚠ NOT RUN ON HARDWARE (new micro-controller code: the extension board
+  must be rebuilt and reflashed).** Where each nozzle sits in the head is measured the way Prusa's firmware
+  does it (`tool_offset_calibration.cpp`, `contactless_offset.cpp`, `G427`): Z by probing the bed with the
+  load cell of the head, X and Y with the contactless tool offset sensor.
+  **Micro-controller:** a raw CAN FD port (`src/canfd_port.c`, `src/generic/canfd_port.h`,
+  `src/stm32/canfd_port.c` for the FDCAN1 of the STM32H503 on PB5/PB6, `src/linux/canfd_port.c` for the
+  simulator; `WANT_CANFD_PORT`, on in `coreone/h5/.config-h503*`). It forwards frames between the host and
+  the "PUB CAN" bus of the extension board and notes when each frame arrived; the protocol is on the host.
+  `stm32h5.c` gets the clock of the FDCAN peripheral. **Host:** `cyphal_can.py` (the part of Cyphal/CAN
+  that is needed: transfers, CRC, the messages of Prusa's sensor), `tool_offset_sensor.py`
+  (`[tool_offset_sensor]`: master of the bus - node ids, start of the sensor's application from its
+  bootloader, heartbeat, configuration, sample capture with the sample period taken from frame arrival
+  times; `TOOL_OFFSET_SENSOR_STATUS`), `tool_offset_sweep.py` (the analysis of a sweep over the coil -
+  four passes at two speeds, which gives the position without knowing the delay of the signal - and the
+  state machine that decides which sweeps to make, both with the steps and constants of the firmware) and
+  `indx_tool_offset.py` (`[indx_tool_offset]`: `INDX_TOOL_OFFSET_CALIBRATE`, `G427`,
+  `INDX_TOOL_OFFSET_MEASURE`; probing temperature with fan cooling, Z along a probed line, probe of the
+  sensor top, sweeps compared with the motion as Klipper planned it, checks of the spread between tools
+  and of the sensor position, retries, results into `tool<n>_offset` and `calibrated_sensor_position` by
+  `SAVE_CONFIG`). `indx_toolchanger.py`: `set_tool_offset()`, and Z homing and probe results follow the Z
+  offset of the nozzle in the head when the nozzle is the probe (`[load_cell_probe]`). Not ported: nozzle
+  cleaning before the Z measurement, the retry dialogs, flashing and version check of the sensor firmware.
+  Tests: `prusa_sweep_xcheck.py` (analysis and state machine against the firmware's own code, compiled on
+  the host), `prusa_cyphal_xcheck.py` (frames against Prusa's libcanard and generated message code),
+  `run_tool_offset_test.py` (klippy and a Linux micro-controller against a simulated sensor, load cell and
+  machine: bus start-up and faults, Z homing with the nozzle, measurement, calibration of three tools,
+  `SAVE_CONFIG`, an outlier, a sensor that goes silent). Two faults of the simulator itself were found
+  and fixed on the way: its shared machine state moved to `/dev/shm` (a mapped file on disk stalled the
+  simulated micro-controller during writeback), and its clock now hides stalls only while a motor is
+  enabled (a stall while klippy connected left klippy with a wrong clock pace and, seconds later,
+  "Timer too close" in the tool changer run). Unknown
+  without hardware: everything about the real sensor and bus (bit timing, bootloader behavior, signal
+  level, whether the sensor needs a pin of the extension board to be powered) - see
+  `coreone/docs/INDX.md`. — 2026-12-07
+  A third fault of the simulator: a simulated sensor that was kept waiting took its samples late, of
+  a nozzle that had moved on, and one such stall of 51ms put an offset 0.041mm off in a run on a
+  loaded computer. A late sample is now of where the nozzle was when it was due (`sensor_sim.py`,
+  `machine_sim.py`); a measurement with a sensor that is held up on purpose is 0.1mm off without
+  that and as good as the others with it. — 2026-12-10
+  *Later (2026-12-11), faults of the tests, none of the port.* A whole run failed where the
+  calibration with an outlier checks its offsets: one was 0.038mm off, of 0.035mm. A calibration
+  moves the sensor only when its nozzles have more than `sensor_position_update` in common. After
+  that the offsets are from where the sensor was found, and a home that ends a step of each motor
+  from the one before it (0.04mm of Y in the simulated machine, after the restart that the test
+  does) is in every one of them alike. The check did not allow for that and passed whenever the
+  home had ended less far off. It now expects what homing had moved by when each tool was
+  measured. So that every run has such offsets, the test tells klippy after that home that the
+  head is 0.08mm further the same way than it is; with the check as it was, that run fails.
+  A whole run before that one ended in this stage with the simulated micro-controller shut down:
+  "Stepper too far in past", a step that was handled 1.9ms late in a tool change. **Its cause is
+  not found**, and it has not shown again. `gpio_sim.c` now keeps the last 256 looks of the
+  micro-controller at its clock while a motor is on; a test that fails prints the longest step
+  among them and writes them to `clock_trace.txt`. And a session of the tests now names an API
+  socket whose path is too long for a Unix socket (107 bytes): klippy ended at once with it, and
+  the test only said that it had waited for klippy's API. — 2026-12-11
+- **INDX: the firmware of both boards run in an emulated chip, and the faults that this found
+  (⚠ still NOT RUN ON HARDWARE; the xBuddy and the extension board must be rebuilt and reflashed for the
+  fixes).** New test tooling in `coreone/test/indx/` (`run_tests.sh --emu`; needs `arm-none-eabi-gcc` and
+  the python packages `unicorn` and `pyelftools`): `cortexm_emu.py` executes the unchanged ARM image in a
+  virtual time counted in CPU cycles, with its own interrupt controller; `stm32_emu.py` models the
+  registers of the peripherals that the INDX drivers use - RCC with the clock tree, GPIO, USART with DMA
+  and an RS-485 bus for the STM32F427; RCC, FDCAN with its message RAM on a CAN bus (arbitration,
+  acknowledge, error frames, error counters, bus off) and the USB device with an enumerating host for the
+  STM32H503 - and reports what hardware would not forgive; `emu_host.py` speaks Klipper's host protocol
+  to the image; `run_emu_test.py` puts the simulated head and the simulated tool offset sensor on those
+  buses. This is the first time `src/stm32/puppybus.c` (non-blocking part) and `src/stm32/canfd_port.c`
+  are executed at all. Found and fixed: **(1)** `src/indx_head.c`: after a shutdown that hit a transfer
+  in flight, the "heater off" write was sent at once, on top of the head's answer - two drivers on the
+  bus, both frames destroyed, and the heater only off with a retry; the shutdown code now waits for the
+  answer or the response deadline, as the poller does. **(2)** `src/stm32/canfd_port.c` gave up frames by writing
+  `TXBCR`, which is not meant for the Tx fifo mode the controller runs in (it would have sent frames out
+  of order or not at all after a cancellation); frames that could not be sent are now dropped 100ms after
+  the last one was queued, by the fifo reset that comes with configuration mode, and a full fifo drops
+  the new frame only (`canfd_port_note_dropped()` in `src/canfd_port.c`; counted in `tx_dropped`).
+  **(3)** The same driver stayed "bus off" until the host sent a frame; it now restarts the controller
+  from the same timer. Known and left as it is: a received CAN frame that does not fit into the USB
+  transmit buffer of the extension board is dropped without being counted (documented). **The models
+  have a second opinion:** `prusa_hal_xcheck.py` (with `run_tests.sh --emu --prusa DIR`) compiles code
+  that works on the real boards from a Prusa-Firmware-Buddy checkout - the CAN FD driver and clock setup
+  of Prusa's extension board firmware (`hal_pub.cpp`, `hal_clock.cpp`), unchanged, and ST's HAL drivers
+  for the USART and its DMA streams with the settings of Prusa's xBuddy firmware - and runs it in the
+  same emulated chips, where it has to work without a complaint from the models; then it compares the
+  registers that the port's drivers set with what that code sets. That showed gaps in the emulator
+  (joining a busy CAN bus, the bit-band region of the Cortex-M4, DMA interrupts and circular mode) and
+  **(4)** one difference in the port: `src/stm32/canfd_port.c` now switches the protocol exception
+  handling of the controller off (`CCCR.PXHD`), as Prusa's firmware does. Also: the check of
+  `run_tool_offset_test.py` that every nozzle reaches the same place allowed less than what the 0.04mm
+  steps of the simulated motors can put between two nozzles, and failed once in a while; it now allows
+  for the steps. What the cross-check does not reach (error counters, "bus off", analog matters, the
+  USB model) is listed in `coreone/docs/INDX.md` and `coreone/test/indx/README.md`. — 2026-12-07
+- **INDX: the accelerometer of the head, ⚠ NOT RUN ON HARDWARE (new micro-controller code: the xBuddy
+  must be rebuilt and reflashed).** `src/indx_head.c` forwards the samples that the head adds to its fifo
+  when told to (pairs of samples of 10 bits per axis, without a time) as a second `sensor_bulk` stream
+  (`config_indx_head_accel`, `query_indx_head_accel`), and notes what it had received at every fifo read
+  that emptied the head's fifo (`query_indx_head_accel_status`): the host module
+  `klippy/extras/indx_accelerometer.py` hands that to Klipper's `FixedFreqReader`, which finds the rate
+  of the chip and the time of each sample from it. `[indx_accelerometer]` is an accelerometer for
+  `[resonance_tester]` and the `ACCELEROMETER_*` commands, with the axes as Prusa's firmware maps them;
+  it counts lost samples and tells the user of a recording that hit the ±2g that the chip measures.
+  `indx_head.py` gained the config bit that makes the head send. Tests: the simulated head has the
+  accelerometer (`head_sim.py`, with a chip clock that is off by 1.3%); `run_sim_test.py` checks a
+  vibration and a push of known frequency and time, lost reads and clipping; `run_toolchanger_test.py`
+  runs Klipper's `MEASURE_AXES_NOISE` on it; `prusa_xcheck` puts accelerometer messages through Prusa's
+  fifo encoder and compares the scale. **The emulated xBuddy found a fault that the other tests could
+  not:** with both streams on, one pass of the poller could queue two full messages of samples, more
+  than the 96 bytes of the transmit buffer of a serial console, which drops what does not fit (a USB
+  console has 192 bytes). The poller now sends at most one message of samples per fifo read, and the
+  load cell samples in shorter messages while the accelerometer stream is on. Also: the simulated head
+  no longer fails a request that it finds queued behind others because its thread was kept waiting
+  (it answers the last one and counts the event). — 2026-12-07
+  *Later (2026-12-10), two faults of this test, none of the port:* it expected exactly one marked gap
+  after reads that fail for 40ms. The simulated head, with the few samples it is given there, gets six
+  of them into an answer for as long as load cell samples wait as well, and marks a second gap when a
+  read then takes 4ms (seen once in a whole run, and in about 3 of 100 on a machine that is kept busy;
+  klippy counted two each time). The head now notes each gap that it marks and the test compares
+  klippy's count with that. And the recording was read as soon as the file had 20kB, while the process
+  that writes it was still at it; the test now waits for its lines.
+- **INDX: park a nozzle that is not known, after a check that the dock is free, ⚠ NOT RUN ON HARDWARE
+  (host-side, NO reflash).** `INDX_PARK_NOZZLE [DOCK=<n>]` and `M1984 [T<n>]` in
+  `klippy/extras/indx_toolchanger.py`, after `bump_to_dock()` and `manual_tool_park()` of Prusa's
+  firmware: the head goes in front of the dock and into it as a homing move on the Y end stop (the stall
+  detection). A head that is stopped short of the dock backs out, X and Y lose their homing and the
+  command fails; one that gets in parks the nozzle as the tool of that dock. Options `bump_speed`,
+  `bump_current`, `bump_tolerance`, `bump_retreat`. The message about an unknown nozzle names the
+  command, and the menu of the screen has it (`Nozzle in head` → `Park in dock`). Tests: in
+  `machine_sim.py` a nozzle in a dock now stops a head that holds one (through the limit that
+  `gpio_sim.c` already had for the docks), and only motors that push on for more than a millimeter count
+  as a crash; `run_toolchanger_test.py` sends an unknown nozzle to an occupied dock and to its own, does
+  the same with a known tool, and checks that a nozzle told to be another one is still reported as
+  pushed into a nozzle; `screen_ui_test.py` covers the menu line. Unlike Prusa's firmware it needs a
+  calibrated dock. — 2026-12-07
+- **INDX: the bed mesh is looked up at the nozzle, not at the tool head (host-side, NO reflash).**
+  The tool offset is a move transform above `[bed_mesh]`, which therefore got the position of the
+  head. `indx_toolchanger.py` now keeps the X/Y offset of the tool in the head as the lookup offset of
+  the loaded mesh (`ZMesh.set_mesh_offsets()`, what `BED_MESH_OFFSET` sets), on a tool change, on a
+  changed offset and when a mesh is loaded (it wraps `set_mesh()` of the `bed_mesh` object;
+  `bed_mesh.py` is not changed). — 2026-12-07
+- **INDX: a nozzle lost while it is heated no longer blocks g-code (host-side, NO reflash).** A lost
+  nozzle turns the heater off at once and does the rest when the running g-code lets it. A running
+  `M109` never did: with a target of zero the heater of the head counted as busy until the nozzle
+  was at 0°C. `IndxHeaterControl.check_busy()` in `indx_head.py` is no longer busy without a target
+  (Klipper itself does not wait for a target of zero either), and the heating waits of
+  `indx_nozzle_cleaner.py` and `indx_tool_offset.py` end with an error when the heater is turned off
+  under them. Tested on the simulated machine: a nozzle lost during the `M109` of a printed file
+  (the print is paused) and while the cleaner heats it. — 2026-12-07
+- **INDX: a nozzle lost during a print no longer blocks g-code (host-side, NO reflash).** The check
+  for a lost nozzle paused a running print with `run_script("PAUSE")` while it held the mutex of the
+  g-code dispatcher, which that call takes again: the handler waited for itself, the print was not
+  paused and no further command ran. It now pauses with `run_script_from_command()`. The simulated
+  machine got `[virtual_sdcard]` and `[pause_resume]`, and the test loses its nozzle while a file is
+  printed. — 2026-12-07
+- **INDX: a tool change at the end of an axis no longer fails (host-side, NO reflash).** The head
+  returns to where the new nozzle is at the place of the last one. With tool offsets that can be
+  past the end of an axis — after `G28 X Y`, when the head stands at both endstops, or when a tool
+  change homes X and Y itself — and the change then ended with "Move out of range" after the pick.
+  `indx_toolchanger.py` now limits the return position to the range of the axes, as
+  `apply_motion_limits()` does in `final_tool_change_moves()` of Prusa's `toolchanger_indx.cpp`
+  (tested at a corner of the simulated machine). — 2026-12-07
+- **INDX: `SET_HEATER_TEMPERATURE` sets the target of the tool in the head (host-side, NO reflash).**
+  `indx_toolchanger.py` takes over `SET_HEATER_TEMPERATURE HEATER=<the heater of the head>` (what the
+  web interfaces send; `heaters.py` is not changed) and handles it as `M104` without a tool. Before,
+  the heater followed it but the stored target of the tool did not, and the next park and pick
+  brought back the target of the last `M104`. — 2026-12-07
+- **INDX: tool mapping and spool join, ⚠ NOT RUN ON HARDWARE (host-side, NO reflash).** New
+  `klippy/extras/indx_tool_mapping.py` (`[indx_tool_mapping]`), after `tool_mapper.cpp`,
+  `spool_join.cpp`, `M863` and `M864` of Prusa's firmware: `M863` maps the tools that g-code names to
+  other tools of the printer (`T<n>` and the `T<n>` of `M104`/`M109` go through the mapping, by a hook
+  in `indx_toolchanger.py`), `M864` joins spools, and `INDX_SPOOL_JOIN` goes on with the joined tool:
+  the old one is parked cold, the new one picked with its target, purged (in the nozzle cleaner, or by
+  a `purge_gcode`) and returned to the position and the extruder position of the print. Unlike the
+  firmware, nothing starts a join by itself (the per-tool filament sensors are not ported), there is no
+  unload procedure (`unload_gcode`), and mapping and joins stay until they are reset. What names a
+  tool of the printer is not mapped: new `INDX_PICK_TOOL TOOL=` and `SET_INDX_TOOL_TEMPERATURE TOOL=
+  TARGET=` in `indx_toolchanger.py`, which the menu of the screen (`menu_indx.cfg`) now sends in
+  place of `T<n>` and `M104 T<n>`. A join while the mapping is switched off starts from no mapping,
+  not from the table that `M863 E0` keeps. Tests:
+  `tool_mapping_test.py` (the tables), `prusa_join_xcheck` (20000 random operations through the
+  functions cut out of Prusa's `spool_join.cpp` and through the port), `run_toolchanger_test.py` (mapped
+  tool changes and a join on the simulated machine). — 2026-12-07
+- **INDX: the nozzle cleaner and waste bin, ⚠ NOT RUN ON HARDWARE (host-side, NO reflash).** New
+  `klippy/extras/indx_nozzle_cleaner.py` (`[indx_nozzle_cleaner]`), after `nozzle_cleaner.cpp`,
+  `tool_nozzle_cleaning.cpp`, `G750.cpp` and `G12.cpp` of Prusa's firmware: `G750` (a move in the
+  coordinates of the cleaner, past tool offset handling and bed mesh), the sequences of the firmware
+  with its numbers (`G12 S<n>`, `INDX_CLEAN_NOZZLE SEQUENCE=`; each can be replaced in the
+  configuration), the cleaning of a nozzle before it is measured (`INDX_CLEAN_NOZZLE FOR_PROBING=1`:
+  purge hot, wipe at the temperature where the filament is soft, cool down for probing) and
+  `INDX_CLEAN_TOOLS` (the firmware's `M1970`). `INDX_TOOL_OFFSET_CALIBRATE` gained `CLEAN=0|1` and
+  cleans each nozzle first when there is a cleaner (`clean_before_measuring`) — which removes the
+  largest known difference between this calibration and Prusa's. Not ported: the calibration of the
+  cleaner's position (`origin_offset` is set by hand), the fill level of the bin, the retraction after
+  a purge. Tests: `machine_sim.py` has the bin, its wall and the brush and reports a nozzle that goes
+  through the wall or purges outside the bin; `run_toolchanger_test.py` runs every sequence, the
+  cleaning before a measurement and `INDX_CLEAN_TOOLS`; `run_tool_offset_test.py` calibrates with
+  cleaned nozzles. The simulated bin found a fault while this was written: from in front of the last
+  dock, the approach to the cleaner went through the wall of the bin (it now goes around the corner, as
+  the parking code of the firmware does). **The position of the cleaner is a constant of Prusa's firmware that the firmware
+  corrects per printer; the moves are made at the full speed of the printer** — see
+  `coreone/docs/INDX.md` before the first `G12`. — 2026-12-07
+- **INDX: the heater self-test, ⚠ NOT RUN ON HARDWARE (host-side, NO reflash).** New
+  `klippy/extras/indx_heater_selftest.py` (`[indx_heater_selftest]`, `INDX_HEATER_SELFTEST`), after
+  `heaters_selftest.cpp` and the self-test mode of `indx_hotend.cpp` in Prusa's firmware: the nozzle is
+  heated to 290°C and judged by the current of its coil (a nozzle that does not sit right takes
+  little), by how it heats and by the hotend model, whose runaway check becomes the verdict of the
+  test instead of a shutdown (`set_runaway_handler` in `indx_hotend_model.py`); the bed gets full
+  power for a minute and must end in a temperature window. A hot heater is turned off and cools down
+  first, and the nozzle is not heated if the heatbreak fan does not turn in the head's self-test mode
+  (`set_selftest_mode` in `indx_head.py`, a config bit that was always sent as 0). The test has a
+  heating watch of its own (Prusa's `heater_watch.cpp`) so that a dead heater is a result before
+  Klipper's `verify_heater` makes it a shutdown; thermal faults of the head and `verify_heater` itself
+  still shut down. Results are kept in memory only. Tests: `heater_selftest_test.py` (the logic
+  against calculated heaters), `run_toolchanger_test.py` (the simulated head got a coil current, a
+  heater that can be weak and a heatbreak fan that can stall; a simulated bed). The simulated head
+  regulates more tightly than before (it stayed a degree under a 290°C target). The current window
+  (1.7A to 2.5A) is marked "to be tuned on hardware" in Prusa's sources. — 2026-12-07
+- **INDX: a purge in the nozzle cleaner counts for the lock of a fresh nozzle (host-side, NO reflash).**
+  The lock of a nozzle that was just picked is only tight after some extrusion, and a retraction that
+  comes first is preceded by an extrusion of `finish_lock_distance` and back. An extrusion of `G750`
+  does not pass the tool changer's moves and was not counted since the change that counts an
+  extrusion only once its move is accepted: after a purge in the bin (a spool join does one) the next
+  retraction of the print still extruded and retracted 1.2mm first, over the print. `G750` now reports
+  what it extruded (`note_extruded()` of `indx_toolchanger.py`). The simulated machine notes the
+  furthest that the extruder went, and the test failed without the fix. — 2026-12-08
+- **INDX: probing takes the X/Y offset of the nozzle into account (host-side, NO reflash).** With a
+  load cell probe the nozzle is the probe, and `indx_toolchanger.py` already reported the Z offset of
+  the tool in the head as part of the Z offset of the probe. Its X/Y offset was left out: what probes a
+  list of points (`BED_MESH_CALIBRATE`) moves the tool head directly, so the nozzle touched the bed
+  beside each point, by its offset, and the height was noted for the point — while the mesh is looked
+  up where the nozzle is. The X/Y offset of the tool is now the X/Y offset of the probe. Tested on the
+  simulated machine: `PROBE` with a nozzle at 100, 100 and an offset of 2, -1 reported 98, 101 without
+  the fix. — 2026-12-08
+- **INDX: a firmware file that the bootloader of a Core One with INDX takes (build tooling).** The
+  BBF of `pack-bbf.sh` said "Core One, version 1". The bootloader of a printer that was converted to
+  INDX expects version 10, as Prusa's `COREONE_INDX` firmware has it (`CMakeLists.txt` of
+  Prusa-Firmware-Buddy), and refused the file with error #36611 — seen on a printer.
+  `PRINTER_VERSION=10 pack-bbf.sh` packs for it; the default is unchanged. Seen on that printer:
+  the bootloader took the file packed so, and the firmware (coexist, INDX head support compiled
+  in) answered `identify` over USB with its version. The screen went on showing the bootloader's
+  last picture, as nothing draws on it before the host connects. — 2026-12-09
+- **A Klipper host in containers, ⚠ NOT RUN ON DOCKER DESKTOP OR WITH A REAL BOARD (host tooling,
+  nothing in Klipper changed).** New `coreone/docker/`: for a computer with Docker Desktop, which
+  cannot give a container the USB port of the board. `serial_bridge.py` (Python 3, no packages)
+  carries the port over TCP — `serve` on the computer offers it to one client, `attach` in the
+  container joins it to a pseudo terminal that klippy opens as its `serial`; both ends wait when
+  the other is away, as on a `FIRMWARE_RESTART`. `Dockerfile` builds klippy of the checkout and
+  Moonraker (from PyPI), `docker-compose.yml` adds the Mainsail image and offers the web interface
+  and Moonraker to the computer itself only. Configuration and logs are in
+  `coreone/docker/printer_data/`, which is not committed. Meant for bringing a printer up: the
+  delay that the bridge adds to every message is not measured. Checked on Linux against the
+  simulated micro-controller: connect, commands from Mainsail in a browser, loss and return of the
+  board. — 2026-12-09
+  A client that reset its connection while the port was away ended the bridge's server (an error
+  of the socket that was not caught); it now goes on to the next client. Test:
+  `coreone/docker/serial_bridge_test.py`. — 2026-12-10
+- **INDX: telemetry for Grafana, ⚠ NOT RUN ON HARDWARE (new micro-controller code: the xBuddy has to
+  be reflashed).** What it takes to watch a printer over days. In Klipper only the status grew:
+  `printer.indx_head` has the error counters of the bus to the head (`bus_timeouts`, `bus_bad_frames`,
+  `bus_exceptions`), the longest that the head took to answer in the last second and since its start
+  (`bus_response_time`, `bus_response_time_peak`; `src/indx_head.c` measures it and reports it with
+  `indx_head_stats`, which got the field `max_response`, and `indx_head.py` now asks for the
+  statistics once a second) and a count of status reports; `printer.indx_toolchanger` has `stats`
+  (tool changes, failed ones, retries of parking and picking, lost nozzles) and `last_change` (tools,
+  whether it completed, its duration and how much of it was parking and picking). `get_status()` of
+  the head now has all its keys from the start, as a subscription only sees the keys of the first
+  status. Everything else is outside Klipper, in the new `coreone/telemetry/`:
+  `klipper_telemetry.py` (Python 3, no packages) reads the status of the printer objects through
+  Klipper's API socket once a second and writes InfluxDB line protocol — over HTTP to InfluxDB 1.x or
+  2.x, as UDP datagrams, or in the framing of the metric handler of Prusa-Firmware-Buddy
+  (`utils/metrics`), so that a printer with Klipper lands in the same database as printers with
+  Prusa's firmware; a Grafana dashboard for a Core One with INDX, a `docker-compose.yml` for InfluxDB
+  and Grafana, and a systemd unit. Credentials of a database are read from the environment of the
+  collector only. The samples of the load cell and the accelerometer are not recorded. Tested with
+  `telemetry_test.py`, with the collector running against the simulated printer through tool changes
+  (every field that the dashboard asks for has to be in the record), and with the answer times
+  compared with the emulated RS-485 bus (reported 4 to 45µs longer than they are on the bus). Run
+  once by hand against a real InfluxDB 1.8 with Grafana and against Prusa's unchanged handler; that
+  is not part of `run_tests.sh`. See `coreone/telemetry/README.md`. — 2026-12-08
+- **INDX: head power through an extension board on Prusa's stock firmware (host-side, NO
+  reflash; run on one printer after the fix in the next entry).** The head is powered from a port of the extension board, which
+  is off until the board's firmware is told to turn it on - so far that took the board on this fork's
+  firmware (`[tca6408a]`), which has to be flashed with a strap or a programmer. New
+  `klippy/extras/stock_extension.py` (`[stock_extension]`) leaves the board as it is: while klippy
+  connects it has the board's bootloader (bus address 0x11) start the firmware that is on the board
+  (the bootloader takes back the salted hash that it calculates itself), waits for the firmware at
+  0x21 and writes its settings register file (0x9000: fans, leds, USB power, the power and the reset
+  line of the port), as Prusa's `PuppyBootstrap` and `indx_head_power_on()` do. It registers its
+  connect handler while the config is read, so it is done before `[indx_head]` starts the head.
+  `STOCK_EXTENSION_STATUS` and `printer.stock_extension` report the board's readings. The outputs are
+  set once: the bus can not be shared with a head that is polled, and nothing else of the board (tool
+  offset sensor, CAN) is reachable this way. `indx_head.py` gained `stop_polling()`, used before the
+  board is talked to when a micro-controller that was not reset still polls the head. Tests:
+  `extension_sim.py` (bootloader and the two register files of the stock firmware, on the bus of the
+  simulated head, which now only hears and answers while the board powers it) and
+  `run_stock_extension_test.py` (first start, a host restart with a board that keeps running, a
+  firmware restart, a slow bootloader, no board, a wrong board, settings refused, every output from
+  the config), in `run_tests.sh --sim`. See `coreone/docs/INDX.md`, "Head power". — 2026-12-10
+- **INDX: a bootloader that is busy while it calculates its hash (host-side, NO reflash).** The first
+  run of `[stock_extension]` on a printer stopped with "no response from addr 0x11 cmd 0x0f": the
+  board's bootloader answers the request to calculate the hash of its firmware only when it is done,
+  not at once as the simulated bootloaders did, and `[indx_head]` waited for the same answer from the
+  head's bootloader. Both now use `read_fingerprint()` in `puppybus.py`, which does what Prusa's
+  `PuppyBootstrap` does: send the request without waiting for an answer, ask for the hash a second
+  later, and ask again when the bootloader is still busy or when the late answer to the request comes
+  in its place. The simulated head and the simulated extension board are busy and answer late now.
+  With that, a Core One with INDX started its extension board and its head and polled the head
+  without bus errors (communication only; see "Head power" and "Not yet verified on hardware" in
+  `coreone/docs/INDX.md`). — 2026-12-10
+
+- **INDX: precise homing of X and Y, ⚠ NOT RUN ON HARDWARE (host-side, NO reflash).** On the first
+  printer a tool pick failed after a home that had started a few millimeters from the frame: the head
+  stood about 1mm beside the docked nozzle. Homing against the frame is only good to some tenths of a
+  millimeter there. New `klippy/extras/corexy_home_refine.py` (`[corexy_home_refine]`: `COREXY_HOME`,
+  `COREXY_HOME_CALIBRATE`, `COREXY_HOME_MEASURE`) follows the precise homing of Prusa's firmware for
+  CoreXY printers (`homing_corexy.cpp`): after a coarse home both motors go to a set phase, one motor
+  alone runs the head into the frame once each way, and the two distances - less a fraction that a
+  calibration has measured - give the whole electrical cycles that each motor stands on, checked at a
+  second point. X and Y are then set to the microstep. It differs from the fork's `mscnt_home.py`,
+  which corrects one axis at a time by the phase at its stall and can not tell which way a home that
+  is half a cycle off has to go. The measuring moves are Klipper homing moves of one stepper
+  (`HomingMove` on that rail's end stops), so they stop on the driver's stall line as any sensorless
+  home does. To test it the motors of the simulated machine (`coreone/test/indx/gpio_sim.c`) no longer
+  lose single steps at a stop: they stay behind and push, skip by whole cycles, raise their stall
+  line when the push grows, and pull a head that was moved while they were off to their phase when
+  they are switched on; `sim_toolchanger.cfg` backs each axis off its stop after homing, as a
+  motor that still presses the head on one stop is noted late at the other (0.1mm in the simulation).
+  Tests: `coreone/test/indx/run_homing_test.py`. See "Precise homing" in `coreone/docs/INDX.md`.
+  — 2026-12-10
+
+- **INDX: precise homing looks for the stops (host-side, NO reflash).** The measurement ran on the
+  first printer (`COREXY_HOME_MEASURE`): every stall was noted and the numbers repeat, but one motor
+  does not find the stops where two do - the back one after 2.6 to 3.5mm and the left one after 5.6
+  to 6.2mm, with the origin point 5mm from where both motors had stalled. `corexy_home_refine.py`
+  expected them at 5mm give or take 1.2mm, as Prusa's firmware does, and would have refused every
+  calibration and every home ("the motor stalled before a stop"). The first measurement of a
+  calibration now takes a stop anywhere within the new `max_stop_offset` (3mm) of `origin_offset`,
+  the rest of the calibration expects the stops where that found them (give or take one and a half
+  cycles, which also bounds a missed stall there), and a home expects them where the calibration had
+  them, give or take `max_error`. `calibrated_origin` holds those distances already, so nothing new
+  is saved. After a precise home the position counts from where one motor finds the stops, so a home
+  that is made precise once more (`COARSE=0`) expects them `origin_offset` away. A stop that is
+  nearer than the motor needs to get to speed is refused with a message of its own. Two measurements in a row agree when they are half a cycle and a step apart (they came
+  out 0, 16, 17, 32 and 33 steps apart, as a driver looks for a stall once per full step; under
+  "less than half a cycle" three of four pairs would have been repeated). `COREXY_HOME_CALIBRATE`
+  and `COREXY_HOME_MEASURE` say how far the stops are. The simulated
+  frame (`gpio_sim.c`) can move its stops while klippy measures, and `run_homing_test.py` calibrates
+  and homes with such stops. The calibration and a precise home have still not run on hardware.
+  — 2026-12-10
+- **INDX: a target above what the head takes is refused (host-side, NO reflash).** The head takes
+  targets up to 300°C and `indx_head.py` sent it no more than that, without a word. With a `max_temp`
+  of the extruder above 300 (room for an overshoot) Klipper took `M109 S310`, the head got 300, the
+  heater waited for 310 that never came and `verify_heater` ended in a shutdown. The guarded
+  `set_temp()` of the heater now refuses such a target at once. The tool changer (a target that is
+  kept for a tool in its dock), the nozzle cleaner (`TEMP`) and the heater self-test check against
+  the same limit (`get_max_target_temp()`). The simulated heaters have a `max_temp` of 320 for this;
+  the test of the simulated head fails without the fix. — 2026-12-10
+
+- **INDX: the coarse home of precise homing homes its first axis again (host-side, NO reflash).**
+  The calibration and precise homes ran on the first printer. Two calibrations came out 0.03 of a
+  cycle apart (0.01mm of belt), and six `G28` from all over the bed ended precise - but only with
+  `max_error` at 2.5mm, and one of them had to home twice. The entry above has the reason wrong:
+  it is not that one motor finds the back stop 2mm from where two do, it is that the home of X moves
+  Y. Klipper looks at the stall of one motor when an axis homes, and until that is noted the two
+  motors move the head along the stop it stands at. Homing Y and then X, the back stop was between
+  less than 2.1 and 5.5mm from the origin point over 24 homes (the left one 4.7 to 6.2mm); homing X
+  and then Y, it was at 4.4 to 4.6mm (the left one 5.1 to 5.9mm, 4 homes). `_home_coarse()` in
+  `corexy_home_refine.py` now homes the first axis once, the second one twice and the first one
+  twice again (new option `home_first_again`, default on; Y stays first, as that takes the head
+  away from the docks). The simulated machine (`gpio_sim.c`: `home_slide`) can have the home of X
+  move the head along its stop by a number of cycles, and `run_homing_test.py` homes with that
+  (`test_home_slide`). The new order then ran on the printer: over four measured homes and six `G28`
+  the back stop was at 4.4 to 4.6mm and the left one at 5.2 to 6.3mm, and all six `G28` ended precise
+  at the first try with `max_error` back at its default of 1mm. — 2026-12-10
+
+- **INDX: a dock is measured without a home (host-side, NO reflash).** With precise homing in
+  place dock 0 of the first printer was measured twice (4.36, -27.82 and 4.36, -27.90) and four
+  picks from it failed: the open head stood 2 to 3mm short of its seat and met the nozzle to one
+  side. `INDX_DOCK_ACCEPT` counts the motor steps from the dock to where the head is homed, as
+  Prusa's wizard does (`indx_dock_calibration.cpp`), and a home against the frame loses steps here:
+  two `G28` in a row ended at the same position to the microstep with the step count of one motor
+  16 cycles (1024 steps, 5mm of belt) further and the other one unchanged - a motor that the other
+  one pushes back while both stand at a stop. That puts a dock 1.3 to 2.5mm off in X and in Y, the
+  same way each time, and it explains docks that were 0.5 to 1.6mm from Prusa's positions before.
+  New `locate()` in `corexy_home_refine.py` (`COREXY_HOME COARSE=0 SEARCH=1`) makes a position
+  precise that is only known to `max_stop_offset`, by looking for the stops as a calibration does
+  and without a coarse home; `indx_toolchanger.py` takes the head to be where the dock is expected
+  once it has stalled in it, and uses that in place of the home (new `_locate_xy()`; without a
+  calibrated `[corexy_home_refine]` it homes as before, and it homes and refuses the dock if the
+  head is not found). `run_homing_test.py` measures its dock with a home of X that moves the head
+  (7mm off with the old code) and makes a position precise that `COARSE=0` alone refuses. On the
+  printer, after that: dock 0 at 3.10, -29.00 (1.26mm and 1.10mm from where the home had put it),
+  the open head seated there, all eight docks found at the first try and within 1.1mm of Prusa's
+  positions, and every tool picked and parked once at 20mm/s without a second try. Read against Prusa-Firmware-Buddy 7d9a6f1e13: the sequence, distances and
+  currents of the dock calibration and of a pick are the same there; the speeds are not (into a dock
+  at 100mm/s, homing at 70mm/s with sensitivity -2 and 1250mm/s2; the first printer runs 20, 50,
+  0/-1 and 500 for its bring-up). — 2026-12-10
+- **INDX: a lost nozzle also pauses a print that a host streams (host-side, NO reflash).** A lost
+  nozzle paused a print only when `print_stats` said "printing", which only a file of
+  `[virtual_sdcard]` makes it say. A host that prints a file itself (OctoPrint) got the message and
+  a heater that was off, and went on sending moves. `indx_toolchanger.py` now also pauses when
+  g-code arrived at the pseudo-terminal of klippy lately (or runs from there) and the printer is
+  "Printing" for `idle_timeout` - how `filament_switch_sensor.py` tells a print. `PAUSE` then sends
+  that host `action:paused`. G-code of the API alone pauses nothing, on purpose: `PAUSE` without a
+  print leaves `pause_resume` paused, and the next `PAUSE` (of a print, or of its user) then only
+  says "Print already paused". The sessions of the tests give klippy a pseudo-terminal of their own
+  (`-I`, they shared `/tmp/printer`), and the test of the simulated machine loses a nozzle while it
+  moves by g-code of the API (no pause) and by g-code sent to that pseudo-terminal (paused, the
+  host told); the second fails without the fix. — 2026-12-11
+
+- **INDX: a tool change does not leave the head in front of the last dock (host-side, NO reflash).**
+  A home goes back (Y) first, on this fork as in Prusa's firmware for the printer
+  (`HOME_Y_BEFORE_X`), and what is beside and behind the last dock is in the way of that: Prusa's
+  firmware steps 40mm aside there before a home that it starts itself (`ensure_tool_homeable()`,
+  and in the dock calibration "to avoid hardware collision with motor during homing"), and so did
+  `indx_toolchanger.py` after a dock measurement or a failed change. But the head also rested in
+  front of that dock after the last tool was parked - and once the motors have been off, or after a
+  restart, the next home is an ordinary `G28` that knows nothing of where the head is. On the first
+  printer that was noticed with the head standing there, before a home was sent. New
+  `_leave_last_dock()`: a tool change (`T`, `P0`, `M1984`, `INDX_PARK_NOZZLE`) that would end in
+  front of the last dock ends `LAST_DOCK_HOME_CLEARANCE` (40mm) to the side of it.
+  `run_toolchanger_test.py` checks both ways there. — 2026-12-10
+
+- **INDX: nothing is probed with an empty head, and a simulated bed that is not flat (host-side, NO
+  reflash; ⚠ Z homing and bed leveling have NOT RUN ON HARDWARE).** The nozzle is the Z probe, and a
+  head without one has nothing to feel the bed with: `G28 Z` would have moved the bed up into the
+  head (Prusa's firmware picks a tool before it homes Z). `IndxLoadCell.check_can_probe()` in
+  `indx_head.py` refuses while the head reports no nozzle, and `load_cell_probe.py` asks its sensor
+  for that before a probing move (a sensor without the method is not asked). For the tests the bed
+  of `machine_sim.py` can end where the sheet of a Core One with INDX does and have a shape, and
+  the simulated machine reports a bed that is moved up into an empty head and a nozzle that is
+  moved over the bed while it is pushed into it. New `coreone/test/indx/run_bed_test.py`
+  (`run_tests.sh --sim`): a home that raises Z before anything else moves and homes Z at Prusa's
+  `Z_SAFE_HOMING` point, also from a start with the nozzle on the bed; a mesh of seven by seven
+  points on a bed that is tilted, bowed and twisted (0.58mm from its lowest to its highest point),
+  which came out within 0.009mm of the bed; the nozzle within 0.006mm of its height over it with
+  two tools; a probe beside the bed. With the check for a nozzle taken out, and with a home that
+  does not raise Z first, the test fails. See "Z homing and bed leveling" in
+  `coreone/docs/INDX.md`. — 2026-12-10
+
+- **INDX: the g-code of a PrusaSlicer profile, and a printer profile for Klipper (host-side, NO
+  reflash; ⚠ SIMULATED ONLY, nothing has been printed).** New `klippy/extras/indx_gcode.py`
+  (`[indx_gcode]`): `M572` (pressure advance), `M906 P` (the extruder current of a purge),
+  `M84`/`M18` with axes (only those motors), `M190 R`, `M106 P<n>` (not the print fan), `M555`
+  and `G29 P1` (a mesh on the part of the bed that is printed on), `M600`/`M601` (`PAUSE`),
+  `M201` and `M204` (the acceleration of a print stays within the `max_accel` of the printer
+  configuration, which Klipper's own `M204` does not mind), and some two dozen commands of
+  Prusa's firmware that are taken without a word. The sequence of `indx_nozzle_cleaner.py`
+  that shakes a blob off a nozzle asked for 5000 mm/s² with `SET_VELOCITY_LIMIT`, on any
+  printer; it now asks with the new `SET_INDX_CLEANER_ACCEL`, which gives it no more than the
+  configuration has. In
+  `indx_toolchanger.py`: `M109 R` and `M109 C` (both were read as a target of zero), `G27 W3`
+  (to the dock of the tool in the head, with the lift, the ramp and the retraction on the way
+  that Prusa's tool change g-code asks for) and `INDX_FINISH_LOCK` (tightens the lock of a
+  picked nozzle without an extrusion: Prusa's profile extrudes for that below the temperature
+  that Klipper extrudes at). New `coreone/slicer/`: Prusa's start, tool change and end g-code
+  for the printer in a form that this fork takes, `make_profile.py`, which puts them into an
+  exported PrusaSlicer configuration, and `make_multicolor_3mf.py` for models to try tool
+  changes with. New `coreone/test/indx/run_print_test.py` with `print_two_tools.gcode`: klippy
+  prints a file that PrusaSlicer 2.9 made with that profile on the simulated machine — home,
+  mesh, prime, three layers with a tool change each, end — and what came out of which nozzle
+  where is what the file has. A four-tool 3DBenchy sliced the same way (250000 lines, 408 tool
+  changes) goes through klippy's batch mode without an unknown command or an error; that is
+  not part of the tests. See "Printing from PrusaSlicer" in `coreone/docs/INDX.md` and
+  `coreone/slicer/README.md`. — 2026-12-10
+
+- **INDX: filament in the simulated machine (tests only).** `machine_sim.py` has filament in a
+  nozzle: it flows only from a hot one, what comes out is in the waste bin, on the print or
+  spilled, a hot nozzle oozes unless the filament is pulled back, a blob stays on the nozzle
+  that the brush takes off while it is soft, and a blob that has set is what the bed is probed
+  with. New `coreone/test/indx/run_filament_test.py` (`run_tests.sh --sim`): purge, wipe, ooze,
+  a spill, and Z homed with a dirty nozzle and with one that was cleaned for probing. No change
+  to the port came out of it. — 2026-12-10
+
+- **INDX: the filament sensors of the tools (MCU + host; ⚠ REFLASH of the xBuddy needed to read
+  them during a print; SIMULATED AND EMULATED ONLY).** The eight sensors hang on the extension
+  board, which reports them in a register of its status; the bus to that board is the one the
+  micro-controller polls the head on. `src/indx_head.c` gets `indx_head_aux_request` /
+  `indx_head_aux_response`: a Modbus request of the host to another device of the bus is sent
+  between two requests to the head, and its answer (or that there was none) goes back to the
+  host; it counts for nothing in the error handling of the head, and is dropped at a shutdown.
+  `indx_head.py` offers that as `aux_request()` (and does without on a micro-controller whose
+  firmware has no such command), `stock_extension.py` reads the status of the board through it
+  (`STOCK_EXTENSION_STATUS` now reports the board as it is, and lists the sensors), and the new
+  `klippy/extras/indx_filament_sensors.py` (`[indx_filament_sensors]`) makes a Klipper filament
+  sensor of each (`filament_switch_sensor tool<n>`, for frontends and for `[filaments]`), learns
+  their polarity (`INDX_FILAMENT_SENSOR_CALIBRATE`), and on a runout of the tool in the head
+  during a print joins a spool or pauses. No request is made during a homing or probing move.
+  With an older firmware on the xBuddy the sensors are read once, at the start of klippy. Tests:
+  `run_filament_sensor_test.py` (`run_tests.sh --sim`, with `extension_sim.py` on the bus of the
+  simulated machine) and `test_aux` in `run_emu_test.py` (`--emu`: the xBuddy firmware as built
+  for the board, where the head waited at most 5.6ms for its turn, as it does for its own
+  status). See "Filament sensors" in `coreone/docs/INDX.md`. — 2026-12-10
+
+- **INDX: the heights of the nozzles can be measured without the tool offset sensor (host-side,
+  NO reflash; ⚠ SIMULATED ONLY).** `INDX_TOOL_OFFSET_CALIBRATE XY=0` in `indx_tool_offset.py`
+  probes the bed with each tool, as the full calibration does for Z, and leaves X and Y as they
+  are; `[indx_tool_offset]` no longer needs a `[tool_offset_sensor]` section, and measures Z
+  alone without one. For a printer whose extension board runs Prusa's firmware, where the sensor
+  is out of reach and a first layer printed with several tools still needs their heights.
+  `test_z_only` in `run_tool_offset_test.py`. — 2026-12-10
 
 ## Printing / SD card
 - **Paused-job SD guard** — loading a new print file over a **paused** job is now refused on both

@@ -11,6 +11,8 @@ config LINUX_SELECT
     select HAVE_GPIO_SPI
     select HAVE_GPIO_I2C
     select HAVE_GPIO_HARD_PWM
+    select HAVE_PUPPYBUS
+    select HAVE_CANFD_PORT
 
 config BOARD_DIRECTORY
     string

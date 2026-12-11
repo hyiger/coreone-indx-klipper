@@ -714,6 +714,8 @@ class MenuManager:
         menu_keys.MenuKeys(config, self.key_event)
         # Load local config file in same directory as current module
         self.load_config(os.path.dirname(__file__), 'menu.cfg')
+        if config.has_section('indx_toolchanger'):
+            self.load_config(os.path.dirname(__file__), 'menu_indx.cfg')
         # Load items from main config
         self.load_menuitems(config)
         # Load menu root

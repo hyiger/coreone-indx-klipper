@@ -87,6 +87,17 @@ Builds + packs `out/klipper.bbf`. Copy it to a FAT32 stick as `firmware.bbf`, in
 press reset, accept the "custom firmware / verification failed" prompt (unsigned is
 expected). No tools.
 
+On a **Core One with INDX** the bootloader expects another printer version in the BBF (10, as
+Prusa's `COREONE_INDX` firmware has it) and refuses the default with error **#36611**
+("Firmware/printer versions do not match"). Build and pack for it with
+`PRINTER_VERSION=10 flash.sh f427-coexist-bbf` (or `PRINTER_VERSION=10 pack-bbf.sh` for an image
+that is already built). The firmware in the file is the same.
+
+After the flash the screen goes on showing the bootloader's last picture: the firmware draws
+nothing by itself, the display is driven from the Klipper host once it connects. Whether the
+firmware runs is seen on USB — the board enumerates as `usb-Klipper_stm32f427xx_…`, and
+`identify.py` gets its version.
+
 **F427 via SWD** — `flash.sh f427-coexist-swd` or `flash.sh f427-noboot-swd`
 Needs a genuine STLINK-V3 with NRST wired (running Klipper hijacks the SWD pins, so the
 flasher connects under reset). coexist writes @0x08020000 (never the bootloader); noboot

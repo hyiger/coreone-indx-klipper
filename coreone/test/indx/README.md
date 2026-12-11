@@ -1,0 +1,166 @@
+# INDX head tests
+
+Tests of the INDX tool head support (`coreone/docs/INDX.md`). They run on a PC; there is no
+printer or head involved, and passing them says nothing about the electrical side.
+
+```bash
+coreone/test/indx/run_tests.sh --sim --emu --prusa ~/src/Prusa-Firmware-Buddy
+```
+
+| File | What |
+|---|---|
+| `run_tests.sh` | Runs everything below |
+| `indx_proto_test.c` | Unit test of `src/indx_proto.c` (Modbus framing, CRC, FIFO parsing) |
+| `hotend_model_test.py` | Unit test of `klippy/extras/indx_hotend_model.py`: Prusa's test cases of the thermal model, the compensation, and the model run as in klippy against a calculated nozzle |
+| `tool_mapping_test.py` | Unit test of the tables in `klippy/extras/indx_tool_mapping.py`: tool mapping and spool joins |
+| `prusa_join_xcheck.cpp`, `prusa_join_xcheck.py` | Cuts the spool join functions out of `spool_join.cpp` of a Prusa-Firmware-Buddy checkout, compiles them, and runs random operations through them and through the port |
+| `telemetry_test.py` | Unit test of the collector `coreone/telemetry/klipper_telemetry.py`: the line protocol, what of a status becomes a field, tool changes as events, the framing for Prusa's metric handler (with `--prusa DIR` compared with the strings in the handler's source), HTTP writes to a server that is away for a while, a Klipper that restarts |
+| `heater_selftest_test.py` | Unit test of the logic of `klippy/extras/indx_heater_selftest.py` against calculated heaters and a clock of its own |
+| `screen_ui_test.py` | The screen of a printer with a tool changer: the graphical status screen of `klippy/extras/ili9488_ui.py` drawn into a frame buffer, and the menu of `klippy/extras/display/menu_indx.cfg` run by klippy's menu code against a model of the tool changer. `--preview DIR` writes pictures. Needs klippy's python modules |
+| `prusa_model_xcheck.cpp`, `prusa_model_xcheck.py` | Compiles the temperature compensation and the thermal model of a Prusa-Firmware-Buddy checkout and runs random histories through them and through the port, step by step |
+| `prusa_xcheck.cpp`, `prusa_xcheck.py` | Links `src/indx_proto.c` with the Modbus server, register structs and FIFO encoder of a Prusa-Firmware-Buddy checkout, and checks it and the register packing of `klippy/extras/indx_head.py` against them |
+| `head_sim.py` | A simulated head on a pseudo-tty: bootloader, Modbus registers, load cell stream with its own (drifting, wrapping) clock, the accelerometer with a clock of its own, a nozzle with the thermal properties that the hotend model assumes (and a reading that can get stuck, a heater that can be weak, a coil current), a heatbreak fan that can stall, temperature compensation, fault and bus error injection |
+| `run_sim_test.py` | Runs klippy and a Linux-process micro-controller against `head_sim.py` and checks the behaviour through klippy's API socket |
+| `sim.cfg` | The printer config of that run (`kinematics: none`) |
+| `extension_sim.py` | A simulated extension board on Prusa's stock firmware, on the bus of `head_sim.py`: its bootloader, the status and settings register files of its firmware, and the power of the head, which only hears and answers while the board gives it power |
+| `run_stock_extension_test.py`, `sim_stock_extension.cfg` | `[stock_extension]`: klippy has to start the board and power the head through it before it starts the head, at a first start, over a host restart and over a firmware restart; boards that are missing, wrong or refuse their settings |
+| `gpio_sim.c` | Preloaded into the Linux micro-controller: a GPIO chip with the step, direction and end stop lines of a CoreXY machine (and the buttons of a screen), a frame the head can not leave (a motor that a stop holds up stays behind and pushes, raises its stall line when that push grows, skips a whole electrical cycle when it is more than half a cycle behind, and pulls a head that was moved while it was off to the nearest place for its phase when it is switched on), stops that a test can move for the time klippy measures with one motor, and a clock that does not count the time the process was kept waiting while a motor is enabled |
+| `machine_sim.py` | The rest of the machine: docks, the lock of the head, nozzles (one in a dock stops a head that holds one, like the frame does), the waste bin with its wall and its brush — and a list of everything that would have been a crash |
+| `run_toolchanger_test.py` | Runs klippy and the micro-controller against all of the above and checks tool changes, dock calibration, the hotend model, the menu of the screen, the nozzle cleaner, tool mapping and spool join, and the heater self-test (with a bed whose temperature the test calculates and hands to klippy in a file) |
+| `sim_toolchanger.cfg` | The printer config of that run (`kinematics: corexy`) |
+| `run_homing_test.py` | Runs the same machine with `[corexy_home_refine]` as its `G28`: measurement, calibration, precise homes against stalls that are noted late, belts that skipped, homes that can not be made precise, a head that the home of X moves along its stop, a dock that is measured (without a home, which would lose steps) and used, stops that one motor finds elsewhere than two |
+| `prusa_sweep_xcheck.py`, `prusa_sweep_xcheck.cpp`, `prusa_scan_xcheck.cpp`, `xcheck_stubs/` | Cuts the sweep analysis and the sweep sequencing of the tool offset measurement out of a Prusa-Firmware-Buddy checkout, compiles them, and runs made-up sweeps through them and through `klippy/extras/tool_offset_sweep.py` |
+| `prusa_cyphal_xcheck.py`, `prusa_cyphal_xcheck.cpp` | Builds the libcanard of a Prusa-Firmware-Buddy checkout and the message code that `nnvg` generates from its DSDL files, and checks `klippy/extras/cyphal_can.py` against them, both ways. Skipped (with a note) without `nnvg` |
+| `sensor_sim.py` | A simulated tool offset sensor on the CAN FD port of the Linux micro-controller (`src/linux/canfd_port.c`, device named by `CANFD_PORT_DEVICE`): bootloader and application as Cyphal nodes, the sample stream with a delay and a clock of its own. A sample that it takes late (the simulation is no real-time system) is of where the nozzle was when it was due |
+| `run_tool_offset_test.py` | Runs klippy and the micro-controller against the simulated machine (now with a bed, a load cell that feels it, nozzle offsets and a coil in `machine_sim.py`) and `sensor_sim.py`, and checks the tool offset sensor and the calibration. One scenario runs the telemetry collector against this klippy through heating and tool changes, and checks the record and that it has every field that the Grafana dashboard asks for |
+| `sim_tool_offset.cfg` | What that run adds to `sim_toolchanger.cfg` |
+| `run_bed_test.py` | Runs the same machine with a bed that ends where the sheet does and is tilted, bowed and twisted: Z is not homed with an empty head, homes with the nozzle at Prusa's place for it (also from a start with the nozzle on the bed, and with a tool whose nozzle sits lower), a mesh of seven by seven points says what the bed is like, the nozzle keeps its height over it with two tools, and a probe beside the bed ends with an error |
+| `run_filament_test.py` | Runs that machine with filament in a nozzle (a simple model in `machine_sim.py`: it flows from a hot nozzle only, lands in the waste bin, on the print or in the air, oozes, hangs on the nozzle as a blob that the brush takes off while it is soft and that the bed is probed with once it has set): purging, wiping, and a nozzle that is cleaned before Z homes |
+| `run_print_test.py`, `print_two_tools.gcode` | Prints a file that PrusaSlicer made with the profile of `coreone/slicer` (two boxes, two tools, three layers) on that machine, from the virtual SD card, and compares what came out of which nozzle where with what the file has |
+| `run_filament_sensor_test.py` | Runs the machine with `extension_sim.py` on the bus and the filament sensors of the tools on it: reading them while the head is polled, calibration, a filament that is pulled out, a runout in a print (pause, and spool join), a board that does not answer during probing, and a micro-controller that can not ask the board |
+| `cortexm_emu.py` | A Cortex-M machine for the firmware as it is built for the boards (the `unicorn` CPU emulator runs the code): virtual time counted in CPU cycles, the interrupt controller, the system timer, and a list of "problems" — things the hardware would not forgive |
+| `stm32_emu.py` | The peripherals of the STM32F427 and the STM32H503 as their registers behave, with what is wired to them: clocks, pins, USART with DMA and an RS-485 bus, FDCAN with its message RAM and a CAN bus (arbitration, acknowledge, error frames, error counters, bus off), the USB device with a host that enumerates it. Register names and addresses are read from the CMSIS headers in `lib/` |
+| `emu_host.py` | Klipper's host protocol, spoken to the emulated firmware in its virtual time |
+| `run_emu_test.py` | Runs the firmware of the xBuddy against `head_sim.py` (and, for the requests to another device, `extension_sim.py`) on the emulated RS-485 bus, and the firmware of the extension board against `sensor_sim.py` and made-up traffic on the emulated CAN bus |
+| `prusa_hal_xcheck.py`, `prusa_hal_xcheck_h5.cpp`, `prusa_hal_xcheck_f4.c`, `prusa_hal_xcheck_start.c`, `prusa_hal_xcheck.ld` | Checks the models of `stm32_emu.py` with code that works on the real boards: the CAN FD driver and the clock setup of Prusa's firmware for the extension board, unchanged, and ST's HAL drivers for the USART and its DMA streams set up as Prusa's xBuddy firmware sets them up, both compiled from a Prusa-Firmware-Buddy checkout and run in the emulated chips. Compares the registers that the port's drivers set with what that code sets |
+
+The checks against Prusa's sources need `g++` with C++23 support. They were last run against
+Prusa-Firmware-Buddy `61ad4820` (2026-12). If it fails to *compile* against a newer checkout, Prusa has moved code
+around; if it fails to *run*, the registers or the protocol changed and the port must follow.
+
+The simulation needs the Linux micro-controller build (`run_tests.sh --sim` builds one). The
+micro-controller reaches the simulated head through the device named by the `PUPPYBUS_DEVICE`
+environment variable (`src/linux/puppybus.c`). `head_sim.py /tmp/klipper_puppybus` runs the
+simulator on its own for manual experiments.
+
+The tool changer run makes real steps in real time. Klipper's stepper code gives up when a step
+is late by more than a millisecond, which a process on a shared machine easily is; hence the clock
+in `gpio_sim.c`, and real-time priority for the micro-controller where the user may ask for it.
+That clock runs behind the real time after a wait and makes up for it afterwards; the simulated
+tool offset sensor, which is compared with the motion sample by sample, takes its samples by the
+same clock (`clock_lag()` of `machine_sim.py`).
+The state of the simulated machine is memory shared with the micro-controller; its file is put
+in `/dev/shm` where there is one (as a mapped file on a disk it made the micro-controller wait
+while the system wrote it out).
+
+The load cell probe of the tool offset run asks for more: it gives up, as it should, when
+samples come late or go missing for some 10ms. That still happens now and then in a simulation
+(on a virtual machine that is not given its CPU, for one). `run_tool_offset_test.py` repeats a Z
+homing or a measurement that ends that way, and says at its end how often it did; the
+calibration repeats such a tool by itself. The test only repeats when the simulated head was
+kept waiting during the command (it notes the longest time between two reads of its samples,
+and a probe cannot run out of samples without at least 6ms there): a probe that gives up while
+the head was read in time fails the test. Such a wait is needed for the simulation to be at
+fault, but does not prove it, as there are harmless ones — so a count that is not small, or
+that grows, wants a look.
+
+The telemetry scenario of `run_tool_offset_test.py` sends the record to a UDP socket of its own.
+With `TELEMETRY_TEST_INFLUX=http://127.0.0.1:8086` in the environment the collector writes to
+that InfluxDB server (database `klipper`) as well, for a look at the dashboard with the data of a
+simulated printer (`coreone/telemetry/docker-compose.yml` starts a server and a Grafana).
+
+## The emulated boards (`--emu`)
+
+```bash
+coreone/test/indx/run_tests.sh --emu
+```
+
+The runs above use the Linux micro-controller: the head and the sensor are reached through
+`src/linux/puppybus.c` and `src/linux/canfd_port.c`, and the drivers that a printer uses
+(`src/stm32/puppybus.c`, `src/stm32/canfd_port.c`) are never executed. `--emu` executes them.
+It builds the two firmware images with `arm-none-eabi-gcc` — the extension board's exactly as
+`coreone/h5/.config-h503` makes it, the xBuddy's from `coreone/.config` with the console moved
+from USB to USART1, as there is no model of the F4's USB — and runs them, unchanged, in an
+emulated chip. Needs the python packages `unicorn` and `pyelftools`; without them or without the
+compiler it is skipped with a note.
+
+The chip is a model of registers, not of gates. What it is strict about:
+
+- **Clocks.** The firmware's own clock setup is followed through the RCC registers (PLL input and
+  VCO ranges, flash wait states, the voltage scale), and baud rates, bit timings and the 48MHz of
+  USB are worked out from what it set. A peripheral that is used without its clock is a problem.
+- **Pins.** A frame only leaves or arrives through pins that are in the right alternate function,
+  and through a transceiver that is enabled.
+- **Time.** Bytes and frames take the time they take on the wire. An RS-485 driver that is still
+  enabled when the other side starts to answer, or that is enabled on top of an answer, is a
+  problem. Overruns and bytes that arrive with nothing listening are counted, and the tests
+  want none.
+- **The rules of the registers**: FDCAN registers that may only be written in configuration mode,
+  a transmit buffer that is written while it is pending, a fifo element that is acknowledged out
+  of turn, a DMA stream that is set up while it is enabled, and so on.
+- **The stack.** The deepest stack use is reported and has to stay inside the stack.
+
+What the tests do with it: start-up and identification; the bus set-up as the host asks for it;
+blocking transfers (the flashing commands) and polling of a simulated head with load cell
+stream, heater refresh and stepper load at the same time; injected bus errors, a head that goes
+silent, shutdowns at two dozen points of a transfer. For the extension board: USB enumeration
+and hosts that poll at different paces; the bit timing against the one of Prusa's firmware;
+frames of every length in both directions with the arrival time checked; random traffic with
+destroyed frames; overflow; a bus with nobody on it; bus off and the way back; the transceiver
+pin; and the simulated tool offset sensor streaming samples.
+
+It found three faults in the port, all fixed (see `CHANGES.md`): after a shutdown in the middle of a
+transfer the "heater off" request went out on top of the head's answer; the CAN driver gave up
+frames with a register (`TXBCR`) that does not do that in the fifo mode it runs the controller
+in; and it never came back from "bus off" unless the host sent something.
+
+A fourth came with the accelerometer stream: the poller could queue two full messages of
+samples in one pass, more than the transmit buffer of a serial console holds, and the console
+drops what does not fit. The Linux micro-controller of the simulations writes to a pipe that
+takes everything, so only the emulated board showed it.
+
+The models are written from the reference manuals and the CMSIS headers by the same reading
+that wrote the drivers: a register that is misunderstood the same way on both sides passes.
+With `--prusa`, `prusa_hal_xcheck.py` gives them a second opinion — code that is known to work
+on these boards has to work on the models too, without a complaint from them (it is compiled
+with `arm-none-eabi-g++`, which needs the C++ library for that compiler:
+`libstdc++-arm-none-eabi-newlib` on Debian and Ubuntu):
+
+- **STM32H503.** `hal_pub.cpp` and `hal_clock.cpp` of Prusa's firmware for the extension board
+  (on ST's HAL), compiled unchanged into a small program: clock setup, controller setup, frames
+  of every length there and back, a full Tx fifo, and reception announced by interrupt. Then the
+  registers of the controller and the pins are compared with what `src/stm32/canfd_port.c`
+  leaves: bit timing, frame format, filters, fifo mode.
+- **STM32F427.** ST's HAL drivers for the USART and the DMA streams, with the clock values,
+  pins, streams and modes of Prusa's xBuddy firmware (`core_init.cpp`, `hal_msp.cpp`), and its
+  handling of the direction pin and the receiver (`PuppyBus.cpp`): requests of 1 to 200 bytes
+  and their answers, received through a ring buffer. Then baud rate, frame format, streams and
+  pins are compared with what `src/stm32/puppybus.c` leaves.
+
+This found what was missing or wrong in the emulator itself (a controller could not join a CAN
+bus on which somebody was already sending; the Cortex-M4 had no bit-band region, which ST's
+clock code uses; DMA streams had no interrupts and no circular mode) and one difference in the
+port: Prusa's firmware switches the "protocol exception" handling of the CAN controller off,
+the port did not. It does now. Prusa's sources also say why the receiver of the xBuddy has to
+be off while the RS-485 transceiver drives the bus (some boards pull the receive pin down, and
+the receiver reads a break). The port's driver does that already; the bus model now insists on
+it.
+
+What is left: the cross-check covers what that code uses, which is not everything the port
+uses — the error counters, "bus off" and the reset of the fifos through configuration mode
+are only in the model as the documentation of the controller describes them. Analog matters —
+edges, levels, termination, the transceivers, oscillator tolerance, how long a real head or
+sensor takes to answer — are not there at all. The USB model was only ever checked by Klipper's
+own USB driver enumerating on it.
+
+What none of this can cover is listed in `coreone/docs/INDX.md`.

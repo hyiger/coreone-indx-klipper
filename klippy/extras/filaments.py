@@ -270,6 +270,11 @@ class Filaments:
                 p.update(self.overrides[key])
         return p
 
+    def base_preset(self, name):
+        """The preset a material name takes its parameters from, None if there is none."""
+        _, base = self._normalise(name)
+        return base if base in PRESETS else None
+
     def known(self, name):
         _, base = self._normalise(name)
         return base is not None or name in self.overrides
@@ -484,11 +489,18 @@ class Filaments:
     def active_tool(self):
         """Which physical tool is selected.
 
-        THE INDX SEAM. With one tool the answer is always 0. When the toolchanger
-        lands this reads the changer's current tool and must be able to return
-        NO_TOOL, because INDX idles with no nozzle picked up and the LCD/menus and
-        plain M-codes have to keep working in that state.
+        THE INDX SEAM. With one tool and no tool changer the answer is always 0. With
+        an [indx_toolchanger] it is the tool whose nozzle is in the head, and NO_TOOL
+        when the head is empty or holds a nozzle of unknown identity -- INDX idles with
+        no nozzle picked up and the LCD/menus and plain M-codes have to keep working in
+        that state.
         """
+        changer = self.printer.lookup_object('indx_toolchanger', None)
+        if changer is not None:
+            tool = changer.get_held_tool()[1]
+            if tool is None or tool >= self.tools:
+                return NO_TOOL
+            return tool
         return 0 if self.tools == 1 else self._active_tool
 
     _active_tool = 0
@@ -497,6 +509,9 @@ class Filaments:
         t = gcmd.get_int('TOOL', self.active_tool())
         if t == NO_TOOL and allow_none:
             return t
+        if t == NO_TOOL and gcmd.get('TOOL', None) is None:
+            raise gcmd.error("No tool is selected -- give TOOL=<0..%d>"
+                             % (self.tools - 1,))
         if t < 0 or t >= self.tools:
             raise gcmd.error("TOOL=%d out of range 0..%d" % (t, self.tools - 1))
         return t

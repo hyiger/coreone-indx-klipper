@@ -8,6 +8,7 @@ import mcu
 from . import hx71x
 from . import ads1220
 from . import ads131m0x
+from . import indx_head
 from . import probe, manual_probe, trigger_analog, load_cell
 
 np = None  # delay NumPy import until configuration time
@@ -342,6 +343,11 @@ class LoadCellProbingMove:
         # do not permit probing if the load cell is not calibrated
         if not self._load_cell.is_calibrated():
             raise self._printer.command_error("Load Cell not calibrated")
+        # a sensor may know that there is nothing to probe with
+        check_can_probe = getattr(self._load_cell.get_sensor(),
+                                  'check_can_probe', None)
+        if check_can_probe is not None:
+            check_can_probe()
         # tare the sensor just before probing
         self._pause_and_tare(gcmd)
         # get params for the homing move
@@ -487,6 +493,7 @@ class LoadCellPrinterProbe:
         sensors.update(hx71x.HX71X_SENSOR_TYPES)
         sensors.update(ads1220.ADS1220_SENSOR_TYPE)
         sensors.update(ads131m0x.ADS131M0X_SENSOR_TYPES)
+        sensors.update(indx_head.INDX_HEAD_SENSOR_TYPES)
         sensor_class = config.getchoice('sensor_type', sensors)
         sensor = sensor_class(config)
         self._load_cell = load_cell.LoadCell(config, sensor)

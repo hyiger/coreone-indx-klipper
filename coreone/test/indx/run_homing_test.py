@@ -1,0 +1,442 @@
+#!/usr/bin/env python3
+# Run precise CoreXY homing against a simulated machine
+#
+# As run_toolchanger_test.py, with motors that are as real ones in what
+# matters here (gpio_sim.c): stalls that are noted a few steps early or
+# late, steps that are only lost by the electrical cycle, and drivers
+# that start on a set phase.  G28 is corexy_home_refine's COREXY_HOME.
+#
+#   run_homing_test.py --mcu out/klipper.elf --gpio-sim gpio_sim.so
+#
+# This file may be distributed under the terms of the GNU GPLv3 license.
+import os, random, re, sys
+
+TEST_DIR = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, TEST_DIR)
+import run_toolchanger_test
+from run_sim_test import Session, check, wait_for
+
+# The stalls of the tests are noted up to this many steps late: a
+# quarter of an electrical cycle, which is 0.16mm of the head
+STALL_JITTER = 8
+TEST_POINT = (120., 100.)
+# A step of a motor moves the head by 0.02mm in X and in Y
+STEP_SIZE = 0.02
+STEP_TOLERANCE = 0.001
+# The dock that is measured (one that is where Prusa has it)
+TEST_DOCK = 3
+
+# Where the head goes to measure, from both stops
+ORIGIN_OFFSET = 8.
+# How much further out one motor finds the low stop of X and the high
+# stop of Y than two do, in the test of that (on a first printer: 1mm
+# further and 2mm nearer, of 5mm).  Nearer than this and the point of
+# the calibration that is closest to the stop, four of the coarse
+# cycles of these motors from the origin point, would be at it.
+SINGLE_MOTOR_STOPS = (2., -3.5)
+# How far the home of X moves the head towards the stop of Y, in the
+# test of that: up to this many cycles each time X homes, which is
+# twice per home (on a first printer: up to 3.4mm in all, of 5mm).
+# Two of them stay short of the stop.
+HOME_SLIDE = 3
+
+# (An electrical cycle of the simulated motors is 1.28mm of belt, four
+# times that of the printer's: max_error is as much larger.)
+HOMING_CONFIG = """
+[corexy_home_refine]
+origin_offset: %.0f
+retract_dist: 15
+settle_time: 0.1
+speed: 100
+max_error: 3
+max_stop_offset: 5
+measure_start_gcode:
+    SET_PIN PIN=measuring VALUE=1
+measure_end_gcode:
+    SET_PIN PIN=measuring VALUE=0
+
+# (gpio_sim.c knows the line)
+[output_pin measuring]
+pin: gpio40
+""" % (ORIGIN_OFFSET,)
+
+# What G28 does to X and Y in sim_toolchanger.cfg, and here
+PLAIN_HOME = """    G90
+    G28 Y
+    G1 Y203 F6000
+    G28 X
+    G1 X4 F6000
+"""
+PRECISE_HOME = """    COREXY_HOME
+"""
+
+def build_config(cfg):
+    marker = "# (the last section"
+    check(marker in cfg and PLAIN_HOME in cfg, "sim_toolchanger.cfg changed")
+    cfg = cfg.replace(PLAIN_HOME, PRECISE_HOME)
+    return cfg.replace(marker, HOMING_CONFIG + "\n" + marker)
+
+class HomingSession(Session):
+    def read_config(self):
+        return build_config(Session.read_config(self))
+
+class Tests(run_toolchanger_test.Tests):
+    def __init__(self, args, workdir):
+        run_toolchanger_test.Tests.__init__(self, args, workdir,
+                                            session_class=HomingSession)
+        # The drivers of the simulated machine can not be asked for
+        # their phase: they are ones that start with the micro-controller
+        self.machine.set_drivers_restart(True)
+        # ... and that pull a head that was moved by hand to their phase
+        self.machine.fixed_phase = True
+        self.rnd = random.Random(7)
+        self.reference = None
+        self.stops = None
+    def refine(self):
+        return self.session.api.query("corexy_home_refine")
+    def run_output(self, script, timeout=300.):
+        api = self.session.api
+        pos = api.output_pos()
+        api.gcode_ok(script, timeout)
+        return api.output_since(pos)
+    # Where the head really is when klippy has it at the test point
+    def head_at_test_point(self):
+        api = self.session.api
+        api.gcode_ok("G1 X%.1f Y%.1f F18000" % TEST_POINT)
+        api.gcode_ok("M400")
+        return self.settled(self.machine.position)
+    def check_reference(self, what):
+        head = self.head_at_test_point()
+        check(run_toolchanger_test.near(head, self.reference, STEP_TOLERANCE),
+              "%s: the head is at %.3f, %.3f and not at %.3f, %.3f"
+              % ((what,) + head + self.reference))
+    # Where a calibration says that one motor found the stops (mm from
+    # the origin point)
+    def found_stops(self, out):
+        found = [float(v) for v in re.findall(r"stop ([0-9.]+)mm", out)]
+        check(len(found) == 2, "the calibration said '%s'" % (out,))
+        return found
+    def move_away(self):
+        self.session.api.gcode_ok("G1 X%.2f Y%.2f F18000" % (
+            self.rnd.uniform(20., 240.), self.rnd.uniform(10., 190.)))
+
+    def test_startup(self):
+        api = self.session.api
+        self.session.wait_state("ready")
+        self.wait_checked()
+        status = self.refine()
+        check(not status['calibrated'] and not status['refined']
+              and status['origin'] is None, "status %s" % (status,))
+        self.gcode_error("COREXY_HOME_MEASURE HOME=0", "Must home")
+        self.gcode_error("COREXY_HOME COARSE=0", "not calibrated")
+        # Without a calibration it homes as klippy does
+        out = self.run_output("G28 X Y")
+        check("homed coarsely" in out, "homing said '%s'" % (out,))
+        api.gcode_ok("SET_KINEMATIC_POSITION Z=10 SET_HOMED=z")
+        homed = api.query("toolhead")['homed_axes']
+        check('x' in homed and 'y' in homed, "homed axes %s" % (homed,))
+        check(run_toolchanger_test.near(self.head_at_test_point(),
+                                        TEST_POINT, 0.15),
+              "the head is not at the test point after a coarse home")
+        self.check_clean()
+    def test_measure(self):
+        machine = self.machine
+        out = self.run_output("COREXY_HOME_MEASURE SAMPLES=4")
+        spans = [float(v) for v in re.findall(r"\(([0-9.]+) cycles apart\)",
+                                              out)]
+        check(len(spans) == 2 and max(spans) <= 0.1 and "The point is at"
+              in out, "measured '%s'" % (out,))
+        # ... which leaves the position alone
+        check(run_toolchanger_test.near(self.head_at_test_point(),
+                                        TEST_POINT, 0.15),
+              "the head is not at the test point after a measurement")
+        machine.set_stall_jitter(STALL_JITTER)
+        out = self.run_output("COREXY_HOME_MEASURE SAMPLES=8")
+        spans = [float(v) for v in re.findall(r"\(([0-9.]+) cycles apart\)",
+                                              out)]
+        check(len(spans) == 2 and 0. < max(spans) <= 0.3,
+              "measured '%s' with stalls that are noted late" % (out,))
+        self.check_clean()
+    def test_calibrate(self):
+        out = self.run_output("COREXY_HOME_CALIBRATE", 600.)
+        check("Precise homing is calibrated" in out, "it said '%s'" % (out,))
+        self.stops = self.found_stops(out)
+        status = self.refine()
+        check(status['calibrated'] and status['refined']
+              and status['grid'] == [0, 0], "status %s" % (status,))
+        origin = status['origin']
+        self.reference = self.head_at_test_point()
+        check(run_toolchanger_test.near(self.reference, TEST_POINT, 0.15),
+              "the head is at %.3f, %.3f after the calibration"
+              % self.reference)
+        # The calibration is kept, and holds with a micro-controller
+        # that started anew
+        self.session.firmware_restart("gcode/script", {"script": "SAVE_CONFIG"})
+        self.session.wait_state("ready")
+        self.wait_checked()
+        self.machine.set_stall_jitter(STALL_JITTER)
+        status = self.refine()
+        check(status['calibrated'] and not status['refined']
+              and run_toolchanger_test.near(status['origin'], origin, 1e-3),
+              "status %s after a restart (the origin was %s)"
+              % (status, origin))
+        self.home()
+        check(self.refine()['refined'], "G28 did not home precisely")
+        self.check_reference("after a restart")
+        self.check_clean()
+    # Each home puts the head at the same place, to the step
+    def test_precision(self):
+        api = self.session.api
+        grids = set()
+        for i in range(6):
+            self.move_away()
+            api.gcode_ok("G28 X Y", 120.)
+            status = self.refine()
+            check(status['refined'], "status %s" % (status,))
+            grids.add(tuple(status['grid']))
+            self.check_reference("home %d (grid point %s)"
+                                 % (i, status['grid']))
+        # ... which a coarse home does not do (or this test would not
+        # show anything)
+        coarse = []
+        for i in range(6):
+            self.move_away()
+            api.gcode_ok("COREXY_HOME REFINE=0", 120.)
+            check(not self.refine()['refined'], "a coarse home is refined")
+            coarse.append(self.head_at_test_point())
+        spread = max([max(values) - min(values) for values in zip(*coarse)])
+        check(0.03 < spread < 0.5, "coarse homes are %.3fmm apart (%s)"
+              % (spread, coarse))
+        print("     grid points %s, coarse homes %.2fmm apart"
+              % (sorted(grids), spread))
+        self.check_clean()
+    # A coarse home that is off by whole cycles of the motors
+    def test_skipped_cycles(self):
+        api, machine = self.session.api, self.machine
+        for skip in ((1, 0), (0, -1), (-2, 1), (2, 2), (-1, -2)):
+            api.gcode_ok("COREXY_HOME REFINE=0", 120.)
+            api.gcode_ok("M400")
+            machine.skip_cycles(*skip)
+            api.gcode_ok("COREXY_HOME COARSE=0", 120.)
+            status = self.refine()
+            check(status['refined'], "status %s" % (status,))
+            self.check_reference("motors that skipped %s cycles (grid point"
+                                 " %s)" % (skip, status['grid']))
+        self.check_clean()
+    def test_failures(self):
+        api, machine = self.session.api, self.machine
+        # A home that is too far off to be made precise
+        api.gcode_ok("COREXY_HOME REFINE=0", 120.)
+        api.gcode_ok("M400")
+        failures = self.refine()['failures']
+        machine.skip_cycles(8, 0)
+        self.gcode_error("COREXY_HOME COARSE=0", "Precise homing failed", 120.)
+        status = self.refine()
+        check(not status['refined'] and status['failures'] == failures + 1,
+              "status %s" % (status,))
+        homed = api.query("toolhead")['homed_axes']
+        check('x' in homed and 'y' in homed, "homed axes %s" % (homed,))
+        # ... unless the stops are looked for, as for a position that
+        # did not come from a home
+        homes = self.refine()['homes']
+        api.gcode_ok("COREXY_HOME COARSE=0 SEARCH=1", 120.)
+        status = self.refine()
+        check(status['refined'] and status['homes'] == homes,
+              "status %s" % (status,))
+        self.check_reference("a position that was far off and made precise"
+                             " without a home (grid point %s)"
+                             % (status['grid'],))
+        self.gcode_error("COREXY_HOME SEARCH=1", "COARSE=0")
+        api.gcode_ok("COREXY_HOME REFINE=0", 120.)
+        api.gcode_ok("M400")
+        machine.skip_cycles(8, 0)
+        self.gcode_error("COREXY_HOME COARSE=0", "Precise homing failed", 120.)
+        api.gcode_ok("G28 X Y", 120.)
+        self.check_reference("after a home that could not be made precise")
+        # A measurement that fails: the home is tried again
+        failures = self.refine()['failures']
+        self.move_away()
+        machine.blind_next_measurement()
+        api.gcode_ok("G28 X Y", 180.)
+        status = self.refine()
+        check(status['refined'] and status['failures'] == failures + 1,
+              "status %s" % (status,))
+        self.check_reference("after a measurement that failed")
+        self.check_clean()
+    # The tool changer counts the steps from a dock that it measures to
+    # where the head is known.  A home in between loses steps on a
+    # printer (the head that the home of X moves along its stop, above:
+    # the motors are in step again some cycles from where they were),
+    # and the dock comes out that far off.  So there is no home: precise
+    # homing makes the position precise from where the dock is expected.
+    #
+    # Motors that are switched on pull a head that was put into a dock by
+    # hand to the phase of their drivers.  That is up to 0.16mm on the
+    # printer, which a dock with loosened screws takes, and four times
+    # as much with the coarse motors of this machine.  So the dock of
+    # the test is put where the head stays.
+    def test_dock(self):
+        api, machine = self.session.api, self.machine
+        dock = TEST_DOCK
+        api.gcode_ok("INDX_DOCK_CALIBRATE DOCK=%d" % (dock,), 180.)
+        wait_for(lambda: not machine.motors_enabled(), 1.,
+                 "the motors to be turned off")
+        seat = machine.nearest_in_step(*machine.dock_seat(dock))
+        x, y = machine.docks[dock]
+        dx, dy = machine.dock_seat(dock)
+        machine.move_dock(dock, seat[0] + x - dx, seat[1] + y - dy)
+        machine.push_head_into_dock(dock)
+        pushed = machine.position()
+        lost = machine.lost_steps()
+        machine.set_home_slide(HOME_SLIDE)
+        homes, slid = self.refine()['homes'], machine.get_home_slid()
+        api.gcode_ok("INDX_DOCK_ACCEPT", 180.)
+        machine.set_home_slide(0)
+        check(machine.lost_steps() > lost, "the head did not stall")
+        status = self.refine()
+        check(status['refined'], "the position after the dock is coarse")
+        check(status['homes'] == homes and machine.get_home_slid() == slid,
+              "the dock was measured with a home (%s, %d cycles)"
+              % (status, machine.get_home_slid() - slid))
+        # Where the head goes for the dock that was found: as deep as
+        # the dock is, or deeper by a stall that was noted late
+        found = self.changer()['docks'][dock]
+        check(found is not None, "dock %d was not found" % (dock,))
+        dx, dy = [f + r - t - d for f, r, t, d in zip(
+            found, self.reference, TEST_POINT, machine.docks[dock])]
+        late = STALL_JITTER * 2. * STEP_SIZE
+        check(abs(dx) <= 0.1 and -late - 0.1 <= dy <= 0.1,
+              "dock %d found at %s, which is off by %.3f, %.3f (it is at %s,"
+              " the head was put at %s, and is at %s for %s)"
+              % (dock, found, dx, dy, machine.docks[dock], pushed,
+                 self.reference, TEST_POINT))
+        self.check_reference("after a dock was measured")
+        # A tool from there, and back
+        self.move_away()
+        api.gcode_ok("M400")
+        lost = machine.lost_steps()
+        api.gcode_ok("T%d" % (dock,), 120.)
+        status = self.changer()
+        check(status['tool'] == dock and machine.head_nozzle == dock,
+              "state %s, nozzle %s" % (status, machine.head_nozzle))
+        api.gcode_ok("P0", 120.)
+        status = self.changer()
+        check(status['tool'] == -1 and machine.head_nozzle is None
+              and machine.dock_nozzles == list(range(8)),
+              "state %s, nozzles %s" % (status, machine.dock_nozzles))
+        check(machine.lost_steps() == lost, "the motors lost steps")
+        self.check_reference("after a tool change")
+        self.check_clean()
+    # One motor does not find the stops where two do.  On a first
+    # printer the back one was up to 2.4mm nearer than the coarse home
+    # had it, which was more than a measurement took: nothing could be
+    # calibrated.  The calibration now looks for the stops, the homes
+    # after it expect them where it found them, and the position counts
+    # from there.
+    def test_single_motor_stops(self):
+        api, machine = self.session.api, self.machine
+        near = run_toolchanger_test.near
+        further_x, further_y = SINGLE_MOTOR_STOPS
+        machine.set_single_motor_stops(further_x, further_y)
+        self.move_away()
+        out = self.run_output("COREXY_HOME_CALIBRATE", 600.)
+        check("Precise homing is calibrated" in out, "it said '%s'" % (out,))
+        # (Y, then X.  The phase of the motors puts the head up to a
+        # cycle of each from where a coarse home has the origin point)
+        found = self.found_stops(out)
+        want = [self.stops[0] + further_y, self.stops[1] + further_x]
+        check(near(found, want, 0.8),
+              "it found the stops at %s and not at %s ('%s')"
+              % (found, want, out))
+        status = self.refine()
+        check(status['calibrated'] and status['refined']
+              and status['grid'] == [0, 0], "status %s" % (status,))
+        # The position counts from where one motor finds the stops
+        self.reference = self.head_at_test_point()
+        want = (TEST_POINT[0] - further_x, TEST_POINT[1] + further_y)
+        check(near(self.reference, want, 0.2),
+              "the head is at %.3f, %.3f and not at %.3f, %.3f after a"
+              " calibration with such stops" % (self.reference + want))
+        for i in range(4):
+            self.move_away()
+            api.gcode_ok("G28 X Y", 120.)
+            status = self.refine()
+            check(status['refined'], "status %s" % (status,))
+            self.check_reference("home %d with stops that one motor finds"
+                                 " elsewhere (grid point %s)"
+                                 % (i, status['grid']))
+        # A home that is precise is made precise again from where the
+        # position has the origin point, which is not where a coarse
+        # home has it - with belts that skipped as well
+        for skip in ((0, 0), (1, -1)):
+            self.move_away()
+            api.gcode_ok("M400")
+            machine.skip_cycles(*skip)
+            api.gcode_ok("COREXY_HOME COARSE=0", 120.)
+            status = self.refine()
+            check(status['refined'], "status %s" % (status,))
+            self.check_reference("a precise home made precise again, with"
+                                 " motors that skipped %s cycles (grid"
+                                 " point %s)" % (skip, status['grid']))
+        # What a measurement expects, from a coarse home
+        out = self.run_output("COREXY_HOME_MEASURE SAMPLES=2")
+        expected = [float(v) for v in re.findall(
+            r"Expected . after ([0-9]+) and . after ([0-9]+) steps", out)[0]]
+        steps = [stop / STEP_SIZE for stop in found]
+        check("None" not in out and near(expected, steps, 1.),
+              "it expects the stops after %s steps and not %s ('%s')"
+              % (expected, steps, out))
+        self.check_clean()
+    # The home of one axis moves the other.  When an axis homes only
+    # the stall of one motor is looked at, and until it is noted the two
+    # motors can move the head along the stop it stands at: on a first
+    # printer the home of X left Y up to 3.4mm off, more than a precise
+    # home takes.  So the axis that homed first homes again after the
+    # other one, and a coarse home is as good as it is without that.
+    def test_home_slide(self):
+        api, machine = self.session.api, self.machine
+        machine.set_home_slide(HOME_SLIDE)
+        slid, failures = machine.get_home_slid(), self.refine()['failures']
+        for i in range(6):
+            self.move_away()
+            api.gcode_ok("G28 X Y", 120.)
+            status = self.refine()
+            check(status['refined'] and status['failures'] == failures,
+                  "status %s with a head that the home of X moves"
+                  % (status,))
+            self.check_reference("home %d with a head that the home of X"
+                                 " moves (grid point %s)"
+                                 % (i, status['grid']))
+        coarse = []
+        for i in range(6):
+            self.move_away()
+            api.gcode_ok("COREXY_HOME REFINE=0", 120.)
+            coarse.append(self.head_at_test_point())
+        spread = max([max(values) - min(values) for values in zip(*coarse)])
+        check(spread < 0.5, "coarse homes are %.3fmm apart with a head that"
+              " the home of X moves (%s)" % (spread, coarse))
+        # ... and it did move (or this test would not show anything)
+        slid = machine.get_home_slid() - slid
+        check(slid >= 12, "the home of X moved the head by %d cycles in"
+              " 12 homes" % (slid,))
+        print("     the homes of X moved the head by %d cycles, coarse"
+              " homes %.2fmm apart" % (slid, spread))
+        machine.set_home_slide(0)
+        self.home()
+        self.check_reference("after homes that moved the head")
+        self.check_clean()
+    def get_tests(self):
+        return [self.test_startup, self.test_measure, self.test_calibrate,
+                self.test_precision, self.test_skipped_cycles,
+                self.test_failures, self.test_home_slide, self.test_dock,
+                self.test_single_motor_stops]
+    def get_setup_tests(self):
+        return [self.test_startup, self.test_calibrate]
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--print-config"]:
+        # (for klippy's batch mode, see run_tests.sh)
+        with open(os.path.join(TEST_DIR, "sim_toolchanger.cfg")) as f:
+            sys.stdout.write(build_config(f.read()))
+        sys.exit(0)
+    run_toolchanger_test.main(Tests, "corexy_homing_")

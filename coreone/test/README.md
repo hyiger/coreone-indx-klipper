@@ -23,6 +23,7 @@ so treat them as **scratch tools, not the source of truth**.
 | `homing.cfg` | **Sensorless X/Y homing + live SGT tuning.** Has the **`diag1_pushpull` fix** and the verified `SGT X=1/Y=0`. | the one to trust for homing |
 | `sensorless.cfg` | **SUPERSEDED** — broken early snapshot; redirects to `homing.cfg`. | do not use |
 | `puppybus.cfg` | RS-485 extension first-contact probe. | abandoned approach (`../../docs/klipper_puppybus.md`) |
+| `indx/` | Tests of the INDX tool head support against a simulated head — no printer needed. | see `indx/README.md` |
 | `dump_tmc.py` | Helper to dump TMC2130 registers. | |
 
 ## Known staleness (why xbuddy.cfg wins)
