@@ -1203,6 +1203,9 @@ xBuddy needs the firmware of this revision; **simulated and emulated only**):
   seconds; the reads of three seconds gave 3306.7). So the sensor is believed unless the reads
   say otherwise by more than they can be wrong. The delay that is left is found by the sweep
   itself, as the delay of the sensor always was.
+- A stream does not start in the first eight seconds of klippy. On the first printer the
+  screen is drawn then - half a megabyte to the micro-controller in three seconds - and a
+  request to the board waited behind that for longer than its answer is waited for.
 - What the board says of the sensor's coils is some tenths of a second old (seen on the first
   printer: "coil 1" right after a stream had stopped). "No coil measures" only counts as a
   sensor that stopped a second after it was told to.

@@ -63,6 +63,11 @@ STOP_TIME = 0.030
 FIT_SKIP_TIME = 1.
 FIT_SLACK = 0.020
 MAX_FIT_DEVIATION = 0.03
+# No stream in the first seconds of klippy: on the first printer the
+# screen is drawn then (half a megabyte to the micro-controller in three
+# seconds), a request to the board waited behind that for longer than
+# its answer is waited for, and the stream was given up
+START_SETTLE_TIME = 8.
 # What the board says of the coils of the sensor is some tenths of a
 # second old: it counts as "stopped" this long after the sensor was
 # told to stop, not before
@@ -133,6 +138,7 @@ class StockToolOffsetSensor:
         # stopping: it was told to stop and has not confirmed it
         self.started = self.stopping = False
         self.stop_time = 0.
+        self.ready_time = None
         self.timer = self.reactor.register_timer(self._read_event)
         self.capture = None
         self.trouble = None
@@ -180,6 +186,7 @@ class StockToolOffsetSensor:
     # not stop the sensor) is stopped - and so is one that does not say
     # whether it does
     def _handle_ready(self):
+        self.ready_time = self.reactor.monotonic()
         self.reactor.register_callback(self._check_idle)
     def _check_idle(self, eventtime):
         if self.started or self.stopping or self.get_state() != "ready":
@@ -401,6 +408,12 @@ class StockToolOffsetSensor:
         return False
     # Have the sensor measure - returns once samples arrive
     def start(self, timeout=3.):
+        reactor = self.reactor
+        if self.ready_time is not None:
+            # (see START_SETTLE_TIME)
+            settled = self.ready_time + START_SETTLE_TIME
+            if reactor.monotonic() < settled:
+                reactor.pause(settled)
         self.wait_ready()
         extension = self.extension
         head = extension.get_head()
