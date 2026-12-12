@@ -69,6 +69,9 @@ They are Prusa's, step for step, with these differences:
   The same `_CLIENT_VARIABLE` should set a place for `PAUSE` to park at (`use_custom_pos`,
   `custom_park_x`, `custom_park_y`): Mainsail's default, 5 mm from the ends of X and Y, is
   behind the waste bin on this printer.
+- **`INDX_RETRACT_FOR_PROBING` before the mesh and `INDX_AUTO_RETRACT` at the end**: Prusa's
+  firmware empties a nozzle before it probes and pulls the filament back after a print by
+  itself; here the g-code asks `[indx_auto_retract]` for it.
 - **The tool offsets are not measured** at the start of a print (`G427`). The sensor for that
   can not be reached while the extension board runs Prusa's firmware; the offsets are the ones
   of the printer configuration.
@@ -113,6 +116,7 @@ max_extrude_only_distance: 100
 [gcode_arcs]            # Prusa's print profiles have "arc fitting" on: G2 and G3
 resolution: 0.1
 [indx_gcode]
+[indx_auto_retract]     # an empty nozzle for the mesh, and after the print
 [fan_generic dock_fan]  # the fan of the docks, see "Printing from PrusaSlicer" in INDX.md
 pin: PE11
 [virtual_sdcard]

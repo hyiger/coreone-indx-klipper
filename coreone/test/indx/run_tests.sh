@@ -270,6 +270,12 @@ CFG
         --mcu "$SIM_DIR/out/klipper.elf" --gpio-sim "$SIM_DIR/gpio_sim.so" \
         --python "$PYTHON" --workdir "$LOG_DIR"
     rm -rf "$LOG_DIR"
+    echo "=== simulated machine with the automatic retraction"
+    LOG_DIR="$(mktemp -d -t indx_retract_logs.XXXXXX)"
+    "$PYTHON" "$TEST_DIR/run_auto_retract_test.py" \
+        --mcu "$SIM_DIR/out/klipper.elf" --gpio-sim "$SIM_DIR/gpio_sim.so" \
+        --python "$PYTHON" --workdir "$LOG_DIR"
+    rm -rf "$LOG_DIR"
     echo "=== simulated machine that prints with two tools"
     LOG_DIR="$(mktemp -d -t indx_print_logs.XXXXXX)"
     "$PYTHON" "$TEST_DIR/run_print_test.py" \

@@ -28,8 +28,9 @@ TEMP_RESIDENCY_TIME = 5.
 TEMP_TOLERANCE = 3.
 
 # Prusa's sequences.  Left out of them: the switch to a higher extruder
-# current (G750 does that for an extrusion by itself) and the automatic
-# retraction after a purge (M1705), which is not ported.
+# current (G750 does that for an extrusion by itself).  The automatic
+# retraction after a purge (M1705) is [indx_auto_retract]'s: without
+# that section it is left out as well.
 SEQUENCES = {
     'clean': """
         G750 X0.0 Y118.5 F18000
@@ -84,6 +85,7 @@ SEQUENCES = {
         G750 Y87 F21000
         G750 E25 F4 L
         M400
+        M1705 N
         G750 Y98.5 F21000
         G750 Y91.5 F21000
     """,
@@ -252,6 +254,7 @@ class IndxNozzleCleaner:
         if e is not None:
             newpos[3] += e
             currents = self._extruder_currents()
+            self.changer.prepare_e_move(e)
             if self.changer.finish_lock:
                 # The first extrusion after a pick tightens the lock
                 extruded = self.changer._track_extrusion(newpos[3])
@@ -266,6 +269,8 @@ class IndxNozzleCleaner:
             # (this move does not pass the tool changer, which counts
             # the extrusion otherwise)
             self.changer.note_extruded(extruded)
+            if e is not None:
+                self.changer.note_e_move(e)
             if 'A' not in params or currents:
                 toolhead.wait_moves()
         finally:
@@ -293,8 +298,13 @@ class IndxNozzleCleaner:
         toolhead = self._toolhead()
         max_accel = toolhead.get_max_velocity()[1]
         self.running = name
+        script = self.sequences[name]
+        if self.printer.lookup_object('indx_auto_retract', None) is None:
+            # (M1705: the automatic retraction of Prusa's firmware)
+            script = "\n".join([line for line in script.split('\n')
+                                if not line.startswith("M1705")])
         try:
-            self.gcode.run_script_from_command(self.sequences[name])
+            self.gcode.run_script_from_command(script)
             toolhead.wait_moves()
         finally:
             self.running = None

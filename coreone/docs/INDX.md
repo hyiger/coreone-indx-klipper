@@ -26,6 +26,7 @@ way Prusa's firmware does, and the head keeps running its **stock Prusa firmware
 | Tool mapping, spool join | `[indx_tool_mapping]`: `M863`, `M864` and `INDX_SPOOL_JOIN` — the tools of a g-code file taken from other docks, and a second tool that goes on when the first runs out — see [Tool mapping and spool join](#tool-mapping-and-spool-join) |
 | Filament sensors | `[indx_filament_sensors]`: the sensors of the eight tools, read from the extension board while the head is polled; a runout pauses the print or joins a spool — see [Filament sensors](#filament-sensors) |
 | Printing from PrusaSlicer | `[indx_gcode]`, `G27`, `M109 R`/`C` and a printer profile for Klipper in `coreone/slicer` — see [Printing from PrusaSlicer](#printing-from-prusaslicer) |
+| Automatic retraction | `[indx_auto_retract]`: the nozzle of a tool that is not printing is kept empty — the filament is pulled back after a purge and a print and before the bed is probed, and pushed forth before the next extrusion — see [Automatic retraction](#automatic-retraction) |
 | Nozzle cleaner | `[indx_nozzle_cleaner]`: `G12`, `G750`, `INDX_CLEAN_NOZZLE`, `INDX_CLEAN_TOOLS` — purging into the waste bin, wiping on the brush, and a nozzle that is cleaned before it is measured — see [Nozzle cleaner](#nozzle-cleaner) |
 | Tool offset sensor | `[tool_offset_sensor]`: Klipper is the Cyphal master of the CAN FD bus of the extension board, which now forwards its frames |
 | Temperature compensation | `[indx_hotend_model]`: corrects the head's nozzle reading for extrusion, fan and heating — see [Hotend temperature model](#hotend-temperature-model) |
@@ -45,8 +46,9 @@ way Prusa's firmware does, and the head keeps running its **stock Prusa firmware
   the calibration of the cleaner's position, the fill level of the waste bin, and the dialogs —
   an error here ends the command (and with it a print) with a message. The [screen](#screen)
   shows that message; it does not ask.
-- **The filament procedures of Prusa's firmware** (load, unload, the automatic retraction after
-  a purge, the change of a filament that ran out): they are g-code of the printer configuration.
+- **The filament procedures of Prusa's firmware** (load, unload, the change of a filament that
+  ran out): they are g-code of the printer configuration. (The automatic retraction is
+  [ported](#automatic-retraction).)
   The [sensors of the tools](#filament-sensors) are read, and a runout pauses the print or joins
   a spool.
 - **Parts of the hotend temperature model.** The compensation, the runaway check and the heater
@@ -1305,7 +1307,8 @@ tightens the tool lock if it is the first extrusion after a pick.
 - **The position of the cleaner is not calibrated.** The firmware finds the brush with the load
   cell and stores an offset; here `origin_offset` is set by hand.
 - The fill level of the waste bin is not tracked, and nothing asks for it to be emptied.
-- There is no automatic retraction after a purge (the firmware's `M1705`): `purge_clean` leaves
+- The automatic retraction after a purge (the firmware's `M1705`) is
+  [`[indx_auto_retract]`](#automatic-retraction)'s: without that section `purge_clean` leaves
   the filament where the purge ended.
 - `M1970` is not a command here (`INDX_CLEAN_TOOLS` is), `G12 R` is ignored, and the purge that
   the firmware makes when the power fails is not there.
@@ -1330,6 +1333,78 @@ tightens the tool lock if it is the first extrusion after a pick.
 - The temperatures of `FOR_PROBING=1` come from the `[filaments]` table (`nozzle` and `preheat`
   of the filament of the tool). A tool with the wrong filament set is purged at the wrong
   temperature.
+
+## Automatic retraction
+
+> ⚠ Simulated only (`run_auto_retract_test.py`). On the first printer the mesh of the first
+> print, probed at 170 °C with a full nozzle, left a dot of filament at each of its points.
+
+A nozzle that is hot and full oozes: on the bed when it is probed, in its dock, on the way.
+Prusa's firmware keeps the nozzle of a tool that is not printing empty (`src/feature/auto_retract`,
+`src/feature/filament_tracker`): it knows for every tool how far its filament is pulled back,
+pulls it back by 8 mm after a print, a purge or a load and before the bed is probed, and pushes
+it forth again before the next extrusion. `[indx_auto_retract]` is that.
+
+```
+[indx_auto_retract]
+#default_temp: 215          # for a tool whose filament is not known ([filaments])
+#state_file: ...            # default: indx_auto_retract.state beside the configuration
+```
+
+- `INDX_AUTO_RETRACT [PARK=0]` (`M1705 [N]`) — pull the filament of the tool in the head back, as
+  after a print: at the temperature of its filament, over the waste bin unless `PARK=0`, forth
+  by 8 mm at 8 mm/s (what the nozzle still holds goes into the bin), back by 8 at 80, forth and
+  back by 1 at 24 — Prusa's sequence. The nozzle is where it was, and has the target it had,
+  afterwards. Nothing happens for a tool that is retracted already, and for a flexible filament.
+- `INDX_RETRACT_FOR_PROBING` — before the bed is probed: a nozzle that is known to hold less
+  than 5 mm of air is heated to the temperature of its filament, the filament pulled back to
+  8 mm, and the nozzle cooled down to the target it had (with the print fan). A nozzle that
+  nothing is known of is left alone.
+- `SET_INDX_RETRACTED TOOL=<n> DISTANCE=<mm> [AUTO=0]`, or `UNKNOWN=1` — tell it, after filament
+  was loaded or moved by hand.
+- `INDX_AUTO_RETRACT_STATUS` — what is known of each tool. `printer.indx_auto_retract` has
+  `retracted` (mm, or null) and `auto` for the eight tools.
+
+What is known of a tool is how far its filament is back from the tip of the nozzle, and whether
+the printer is to push that forth: every move of the extruder that g-code makes is followed
+(the tool changer passes them on), and what the printer pulled back itself is pushed forth
+before the next extrusion, at 15 mm/s, without the g-code noticing. A retraction of the g-code
+is the g-code's to undo — the tool change of the slicer profile pulls 8 mm back on the way to
+the dock (`G27 ... R8`) and pushes them forth when the tool is back — but only within the print
+that made it: what a print leaves pulled back is the printer's to push forth in the next one
+(a new file on the virtual SD card, or a restart of Klipper). A tool is "not known" until it
+is told, or until its filament has got 25 mm further forth than it was (retractions and their
+ways back do not add up to that). A move that is refused - below the lowest temperature for
+extruding, for one - counts for nothing.
+
+With the section, the purge of the [nozzle cleaner](#nozzle-cleaner) ends with the retraction
+(`M1705 N` in `purge_clean`, as in Prusa's firmware), so a nozzle that was cleaned for
+measuring is empty when it is probed; and the profile of `coreone/slicer` asks for an empty
+nozzle before its mesh and for the retraction at the end of a print.
+
+### Where it differs from Prusa's firmware
+
+- A retraction of the g-code while the printer's own is still to be pushed forth is added to
+  it, and pushed forth with it. The firmware drops such a retraction. The filament ends up in
+  the same place.
+- A distance that is followed through a print is written to the state file at a tool change,
+  at the end, and when g-code comes to rest after moves by hand - not with every move. Until
+  then the file says "not known" for that tool, and that is what is left of it if Klipper
+  stops in between.
+- A print that is streamed by a host has no file on the virtual SD card to tell one print from
+  the next: what it leaves pulled back is pushed forth after a restart of Klipper, or after
+  `SET_INDX_RETRACTED`.
+- The firmware retracts after a load and before an unload; there are no such procedures here
+  yet.
+
+### What to keep in mind
+
+- **The first extrusion after a retraction is longer than the g-code says**, by what was pulled
+  back, and happens where the nozzle is. The profile primes in the waste bin.
+- The moves of the retraction are made with the motor alone, as the lock of a tool is turned:
+  they are not limited by `max_extrude_only_distance`, are as fast as `max_extrude_only_velocity`
+  allows at most, and need the nozzle to be hot enough to extrude.
+- A filament that is pulled out and put in by hand is not noticed: `SET_INDX_RETRACTED`.
 
 ## Printing from PrusaSlicer
 
