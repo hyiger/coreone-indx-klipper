@@ -736,9 +736,13 @@ whole numbers of the last home, relative to the calibration), `homes` and `failu
 
 ## Z homing and bed leveling
 
-> ⚠ Simulated only. On the first printer Z has never been homed and the bed has never been moved
-> up: its configuration refuses `G28 Z`. Read [What to keep in mind](#what-to-keep-in-mind-2)
-> before that changes.
+> On the first printer (2026-12-11): Z homes with the nozzle, cold and at 120 °C, a mesh was
+> probed cold over the whole sheet and at 170 °C around a print, the heights of two nozzles were
+> measured, and "Home all" with an empty head picks tool 0 - all with the home below, at
+> `homing_speed: 2` and `second_homing_speed: 1.2`, with `counts_per_gram: 78.125`,
+> `trigger_force: 125`, `sensor_orientation: inverted` and `force_safety_limit_from_tare: True`
+> in `[load_cell_probe]`. Read [What to keep in mind](#what-to-keep-in-mind-2) before the first
+> home of another printer.
 
 The nozzle is the probe: the load cell of the head feels it touch the bed. Homing Z and a bed
 mesh are Klipper's own (`[load_cell_probe]`, `endstop_pin: probe:z_virtual_endstop`,
@@ -749,7 +753,8 @@ mesh are Klipper's own (`[load_cell_probe]`, `endstop_pin: probe:z_virtual_endst
   with, and a bed that homes would go on up into the head. A probing move (`G28 Z`, `PROBE`,
   `BED_MESH_CALIBRATE`, the Z of the tool offset calibration) ends with an error before anything
   moves while the head reports that it holds no nozzle. Prusa's firmware picks a tool before it
-  homes Z; here a tool has to be picked first.
+  homes Z; the home below does the same, and for a `PROBE` by hand a tool has to be picked
+  first.
 
 ### A home that is safe to start
 
@@ -778,6 +783,13 @@ gcode:
     {% endif %}
     COREXY_HOME
     {% if z_asked %}
+    {% if printer.indx_toolchanger.tool < 0 and printer.indx_head.nozzle_present != 'present' %}
+    {% if not z_homed %}
+    SET_KINEMATIC_POSITION CLEAR_HOMED=z
+    {% endif %}
+    INDX_PICK_TOOL TOOL=0 S=1 L=0 D=0
+    SET_KINEMATIC_POSITION Z=3 SET_HOMED=z
+    {% endif %}
     G1 X10 Y10 F12000
     G28 Z
     G1 Z3 F600
@@ -795,6 +807,14 @@ gcode:
   `[force_move]` with `enable_force_move`.)
 - **`axes: xyz`**, so that a `G28 Z` alone goes this way as well, and not straight down from
   wherever the head is.
+- **An empty head picks tool 0 for the home of Z**, once X and Y are homed, as Prusa's firmware
+  picks a tool before it homes Z. A print ends with its tool parked, so this is how "Home all"
+  finds the printer afterwards. The made-up Z is taken back before the tool change, which then
+  does not move Z (`L=0 D=0`); a tool change that fails leaves X and Y homed and Z not. It is
+  the tool of the printer that is picked (`INDX_PICK_TOOL`), whatever a print has mapped its
+  tools to: `T0` would go by that mapping. Once the tool is picked Z is made up again for the
+  way to where it homes: the mesh of the last print may still be there, and a move through a
+  mesh is a move of Z. A head that holds a nozzle homes with it, and `G28 X Y` picks nothing.
 - **Z homes where there is a bed**: X10 Y10 is the `Z_SAFE_HOMING` point of Prusa's firmware
   for a Core One with INDX. In front of the bed are the docks, to its right the tool offset
   sensor and the waste bin.
