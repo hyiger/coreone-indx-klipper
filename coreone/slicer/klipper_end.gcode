@@ -19,7 +19,7 @@ M106 P6 S0 ; turn off dock fan
 P0 S1 ; park tool
 
 G1 X242 Y205 F10200 ; park
-{if layer_z < max_print_height}G1 Z{z_offset+min(max_layer_z+50, max_print_height)} F720 ; Move bed down{endif}
+{if max_layer_z + 1 < max_print_height - 2}G1 Z{z_offset+min(max_layer_z+50, max_print_height - 2)} F720 ; Move bed down{endif}
 M400 ; wait
 M572 S0 ; reset PA
 M221 S100 ; reset flow percentage

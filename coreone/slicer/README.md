@@ -46,7 +46,10 @@ They are Prusa's, step for step, with these differences:
   extruder (`M569`), `G29 G`, and `M574`.
 - **The bed goes down by 50 mm at the end**, after the tool is parked and the head is out of the
   way, so that the sheet can be taken out. Prusa's profile for the Core One without INDX has that
-  move ("Move bed down"); its profile for the INDX stops 1 mm above the print.
+  move ("Move bed down"); its profile for the INDX stops 1 mm above the print. Here it ends
+  2 mm short of the end of Z, and is left out for a print that reaches up there: the offset of
+  the last tool and the mesh are added to where the g-code says, and a move past the end of an
+  axis is an error.
 - **A print that is cancelled** does not get to its end g-code. With Mainsail's macros
   (`mainsail.cfg`) the bed can go down then as well: its `CANCEL_PRINT` runs the macro that
   `variable_user_cancel_macro` of `[gcode_macro _CLIENT_VARIABLE]` names, for example
