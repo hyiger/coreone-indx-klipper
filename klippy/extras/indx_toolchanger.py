@@ -983,6 +983,9 @@ class IndxToolchanger:
             self._lock_move(dist, self.lock_speed)
         finally:
             self._set_currents(currents)
+        # (filament went forth with that; what the printer has pulled
+        # back stays its own to push forth)
+        self.note_e_move(dist)
     cmd_INDX_SET_TOOL_help = "Tell which tool is in the INDX head"
     def cmd_INDX_SET_TOOL(self, gcmd):
         tool = gcmd.get_int('TOOL', minval=-1, maxval=self.tool_count - 1)

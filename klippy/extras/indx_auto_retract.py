@@ -23,6 +23,12 @@
 #   SET_INDX_RETRACTED TOOL=<n> DISTANCE=<mm> | UNKNOWN=1
 #   INDX_AUTO_RETRACT_STATUS
 #
+# The state file is written when the printer pulls filament back or
+# pushes it forth itself, at a tool change, and when g-code comes to
+# rest after moves that were followed; in between it says "not known"
+# for the tool in the head, which is what a klippy that is stopped then
+# starts with.
+#
 # What is kept for a tool: how far its filament is back from the tip of
 # the nozzle (or that this is not known), and whether the printer is to
 # push it forth before the next extrusion.  It is, after a retraction
@@ -89,6 +95,10 @@ class IndxAutoRetract:
         printer.register_event_handler("virtual_sdcard:reset_file",
                                        self._new_job)
         printer.register_event_handler("klippy:disconnect", self.save)
+        # (once g-code has come to rest: after a move by hand, at the
+        # end of a print)
+        printer.register_event_handler("idle_timeout:ready",
+                                       self._handle_idle)
         for cmd in ("INDX_AUTO_RETRACT", "INDX_RETRACT_FOR_PROBING",
                     "SET_INDX_RETRACTED", "INDX_AUTO_RETRACT_STATUS",
                     "M1705"):
@@ -113,7 +123,7 @@ class IndxAutoRetract:
                 if dist is not None:
                     dist = max(0., float(dist))
                 self.retracted[tool] = dist
-                self.auto[tool] = bool(auto[tool])
+                self.auto[tool] = bool(dist and auto[tool])
         except IOError:
             # First start
             pass
@@ -141,6 +151,8 @@ class IndxAutoRetract:
         if self.dirty:
             self.dirty.clear()
             self._write_state()
+    def _handle_idle(self, print_time):
+        self.save()
     def _set(self, tool, dist, auto, save=True):
         self.retracted[tool] = dist
         self.auto[tool] = bool(auto and dist)

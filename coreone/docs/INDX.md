@@ -1387,9 +1387,10 @@ nozzle before its mesh and for the retraction at the end of a print.
 - A retraction of the g-code while the printer's own is still to be pushed forth is added to
   it, and pushed forth with it. The firmware drops such a retraction. The filament ends up in
   the same place.
-- A distance that is followed through a print is written to the state file at a tool change
-  and at the end, not with every move; until then the file says "not known" for that tool, and
-  that is what is left of it if Klipper stops in between.
+- A distance that is followed through a print is written to the state file at a tool change,
+  at the end, and when g-code comes to rest after moves by hand - not with every move. Until
+  then the file says "not known" for that tool, and that is what is left of it if Klipper
+  stops in between.
 - A print that is streamed by a host has no file on the virtual SD card to tell one print from
   the next: what it leaves pulled back is pushed forth after a restart of Klipper, or after
   `SET_INDX_RETRACTED`.

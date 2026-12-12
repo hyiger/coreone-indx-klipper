@@ -255,6 +255,16 @@ class Tests(run_filament_test.Tests):
         self.check_state(FULL_RETRACT, True, "after the retraction of a"
                          " nozzle that was just picked")
         api.gcode_ok("G12 S91", 60.)
+        # The lock can be tightened by a command as well (the tool
+        # change of the slicer profile does): the filament goes forth
+        # with it, and what is still to be pushed forth is less
+        api.gcode_ok("P0", 90.)
+        api.gcode_ok("T0", 90.)
+        moved = self.moved("INDX_FINISH_LOCK")
+        check(abs(moved - tight) < 0.05, "the extruder went %.2fmm for"
+              " INDX_FINISH_LOCK" % (moved,))
+        self.check_state(FULL_RETRACT - tight, True, "after"
+                         " INDX_FINISH_LOCK")
         api.gcode_ok("G1 X120 Y100 Z5 F12000")
         api.gcode_ok("M104 S0")
         # (the micro-controller minds a klippy that goes away while the
@@ -264,10 +274,17 @@ class Tests(run_filament_test.Tests):
     # It is kept over a restart of klippy
     def test_restart(self):
         api = self.session.api
+        # (what was followed last is written once g-code is at rest)
+        wait_for(lambda: api.query("idle_timeout")['state'] != "Printing",
+                 10., "g-code to come to rest")
+        time.sleep(0.5)
         self.restart_klippy()
         api = self.session.api
+        # (what the test before left: pulled back, less what tightened
+        # the lock)
+        left = FULL_RETRACT - machine_sim.TIGHT_DISTANCE
         got, auto = self.state()
-        check(got is not None and abs(got - FULL_RETRACT) < 0.01 and auto,
+        check(got is not None and abs(got - left) < 0.01 and auto,
               "klippy has the filament %s back (to be pushed forth: %s)"
               " after a restart" % (got, auto))
         # What is told by hand: a filament that was loaded, or one that
@@ -275,9 +292,8 @@ class Tests(run_filament_test.Tests):
         api.gcode_ok("SET_INDX_RETRACTED TOOL=0 UNKNOWN=1")
         check(self.state() == (None, False), "after UNKNOWN=1: %s"
               % (self.state(),))
-        api.gcode_ok("SET_INDX_RETRACTED TOOL=0 DISTANCE=%.0f"
-                     % (FULL_RETRACT,))
-        self.check_state(FULL_RETRACT, True, "after SET_INDX_RETRACTED")
+        api.gcode_ok("SET_INDX_RETRACTED TOOL=0 DISTANCE=%.1f" % (left,))
+        self.check_state(left, True, "after SET_INDX_RETRACTED")
         # A flexible filament is not pulled back by the printer: it
         # might get tangled in the extruder
         api.gcode_ok("SET_FILAMENT TYPE=FLEX TOOL=0")
