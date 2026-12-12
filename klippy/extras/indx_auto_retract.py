@@ -227,12 +227,17 @@ class IndxAutoRetract:
         endtime = self.reactor.monotonic() + TEMP_TIMEOUT
         while not self.printer.is_shutdown():
             now = self.reactor.monotonic()
-            temp = heater.get_temp(now)[0]
+            temp, heater_target = heater.get_temp(now)
             if cooling:
                 if temp <= target + TEMP_TOLERANCE:
                     return
             elif temp >= target:
                 return
+            elif not heater_target:
+                # (a lost nozzle, for one - and this wait holds up what
+                # has to be done about it)
+                raise self._error("The heater of the INDX head was turned"
+                                  " off while the nozzle was heated")
             elif temp < target - TEMP_WINDOW:
                 near_since = None
             elif near_since is None:
@@ -256,6 +261,13 @@ class IndxAutoRetract:
         self._wait_temp(temp)
         return target
 
+    def _restore_temp(self, target):
+        if self.printer.is_shutdown():
+            return
+        heater = self.changer.heater
+        if heater.get_temp(self.reactor.monotonic())[1]:
+            # (a heater that was turned off meanwhile stays off)
+            self._set_temp(target)
     # Pull the filament of the tool in the head back, as after a print
     # (AutoRetract::maybe_retract_from_nozzle)
     def retract_from_nozzle(self, park=True):
@@ -291,8 +303,7 @@ class IndxAutoRetract:
                 self._move(step, speed)
             self._set(tool, FULL_RETRACT, True)
         finally:
-            if not self.printer.is_shutdown():
-                self._set_temp(target)
+            self._restore_temp(target)
         if parked:
             cleaner._leave()
     # Before the bed is probed (prepare_for_nozzle_cleaning,
@@ -316,8 +327,7 @@ class IndxAutoRetract:
             self._move(-(FULL_RETRACT - dist), RETRACT_SPEED)
             self._set(tool, FULL_RETRACT, True)
         finally:
-            if not self.printer.is_shutdown():
-                self._set_temp(target)
+            self._restore_temp(target)
         if target:
             # Back to where it was, with the print fan to speed it up
             fan = self.printer.lookup_object('fan', None)

@@ -10,7 +10,7 @@
 #   run_auto_retract_test.py --mcu out/klipper.elf --gpio-sim gpio_sim.so
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import os, sys, time
+import os, sys, threading, time
 
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TEST_DIR)
@@ -256,9 +256,26 @@ class Tests(run_filament_test.Tests):
               "a flexible filament: targets %s, the extruder went %.2fmm"
               % (targets, self.e_position() - e))
         api.gcode_ok("SET_FILAMENT TYPE=%s TOOL=0" % (FILAMENT,))
-        api.gcode_ok("SET_INDX_RETRACTED TOOL=0 DISTANCE=%.0f"
-                     % (FULL_RETRACT,))
         self.check_clean()
+        # A nozzle that is lost while it is heated for a retraction: the
+        # tool changer turns the heater off, and the wait for it ends -
+        # it would hold up what is to be done about the nozzle
+        result = []
+        thread = threading.Thread(
+            target=lambda: result.append(
+                api.gcode("INDX_RETRACT_FOR_PROBING", 120.)), daemon=True)
+        thread.start()
+        wait_for(lambda: self.sim.target == int(PRINT_TEMP), 10.,
+                 "the nozzle to be heated")
+        self.machine.remove_nozzle()
+        thread.join(40.)
+        check(not thread.is_alive() and result and result[0] is not None
+              and "turned off" in result[0],
+              "INDX_RETRACT_FOR_PROBING with a nozzle that was lost: %s"
+              % (result,))
+        wait_for(lambda: self.changer()['tool'] == -1, 5., "the tool state")
+        check(self.sim.target == 0, "the heater has a target of %s after"
+              " the nozzle was lost" % (self.sim.target,))
     def get_tests(self):
         return [self.test_startup, self.test_purge, self.test_deretract,
                 self.test_probing, self.test_end, self.test_restart]
