@@ -649,6 +649,8 @@ class IndxHead:
                 " stock printer firmware)")
         salt = os.urandom(4)
         fingerprint = puppybus.read_fingerprint(self.printer, bus, addr, salt)
+        logging.info("%s: fingerprint of the firmware of the head %s for"
+                     " salt %s", self.name, fingerprint.hex(), salt.hex())
         body = self._bl_command(puppybus.BL_START_APPLICATION,
                                 salt + fingerprint, read_timeout=100000)
         if not body or body[0] != 1:

@@ -254,6 +254,10 @@ class StockExtension:
         salt = os.urandom(4)
         fingerprint = puppybus.read_fingerprint(
             self.printer, self.bus, self.bootloader_address, salt)
+        # (which firmware the board has can be told by this: it is the
+        # SHA-256 of the salt and the firmware)
+        logging.info("%s: fingerprint of the firmware of the board %s for"
+                     " salt %s", self.name, fingerprint.hex(), salt.hex())
         body = self._bl_command(puppybus.BL_START_APPLICATION,
                                 salt + fingerprint, read_timeout=100000)
         if not body or body[0] != 1:
