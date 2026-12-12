@@ -905,6 +905,8 @@ class IndxHead:
     # stock_tool_offset_sensor.py), which calls this for as long as it
     # does.  None: no such request any more.  Returns False if the
     # micro-controller has no such thing.
+    def has_aux_final(self):
+        return self.aux_final_cmd is not None
     def set_aux_final(self, frame, timeout=0.,
                       response_time=AUX_RESPONSE_TIME):
         if self.aux_final_cmd is None:
