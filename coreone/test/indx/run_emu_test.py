@@ -599,6 +599,8 @@ class XBuddyTests:
             host.run(0.047 + 0.003 * (i % 7))
             host.send(request(bridge, 10 + i))
             result, data, clocks = answer(10 + i)
+            # (the host is there, and takes the samples)
+            host.send(final(off, 0.15))
             on_bus = [r for r in bus.responses if r[2][:2] == bridge[:2]][-1]
             check(result == 0 and data == on_bus[2] and len(data) == 249
                   , "Read %d of the queue: result %d, %d bytes for the host"
@@ -654,13 +656,24 @@ class XBuddyTests:
         check(len(quiet) == 2 * reads and min(quiet) >= 0.0003
               , "%d pauses around the board's frames, the shortest %.0fus"
               % (len(quiet), min(quiet) * 1e6))
-        # The host stops asking: the firmware stops the sensor, once,
-        # before the queue of the board overflows
-        host.run(0.1)
+        # The host no longer renews the final request: the firmware
+        # stops the sensor, once, before the queue of the board
+        # overflows.  What else the host asks the board does not put
+        # that off.
+        status = head_sim.add_crc(struct.pack(
+            ">BBHH", board, 0x04, extension_sim.STATUS_ADDRESS
+            , extension_sim.STATUS_REGS))
+        for i in range(2):
+            host.send(request(status, 30 + i))
+            check(answer(30 + i)[0] == 0, "The status of the board")
+            host.run(0.045)
         check(len(ext.sim.sensor_config_log) == 1 and not sent(off)
               , "The final request came early: %s"
               % (ext.sim.sensor_config_log,))
-        host.run(0.1)
+        for i in range(2):
+            host.send(request(status, 32 + i))
+            check(answer(32 + i)[0] == 0, "The status of the board")
+            host.run(0.045)
         check(ext.sim.sensor_config_log == [(False, True), (False, False)]
               and len(sent(off)) == 1
               , "The final request: %s, %d on the bus"
@@ -692,7 +705,7 @@ class XBuddyTests:
         writes = [i for i, f in enumerate(after)
                   if f[0] == head_sim.APP_ADDRESS and f[1] == 0x10]
         check(sim.target == 0 and len(sent(off)) == 2 and writes
-              and after.index(off) == writes[0] + 1
+              and off in after and after.index(off) == writes[0] + 1
               and ext.sim.sensor_channels == (False, False)
               , "After the shutdown: target %d, %d final requests, %s"
               % (sim.target, len(sent(off))

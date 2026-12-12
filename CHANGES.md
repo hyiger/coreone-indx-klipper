@@ -1570,7 +1570,7 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   followed an answer of the extension board at once went unanswered (`bus_timeouts`), and
   Modbus asks for 3.5 characters of silence between two frames. New command
   `indx_head_aux_final`: a request that the micro-controller makes by itself when the host has
-  made none for a given time, and when it shuts down (there right after the write that turns
+  not repeated that command for a given time, and when it shuts down (there right after the write that turns
   the heater of the head off) - the extension board halts when nobody takes the sensor's
   samples out of its queue, so the request that stops the sensor is left with the
   micro-controller. `klippy/extras/indx_head.py`: `aux_request()` puts the pieces together

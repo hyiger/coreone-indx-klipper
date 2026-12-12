@@ -22,7 +22,7 @@
 // polled, the host hands what it wants to ask another device to the
 // code here ("aux" requests), which sends it between two requests to
 // the head.  One such request can be left here, to be sent when the
-// host stops making its own (the "final" request).
+// host is gone (the "final" request).
 
 #include <string.h> // memcpy
 #include "basecmd.h" // oid_alloc
@@ -130,7 +130,7 @@ struct indx_head {
     uint32_t aux_ticks, aux_clock, aux_report_time;
     uint8_t aux[AUX_REQ_MAX];
     uint8_t aux_rx[AUX_RESP_MAX];
-    // The request that is sent when the host makes none for too long
+    // The request that is sent when the host does not renew it in time
     // (final_due: how often it is still tried)
     uint8_t final_len, final_due, final_armed;
     uint32_t final_ticks, final_timeout, final_deadline;
@@ -519,8 +519,8 @@ indx_head_aux_report(struct indx_head *ih, uint8_t oid, uint32_t now)
           , oid, ih->aux_id, ih->aux_result, left, &ih->aux_rx[pos]);
 }
 
-// The host makes no requests any more (or the mcu shuts down): the final
-// request is due
+// The host did not renew the final request (or the mcu shuts down): it
+// is due
 static void
 indx_head_final_due(struct indx_head *ih)
 {
@@ -795,11 +795,6 @@ command_indx_head_aux_request(uint32_t *args)
     ih->aux_id = id;
     ih->aux_ticks = args[2];
     ih->aux_state = AS_PENDING;
-    if (ih->final_len) {
-        // The host is there
-        ih->final_armed = 1;
-        ih->final_deadline = timer_read_time() + ih->final_timeout;
-    }
 }
 DECL_COMMAND(command_indx_head_aux_request
              , "indx_head_aux_request oid=%c id=%c response_ticks=%u"
@@ -807,15 +802,15 @@ DECL_COMMAND(command_indx_head_aux_request
 DECL_CONSTANT("INDX_HEAD_AUX_MAX", AUX_RESP_MAX);
 
 // A request to another device that is sent without the host: when the
-// host has made no request (indx_head_aux_request) for "timeout_ticks",
-// and when the mcu shuts down.  It is for what only the requests of the
-// host keep in check - the extension board halts when the samples of the
-// tool offset sensor are not taken from it in time, so the request that
-// stops those samples is left here.  It is tried until the device
-// answers it (AUX_FINAL_TRIES times at most) and nothing is reported of
-// it.  The time starts with this command and with every request of the
-// host, also with one that follows the final request.  No data: there
-// is no such request any more.
+// host has not repeated this command for "timeout_ticks", and when the
+// mcu shuts down.  It is for what only the host keeps in check - the
+// extension board halts when the samples of the tool offset sensor are
+// not taken from it in time, so the request that stops those samples is
+// left here, and the host repeats the command as long as it takes them.
+// (Other requests of the host do not count: what else it asks the
+// board says nothing about the samples.)  The request is tried until
+// the device answers it (AUX_FINAL_TRIES times at most) and nothing is
+// reported of it.  No data: there is no such request any more.
 void
 command_indx_head_aux_final(uint32_t *args)
 {
