@@ -1190,7 +1190,8 @@ xBuddy needs the firmware of this revision; **simulated and emulated only**):
   `FIRMWARE_RESTART` starts the board anew.
 - A read of the queue is an exchange of a dozen milliseconds on the bus of the head, in which
   the head is not asked for the samples of its load cell. The sensor does not stream during a
-  probing move: one that starts stops the stream (and the measurement fails).
+  probing move: one that starts stops the stream (and the measurement fails), and while it
+  lasts the queue is not read even for a sensor that has not confirmed its stop.
 - **The samples carry no time.** The sensor sends a frame when it is full (28 samples, 92 ms), so
   all samples of a read were taken before it, and the last of them just before it if their frame
   had only just arrived. Over the reads of a stream that gives the time between two samples by

@@ -146,6 +146,12 @@ class StockToolOffsetSensor:
         # (the micro-controller stops the stream)
         self.is_shutdown = True
         self.started = self.stopping = False
+    # A probing move has the bus for the head.  A stream ends here, and
+    # a sensor that does not confirm that it stopped is left alone until
+    # the move is over (stock_extension.py counts the moves): if it
+    # does stream on, the board may halt in a long move - the price of a
+    # probe that is not disturbed.  The move is not refused: others
+    # have prepared for it by the time this is asked.
     def _handle_homing_move_begin(self, hmove):
         if self.started:
             self._abort("a probing move began while it streamed")
@@ -242,9 +248,13 @@ class StockToolOffsetSensor:
         return self.reactor.NEVER
     def _read_event(self, eventtime):
         if self.stopping:
-            self.extension.read_bridge()
-            if self.stopping:
-                self._finish_stop(1)
+            # (not during a probing move: every exchange with the board
+            # keeps the samples of the load cell waiting, and the probe
+            # comes first - see _handle_homing_move_begin)
+            if not self.extension.hold:
+                self.extension.read_bridge()
+                if self.stopping and not self.extension.hold:
+                    self._finish_stop(1)
             return self._idle_read(eventtime)
         if not self.started:
             return self.reactor.NEVER

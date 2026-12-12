@@ -304,6 +304,10 @@ class Tests(run_tool_offset_test.Tests):
         check(ext.sensor_next is None and not ext.halted and not ext.bridge,
               "after the start: board halted: %s, %d messages left"
               % (ext.halted, len(ext.bridge)))
+        # (klippy is a new one: its machine is not homed)
+        api = self.session.api
+        self.home()
+        self.home_z()
         # A restart of klippy with a sensor that could not be told to
         # stop: it is told once more as klippy goes, and klippy takes the
         # samples again as soon as it is back - until the sensor answers
@@ -320,6 +324,29 @@ class Tests(run_tool_offset_test.Tests):
         thread.join()
         check(self.sensor_status()['stopping'], "status %s"
               % (self.sensor_status(),))
+        # A probing move meanwhile has the bus for the head: the queue
+        # is not read while it lasts
+        api.gcode_ok("G1 X100 Y100 Z5 F6000")
+        api.gcode_ok("M400")
+        reads = ext.bridge_reads
+        time.sleep(1.)
+        idle_reads = ext.bridge_reads - reads
+        reads = ext.bridge_reads
+        start = time.monotonic()
+        err, out = self.run_probing(lambda: self.run_script("PROBE"))
+        duration = time.monotonic() - start
+        probe_reads = ext.bridge_reads - reads
+        # (the nozzle is on its way to the bed for two and a half of
+        # those seconds)
+        check(err is None and idle_reads >= 10 and duration > 2.5
+              and probe_reads <= idle_reads * (duration - 2.),
+              "probing while the sensor does not stop: %s; %d reads of the"
+              " queue in the %.1fs of the probe, %d in a second before"
+              % (err, probe_reads, duration, idle_reads))
+        api.gcode_ok("G1 Z5 F600")
+        check(self.sensor_status()['stopping'] and not ext.halted,
+              "after the probe: status %s, board halted: %s"
+              % (self.sensor_status(), ext.halted))
         self.take_log()
         self.session.firmware_restart()
         self.session.wait_state("ready")
