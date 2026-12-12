@@ -1489,6 +1489,21 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   the sensor may come before `[stock_extension]` in the configuration (the test has it there
   once; without that it ends with "Unknown temperature sensor"). — 2026-12-11
 
+- **INDX: after a print - "Home all" with an empty head, and a bed that goes down (config and
+  slicer profile, NO reflash; both asked for at the first printer after its first print).** A
+  print ends with its tool parked, and a home of all axes was then refused at its Z ("There is
+  no nozzle in the INDX head"). The `[homing_override]` of `coreone/docs/INDX.md` now picks
+  tool 0 once X and Y are homed when the head is empty (`T0 S1 L0 D0`, after the made-up Z is
+  taken back: the tool change does not move a Z that is not known), as Prusa's firmware picks a
+  tool before it homes Z; a head with a nozzle homes with it, `G28 X Y` picks nothing, and a
+  `PROBE` with an empty head is refused as before. Run on the printer on 2026-12-11.
+  `run_bed_test.py` has that home: tool 0 is picked without the bed moving up, and Z homes with
+  it. The end g-code of `coreone/slicer` lowers the bed by 50 mm after the park
+  (`klipper_end.gcode`; Prusa's profile for the Core One without INDX has the move, its INDX
+  profile not), `print_two_tools.gcode` is sliced again and `run_print_test.py` checks where
+  the bed ends up. The section on Z homing of `INDX.md` says what was run on the first printer.
+  — 2026-12-11
+
 - **INDX: filament in the simulated machine (tests only).** `machine_sim.py` has filament in a
   nozzle: it flows only from a hot one, what comes out is in the waste bin, on the print or
   spilled, a hot nozzle oozes unless the filament is pulled back, a blob stays on the nozzle

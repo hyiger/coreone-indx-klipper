@@ -10,7 +10,7 @@
 #   run_bed_test.py --mcu out/klipper.elf --gpio-sim gpio_sim.so
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import os, sys, time
+import os, sys, threading, time
 
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TEST_DIR)
@@ -63,7 +63,9 @@ horizontal_move_z: 1.5
 # the bed feels nothing when the bed goes on up.  Z is not known then,
 # so it is taken for homed while it is raised, and is not homed after
 # that unless this home made it so.  Z homes at a place where there is
-# a bed, as Prusa's firmware has it.
+# a bed, as Prusa's firmware has it - and with a nozzle: an empty head
+# picks tool 0 first, as that firmware picks a tool before it homes Z
+# (the tool change is not to move a Z that is not known).
 OLD_HOME = """    G90
     G28 Y
     G1 Y203 F6000
@@ -87,6 +89,12 @@ NEW_HOME = """    {%% set z_homed = 'z' in printer.toolhead.homed_axes %%}
     G28 X
     G1 X4 F6000
     {%% if z_asked %%}
+    {%% if printer.indx_toolchanger.tool < 0 and printer.indx_head.nozzle_present != 'present' %%}
+    {%% if not z_homed %%}
+    SET_KINEMATIC_POSITION CLEAR_HOMED=z
+    {%% endif %%}
+    T0 S1 L0 D0
+    {%% endif %%}
     G1 X%(x).0f Y%(y).0f F12000
     G28 Z
     G1 Z%(hop).0f F600
@@ -152,24 +160,58 @@ class Tests(run_tool_offset_test.Tests):
         check(self.machine.head_nozzle is None, "the head is not empty")
         self.check_clean()
     # A head without a nozzle has nothing to feel the bed with: the bed
-    # would go on up into the head.  Nothing is probed with it.
+    # would go on up into the head.  Nothing is probed with it, and a
+    # home of all axes picks a tool for its Z.
     def test_empty_head(self):
         api, machine = self.session.api, self.machine
-        start = machine.z_position()
-        err = api.gcode("G28", 180.)
-        check(err is not None and "no nozzle" in err,
-              "Z homed with an empty head: %s" % (err,))
-        check(machine.z_position() >= start - 0.001,
-              "the bed went up by %.3fmm for an empty head"
-              % (start - machine.z_position(),))
-        check('z' not in self.homed_axes(),
-              "Z counts as homed after a home that was refused (%s)"
-              % (self.homed_axes(),))
-        # X and Y alone home, and leave Z as it was: not homed
+        # X and Y alone home, pick nothing and leave Z as it was: not
+        # homed
         api.gcode_ok("G28 X Y", 60.)
         check(self.homed_axes() == "xy", "homed axes '%s' after a home of X"
               " and Y" % (self.homed_axes(),))
+        check(machine.head_nozzle is None, "a home of X and Y picked"
+              " nozzle %s" % (machine.head_nozzle,))
         self.gcode_error("G1 Z1", "Must home")
+        # A probe by itself is refused before the bed moves
+        api.gcode_ok("SET_KINEMATIC_POSITION Z=5 SET_HOMED=z")
+        start = machine.z_position()
+        err = api.gcode("PROBE", 60.)
+        check(err is not None and "no nozzle" in err,
+              "a probe with an empty head: %s" % (err,))
+        check(machine.z_position() >= start - 0.001,
+              "the bed went up by %.3fmm for an empty head"
+              % (start - machine.z_position(),))
+        api.gcode_ok("SET_KINEMATIC_POSITION CLEAR_HOMED=z")
+        api.gcode_ok("M84")
+        # A home of all axes: tool 0 is picked once X and Y are homed -
+        # without a move of Z, which is not known yet - and Z homes with
+        # its nozzle
+        self.set_true_offsets((0, 1))
+        start = machine.z_position()
+        lowest = [start]
+        stop = threading.Event()
+        def watch():
+            while not stop.wait(0.02):
+                if machine.head_nozzle is None:
+                    lowest[0] = min(lowest[0], machine.z_position())
+        thread = threading.Thread(target=watch, daemon=True)
+        thread.start()
+        try:
+            self.home_all()
+        finally:
+            stop.set()
+            thread.join()
+        check(lowest[0] >= start - 0.001, "the bed went up by %.3fmm before"
+              " the head had a nozzle" % (start - lowest[0],))
+        check(self.homed_axes() == "xyz" and machine.head_nozzle == 0,
+              "after a home with an empty head: homed axes '%s', nozzle %s"
+              " in the head" % (self.homed_axes(), machine.head_nozzle))
+        x, y, height = self.nozzle()
+        check(near((x, y), HOME_POINT, 0.05)
+              and -PROBE_DEPTH < height - Z_HOP < 0.,
+              "the nozzle is at %.3f, %.3f, %.3fmm above the bed after a"
+              " home that picked it" % (x, y, height))
+        self.check_clean()
         self.check_clean()
     def test_home_z(self):
         api, machine = self.session.api, self.machine
