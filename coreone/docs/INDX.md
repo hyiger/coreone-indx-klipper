@@ -1110,6 +1110,12 @@ Then the results are judged together:
 - Nozzles that are more than `max_xy_spread` apart in X or Y (or `max_z_spread` in Z) are not
   believed: all tools are measured again (`pass_retries`), and if it stays that way the
   calibration fails and names the tool that is the furthest off.
+- With `closing_check` (the default for `INDX_TOOL_OFFSET_CALIBRATE`, never for `G427`) the
+  first tool is picked and measured in X and Y once more after the last one. Its two
+  measurements differ by how well a nozzle seats twice and by what moved in between: a machine
+  that warms up, a sensor that is loose, steps that were lost. More than `max_closing_error`
+  apart, and the pass is not believed either. The difference is reported
+  (`Tool 0 once more: ...`) and is `closing` in `last_result`; nothing is corrected by it.
 - What all nozzles have in common is put down to the sensor: if their average is more than
   `sensor_position_update` away from zero, the position of the sensor is corrected
   (`calibrated_sensor_position`, kept by `SAVE_CONFIG`) and the offsets are reduced by it. An
@@ -1259,6 +1265,8 @@ xBuddy needs the firmware of this revision; **simulated and emulated only**):
 #sensor_position_error: 3.0
 #tool_retries: 1            # measure a tool again that could not be measured
 #pass_retries: 1            # measure all tools again if they do not agree
+#closing_check: True        # INDX_TOOL_OFFSET_CALIBRATE: the first tool once more at the end
+#max_closing_error: 0.1     # how far that may be from its first measurement
 #speed: 100
 #z_speed: 10
 ```
@@ -1268,8 +1276,10 @@ be able to go a little below zero for the probe on the sensor (`position_min` of
 
 ### Commands
 
-- `INDX_TOOL_OFFSET_CALIBRATE [TOOLS=<n>,<n>,...] [XY=0|1] [Z=0|1] [CLEAN=0|1] [SAMPLES=<n>]
-  [JITTER=<mm>] [DUMP=1]` — measure the tools (default: every tool with a calibrated dock).
+- `INDX_TOOL_OFFSET_CALIBRATE [TOOLS=<n>,<n>,...] [XY=0|1] [Z=0|1] [CLEAN=0|1] [CLOSE=0|1]
+  [SAMPLES=<n>] [JITTER=<mm>] [DUMP=1]` — measure the tools (default: every tool with a
+  calibrated dock). `CLOSE=0` leaves out the closing measurement of the first tool (one tool
+  change and one measurement less).
   **`XY=0` measures Z alone, on the bed, without the tool offset sensor** — what a printer can
   do whose sensor is out of reach; it is the default when the configuration has neither
   `[tool_offset_sensor]` nor `[stock_tool_offset_sensor]`, and X and Y stay what they were. Needs Z homed (X
@@ -1282,9 +1292,16 @@ be able to go a little below zero for the probe on the sensor (`position_min` of
   `/tmp/tool_offset_sweep_*.csv`.
 - `G427 [R<mm>] [P<n>]` — the same under the name of Prusa's firmware (`R`: jitter, `P`: probes
   per point).
-- `INDX_TOOL_OFFSET_MEASURE [DUMP=1]` — steps 3 to 5 for the nozzle in the head, as it is: reports
-  where the nozzle is relative to the tool head and changes nothing. With good offsets it reports
-  the offset of the tool.
+- `INDX_TOOL_OFFSET_MEASURE [REPEAT=<n>] [REPICK=0|1] [DUMP=1]` — steps 3 to 5 for the nozzle in
+  the head, as it is: reports where the nozzle is relative to the tool head and changes nothing.
+  With good offsets it reports the offset of the tool. `REPEAT=<n>` measures that often and
+  reports the mean, how far the measurements are apart and their standard deviation (`samples`,
+  `spread` and `deviation` in `last_result`): how well the sensor and the motion repeat with
+  the nozzle as it sits. With `REPICK=1` the tool is parked and picked again before every
+  measurement but the first, which adds how well the nozzle seats — the larger part in the
+  inductive tool alignment of Bondtech's INDX Suite, whose numbers for two pickups of one tool
+  are 0.023mm in X and 0.046mm in Y (5.2 sigma). The tool needs a calibrated dock for that, and
+  a nozzle that is parked with molten filament in it oozes: measure cold.
 - `TOOL_OFFSET_SENSOR_STATUS` — the nodes on the bus, the state and the faults of the sensor, the
   sample stream and the error counters of the CAN port.
 - `STOCK_TOOL_OFFSET_SENSOR_STATUS` — with `[stock_tool_offset_sensor]`: what the extension board

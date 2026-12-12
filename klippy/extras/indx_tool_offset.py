@@ -101,6 +101,13 @@ class IndxToolOffset:
         self.max_z_spread = config.getfloat('max_z_spread', 0.4, above=0.)
         self.tool_retries = config.getint('tool_retries', 1, minval=0)
         self.pass_retries = config.getint('pass_retries', 1, minval=0)
+        # The first tool once more at the end of a calibration (the
+        # inductive tool alignment of Bondtech's INDX Suite measures its
+        # reference tool again the same way, and holds back a result
+        # whose reference moved by more than 0.10mm)
+        self.closing_check = config.getboolean('closing_check', True)
+        self.max_closing_error = config.getfloat('max_closing_error', 0.1,
+                                                 above=0.)
         self.speed = config.getfloat('speed', 100., above=0.)
         self.z_speed = config.getfloat('z_speed', 10., above=0.)
         # State
@@ -463,10 +470,36 @@ class IndxToolOffset:
         x, y = self._measure_xy(seed)
         return x, y, z
 
+    # Pick a tool and measure it with 'measure' (as often as
+    # tool_retries allows). While it is measured the nozzle counts as
+    # being at 'start' relative to the tool head.
+    def _with_tool(self, tool, start, clean, measure):
+        changer = self.changer
+        changer.set_tool_offset(tool, start, save=False)
+        changer._change_tool(tool, xy_return=False)
+        now = self.reactor.monotonic()
+        target = changer.heater.get_temp(now)[1]
+        try:
+            if clean:
+                # What sticks to a nozzle is measured with it
+                self.printer.lookup_object(
+                    'indx_nozzle_cleaner').prepare_for_probing(tool)
+            for attempt in range(1 + self.tool_retries):
+                try:
+                    return measure()
+                except self.printer.command_error as e:
+                    if (attempt >= self.tool_retries
+                        or self.printer.is_shutdown()):
+                        raise self._error("Tool %d: %s" % (tool, str(e)))
+                    self.gcode.respond_info(
+                        "Tool %d: %s\nMeasuring it again." % (tool, str(e)))
+        finally:
+            if not self.printer.is_shutdown():
+                self.printer.lookup_object('heaters').set_temperature(
+                    changer.heater, target)
     # One pass over all tools. Returns the offsets {tool: (x, y, z)}
     # (z is None if it was not measured) or raises an error.
     def _run_pass(self, state):
-        changer = self.changer
         tools = state['tools']
         results = {}
         for step, tool in enumerate(tools):
@@ -475,30 +508,9 @@ class IndxToolOffset:
             start = (0., 0., 0.)
             if not state['measure_xy']:
                 start = tuple(state['previous'][tool][:2]) + (0.,)
-            changer.set_tool_offset(tool, start, save=False)
-            changer._change_tool(tool, xy_return=False)
-            now = self.reactor.monotonic()
-            target = changer.heater.get_temp(now)[1]
-            try:
-                if state['clean']:
-                    # What sticks to a nozzle is measured with it
-                    self.printer.lookup_object(
-                        'indx_nozzle_cleaner').prepare_for_probing(tool)
-                for attempt in range(1 + self.tool_retries):
-                    try:
-                        results[tool] = self._measure_tool(tool, step, state)
-                        break
-                    except self.printer.command_error as e:
-                        if (attempt >= self.tool_retries
-                            or self.printer.is_shutdown()):
-                            raise self._error("Tool %d: %s" % (tool, str(e)))
-                        self.gcode.respond_info(
-                            "Tool %d: %s\nMeasuring it again." % (tool,
-                                                                  str(e)))
-            finally:
-                if not self.printer.is_shutdown():
-                    self.printer.lookup_object('heaters').set_temperature(
-                        changer.heater, target)
+            results[tool] = self._with_tool(
+                tool, start, state['clean'],
+                lambda: self._measure_tool(tool, step, state))
             if state['measure_xy']:
                 self.gcode.respond_info(
                     "Tool %d: x=%.3f y=%.3f%s" % (
@@ -509,6 +521,29 @@ class IndxToolOffset:
                 self.gcode.respond_info("Tool %d: z=%.3f"
                                         % (tool, results[tool][2]))
         return results
+    # The first tool once more, picked anew after the last one. Its two
+    # measurements differ by how well a nozzle seats twice, and by what
+    # moved in between: a machine that warms up, a sensor that is loose,
+    # steps that were lost. Returns None if it is fine, else what is
+    # wrong.
+    def _check_closing(self, results, state):
+        tool = state['tools'][0]
+        def measure():
+            self._reach_probing_temp()
+            return self._measure_xy(state['previous'][tool][:2])
+        x, y = self._with_tool(tool, (0., 0., 0.), state['clean'], measure)
+        error = (x - results[tool][0], y - results[tool][1])
+        state['closing'] = error
+        self.gcode.respond_info(
+            "Tool %d once more: x=%.3f y=%.3f (%.3f, %.3fmm from its first"
+            " measurement)" % ((tool, x, y) + error))
+        if max([abs(e) for e in error]) <= self.max_closing_error:
+            return None
+        return ("Tool %d is %.2f, %.2fmm from where it was measured at the"
+                " start (at most %.2fmm). The machine or the tool offset"
+                " sensor moved during the calibration, or the nozzle does"
+                " not seat the same way twice."
+                % ((tool,) + error + (self.max_closing_error,)))
     # Check what a pass found. Returns None if it is fine, else what
     # is wrong with it.
     def _check_pass(self, results, measure_z, measure_xy=True):
@@ -575,7 +610,7 @@ class IndxToolOffset:
                 continue
             changer.set_tool_offset(tool, (x - shift[0], y - shift[1], z))
     def _calibrate(self, tools, measure_z, jitter, samples, clean=None,
-                   measure_xy=True):
+                   measure_xy=True, closing=False):
         changer = self.changer
         if self.running:
             raise self._error("A tool offset calibration is running")
@@ -604,15 +639,19 @@ class IndxToolOffset:
             self.sensor.wait_ready()
         if len(tools) < 2:
             measure_z = False
+        closing = closing and measure_xy and len(tools) >= 2
         state = {'tools': tools, 'measure_z': measure_z, 'jitter': jitter,
                  'samples': samples, 'previous': list(changer.offsets),
-                 'clean': bool(clean), 'measure_xy': measure_xy}
+                 'clean': bool(clean), 'measure_xy': measure_xy,
+                 'closing': None}
         original_tool = changer.tool
         self.running = True
         try:
             for attempt in range(1 + self.pass_retries):
                 results = self._run_pass(state)
                 problem = self._check_pass(results, measure_z, measure_xy)
+                if problem is None and closing:
+                    problem = self._check_closing(results, state)
                 if problem is None:
                     break
                 if attempt >= self.pass_retries:
@@ -634,6 +673,8 @@ class IndxToolOffset:
             'tools': list(tools),
             'offsets': [list(changer.offsets[t]) for t in tools],
             'sensor_position': list(self.sensor_position)}
+        if state['closing'] is not None:
+            self.last_result['closing'] = list(state['closing'])
         changer._change_tool(original_tool, xy_return=False)
         lines = ["Tool offsets:"]
         for tool in tools:
@@ -685,8 +726,11 @@ class IndxToolOffset:
         # X and Y take the sensor; Z alone is measured without it
         measure_xy = bool(gcmd.get_int('XY', int(self.sensor is not None),
                                        minval=0, maxval=1))
+        closing = bool(gcmd.get_int('CLOSE', int(self.closing_check),
+                                    minval=0, maxval=1))
         self._set_dump(gcmd)
-        self._calibrate(tools, measure_z, jitter, samples, clean, measure_xy)
+        self._calibrate(tools, measure_z, jitter, samples, clean, measure_xy,
+                        closing)
     cmd_G427_help = "Measure the nozzle offsets of the INDX tools"
     def cmd_G427(self, gcmd):
         # As in Prusa's firmware: R - move each Z probe by up to this
@@ -710,18 +754,52 @@ class IndxToolOffset:
         homed_axes = changer._homed_axes()
         if [a for a in "xyz" if a not in homed_axes]:
             raise gcmd.error("Must home first")
+        # Several measurements say how well one repeats: of the nozzle
+        # as it sits (the sensor and the motion), or with REPICK=1 each
+        # after the tool was parked and picked again (the seat as well)
+        repeat = gcmd.get_int('REPEAT', 1, minval=1, maxval=50)
+        repick = bool(gcmd.get_int('REPICK', 0, minval=0, maxval=1))
+        tool = changer.get_held_tool()[1]
+        if repick and repeat > 1:
+            if tool is None:
+                raise gcmd.error("It is not known which nozzle is in the"
+                                 " INDX head")
+            changer._get_dock(tool)
         self._set_dump(gcmd)
         self.toolhead.wait_moves()
         self.running = True
+        samples = []
         try:
-            x, y = self._measure_xy()
+            for i in range(repeat):
+                if repick and i:
+                    changer._change_tool(None, xy_return=False)
+                    changer._change_tool(tool, xy_return=False)
+                samples.append(self._measure_xy())
+                if repeat > 1:
+                    gcmd.respond_info("measurement %d of %d: x=%.3f y=%.3f"
+                                      % ((i + 1, repeat) + samples[-1]))
         finally:
             self.running = False
+        mean = [sum([s[axis] for s in samples]) / repeat for axis in range(2)]
         offset = changer.applied_offset
-        gcmd.respond_info(
-            "The nozzle is at x=%.3f y=%.3f relative to the tool head (its"
-            " tool offset is x=%.3f y=%.3f)" % (x, y, offset[0], offset[1]))
-        self.last_result = {'measured': [x, y]}
+        msg = ("The nozzle is at x=%.3f y=%.3f relative to the tool head (its"
+               " tool offset is x=%.3f y=%.3f)"
+               % (mean[0], mean[1], offset[0], offset[1]))
+        self.last_result = {'measured': mean}
+        if repeat > 1:
+            spread = [max([s[axis] for s in samples])
+                      - min([s[axis] for s in samples]) for axis in range(2)]
+            deviation = [math.sqrt(sum([(s[axis] - mean[axis])**2
+                                        for s in samples]) / (repeat - 1))
+                         for axis in range(2)]
+            msg += ("\n%d measurements%s: %.3f, %.3fmm apart (standard"
+                    " deviation %.3f, %.3fmm)"
+                    % (repeat, ", each after a new pickup" if repick else "",
+                       spread[0], spread[1], deviation[0], deviation[1]))
+            self.last_result.update({
+                'samples': [list(s) for s in samples], 'spread': spread,
+                'deviation': deviation, 'repick': repick})
+        gcmd.respond_info(msg)
 
     def get_status(self, eventtime):
         return {'running': self.running,

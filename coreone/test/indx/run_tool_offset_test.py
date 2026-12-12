@@ -852,11 +852,166 @@ class Tests(run_toolchanger_test.Tests):
         self.wait_sensor("ready")
         self.check_clean()
 
+    def cool_nozzle(self):
+        api = self.session.api
+        api.gcode_ok("M104 S0")
+        wait_for(lambda: api.query("extruder")['temperature'] < 60., 300.,
+                 "a nozzle that is cool enough for the sensor")
+    # Several measurements of the nozzle in the head, and how far they
+    # are apart
+    def test_repeat(self):
+        api, machine = self.session.api, self.machine
+        api.gcode_ok("T1", 60.)
+        self.cool_nozzle()
+        expected = self.expected_measured(
+            1, self.offset_status()['sensor_position'])
+        err, out = self.run_probing(lambda: self.run_script(
+            "INDX_TOOL_OFFSET_MEASURE REPEAT=3", 300.))
+        check(err is None, "measuring three times failed: %s" % (err,))
+        result = self.offset_status()['last_result']
+        measured = self.parse_measured(out)
+        check("3 measurements:" in out and "measurement 3 of 3" in out
+              and len(result['samples']) == 3 and not result['repick'],
+              "three measurements: %s\n%s" % (result, out))
+        self.note_error("nozzle from sensor", measured, expected)
+        check(run_toolchanger_test.near(measured, expected, XY_TOLERANCE)
+              and max(result['spread']) < XY_TOLERANCE
+              and max(result['deviation']) <= max(result['spread']),
+              "measured %.3f, %.3f (%s) - the nozzle is at %.3f, %.3f"
+              % (measured + (result,) + tuple(expected)))
+        # Each after a new pickup: a nozzle that seats 0.2mm further
+        # along X the second time
+        good = list(machine.nozzle_offsets)
+        changes = self.changer()['last_change']['id']
+        done, ended = threading.Event(), threading.Event()
+        def reseat():
+            if self.wait_while_running(lambda: machine.head_nozzle is None,
+                                       ended):
+                machine.nozzle_offsets[1] = (good[1][0] + 0.2,) + good[1][1:]
+                done.set()
+        def measure():
+            done.clear()
+            ended.clear()
+            thread = threading.Thread(target=reseat)
+            thread.start()
+            try:
+                return self.run_script(
+                    "INDX_TOOL_OFFSET_MEASURE REPEAT=2 REPICK=1", 300.)
+            finally:
+                ended.set()
+                thread.join()
+                machine.nozzle_offsets[1] = good[1]
+        err, out = self.run_probing(measure)
+        check(err is None and done.is_set(),
+              "measuring after a new pickup failed: %s\n%s" % (err, out))
+        result = self.offset_status()['last_result']
+        status = self.changer()
+        check("each after a new pickup" in out and result['repick']
+              and abs(result['spread'][0] - 0.2) < XY_TOLERANCE
+              and result['spread'][1] < XY_TOLERANCE,
+              "after a new pickup: %s\n%s" % (result, out))
+        check(status['tool'] == 1 and status['last_change']['id'] == changes + 2,
+              "tool %s after %d tool changes"
+              % (status['tool'], status['last_change']['id'] - changes))
+        self.check_clean()
+
+    # The first tool is measured once more after the last one
+    def test_closing(self):
+        api, machine = self.session.api, self.machine
+        api.gcode_ok("T0", 60.)
+        self.cool_nozzle()
+        err, out = self.run_probing(lambda: self.run_script(
+            "INDX_TOOL_OFFSET_CALIBRATE TOOLS=0,1,2 Z=0 CLEAN=0", 600.))
+        check(err is None, "calibration failed: %s\n%s" % (err, out))
+        closing = self.offset_status()['last_result'].get('closing')
+        check("Tool 0 once more" in out and closing is not None
+              and max([abs(c) for c in closing]) < XY_TOLERANCE,
+              "closing measurement %s in: %s" % (closing, out))
+        self.check_offsets()
+        # Not with CLOSE=0, and not for G427 (which is Prusa's)
+        for script in ("INDX_TOOL_OFFSET_CALIBRATE TOOLS=0,1 Z=0 CLEAN=0"
+                       " CLOSE=0", "G427"):
+            err, out = self.run_probing(lambda: self.run_script(script, 600.))
+            check(err is None and "once more" not in out
+                  and 'closing' not in self.offset_status()['last_result'],
+                  "%s: %s\n%s" % (script, err, out))
+        # A first tool that is somewhere else at the end (as if the
+        # machine had moved under all of them): nothing is kept of that
+        # pass, and all tools are measured again
+        good = list(machine.nozzle_offsets)
+        done, ended = threading.Event(), threading.Event()
+        def calibrate():
+            api.gcode_ok("T0", 60.)
+            done.clear()
+            ended.clear()
+            pos = api.output_pos()
+            def move():
+                if self.wait_while_running(
+                        lambda: "Tool 2: x=" in api.output_since(pos), ended):
+                    machine.nozzle_offsets[0] = (
+                        (good[0][0], good[0][1] + 0.2) + good[0][2:])
+                    done.set()
+            thread = threading.Thread(target=move)
+            thread.start()
+            try:
+                return self.run_script(
+                    "INDX_TOOL_OFFSET_CALIBRATE TOOLS=0,1,2 Z=0 CLEAN=0",
+                    900.)
+            finally:
+                ended.set()
+                thread.join()
+        err, out = self.run_probing(calibrate)
+        check(err is None and done.is_set(),
+              "calibration failed: %s\n%s" % (err, out))
+        closing = self.offset_status()['last_result'].get('closing')
+        check("from where it was measured at the start" in out
+              and "Measuring all tools again" in out
+              and max([abs(c) for c in closing]) < XY_TOLERANCE,
+              "closing measurement %s in: %s" % (closing, out))
+        # (the nozzle of tool 0 stays where it was moved to)
+        self.check_offsets()
+        # If it stays that way, the calibration fails and the offsets
+        # are what they were
+        before = self.changer()['offsets']
+        def calibrate_moving():
+            api.gcode_ok("T0", 60.)
+            ended.clear()
+            pos = api.output_pos()
+            def move():
+                seen = 0
+                while not ended.is_set():
+                    count = api.output_since(pos).count("Tool 2: x=")
+                    if count > seen:
+                        seen = count
+                        y = machine.nozzle_offsets[0][1] + 0.2
+                        machine.nozzle_offsets[0] = (
+                            (good[0][0], y) + good[0][2:])
+                    time.sleep(0.05)
+            thread = threading.Thread(target=move)
+            thread.start()
+            try:
+                return self.run_script(
+                    "INDX_TOOL_OFFSET_CALIBRATE TOOLS=0,1,2 Z=0 CLEAN=0",
+                    900.)
+            finally:
+                ended.set()
+                thread.join()
+        err, out = self.run_probing(calibrate_moving)
+        check(err is not None
+              and "from where it was measured at the start" in err,
+              "a calibration that does not close: %s\n%s" % (err, out))
+        check(self.changer()['offsets'] == before,
+              "offsets went from %s to %s"
+              % (before, self.changer()['offsets']))
+        machine.nozzle_offsets[0] = good[0]
+        self.check_clean()
+
     def get_tests(self):
         return [self.test_sensor, self.test_homing, self.test_telemetry,
                 self.test_measure,
                 self.test_calibrate, self.test_save, self.test_outlier,
-                self.test_cleaned, self.test_failure, self.test_z_only]
+                self.test_cleaned, self.test_failure, self.test_z_only,
+                self.test_repeat, self.test_closing]
     def run(self):
         try:
             return run_toolchanger_test.Tests.run(self)
