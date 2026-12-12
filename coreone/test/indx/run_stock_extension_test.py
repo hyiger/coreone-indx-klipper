@@ -312,10 +312,70 @@ class Tests:
         ext.temperature = 27.
         self.wait_chamber(27.)
 
+    # The board asks for the digest of the firmware of the tool offset
+    # sensor: with the file that the sensor has, the sensor is taken
+    # into use; with another one the board wants the sensor flashed,
+    # which klippy says and leaves at that
+    def test_sensor_digest(self):
+        ext = self.ext
+        self.session.stop()
+        for name, firmware, want in (
+                ("digest", ext.sensor_firmware, (3, 3)),
+                ("baddigest", ext.sensor_firmware[:-1] + b'\x00', (3, 2))):
+            path = os.path.join(self.workdir, name + ".bin")
+            with open(path, "wb") as f:
+                f.write(firmware)
+            ext.power_on()
+            with ext.lock:
+                ext.nodes = {1: (3, 1)}
+                ext.digest_request = (3, 0x9f3c0a71)
+                ext.chunk_request = (0, 0)
+                ext.tool_offset_sensor = (0, 0)
+                writes = ext.digest_writes
+            options = "tool_offset_sensor_firmware: %s" % (path,)
+            self.session = s = self.new_session(name, options, HEAD_SECTIONS)
+            s.start()
+            s.wait_state("ready")
+            check(ext.digest_writes == writes + 1 and ext.nodes[1] == want
+                  and ext.digest_request == (0, 0),
+                  "%s: %d answers to the digest request, sensor %s, request"
+                  " %s" % (name, ext.digest_writes - writes, ext.nodes,
+                           ext.digest_request))
+            check(self.head()["state"] == "ready", "head is not ready")
+            pos = s.api.output_pos()
+            s.api.gcode_ok("STOCK_EXTENSION_STATUS")
+            out = s.api.output_since(pos)
+            if want == (3, 3):
+                check("tool_offset_sensor, ready" in out
+                      and "answered (salt 0x9f3c0a71): the sensor is ready"
+                      in out and "tool offset sensor: no channel on" in out,
+                      "status output after the digest: %s" % (out,))
+                # A restart of klippy: the board runs on, the sensor is
+                # ready, and nothing is asked
+                s.firmware_restart("gcode/restart")
+                s.wait_state("ready")
+                check(ext.digest_writes == writes + 1, "the digest was"
+                      " answered again after a restart")
+            else:
+                check("tool_offset_sensor, flash" in out
+                      and "the sensor is flash" in out
+                      and "asks for the firmware of the tool offset sensor"
+                      in out, "status output after a wrong digest: %s"
+                      % (out,))
+            s.stop()
+        with ext.lock:
+            ext.nodes = {}
+            ext.chunk_request = (0, 0)
+        ext.power_on()
+        self.session = self.new_session("after", "", HEAD_SECTIONS)
+        self.session.start()
+        self.session.wait_state("ready")
+
     def run(self):
         tests = [
             self.test_startup, self.test_status, self.test_host_restart,
             self.test_firmware_restart, self.test_slow_fingerprint,
+            self.test_sensor_digest,
             self.test_no_board, self.test_wrong_board,
             self.test_settings_refused, self.test_outputs]
         failed = 0

@@ -41,7 +41,9 @@
 // Capped to fit a single Klipper MCU message (payload max ~59 bytes). Ample for
 // the bootloader version/hwinfo/start handshake and Modbus register files; larger
 // transfers (flash chunks) will be split host-side into <= this many bytes.
-#define PB_BUFSIZE 48
+// (52: the answer to the digest request of Prusa's extension board is a frame
+// of 49 bytes.  The host asks for PUPPYBUS_TXRX_MAX before it sends that much.)
+#define PB_BUFSIZE 52
 
 static struct gpio_out pb_de;    // RS-485 driver-enable
 static struct gpio_out pb_pwr;   // ext_pwr_enable (PG2) — powers the extension port
@@ -355,6 +357,7 @@ command_puppybus_txrx(uint32_t *args)
 }
 DECL_COMMAND(command_puppybus_txrx,
              "puppybus_txrx write=%*s read_timeout=%u gap=%u");
+DECL_CONSTANT("PUPPYBUS_TXRX_MAX", PB_BUFSIZE);
 
 // Atomic discovery: pulse the H503 reset, then probe IMMEDIATELY (Buddy's
 // PuppyBootstrap timing — reset, ~1ms, release, then get_protocolversion with no

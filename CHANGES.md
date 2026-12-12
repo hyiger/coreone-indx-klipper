@@ -1518,6 +1518,25 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   micro-controller passes on today. `run_stock_extension_test.py` has a board with a sensor to
   verify, to flash and ready. — 2026-12-11
 
+- **INDX: the digest that the stock extension board asks for (MCU + host; ⚠ REFLASH of the
+  xBuddy for the answer to go out - with the firmware of before the option does nothing).** The
+  board takes the tool offset sensor into use once the printer has shown it the SHA-256 of a
+  salt and the firmware that the sensor is to have (`src/buddy/digest.cpp`,
+  `src/puppies/cyphal_flash_files.cpp` of Prusa's firmware). With the new option
+  `tool_offset_sensor_firmware` of `[stock_extension]` (the file) the request is answered
+  while klippy connects and the bus is its own - 49 bytes, too long for a request that the
+  micro-controller passes on while the head is polled, and one more than `puppybus_txrx` took:
+  its buffer is 52 bytes now (`src/stm32/puppybus.c`, `src/linux/puppybus.c`), and the new
+  constant `PUPPYBUS_TXRX_MAX` tells klippy, which does not send what a micro-controller would
+  stop for. A digest of another file has the board
+  want the sensor flashed, which is said in the log and in `STOCK_EXTENSION_STATUS` and not
+  done. klippy logs the fingerprints that the bootloaders of the board and of the head give of
+  their firmware, and the new `coreone/bbf-puppies.py` lists and extracts the firmware of the
+  puppies in a `.bbf` of Prusa's and tells which of them such a fingerprint belongs to: on the
+  first printer both were of the files of one `.bbf`, whose sensor firmware is then the one to
+  use. `run_stock_extension_test.py` has a board that is shown the right digest (the sensor is
+  ready, and nothing is asked again after a restart of klippy) and a wrong one. — 2026-12-11
+
 - **INDX: filament in the simulated machine (tests only).** `machine_sim.py` has filament in a
   nozzle: it flows only from a hot one, what comes out is in the waste bin, on the print or
   spilled, a hot nozzle oozes unless the filament is pulled back, a blob stays on the nozzle
