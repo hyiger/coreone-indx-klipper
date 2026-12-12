@@ -187,6 +187,32 @@ class Tests(run_tool_offset_test.Tests):
         check(ext.bridge_reads == reads and not ext.bridge,
               "%d reads after the stop, %d messages left"
               % (ext.bridge_reads - reads, len(ext.bridge)))
+        # A board that says nothing for a moment in the middle of a
+        # stream: the stream is given up, and when the board is back
+        # (before its queue is full) the queue is read again and the
+        # sensor is stopped
+        ext.sensor_config_log = []
+        def go_dark():
+            wait_for(lambda: ext.sensor_config_log[-1:] == [(False, True)],
+                     10., "the start of the sensor")
+            time.sleep(1.)
+            ext.silent_bridge = ext.silent_sensor = True
+            time.sleep(0.45)
+            ext.silent_bridge = ext.silent_sensor = False
+        thread = threading.Thread(target=go_dark)
+        thread.start()
+        err, out = self.run_script("STOCK_TOOL_OFFSET_SENSOR_TEST", 30.)
+        thread.join()
+        check(err is not None and "does not hand out" in err,
+              "a board that goes silent: %s" % (err,))
+        wait_for(lambda: not self.sensor_status()['stopping'], 3.,
+                 "the sensor to be stopped")
+        check(ext.sensor_config_log[-1] == (False, False)
+              and ext.sensor_next is None and not ext.halted
+              and not ext.bridge,
+              "configurations %s, board halted: %s, %d messages left"
+              % (ext.sensor_config_log, ext.halted, len(ext.bridge)))
+        ext.bridge_peak = 0
         # None of it was an error of the head
         check(self.head()['bus_timeouts'] == timeouts
               and self.head()['state'] == "ready",

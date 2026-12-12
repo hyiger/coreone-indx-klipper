@@ -195,25 +195,31 @@ class StockToolOffsetSensor:
         step = (self.jitter >> 16) / 32768. * 2. - 1.
         when = eventtime + self.read_interval + step * READ_JITTER
         return max(when, self.reactor.monotonic() + 0.010)
+    # When the timer runs next once the samples are no longer wanted:
+    # the queue is read on until the sensor is known to have stopped.
+    # (Whoever ended the stream while this timer was at work could not
+    # set it: the reactor takes the value that the timer returns.)
+    def _idle_read(self, eventtime):
+        if self.stopping:
+            return self._next_read(eventtime)
+        return self.reactor.NEVER
     def _read_event(self, eventtime):
         if self.stopping:
-            # The queue is kept from filling up until the sensor is
-            # known to have stopped
             self.extension.read_bridge()
-            if self.stopping and not self._finish_stop(1):
-                return self._next_read(eventtime)
-            return self.reactor.NEVER
+            if self.stopping:
+                self._finish_stop(1)
+            return self._idle_read(eventtime)
         if not self.started:
             return self.reactor.NEVER
         res = self.extension.read_bridge()
         if not self.started:
-            return self.reactor.NEVER
+            return self._idle_read(eventtime)
         if res is None:
             self.read_failures += 1
             if self.read_failures >= MAX_READ_FAILURES:
                 self._abort("the extension board does not hand out its"
                             " samples (%s)" % (self.extension.status_error,))
-                return self.reactor.NEVER
+                return self._idle_read(eventtime)
         else:
             self.read_failures = 0
             self._handle_read(*res)
@@ -354,7 +360,7 @@ class StockToolOffsetSensor:
                 % (self._describe_trouble(),))
     def stop(self, timeout=1.):
         self.capture = None
-        if self.started:
+        if self.started or self.stopping:
             self._stop_stream()
     def is_started(self):
         return self.started
