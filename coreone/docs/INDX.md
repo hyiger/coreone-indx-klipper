@@ -200,6 +200,8 @@ the board:
 #usb_power: False       # the power of the board's USB port
 #port_nreset: False     # the reset line of the port (Prusa's firmware leaves it low with INDX)
 #power_on_delay: 0.5    # seconds between power and the first word to the head
+#tool_offset_sensor_firmware:   # the firmware file that the tool offset sensor has (see below)
+#digest_wait: 5         # seconds to wait for the board to ask for its digest, after a start
 
 # The thermistor of the chamber hangs on the board
 [temperature_sensor chamber]
@@ -239,9 +241,30 @@ What to keep in mind:
   Of that, `STOCK_EXTENSION_STATUS` reads what the board knows: the devices on the bus and
   their state (`verify`, `flash`, `ready`), what the board asks the printer for, and the
   channels of a sensor that is ready. `printer.stock_extension` has `nodes`, `digest_request`
-  and `chunk_request`. The samples themselves, and the digest, are not reachable yet: the
+  and `chunk_request`. The samples themselves are not reachable yet: the
   [tool offset calibration](#tool-offset-calibration) of X and Y still needs the board on this
   fork's firmware.
+- **The board takes the tool offset sensor into use once it is shown the digest of the sensor's
+  firmware** - the SHA-256 of a salt of the board's and the file. With
+  `tool_offset_sensor_firmware` the section answers that request while klippy connects (the
+  answer is too long for later, while the head is polled), and the sensor is `ready`. **It has
+  to be the very file that the sensor has.** Shown another digest, the board restarts the
+  sensor to have it flashed, piece by piece - which is not done here: the sensor is then of no
+  use until Prusa's firmware has been on the printer again. The file is in the firmware file
+  of Prusa's that was on the printer last, and which one that was can be checked: klippy logs
+  the fingerprints that the board and the head give of their own firmware when they are
+  started (after a `FIRMWARE_RESTART`), and `coreone/bbf-puppies.py` tells whether a `.bbf`
+  has the files that they belong to:
+
+  ```
+  grep "fingerprint of the firmware" klippy.log
+  coreone/bbf-puppies.py firmware.bbf -c <salt>:<fingerprint> -c <salt>:<fingerprint>
+  coreone/bbf-puppies.py firmware.bbf -x puppies     # writes puppies/fw-tool_offset_sensor.bin
+  ```
+
+  Without the option the request is left unanswered, and the sensor waits in `verify`. The
+  same goes for an xBuddy with a firmware of before 2026-12-12: the answer is one byte longer
+  than it sends for klippy, and `STOCK_EXTENSION_STATUS` says so.
 - The stock firmware has no timeout that would turn the port off when nobody talks to it (it
   only marks itself "not healthy" on its CAN bus), as far as its sources show.
 - A board that is not there, that is not an extension board, or that has no firmware stops

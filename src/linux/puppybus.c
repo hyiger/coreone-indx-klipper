@@ -23,7 +23,7 @@
 #include "sched.h" // shutdown
 
 #define PB_DEFAULT_DEVICE "/tmp/klipper_puppybus"
-#define PB_BUFSIZE 48
+#define PB_BUFSIZE 52
 
 static int pb_fd = -1;
 static uint32_t pb_byte_us;
@@ -196,6 +196,7 @@ command_puppybus_txrx(uint32_t *args)
 }
 DECL_COMMAND(command_puppybus_txrx,
              "puppybus_txrx write=%*s read_timeout=%u gap=%u");
+DECL_CONSTANT("PUPPYBUS_TXRX_MAX", PB_BUFSIZE);
 
 void
 puppybus_shutdown(void)

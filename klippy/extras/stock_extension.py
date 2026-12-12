@@ -16,7 +16,7 @@
 #   sensor_type: stock_extension
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import logging, os, struct
+import hashlib, logging, os, struct
 from . import puppybus
 
 ADDR_BOOTLOADER = puppybus.ADDR_XBE_BOOTLOADER
@@ -46,6 +46,15 @@ NODE_STATES = {0: "unknown", 1: "verify", 2: "flash", 3: "ready"}
 FILE_NAMES = {1: "the firmware of the ac controller",
               2: "the firmware of the nfc reader",
               3: "the firmware of the tool offset sensor"}
+# The answer to a request for a digest: the request echoed, a status
+# (0: here it is) and the 32 bytes of the SHA-256 over the salt and
+# the file, two to a register, the low byte first
+DIGEST_ADDRESS = 0x9200
+DIGEST_REGS = 20
+# How long a frame the micro-controller sends for klippy, crc and all:
+# its PUPPYBUS_TXRX_MAX, and this before it had that
+TXRX_MAX_BEFORE = 48
+FILE_TOOL_OFFSET_SENSOR = 3
 # The tool offset sensor is served by the board at an address of its own
 ADDR_TOOL_OFFSET_SENSOR = 0xdf
 TOS_STATUS_ADDRESS = 0x8000
@@ -143,6 +152,25 @@ class StockExtension:
         self.rgbw_led = [int(v * 255. + .5) for v in rgbw]
         self.power_on_delay = config.getfloat('power_on_delay', 0.5,
                                               minval=0., maxval=5.)
+        # The firmware that the tool offset sensor has, for the board to
+        # be shown its digest (see _answer_digest).  It has to be the
+        # very file: the board has a sensor with another firmware
+        # flashed, which is not done here.
+        self.sensor_firmware = None
+        self.sensor_digest = "not asked for"
+        filename = config.get('tool_offset_sensor_firmware', None)
+        if filename is not None:
+            try:
+                with open(os.path.expanduser(filename), "rb") as f:
+                    self.sensor_firmware = f.read()
+            except (IOError, OSError) as e:
+                raise config.error("[%s]: unable to read %s: %s"
+                                   % (self.name, filename, str(e)))
+            logging.info("%s: firmware of the tool offset sensor: %d bytes,"
+                         " sha256 %s", self.name, len(self.sensor_firmware),
+                         hashlib.sha256(self.sensor_firmware).hexdigest())
+        self.digest_wait = config.getfloat('digest_wait', 5., minval=0.,
+                                           maxval=30.)
         self.state = "startup"
         self.status_error = None
         self.boot_info = {}
@@ -263,6 +291,102 @@ class StockExtension:
         if not body or body[0] != 1:
             raise self.printer.command_error(
                 "the bootloader refused to start the firmware")
+    # A register file of the board, read while the bus is klippy's
+    def _bus_read(self, address, file_address, count):
+        request = struct.pack(">BBHH", address, MODBUS_READ_INPUT,
+                              file_address, count)
+        resp = self.bus.txrx(request)
+        if (len(resp) == 3 + count * 2 + 2
+            and resp[:3] == request[:2] + bytes([count * 2])
+            and puppybus.crc16_ibm(resp[:-2]) == resp[-2] | (resp[-1] << 8)):
+            return struct.unpack(">%dH" % (count,), resp[3:-2])
+        return None
+    # The board is the master of the CAN FD bus that the tool offset
+    # sensor hangs on.  Before it does anything with the sensor it asks
+    # the printer for the SHA-256 of a salt and the firmware that the
+    # sensor is to have, and compares that with what the sensor says of
+    # itself: the same, and the sensor is "ready"; another, and the
+    # board restarts the sensor to have it flashed.  The request is
+    # answered while klippy connects and the bus is its own: the answer
+    # is too long for a request that the micro-controller passes on
+    # while it polls the head.
+    def _sensor_state(self):
+        regs = self._bus_read(self.address, NODE_TABLE_ADDRESS,
+                              1 + NODE_COUNT)
+        if regs is None:
+            return None
+        for entry in regs[1:]:
+            if entry >> 8 == FILE_TOOL_OFFSET_SENSOR:
+                return NODE_STATES.get(entry & 0xff, "?")
+        return "absent"
+    def _answer_digest(self, started):
+        endtime = self.reactor.monotonic() + self.digest_wait
+        request = None
+        while 1:
+            state = self._sensor_state()
+            regs = self._bus_read(self.address, STATUS_ADDRESS, STATUS_REGS)
+            if regs is not None and regs[9] == FILE_TOOL_OFFSET_SENSOR:
+                request = regs[9:12]
+                break
+            if state == "ready":
+                self.sensor_digest = "not asked for (the sensor is ready)"
+                return
+            # (a board that was running has had its time to find the
+            # sensor; one that was just started has not)
+            if ((not started and state == "absent")
+                or self.reactor.monotonic() >= endtime):
+                self.sensor_digest = ("not asked for (tool offset sensor: %s)"
+                                      % (state,))
+                logging.info("%s: the board did not ask for the digest of"
+                             " the firmware of the tool offset sensor (%s)",
+                             self.name, state)
+                return
+            self._pause(0.200)
+        salt = request[1] | (request[2] << 16)
+        digest = hashlib.sha256(struct.pack("<I", salt)
+                                + self.sensor_firmware).digest()
+        header = struct.pack(">BBHH", self.address, MODBUS_WRITE_MULTIPLE,
+                             DIGEST_ADDRESS, DIGEST_REGS)
+        frame = (header + bytes([DIGEST_REGS * 2])
+                 + struct.pack(">4H", request[0], request[1], request[2], 0)
+                 + struct.pack(">16H", *struct.unpack("<16H", digest)))
+        # (a micro-controller takes a frame that is too long for it as
+        # an error of the host, and stops)
+        limit = int(self.bus.mcu.get_constants().get(
+            'PUPPYBUS_TXRX_MAX', TXRX_MAX_BEFORE))
+        if len(frame) + 2 > limit:
+            self.sensor_digest = (
+                "not answered: the firmware of the micro-controller takes"
+                " %d bytes at most, and the answer has %d"
+                % (limit, len(frame) + 2))
+            logging.info("%s: digest of the firmware of the tool offset"
+                         " sensor %s", self.name, self.sensor_digest)
+            return
+        resp = self.bus.txrx(frame)
+        if not (len(resp) == 8 and resp[:6] == header
+                and puppybus.crc16_ibm(resp[:6]) == resp[6] | (resp[7] << 8)):
+            self.sensor_digest = "not accepted (answer: %s)" % (
+                resp.hex() or "none",)
+            logging.info("%s: the board did not take the digest of the"
+                         " firmware of the tool offset sensor (%s)",
+                         self.name, self.sensor_digest)
+            return
+        # What the board makes of it
+        state = "verify"
+        endtime = self.reactor.monotonic() + 2.
+        while state == "verify" and self.reactor.monotonic() < endtime:
+            self._pause(0.200)
+            state = self._sensor_state() or "verify"
+        self.sensor_digest = "answered (salt 0x%08x): the sensor is %s" % (
+            salt, state)
+        logging.info("%s: digest of the firmware of the tool offset sensor"
+                     " %s", self.name, self.sensor_digest)
+        if state == "flash":
+            logging.warning(
+                "%s: the board wants to flash the tool offset sensor: the"
+                " file of tool_offset_sensor_firmware is not the firmware"
+                " that the sensor has. Nothing is flashed from here.",
+                self.name)
     def _start_board(self):
         # A micro-controller that was not reset may still poll the head
         if self.bus.runtime_user is not None:
@@ -279,6 +403,8 @@ class StockExtension:
         self.have_status = True
         self.status_time = self.reactor.monotonic()
         self._write_config()
+        if self.sensor_firmware is not None:
+            self._answer_digest(not was_running)
         logging.info("%s: %s, head power %s, %s", self.name,
                      "firmware was running" if was_running
                      else "firmware started",
@@ -315,12 +441,8 @@ class StockExtension:
         regs = None
         if head is None:
             for i in range(2):
-                resp = self.bus.txrx(request)
-                if (len(resp) == 3 + count * 2 + 2
-                    and resp[:3] == request[:2] + bytes([count * 2])
-                    and puppybus.crc16_ibm(resp[:-2])
-                    == resp[-2] | (resp[-1] << 8)):
-                    regs = struct.unpack(">%dH" % (count,), resp[3:-2])
+                regs = self._bus_read(address, file_address, count)
+                if regs is not None:
                     break
         else:
             result, resp = head.aux_request(request)
@@ -424,6 +546,9 @@ class StockExtension:
                  for i, state in enumerate(status['filament_sensors'])]),))
         if when == "now":
             msg.extend(self._describe_bus())
+        if self.sensor_firmware is not None:
+            msg.append("digest of the firmware of the tool offset sensor: %s"
+                       % (self.sensor_digest,))
         if self.boot_info:
             msg.append("bootloader: %s" % (self.boot_info,))
         gcmd.respond_info("\n".join(msg))

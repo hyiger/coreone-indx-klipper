@@ -20,6 +20,8 @@ CONFIG_REGS = 13
 # The Cyphal nodes that the board knows, and the tool offset sensor
 NODE_TABLE_ADDRESS = 0x8200
 NODE_COUNT = 16
+DIGEST_ADDRESS = 0x9200
+DIGEST_REGS = 20
 SENSOR_ADDRESS = 0xdf
 # Where the outputs are in the config registers
 REG_HEAD_POWER = 9
@@ -50,6 +52,12 @@ class ExtensionSim:
         self.digest_request = (0, 0)
         self.chunk_request = (0, 0)
         self.tool_offset_sensor = (0, 0)
+        # The firmware that the tool offset sensor has: the board takes
+        # the sensor into use when the printer shows it the digest of
+        # that, and wants it flashed when it is shown another one
+        self.sensor_firmware = bytes(random.Random(3).getrandbits(8)
+                                     for i in range(3000))
+        self.digest_writes = 0
         # Test observations
         self.app_starts = 0
         self.config_writes = 0
@@ -149,6 +157,25 @@ class ExtensionSim:
                            + struct.pack(">%dH" % (count,), *regs))
         if function == 0x10 and len(data) >= 5:
             address, count, size = struct.unpack(">HHB", data[:5])
+            if (address == DIGEST_ADDRESS and count == DIGEST_REGS
+                and size == count * 2 and len(data) == 5 + size):
+                regs = struct.unpack(">%dH" % (count,), data[5:])
+                request = (regs[0], regs[1] | (regs[2] << 16))
+                self.digest_writes += 1
+                if request == self.digest_request and request[0] == 3:
+                    digest = struct.pack("<16H", *regs[4:])
+                    want = hashlib.sha256(
+                        struct.pack("<I", request[1])
+                        + self.sensor_firmware).digest()
+                    node = [n for n, (name, state) in self.nodes.items()
+                            if name == 3][0]
+                    self.digest_request = (0, 0)
+                    if regs[3] == 0 and digest == want:
+                        self.nodes[node] = (3, 3)
+                    elif regs[3] == 0:
+                        self.nodes[node] = (3, 2)
+                        self.chunk_request = (3, 0)
+                return add_crc(bytes([APP_ADDRESS, function]) + data[:4])
             # The register file can only be written as a whole
             if (address != CONFIG_ADDRESS or count != CONFIG_REGS
                 or size != count * 2 or len(data) != 5 + size
