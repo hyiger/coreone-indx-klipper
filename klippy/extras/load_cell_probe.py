@@ -565,10 +565,17 @@ class LoadCellPrinterProbe:
     def get_sensor(self):
         return self._load_cell.get_sensor()
 
-    # For a move that the load cell ends in another direction than down
-    # (see [load_cell_touch])
-    def get_probing_move(self):
-        return self._probing_move
+    # A move that the load cell ends in another direction than down (see
+    # [load_cell_touch]). What shares the sensor yields it for the move,
+    # as for a probe session.
+    def touch_move(self, gcmd, pos, speed, endstop):
+        for suspend, _resume in self._session_hooks:
+            suspend()
+        try:
+            return self._probing_move.touch_move(gcmd, pos, speed, endstop)
+        finally:
+            for _suspend, resume in self._session_hooks:
+                resume()
 
     def get_trigger_analog(self):
         return self._mcu_trigger_analog

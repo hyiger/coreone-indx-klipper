@@ -89,7 +89,6 @@ class LoadCellTouch:
         gcmd = gcode.create_gcode_command(
             "LOAD_CELL_TOUCH", "LOAD_CELL_TOUCH",
             {'TRIGGER_FORCE': "%.3f" % (trigger_force,)})
-        probing_move = self.probe.get_probing_move()
         max_accel = toolhead.get_max_velocity()[1]
         toolhead.set_max_velocities(None, min(max_accel, self.accel),
                                     None, None)
@@ -98,8 +97,8 @@ class LoadCellTouch:
             # (the head at rest, then the zero of the load cell)
             toolhead.dwell(self.settle_time)
             try:
-                epos = probing_move.touch_move(gcmd, pos, speed,
-                                               self.endstops[axis])
+                epos = self.probe.touch_move(gcmd, pos, speed,
+                                             self.endstops[axis])
                 contact = epos[idx]
             except self.printer.command_error as e:
                 if NO_TRIGGER not in str(e) or self.printer.is_shutdown():
