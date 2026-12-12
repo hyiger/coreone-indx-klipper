@@ -75,6 +75,9 @@ class EmuHead:
             resp, self.cut_response = resp[:self.cut_response], None
         return resp
 
+# What a blocking transfer takes and returns (PUPPYBUS_TXRX_MAX)
+TXRX_MAX = 52
+
 class EmuExtension:
     # The simulated extension board with its firmware running, in the
     # emulator's time, on the bus of the head
@@ -310,7 +313,14 @@ class XBuddyTests:
         check(len(resp) == 16, "Hardware info: %s" % (resp,))
         xb.head.handle_frame = lambda frame: bytes(range(60))
         resp = xb.txrx(request)
-        check(resp == bytes(range(48)), "Long response: %s" % (resp,))
+        check(resp == bytes(range(TXRX_MAX)), "Long response: %s" % (resp,))
+        # ... and the longest request that there is: the answer to the
+        # extension board's request for a digest, 49 bytes (a command
+        # with more than 51 does not fit in a message)
+        longest = bytes(range(100, 100 + 49))
+        xb.txrx(longest)
+        check(bus.requests[-1][2] == longest, "The longest request: %s"
+              % (bus.requests[-1][2],))
         # No response: the command returns after the timeout
         xb.head.handle_frame = lambda frame: None
         for read_timeout in (3000, 20000):
@@ -524,6 +534,178 @@ class XBuddyTests:
         self.finish(xb)
         return ("%d answers of the board; the head waited up to %.1fms for"
                 " its turn" % (len(answers), gap * 1e3))
+
+    def test_aux_long(self):
+        # An answer of another device that is longer than a message (the
+        # extension board hands the samples of the tool offset sensor
+        # out 249 bytes at a time), the pause of the bus around such an
+        # exchange, and the request that the firmware makes by itself
+        # when the host stops asking
+        xb = self.board()
+        bus, host, sim, emu = xb.bus, xb.host, xb.head.sim, xb.emu
+        ext = EmuExtension(emu, xb.head)
+        bus.device = ext
+        board = extension_sim.APP_ADDRESS
+        ext.sim.nodes = {1: (3, 3)}
+        bridge = head_sim.add_crc(struct.pack(
+            ">BBHH", board, 0x04, extension_sim.BRIDGE_ADDRESS
+            , extension_sim.BRIDGE_REGS))
+        def channels(ch0, ch1):
+            return head_sim.add_crc(struct.pack(
+                ">BBHHBHH", extension_sim.SENSOR_ADDRESS, 0x10
+                , extension_sim.SENSOR_CONFIG_ADDRESS, 2, 4, ch0, ch1))
+        def request(frame, aux_id, response=0.025):
+            return ("indx_head_aux_request oid=0 id=%d response_ticks=%d"
+                    " data=%s" % (aux_id, xb.ticks(response), frame.hex()))
+        def final(frame, timeout):
+            return ("indx_head_aux_final oid=0 response_ticks=%d"
+                    " timeout_ticks=%d data=%s"
+                    % (xb.ticks(0.010), xb.ticks(timeout), frame.hex()))
+        def answer(aux_id):
+            # The answer as the host puts it together, and the clock
+            # that came with its pieces
+            res = host.wait_for("indx_head_aux_response", id=aux_id
+                                , timeout=0.1)
+            data, clocks = b"", set()
+            for m in host.take("indx_head_aux_data"):
+                check(m['id'] == aux_id and m['offset'] == len(data)
+                      , "A piece out of place: %s after %d bytes"
+                      % (m, len(data)))
+                data += m['data']
+                clocks.add(m['clock'])
+            return res['result'], data + res['data'], clocks
+        def sent(frame):
+            return [(s, e) for s, e, f in bus.requests if f == frame]
+        xb.setup_bus()
+        host.send("config_indx_head oid=0 addr=%d max_duration=%d"
+                  % (head_sim.APP_ADDRESS, xb.ticks(5.)))
+        host.send("finalize_config crc=0")
+        xb.head.start_app()
+        seq = xb.start_polling()
+        host.wait_for("indx_head_config_ack", seq=seq)
+        off, on = channels(0, 0), channels(0, 1)
+        # The sensor streams, and the host fetches what the board has
+        host.send(final(off, 0.15))
+        host.send(request(on, 1))
+        result, data, clocks = answer(1)
+        check(result == 0 and len(data) == 8 and not clocks
+              and ext.sim.sensor_config_log == [(False, True)]
+              , "The sensor was not started: %s %s %s"
+              % (result, data.hex(), ext.sim.sensor_config_log))
+        first = xb.mark()
+        start = emu.time()
+        samples, sequences, reads = [], [], 20
+        for i in range(reads):
+            host.run(0.047 + 0.003 * (i % 7))
+            host.send(request(bridge, 10 + i))
+            result, data, clocks = answer(10 + i)
+            on_bus = [r for r in bus.responses if r[2][:2] == bridge[:2]][-1]
+            check(result == 0 and data == on_bus[2] and len(data) == 249
+                  , "Read %d of the queue: result %d, %d bytes for the host"
+                  " and %d on the bus" % (i, result, len(data)
+                                          , len(on_bus[2])))
+            asked = sent(bridge)[-1][1]
+            check(len(clocks) == 1
+                  and abs(((clocks.pop() - xb.mcu_clock(asked) + (1 << 31))
+                           & 0xffffffff) - (1 << 31)) < xb.ticks(3e-6)
+                  , "The clock of read %d is not that of its request" % (i,))
+            regs = struct.unpack(">%dH" % (extension_sim.BRIDGE_REGS,)
+                                 , data[3:-2])
+            queue = struct.pack("<%dH" % (len(regs) - 2,), *regs[2:])[:regs[1]]
+            check(regs[0] == 0, "%d bytes left in the queue" % (regs[0],))
+            while queue:
+                size, port = queue[0], queue[1] | (queue[2] << 8)
+                check(port == cy.TOS_SUBJECT_DATA[1] and len(queue) >= 3 + size
+                      , "A message of port %d, %d of %d bytes"
+                      % (port, len(queue) - 3, size))
+                seq, pace, values = cy.tos_decode_data(queue[3:3 + size])
+                sequences.append(seq)
+                samples.extend(values)
+                queue = queue[3 + size:]
+        duration = emu.time() - start
+        # (all that the sensor sent: a frame is at most not yet full, and
+        # one on its way)
+        taken = duration / (extension_sim.SENSOR_PERIOD_US * 1e-6
+                            * ext.sim.sensor_clock_scale)
+        check(sequences == list(range(len(sequences)))
+              and taken - 60 < len(samples) <= taken
+              , "%d samples in %.2fs, frames %s" % (len(samples), duration
+                                                    , sequences))
+        # The head was polled as ever, and waited no longer for its turn
+        # than such an answer takes
+        self._check_polling(xb, first, duration)
+        check(xb.stats() == (0, 0, 0) and sim.watchdog_resets == 0
+              and sim.samples_dropped == 0
+              , "Errors: %s, head %s" % (xb.stats(), sim.requests))
+        fifo = [s for s, e, f in bus.requests[first:]
+                if f[0] == head_sim.APP_ADDRESS and f[1] == 0x18]
+        wait = max(b - a for a, b in zip(fifo, fifo[1:])) / emu.hclk
+        check(wait < 0.020, "The head was not asked for %.1fms"
+              % (wait * 1e3,))
+        # The bus is quiet for a moment before the board is asked and
+        # after it has answered
+        events = sorted([(s, e, 0, f) for s, e, f in bus.requests[first:]]
+                        + [(s, e, 1, f) for s, e, f in bus.responses
+                           if s >= bus.requests[first][0]])
+        quiet = []
+        for (s0, e0, a0, f0), (s1, e1, a1, f1) in zip(events, events[1:]):
+            if (a0, f0[0]) == (1, board) or (a1, f1[0]) == (0, board):
+                quiet.append((s1 - e0) / emu.hclk)
+        check(len(quiet) == 2 * reads and min(quiet) >= 0.0003
+              , "%d pauses around the board's frames, the shortest %.0fus"
+              % (len(quiet), min(quiet) * 1e6))
+        # The host stops asking: the firmware stops the sensor, once,
+        # before the queue of the board overflows
+        host.run(0.1)
+        check(len(ext.sim.sensor_config_log) == 1 and not sent(off)
+              , "The final request came early: %s"
+              % (ext.sim.sensor_config_log,))
+        host.run(0.1)
+        check(ext.sim.sensor_config_log == [(False, True), (False, False)]
+              and len(sent(off)) == 1
+              , "The final request: %s, %d on the bus"
+              % (ext.sim.sensor_config_log, len(sent(off))))
+        host.run(0.5)
+        check(len(sent(off)) == 1 and not ext.sim.halted
+              and not host.take("indx_head_aux_response")
+              , "After the final request: %d on the bus, board halted: %s"
+              % (len(sent(off)), ext.sim.halted))
+        # Without such a request there is none
+        host.send(final(b"", 0.15))
+        host.send(request(on, 40))
+        check(answer(40)[0] == 0, "The sensor was not started again")
+        host.run(0.3)
+        check(len(sent(off)) == 1 and ext.sim.sensor_channels == (False, True)
+              , "A final request that was taken back: %d on the bus"
+              % (len(sent(off)),))
+        # A shutdown: the heater of the head first, then the sensor
+        host.send(final(off, 5.))
+        host.send(request(bridge, 41))
+        check(answer(41)[0] == 0, "The queue was not read")
+        seq = xb.set_config(target=215)
+        host.wait_for("indx_head_config_ack", seq=seq)
+        mark = len(bus.requests)
+        host.send("emergency_stop")
+        host.wait_for("shutdown", timeout=0.2)
+        host.run(0.1)
+        after = [f for s, e, f in bus.requests[mark:]]
+        writes = [i for i, f in enumerate(after)
+                  if f[0] == head_sim.APP_ADDRESS and f[1] == 0x10]
+        check(sim.target == 0 and len(sent(off)) == 2 and writes
+              and after.index(off) == writes[0] + 1
+              and ext.sim.sensor_channels == (False, False)
+              , "After the shutdown: target %d, %d final requests, %s"
+              % (sim.target, len(sent(off))
+                 , [f[:2].hex() for f in after[:6]]))
+        host.run(0.8)
+        check(len(sent(off)) == 2 and not ext.sim.halted
+              and sim.watchdog_resets == 0
+              , "Later: %d final requests, board halted: %s"
+              % (len(sent(off)), ext.sim.halted))
+        self.finish(xb)
+        return ("%d samples in %d reads of 249 bytes; the head waited up to"
+                " %.1fms, the bus paused %.0fus around the board's frames"
+                % (len(samples), reads, wait * 1e3, min(quiet) * 1e6))
 
     def test_accelerometer(self):
         # The samples of the accelerometer: forwarded as they are, next
@@ -838,6 +1020,7 @@ class XBuddyTests:
     def tests(self):
         return [self.test_boot, self.test_setup, self.test_blocking
                 , self.test_port, self.test_polling, self.test_aux
+                , self.test_aux_long
                 , self.test_accelerometer
                 , self.test_bus_timing
                 , self.test_load, self.test_errors, self.test_lost_head

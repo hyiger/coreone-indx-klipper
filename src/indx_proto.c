@@ -81,10 +81,12 @@ indx_req_fifo(uint8_t *buf, uint8_t addr)
 
 // Check a (possibly still arriving) response. Returns
 // INDX_RESP_INCOMPLETE if more bytes are needed, INDX_RESP_OK if the
-// frame is complete and valid, or a negative error code.
+// frame is complete and valid, or a negative error code.  A response
+// to a read of registers that would be longer than "max_len" is
+// INDX_RESP_BAD_LEN.
 int
-indx_resp_check(const uint8_t *buf, uint_fast8_t len, uint8_t addr
-                , uint8_t func)
+indx_resp_check_max(const uint8_t *buf, uint_fast8_t len, uint8_t addr
+                    , uint8_t func, uint_fast8_t max_len)
 {
     if (len < 2)
         return INDX_RESP_INCOMPLETE;
@@ -107,7 +109,7 @@ indx_resp_check(const uint8_t *buf, uint_fast8_t len, uint8_t addr
     } else {
         if (len < 3)
             return INDX_RESP_INCOMPLETE;
-        if (buf[2] > INDX_RESP_MAX - 5 || (buf[2] & 1))
+        if (buf[2] > max_len - 5 || (buf[2] & 1))
             return INDX_RESP_BAD_LEN;
         need = 3 + buf[2] + 2;
     }
@@ -119,6 +121,15 @@ indx_resp_check(const uint8_t *buf, uint_fast8_t len, uint8_t addr
     if (buf[1] & 0x80)
         return INDX_RESP_EXCEPTION;
     return INDX_RESP_OK;
+}
+
+// The same for a response of the head (which is never longer than
+// INDX_RESP_MAX)
+int
+indx_resp_check(const uint8_t *buf, uint_fast8_t len, uint8_t addr
+                , uint8_t func)
+{
+    return indx_resp_check_max(buf, len, addr, func, INDX_RESP_MAX);
 }
 
 // Prepare to walk the messages in a validated fifo response. Returns

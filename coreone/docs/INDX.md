@@ -2030,6 +2030,12 @@ Everything below runs without a printer. See `coreone/test/indx/README.md`.
   when the driver takes and releases the bus around a request; a request of the host to the
   extension board between the requests to the head (its answer as it was on the bus, a refused
   one, a device that is not there, two at once) with every sample of the head still arriving;
+  an answer of the board of 249 bytes (the samples of the tool offset sensor), twenty of them:
+  every one reaches the host whole, in pieces, with the clock of its request; the head waits
+  14.5 ms for its turn at most and loses nothing; the bus is quiet for 0.65 ms before the board
+  is asked and after it has answered; and the final request - made once, 0.15 s after the host
+  stopped asking, not at all when it was taken back, and after a shutdown right behind the
+  write that turns the heater off;
   bus errors, a silent head, and a shutdown at two dozen
   points of a transfer. For the extension board: USB enumeration and hosts that poll at
   different paces; the bit timing, which is register for register the one Prusa's firmware sets

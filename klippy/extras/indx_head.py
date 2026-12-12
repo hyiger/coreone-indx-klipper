@@ -77,6 +77,10 @@ AUX_EXCEPTION = -3
 AUX_NOT_SENT = -16
 AUX_NO_REPLY = -17
 AUX_NO_FIRMWARE = -18
+AUX_LOST = -19
+# How long an answer the micro-controller passes on: its
+# INDX_HEAD_AUX_MAX, and this before it had that
+AUX_MAX_BEFORE = 40
 AUX_RESULTS = {
     1: "no answer", -1: "an answer from another address",
     -2: "an answer to another request", AUX_EXCEPTION: "request refused",
@@ -84,6 +88,7 @@ AUX_RESULTS = {
     AUX_NOT_SENT: "the head is not polled",
     AUX_NO_REPLY: "the micro-controller did not answer",
     AUX_NO_FIRMWARE: "the firmware of the micro-controller is too old",
+    AUX_LOST: "a part of the answer did not reach the host",
 }
 
 # What get_status() reports of the head before the head has reported it
@@ -432,8 +437,10 @@ class IndxHead:
         self.query_cmd = self.set_config_cmd = self.set_reset_cmd = None
         self.stats_cmd = None
         # Requests to other devices of the bus (see aux_request)
-        self.aux_cmd = self.aux_completion = None
+        self.aux_cmd = self.aux_completion = self.aux_final_cmd = None
         self.aux_id = 0
+        self.aux_max = AUX_MAX_BEFORE
+        self.aux_pieces = []
         self.aux_mutex = self.reactor.mutex()
         mcu.register_config_callback(self._build_config)
         # Register as a provider of pins and temperature sensors
@@ -504,6 +511,17 @@ class IndxHead:
                 self._handle_aux_response,
                 "indx_head_aux_response oid=%c id=%c result=%i data=%*s",
                 self.oid)
+            # (longer answers and the final request came later still)
+            self.aux_final_cmd = mcu.try_lookup_command(
+                "indx_head_aux_final oid=%c response_ticks=%u"
+                " timeout_ticks=%u data=%*s")
+        if self.aux_final_cmd is not None:
+            self.aux_max = int(mcu.get_constants().get('INDX_HEAD_AUX_MAX',
+                                                       AUX_MAX_BEFORE))
+            mcu.register_serial_response(
+                self._handle_aux_data,
+                "indx_head_aux_data oid=%c id=%c clock=%u offset=%c"
+                " data=%*s", self.oid)
     # Pins and sensors offered to other config sections
     def setup_pin(self, pin_type, pin_params):
         pin = pin_params['pin']
@@ -796,9 +814,16 @@ class IndxHead:
     # 'frame' is a Modbus request without its crc.  Returns (result,
     # answer without crc): result is 0 for a valid answer, AUX_EXCEPTION
     # for an exception response, and anything else (see AUX_RESULTS)
-    # means that there is no answer to speak of.
+    # means that there is no answer to speak of.  With 'with_time' it
+    # returns a third value: the print time at which the request had
+    # left the wire (None if the micro-controller did not tell: it does
+    # for an answer that needs more than one message).
     def has_aux_requests(self):
         return self.aux_cmd is not None
+    # The longest answer (crc and all) that the micro-controller passes
+    # on
+    def get_aux_max(self):
+        return self.aux_max
     def describe_aux_result(self, result):
         return AUX_RESULTS.get(result, "result %d" % (result,))
     # Wait for a request that is on its way (before something that must
@@ -806,16 +831,27 @@ class IndxHead:
     def aux_wait_idle(self):
         with self.aux_mutex:
             pass
-    def aux_request(self, frame, response_time=AUX_RESPONSE_TIME):
+    def aux_request(self, frame, response_time=AUX_RESPONSE_TIME,
+                    with_time=False):
+        result, data, clock = self._aux_request(frame, response_time)
+        if not with_time:
+            return result, data
+        if clock is None:
+            return result, data, None
+        mcu = self.mcu
+        return result, data, mcu.clock_to_print_time(
+            mcu.clock32_to_clock64(clock))
+    def _aux_request(self, frame, response_time):
         if self.aux_cmd is None:
-            return AUX_NO_FIRMWARE, b''
+            return AUX_NO_FIRMWARE, b'', None
         if (self.is_shutdown or self.state != "ready"
             or self.mcu.is_fileoutput()):
-            return AUX_NOT_SENT, b''
+            return AUX_NOT_SENT, b'', None
         crc = puppybus.crc16_ibm(frame)
         data = list(frame) + [crc & 0xff, crc >> 8]
         with self.aux_mutex:
             self.aux_id = aux_id = (self.aux_id + 1) & 0xff
+            self.aux_pieces = pieces = []
             self.aux_completion = completion = self.reactor.completion()
             self.aux_cmd.send([self.oid, aux_id,
                                self.mcu.seconds_to_clock(response_time),
@@ -824,13 +860,53 @@ class IndxHead:
                                      + AUX_HOST_TIME)
             self.aux_completion = None
         if params is None:
-            return AUX_NO_REPLY, b''
-        return params['result'], bytes(params['data'])[:-2]
+            return AUX_NO_REPLY, b'', None
+        result = params['result']
+        answer = bytes(params['data'])
+        clock = None
+        if pieces:
+            # What did not fit in that message came ahead of it
+            head = b''
+            for piece_id, piece_clock, offset, piece in pieces:
+                if piece_id != aux_id:
+                    # (late, of a request that was given up)
+                    continue
+                if offset != len(head):
+                    return AUX_LOST, b'', None
+                head += piece
+                clock = piece_clock
+            answer = head + answer
+            if (not result and (len(answer) < 4
+                                or puppybus.crc16_ibm(answer[:-2])
+                                != answer[-2] | (answer[-1] << 8))):
+                return AUX_LOST, b'', None
+        return result, answer[:-2], clock
     def _handle_aux_response(self, params):
         # This is called from a background thread
         completion = self.aux_completion
         if completion is not None and params['id'] == self.aux_id:
             self.reactor.async_complete(completion, params)
+    def _handle_aux_data(self, params):
+        # This is called from a background thread
+        self.aux_pieces.append((params['id'], params['clock'],
+                                params['offset'], bytes(params['data'])))
+    # A request that the micro-controller makes by itself: when there was
+    # no aux_request() for 'timeout' seconds, and when it shuts down.
+    # It is for what only those requests keep in check (see the tool
+    # offset sensor in stock_extension.py).  None: no such request any
+    # more.  Returns False if the micro-controller has no such thing.
+    def set_aux_final(self, frame, timeout=0.,
+                      response_time=AUX_RESPONSE_TIME):
+        if self.aux_final_cmd is None:
+            return False
+        data = []
+        if frame is not None:
+            crc = puppybus.crc16_ibm(frame)
+            data = list(frame) + [crc & 0xff, crc >> 8]
+        s2c = self.mcu.seconds_to_clock
+        self.aux_final_cmd.send([self.oid, s2c(response_time), s2c(timeout),
+                                 data])
+        return True
     # Called (from a background thread) with the target of the heater -
     # returns the current heater power
     def note_heater_target(self, target_temp):

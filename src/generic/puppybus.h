@@ -9,7 +9,12 @@
 // task context, and it must always finish with puppybus_xfer_end().
 // The caller decides when a response is complete (and when to give up).
 
+// The largest request and the largest response.  (A register file of
+// 122 registers, which is what the extension board hands the samples of
+// the tool offset sensor out in, is a response of 249 bytes.  The
+// lengths are kept in a byte.)
 #define PUPPYBUS_XFER_MAX 72
+#define PUPPYBUS_RESP_MAX 255
 
 struct task_wake;
 
