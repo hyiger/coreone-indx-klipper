@@ -8,6 +8,13 @@
 #       a model cut into as many parts as there are tools, along X, Y or
 #       Z (the first tool has the model, and the others a share of it
 #       each: a "modifier" that says which tool prints what is inside)
+#   make_multicolor_3mf.py out.3mf --block 40,40,4.8 --tools 1,2 \
+#       --checker 2,2,2
+#       a block (or with --stl a model) whose cells along X, Y and Z
+#       take turns between the tools, like a chess board in three
+#       directions: every layer has all tools in it, and a nozzle that
+#       is not where its offset says shows as a step where two cells
+#       meet - along X and Y on the walls, along Z on the top
 #
 # The file is a 3MF project without settings: slice it with a
 # configuration (PrusaSlicer --load klipper.ini --export-gcode out.3mf).
@@ -113,6 +120,32 @@ def split_parts(path, tools, axis):
                       box_vertices, box_triangles))
     return parts
 
+# Cells that take turns between the tools: the first tool has the
+# model, and each cell of another tool is a modifier
+def checker_parts(vertices, triangles, tools, counts):
+    low, high = bounds(vertices)
+    parts = [("model", "ModelPart", tools[0], vertices, triangles)]
+    steps = [(high[axis] - low[axis]) / counts[axis] for axis in range(3)]
+    for i in range(counts[0]):
+        for j in range(counts[1]):
+            for k in range(counts[2]):
+                tool = tools[(i + j + k) % len(tools)]
+                if tool == tools[0]:
+                    continue
+                cell = (i, j, k)
+                # (a cell at the outside reaches past the model)
+                cell_low = [low[axis] + cell[axis] * steps[axis]
+                            - (0. if cell[axis] else 1.) for axis in range(3)]
+                cell_high = [
+                    low[axis] + (cell[axis] + 1) * steps[axis]
+                    + (0. if cell[axis] < counts[axis] - 1 else 1.)
+                    for axis in range(3)]
+                box_vertices, box_triangles = box(cell_low, cell_high)
+                parts.append(("cell %d %d %d" % (i + 1, j + 1, k + 1),
+                              "ParameterModifier", tool, box_vertices,
+                              box_triangles))
+    return parts
+
 def write_3mf(path, parts, center):
     all_vertices = [v for part in parts for v in part[3]]
     low, high = bounds([v for part in parts if part[1] == "ModelPart"
@@ -167,13 +200,29 @@ def main():
     parser.add_argument("--stl", help="a model to cut into parts")
     parser.add_argument("--split", choices="xyz", default="x",
                         help="the direction that the model is cut along")
+    parser.add_argument("--block", type=float_list, metavar="X,Y,Z",
+                        help="one block of this size (with --checker)")
+    parser.add_argument("--checker", type=float_list, metavar="NX,NY,NZ",
+                        help="cells along X, Y and Z that take turns"
+                        " between the tools")
     parser.add_argument("--tools", default="1,2",
                         help="the tools (1 is the first), comma separated")
     parser.add_argument("--center", type=float_list, default=[125., 102.],
                         metavar="X,Y", help="where on the bed it goes")
     args = parser.parse_args()
     tools = [int(v) for v in args.tools.split(",")]
-    if args.boxes is not None and len(args.boxes) == 3:
+    if args.checker is not None:
+        counts = [int(v) for v in args.checker]
+        if len(counts) != 3 or min(counts) < 1:
+            parser.error("--checker NX,NY,NZ")
+        if args.block is not None and len(args.block) == 3:
+            vertices, triangles = box((0., 0., 0.), args.block)
+        elif args.stl is not None:
+            vertices, triangles = read_stl(args.stl)
+        else:
+            parser.error("--checker goes with --block X,Y,Z or --stl FILE")
+        parts = checker_parts(vertices, triangles, tools, counts)
+    elif args.boxes is not None and len(args.boxes) == 3:
         parts = box_parts(args.boxes, tools)
     elif args.stl is not None:
         parts = split_parts(args.stl, tools, "xyz".index(args.split))
