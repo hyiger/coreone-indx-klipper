@@ -143,6 +143,8 @@ class Tests(run_bed_test.Tests):
         self.gcode_error("LOAD_CELL_TOUCH AXIS=X TARGET=205 DISTANCE=5",
                          "TARGET")
         self.gcode_error("LOAD_CELL_TOUCH AXIS=Z DISTANCE=5", "AXIS")
+        # (two axes at once are not an axis, and no reason to shut down)
+        self.gcode_error("LOAD_CELL_TOUCH AXIS=XY DISTANCE=5", "AXIS")
         # The probe of the bed is what it was: its own steppers, its own
         # force
         err, out = self.run_probing(lambda: self.run_script("PROBE"))

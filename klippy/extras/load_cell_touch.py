@@ -20,7 +20,7 @@
 import logging
 from . import trigger_analog
 
-AXES = "xy"
+AXES = ("x", "y")
 NO_TRIGGER = "No trigger on"
 
 class LoadCellTouch:
