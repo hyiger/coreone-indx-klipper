@@ -135,6 +135,57 @@ class Tests:
               " the temperature sensor" % (reads,))
         ext.temperature = 30.
         self.wait_chamber(30.)
+        # The CAN FD bus of the board: nothing on it ...
+        pos = api.output_pos()
+        api.gcode_ok("STOCK_EXTENSION_STATUS")
+        out = api.output_since(pos)
+        check("devices on the bus of the board: none" in out
+              and "asks for" not in out and "tool offset sensor" not in out
+              and self.board()['nodes'] == [],
+              "status output without a device: %s" % (out,))
+        # ... a tool offset sensor that the board wants to check first
+        # (the digest of its firmware) ...
+        with ext.lock:
+            ext.nodes = {1: (3, 1)}
+            ext.digest_request = (3, 0x89abcdef)
+        pos = api.output_pos()
+        api.gcode_ok("STOCK_EXTENSION_STATUS")
+        out = api.output_since(pos)
+        check("device 1 on the bus of the board: tool_offset_sensor, verify"
+              in out and "asks for the digest of the firmware of the tool"
+              " offset sensor (salt 0x89abcdef)" in out
+              and "tool offset sensor:" not in out,
+              "status output with a sensor to verify: %s" % (out,))
+        status = self.board()
+        check(status['nodes'] == [[1, "tool_offset_sensor", "verify"]]
+              and status['digest_request'] == [3, 0x89abcdef]
+              and status['chunk_request'] == [0, 0],
+              "status with a sensor to verify: %s" % (status,))
+        # ... one that it wants to flash, and one that is ready
+        with ext.lock:
+            ext.nodes = {1: (3, 2), 5: (2, 3)}
+            ext.digest_request = (0, 0)
+            ext.chunk_request = (3, 70000)
+        pos = api.output_pos()
+        api.gcode_ok("STOCK_EXTENSION_STATUS")
+        out = api.output_since(pos)
+        check("tool_offset_sensor, flash" in out
+              and "device 5 on the bus of the board: nfc, ready" in out
+              and "asks for the firmware of the tool offset sensor from"
+              " byte 70000 on" in out,
+              "status output with a sensor to flash: %s" % (out,))
+        with ext.lock:
+            ext.nodes = {1: (3, 3)}
+            ext.chunk_request = (0, 0)
+            ext.tool_offset_sensor = (0x2, 0x0010)
+        pos = api.output_pos()
+        api.gcode_ok("STOCK_EXTENSION_STATUS")
+        out = api.output_since(pos)
+        check("tool_offset_sensor, ready" in out
+              and "tool offset sensor: channel 1 on, errors 0x0010" in out,
+              "status output with a sensor that is ready: %s" % (out,))
+        with ext.lock:
+            ext.nodes = {}
         # A board that stopped answering: what was read last, and why
         ext.silent = True
         pos = api.output_pos()
