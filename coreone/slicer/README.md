@@ -47,6 +47,25 @@ They are Prusa's, step for step, with these differences:
 - **The bed goes down by 50 mm at the end**, after the tool is parked and the head is out of the
   way, so that the sheet can be taken out. Prusa's profile for the Core One without INDX has that
   move ("Move bed down"); its profile for the INDX stops 1 mm above the print.
+- **A print that is cancelled** does not get to its end g-code. With Mainsail's macros
+  (`mainsail.cfg`) the bed can go down then as well: its `CANCEL_PRINT` runs the macro that
+  `variable_user_cancel_macro` of `[gcode_macro _CLIENT_VARIABLE]` names, for example
+
+  ```ini
+  [gcode_macro _BED_DOWN_AFTER_CANCEL]
+  gcode:
+      {% if 'z' in printer.toolhead.homed_axes %}
+      {% set z = [printer.gcode_move.gcode_position.z + 50, printer.toolhead.axis_maximum.z - 1]|min %}
+      {% if z > printer.gcode_move.gcode_position.z %}
+      G90
+      G1 Z{z} F300
+      {% endif %}
+      {% endif %}
+  ```
+
+  The same `_CLIENT_VARIABLE` should set a place for `PAUSE` to park at (`use_custom_pos`,
+  `custom_park_x`, `custom_park_y`): Mainsail's default, 5 mm from the ends of X and Y, is
+  behind the waste bin on this printer.
 - **`INDX_RETRACT_FOR_PROBING` before the mesh and `INDX_AUTO_RETRACT` at the end**: Prusa's
   firmware empties a nozzle before it probes and pulls the filament back after a print by
   itself; here the g-code asks `[indx_auto_retract]` for it.

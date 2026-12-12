@@ -94,6 +94,7 @@ NEW_HOME = """    {%% set z_homed = 'z' in printer.toolhead.homed_axes %%}
     SET_KINEMATIC_POSITION CLEAR_HOMED=z
     {%% endif %%}
     INDX_PICK_TOOL TOOL=0 S=1 L=0 D=0
+    SET_KINEMATIC_POSITION Z=%(hop).0f SET_HOMED=z
     {%% endif %%}
     G1 X%(x).0f Y%(y).0f F12000
     G28 Z
@@ -188,9 +189,12 @@ class Tests(run_tool_offset_test.Tests):
         # its nozzle
         # (It is tool 0 of the printer, whatever the last print had
         # its tools mapped to)
+        # (... and the mesh of that print is still there: the way to
+        # the place where Z homes goes through it)
         self.set_true_offsets((0, 1))
         api.gcode_ok("M863 M P1 L0")
         api.gcode_ok("M863 E1")
+        api.gcode_ok("BED_MESH_PROFILE LOAD=slope")
         start = machine.z_position()
         lowest = [start]
         stop = threading.Event()
@@ -216,6 +220,7 @@ class Tests(run_tool_offset_test.Tests):
               "the nozzle is at %.3f, %.3f, %.3fmm above the bed after a"
               " home that picked it" % (x, y, height))
         api.gcode_ok("M863 R")
+        api.gcode_ok("BED_MESH_CLEAR")
         self.check_clean()
         self.check_clean()
     def test_home_z(self):
@@ -334,6 +339,16 @@ class Tests(run_tool_offset_test.Tests):
                       % ((tool, height) + place
                          + (want + self.home_height,)))
             api.gcode_ok("G1 Z%.0f F600" % (Z_HOP,))
+        # A print ends with its tool parked, the motors off and its mesh
+        # still there: a home of all axes picks tool 0, and gets to the
+        # place where Z homes through that mesh
+        api.gcode_ok("P0", 90.)
+        api.gcode_ok("M84")
+        self.home_all()
+        check(self.homed_axes() == "xyz" and machine.head_nozzle == 0,
+              "after a home with an empty head and a mesh: homed axes '%s',"
+              " nozzle %s in the head" % (self.homed_axes(),
+                                           machine.head_nozzle))
         # ... and without it, it does not (or this shows nothing)
         api.gcode_ok("BED_MESH_CLEAR")
         api.gcode_ok("G1 Z%.2f F600" % (want,))

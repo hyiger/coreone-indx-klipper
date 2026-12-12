@@ -783,6 +783,7 @@ gcode:
     SET_KINEMATIC_POSITION CLEAR_HOMED=z
     {% endif %}
     INDX_PICK_TOOL TOOL=0 S=1 L=0 D=0
+    SET_KINEMATIC_POSITION Z=3 SET_HOMED=z
     {% endif %}
     G1 X10 Y10 F12000
     G28 Z
@@ -806,8 +807,9 @@ gcode:
   finds the printer afterwards. The made-up Z is taken back before the tool change, which then
   does not move Z (`L=0 D=0`); a tool change that fails leaves X and Y homed and Z not. It is
   the tool of the printer that is picked (`INDX_PICK_TOOL`), whatever a print has mapped its
-  tools to: `T0` would go by that mapping. A head that holds a nozzle homes with it, and
-  `G28 X Y` picks nothing.
+  tools to: `T0` would go by that mapping. Once the tool is picked Z is made up again for the
+  way to where it homes: the mesh of the last print may still be there, and a move through a
+  mesh is a move of Z. A head that holds a nozzle homes with it, and `G28 X Y` picks nothing.
 - **Z homes where there is a bed**: X10 Y10 is the `Z_SAFE_HOMING` point of Prusa's firmware
   for a Core One with INDX. In front of the bed are the docks, to its right the tool offset
   sensor and the waste bin.
