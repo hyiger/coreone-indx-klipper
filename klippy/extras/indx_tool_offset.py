@@ -531,7 +531,9 @@ class IndxToolOffset:
         def measure():
             self._reach_probing_temp()
             return self._measure_xy(state['previous'][tool][:2])
-        x, y = self._with_tool(tool, (0., 0., 0.), state['clean'], measure)
+        # (not cleaned a second time: plastic on a nozzle is nothing to
+        # the coil, and its Z is not measured again)
+        x, y = self._with_tool(tool, (0., 0., 0.), False, measure)
         error = (x - results[tool][0], y - results[tool][1])
         state['closing'] = error
         self.gcode.respond_info(

@@ -1111,7 +1111,8 @@ Then the results are judged together:
   believed: all tools are measured again (`pass_retries`), and if it stays that way the
   calibration fails and names the tool that is the furthest off.
 - With `closing_check` (the default for `INDX_TOOL_OFFSET_CALIBRATE`, never for `G427`) the
-  first tool is picked and measured in X and Y once more after the last one. Its two
+  first tool is picked and measured in X and Y once more after the last one (it is not
+  cleaned again, and its Z is not measured again). Its two
   measurements differ by how well a nozzle seats twice and by what moved in between: a machine
   that warms up, a sensor that is loose, steps that were lost. More than `max_closing_error`
   apart, and the pass is not believed either. The difference is reported
