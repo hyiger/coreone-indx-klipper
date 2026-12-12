@@ -277,6 +277,9 @@ class MCU_trigger_analog:
         self._mcu = self._sensor.get_mcu()
         self._sos_filter = None
         self._dispatch = mcu.TriggerDispatch(self._mcu)
+        # (the dispatch of the homing move in progress - see
+        # TriggerAnalogEndstop)
+        self._home_dispatch = self._dispatch
         self._last_trigger_time = 0.
         # Raw range checking
         self._raw_min = self._raw_max = 0
@@ -372,22 +375,26 @@ class MCU_trigger_analog:
         return self._dispatch.get_steppers()
 
     def home_start(self, print_time, sample_time, sample_count, rest_time,
-                   triggered=True):
+                   triggered=True, dispatch=None):
+        if dispatch is None:
+            dispatch = self._dispatch
+        self._home_dispatch = dispatch
         self._last_trigger_time = 0.
         self._reset_filter()
-        trigger_completion = self._dispatch.start(print_time)
+        trigger_completion = dispatch.start(print_time)
         clock = self._mcu.print_time_to_clock(print_time)
         sensor_update = 1. / self._sensor.get_samples_per_second()
         sm_ticks = self._mcu.seconds_to_clock(sensor_update)
-        self._home_cmd.send([self._oid, self._dispatch.get_oid(),
+        self._home_cmd.send([self._oid, dispatch.get_oid(),
             mcu.MCU_trsync.REASON_ENDSTOP_HIT, self.REASON_TRIGGER_ANALOG,
             clock, sm_ticks, self.MONITOR_MAX], reqclock=clock)
         return trigger_completion
 
     def home_wait(self, home_end_time):
-        self._dispatch.wait_end(home_end_time)
+        dispatch = self._home_dispatch
+        dispatch.wait_end(home_end_time)
         # trigger has happened, now to find out why...
-        res = self._dispatch.stop()
+        res = dispatch.stop()
         # clear the homing state so it stops processing samples
         trigger_time = self._clear_home()
         if res >= mcu.MCU_trsync.REASON_COMMS_TIMEOUT:
@@ -409,3 +416,33 @@ class MCU_trigger_analog:
             trigger_time = home_end_time
         self._last_trigger_time = trigger_time
         return trigger_time
+
+
+# The trigger of a MCU_trigger_analog as the endstop of a homing move of
+# other steppers.  MCU_trigger_analog stops the steppers of its own
+# dispatch (those of Z, for a probe); a move along another axis is
+# stopped through an endstop of this kind, which has the steppers of
+# that axis.  (A homing move wants every stepper of its endstop to have
+# moved, so one set of steppers does not serve all directions.)
+class TriggerAnalogEndstop:
+    def __init__(self, mcu_trigger_analog):
+        self._trigger_analog = mcu_trigger_analog
+        self._dispatch = mcu.TriggerDispatch(mcu_trigger_analog.get_mcu())
+
+    def get_mcu(self):
+        return self._trigger_analog.get_mcu()
+
+    def add_stepper(self, stepper):
+        self._dispatch.add_stepper(stepper)
+
+    def get_steppers(self):
+        return self._dispatch.get_steppers()
+
+    def home_start(self, print_time, sample_time, sample_count, rest_time,
+                   triggered=True):
+        return self._trigger_analog.home_start(
+            print_time, sample_time, sample_count, rest_time, triggered,
+            dispatch=self._dispatch)
+
+    def home_wait(self, home_end_time):
+        return self._trigger_analog.home_wait(home_end_time)

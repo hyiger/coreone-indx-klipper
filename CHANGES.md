@@ -1610,6 +1610,22 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   taken; what the board says of the sensor's coils lags; and a stream waits out the first
   eight seconds of klippy, in which the screen is drawn. — 2026-12-11
 
+- **INDX: a touch of the nozzle from the side (host-side, NO reflash; ⚠ SIMULATED ONLY).** New
+  section `[load_cell_touch]` (`klippy/extras/load_cell_touch.py`) and command
+  `LOAD_CELL_TOUCH AXIS=X|Y TARGET=|DISTANCE= [SAMPLES=]`: a move along X or Y that the load
+  cell of the head ends when the nozzle meets something sideways, as Prusa's firmware finds the
+  wall of the nozzle cleaner (80 g, 3 mm/s, 500 mm/s², half a second of rest and a tare before
+  each touch, the head back to where it started). For that `trigger_analog.py` has
+  `TriggerAnalogEndstop` - the same trigger as the endstop of other steppers than those of the
+  probe - and `LoadCellProbingMove` a `touch_move()`. It is the move alone: what will use it
+  (where the cleaner is; a home that is safe wherever the head starts) is to come. On the first
+  printer a touch made step by step, by hand, showed the load cell flat within 3 g up to the
+  wall of the waste bin and 95 g above that 0.15 mm further on. `machine_sim.py` has the walls
+  of the bin, placed from the model of the part and Prusa's numbers, and complains when a
+  nozzle is pushed half a millimetre into one; the new `run_touch_test.py` touches the long
+  wall from both sides (its middle to a motor step, the width of the nozzle with it) and the front
+  wall, finds nothing where there is nothing, and probes the bed in between. — 2026-12-12
+
 - **INDX: filament in the simulated machine (tests only).** `machine_sim.py` has filament in a
   nozzle: it flows only from a hot one, what comes out is in the waste bin, on the print or
   spilled, a hot nozzle oozes unless the filament is pulled back, a blob stays on the nozzle

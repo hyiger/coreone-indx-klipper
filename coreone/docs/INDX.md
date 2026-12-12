@@ -893,6 +893,54 @@ to find.
   after which it offers to align Z), and the bottom of Z, which Prusa's firmware finds with the
   stall detection of the Z driver.
 
+### A touch from the side
+
+`[load_cell_touch]` is a move that the load cell ends in another direction than down: along X or
+along Y, slowly, until the nozzle meets something sideways. Prusa's firmware finds the wall of
+the nozzle cleaner that way (`indx_nozzle_cleaner_calibration.cpp`); here it is the move alone,
+for what will build on it (where the cleaner is, and a home that is safe wherever the head
+starts). **Host-side, no reflash. On the first printer one touch was made by hand before this
+was written; the command itself is simulated only.**
+
+```ini
+[load_cell_touch]
+#trigger_force: 80      # grams (a probe of the bed takes less: this is not set off by the
+                        # start of the move)
+#speed: 3               # mm/s
+#retreat_speed: 10
+#accel: 500             # mm/s^2 at most during a touch
+#settle_time: 0.5       # seconds at rest before the load cell is zeroed
+#samples: 5             # touches of a measurement
+#max_spread: 0.4        # mm that they may be apart (the lowest and the highest left out)
+```
+
+The defaults are Prusa's for its touches of the cleaner.
+
+- `LOAD_CELL_TOUCH AXIS=X|Y TARGET=<position>|DISTANCE=<mm> [SAMPLES=<n>] [SPEED=<mm/s>]
+  [TRIGGER_FORCE=<g>]` — from where the nozzle is, towards the target (in the coordinates of
+  `G1`) or over the distance (with its sign). Reports where the nozzle met something, or that
+  nothing was met on the way, and goes back to where it started after each touch. With
+  `SAMPLES` the median, and how far the touches were apart.
+- For other modules: `touch(axis, target)` returns the position of the tool head at the contact
+  (`None`: nothing met) and `measure(axis, target)` the median and the spread of several.
+
+What to know:
+
+- **The load cell is zeroed right before every touch, and only the change counts.** Its reading
+  at rest moves by hundreds of grams with where the head is: on the first printer −69 g at the
+  front left of the bed, −340 g beside the cleaner, −284 g at the same place after a touch. On
+  the way to the cleaner's wall it stayed within 3 g, and rose by 28 g and by 95 g in the two
+  steps of 0.05 mm after the contact (about 1.3 kg for a millimetre: the wall gives).
+- The move stops the motors of X and Y through an endstop of its own on the same trigger
+  (`TriggerAnalogEndstop` in `trigger_analog.py`). The probe of the bed keeps its own, with the
+  motors of Z: a homing move wants every motor of its endstop to have moved.
+- It needs X and Y homed and a nozzle in the head, and it is not a home: what is met is not
+  taken for anything. A touch that ends before the head has moved is an error ("Probe triggered
+  prior to movement") - the head was not at rest, or `trigger_force` is too low.
+- Where the nozzle meets a wall is its centre, half its width short of the face. Touching a
+  wall from both sides gives the middle of the wall whatever that width is, and the width
+  with it (Prusa's trick for the cleaner).
+
 ## Tool mapping and spool join
 
 `[indx_tool_mapping]` lets a print use other tools than the ones its g-code names, as Prusa's

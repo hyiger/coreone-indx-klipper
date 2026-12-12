@@ -371,6 +371,23 @@ class LoadCellProbingMove:
         epos = phoming.probing_move(self._mcu_trigger_analog, pos, speed)
         return epos, collector
 
+    # A move to 'pos' that the trigger ends: not down to the bed, but
+    # along X or Y until something meets the nozzle from the side.
+    # 'endstop' has the steppers of that move (a TriggerAnalogEndstop).
+    # gcmd may carry TRIGGER_FORCE and TARE_SAMPLES, as for a probe.
+    def touch_move(self, gcmd, pos, speed, endstop):
+        if not self._load_cell.is_calibrated():
+            raise self._printer.command_error("Load Cell not calibrated")
+        check_can_probe = getattr(self._load_cell.get_sensor(),
+                                  'check_can_probe', None)
+        if check_can_probe is not None:
+            check_can_probe()
+        # (the load cell does not rest at one reading: see
+        # force_safety_limit_from_tare)
+        self._pause_and_tare(gcmd)
+        phoming = self._printer.lookup_object('homing')
+        return phoming.probing_move(endstop, pos, speed)
+
     # Wait for the MCU to trigger with no movement
     def probing_test(self, gcmd, timeout):
         self._pause_and_tare(gcmd)
@@ -522,6 +539,7 @@ class LoadCellPrinterProbe:
         load_cell_probing_move = LoadCellProbingMove(config, self._load_cell,
             self._mcu_trigger_analog, self._param_helper,
             continuous_tare_filter_helper, config_helper)
+        self._probing_move = load_cell_probing_move
         self._tapping_move = TappingMove(config, load_cell_probing_move,
             config_helper)
         tap_session = TapSession(config, self._tapping_move,
@@ -546,6 +564,14 @@ class LoadCellPrinterProbe:
 
     def get_sensor(self):
         return self._load_cell.get_sensor()
+
+    # For a move that the load cell ends in another direction than down
+    # (see [load_cell_touch])
+    def get_probing_move(self):
+        return self._probing_move
+
+    def get_trigger_analog(self):
+        return self._mcu_trigger_analog
 
     def register_session_hooks(self, suspend, resume):
         # suspend() is called before a probe session (so a sensor-sharing client
