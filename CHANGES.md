@@ -1505,6 +1505,19 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   the bed ends up. The section on Z homing of `INDX.md` says what was run on the first printer.
   — 2026-12-11
 
+- **INDX: what the stock extension board knows of its CAN FD bus (host-side, NO reflash;
+  reading only).** Prusa's firmware on the board is the Cyphal master of the bus that the tool
+  offset sensor hangs on, and passes the sensor's samples on over the puppy bus
+  (`src/puppy/xbuddy_extension`, register files `CyphalNodeTable` 0x8200 and `CyphalBridge`
+  0x8100; the sensor's control at address 0xDF) once the printer has answered its request for
+  the digest of the sensor's firmware. `STOCK_EXTENSION_STATUS` now reads the node table, the
+  requests for a digest or a piece of a file that are in the board's status, and the status of
+  a sensor that is ready; `printer.stock_extension` has `nodes`, `digest_request`,
+  `chunk_request`. A first step towards the X and Y of the tool offsets with the board on
+  Prusa's firmware: the samples need more than an answer of 40 bytes, which is what the
+  micro-controller passes on today. `run_stock_extension_test.py` has a board with a sensor to
+  verify, to flash and ready. — 2026-12-11
+
 - **INDX: automatic retraction (host-side, NO reflash; ⚠ SIMULATED ONLY).** On the first
   printer the mesh of its first print, probed at 170 °C with a full nozzle, left a dot of
   filament at each point (and measured the first one 0.13 mm high). Prusa's firmware keeps a

@@ -233,8 +233,15 @@ What to keep in mind:
   ported. With an older firmware on the xBuddy the sensor shows the reading from startup.
 - **The fans are off unless the config turns them on.** The board's firmware runs them at the
   speeds in its settings, and this section writes 0 for a fan that the config does not name.
-- **Nothing else of the board is reachable**: the tool offset sensor and whatever hangs on the
-  board's CAN bus need the board on this fork's firmware.
+- **The CAN FD bus of the board is the board's.** Its stock firmware is the master of that bus
+  (Cyphal), and hands the samples of the tool offset sensor on to the printer over the puppy
+  bus - once the printer has shown it the digest of the firmware that the sensor is to have.
+  Of that, `STOCK_EXTENSION_STATUS` reads what the board knows: the devices on the bus and
+  their state (`verify`, `flash`, `ready`), what the board asks the printer for, and the
+  channels of a sensor that is ready. `printer.stock_extension` has `nodes`, `digest_request`
+  and `chunk_request`. The samples themselves, and the digest, are not reachable yet: the
+  [tool offset calibration](#tool-offset-calibration) of X and Y still needs the board on this
+  fork's firmware.
 - The stock firmware has no timeout that would turn the port off when nobody talks to it (it
   only marks itself "not healthy" on its CAN bus), as far as its sources show.
 - A board that is not there, that is not an extension board, or that has no firmware stops

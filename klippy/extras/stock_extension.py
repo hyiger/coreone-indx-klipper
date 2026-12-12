@@ -34,6 +34,22 @@ FAN_COUNT = 3
 FILAMENT_SENSOR_COUNT = 8
 FILAMENT_SENSOR_STATES = {0: "uninitialized", 1: "no_filament",
                           2: "has_filament", 3: "disconnected"}
+# What the board knows of the devices on its CAN FD bus (Cyphal nodes):
+# a register for each node id, name << 8 | state.  The board is the
+# master of that bus, and asks the printer for the digest of a
+# device's firmware (and for the firmware, if that is not what the
+# device has) before it does anything with it.
+NODE_TABLE_ADDRESS = 0x8200
+NODE_COUNT = 16
+NODE_NAMES = {1: "ac_controller", 2: "nfc", 3: "tool_offset_sensor"}
+NODE_STATES = {0: "unknown", 1: "verify", 2: "flash", 3: "ready"}
+FILE_NAMES = {1: "the firmware of the ac controller",
+              2: "the firmware of the nfc reader",
+              3: "the firmware of the tool offset sensor"}
+# The tool offset sensor is served by the board at an address of its own
+ADDR_TOOL_OFFSET_SENSOR = 0xdf
+TOS_STATUS_ADDRESS = 0x8000
+TOS_STATUS_REGS = 2
 # The "Config" register file - it can only be written as a whole
 CONFIG_ADDRESS = 0x9000
 CONFIG_REGS = 13
@@ -86,7 +102,12 @@ def decode_status(regs):
         'filament_sensor': regs[4],
         'filament_sensors': [(regs[5] >> (2 * i)) & 3
                              for i in range(FILAMENT_SENSOR_COUNT)],
+        # What the board asks the printer for: a piece of a file (file,
+        # offset) and the digest of one (file, salt); file 0 is nothing
+        'chunk_request': [regs[6], regs[7] | (regs[8] << 16)],
+        'digest_request': [regs[9], regs[10] | (regs[11] << 16)],
         'fan_power_fault': bool(regs[13]),
+        'node_table_sequence': regs[14],
     }
 
 class StockExtension:
@@ -131,6 +152,8 @@ class StockExtension:
         self.have_status = False
         self.status_time = None
         self.status_from_start = True
+        # The devices on the bus of the board (read when asked for)
+        self.nodes = []
         # Probing moves in progress: the board is not asked then (a
         # request to it takes the place of one to the head)
         self.hold = 0
@@ -231,6 +254,10 @@ class StockExtension:
         salt = os.urandom(4)
         fingerprint = puppybus.read_fingerprint(
             self.printer, self.bus, self.bootloader_address, salt)
+        # (which firmware the board has can be told by this: it is the
+        # SHA-256 of the salt and the firmware)
+        logging.info("%s: fingerprint of the firmware of the board %s for"
+                     " salt %s", self.name, fingerprint.hex(), salt.hex())
         body = self._bl_command(puppybus.BL_START_APPLICATION,
                                 salt + fingerprint, read_timeout=100000)
         if not body or body[0] != 1:
@@ -272,9 +299,10 @@ class StockExtension:
                 " board is connected to the extension port and that it"
                 " still has the firmware and the bootloader of the stock"
                 " printer firmware." % (str(e),))
-    # Ask the board for its status now, whoever has the bus.  Returns
-    # None if that is not to be had (and says why in self.status_error).
-    def read_status(self):
+    # Read a register file of the board now, whoever has the bus.
+    # Returns None if that is not to be had (and says why in
+    # self.status_error).
+    def _read_file(self, address, file_address, count):
         self.status_error = None
         if self.state != "ready" or self.bus.mcu.is_fileoutput():
             self.status_error = "the board is not started"
@@ -282,21 +310,33 @@ class StockExtension:
         head = None
         if self.bus.runtime_user is not None:
             head = self.printer.lookup_object(self.bus.runtime_user, None)
+        request = struct.pack(">BBHH", address, MODBUS_READ_INPUT,
+                              file_address, count)
+        regs = None
         if head is None:
-            regs = self._read_status(2)
+            for i in range(2):
+                resp = self.bus.txrx(request)
+                if (len(resp) == 3 + count * 2 + 2
+                    and resp[:3] == request[:2] + bytes([count * 2])
+                    and puppybus.crc16_ibm(resp[:-2])
+                    == resp[-2] | (resp[-1] << 8)):
+                    regs = struct.unpack(">%dH" % (count,), resp[3:-2])
+                    break
         else:
-            request = struct.pack(">BBHH", self.address, MODBUS_READ_INPUT,
-                                  STATUS_ADDRESS, STATUS_REGS)
             result, resp = head.aux_request(request)
-            regs = None
-            if (not result and len(resp) == 3 + STATUS_REGS * 2
-                and resp[2] == STATUS_REGS * 2):
-                regs = struct.unpack(">%dH" % (STATUS_REGS,), resp[3:])
+            if (not result and len(resp) == 3 + count * 2
+                and resp[:3] == request[:2] + bytes([count * 2])):
+                regs = struct.unpack(">%dH" % (count,), resp[3:])
             elif result:
                 self.status_error = head.describe_aux_result(result)
+        if regs is None and self.status_error is None:
+            self.status_error = "no answer from the extension board"
+        return regs
+    # Ask the board for its status now.  Returns None if that is not to
+    # be had.
+    def read_status(self):
+        regs = self._read_file(self.address, STATUS_ADDRESS, STATUS_REGS)
         if regs is None:
-            if self.status_error is None:
-                self.status_error = "no answer from the extension board"
             return None
         self.status = decode_status(regs)
         self.have_status = True
@@ -316,6 +356,29 @@ class StockExtension:
         if not self.have_status:
             return None
         return self.status
+    # The devices on the CAN FD bus of the board, as the board has
+    # them: [(node id, name, state)], or None
+    def read_nodes(self):
+        regs = self._read_file(self.address, NODE_TABLE_ADDRESS,
+                               1 + NODE_COUNT)
+        if regs is None:
+            return None
+        nodes = []
+        for node_id, entry in enumerate(regs[1:]):
+            if entry >> 8:
+                nodes.append((node_id, NODE_NAMES.get(entry >> 8, "?"),
+                              NODE_STATES.get(entry & 0xff, "?")))
+        self.nodes = nodes
+        return nodes
+    # The tool offset sensor, as the board reports it (it only does for
+    # a sensor that it has found "ready")
+    def read_tool_offset_sensor(self):
+        regs = self._read_file(ADDR_TOOL_OFFSET_SENSOR, TOS_STATUS_ADDRESS,
+                               TOS_STATUS_REGS)
+        if regs is None:
+            return None
+        return {'channels': [bool(regs[0] & 1), bool(regs[0] & 2)],
+                'fault': bool(regs[0] & 4), 'errors': regs[1]}
     def _handle_homing_move_begin(self, hmove):
         self.hold += 1
         head = None
@@ -328,7 +391,8 @@ class StockExtension:
     def _create_sensor(self, config):
         return ExtensionTemperature(config, self)
     def get_status(self, eventtime):
-        res = {'state': self.state, 'head_power': self.head_power}
+        res = {'state': self.state, 'head_power': self.head_power,
+               'nodes': [list(node) for node in self.nodes]}
         res.update(self.status)
         return res
     cmd_STOCK_EXTENSION_STATUS_help = "Report the state of the extension board"
@@ -358,9 +422,48 @@ class StockExtension:
             msg.append("filament sensors of the tools: %s" % (", ".join(
                 ["%d %s" % (i, FILAMENT_SENSOR_STATES[state])
                  for i, state in enumerate(status['filament_sensors'])]),))
+        if when == "now":
+            msg.extend(self._describe_bus())
         if self.boot_info:
             msg.append("bootloader: %s" % (self.boot_info,))
         gcmd.respond_info("\n".join(msg))
+    # The CAN FD bus of the board: what is on it, and what the board
+    # wants of the printer for it
+    def _describe_bus(self):
+        msg = []
+        status = self.status
+        nodes = self.read_nodes()
+        if nodes is None:
+            return ["devices on the bus of the board: not read (%s)"
+                    % (self.status_error,)]
+        if not nodes:
+            msg.append("devices on the bus of the board: none")
+        for node_id, name, state in nodes:
+            msg.append("device %d on the bus of the board: %s, %s"
+                       % (node_id, name, state))
+        file_id, salt = status['digest_request']
+        if file_id:
+            msg.append("the board asks for the digest of %s (salt 0x%08x)"
+                       % (FILE_NAMES.get(file_id, "file %d" % (file_id,)),
+                          salt))
+        file_id, offset = status['chunk_request']
+        if file_id:
+            msg.append("the board asks for %s from byte %d on"
+                       % (FILE_NAMES.get(file_id, "file %d" % (file_id,)),
+                          offset))
+        if ("tool_offset_sensor", "ready") in [n[1:] for n in nodes]:
+            sensor = self.read_tool_offset_sensor()
+            if sensor is None:
+                msg.append("tool offset sensor: no status (%s)"
+                           % (self.status_error,))
+            else:
+                channels = [str(i) for i, on in enumerate(sensor['channels'])
+                            if on]
+                msg.append("tool offset sensor: %s%s, errors 0x%04x" % (
+                    "channel %s on" % (" and ".join(channels),)
+                    if channels else "no channel on",
+                    ", fault" if sensor['fault'] else "", sensor['errors']))
+        return msg
 
 def load_config(config):
     return StockExtension(config)

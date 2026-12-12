@@ -17,6 +17,10 @@ STATUS_ADDRESS = 0x8000
 STATUS_REGS = 15
 CONFIG_ADDRESS = 0x9000
 CONFIG_REGS = 13
+# The Cyphal nodes that the board knows, and the tool offset sensor
+NODE_TABLE_ADDRESS = 0x8200
+NODE_COUNT = 16
+SENSOR_ADDRESS = 0xdf
 # Where the outputs are in the config registers
 REG_HEAD_POWER = 9
 # What the board says of a filament sensor of a tool (two bits each)
@@ -38,6 +42,14 @@ class ExtensionSim:
         self.temperature = 22.4
         self.fan_rpm = [0, 0, 0]
         self.filament_sensors = [FS_NO_FILAMENT] * FS_COUNT
+        # The devices on the CAN FD bus of the board {node id: (name,
+        # state)}, what the board asks the printer for - (file, salt)
+        # and (file, offset) - and the tool offset sensor as the board
+        # reports it (channel flags, errors) once it is "ready"
+        self.nodes = {}
+        self.digest_request = (0, 0)
+        self.chunk_request = (0, 0)
+        self.tool_offset_sensor = (0, 0)
         # Test observations
         self.app_starts = 0
         self.config_writes = 0
@@ -99,10 +111,26 @@ class ExtensionSim:
         return self._bl_reply(2)
     def _exception(self, function, code):
         return add_crc(bytes([APP_ADDRESS, function | 0x80, code]))
+    # The tool offset sensor: an address of its own, which the board
+    # answers at once it has found the sensor fit for use
+    def _handle_sensor(self, frame):
+        function, data = frame[1], frame[2:-2]
+        if (3, 3) not in self.nodes.values():
+            return None
+        if function == 0x04 and data == struct.pack(">HH", 0x8000, 2):
+            return add_crc(bytes([SENSOR_ADDRESS, function, 4])
+                           + struct.pack(">2H", *self.tool_offset_sensor))
+        return add_crc(bytes([SENSOR_ADDRESS, function | 0x80, 2]))
     def _handle_modbus(self, frame, now):
         function, data = frame[1], frame[2:-2]
         if function == 0x04 and len(data) == 4:
             address, count = struct.unpack(">HH", data)
+            if address == NODE_TABLE_ADDRESS and count == 1 + NODE_COUNT:
+                regs = [1] + [0] * NODE_COUNT
+                for node_id, (name, state) in self.nodes.items():
+                    regs[1 + node_id] = name << 8 | state
+                return add_crc(bytes([APP_ADDRESS, function, count * 2])
+                               + struct.pack(">%dH" % (count,), *regs))
             if address != STATUS_ADDRESS or count != STATUS_REGS:
                 return self._exception(function, 2)
             self.status_reads += 1
@@ -111,7 +139,12 @@ class ExtensionSim:
                            in enumerate(self.filament_sensors)])
             regs = (list(self.fan_rpm)
                     + [int(self.temperature * 10. + .5), 3, sensors]
-                    + [0] * 8 + [1])
+                    + [self.chunk_request[0], self.chunk_request[1] & 0xffff,
+                       self.chunk_request[1] >> 16,
+                       self.digest_request[0],
+                       self.digest_request[1] & 0xffff,
+                       self.digest_request[1] >> 16]
+                    + [0, 0, 1])
             return add_crc(bytes([APP_ADDRESS, function, count * 2])
                            + struct.pack(">%dH" % (count,), *regs))
         if function == 0x10 and len(data) >= 5:
@@ -143,4 +176,6 @@ class ExtensionSim:
                 return self._handle_bootloader(frame, now)
             if self.mode == "app" and frame[0] == APP_ADDRESS:
                 return self._handle_modbus(frame, now)
+            if self.mode == "app" and frame[0] == SENSOR_ADDRESS:
+                return self._handle_sensor(frame)
             return None
