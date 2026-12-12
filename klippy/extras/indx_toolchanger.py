@@ -161,6 +161,8 @@ class IndxToolchanger:
         self.toolhead = self.extruder = self.heater = self.e_stepper = None
         self.bed_mesh = None
         self.next_transform = None
+        # [indx_auto_retract], if there is one: it follows the filament
+        self.auto_retract = None
         self.head.set_heater_inhibit(
             "The INDX tool changer has not checked the head yet")
         # Register with the printer
@@ -288,7 +290,19 @@ class IndxToolchanger:
         for i, offset in enumerate(self.applied_offset):
             pos[i] += offset
         return pos
+    def set_auto_retract(self, auto_retract):
+        self.auto_retract = auto_retract
+    # A move of the extruder that g-code is about to make, and one that
+    # it has made
+    def prepare_e_move(self, delta_e):
+        if self.auto_retract is not None and delta_e:
+            self.auto_retract.prepare_move(delta_e)
+    def note_e_move(self, delta_e):
+        if self.auto_retract is not None and delta_e:
+            self.auto_retract.note_move(delta_e)
     def move(self, newpos, speed):
+        delta_e = newpos[3] - self.toolhead.get_position()[3]
+        self.prepare_e_move(delta_e)
         extruded = 0.
         if self.finish_lock:
             extruded = self._track_extrusion(newpos[3])
@@ -298,6 +312,7 @@ class IndxToolchanger:
         self.next_transform.move(pos, speed)
         # (only now: a move that is refused extrudes nothing)
         self.note_extruded(extruded)
+        self.note_e_move(delta_e)
     # What a move that was made has extruded, for the lock of a nozzle
     # that was just picked
     def note_extruded(self, extruded):
@@ -315,6 +330,9 @@ class IndxToolchanger:
         self._enable_lock_motor()
         self._lock_move(dist, self.lock_speed)
         self._lock_move(-dist, self.lock_speed)
+        # (filament went forth and back with that)
+        self.note_e_move(dist)
+        self.note_e_move(-dist)
         return 0.
 
     # Stored state
@@ -336,6 +354,9 @@ class IndxToolchanger:
                               self.state_file)
             return {'tool': None, 'changing': True}
     def _write_state(self, tool, changing=False):
+        if self.auto_retract is not None:
+            # (how far the filament of each tool is pulled back)
+            self.auto_retract.save()
         self.stored = {'tool': tool, 'changing': changing}
         if self.state_file is None:
             return
@@ -962,6 +983,9 @@ class IndxToolchanger:
             self._lock_move(dist, self.lock_speed)
         finally:
             self._set_currents(currents)
+        # (filament went forth with that; what the printer has pulled
+        # back stays its own to push forth)
+        self.note_e_move(dist)
     cmd_INDX_SET_TOOL_help = "Tell which tool is in the INDX head"
     def cmd_INDX_SET_TOOL(self, gcmd):
         tool = gcmd.get_int('TOOL', minval=-1, maxval=self.tool_count - 1)

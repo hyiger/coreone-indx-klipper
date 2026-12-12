@@ -1518,6 +1518,26 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   micro-controller passes on today. `run_stock_extension_test.py` has a board with a sensor to
   verify, to flash and ready. — 2026-12-11
 
+- **INDX: automatic retraction (host-side, NO reflash; ⚠ SIMULATED ONLY).** On the first
+  printer the mesh of its first print, probed at 170 °C with a full nozzle, left a dot of
+  filament at each point (and measured the first one 0.13 mm high). Prusa's firmware keeps a
+  nozzle that is not printing empty (`src/feature/auto_retract`, `src/feature/filament_tracker`).
+  New `klippy/extras/indx_auto_retract.py` (`[indx_auto_retract]`): per tool how far the
+  filament is back from the tip of the nozzle, kept in a state file; `INDX_AUTO_RETRACT` /
+  `M1705` (Prusa's sequence +8 @ 8, -8 @ 80, +1, -1 @ 24 mm/s at the temperature of the
+  filament, over the waste bin), `INDX_RETRACT_FOR_PROBING` (a nozzle known to be full is
+  heated, emptied and cooled down again; one that nothing is known of is left alone),
+  `SET_INDX_RETRACTED`, `INDX_AUTO_RETRACT_STATUS`. `indx_toolchanger.py` passes every move of
+  the extruder to it: what the printer pulled back is pushed forth before the next extrusion
+  (15 mm/s, with the motor alone), what g-code pulls back and pushes forth is followed and
+  left to it within a print and taken over after it. `indx_nozzle_cleaner.py`: `purge_clean`
+  has Prusa's `M1705 N` again (dropped without the section), and `G750 E` is followed. The
+  profile of `coreone/slicer` asks for an empty nozzle before its mesh and for the retraction
+  at the end (`print_two_tools.gcode` sliced again). New `run_auto_retract_test.py`;
+  `run_print_test.py` runs with the section and accounts for the retraction. Not ported: the
+  retraction around a load and an unload (there are no such procedures yet). See "Automatic
+  retraction" in `coreone/docs/INDX.md`. — 2026-12-11
+
 - **INDX: filament in the simulated machine (tests only).** `machine_sim.py` has filament in a
   nozzle: it flows only from a hot one, what comes out is in the waste bin, on the print or
   spilled, a hot nozzle oozes unless the filament is pulled back, a blob stays on the nozzle
