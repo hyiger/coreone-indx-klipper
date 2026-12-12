@@ -100,6 +100,12 @@ class ExtensionSim:
         # are done but not acknowledged
         self.silent_sensor = False
         self.drop_sensor_acks = 0
+        # ... and a sensor that takes no request for this long after a
+        # coil was switched on
+        self.sensor_deaf_after_start = 0.
+        # What the board says of the coils is this old (it has it from
+        # what the sensor reports now and then)
+        self.sensor_status_lag = 0.3
         self.sensor_config_log = []
         self.sensor_frames = 0
         self.bridge_reads = 0
@@ -124,6 +130,8 @@ class ExtensionSim:
             self.app_start_time = None
             self.config = [0] * CONFIG_REGS
             self.sensor_channels = (False, False)
+            self.sensor_channel_log = [(0., (False, False))]
+            self.sensor_deaf_until = 0.
             self.sensor_next = None
             self.sensor_buf = []
             self.sensor_sequence = self.sensor_samples = 0
@@ -180,16 +188,25 @@ class ExtensionSim:
             return None
         if function == 0x04 and data == struct.pack(
                 ">HH", SENSOR_STATUS_ADDRESS, 2):
-            # (what a test set, and the coils that were switched on)
+            # (what a test set, and the coils that were switched on -
+            # as they were a moment ago)
             flags, errors = self.tool_offset_sensor
-            flags |= self.sensor_channels[0] | (self.sensor_channels[1] << 1)
+            channels = [c for t, c in self.sensor_channel_log
+                        if t <= now - self.sensor_status_lag][-1]
+            flags |= channels[0] | (channels[1] << 1)
             return add_crc(bytes([SENSOR_ADDRESS, function, 4])
                            + struct.pack(">2H", flags, errors))
         if (function == 0x10 and len(data) == 9
             and data[:5] == struct.pack(">HHB", SENSOR_CONFIG_ADDRESS, 2, 4)):
+            if now < self.sensor_deaf_until:
+                return None
             channels = tuple(bool(v) for v in struct.unpack(">2H", data[5:]))
             self.sensor_config_log.append(channels)
             if channels != self.sensor_channels:
+                self.sensor_channel_log.append((now, channels))
+                if True in channels:
+                    self.sensor_deaf_until = (
+                        now + self.sensor_deaf_after_start)
                 now -= self.sensor_clock_lag()
                 self._flush_sensor(now)
                 self.sensor_channels = channels

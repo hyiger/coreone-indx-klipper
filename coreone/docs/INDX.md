@@ -1194,12 +1194,18 @@ xBuddy needs the firmware of this revision; **simulated and emulated only**):
   lasts the queue is not read even for a sensor that has not confirmed its stop.
 - **The samples carry no time.** The sensor sends a frame when it is full (28 samples, 92 ms), so
   all samples of a read were taken before it, and the last of them just before it if their frame
-  had only just arrived. Over the reads of a stream that gives the time between two samples by
-  the clock of the micro-controller (the sensor measures it with a clock of its own, and tells:
-  as a period in microseconds with the firmware that came with printer firmware 9.1.0, as a
-  frequency with Prusa's later sources — both are understood) and the time of the first sample
-  of a sweep to some milliseconds. The delay that is left is found by the sweep itself, as the
-  delay of the sensor always was.
+  had only just arrived. Over the reads of a stream that gives the time of the first sample of
+  a sweep to some milliseconds, and the time between two samples by the clock of the
+  micro-controller - but only to those milliseconds over the length of the stream. The sensor
+  tells that time too (as a period in microseconds with the firmware that came with printer
+  firmware 9.1.0, as a frequency with Prusa's later sources — both are understood), and **on
+  the first printer it was right to 0.04%** (3277 µs said, 3278.2 µs over the reads of thirty
+  seconds; the reads of three seconds gave 3306.7). So the sensor is believed unless the reads
+  say otherwise by more than they can be wrong. The delay that is left is found by the sweep
+  itself, as the delay of the sensor always was.
+- What the board says of the sensor's coils is some tenths of a second old (seen on the first
+  printer: "coil 1" right after a stream had stopped). "No coil measures" only counts as a
+  sensor that stopped a second after it was told to.
 - The micro-controller sends such a long answer to the host in pieces of 40 bytes
   (`indx_head_aux_data`), 1.5 ms apart, and leaves the bus alone for 0.3 ms before it asks the
   board and after the board has answered.
@@ -2075,8 +2081,9 @@ Everything below runs without a printer. See `coreone/test/indx/README.md`.
 - `run_stock_sensor_test.py` — the same machine and the same calibration, with the sensor
   **behind the simulated extension board on stock firmware** (`extension_sim.py` queues what
   the sensor streams, as Prusa's board does, and halts when its queue of 512 bytes overflows):
-  klippy answers the board's request for the digest as it starts; the sensor streams for three
-  seconds with nothing moving, and the pace that comes out of the reads is the real one to
+  klippy answers the board's request for the digest as it starts; the sensor streams with
+  nothing moving - for three seconds, where its own word on its pace is taken, and for nine,
+  where the reads show that the simulated sensor's clock is off and give the real pace to
   half a percent, with a sensor that tells a period and with one that tells a frequency; a
   frame that the board loses and a board that hands nothing out are errors; a nozzle is
   measured to the same tolerance as with the sensor on Klipper's own CAN port, also with frames

@@ -50,10 +50,23 @@ DRAIN_READS = 8
 # long the last one of a stream is waited for
 FRAME_TIME = 0.005
 STOP_TIME = 0.030
-# The pace of the samples is fitted to reads this far apart, and the fit
-# is not believed if it is this far from what the sensor says
-MIN_FIT_TIME = 2.
+# The pace of the samples.  The sensor tells it, by its own clock; the
+# reads tell it by the clock of the micro-controller, but only as well
+# as the luckiest of them came after a frame: to some milliseconds
+# (FIT_SLACK) over the time between two such reads.  On the first
+# printer the sensor's figure was right to 0.04% (a stream of thirty
+# seconds), and what the reads of three seconds gave was 0.9% off.  So
+# the sensor is believed unless the reads say otherwise by more than
+# they can be wrong, and never when they are this far from it
+# (MAX_FIT_DEVIATION).  The first second of a stream is left out: the
+# first samples came closer together than the rest there.
+FIT_SKIP_TIME = 1.
+FIT_SLACK = 0.020
 MAX_FIT_DEVIATION = 0.03
+# What the board says of the coils of the sensor is some tenths of a
+# second old: it counts as "stopped" this long after the sensor was
+# told to stop, not before
+STATUS_SETTLE_TIME = 1.
 MAX_READS = 20000
 
 NODE_ERRORS = {
@@ -70,12 +83,15 @@ NODE_ERRORS = {
 
 # The time between two samples by the clock of the reads: reads is
 # [(time of a read, samples that had arrived with it)], and those
-# samples were all taken before the read
+# samples were all taken before the read.  Returns (the period to go
+# by, what the reads say - 0. if they say nothing).
 def fit_period(reads, reported):
-    if not reported or len(reads) < 6:
-        return reported
-    if reads[-1][0] - reads[0][0] < MIN_FIT_TIME:
-        return reported
+    if not reported or not reads:
+        return reported, 0.
+    start = reads[0][0] + FIT_SKIP_TIME
+    reads = [r for r in reads if r[0] >= start]
+    if len(reads) < 6:
+        return reported, 0.
     third = len(reads) // 3
     period = reported
     for i in range(3):
@@ -84,11 +100,14 @@ def fit_period(reads, reported):
         early = min(reads[:third], key=(lambda r: r[0] - r[1] * period))
         late = min(reads[-third:], key=(lambda r: r[0] - r[1] * period))
         if late[1] <= early[1]:
-            return reported
+            return reported, 0.
         period = (late[0] - early[0]) / (late[1] - early[1])
-    if abs(period - reported) > MAX_FIT_DEVIATION * reported:
-        return reported
-    return period
+    # How far off the fit may be for what the reads are
+    doubt = FIT_SLACK / (late[0] - early[0]) * reported
+    deviation = abs(period - reported)
+    if deviation <= doubt or deviation > MAX_FIT_DEVIATION * reported:
+        return reported, period
+    return period, period
 
 class Capture:
     def __init__(self):
@@ -113,6 +132,7 @@ class StockToolOffsetSensor:
         # started: the sensor streams and its samples are wanted;
         # stopping: it was told to stop and has not confirmed it
         self.started = self.stopping = False
+        self.stop_time = 0.
         self.timer = self.reactor.register_timer(self._read_event)
         self.capture = None
         self.trouble = None
@@ -141,7 +161,7 @@ class StockToolOffsetSensor:
         self.stream_sequence = None
         self.stream_frames = self.stream_gaps = 0
         self.read_count = self.read_failures = 0
-        self.last_period = 0.
+        self.last_period = self.last_fit = 0.
     def _handle_shutdown(self):
         # (the micro-controller stops the stream)
         self.is_shutdown = True
@@ -191,7 +211,7 @@ class StockToolOffsetSensor:
         capture = self.capture
         if capture is not None:
             capture.lost = True
-        self.stopping = True
+        self._begin_stop()
         self._finish_stop(1)
     def _error(self, msg):
         return self.printer.command_error(msg)
@@ -321,16 +341,25 @@ class StockToolOffsetSensor:
         return head is not None and head.set_aux_final(
             extension.get_sensor_off_request(), FINAL_TIMEOUT)
     # Tell the sensor to stop, and see that it did: it acknowledges, or
-    # the board reports that no coil measures
+    # the board reports that no coil measures - which only counts a
+    # while after the sensor was first told (see STATUS_SETTLE_TIME:
+    # until then it may be what the board knew from before)
     def _confirm_stopped(self, tries):
         extension = self.extension
         for i in range(tries):
             if extension.write_tool_offset_sensor(False, False):
                 return True
+            if (self.reactor.monotonic()
+                < self.stop_time + STATUS_SETTLE_TIME):
+                continue
             sensor = extension.read_tool_offset_sensor()
             if sensor is not None and True not in sensor['channels']:
                 return True
         return False
+    def _begin_stop(self):
+        if not self.stopping:
+            self.stopping = True
+            self.stop_time = self.reactor.monotonic()
     # Returns True once the stream is over for good
     def _finish_stop(self, tries):
         if not self._confirm_stopped(tries):
@@ -350,7 +379,7 @@ class StockToolOffsetSensor:
             capture.lost = True
         if self.is_shutdown:
             return True
-        self.stopping = True
+        self._begin_stop()
         if self._finish_stop(3):
             return True
         # The sensor may stream on.  The request that stops it stays
@@ -437,18 +466,20 @@ class StockToolOffsetSensor:
         if capture.lost or not self.started:
             raise self._error("Samples of the tool offset sensor were lost%s"
                               % (self._describe_trouble(),))
-        period = fit_period(self.stream_reads, self.last_period)
+        period, fit = fit_period(self.stream_reads, self.last_period)
         reads = [(t, n) for t, n in capture.reads if n]
         if not reads or period <= 0.:
             return capture.samples, 0., 0.
         # The read that came soonest after its last sample tells when
         # the first one was taken
         first_time = min([t - n * period for t, n in reads]) - FRAME_TIME
+        self.last_fit = fit
         logging.info(
             "%s: %d samples in %d reads, every %.6fs (the sensor says"
-            " %.6fs), %d frames and %d gaps since the start",
-            self.name, len(capture.samples), len(capture.reads), period,
-            self.last_period, self.stream_frames, self.stream_gaps)
+            " %.6fs, the reads %.6fs), %d frames and %d gaps since the"
+            " start", self.name, len(capture.samples), len(capture.reads),
+            period, self.last_period, fit, self.stream_frames,
+            self.stream_gaps)
         return capture.samples, period, first_time
     def _describe_trouble(self):
         parts = []
@@ -522,10 +553,11 @@ class StockToolOffsetSensor:
         mean = sum(samples) / float(len(samples))
         gcmd.respond_info(
             "Tool offset sensor, coil %d: %d samples in %d reads, one every"
-            " %.1fus (the sensor says %.0fus)\n"
+            " %.1fus (the sensor says %.0fus, the reads %.1fus)\n"
             "values %d to %d, mean %.0f"
             % (self.channel, len(samples), reads, period * 1e6,
-               self.last_period * 1e6, min(samples), max(samples), mean))
+               self.last_period * 1e6, self.last_fit * 1e6, min(samples),
+               max(samples), mean))
 
 def load_config(config):
     return StockToolOffsetSensor(config)

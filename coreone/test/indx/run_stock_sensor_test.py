@@ -72,7 +72,8 @@ class Tests(run_tool_offset_test.Tests):
             "STOCK_TOOL_OFFSET_SENSOR_TEST DURATION=%.1f" % (duration,), 30.)
         check(err is None, "the test of the sensor failed: %s" % (err,))
         m = re.search(r"(\d+) samples in (\d+) reads, one every ([0-9.]+)us"
-                      r" \(the sensor says (\d+)us\)", out)
+                      r" \(the sensor says (\d+)us, the reads ([0-9.]+)us\)",
+                      out)
         check(m is not None, "output of the test: %s" % (out,))
         return (int(m.group(1)), int(m.group(2)), float(m.group(3)) * 1e-6,
                 int(m.group(4)))
@@ -90,9 +91,17 @@ class Tests(run_tool_offset_test.Tests):
         check(err is None and "Tool offset sensor: ready" in out
               and "measuring: no" in out, "status: %s %s" % (err, out))
         timeouts = self.head()['bus_timeouts']
+        # A short stream: the pace is what the sensor says.  (Its clock
+        # is off here, by more than that of a real one.)
         samples, reads, period, said = self.run_test_command()
-        # (what a stream of three seconds tells of the pace)
         check(800 < samples < 1000 and 30 <= reads <= 60
+              and said == extension_sim.SENSOR_PERIOD_US
+              and abs(period * 1e6 - said) < 0.2,
+              "%d samples in %d reads, one every %.1fus, the sensor says"
+              " %dus" % (samples, reads, period * 1e6, said))
+        # A longer one: the reads tell that the sensor is wrong
+        samples, reads, period, said = self.run_test_command(9.)
+        check(2500 < samples < 2800
               and abs(period / self.period - 1.) < 0.005
               and said == extension_sim.SENSOR_PERIOD_US,
               "%d samples in %d reads, one every %.1fus (really %.1fus),"
@@ -100,7 +109,7 @@ class Tests(run_tool_offset_test.Tests):
                                          self.period * 1e6, said))
         # The right coil, and it is off again; nothing is left in the
         # queue, which never was near full
-        check(ext.sensor_config_log == [(False, True), (False, False)]
+        check(ext.sensor_config_log == [(False, True), (False, False)] * 2
               and not ext.bridge and ext.sensor_next is None,
               "sensor configurations %s, %d messages left"
               % (ext.sensor_config_log, len(ext.bridge)))
@@ -111,7 +120,7 @@ class Tests(run_tool_offset_test.Tests):
               "status %s" % (status,))
         # A sensor with the later firmware tells its pace as a frequency
         ext.sensor_frequency_field = True
-        samples, reads, period, said = self.run_test_command()
+        samples, reads, period, said = self.run_test_command(9.)
         ext.sensor_frequency_field = False
         check(abs(period / self.period - 1.) < 0.005
               and said == extension_sim.SENSOR_PERIOD_US,
@@ -149,6 +158,24 @@ class Tests(run_tool_offset_test.Tests):
               "a start that was not acknowledged: %s, configurations %s,"
               " status %s" % (err, ext.sensor_config_log,
                               self.sensor_status()))
+        # ... also when it does not take the request to stop for a
+        # moment: what the board says of its coils is old by then, and
+        # "no coil measures" is not taken for the sensor having stopped
+        ext.sensor_config_log = []
+        ext.drop_sensor_acks = 1
+        ext.sensor_deaf_after_start = 0.6
+        err, out = self.run_script("STOCK_TOOL_OFFSET_SENSOR_TEST", 30.)
+        ext.sensor_deaf_after_start = 0.
+        check(err is not None and "does not start" in err,
+              "a start that was not acknowledged, with a sensor that does"
+              " not listen: %s" % (err,))
+        wait_for(lambda: not self.sensor_status()['stopping'], 3.,
+                 "the sensor to be stopped")
+        check(ext.sensor_config_log == [(False, True), (False, False)]
+              and ext.sensor_next is None and not ext.halted
+              and not ext.bridge,
+              "configurations %s, board halted: %s, %d messages left"
+              % (ext.sensor_config_log, ext.halted, len(ext.bridge)))
         # A sensor that can not be told to stop: the queue of the board
         # is read on until it can
         ext.sensor_config_log = []
@@ -294,6 +321,7 @@ class Tests(run_tool_offset_test.Tests):
             ext.sensor_clock_scale = 30.
             ext.sensor_config_log = []
             ext.sensor_channels = (False, True)
+            ext.sensor_channel_log.append((0., (False, True)))
             ext.sensor_samples = 0
             ext.sensor_next = time.monotonic() - self.machine.clock_lag()
         self.restart_klippy()
