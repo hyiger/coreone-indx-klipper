@@ -1630,6 +1630,20 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   wall from both sides (its middle to a motor step, the width of the nozzle with it) and the front
   wall, finds nothing where there is nothing, and probes the bed in between. — 2026-12-12
 
+- **INDX tool offsets: how well a measurement repeats, and the first tool once more at the end
+  (host-side, no reflash), ⚠ NOT RUN ON HARDWARE.** Two things that the inductive tool alignment
+  of Bondtech's INDX Suite (`BondtechAB/INDX`, branch `suite-beta`: `docs/tool-align.md`) has and
+  this port lacked; the code is this port's own. `INDX_TOOL_OFFSET_MEASURE REPEAT=<n>` measures
+  the nozzle in the head several times and reports the mean, the spread and the standard
+  deviation; with `REPICK=1` the tool is parked and picked again in between, which shows what
+  the seat of a nozzle adds. `INDX_TOOL_OFFSET_CALIBRATE` picks and measures its first tool
+  once more after the last one (`closing_check`, `CLOSE=0|1`; not `G427`, which stays what
+  Prusa's firmware does): more than `max_closing_error` (0.1 mm) between the two measurements
+  means that the machine or the sensor moved during the calibration, and all tools are measured
+  again (`pass_retries`) or the calibration fails with the offsets as they were. Nothing is
+  corrected by the closing measurement. `run_tool_offset_test.py` has both (a nozzle that seats
+  0.2 mm off on its second pickup, a first tool that is 0.2 mm off at the end of one pass, and
+  of every pass). — 2026-12-12
 - **INDX: filament in the simulated machine (tests only).** `machine_sim.py` has filament in a
   nozzle: it flows only from a hot one, what comes out is in the waste bin, on the print or
   spilled, a hot nozzle oozes unless the filament is pulled back, a blob stays on the nozzle
