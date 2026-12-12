@@ -899,11 +899,12 @@ class IndxHead:
         # This is called from a background thread
         self.aux_pieces.append((params['id'], params['clock'],
                                 params['offset'], bytes(params['data'])))
-    # A request that the micro-controller makes by itself: when there was
-    # no aux_request() for 'timeout' seconds, and when it shuts down.
-    # It is for what only those requests keep in check (see the tool
-    # offset sensor in stock_extension.py).  None: no such request any
-    # more.  Returns False if the micro-controller has no such thing.
+    # A request that the micro-controller makes by itself: when this
+    # was not called again for 'timeout' seconds, and when it shuts
+    # down.  It is for what only klippy keeps in check (see
+    # stock_tool_offset_sensor.py), which calls this for as long as it
+    # does.  None: no such request any more.  Returns False if the
+    # micro-controller has no such thing.
     def set_aux_final(self, frame, timeout=0.,
                       response_time=AUX_RESPONSE_TIME):
         if self.aux_final_cmd is None:
