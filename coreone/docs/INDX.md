@@ -1371,7 +1371,9 @@ is the g-code's to undo — the tool change of the slicer profile pulls 8 mm bac
 the dock (`G27 ... R8`) and pushes them forth when the tool is back — but only within the print
 that made it: what a print leaves pulled back is the printer's to push forth in the next one
 (a new file on the virtual SD card, or a restart of Klipper). A tool is "not known" until it
-is told, or has extruded 25 mm in one go of g-code.
+is told, or until its filament has got 25 mm further forth than it was (retractions and their
+ways back do not add up to that). A move that is refused - below the lowest temperature for
+extruding, for one - counts for nothing.
 
 With the section, the purge of the [nozzle cleaner](#nozzle-cleaner) ends with the retraction
 (`M1705 N` in `purge_clean`, as in Prusa's firmware), so a nozzle that was cleaned for

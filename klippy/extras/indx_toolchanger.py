@@ -292,12 +292,17 @@ class IndxToolchanger:
         return pos
     def set_auto_retract(self, auto_retract):
         self.auto_retract = auto_retract
-    # A move of the extruder that g-code is about to make
-    def track_e_move(self, delta_e):
+    # A move of the extruder that g-code is about to make, and one that
+    # it has made
+    def prepare_e_move(self, delta_e):
         if self.auto_retract is not None and delta_e:
-            self.auto_retract.track_move(delta_e)
+            self.auto_retract.prepare_move(delta_e)
+    def note_e_move(self, delta_e):
+        if self.auto_retract is not None and delta_e:
+            self.auto_retract.note_move(delta_e)
     def move(self, newpos, speed):
-        self.track_e_move(newpos[3] - self.toolhead.get_position()[3])
+        delta_e = newpos[3] - self.toolhead.get_position()[3]
+        self.prepare_e_move(delta_e)
         extruded = 0.
         if self.finish_lock:
             extruded = self._track_extrusion(newpos[3])
@@ -307,6 +312,7 @@ class IndxToolchanger:
         self.next_transform.move(pos, speed)
         # (only now: a move that is refused extrudes nothing)
         self.note_extruded(extruded)
+        self.note_e_move(delta_e)
     # What a move that was made has extruded, for the lock of a nozzle
     # that was just picked
     def note_extruded(self, extruded):

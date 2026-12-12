@@ -81,6 +81,15 @@ class Tests(run_filament_test.Tests):
     def test_purge(self):
         api, machine = self.session.api, self.machine
         self.heat(PRINT_TEMP)
+        # What the g-code of a print pulls back and pushes forth, time
+        # and again, does not fill a nozzle that nothing is known of:
+        # the filament has to get further than it was
+        api.gcode_ok("G12 S90", 60.)
+        api.gcode_ok("G750 Y87 F21000")
+        api.gcode_ok("\n".join(["G1 E-0.8 F1800", "G1 E0.8 F1800"] * 35),
+                     120.)
+        self.check_state(None, False, "after 35 retractions and their ways"
+                         " back")
         self.take_cleaner()
         fill = machine.bin_fill
         moved = self.moved("G12 S20", 120.)
@@ -174,6 +183,13 @@ class Tests(run_filament_test.Tests):
               % (targets, self.e_position() - e))
         self.home_all()
         api.gcode_ok("M104 S0")
+        # A move that is refused moves no filament, and counts for
+        # nothing: here the nozzle is too cold for it
+        self.cool(run_filament_test.MELT_TEMP - 20.)
+        self.gcode_error("G1 E-2 F300", "minimum temp")
+        self.gcode_error("G1 E2 F300", "minimum temp")
+        self.check_state(FULL_RETRACT, True, "after moves that were"
+                         " refused")
         self.check_clean()
     # At the end of a print: the nozzle goes to the waste bin for it
     def test_end(self):

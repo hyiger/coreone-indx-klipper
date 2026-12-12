@@ -254,7 +254,7 @@ class IndxNozzleCleaner:
         if e is not None:
             newpos[3] += e
             currents = self._extruder_currents()
-            self.changer.track_e_move(e)
+            self.changer.prepare_e_move(e)
             if self.changer.finish_lock:
                 # The first extrusion after a pick tightens the lock
                 extruded = self.changer._track_extrusion(newpos[3])
@@ -269,6 +269,8 @@ class IndxNozzleCleaner:
             # (this move does not pass the tool changer, which counts
             # the extrusion otherwise)
             self.changer.note_extruded(extruded)
+            if e is not None:
+                self.changer.note_e_move(e)
             if 'A' not in params or currents:
                 toolhead.wait_moves()
         finally:

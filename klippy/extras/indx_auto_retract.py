@@ -43,7 +43,8 @@ DERETRACT_SPEED = 15.
 # Before probing: a nozzle with less than this pulled back is not empty
 # (prepare_for_nozzle_cleaning of probe.cpp)
 PROBING_MIN_RETRACT = 5.
-# An extrusion this long fills a nozzle whatever was pulled back before
+# Filament that went this far forth fills a nozzle, whatever was pulled
+# back before
 KNOWN_AFTER = 25.
 # Where the nozzle cleaner purges (the Y of its sequences)
 PURGE_Y = 87.
@@ -76,7 +77,10 @@ class IndxAutoRetract:
         # with an unknown distance has extruded since
         self.retracted = [None] * self.tool_count
         self.auto = [False] * self.tool_count
-        self.unknown_extruded = [0.] * self.tool_count
+        # (where its filament is from where it was when that became
+        # unknown, and the furthest it has been forth since)
+        self.unknown_net = [0.] * self.tool_count
+        self.unknown_peak = [0.] * self.tool_count
         # Tools whose distance changed since it was written
         self.dirty = set()
         self._read_state()
@@ -140,7 +144,7 @@ class IndxAutoRetract:
     def _set(self, tool, dist, auto, save=True):
         self.retracted[tool] = dist
         self.auto[tool] = bool(auto and dist)
-        self.unknown_extruded[tool] = 0.
+        self.unknown_net[tool] = self.unknown_peak[tool] = 0.
         if save:
             self.dirty.discard(tool)
             self._write_state(self.dirty)
@@ -157,27 +161,35 @@ class IndxAutoRetract:
         self._write_state()
 
     # Called by the tool changer for every move of the extruder that
-    # g-code makes, before the move: follows the filament, and pushes
-    # forth first what the printer pulled back
-    def track_move(self, delta_e):
+    # g-code makes.  Before the move: what the printer pulled back is
+    # pushed forth first.
+    def prepare_move(self, delta_e):
+        tool = self.changer.tool
+        if tool is None or delta_e <= 0.:
+            return
+        if self.retracted[tool] and self.auto[tool]:
+            self._deretract(tool)
+    # ... and once the move is made (one that is refused moves nothing):
+    # the filament is followed
+    def note_move(self, delta_e):
         tool = self.changer.tool
         if tool is None or not delta_e:
             return
         dist = self.retracted[tool]
-        if delta_e < 0.:
-            if dist is not None:
-                self._set(tool, dist - delta_e, self.auto[tool], save=False)
-            return
         if dist is None:
-            self.unknown_extruded[tool] += delta_e
-            if self.unknown_extruded[tool] >= KNOWN_AFTER:
-                self._set(tool, 0., False, save=False)
-            return
-        if dist and self.auto[tool]:
-            self._deretract(tool)
-            return
-        if dist:
-            self._set(tool, max(0., dist - delta_e), False, save=False)
+            # A nozzle is full once its filament has been further forth
+            # by more than could have been pulled back - and what was
+            # pulled back since then is known as well
+            net = self.unknown_net[tool] + delta_e
+            peak = max(self.unknown_peak[tool], net)
+            self.unknown_net[tool], self.unknown_peak[tool] = net, peak
+            if peak >= KNOWN_AFTER:
+                self._set(tool, peak - net, False, save=False)
+        elif delta_e < 0.:
+            self._set(tool, dist - delta_e, self.auto[tool], save=False)
+        elif dist:
+            self._set(tool, max(0., dist - delta_e), self.auto[tool],
+                      save=False)
     def _max_speed(self):
         return self.changer.extruder.max_e_velocity
     def _move(self, dist, speed):
