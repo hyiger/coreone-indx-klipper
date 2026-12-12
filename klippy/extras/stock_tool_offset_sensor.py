@@ -160,7 +160,7 @@ class StockToolOffsetSensor:
         self.stream_samples = 0
         self.stream_sequence = None
         self.stream_frames = self.stream_gaps = 0
-        self.read_count = self.read_failures = 0
+        self.read_count = self.read_failures = self.failed_reads = 0
         self.last_period = self.last_fit = 0.
     def _handle_shutdown(self):
         # (the micro-controller stops the stream)
@@ -282,7 +282,13 @@ class StockToolOffsetSensor:
         if not self.started:
             return self._idle_read(eventtime)
         if res is None:
+            # (what the board took out of its queue for this read is
+            # gone: the numbers of the frames will show)
             self.read_failures += 1
+            self.failed_reads += 1
+            logging.info("%s: read %d of the queue failed: %s", self.name,
+                         self.read_count + self.failed_reads,
+                         self.extension.status_error)
             if self.read_failures >= MAX_READ_FAILURES:
                 self._abort("the extension board does not hand out its"
                             " samples (%s)" % (self.extension.status_error,))
@@ -312,6 +318,9 @@ class StockToolOffsetSensor:
             self.stream_sequence = sequence
             self.stream_frames += 1
             if prev is not None and sequence != ((prev + 1) & 0xff):
+                logging.info("%s: frame %d follows frame %d (read %d, %d"
+                             " samples so far)", self.name, sequence, prev,
+                             self.read_count, self.stream_samples)
                 # Frames were lost: the count of samples no longer
                 # tells the time
                 self.stream_gaps += 1
@@ -500,6 +509,7 @@ class StockToolOffsetSensor:
         return {'state': self.state, 'started': self.started,
                 'stopping': self.stopping,
                 'frames': self.stream_frames, 'gaps': self.stream_gaps,
+                'failed_reads': self.failed_reads,
                 'sample_period': self.last_period}
     cmd_STOCK_TOOL_OFFSET_SENSOR_STATUS_help = (
         "Report the state of the tool offset sensor")
@@ -524,9 +534,11 @@ class StockToolOffsetSensor:
                          " it: its samples are taken from the board until"
                          " it does")
         lines.append(
-            "last stream: %d frames in %d reads, %d gaps, sample period"
-            " %dus%s" % (self.stream_frames, self.read_count,
-                         self.stream_gaps, self.last_period * 1e6,
+            "last stream: %d frames in %d reads (%d more failed), %d gaps,"
+            " sample period %dus%s" % (
+                         self.stream_frames, self.read_count,
+                         self.failed_reads, self.stream_gaps,
+                         self.last_period * 1e6,
                          "" if self.trouble is None
                          else "; stopped: %s" % (self.trouble,)))
         gcmd.respond_info("\n".join(lines))
