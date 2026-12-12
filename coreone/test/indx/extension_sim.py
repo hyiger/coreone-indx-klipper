@@ -176,9 +176,9 @@ class ExtensionSim:
             return None
         if function == 0x04 and data == struct.pack(
                 ">HH", SENSOR_STATUS_ADDRESS, 2):
+            # (what a test set, and the coils that were switched on)
             flags, errors = self.tool_offset_sensor
-            flags = (flags & ~3) | self.sensor_channels[0] | (
-                self.sensor_channels[1] << 1)
+            flags |= self.sensor_channels[0] | (self.sensor_channels[1] << 1)
             return add_crc(bytes([SENSOR_ADDRESS, function, 4])
                            + struct.pack(">2H", flags, errors))
         if (function == 0x10 and len(data) == 9
