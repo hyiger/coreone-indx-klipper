@@ -26,6 +26,9 @@ PRINT_TOOLS = (0, 1)
 BOX_SIZE = (20., 20., 0.6)
 PRINT_CENTER = (125., 102.)
 LAYER_HEIGHT = 0.2
+# How far the filament of a nozzle is pulled back at the end of a print
+# (FULL_RETRACT of indx_auto_retract.py)
+AUTO_RETRACT = 8.
 # How far the end g-code lowers the bed below the top of the print
 END_BED_DOWN = 50.
 # What the first tool prints around the boxes before it starts on them
@@ -55,7 +58,8 @@ def build_config(cfg):
     for old, new in BED_CONFIG + ((OLD_EXTRUDER, NEW_EXTRUDER),):
         check(cfg.count(old) == 1, "sim_toolchanger.cfg changed")
         cfg = cfg.replace(old, new)
-    return cfg
+    # (the profile empties a nozzle before the mesh and after the print)
+    return cfg + "\n[indx_auto_retract]\n"
 
 class PrintSession(Session):
     def read_config(self):
@@ -105,6 +109,14 @@ def read_print(path):
             elif cmd == "INDX_FINISH_LOCK" and tool is not None and fresh:
                 push(FINISH_LOCK)
                 fresh = False
+            elif cmd == "INDX_AUTO_RETRACT" and tool is not None:
+                # In the waste bin: forth by what "retracted" is - which
+                # purges what is not needed to get to the tip of the
+                # nozzle - and back by as much
+                was_in_bin, in_bin = in_bin, True
+                push(AUTO_RETRACT)
+                push(-AUTO_RETRACT)
+                in_bin = was_in_bin
             elif cmd in ("G0", "G1") and 'E' in params and tool is not None:
                 dist = float(params['E'])
                 if dist > 0.:
@@ -237,6 +249,15 @@ class Tests(run_filament_test.Tests):
               % (sim.target, api.query("heater_bed")['target'],
                  status['targets']))
         check(not machine.motors_enabled(), "the motors are on")
+        # ... with the filament of the last tool pulled back (the other
+        # one was on its way to its dock, after the retraction that the
+        # print had made before)
+        retracted = api.query("indx_auto_retract")['retracted']
+        known = [r for r in retracted if r is not None]
+        check(len(known) == len(PRINT_TOOLS)
+              and min(known) > AUTO_RETRACT - 0.01
+              and max(known) < AUTO_RETRACT + 2.,
+              "filament pulled back after the print: %s" % (retracted,))
         # ... with the bed lowered, for the sheet to be taken out
         # (in the coordinates of the g-code: the mesh is in between)
         z = api.query("gcode_move")['gcode_position'][2]

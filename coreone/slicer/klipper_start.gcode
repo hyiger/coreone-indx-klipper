@@ -80,6 +80,7 @@ M109 R{probe_temp} ; wait for temp
 ;
 ; MBL
 ;
+INDX_RETRACT_FOR_PROBING ; a nozzle that is full is emptied, and oozes nothing on the bed
 SET_STEPPER_ENABLE STEPPER=extruder ENABLE=0 ; turn off E motor
 BED_MESH_CALIBRATE MESH_MIN={mesh_x0},{mesh_y0} MESH_MAX={mesh_x1},{mesh_y1} PROBE_COUNT={mesh_nx},{mesh_ny}
 

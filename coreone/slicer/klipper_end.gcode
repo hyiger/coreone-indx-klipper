@@ -1,5 +1,7 @@
 {if layer_z < max_print_height}G1 Z{z_offset+min(max_layer_z+1, max_print_height)} F720 ; Move print head up{endif}
 
+INDX_AUTO_RETRACT ; the filament is pulled back from the nozzle, over the waste bin
+
 ; turn off extruder heaters
 {if is_extruder_used[0]}M104 T0 S0{endif}
 {if is_extruder_used[1]}M104 T1 S0{endif}
