@@ -1580,6 +1580,24 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   make the final request in time; its test of the blocking transfers knows the buffer of 52
   bytes. — 2026-12-11
 
+- **INDX: the tool offset sensor behind the extension board on stock firmware (host-side; needs
+  the xBuddy firmware of the entry above; ⚠ SIMULATED ONLY).** New section
+  `[stock_tool_offset_sensor]` (`klippy/extras/stock_tool_offset_sensor.py`): the sensor for
+  `[indx_tool_offset]` when the extension board runs Prusa's firmware, so X and Y of the tool
+  offsets can be measured without flashing that board. It has the sensor stream for the time of
+  a measurement, reads the queue of the board about every 60 ms through the micro-controller
+  (`read_bridge()` in `stock_extension.py`, which also got long reads and register writes while
+  the head is polled), leaves the request that stops the stream with the micro-controller,
+  stops the stream before a probing move and before a restart, and works out the pace of the
+  samples and the time of the first one from when the reads were made (the samples carry no
+  time). New commands `STOCK_TOOL_OFFSET_SENSOR_STATUS` and `STOCK_TOOL_OFFSET_SENSOR_TEST` (a
+  stream of three seconds; nothing moves). `cyphal_can.tos_sample_period()`: the 24 bits that
+  tell the pace of the samples are a period in microseconds in the sensor firmware that came
+  with printer firmware 9.1.0 and a frequency in Prusa's later sources; both are understood
+  now (`tool_offset_sensor.py` too). New `run_stock_sensor_test.py`: the calibration of three
+  tools on the simulated machine with the sensor behind the simulated board, to the same
+  tolerance as before, and an emergency stop in the middle of a stream. — 2026-12-11
+
 - **INDX: filament in the simulated machine (tests only).** `machine_sim.py` has filament in a
   nozzle: it flows only from a hot one, what comes out is in the waste bin, on the print or
   spilled, a hot nozzle oozes unless the filament is pulled back, a blob stays on the nozzle
