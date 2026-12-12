@@ -4,8 +4,8 @@
 #   run_tests.sh [--sim] [--emu] [--prusa /path/to/Prusa-Firmware-Buddy]
 #
 #   (always)   unit tests of src/indx_proto.c, of the hotend model, of
-#              the tool mapping and spool joins and of the heater
-#              self-test
+#              the tool mapping and spool joins, of the heater
+#              self-test and of the answers to aux requests
 #   --prusa    check the protocol code, the hotend model, the spool
 #              joins, the tool offset measurement and the Cyphal code
 #              against the Prusa firmware sources. The last one needs
@@ -59,6 +59,9 @@ echo "=== tool mapping unit test"
 
 echo "=== heater self-test unit test"
 "$PYTHON" "$TEST_DIR/heater_selftest_test.py"
+
+echo "=== aux answer unit test"
+"$PYTHON" "$TEST_DIR/aux_answer_test.py"
 
 echo "=== telemetry collector unit test"
 if [ -n "$PRUSA_DIR" ]; then

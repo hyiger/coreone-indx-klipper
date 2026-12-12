@@ -91,6 +91,33 @@ AUX_RESULTS = {
     AUX_LOST: "a part of the answer did not reach the host",
 }
 
+# The answer to an aux request from the messages that it came in:
+# 'pieces' are the indx_head_aux_data messages (id, clock, offset,
+# data), and 'data' is what indx_head_aux_response had - the end of the
+# answer.  Returns (result, answer without its checksum, clock of the
+# request or None).
+def assemble_aux_answer(aux_id, pieces, result, data):
+    head = b''
+    clock = None
+    for piece_id, piece_clock, offset, piece in pieces:
+        if piece_id != aux_id:
+            # (late, of a request that was given up)
+            continue
+        if offset != len(head):
+            return AUX_LOST, b'', None
+        head += piece
+        clock = piece_clock
+    answer = head + data
+    # A valid answer is whole (the micro-controller checked it as it
+    # came from the bus), and a console may drop a message: with pieces
+    # missing - all of them, too - the checksum is not that of what is
+    # here
+    if (not result and (len(answer) < 4
+                        or puppybus.crc16_ibm(answer[:-2])
+                        != answer[-2] | (answer[-1] << 8))):
+        return AUX_LOST, b'', None
+    return result, answer[:-2], clock
+
 # What get_status() reports of the head before the head has reported it
 NO_STATUS = dict.fromkeys([
     'protocol', 'hardware_type', 'hardware_revision', 'bootloader_version',
@@ -861,26 +888,8 @@ class IndxHead:
             self.aux_completion = None
         if params is None:
             return AUX_NO_REPLY, b'', None
-        result = params['result']
-        answer = bytes(params['data'])
-        clock = None
-        if pieces:
-            # What did not fit in that message came ahead of it
-            head = b''
-            for piece_id, piece_clock, offset, piece in pieces:
-                if piece_id != aux_id:
-                    # (late, of a request that was given up)
-                    continue
-                if offset != len(head):
-                    return AUX_LOST, b'', None
-                head += piece
-                clock = piece_clock
-            answer = head + answer
-            if (not result and (len(answer) < 4
-                                or puppybus.crc16_ibm(answer[:-2])
-                                != answer[-2] | (answer[-1] << 8))):
-                return AUX_LOST, b'', None
-        return result, answer[:-2], clock
+        return assemble_aux_answer(aux_id, pieces, params['result'],
+                                   bytes(params['data']))
     def _handle_aux_response(self, params):
         # This is called from a background thread
         completion = self.aux_completion
