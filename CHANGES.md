@@ -1574,7 +1574,9 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   the heater of the head off) - the extension board halts when nobody takes the sensor's
   samples out of its queue, so the request that stops the sensor is left with the
   micro-controller. `klippy/extras/indx_head.py`: `aux_request()` puts the pieces together
-  (and can return the print time of the request), `get_aux_max()`, `set_aux_final()`.
+  and checks the checksum of the whole, so that an answer with a piece lost on the way to the
+  host is none (`aux_answer_test.py`); it can return the print time of the request;
+  `get_aux_max()`, `set_aux_final()`.
   `run_emu_test.py` has the firmware of the xBuddy fetch twenty such answers from a simulated
   board (`extension_sim.py` now streams and queues like Prusa's, and halts on overflow) and
   make the final request in time; its test of the blocking transfers knows the buffer of 52
