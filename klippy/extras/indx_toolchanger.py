@@ -330,6 +330,9 @@ class IndxToolchanger:
         self._enable_lock_motor()
         self._lock_move(dist, self.lock_speed)
         self._lock_move(-dist, self.lock_speed)
+        # (filament went forth and back with that)
+        self.note_e_move(dist)
+        self.note_e_move(-dist)
         return 0.
 
     # Stored state

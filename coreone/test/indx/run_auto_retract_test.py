@@ -93,11 +93,15 @@ class Tests(run_filament_test.Tests):
         self.take_cleaner()
         fill = machine.bin_fill
         moved = self.moved("G12 S20", 120.)
-        check(abs(machine.bin_fill - fill - PURGE - SEQUENCE_OUT) < 0.2
+        # (The first of those retractions came to a lock that had not
+        # been tightened: the tool changer pushed the filament forth
+        # and back for it, which left it that far back)
+        want = PURGE - machine_sim.TIGHT_DISTANCE + SEQUENCE_OUT
+        check(abs(machine.bin_fill - fill - want) < 0.2
               and machine.spilled == 0.,
               "%.2fmm are in the bin after a purge of %.0fmm and the"
-              " retraction, %.2fmm somewhere else"
-              % (machine.bin_fill - fill, PURGE, machine.spilled))
+              " retraction, %.2fmm somewhere else; %.2fmm are expected"
+              % (machine.bin_fill - fill, PURGE, machine.spilled, want))
         check(abs(moved - PURGE) < 0.05, "the extruder is %.2fmm from where"
               " it was, after a purge of %.0fmm" % (moved, PURGE))
         self.check_state(FULL_RETRACT, True, "after a purge")
