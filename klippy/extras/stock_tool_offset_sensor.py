@@ -14,8 +14,11 @@
 # the queue is read many times a second while the sensor streams, the
 # sensor only streams for the time of a measurement, and the
 # micro-controller is left the request that stops the stream, to make
-# by itself should klippy stop asking (see set_aux_final() in
-# indx_head.py).  A read is an exchange of a dozen milliseconds on the
+# by itself should klippy no longer renew it (see set_aux_final() in
+# indx_head.py): klippy does with every read that worked.  A stream is
+# over when the sensor has confirmed that it stopped - until then the
+# queue is read on, and the request stays with the micro-controller.
+# A read is an exchange of a dozen milliseconds on the
 # bus of the head, in which the head is not asked for the samples of
 # its load cell: the stream is not for the time of a probing move.
 #
@@ -34,8 +37,8 @@ SAMPLE_MASK = 0x0fffffff
 # (a steady pace could keep step with the frames of the sensor)
 READ_INTERVAL = 0.060
 READ_JITTER = 0.010
-# The micro-controller stops the stream if klippy asks the board for
-# nothing for this long
+# The micro-controller stops the stream if klippy has not read the
+# queue for this long
 FINAL_TIMEOUT = 0.300
 # Reads in a row that may fail
 MAX_READ_FAILURES = 3
@@ -105,8 +108,10 @@ class StockToolOffsetSensor:
         self.read_interval = config.getfloat('read_interval', READ_INTERVAL,
                                              minval=0.020, maxval=0.200)
         self.is_shutdown = False
-        self.started = False
-        self.timer = None
+        # started: the sensor streams and its samples are wanted;
+        # stopping: it was told to stop and has not confirmed it
+        self.started = self.stopping = False
+        self.timer = self.reactor.register_timer(self._read_event)
         self.capture = None
         self.trouble = None
         self.jitter = 1
@@ -137,7 +142,7 @@ class StockToolOffsetSensor:
     def _handle_shutdown(self):
         # (the micro-controller stops the stream)
         self.is_shutdown = True
-        self.started = False
+        self.started = self.stopping = False
     def _handle_homing_move_begin(self, hmove):
         if self.started:
             self._abort("a probing move began while it streamed")
@@ -191,6 +196,13 @@ class StockToolOffsetSensor:
         when = eventtime + self.read_interval + step * READ_JITTER
         return max(when, self.reactor.monotonic() + 0.010)
     def _read_event(self, eventtime):
+        if self.stopping:
+            # The queue is kept from filling up until the sensor is
+            # known to have stopped
+            self.extension.read_bridge()
+            if self.stopping and not self._finish_stop(1):
+                return self._next_read(eventtime)
+            return self.reactor.NEVER
         if not self.started:
             return self.reactor.NEVER
         res = self.extension.read_bridge()
@@ -205,6 +217,9 @@ class StockToolOffsetSensor:
         else:
             self.read_failures = 0
             self._handle_read(*res)
+            # The samples are taken: the micro-controller need not stop
+            # the stream
+            self._arm_final()
         return self._next_read(eventtime)
     def _handle_read(self, messages, left, read_time):
         if read_time is None:
@@ -245,57 +260,85 @@ class StockToolOffsetSensor:
         logging.info("%s: stream stopped: %s", self.name, reason)
         self.trouble = reason
         self._stop_stream()
-    def _stop_stream(self):
-        self.started = False
-        capture = self.capture
-        if capture is not None:
-            capture.lost = True
-        if self.is_shutdown:
-            return
-        stopped = False
-        for i in range(3):
-            if self.extension.write_tool_offset_sensor(False, False):
-                stopped = True
-                break
-        if not stopped:
-            # (the micro-controller will, as nobody reads the queue)
-            logging.info("%s: unable to stop the stream (%s)", self.name,
-                         self.extension.status_error)
-            return
+    # Leave the request that stops the stream with the micro-controller
+    # (anew: it makes it FINAL_TIMEOUT after the last time)
+    def _arm_final(self):
+        extension = self.extension
+        head = extension.get_head()
+        return head is not None and head.set_aux_final(
+            extension.get_sensor_off_request(), FINAL_TIMEOUT)
+    # Tell the sensor to stop, and see that it did: it acknowledges, or
+    # the board reports that no coil measures
+    def _confirm_stopped(self, tries):
+        extension = self.extension
+        for i in range(tries):
+            if extension.write_tool_offset_sensor(False, False):
+                return True
+            sensor = extension.read_tool_offset_sensor()
+            if sensor is not None and True not in sensor['channels']:
+                return True
+        return False
+    # Returns True once the stream is over for good
+    def _finish_stop(self, tries):
+        if not self._confirm_stopped(tries):
+            return False
+        self.stopping = False
         # (the sensor sends what it has gathered as it stops)
         self.reactor.pause(self.reactor.monotonic() + STOP_TIME)
         self._drain()
         head = self.extension.get_head()
         if head is not None:
             head.set_aux_final(None)
+        return True
+    def _stop_stream(self):
+        self.started = False
+        capture = self.capture
+        if capture is not None:
+            capture.lost = True
+        if self.is_shutdown:
+            return True
+        self.stopping = True
+        if self._finish_stop(3):
+            return True
+        # The sensor may stream on.  The request that stops it stays
+        # with the micro-controller, which makes it as it is no longer
+        # renewed; the queue is read on, and the sensor is told again.
+        logging.info("%s: the sensor does not confirm that it stopped (%s)",
+                     self.name, self.extension.status_error)
+        reactor = self.reactor
+        reactor.update_timer(self.timer, reactor.monotonic() + 0.020)
+        return False
     # Have the sensor measure - returns once samples arrive
     def start(self, timeout=3.):
         self.wait_ready()
         extension = self.extension
         head = extension.get_head()
-        if head is None or not head.set_aux_final(None):
+        if head is None or not head.has_aux_final():
             raise self._error(
                 "The tool offset sensor can not be read: the firmware of"
                 " the micro-controller is too old to fetch its samples"
                 " from the extension board")
-        if self.started:
-            self._stop_stream()
+        if (self.started or self.stopping) and not self._stop_stream():
+            raise self._error(
+                "The tool offset sensor does not confirm that it stopped"
+                " (%s)" % (extension.status_error,))
         self.trouble = None
         if not self._drain():
             raise self._error(
                 "The samples of the tool offset sensor can not be read (%s)"
                 % (extension.status_error,))
         self._reset_stream()
-        head.set_aux_final(extension.get_sensor_off_request(), FINAL_TIMEOUT)
+        self._arm_final()
         if not extension.write_tool_offset_sensor(self.channel == 0,
                                                   self.channel == 1):
-            head.set_aux_final(None)
+            # The sensor may have started all the same (an answer that
+            # was lost): it is stopped as a stream is
+            error = extension.status_error
+            self._stop_stream()
             raise self._error("The tool offset sensor does not start (%s)"
-                              % (extension.status_error,))
+                              % (error,))
         self.started = True
         reactor = self.reactor
-        if self.timer is None:
-            self.timer = reactor.register_timer(self._read_event)
         reactor.update_timer(self.timer, reactor.monotonic() + 0.020)
         end = reactor.monotonic() + timeout
         while self.started and not self.stream_frames:
@@ -371,6 +414,7 @@ class StockToolOffsetSensor:
         return " (%s)" % ("; ".join(parts),)
     def get_status(self, eventtime):
         return {'state': self.state, 'started': self.started,
+                'stopping': self.stopping,
                 'frames': self.stream_frames, 'gaps': self.stream_gaps,
                 'sample_period': self.last_period}
     cmd_STOCK_TOOL_OFFSET_SENSOR_STATUS_help = (

@@ -96,6 +96,10 @@ class ExtensionSim:
         self.sensor_frequency_field = False
         self.drop_sensor_frames = 0
         self.silent_bridge = False  # no answer to a read of the queue
+        # The registers of the sensor: no answer at all, and writes that
+        # are done but not acknowledged
+        self.silent_sensor = False
+        self.drop_sensor_acks = 0
         self.sensor_config_log = []
         self.sensor_frames = 0
         self.bridge_reads = 0
@@ -172,7 +176,7 @@ class ExtensionSim:
     # answers at once it has found the sensor fit for use
     def _handle_sensor(self, frame, now):
         function, data = frame[1], frame[2:-2]
-        if (3, 3) not in self.nodes.values():
+        if (3, 3) not in self.nodes.values() or self.silent_sensor:
             return None
         if function == 0x04 and data == struct.pack(
                 ">HH", SENSOR_STATUS_ADDRESS, 2):
@@ -191,6 +195,9 @@ class ExtensionSim:
                 self.sensor_channels = channels
                 self.sensor_samples = 0
                 self.sensor_next = now if True in channels else None
+            if self.drop_sensor_acks:
+                self.drop_sensor_acks -= 1
+                return None
             return add_crc(bytes([SENSOR_ADDRESS, function]) + data[:4])
         return add_crc(bytes([SENSOR_ADDRESS, function | 0x80, 2]))
     # The sensor sends what it has gathered

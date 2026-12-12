@@ -1589,8 +1589,9 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   offsets can be measured without flashing that board. It has the sensor stream for the time of
   a measurement, reads the queue of the board about every 60 ms through the micro-controller
   (`read_bridge()` in `stock_extension.py`, which also got long reads and register writes while
-  the head is polled), leaves the request that stops the stream with the micro-controller,
-  stops the stream before a probing move and before a restart, and works out the pace of the
+  the head is polled), leaves the request that stops the stream with the micro-controller and
+  renews it with every read, stops the stream before a probing move and before a restart, reads
+  the queue on until the sensor has confirmed that it stopped, and works out the pace of the
   samples and the time of the first one from when the reads were made (the samples carry no
   time). New commands `STOCK_TOOL_OFFSET_SENSOR_STATUS` and `STOCK_TOOL_OFFSET_SENSOR_TEST` (a
   stream of three seconds; nothing moves). `cyphal_can.tos_sample_period()`: the 24 bits that

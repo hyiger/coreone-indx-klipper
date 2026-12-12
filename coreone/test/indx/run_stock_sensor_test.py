@@ -138,6 +138,55 @@ class Tests(run_tool_offset_test.Tests):
         ext.silent_bridge = False
         check(err is not None and "can not be read" in err,
               "a board that does not hand out its queue: %s" % (err,))
+        # A sensor that starts, with the answer lost on the way: it is
+        # stopped, by klippy
+        ext.sensor_config_log = []
+        ext.drop_sensor_acks = 1
+        err, out = self.run_script("STOCK_TOOL_OFFSET_SENSOR_TEST", 30.)
+        check(err is not None and "does not start" in err
+              and ext.sensor_config_log == [(False, True), (False, False)]
+              and not self.sensor_status()['stopping'],
+              "a start that was not acknowledged: %s, configurations %s,"
+              " status %s" % (err, ext.sensor_config_log,
+                              self.sensor_status()))
+        # A sensor that can not be told to stop: the queue of the board
+        # is read on until it can
+        ext.sensor_config_log = []
+        def go_silent():
+            wait_for(lambda: ext.sensor_config_log[-1:] == [(False, True)],
+                     10., "the start of the sensor")
+            time.sleep(1.)
+            ext.silent_sensor = True
+        thread = threading.Thread(target=go_silent)
+        thread.start()
+        err, out = self.run_script("STOCK_TOOL_OFFSET_SENSOR_TEST", 30.)
+        thread.join()
+        check(err is None and self.sensor_status()['stopping']
+              and ext.sensor_next is not None,
+              "a sensor that does not answer: %s, status %s"
+              % (err, self.sensor_status()))
+        reads = ext.bridge_reads
+        time.sleep(2.)
+        check(ext.bridge_reads - reads >= 20 and not ext.halted
+              and self.sensor_status()['stopping'],
+              "%d reads of the queue in two seconds, board halted: %s"
+              % (ext.bridge_reads - reads, ext.halted))
+        # ... and no other stream starts meanwhile
+        err, out = self.run_script("STOCK_TOOL_OFFSET_SENSOR_TEST", 30.)
+        check(err is not None and "does not confirm that it stopped" in err,
+              "a start while the sensor does not stop: %s" % (err,))
+        ext.silent_sensor = False
+        wait_for(lambda: not self.sensor_status()['stopping'], 3.,
+                 "the sensor to be stopped")
+        check(ext.sensor_config_log[-1] == (False, False)
+              and ext.sensor_next is None,
+              "configurations %s" % (ext.sensor_config_log,))
+        time.sleep(0.3)
+        reads = ext.bridge_reads
+        time.sleep(0.5)
+        check(ext.bridge_reads == reads and not ext.bridge,
+              "%d reads after the stop, %d messages left"
+              % (ext.bridge_reads - reads, len(ext.bridge)))
         # None of it was an error of the head
         check(self.head()['bus_timeouts'] == timeouts
               and self.head()['state'] == "ready",

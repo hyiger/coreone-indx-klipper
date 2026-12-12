@@ -1176,10 +1176,14 @@ xBuddy needs the firmware of this revision; **simulated and emulated only**):
   stays halted until the printer is switched off and on). So the sensor only streams for the
   time of a measurement, klippy reads the queue about every 60 ms in that time, and the
   micro-controller holds the request that stops the stream, to make it by itself: when klippy
-  has asked the board for nothing for 0.3 s (klippy stalls, crashes or is stopped), and when it
-  shuts down (an emergency stop) — there after the request that turns the heater of the head
-  off. A `RESTART` or `FIRMWARE_RESTART` stops the stream first. What is left: a reset of the
-  xBuddy that klippy did not ask for, in the second in which the sensor streams.
+  has not read the queue for 0.3 s (klippy stalls, crashes or is stopped; what else it asks the
+  board does not count), and when it shuts down (an emergency stop) — there after the request
+  that turns the heater of the head off. A `RESTART` or `FIRMWARE_RESTART` stops the stream
+  first. A stream is only over when the sensor has confirmed that it stopped: until then
+  klippy reads the queue on, tells the sensor again, and starts no other stream
+  (`printer.stock_tool_offset_sensor.stopping`) - also for a sensor that was told to start and
+  did not answer. What is left: a reset of the xBuddy that klippy did not ask for, in the
+  second in which the sensor streams.
 - A read of the queue is an exchange of a dozen milliseconds on the bus of the head, in which
   the head is not asked for the samples of its load cell. The sensor does not stream during a
   probing move: one that starts stops the stream (and the measurement fails).
@@ -1281,7 +1285,7 @@ be able to go a little below zero for the probe on the sensor (`position_min` of
 `printer.tool_offset_sensor` has `state` (`offline`, `bootloader`, `no_firmware`, `starting`,
 `ready`), `measuring`, `sample_period`, `faults` and `sensor_errors`;
 `printer.stock_tool_offset_sensor` has `state` (of the board's table: `ready`, `verify`, `flash`,
-`absent`, `no_board`), `started`, `frames`, `gaps` and `sample_period`.
+`absent`, `no_board`), `started`, `stopping`, `frames`, `gaps` and `sample_period`.
 
 ### Where it differs from Prusa's firmware
 
@@ -2072,8 +2076,10 @@ Everything below runs without a printer. See `coreone/test/indx/README.md`.
   frame that the board loses and a board that hands nothing out are errors; a nozzle is
   measured to the same tolerance as with the sensor on Klipper's own CAN port, also with frames
   lost on the way; three tools are calibrated; and after an emergency stop in the middle of a
-  stream the micro-controller stops the sensor. The queue of the board never holds more than
-  five frames, and the head sees no failed request.
+  stream the micro-controller stops the sensor. A sensor that started without its answer
+  reaching klippy is stopped; for one that can not be told to stop the queue is read on, no
+  other stream starts, and it is stopped when it answers again. The queue of the board never
+  holds more than five frames, and the head sees no failed request.
 - `run_emu_test.py` (`run_tests.sh --emu`) — **the firmware of the two boards, as it is built for
   them, in an emulated chip.** Everything above reaches the head and the sensor through drivers
   of the Linux micro-controller; the drivers of the printer (`src/stm32/puppybus.c`: USART6 with
