@@ -243,6 +243,24 @@ CFG
         -i "$SIM_DIR/batch_ss.gcode" -o "$SIM_DIR/batch_ss.serial" \
         -d "$SIM_DIR/out/klipper.dict" -l "$SIM_DIR/batch_ss.log" \
         || { tail -n 30 "$SIM_DIR/batch_ss.log"; exit 1; }
+    "$PYTHON" "$TEST_DIR/run_touch_test.py" --print-config \
+        | sed -e "s|@MCU_SERIAL@|/tmp/none|" -e "s|@STATE_FILE@|/tmp/none|" \
+        -e "s|@VARS_FILE@|$SIM_DIR/batch_variables.cfg|" \
+        -e "s|@BED_TEMP_FILE@|/tmp/none|" \
+        -e "s|@GCODE_DIR@|$SIM_DIR|" \
+        > "$SIM_DIR/batch_touch.cfg"
+    printf '%s\n' "G28 X Y" "T0" "G1 X200 Y100 F6000" \
+        "LOAD_CELL_TOUCH AXIS=X DISTANCE=5" \
+        "LOAD_CELL_TOUCH AXIS=Y TARGET=95 SAMPLES=3" \
+        > "$SIM_DIR/batch_touch.gcode"
+    "$PYTHON" "$REPO_DIR/klippy/klippy.py" "$SIM_DIR/batch_touch.cfg" \
+        -i "$SIM_DIR/batch_touch.gcode" -o "$SIM_DIR/batch_touch.serial" \
+        -d "$SIM_DIR/out/klipper.dict" -l "$SIM_DIR/batch_touch.log" \
+        || { tail -n 30 "$SIM_DIR/batch_touch.log"; exit 1; }
+    if grep -q "^!! \|Traceback" "$SIM_DIR/batch_touch.log"; then
+        grep "^!! \|Traceback" -A5 "$SIM_DIR/batch_touch.log" | head -n 20
+        exit 1
+    fi
     echo "ok   batch mode"
     # Keep the logs of a failed run
     LOG_DIR="$(mktemp -d -t indx_sim_logs.XXXXXX)"
@@ -272,6 +290,12 @@ CFG
     echo "=== simulated machine with tool offset sensor"
     LOG_DIR="$(mktemp -d -t indx_tool_offset_logs.XXXXXX)"
     "$PYTHON" "$TEST_DIR/run_tool_offset_test.py" \
+        --mcu "$SIM_DIR/out/klipper.elf" --gpio-sim "$SIM_DIR/gpio_sim.so" \
+        --python "$PYTHON" --workdir "$LOG_DIR"
+    rm -rf "$LOG_DIR"
+    echo "=== simulated machine, a touch of the nozzle from the side"
+    LOG_DIR="$(mktemp -d -t indx_touch_logs.XXXXXX)"
+    "$PYTHON" "$TEST_DIR/run_touch_test.py" \
         --mcu "$SIM_DIR/out/klipper.elf" --gpio-sim "$SIM_DIR/gpio_sim.so" \
         --python "$PYTHON" --workdir "$LOG_DIR"
     rm -rf "$LOG_DIR"

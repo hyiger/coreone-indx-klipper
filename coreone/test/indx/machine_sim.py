@@ -92,6 +92,20 @@ MAX_NOZZLE_DRAG = 1.
 # The load cell: counts per mm that a nozzle is pushed into something
 NOZZLE_STIFFNESS = 300000.
 MAX_NOZZLE_PUSH = 0.6
+# The waste bin of the nozzle cleaner, where a nozzle can meet it: the
+# long wall between the bed and the bin, as high as the nozzle from its
+# front end to where it is cut down for the way in, and the front wall
+# (x0, x1, y0, y1; from the model of the part, placed by Prusa's numbers
+# for a Core One: the middle of the wall 6.03 left of the cleaner's
+# origin 260.35, 63.5, the wall 1.69 thick, the notch in it at the
+# origin's Y, the tray's back edge 95 behind it).  The nozzle is as wide
+# there as Prusa takes it to be, and the wall gives as it did on the
+# first printer (1.3 kg for a millimetre; the load cell of head_sim.py
+# counts 100 to a gram).
+BIN_WALLS = ((253.475, 255.165, 57.2, 158.5), (253.475, 264., 57.2, 58.9))
+BIN_NOZZLE_RADIUS = 1.6
+BIN_WALL_STIFFNESS = 130000.
+MAX_WALL_PUSH = 0.5
 # The tool offset sensor: a block next to the bed with a coil in it
 SENSOR_POSITION = (257.5, 8.6)
 SENSOR_BLOCK = ((251., 263.), (-2., 20.))
@@ -213,6 +227,10 @@ class MachineSim:
         self.bed_edges = None
         self.drag_from = None
         self.dragged = self.empty_hit = False
+        # The deepest that a nozzle was in a wall of the waste bin (mm;
+        # a test sets it back)
+        self.max_wall_push = 0.
+        self.wall_pushed = False
         self.seat_handled = False
         self.last_depth = None
         self.last_e = 0
@@ -378,11 +396,12 @@ class MachineSim:
                 self.empty_hit = True
                 self._violation("the bed was moved up into a head without"
                                 " a nozzle")
+        side = self.wall_force(nozzle)
         if nozzle is None or nozzle[2] >= 0.:
             self.pushed = False
             self.drag_from = None
             self.dragged = False
-            return 0.
+            return side
         # A nozzle that is on the bed stays where it is
         if self.drag_from is None:
             self.drag_from = nozzle[:2]
@@ -397,7 +416,34 @@ class MachineSim:
             self._violation("the nozzle was pushed %.2fmm into the bed at"
                             " %.1f, %.1f" % (-nozzle[2], nozzle[0],
                                              nozzle[1]))
-        return -nozzle[2] * NOZZLE_STIFFNESS
+        return -nozzle[2] * NOZZLE_STIFFNESS + side
+    # How far the nozzle is pushed into a wall of the waste bin (mm; 0
+    # if it meets none), and what the load cell sees of that.  Only a
+    # head with a nozzle reaches down to the walls.
+    def wall_push(self, nozzle=False):
+        if nozzle is False:
+            nozzle = self.nozzle_position()
+        if nozzle is None:
+            return 0.
+        x, y = nozzle[:2]
+        push = 0.
+        for x0, x1, y0, y1 in BIN_WALLS:
+            dx = max(x0 - x, 0., x - x1)
+            dy = max(y0 - y, 0., y - y1)
+            push = max(push, BIN_NOZZLE_RADIUS - math.hypot(dx, dy))
+        return push
+    def wall_force(self, nozzle):
+        push = self.wall_push(nozzle)
+        self.max_wall_push = max(self.max_wall_push, push)
+        if push <= 0.:
+            self.wall_pushed = False
+            return 0.
+        if push > MAX_WALL_PUSH and not self.wall_pushed:
+            self.wall_pushed = True
+            self._violation("the nozzle was pushed %.2fmm into a wall of the"
+                            " waste bin at %.1f, %.1f"
+                            % (push, nozzle[0], nozzle[1]))
+        return push * BIN_WALL_STIFFNESS
     # What the coil of the tool offset sensor sees (for sensor_sim).
     # late: how long ago the sample was due (seconds).  A sensor that is
     # kept waiting takes its samples late, all at once: each of them is
