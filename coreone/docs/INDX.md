@@ -241,9 +241,9 @@ What to keep in mind:
   Of that, `STOCK_EXTENSION_STATUS` reads what the board knows: the devices on the bus and
   their state (`verify`, `flash`, `ready`), what the board asks the printer for, and the
   channels of a sensor that is ready. `printer.stock_extension` has `nodes`, `digest_request`
-  and `chunk_request`. The samples themselves are not reachable yet: the
-  [tool offset calibration](#tool-offset-calibration) of X and Y still needs the board on this
-  fork's firmware.
+  and `chunk_request`. The samples are fetched by `[stock_tool_offset_sensor]` (see
+  [the sensor](#the-sensor)), which takes a firmware on the xBuddy that passes long answers of
+  the board on.
 - **The board takes the tool offset sensor into use once it is shown the digest of the sensor's
   firmware** - the SHA-256 of a salt of the board's and the file. With
   `tool_offset_sensor_firmware` the section answers that request while klippy connects (the
@@ -1140,7 +1140,8 @@ it). Going by its sources that does not keep it from measuring.
 against Prusa's libcanard and Prusa's generated message code.
 
 **The extension board needs new firmware** for this (`coreone/h5/` — the CAN FD port is in the
-build configurations there).
+build configurations there). With Prusa's firmware on the board the sensor is reached the way
+Prusa's printer firmware reaches it — see "Behind the board on its stock firmware" below.
 
 What the port does with frames it cannot move, as `TOOL_OFFSET_SENSOR_STATUS` reports it:
 
@@ -1159,6 +1160,59 @@ What the port does with frames it cannot move, as `TOOL_OFFSET_SENSOR_STATUS` re
   one frame every 90ms or so. The sensor numbers its sample frames, and the capture notices a gap.
 - The host sends at most 48 bytes of data in a frame. Everything the sensor is told fits in that.
 
+#### Behind the board on its stock firmware
+
+With Prusa's firmware on the extension board (`[stock_extension]`) the board is the master of
+the sensor's bus, and `[stock_tool_offset_sensor]` is the sensor for the calibration (⚠ the
+xBuddy needs the firmware of this revision; **simulated and emulated only**):
+
+- The board takes the sensor into use once klippy has shown it the digest of the sensor's
+  firmware (`tool_offset_sensor_firmware` of `[stock_extension]`, see [head power](#head-power)).
+  From then on it serves the sensor's registers at an address of its own (0xDF: which coil
+  measures, faults) and queues the frames of samples that the sensor streams, for the printer to
+  take out of a register file (`CyphalBridge`, 0x8100: 122 registers, an answer of 249 bytes).
+- **The queue holds 512 bytes, which is what the sensor streams in two thirds of a second, and
+  the board halts when it overflows** (`abort()` in its firmware; it has no watchdog, so it
+  stays halted until it is reset: a `FIRMWARE_RESTART` does that, as the board starts over
+  with the xBuddy; what a halted board does to the head's power was not tried). So the sensor
+  only streams for the
+  time of a measurement, klippy reads the queue about every 60 ms in that time, and the
+  micro-controller holds the request that stops the stream, to make it by itself: when klippy
+  has not read the queue for 0.3 s (klippy stalls, crashes or is stopped; what else it asks the
+  board does not count), and when it shuts down (an emergency stop) — there after the request
+  that turns the heater of the head off. A `RESTART` or `FIRMWARE_RESTART` stops the stream
+  first. A stream is only over when the sensor has confirmed that it stopped: until then
+  klippy reads the queue on, tells the sensor again and starts no other stream
+  (`printer.stock_tool_offset_sensor.stopping`) - also for a sensor that was told to start and
+  did not answer. A sensor that klippy finds streaming as it starts is stopped. What is left: a
+  klippy that restarts or is killed while a sensor streams that can not be told to stop. The
+  board then halts, the next start of klippy fails with a board that does not answer, and a
+  `FIRMWARE_RESTART` starts the board anew.
+- A read of the queue is an exchange of a dozen milliseconds on the bus of the head, in which
+  the head is not asked for the samples of its load cell. The sensor does not stream during a
+  probing move: one that starts stops the stream (and the measurement fails), and while it
+  lasts the queue is not read even for a sensor that has not confirmed its stop.
+- **The samples carry no time.** The sensor sends a frame when it is full (28 samples, 92 ms), so
+  all samples of a read were taken before it, and the last of them just before it if their frame
+  had only just arrived. Over the reads of a stream that gives the time of the first sample of
+  a sweep to some milliseconds, and the time between two samples by the clock of the
+  micro-controller - but only to those milliseconds over the length of the stream. The sensor
+  tells that time too (as a period in microseconds with the firmware that came with printer
+  firmware 9.1.0, as a frequency with Prusa's later sources — both are understood), and **on
+  the first printer it was right to 0.04%** (3277 µs said, 3278.2 µs over the reads of thirty
+  seconds; the reads of three seconds gave 3306.7). So the sensor is believed unless the reads
+  say otherwise by more than they can be wrong. The delay that is left is found by the sweep
+  itself, as the delay of the sensor always was.
+- A stream does not start in the first eight seconds of klippy. On the first printer the
+  screen is drawn then - half a megabyte to the micro-controller in three seconds - and a
+  request to the board waited behind that for longer than its answer is waited for.
+- What the board says of the sensor's coils is some tenths of a second old (seen on the first
+  printer: "coil 1" right after a stream had stopped). "No coil measures" only counts as a
+  sensor that stopped a second after it was told to.
+- The micro-controller sends such a long answer to the host in pieces of 40 bytes
+  (`indx_head_aux_data`), 1.5 ms apart, and leaves the bus alone for 0.3 ms before it asks the
+  board and after the board has answered.
+
 ### Configuration
 
 ```ini
@@ -1168,6 +1222,12 @@ What the port does with frames it cannot move, as `TOOL_OFFSET_SENSOR_STATUS` re
 #node_id: 0                 # of Klipper on the bus
 #channel: 1                 # the channel of the sensor that has the coil
 #enable_pin:                # see "Not yet verified on hardware"
+
+# ... or, with Prusa's firmware on the extension board (not both):
+[stock_tool_offset_sensor]
+#extension: stock_extension
+#channel: 1                 # the coil (INDX has the second one)
+#read_interval: 0.06        # seconds between two reads of the board's queue
 
 [indx_tool_offset]
 #sensor_position: 257, 9    # the coil
@@ -1211,8 +1271,8 @@ be able to go a little below zero for the probe on the sensor (`position_min` of
 - `INDX_TOOL_OFFSET_CALIBRATE [TOOLS=<n>,<n>,...] [XY=0|1] [Z=0|1] [CLEAN=0|1] [SAMPLES=<n>]
   [JITTER=<mm>] [DUMP=1]` — measure the tools (default: every tool with a calibrated dock).
   **`XY=0` measures Z alone, on the bed, without the tool offset sensor** — what a printer can
-  do whose sensor is out of reach (an extension board on Prusa's firmware); it is the default
-  when the configuration has no `[tool_offset_sensor]`, and X and Y stay what they were. Needs Z homed (X
+  do whose sensor is out of reach; it is the default when the configuration has neither
+  `[tool_offset_sensor]` nor `[stock_tool_offset_sensor]`, and X and Y stay what they were. Needs Z homed (X
   and Y are homed if needed) and takes about a minute per tool in the simulation, with little to
   heat. `CLEAN=1` purges and wipes every nozzle on the [nozzle cleaner](#nozzle-cleaner) before
   it is measured; that is the default with an `[indx_nozzle_cleaner]` section
@@ -1227,10 +1287,19 @@ be able to go a little below zero for the probe on the sensor (`position_min` of
   the offset of the tool.
 - `TOOL_OFFSET_SENSOR_STATUS` — the nodes on the bus, the state and the faults of the sensor, the
   sample stream and the error counters of the CAN port.
+- `STOCK_TOOL_OFFSET_SENSOR_STATUS` — with `[stock_tool_offset_sensor]`: what the extension board
+  says of the sensor (and what is missing if it is not `ready`), which coil measures, and the
+  last stream.
+- `STOCK_TOOL_OFFSET_SENSOR_TEST [DURATION=<s>]` — has the sensor stream for a moment (3 s) and
+  reports how many samples came, their pace and their values. **Nothing moves and nothing
+  heats**: a first check of the whole path on a printer. A piece of metal held to the coil
+  changes the values.
 
 `printer.indx_tool_offset` has `running`, `sensor_position` and `last_result`;
 `printer.tool_offset_sensor` has `state` (`offline`, `bootloader`, `no_firmware`, `starting`,
-`ready`), `measuring`, `sample_period`, `faults` and `sensor_errors`.
+`ready`), `measuring`, `sample_period`, `faults` and `sensor_errors`;
+`printer.stock_tool_offset_sensor` has `state` (of the board's table: `ready`, `verify`, `flash`,
+`absent`, `no_board`), `started`, `stopping`, `frames`, `gaps` and `sample_period`.
 
 ### Where it differs from Prusa's firmware
 
@@ -2012,6 +2081,22 @@ Everything below runs without a printer. See `coreone/test/indx/README.md`.
   process is kept waiting, of a nozzle that has moved on by a millimeter in 50ms. Each such
   sample is then worked out for where the nozzle was when it was due; one measurement runs with
   a sensor that is held up on purpose every 0.3s, and has to come out as the others.
+- `run_stock_sensor_test.py` — the same machine and the same calibration, with the sensor
+  **behind the simulated extension board on stock firmware** (`extension_sim.py` queues what
+  the sensor streams, as Prusa's board does, and halts when its queue of 512 bytes overflows):
+  klippy answers the board's request for the digest as it starts; the sensor streams with
+  nothing moving - for three seconds, where its own word on its pace is taken, and for nine,
+  where the reads show that the simulated sensor's clock is off and give the real pace to
+  half a percent, with a sensor that tells a period and with one that tells a frequency; a
+  frame that the board loses and a board that hands nothing out are errors; a nozzle is
+  measured to the same tolerance as with the sensor on Klipper's own CAN port, also with frames
+  lost on the way; three tools are calibrated; and after an emergency stop in the middle of a
+  stream the micro-controller stops the sensor. A sensor that started without its answer
+  reaching klippy is stopped; for one that can not be told to stop the queue is read on, no
+  other stream starts, and it is stopped when it answers again; a
+  sensor that streams as klippy starts is stopped, and a `FIRMWARE_RESTART` in the middle of
+  a stream stops it first. The queue of the board never
+  holds more than five frames, and the head sees no failed request.
 - `run_emu_test.py` (`run_tests.sh --emu`) — **the firmware of the two boards, as it is built for
   them, in an emulated chip.** Everything above reaches the head and the sensor through drivers
   of the Linux micro-controller; the drivers of the printer (`src/stm32/puppybus.c`: USART6 with

@@ -58,6 +58,18 @@ FILE_TOOL_OFFSET_SENSOR = 3
 # The tool offset sensor is served by the board at an address of its own
 ADDR_TOOL_OFFSET_SENSOR = 0xdf
 TOS_STATUS_ADDRESS = 0x8000
+TOS_CONFIG_ADDRESS = 0x9000
+# The samples that the sensor streams wait in a queue of the board (512
+# bytes; the board halts if it overflows).  A read of this register
+# file takes them out: what is left in the queue, how many bytes
+# follow, and those bytes - two to a register, the low one first.  They
+# are messages: a length, the port (two bytes, the low one first) and
+# that many bytes of what the sensor sent.
+BRIDGE_ADDRESS = 0x8100
+BRIDGE_REGS = 122
+# How long the board has for an answer when the micro-controller asks
+# it between two requests to the head: until it starts, and the bytes
+AUX_TURNAROUND_TIME = 0.010
 TOS_STATUS_REGS = 2
 # The "Config" register file - it can only be written as a whole
 CONFIG_ADDRESS = 0x9000
@@ -172,7 +184,7 @@ class StockExtension:
         self.digest_wait = config.getfloat('digest_wait', 5., minval=0.,
                                            maxval=30.)
         self.state = "startup"
-        self.status_error = None
+        self.status_error = self.read_time = None
         self.boot_info = {}
         # What the board reported last (all keys from the start: a
         # subscription only sees the keys of the first status)
@@ -425,27 +437,48 @@ class StockExtension:
                 " board is connected to the extension port and that it"
                 " still has the firmware and the bootloader of the stock"
                 " printer firmware." % (str(e),))
+    # Who polls the head (and passes requests to the board on then)
+    def get_head(self):
+        if self.bus.runtime_user is None:
+            return None
+        return self.printer.lookup_object(self.bus.runtime_user, None)
+    def _aux_time(self, size):
+        return AUX_TURNAROUND_TIME + size * 10. / self.bus.baud
     # Read a register file of the board now, whoever has the bus.
     # Returns None if that is not to be had (and says why in
-    # self.status_error).
+    # self.status_error).  self.read_time is the print time at which
+    # the request had left the wire, where the micro-controller tells
+    # (it does for an answer that takes more than one message).
     def _read_file(self, address, file_address, count):
-        self.status_error = None
+        self.status_error = self.read_time = None
         if self.state != "ready" or self.bus.mcu.is_fileoutput():
             self.status_error = "the board is not started"
             return None
-        head = None
-        if self.bus.runtime_user is not None:
-            head = self.printer.lookup_object(self.bus.runtime_user, None)
+        head = self.get_head()
         request = struct.pack(">BBHH", address, MODBUS_READ_INPUT,
                               file_address, count)
+        size = 3 + count * 2 + 2
         regs = None
         if head is None:
+            limit = int(self.bus.mcu.get_constants().get(
+                'PUPPYBUS_TXRX_MAX', TXRX_MAX_BEFORE))
+            if size > limit:
+                self.status_error = ("the answer has %d bytes, and the"
+                                     " micro-controller takes %d while the"
+                                     " head is not polled" % (size, limit))
+                return None
             for i in range(2):
                 regs = self._bus_read(address, file_address, count)
                 if regs is not None:
                     break
+        elif size > head.get_aux_max():
+            self.status_error = (
+                "the answer has %d bytes, and the firmware of the"
+                " micro-controller passes on %d (it is too old)"
+                % (size, head.get_aux_max()))
         else:
-            result, resp = head.aux_request(request)
+            result, resp, self.read_time = head.aux_request(
+                request, self._aux_time(size), with_time=True)
             if (not result and len(resp) == 3 + count * 2
                 and resp[:3] == request[:2] + bytes([count * 2])):
                 regs = struct.unpack(">%dH" % (count,), resp[3:])
@@ -454,6 +487,28 @@ class StockExtension:
         if regs is None and self.status_error is None:
             self.status_error = "no answer from the extension board"
         return regs
+    # The request that writes a register file (without its crc)
+    def _write_request(self, address, file_address, values):
+        return (struct.pack(">BBHHB", address, MODBUS_WRITE_MULTIPLE,
+                            file_address, len(values), len(values) * 2)
+                + struct.pack(">%dH" % (len(values),), *values))
+    # Write a register file of the board while the head is polled.
+    # Returns False if that did not work (see self.status_error).
+    def _write_file(self, address, file_address, values):
+        self.status_error = None
+        head = self.get_head()
+        if (self.state != "ready" or head is None
+            or self.bus.mcu.is_fileoutput()):
+            self.status_error = "the board is not started"
+            return False
+        request = self._write_request(address, file_address, values)
+        result, resp = head.aux_request(request, self._aux_time(8))
+        if not result and resp == request[:6]:
+            return True
+        self.status_error = "no answer from the extension board"
+        if result:
+            self.status_error = head.describe_aux_result(result)
+        return False
     # Ask the board for its status now.  Returns None if that is not to
     # be had.
     def read_status(self):
@@ -501,11 +556,36 @@ class StockExtension:
             return None
         return {'channels': [bool(regs[0] & 1), bool(regs[0] & 2)],
                 'fault': bool(regs[0] & 4), 'errors': regs[1]}
+    # Which of its two coils the sensor measures and streams
+    def write_tool_offset_sensor(self, ch0, ch1):
+        return self._write_file(ADDR_TOOL_OFFSET_SENSOR, TOS_CONFIG_ADDRESS,
+                                [int(bool(ch0)), int(bool(ch1))])
+    # The request that turns the stream of the sensor off (for the
+    # micro-controller to make by itself: see set_aux_final() in
+    # indx_head.py)
+    def get_sensor_off_request(self):
+        return self._write_request(ADDR_TOOL_OFFSET_SENSOR,
+                                   TOS_CONFIG_ADDRESS, [0, 0])
+    # Take what the sensor has streamed out of the queue of the board.
+    # Returns (messages [(port, payload)], bytes left in the queue,
+    # print time of the read), or None.
+    def read_bridge(self):
+        regs = self._read_file(self.address, BRIDGE_ADDRESS, BRIDGE_REGS)
+        if regs is None:
+            return None
+        data = struct.pack("<%dH" % (BRIDGE_REGS - 2,), *regs[2:])
+        data = data[:regs[1]]
+        messages = []
+        while len(data) >= 3 and len(data) >= 3 + data[0]:
+            messages.append((data[1] | (data[2] << 8), data[3:3 + data[0]]))
+            data = data[3 + data[0]:]
+        if data:
+            self.status_error = "a message of the board's queue is cut short"
+            return None
+        return messages, regs[0], self.read_time
     def _handle_homing_move_begin(self, hmove):
         self.hold += 1
-        head = None
-        if self.bus.runtime_user is not None:
-            head = self.printer.lookup_object(self.bus.runtime_user, None)
+        head = self.get_head()
         if head is not None and head.has_aux_requests():
             head.aux_wait_idle()
     def _handle_homing_move_end(self, hmove):

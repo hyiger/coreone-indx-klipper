@@ -18,7 +18,8 @@
 #              against a simulated machine (tool changer, precise
 #              homing, tool offset calibration, Z homing and bed
 #              leveling, purging and wiping with filament, a print
-#              with two tools, the filament sensors). Needs the python
+#              with two tools, the filament sensors, the tool offset
+#              sensor behind the stock extension board). Needs the python
 #              modules of klippy (see scripts/klippy-requirements.txt)
 #              and numpy; PYTHON selects the interpreter.
 #   --emu      build the firmware of the two boards and run it in a CPU
@@ -229,6 +230,19 @@ CFG
         -i "$SIM_DIR/batch_fs.gcode" -o "$SIM_DIR/batch_fs.serial" \
         -d "$SIM_DIR/out/klipper.dict" -l "$SIM_DIR/batch_fs.log" \
         || { tail -n 30 "$SIM_DIR/batch_fs.log"; exit 1; }
+    "$PYTHON" "$TEST_DIR/run_stock_sensor_test.py" --print-config \
+        | sed -e "s|@MCU_SERIAL@|/tmp/none|" -e "s|@STATE_FILE@|/tmp/none|" \
+        -e "s|@VARS_FILE@|$SIM_DIR/batch_variables.cfg|" \
+        -e "s|@BED_TEMP_FILE@|/tmp/none|" \
+        -e "s|@GCODE_DIR@|$SIM_DIR|" \
+        > "$SIM_DIR/batch_ss.cfg"
+    printf '%s\n' "G28 X Y" "STOCK_TOOL_OFFSET_SENSOR_STATUS" \
+        "STOCK_EXTENSION_STATUS" \
+        > "$SIM_DIR/batch_ss.gcode"
+    "$PYTHON" "$REPO_DIR/klippy/klippy.py" "$SIM_DIR/batch_ss.cfg" \
+        -i "$SIM_DIR/batch_ss.gcode" -o "$SIM_DIR/batch_ss.serial" \
+        -d "$SIM_DIR/out/klipper.dict" -l "$SIM_DIR/batch_ss.log" \
+        || { tail -n 30 "$SIM_DIR/batch_ss.log"; exit 1; }
     echo "ok   batch mode"
     # Keep the logs of a failed run
     LOG_DIR="$(mktemp -d -t indx_sim_logs.XXXXXX)"
@@ -258,6 +272,12 @@ CFG
     echo "=== simulated machine with tool offset sensor"
     LOG_DIR="$(mktemp -d -t indx_tool_offset_logs.XXXXXX)"
     "$PYTHON" "$TEST_DIR/run_tool_offset_test.py" \
+        --mcu "$SIM_DIR/out/klipper.elf" --gpio-sim "$SIM_DIR/gpio_sim.so" \
+        --python "$PYTHON" --workdir "$LOG_DIR"
+    rm -rf "$LOG_DIR"
+    echo "=== simulated machine, tool offset sensor behind the stock extension board"
+    LOG_DIR="$(mktemp -d -t indx_stock_sensor_logs.XXXXXX)"
+    "$PYTHON" "$TEST_DIR/run_stock_sensor_test.py" \
         --mcu "$SIM_DIR/out/klipper.elf" --gpio-sim "$SIM_DIR/gpio_sim.so" \
         --python "$PYTHON" --workdir "$LOG_DIR"
     rm -rf "$LOG_DIR"

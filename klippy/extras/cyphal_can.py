@@ -287,11 +287,16 @@ def tos_decode_status(data):
             'sensor_fault': bool(flags & 8),
             'sensor_errors': (flags >> 7) & 0xff}
 
-# prusa3d.tool_offset_sensor.Data.1.0: a sample and the steps to the
-# samples that follow it
-def tos_encode_data(sequence, period_us, samples):
+# prusa3d.tool_offset_sensor.Data.1.0: the pace at which the sensor
+# finds that it takes its samples (0 while it does not know), a sample
+# and the steps to the samples that follow it.  The pace is 24 bits:
+# the time between two samples in microseconds in the firmware that
+# came with printer firmware 9.1.0 ("period_microsecond"), and the
+# samples in a second in 16.8 fixed point in Prusa's later sources
+# ("frequency") - see tos_sample_period().
+def tos_encode_data(sequence, pace, samples):
     deltas = [b - a for a, b in zip(samples, samples[1:])]
-    return (struct.pack("<I", (sequence & 0xff) | (period_us << 8))
+    return (struct.pack("<I", (sequence & 0xff) | (pace << 8))
             + struct.pack("<iB%dh" % (len(deltas),), samples[0], len(deltas),
                           *deltas))
 
@@ -305,3 +310,15 @@ def tos_decode_data(data):
         sample += delta
         samples.append(sample)
     return head & 0xff, head >> 8, samples
+
+# The time between two samples (seconds) that such a pace stands for;
+# 0 is "not known".  A sensor that takes between 100 and 5000 samples
+# a second says 200 to 10000 as a period and 25600 to 1280000 as a
+# frequency, so the number tells which of the two it is.
+TOS_MIN_FREQUENCY = 100 << 8
+def tos_sample_period(pace):
+    if not pace:
+        return 0.
+    if pace >= TOS_MIN_FREQUENCY:
+        return 256. / pace
+    return pace * 1e-6

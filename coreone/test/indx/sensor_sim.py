@@ -58,6 +58,7 @@ class SensorSim:
         # with it), and its samples are late
         self.clock_scale = 1.008
         self.delay_samples = 5
+        self.frequency_field = False
         self.delay_line = collections.deque()
         self.reassembler = cy.Reassembler()
         self.rx_buf = b''
@@ -191,10 +192,14 @@ class SensorSim:
     def _flush_samples(self):
         if not self.sample_buf:
             return
-        period = SAMPLE_PERIOD_US
+        # What the sensor finds its pace to be: a period, or (with a
+        # later firmware) a frequency
+        pace = SAMPLE_PERIOD_US
+        if self.frequency_field:
+            pace = int(256e6 / SAMPLE_PERIOD_US + .5)
         if self.sample_count <= PERIOD_UNKNOWN_SAMPLES:
-            period = 0
-        payload = cy.tos_encode_data(self.sequence, period, self.sample_buf)
+            pace = 0
+        payload = cy.tos_encode_data(self.sequence, pace, self.sample_buf)
         self.sequence = (self.sequence + 1) & 0xff
         self.sample_buf = []
         if self.drop_data_frames:

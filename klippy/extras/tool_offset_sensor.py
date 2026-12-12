@@ -129,8 +129,8 @@ class Capture:
         self.frames = []
         self.lost = False
         self.last_period = 0
-    def add_frame(self, time, size, period_us, samples):
-        self.frames.append((time, size, period_us, samples))
+    def add_frame(self, time, size, period, samples):
+        self.frames.append((time, size, period, samples))
     def get_last_time(self):
         if not self.frames:
             return 0.
@@ -138,9 +138,9 @@ class Capture:
     def _calc_period(self, ends):
         frames = self.frames
         periods = [f[2] for f in frames if f[2]]
-        reported = self.last_period * 1e-6
+        reported = self.last_period
         if periods:
-            reported = sum(periods) / len(periods) * 1e-6
+            reported = sum(periods) / len(periods)
         if len(frames) < MIN_FIT_FRAMES:
             return reported
         # The sensor measures the period with its own clock. The frames
@@ -158,7 +158,7 @@ class Capture:
     def get_samples(self):
         samples = []
         ends = []
-        for time, size, period_us, frame_samples in self.frames:
+        for time, size, period, frame_samples in self.frames:
             samples.extend(frame_samples)
             ends.append(len(samples))
         dt = self._calc_period(ends)
@@ -167,8 +167,8 @@ class Capture:
         # The sensor sends a frame as it takes the first sample that no
         # longer fits, and the frame then takes its time on the wire
         starts = []
-        for (time, size, period_us, frame_samples), end in zip(self.frames,
-                                                              ends):
+        for (time, size, period, frame_samples), end in zip(self.frames,
+                                                           ends):
             wire_time = (8. * size + 70.) * 1.1 / self.bitrate
             starts.append(time - wire_time - end * dt)
         starts.sort()
@@ -398,13 +398,14 @@ class ToolOffsetSensor:
             self.acked_config = request[1]
             self.config_request = None
     def _handle_data(self, payload, time, size):
-        sequence, period_us, samples = cyphal_can.tos_decode_data(payload)
+        sequence, pace, samples = cyphal_can.tos_decode_data(payload)
+        period = cyphal_can.tos_sample_period(pace)
         samples = [s & SAMPLE_MASK for s in samples]
         prev = self.stream_sequence
         self.stream_sequence = sequence
         self.stream_frames += 1
-        if period_us:
-            self.last_period = period_us
+        if period:
+            self.last_period = period
         gap = prev is not None and sequence != ((prev + 1) & 0xff)
         if gap:
             self.stream_gaps += 1
@@ -412,7 +413,7 @@ class ToolOffsetSensor:
         if capture is not None:
             if gap and capture.frames:
                 capture.lost = True
-            capture.add_frame(time, size, period_us, samples)
+            capture.add_frame(time, size, period, samples)
     # Regular work
     def _update_node(self, node, now):
         if not node.is_alive():
@@ -573,7 +574,7 @@ class ToolOffsetSensor:
         res = {'state': self.get_state(),
                'node_id': None if sensor is None else sensor.node_id,
                'measuring': self.is_started(),
-               'sample_period': self.last_period * 1e-6,
+               'sample_period': self.last_period,
                'faults': describe_bits(status.get('faults', 0),
                                        SHARED_FAULTS),
                'sensor_errors': describe_bits(status.get('sensor_errors', 0),
@@ -612,7 +613,7 @@ class ToolOffsetSensor:
                                     if status['sensor_fault'] else []))
                              or "none"))
         lines.append("stream: %d frames, %d gaps, sample period %dus" % (
-            self.stream_frames, self.stream_gaps, self.last_period))
+            self.stream_frames, self.stream_gaps, self.last_period * 1e6))
         if not self.mcu.is_fileoutput():
             port = self.port.query_status()
             lines.append(

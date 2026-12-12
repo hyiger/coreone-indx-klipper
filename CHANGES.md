@@ -1558,8 +1558,8 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   retraction" in `coreone/docs/INDX.md`. — 2026-12-11
 
 - **INDX: long answers of another device of the bus, a pause around them and a final request
-  (MCU + host; ⚠ REFLASH of the xBuddy - with the firmware of before nothing changes;
-  SIMULATED AND EMULATED ONLY).** For the samples of the tool offset sensor, which Prusa's
+  (MCU + host; ⚠ REFLASH of the xBuddy - with the firmware of before nothing changes; on the
+  first printer since 2026-12-12).** For the samples of the tool offset sensor, which Prusa's
   firmware on the extension board hands out 249 bytes at a time. `src/indx_head.c`: the answer
   to an `indx_head_aux_request` may be up to 255 bytes (`PUPPYBUS_RESP_MAX`,
   `indx_resp_check_max()`; the constant `INDX_HEAD_AUX_MAX` tells klippy) and reaches the host
@@ -1580,7 +1580,35 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `run_emu_test.py` has the firmware of the xBuddy fetch twenty such answers from a simulated
   board (`extension_sim.py` now streams and queues like Prusa's, and halts on overflow) and
   make the final request in time; its test of the blocking transfers knows the buffer of 52
-  bytes. — 2026-12-11
+  bytes. On the first printer, flashed: no bus timeout of the head in three minutes with the
+  board read as before (about ten a minute until then), and answers of 249 bytes fetched by
+  the hundred without one lost. The final request was not needed there yet. — 2026-12-11
+
+- **INDX: the tool offset sensor behind the extension board on stock firmware (host-side; needs
+  the xBuddy firmware of the entry above; the stream runs on the first printer, ⚠ the
+  measurement of X and Y is SIMULATED ONLY).** New section
+  `[stock_tool_offset_sensor]` (`klippy/extras/stock_tool_offset_sensor.py`): the sensor for
+  `[indx_tool_offset]` when the extension board runs Prusa's firmware, so X and Y of the tool
+  offsets can be measured without flashing that board. It has the sensor stream for the time of
+  a measurement, reads the queue of the board about every 60 ms through the micro-controller
+  (`read_bridge()` in `stock_extension.py`, which also got long reads and register writes while
+  the head is polled), leaves the request that stops the stream with the micro-controller and
+  renews it with every read, stops the stream before a probing move and before a restart, reads
+  the queue on until the sensor has confirmed that it stopped, and works out the pace of the
+  samples and the time of the first one from when the reads were made (the samples carry no
+  time). New commands `STOCK_TOOL_OFFSET_SENSOR_STATUS` and `STOCK_TOOL_OFFSET_SENSOR_TEST` (a
+  stream of three seconds; nothing moves). `cyphal_can.tos_sample_period()`: the 24 bits that
+  tell the pace of the samples are a period in microseconds in the sensor firmware that came
+  with printer firmware 9.1.0 and a frequency in Prusa's later sources; both are understood
+  now (`tool_offset_sensor.py` too). New `run_stock_sensor_test.py`: the calibration of three
+  tools on the simulated machine with the sensor behind the simulated board, to the same
+  tolerance as before, and an emergency stop in the middle of a stream. On the first printer
+  (2026-12-12) the board took the sensor into use on the digest of the 9.1.0-hy.1 file, and
+  the sensor streamed: 9156 samples in thirty seconds, no frame missing, no failed request to
+  the head. Three things were not as simulated and are in the code: the sensor's own word on
+  its pace is right to 0.04% and better than what the reads of a short stream give, so it is
+  taken; what the board says of the sensor's coils lags; and a stream waits out the first
+  eight seconds of klippy, in which the screen is drawn. — 2026-12-11
 
 - **INDX: filament in the simulated machine (tests only).** `machine_sim.py` has filament in a
   nozzle: it flows only from a hot one, what comes out is in the waste bin, on the print or

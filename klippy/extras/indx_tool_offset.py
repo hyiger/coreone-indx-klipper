@@ -35,10 +35,14 @@ class IndxToolOffset:
         self.gcode = printer.lookup_object('gcode')
         self.name = config.get_name()
         self.changer = printer.load_object(config, 'indx_toolchanger')
-        # (without the sensor only Z is measured: XY=0)
+        # (without the sensor only Z is measured: XY=0).  The sensor is
+        # on a CAN FD port of klipper's own, or behind the extension
+        # board on its stock firmware.
         self.sensor = None
-        if config.has_section('tool_offset_sensor'):
-            self.sensor = printer.load_object(config, 'tool_offset_sensor')
+        for section in ('tool_offset_sensor', 'stock_tool_offset_sensor'):
+            if config.has_section(section):
+                self.sensor = printer.load_object(config, section)
+                break
         # Where the sensor is: the coil, and the height of its top
         self.nominal_sensor_position = tuple(config.getfloatlist(
             'sensor_position', (257., 9.), count=2))
