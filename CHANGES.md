@@ -1557,6 +1557,31 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   retraction around a load and an unload (there are no such procedures yet). See "Automatic
   retraction" in `coreone/docs/INDX.md`. — 2026-12-11
 
+- **INDX: long answers of another device of the bus, a pause around them and a final request
+  (MCU + host; ⚠ REFLASH of the xBuddy - with the firmware of before nothing changes;
+  SIMULATED AND EMULATED ONLY).** For the samples of the tool offset sensor, which Prusa's
+  firmware on the extension board hands out 249 bytes at a time. `src/indx_head.c`: the answer
+  to an `indx_head_aux_request` may be up to 255 bytes (`PUPPYBUS_RESP_MAX`,
+  `indx_resp_check_max()`; the constant `INDX_HEAD_AUX_MAX` tells klippy) and reaches the host
+  in `indx_head_aux_data` messages of 40 bytes, 1.5 ms apart and not next to the reports of the
+  head, with the clock at which the request had left the wire; `indx_head_aux_response` is the
+  last piece, as before. The bus is left alone for 0.3 ms before a request to another device
+  and after its answer (`AUX_GAP_US`): on the first printer some requests to the head that
+  followed an answer of the extension board at once went unanswered (`bus_timeouts`), and
+  Modbus asks for 3.5 characters of silence between two frames. New command
+  `indx_head_aux_final`: a request that the micro-controller makes by itself when the host has
+  not repeated that command for a given time, and when it shuts down (there right after the write that turns
+  the heater of the head off) - the extension board halts when nobody takes the sensor's
+  samples out of its queue, so the request that stops the sensor is left with the
+  micro-controller. `klippy/extras/indx_head.py`: `aux_request()` puts the pieces together
+  and checks the checksum of the whole, so that an answer with a piece lost on the way to the
+  host is none (`aux_answer_test.py`); it can return the print time of the request;
+  `get_aux_max()`, `set_aux_final()`.
+  `run_emu_test.py` has the firmware of the xBuddy fetch twenty such answers from a simulated
+  board (`extension_sim.py` now streams and queues like Prusa's, and halts on overflow) and
+  make the final request in time; its test of the blocking transfers knows the buffer of 52
+  bytes. — 2026-12-11
+
 - **INDX: filament in the simulated machine (tests only).** `machine_sim.py` has filament in a
   nozzle: it flows only from a hot one, what comes out is in the waste bin, on the print or
   spilled, a hot nozzle oozes unless the filament is pulled back, a blob stays on the nozzle

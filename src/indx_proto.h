@@ -28,7 +28,7 @@ enum {
 #define INDX_REQ_MAX (9 + 2 * INDX_CONFIG_REGS)
 #define INDX_RESP_MAX (6 + 2 * INDX_FIFO_MAX_REGS + 2)
 
-// Results from indx_resp_check()
+// Results from indx_resp_check() and indx_resp_check_max()
 enum {
     INDX_RESP_OK = 0, INDX_RESP_INCOMPLETE = 1,
     INDX_RESP_BAD_ADDR = -1, INDX_RESP_BAD_FUNC = -2, INDX_RESP_EXCEPTION = -3,
@@ -57,6 +57,8 @@ uint_fast8_t indx_req_read(uint8_t *buf, uint8_t addr, uint16_t reg
 uint_fast8_t indx_req_write(uint8_t *buf, uint8_t addr, uint16_t reg
                             , uint8_t count, const uint8_t *data);
 uint_fast8_t indx_req_fifo(uint8_t *buf, uint8_t addr);
+int indx_resp_check_max(const uint8_t *buf, uint_fast8_t len, uint8_t addr
+                        , uint8_t func, uint_fast8_t max_len);
 int indx_resp_check(const uint8_t *buf, uint_fast8_t len, uint8_t addr
                     , uint8_t func);
 int indx_fifo_start(struct indx_fifo_iter *it, const uint8_t *resp

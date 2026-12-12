@@ -29,7 +29,7 @@ static int pb_fd = -1;
 static uint32_t pb_byte_us;
 static uint8_t px_active, px_count;
 static uint32_t px_end_time;
-static uint8_t px_rx[PUPPYBUS_XFER_MAX];
+static uint8_t px_rx[PUPPYBUS_RESP_MAX];
 
 static speed_t
 pb_lookup_speed(uint32_t baud)

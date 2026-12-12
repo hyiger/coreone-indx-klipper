@@ -190,6 +190,48 @@ put_le32(uint8_t *p, uint32_t v)
     return 4;
 }
 
+// An answer of another device: longer than any of the head
+static void
+test_long_response(void)
+{
+    uint8_t buf[255];
+    int i;
+    // A read of 122 registers (the extension board's queue of samples)
+    buf[0] = 0x21;
+    buf[1] = INDX_FC_READ_INPUT;
+    buf[2] = 244;
+    for (i = 0; i < 244; i++)
+        buf[3 + i] = i * 7 + 1;
+    uint16_t crc = indx_crc16(buf, 247);
+    buf[247] = crc;
+    buf[248] = crc >> 8;
+    for (i = 3; i < 249; i++)
+        CHECK(indx_resp_check_max(buf, i, 0x21, INDX_FC_READ_INPUT, 255)
+              == INDX_RESP_INCOMPLETE);
+    CHECK(indx_resp_check_max(buf, 249, 0x21, INDX_FC_READ_INPUT, 255)
+          == INDX_RESP_OK);
+    CHECK(indx_resp_check_max(buf, 249, 0x21, INDX_FC_READ_INPUT, 249)
+          == INDX_RESP_OK);
+    // ... is no answer of the head, and none where less is expected
+    CHECK(indx_resp_check_max(buf, 249, 0x21, INDX_FC_READ_INPUT, 248)
+          == INDX_RESP_BAD_LEN);
+    CHECK(indx_resp_check(buf, 249, 0x21, INDX_FC_READ_INPUT)
+          == INDX_RESP_BAD_LEN);
+    buf[100] ^= 4;
+    CHECK(indx_resp_check_max(buf, 249, 0x21, INDX_FC_READ_INPUT, 255)
+          == INDX_RESP_BAD_CRC);
+    // The longest that fits (125 registers)
+    buf[2] = 250;
+    crc = indx_crc16(buf, 253);
+    buf[253] = crc;
+    buf[254] = crc >> 8;
+    CHECK(indx_resp_check_max(buf, 255, 0x21, INDX_FC_READ_INPUT, 255)
+          == INDX_RESP_OK);
+    buf[2] = 252;
+    CHECK(indx_resp_check_max(buf, 255, 0x21, INDX_FC_READ_INPUT, 255)
+          == INDX_RESP_BAD_LEN);
+}
+
 static void
 test_fifo(void)
 {
@@ -272,6 +314,7 @@ main(void)
     test_crc();
     test_requests();
     test_responses();
+    test_long_response();
     test_fifo();
     if (failures) {
         printf("%d checks failed\n", failures);

@@ -80,7 +80,7 @@ enum { PX_IDLE, PX_TX, PX_RX };
 static uint8_t px_state;
 static struct task_wake *px_wake;
 static uint32_t px_end_time;
-static uint8_t px_tx[PUPPYBUS_XFER_MAX], px_rx[PUPPYBUS_XFER_MAX];
+static uint8_t px_tx[PUPPYBUS_XFER_MAX], px_rx[PUPPYBUS_RESP_MAX];
 
 static void
 px_dma_stop(DMA_Stream_TypeDef *s)
