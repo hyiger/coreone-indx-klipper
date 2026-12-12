@@ -161,6 +161,8 @@ class IndxToolchanger:
         self.toolhead = self.extruder = self.heater = self.e_stepper = None
         self.bed_mesh = None
         self.next_transform = None
+        # [indx_auto_retract], if there is one: it follows the filament
+        self.auto_retract = None
         self.head.set_heater_inhibit(
             "The INDX tool changer has not checked the head yet")
         # Register with the printer
@@ -288,7 +290,14 @@ class IndxToolchanger:
         for i, offset in enumerate(self.applied_offset):
             pos[i] += offset
         return pos
+    def set_auto_retract(self, auto_retract):
+        self.auto_retract = auto_retract
+    # A move of the extruder that g-code is about to make
+    def track_e_move(self, delta_e):
+        if self.auto_retract is not None and delta_e:
+            self.auto_retract.track_move(delta_e)
     def move(self, newpos, speed):
+        self.track_e_move(newpos[3] - self.toolhead.get_position()[3])
         extruded = 0.
         if self.finish_lock:
             extruded = self._track_extrusion(newpos[3])
@@ -336,6 +345,9 @@ class IndxToolchanger:
                               self.state_file)
             return {'tool': None, 'changing': True}
     def _write_state(self, tool, changing=False):
+        if self.auto_retract is not None:
+            # (how far the filament of each tool is pulled back)
+            self.auto_retract.save()
         self.stored = {'tool': tool, 'changing': changing}
         if self.state_file is None:
             return

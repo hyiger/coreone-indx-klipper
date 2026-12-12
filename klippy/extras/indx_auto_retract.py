@@ -1,0 +1,365 @@
+# Automatic retraction for the nozzles of a Prusa INDX
+#
+# Copyright (C) 2026  coreone-firmware contributors
+#
+# This file may be distributed under the terms of the GNU GPLv3 license.
+#
+# A nozzle that is hot and full oozes: on the bed when it is probed, in
+# its dock, on the way.  Prusa's firmware keeps the nozzle of a tool
+# that is not printing empty ("auto retract", src/feature/auto_retract
+# and src/feature/filament_tracker): it knows for every tool how far
+# its filament is pulled back, pulls it back by 8mm after a print, a
+# purge or a load and before the bed is probed, and pushes it forth
+# again before the next extrusion.  This is that.
+#
+#   [indx_auto_retract]
+#
+#   INDX_AUTO_RETRACT [PARK=0]  pull the filament of the tool in the
+#                     head back (M1705 [N] of Prusa's firmware): hot,
+#                     over the waste bin unless PARK=0, +8, -8, +1, -1
+#   INDX_RETRACT_FOR_PROBING    before the bed is probed: a nozzle that
+#                     is known to be full is heated, its filament
+#                     pulled back, and cooled down again
+#   SET_INDX_RETRACTED TOOL=<n> DISTANCE=<mm> | UNKNOWN=1
+#   INDX_AUTO_RETRACT_STATUS
+#
+# What is kept for a tool: how far its filament is back from the tip of
+# the nozzle (or that this is not known), and whether the printer is to
+# push it forth before the next extrusion.  It is, after a retraction
+# of its own and for one that an earlier print left: a slicer restores
+# what its own g-code pulled back (the "G27 ... R8" of a tool change),
+# but only within the print that did it.
+import json, logging, os
+
+# The retraction that counts as "retracted" (AutoRetract::
+# full_retract_distance of an INDX head)
+FULL_RETRACT = 8.
+# Prusa's sequence for it (standard_ramming_sequence_indx.cpp): mm and
+# mm/s.  What is pushed forth leaves the nozzle, so this is 8mm back.
+RETRACT_SEQUENCE = ((8., 8.), (-8., 80.), (1., 24.), (-1., 24.))
+# standard_feedrates_indx.cpp (mm/s)
+RETRACT_SPEED = 40.
+DERETRACT_SPEED = 15.
+# Before probing: a nozzle with less than this pulled back is not empty
+# (prepare_for_nozzle_cleaning of probe.cpp)
+PROBING_MIN_RETRACT = 5.
+# An extrusion this long fills a nozzle whatever was pulled back before
+KNOWN_AFTER = 25.
+# Where the nozzle cleaner purges (the Y of its sequences)
+PURGE_Y = 87.
+# A nozzle is at a temperature when it gets there, or stays this close
+# below it for this long; one that cools down may end this much above
+# (as in indx_nozzle_cleaner.py)
+TEMP_WINDOW = 1.
+TEMP_RESIDENCY_TIME = 5.
+TEMP_TOLERANCE = 3.
+TEMP_TIMEOUT = 600.
+
+class IndxAutoRetract:
+    def __init__(self, config):
+        self.printer = printer = config.get_printer()
+        self.reactor = printer.get_reactor()
+        self.name = config.get_name()
+        self.gcode = printer.lookup_object('gcode')
+        self.changer = printer.load_object(config, 'indx_toolchanger')
+        self.tool_count = self.changer.tool_count
+        # The temperature for a tool whose filament is not known
+        self.default_temp = config.getfloat('default_temp', 215., above=0.)
+        config_dir = os.path.dirname(
+            printer.get_start_args().get('config_file', ''))
+        self.state_file = os.path.expanduser(config.get(
+            'state_file', os.path.join(config_dir, 'indx_auto_retract.state')))
+        if printer.get_start_args().get('debugoutput') is not None:
+            self.state_file = None
+        # Per tool: mm back from the tip (None: not known), whether to
+        # push that forth before the next extrusion, and what a tool
+        # with an unknown distance has extruded since
+        self.retracted = [None] * self.tool_count
+        self.auto = [False] * self.tool_count
+        self.unknown_extruded = [0.] * self.tool_count
+        # Tools whose distance changed since it was written
+        self.dirty = set()
+        self._read_state()
+        self.changer.set_auto_retract(self)
+        printer.register_event_handler("klippy:ready", self._new_job)
+        printer.register_event_handler("virtual_sdcard:reset_file",
+                                       self._new_job)
+        printer.register_event_handler("klippy:disconnect", self.save)
+        for cmd in ("INDX_AUTO_RETRACT", "INDX_RETRACT_FOR_PROBING",
+                    "SET_INDX_RETRACTED", "INDX_AUTO_RETRACT_STATUS",
+                    "M1705"):
+            self.gcode.register_command(
+                cmd, getattr(self, "cmd_" + cmd),
+                desc=getattr(self, "cmd_" + cmd + "_help", None))
+    def _error(self, msg):
+        return self.printer.command_error(msg)
+
+    # Stored state.  A distance that is followed move by move is not
+    # written with every move: the file says "not known" for such a
+    # tool until the next occasion (a tool change, the end of a print).
+    def _read_state(self):
+        if self.state_file is None:
+            return
+        try:
+            with open(self.state_file) as f:
+                data = json.load(f)
+            retracted, auto = data['retracted'], data['auto']
+            for tool in range(min(self.tool_count, len(retracted))):
+                dist = retracted[tool]
+                if dist is not None:
+                    dist = max(0., float(dist))
+                self.retracted[tool] = dist
+                self.auto[tool] = bool(auto[tool])
+        except IOError:
+            # First start
+            pass
+        except (ValueError, KeyError, TypeError, IndexError):
+            logging.exception("%s: unable to read %s", self.name,
+                              self.state_file)
+            self.retracted = [None] * self.tool_count
+            self.auto = [False] * self.tool_count
+    def _write_state(self, unknown=()):
+        if self.state_file is None:
+            return
+        retracted = [None if tool in unknown else dist
+                     for tool, dist in enumerate(self.retracted)]
+        tmpname = self.state_file + ".tmp"
+        try:
+            with open(tmpname, "w") as f:
+                json.dump({'retracted': retracted, 'auto': self.auto}, f)
+                f.flush()
+                os.fsync(f.fileno())
+            os.rename(tmpname, self.state_file)
+        except (IOError, OSError):
+            logging.exception("%s: unable to write %s", self.name,
+                              self.state_file)
+    def save(self):
+        if self.dirty:
+            self.dirty.clear()
+            self._write_state()
+    def _set(self, tool, dist, auto, save=True):
+        self.retracted[tool] = dist
+        self.auto[tool] = bool(auto and dist)
+        self.unknown_extruded[tool] = 0.
+        if save:
+            self.dirty.discard(tool)
+            self._write_state(self.dirty)
+        elif tool not in self.dirty:
+            self.dirty.add(tool)
+            self._write_state(self.dirty)
+    # What an earlier print (or a session of klippy) left pulled back is
+    # the printer's to push forth
+    def _new_job(self):
+        for tool, dist in enumerate(self.retracted):
+            if dist:
+                self.auto[tool] = True
+        self.dirty.clear()
+        self._write_state()
+
+    # Called by the tool changer for every move of the extruder that
+    # g-code makes, before the move: follows the filament, and pushes
+    # forth first what the printer pulled back
+    def track_move(self, delta_e):
+        tool = self.changer.tool
+        if tool is None or not delta_e:
+            return
+        dist = self.retracted[tool]
+        if delta_e < 0.:
+            if dist is not None:
+                self._set(tool, dist - delta_e, self.auto[tool], save=False)
+            return
+        if dist is None:
+            self.unknown_extruded[tool] += delta_e
+            if self.unknown_extruded[tool] >= KNOWN_AFTER:
+                self._set(tool, 0., False, save=False)
+            return
+        if dist and self.auto[tool]:
+            self._deretract(tool)
+            return
+        if dist:
+            self._set(tool, max(0., dist - delta_e), False, save=False)
+    def _max_speed(self):
+        return self.changer.extruder.max_e_velocity
+    def _move(self, dist, speed):
+        changer = self.changer
+        changer._enable_lock_motor()
+        changer._lock_move(dist, min(speed, self._max_speed()))
+    def _deretract(self, tool):
+        if not self.changer.heater.can_extrude:
+            # (the move that follows is refused, or is not one of
+            # filament)
+            return
+        dist = self.retracted[tool]
+        self._move(dist, DERETRACT_SPEED)
+        # (an extrusion, for the lock of a nozzle that was just picked)
+        self.changer.note_extruded(dist)
+        self._set(tool, 0., False, save=False)
+
+    # Temperatures
+    def _filament(self, tool):
+        filaments = self.printer.lookup_object('filaments', None)
+        if filaments is None:
+            return None
+        loaded = filaments.get_status(self.reactor.monotonic())['loaded']
+        if tool >= len(loaded) or not filaments.known(loaded[tool]):
+            return None
+        return filaments.params(loaded[tool])
+    def _set_temp(self, temp):
+        self.printer.lookup_object('heaters').set_temperature(
+            self.changer.heater, temp)
+    def _wait_temp(self, target, cooling=False):
+        if self.printer.get_start_args().get('debugoutput') is not None:
+            return
+        heater = self.changer.heater
+        near_since = None
+        endtime = self.reactor.monotonic() + TEMP_TIMEOUT
+        while not self.printer.is_shutdown():
+            now = self.reactor.monotonic()
+            temp = heater.get_temp(now)[0]
+            if cooling:
+                if temp <= target + TEMP_TOLERANCE:
+                    return
+            elif temp >= target:
+                return
+            elif temp < target - TEMP_WINDOW:
+                near_since = None
+            elif near_since is None:
+                near_since = now
+            elif now >= near_since + TEMP_RESIDENCY_TIME:
+                return
+            if now > endtime:
+                raise self._error("The nozzle does not get to %.0fC"
+                                  % (target,))
+            self.reactor.pause(now + 0.25)
+    def _heat_for(self, tool):
+        # Returns the target to go back to
+        heater = self.changer.heater
+        target = heater.get_temp(self.reactor.monotonic())[1]
+        filament = self._filament(tool)
+        temp = self.default_temp
+        if filament is not None:
+            temp = float(filament['nozzle'])
+        temp = max(temp, target)
+        self._set_temp(temp)
+        self._wait_temp(temp)
+        return target
+
+    # Pull the filament of the tool in the head back, as after a print
+    # (AutoRetract::maybe_retract_from_nozzle)
+    def retract_from_nozzle(self, park=True):
+        changer = self.changer
+        tool = changer.tool
+        if tool is None:
+            return
+        dist = self.retracted[tool]
+        if dist is not None and dist >= FULL_RETRACT:
+            self._set(tool, dist, True)
+            return
+        filament = self._filament(tool)
+        if filament is not None and filament['is_flexible']:
+            # (it might get tangled in the extruder)
+            return
+        cleaner = self.printer.lookup_object('indx_nozzle_cleaner', None)
+        parked = False
+        if park and cleaner is not None and not cleaner.is_inside_bin():
+            # What the sequence pushes out belongs in the waste bin
+            cleaner._check_homed()
+            cleaner._approach()
+            cleaner.run_sequence('enter_cleaner')
+            # (where a purge is made)
+            self.gcode.run_script_from_command("G750 Y%.1f F21000"
+                                               % (PURGE_Y,))
+            parked = True
+        changer.toolhead.wait_moves()
+        target = self._heat_for(tool)
+        try:
+            if dist and self.auto[tool]:
+                self._deretract(tool)
+            for step, speed in RETRACT_SEQUENCE:
+                self._move(step, speed)
+            self._set(tool, FULL_RETRACT, True)
+        finally:
+            if not self.printer.is_shutdown():
+                self._set_temp(target)
+        if parked:
+            cleaner._leave()
+    # Before the bed is probed (prepare_for_nozzle_cleaning,
+    # AutoRetract::ensure_retracted_no_ramming): a nozzle that is known
+    # to be full is emptied, at the temperature of its filament.  One
+    # whose state is not known is left alone.
+    def retract_for_probing(self):
+        changer = self.changer
+        tool = changer.tool
+        if tool is None:
+            return
+        dist = self.retracted[tool]
+        if dist is None or dist >= PROBING_MIN_RETRACT:
+            return
+        filament = self._filament(tool)
+        if filament is not None and filament['is_flexible']:
+            return
+        changer.toolhead.wait_moves()
+        target = self._heat_for(tool)
+        try:
+            self._move(-(FULL_RETRACT - dist), RETRACT_SPEED)
+            self._set(tool, FULL_RETRACT, True)
+        finally:
+            if not self.printer.is_shutdown():
+                self._set_temp(target)
+        if target:
+            # Back to where it was, with the print fan to speed it up
+            fan = self.printer.lookup_object('fan', None)
+            speed = None
+            if fan is not None:
+                speed = fan.get_status(self.reactor.monotonic())['speed']
+                fan.fan.set_speed_from_command(1.)
+            try:
+                self._wait_temp(target, cooling=True)
+            finally:
+                if fan is not None and not self.printer.is_shutdown():
+                    fan.fan.set_speed_from_command(speed)
+
+    cmd_INDX_AUTO_RETRACT_help = (
+        "Pull the filament of the tool in the INDX head back from the"
+        " nozzle")
+    def cmd_INDX_AUTO_RETRACT(self, gcmd):
+        self.changer._check_usable()
+        self.retract_from_nozzle(park=bool(gcmd.get_int('PARK', 1)))
+    def cmd_M1705(self, gcmd):
+        # (N: not over the waste bin)
+        self.changer._check_usable()
+        self.retract_from_nozzle(
+            park='N' not in gcmd.get_command_parameters())
+    cmd_INDX_RETRACT_FOR_PROBING_help = (
+        "Empty the nozzle of the tool in the INDX head before the bed is"
+        " probed, if it is known to be full")
+    def cmd_INDX_RETRACT_FOR_PROBING(self, gcmd):
+        self.changer._check_usable()
+        self.retract_for_probing()
+    cmd_SET_INDX_RETRACTED_help = (
+        "Tell how far the filament of a tool is pulled back from its"
+        " nozzle")
+    def cmd_SET_INDX_RETRACTED(self, gcmd):
+        tool = gcmd.get_int('TOOL', minval=0, maxval=self.tool_count - 1)
+        if gcmd.get_int('UNKNOWN', 0):
+            self._set(tool, None, False)
+            return
+        dist = gcmd.get_float('DISTANCE', minval=0.)
+        self._set(tool, dist, bool(gcmd.get_int('AUTO', 1)))
+    cmd_INDX_AUTO_RETRACT_STATUS_help = (
+        "Report how far the filament of each tool is pulled back")
+    def cmd_INDX_AUTO_RETRACT_STATUS(self, gcmd):
+        lines = ["Filament pulled back from the nozzle:"]
+        for tool, dist in enumerate(self.retracted):
+            if dist is None:
+                lines.append("tool %d: not known" % (tool,))
+            else:
+                lines.append("tool %d: %.1fmm%s" % (
+                    tool, dist, ", pushed forth before the next extrusion"
+                    if self.auto[tool] else ""))
+        gcmd.respond_info("\n".join(lines))
+    def get_status(self, eventtime):
+        return {'retracted': list(self.retracted), 'auto': list(self.auto)}
+
+def load_config(config):
+    return IndxAutoRetract(config)

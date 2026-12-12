@@ -47,6 +47,9 @@ They are Prusa's, step for step, with these differences:
 - **The bed goes down by 50 mm at the end**, after the tool is parked and the head is out of the
   way, so that the sheet can be taken out. Prusa's profile for the Core One without INDX has that
   move ("Move bed down"); its profile for the INDX stops 1 mm above the print.
+- **`INDX_RETRACT_FOR_PROBING` before the mesh and `INDX_AUTO_RETRACT` at the end**: Prusa's
+  firmware empties a nozzle before it probes and pulls the filament back after a print by
+  itself; here the g-code asks `[indx_auto_retract]` for it.
 - **The tool offsets are not measured** at the start of a print (`G427`). The sensor for that
   can not be reached while the extension board runs Prusa's firmware; the offsets are the ones
   of the printer configuration.
@@ -91,6 +94,7 @@ max_extrude_only_distance: 100
 [gcode_arcs]            # Prusa's print profiles have "arc fitting" on: G2 and G3
 resolution: 0.1
 [indx_gcode]
+[indx_auto_retract]     # an empty nozzle for the mesh, and after the print
 [fan_generic dock_fan]  # the fan of the docks, see "Printing from PrusaSlicer" in INDX.md
 pin: PE11
 [virtual_sdcard]
