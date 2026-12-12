@@ -1493,8 +1493,9 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   slicer profile, NO reflash; both asked for at the first printer after its first print).** A
   print ends with its tool parked, and a home of all axes was then refused at its Z ("There is
   no nozzle in the INDX head"). The `[homing_override]` of `coreone/docs/INDX.md` now picks
-  tool 0 once X and Y are homed when the head is empty (`T0 S1 L0 D0`, after the made-up Z is
-  taken back: the tool change does not move a Z that is not known), as Prusa's firmware picks a
+  tool 0 once X and Y are homed when the head is empty (`INDX_PICK_TOOL TOOL=0 S=1 L=0 D=0`,
+  the tool of the printer whatever a print mapped its tools to, after the made-up Z is taken
+  back: the tool change does not move a Z that is not known), as Prusa's firmware picks a
   tool before it homes Z; a head with a nozzle homes with it, `G28 X Y` picks nothing, and a
   `PROBE` with an empty head is refused as before. Run on the printer on 2026-12-11.
   `run_bed_test.py` has that home: tool 0 is picked without the bed moving up, and Z homes with

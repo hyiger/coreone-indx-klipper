@@ -93,7 +93,7 @@ NEW_HOME = """    {%% set z_homed = 'z' in printer.toolhead.homed_axes %%}
     {%% if not z_homed %%}
     SET_KINEMATIC_POSITION CLEAR_HOMED=z
     {%% endif %%}
-    T0 S1 L0 D0
+    INDX_PICK_TOOL TOOL=0 S=1 L=0 D=0
     {%% endif %%}
     G1 X%(x).0f Y%(y).0f F12000
     G28 Z
@@ -186,7 +186,11 @@ class Tests(run_tool_offset_test.Tests):
         # A home of all axes: tool 0 is picked once X and Y are homed -
         # without a move of Z, which is not known yet - and Z homes with
         # its nozzle
+        # (It is tool 0 of the printer, whatever the last print had
+        # its tools mapped to)
         self.set_true_offsets((0, 1))
+        api.gcode_ok("M863 M P1 L0")
+        api.gcode_ok("M863 E1")
         start = machine.z_position()
         lowest = [start]
         stop = threading.Event()
@@ -211,6 +215,7 @@ class Tests(run_tool_offset_test.Tests):
               and -PROBE_DEPTH < height - Z_HOP < 0.,
               "the nozzle is at %.3f, %.3f, %.3fmm above the bed after a"
               " home that picked it" % (x, y, height))
+        api.gcode_ok("M863 R")
         self.check_clean()
         self.check_clean()
     def test_home_z(self):
