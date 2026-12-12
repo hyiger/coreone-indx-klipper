@@ -1610,6 +1610,10 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   taken; what the board says of the sensor's coils lags; and a stream waits out the first
   eight seconds of klippy, in which the screen is drawn. — 2026-12-11
 
+- **INDX: a model that shows the tool offsets (a script, no code of the printer).**
+  `coreone/slicer/make_multicolor_3mf.py --checker NX,NY,NZ` cuts a model or a block
+  (`--block X,Y,Z`) into cells that take turns between the tools along X, Y and Z, so that an
+  offset that is wrong in any direction shows as a step where two cells meet. — 2026-12-12
 - **INDX: filament in the simulated machine (tests only).** `machine_sim.py` has filament in a
   nozzle: it flows only from a hot one, what comes out is in the waste bin, on the print or
   spilled, a hot nozzle oozes unless the filament is pulled back, a blob stays on the nozzle
