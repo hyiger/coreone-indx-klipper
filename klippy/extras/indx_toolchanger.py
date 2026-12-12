@@ -971,8 +971,14 @@ class IndxToolchanger:
     cmd_INDX_FINISH_LOCK_help = "Tighten the lock of the nozzle in the head"
     def cmd_INDX_FINISH_LOCK(self, gcmd):
         self._check_usable()
+        self.tighten_lock()
+    # (also for what measures a nozzle that was just picked: a lock that
+    # is not tight yet holds the nozzle differently, and making it tight
+    # puts about 1.8 kg on the load cell of the head)  Returns whether
+    # there was something to tighten.
+    def tighten_lock(self):
         if self.tool is None or not self.finish_lock:
-            return
+            return False
         self.toolhead.wait_moves()
         dist = self.finish_lock
         self.finish_lock = 0.
@@ -986,6 +992,7 @@ class IndxToolchanger:
         # (filament went forth with that; what the printer has pulled
         # back stays its own to push forth)
         self.note_e_move(dist)
+        return True
     cmd_INDX_SET_TOOL_help = "Tell which tool is in the INDX head"
     def cmd_INDX_SET_TOOL(self, gcmd):
         tool = gcmd.get_int('TOOL', minval=-1, maxval=self.tool_count - 1)
@@ -1326,7 +1333,8 @@ class IndxToolchanger:
                 'offsets': [list(o) for o in self.offsets],
                 'calibrating': self.calibrating,
                 'stats': dict(self.counts),
-                'last_change': dict(self.last_change)}
+                'last_change': dict(self.last_change),
+                'lock_pending': bool(self.finish_lock)}
 
 def load_config(config):
     return IndxToolchanger(config)

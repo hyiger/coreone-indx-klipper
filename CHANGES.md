@@ -1644,6 +1644,17 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   corrected by the closing measurement. `run_tool_offset_test.py` has both (a nozzle that seats
   0.2 mm off on its second pickup, a first tool that is 0.2 mm off at the end of one pass, and
   of every pass). — 2026-12-12
+- **INDX tool offsets: a nozzle that was just picked (host-side, no reflash).** Found on the
+  first printer on 2026-12-12: `INDX_TOOL_OFFSET_MEASURE REPICK=1` failed after its first
+  pickup, because the probe of the sensor's top ended in the air - the load cell of the head
+  drifts by hundreds of grams in the minutes after a pickup, and the lock of the nozzle, once
+  made tight, adds about 1.8 kg that settle for a minute. Now the lock of a nozzle that was
+  picked for a measurement is made tight before it is measured (`tighten_lock()` of
+  `[indx_toolchanger]`, what `INDX_FINISH_LOCK` runs; then `pick_settle_time`), and a probe of
+  the sensor's top that is not where the last one was is made again until two agree
+  (`sensor_top_tolerance`). `printer.indx_toolchanger.lock_pending` tells whether a lock is
+  still to be made tight. `run_tool_offset_test.py` pushes the simulated load cell during such
+  a probe. — 2026-12-12
 - **INDX: filament in the simulated machine (tests only).** `machine_sim.py` has filament in a
   nozzle: it flows only from a hot one, what comes out is in the waste bin, on the print or
   spilled, a hot nozzle oozes unless the filament is pulled back, a blob stays on the nozzle
