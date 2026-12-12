@@ -10,7 +10,9 @@
 #   [stock_tool_offset_sensor]
 #
 # The queue of the board holds 512 bytes - what the sensor streams in
-# two thirds of a second - and the board halts when it overflows.  So
+# two thirds of a second - and the board halts when it overflows (until
+# it is reset: a FIRMWARE_RESTART does that, as it resets the xBuddy
+# that powers the board).  So
 # the queue is read many times a second while the sensor streams, the
 # sensor only streams for the time of a measurement, and the
 # micro-controller is left the request that stops the stream, to make
@@ -123,6 +125,7 @@ class StockToolOffsetSensor:
                                        self._handle_homing_move_begin)
         printer.register_event_handler("gcode:request_restart",
                                        self._handle_request_restart)
+        printer.register_event_handler("klippy:ready", self._handle_ready)
         gcode = printer.lookup_object('gcode')
         gcode.register_command(
             "STOCK_TOOL_OFFSET_SENSOR_STATUS",
@@ -146,10 +149,44 @@ class StockToolOffsetSensor:
     def _handle_homing_move_begin(self, hmove):
         if self.started:
             self._abort("a probing move began while it streamed")
+    # A sensor that streams as klippy starts (a klippy that went away
+    # in the middle of a measurement, and a micro-controller that could
+    # not stop the sensor) is stopped - and so is one that does not say
+    # whether it does
+    def _handle_ready(self):
+        self.reactor.register_callback(self._check_idle)
+    def _check_idle(self, eventtime):
+        if self.started or self.stopping or self.get_state() != "ready":
+            return
+        sensor = self.extension.read_tool_offset_sensor()
+        if self.started or self.stopping or self.is_shutdown:
+            return
+        if sensor is not None and True not in sensor['channels']:
+            return
+        logging.info("%s: the sensor %s, and nothing asked it to", self.name,
+                     "does not say whether it streams" if sensor is None
+                     else "streams")
+        self._stop_stream()
+    # Klippy is about to go, and may reset the micro-controller: then
+    # nothing reads the queue of the board any more.  The sensor is told
+    # to stop, once more if it was told before.  That is all that can be
+    # done here: the head may have turned the reports of the
+    # micro-controller off already (it does for a restart), so the
+    # answer may not come, and a restart that others have prepared for
+    # can not be called off.  The micro-controller makes its own request
+    # too if it is not reset, and one that is reset starts the board
+    # anew.
     def _handle_request_restart(self, print_time):
-        # (a micro-controller that is reset stops nothing)
-        if self.started:
-            self._abort("klippy restarts")
+        if not self.started and not self.stopping:
+            return
+        logging.info("%s: klippy restarts: the stream is stopped", self.name)
+        self.trouble = "klippy restarts"
+        self.started = False
+        capture = self.capture
+        if capture is not None:
+            capture.lost = True
+        self.stopping = True
+        self._finish_stop(1)
     def _error(self, msg):
         return self.printer.command_error(msg)
     # What the board says of the sensor: "ready" when it can be used
@@ -441,6 +478,10 @@ class StockToolOffsetSensor:
                 lines.append("measuring: %s%s, errors 0x%04x" % (
                     ("coil " + ", ".join(channels)) if channels else "no",
                     ", fault" if sensor['fault'] else "", sensor['errors']))
+        if self.stopping:
+            lines.append("The sensor was told to stop and has not confirmed"
+                         " it: its samples are taken from the board until"
+                         " it does")
         lines.append(
             "last stream: %d frames in %d reads, %d gaps, sample period"
             " %dus%s" % (self.stream_frames, self.read_count,

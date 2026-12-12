@@ -175,6 +175,9 @@ class Tests(run_tool_offset_test.Tests):
         err, out = self.run_script("STOCK_TOOL_OFFSET_SENSOR_TEST", 30.)
         check(err is not None and "does not confirm that it stopped" in err,
               "a start while the sensor does not stop: %s" % (err,))
+        err, out = self.run_script("STOCK_TOOL_OFFSET_SENSOR_STATUS")
+        check(err is None and "has not confirmed" in out,
+              "status while the sensor does not stop: %s %s" % (err, out))
         ext.silent_sensor = False
         wait_for(lambda: not self.sensor_status()['stopping'], 3.,
                  "the sensor to be stopped")
@@ -281,6 +284,66 @@ class Tests(run_tool_offset_test.Tests):
         self.check_board()
         self.check_clean()
 
+    # A sensor that streams as klippy starts (slowly here: the queue of
+    # the board must last until klippy is back) is stopped, and a restart
+    # in the middle of a stream stops it first
+    def test_restart(self):
+        api, ext = self.session.api, self.ext
+        scale = ext.sensor_clock_scale
+        with ext.lock:
+            ext.sensor_clock_scale = 30.
+            ext.sensor_config_log = []
+            ext.sensor_channels = (False, True)
+            ext.sensor_samples = 0
+            ext.sensor_next = time.monotonic() - self.machine.clock_lag()
+        self.restart_klippy()
+        wait_for(lambda: ext.sensor_config_log[-1:] == [(False, False)], 5.,
+                 "the sensor to be stopped")
+        wait_for(lambda: not self.sensor_status()['stopping'], 3.,
+                 "the stop to be confirmed")
+        check(ext.sensor_next is None and not ext.halted and not ext.bridge,
+              "after the start: board halted: %s, %d messages left"
+              % (ext.halted, len(ext.bridge)))
+        # A restart of klippy with a sensor that could not be told to
+        # stop: it is told once more as klippy goes, and klippy takes the
+        # samples again as soon as it is back - until the sensor answers
+        with ext.lock:
+            ext.sensor_clock_scale = 16.
+            ext.sensor_config_log = []
+        def go_silent():
+            wait_for(lambda: ext.sensor_config_log[-1:] == [(False, True)],
+                     10., "the start of the sensor")
+            ext.silent_sensor = True
+        thread = threading.Thread(target=go_silent)
+        thread.start()
+        self.run_script("STOCK_TOOL_OFFSET_SENSOR_TEST DURATION=2", 30.)
+        thread.join()
+        check(self.sensor_status()['stopping'], "status %s"
+              % (self.sensor_status(),))
+        self.take_log()
+        self.session.firmware_restart()
+        self.session.wait_state("ready")
+        self.wait_checked()
+        check("klippy restarts: the stream is stopped" in self.take_log(),
+              "the sensor was not told to stop as klippy went")
+        wait_for(lambda: self.sensor_status()['stopping'], 5.,
+                 "klippy to take the samples again")
+        reads = ext.bridge_reads
+        time.sleep(1.)
+        check(ext.bridge_reads - reads >= 10 and not ext.halted,
+              "%d reads of the queue in a second, board halted: %s"
+              % (ext.bridge_reads - reads, ext.halted))
+        ext.silent_sensor = False
+        wait_for(lambda: not self.sensor_status()['stopping'], 3.,
+                 "the sensor to be stopped")
+        check(ext.sensor_config_log[-1] == (False, False)
+              and ext.sensor_next is None and not ext.halted,
+              "configurations %s, board halted: %s"
+              % (ext.sensor_config_log, ext.halted))
+        with ext.lock:
+            ext.sensor_clock_scale = scale
+        ext.bridge_peak = 0
+
     # An emergency stop while the sensor streams: klippy no longer
     # fetches the samples, and the micro-controller stops the sensor
     # before the queue of the board overflows
@@ -311,7 +374,7 @@ class Tests(run_tool_offset_test.Tests):
 
     def get_tests(self):
         return [self.test_stream, self.test_homing, self.test_measure,
-                self.test_calibrate, self.test_shutdown]
+                self.test_calibrate, self.test_restart, self.test_shutdown]
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["--print-config"]:

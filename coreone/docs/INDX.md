@@ -1173,17 +1173,21 @@ xBuddy needs the firmware of this revision; **simulated and emulated only**):
   take out of a register file (`CyphalBridge`, 0x8100: 122 registers, an answer of 249 bytes).
 - **The queue holds 512 bytes, which is what the sensor streams in two thirds of a second, and
   the board halts when it overflows** (`abort()` in its firmware; it has no watchdog, so it
-  stays halted until the printer is switched off and on). So the sensor only streams for the
+  stays halted until it is reset: a `FIRMWARE_RESTART` does that, as the board starts over
+  with the xBuddy; what a halted board does to the head's power was not tried). So the sensor
+  only streams for the
   time of a measurement, klippy reads the queue about every 60 ms in that time, and the
   micro-controller holds the request that stops the stream, to make it by itself: when klippy
   has not read the queue for 0.3 s (klippy stalls, crashes or is stopped; what else it asks the
   board does not count), and when it shuts down (an emergency stop) — there after the request
   that turns the heater of the head off. A `RESTART` or `FIRMWARE_RESTART` stops the stream
   first. A stream is only over when the sensor has confirmed that it stopped: until then
-  klippy reads the queue on, tells the sensor again, and starts no other stream
+  klippy reads the queue on, tells the sensor again and starts no other stream
   (`printer.stock_tool_offset_sensor.stopping`) - also for a sensor that was told to start and
-  did not answer. What is left: a reset of the xBuddy that klippy did not ask for, in the
-  second in which the sensor streams.
+  did not answer. A sensor that klippy finds streaming as it starts is stopped. What is left: a
+  klippy that restarts or is killed while a sensor streams that can not be told to stop. The
+  board then halts, the next start of klippy fails with a board that does not answer, and a
+  `FIRMWARE_RESTART` starts the board anew.
 - A read of the queue is an exchange of a dozen milliseconds on the bus of the head, in which
   the head is not asked for the samples of its load cell. The sensor does not stream during a
   probing move: one that starts stops the stream (and the measurement fails).
@@ -2078,7 +2082,9 @@ Everything below runs without a printer. See `coreone/test/indx/README.md`.
   lost on the way; three tools are calibrated; and after an emergency stop in the middle of a
   stream the micro-controller stops the sensor. A sensor that started without its answer
   reaching klippy is stopped; for one that can not be told to stop the queue is read on, no
-  other stream starts, and it is stopped when it answers again. The queue of the board never
+  other stream starts, and it is stopped when it answers again; a
+  sensor that streams as klippy starts is stopped, and a `FIRMWARE_RESTART` in the middle of
+  a stream stops it first. The queue of the board never
   holds more than five frames, and the head sees no failed request.
 - `run_emu_test.py` (`run_tests.sh --emu`) — **the firmware of the two boards, as it is built for
   them, in an emulated chip.** Everything above reaches the head and the sensor through drivers
