@@ -181,6 +181,12 @@ class StockToolOffsetSensor:
     def _handle_homing_move_begin(self, hmove):
         if self.started:
             self._abort("a probing move began while it streamed")
+        if self.stopping:
+            # (nor does the micro-controller ask the sensor meanwhile:
+            # the next read of the queue leaves it the request again)
+            head = self.extension.get_head()
+            if head is not None:
+                head.set_aux_final(None)
     # A sensor that streams as klippy starts (a klippy that went away
     # in the middle of a measurement, and a micro-controller that could
     # not stop the sensor) is stopped - and so is one that does not say
@@ -279,7 +285,8 @@ class StockToolOffsetSensor:
             # keeps the samples of the load cell waiting, and the probe
             # comes first - see _handle_homing_move_begin)
             if not self.extension.hold:
-                self.extension.read_bridge()
+                if self.extension.read_bridge() is not None:
+                    self._arm_final()
                 if self.stopping and not self.extension.hold:
                     self._finish_stop(1)
             return self._idle_read(eventtime)
@@ -372,10 +379,16 @@ class StockToolOffsetSensor:
             if sensor is not None and True not in sensor['channels']:
                 return True
         return False
+    # From here until the sensor has confirmed that it stopped, the
+    # micro-controller holds the request that stops it - also for a
+    # sensor that klippy did not start - renewed with every read of the
+    # queue: should klippy stop reading, or shut down, the request is
+    # made.
     def _begin_stop(self):
         if not self.stopping:
             self.stopping = True
             self.stop_time = self.reactor.monotonic()
+        self._arm_final()
     # Returns True once the stream is over for good
     def _finish_stop(self, tries):
         if not self._confirm_stopped(tries):

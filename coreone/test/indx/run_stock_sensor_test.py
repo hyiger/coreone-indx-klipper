@@ -426,6 +426,33 @@ class Tests(run_tool_offset_test.Tests):
               "%d reads after the stop, the command: %s"
               % (ext.bridge_reads - reads, result))
         self.check_board()
+        # The same for a sensor that klippy did not start and can not
+        # stop: one that streams (slowly here) as klippy starts.  Klippy
+        # takes its samples, and the micro-controller has the request
+        # that stops it - it makes it when klippy shuts down.
+        self.session.firmware_restart()
+        self.session.wait_state("ready")
+        self.wait_checked()
+        with ext.lock:
+            ext.sensor_clock_scale = 16.
+            ext.silent_sensor = True
+            ext.sensor_channels = (False, True)
+            ext.sensor_channel_log.append((0., (False, True)))
+            ext.sensor_samples = 0
+            ext.sensor_next = time.monotonic() - self.machine.clock_lag()
+        self.restart_klippy()
+        wait_for(lambda: self.sensor_status()['stopping'], 15.,
+                 "klippy to take the samples")
+        time.sleep(1.)
+        stopped = time.monotonic()
+        self.session.api.send("emergency_stop")
+        time.sleep(1.)
+        late = [t for t in ext.sensor_request_times if t > stopped]
+        check(len(late) >= 2 and max(late) < stopped + 0.5
+              and not ext.halted,
+              "%d requests to the sensor after the stop (%s), board halted:"
+              " %s" % (len(late), ["%.3f" % (t - stopped,) for t in late],
+                       ext.halted))
 
     def get_tests(self):
         return [self.test_stream, self.test_homing, self.test_measure,

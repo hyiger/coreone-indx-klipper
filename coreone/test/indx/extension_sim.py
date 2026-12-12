@@ -100,6 +100,7 @@ class ExtensionSim:
         # are done but not acknowledged
         self.silent_sensor = False
         self.drop_sensor_acks = 0
+        self.sensor_request_times = []  # also of what it did not answer
         # ... and a sensor that takes no request for this long after a
         # coil was switched on
         self.sensor_deaf_after_start = 0.
@@ -355,5 +356,6 @@ class ExtensionSim:
             if self.mode == "app" and frame[0] == APP_ADDRESS:
                 return self._handle_modbus(frame, now)
             if self.mode == "app" and frame[0] == SENSOR_ADDRESS:
+                self.sensor_request_times.append(now)
                 return self._handle_sensor(frame, now)
             return None
