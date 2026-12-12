@@ -228,6 +228,39 @@ class Tests(run_filament_test.Tests):
               " %s" % (self.e_position() - e, self.machine.nozzle_position()))
         self.check_state(FULL_RETRACT, True, "after INDX_AUTO_RETRACT")
         self.check_clean()
+    # A nozzle that was just picked: its lock is only tight after some
+    # extrusion, and a motor that turns back before that opens it.  The
+    # retraction before probing tightens it first, as the tool changer
+    # does ahead of a retraction of g-code.
+    def test_fresh_lock(self):
+        api, machine = self.session.api, self.machine
+        api.gcode_ok("G12 S90", 60.)
+        api.gcode_ok("G750 Y87 F21000")
+        self.heat(PRINT_TEMP)
+        self.moved("G1 E1 F300")
+        self.check_state(0., False, "with a full nozzle")
+        api.gcode_ok("G12 S91", 60.)
+        api.gcode_ok("P0", 90.)
+        api.gcode_ok("T0", 90.)
+        check(self.changer()['tool'] == 0, "tool 0 was not picked")
+        api.gcode_ok("G12 S90", 60.)
+        api.gcode_ok("G750 Y87 F21000")
+        fill = machine.bin_fill
+        moved = self.moved("INDX_RETRACT_FOR_PROBING", 300.)
+        tight = machine_sim.TIGHT_DISTANCE
+        check(abs(moved + FULL_RETRACT - tight) < 0.05
+              and abs(machine.bin_fill - fill - tight) < 0.1,
+              "the extruder went %.2fmm for a nozzle that was just picked,"
+              " %.2fmm came out" % (moved, machine.bin_fill - fill))
+        self.check_state(FULL_RETRACT, True, "after the retraction of a"
+                         " nozzle that was just picked")
+        api.gcode_ok("G12 S91", 60.)
+        api.gcode_ok("G1 X120 Y100 Z5 F12000")
+        api.gcode_ok("M104 S0")
+        # (the micro-controller minds a klippy that goes away while the
+        # head still has a target)
+        wait_for(lambda: self.sim.target == 0, 5., "the heater to be off")
+        self.check_clean()
     # It is kept over a restart of klippy
     def test_restart(self):
         api = self.session.api
@@ -278,7 +311,8 @@ class Tests(run_filament_test.Tests):
               " the nozzle was lost" % (self.sim.target,))
     def get_tests(self):
         return [self.test_startup, self.test_purge, self.test_deretract,
-                self.test_probing, self.test_end, self.test_restart]
+                self.test_probing, self.test_end, self.test_fresh_lock,
+                self.test_restart]
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["--print-config"]:

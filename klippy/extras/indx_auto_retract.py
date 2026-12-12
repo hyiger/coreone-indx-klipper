@@ -192,19 +192,29 @@ class IndxAutoRetract:
                       save=False)
     def _max_speed(self):
         return self.changer.extruder.max_e_velocity
+    # A move of the motor alone.  The lock of a nozzle that was just
+    # picked is only tight after some extrusion: before the motor turns
+    # back it is tightened, as the tool changer does it ahead of a
+    # retraction of g-code (which is noted as filament that moved), and
+    # what goes forth here counts for it.
+    def _tighten_lock(self):
+        changer = self.changer
+        if changer.finish_lock:
+            changer._track_extrusion(changer.toolhead.get_position()[3] - 1.)
     def _move(self, dist, speed):
         changer = self.changer
+        if dist < 0.:
+            self._tighten_lock()
         changer._enable_lock_motor()
         changer._lock_move(dist, min(speed, self._max_speed()))
+        if dist > 0.:
+            changer.note_extruded(dist)
     def _deretract(self, tool):
         if not self.changer.heater.can_extrude:
             # (the move that follows is refused, or is not one of
             # filament)
             return
-        dist = self.retracted[tool]
-        self._move(dist, DERETRACT_SPEED)
-        # (an extrusion, for the lock of a nozzle that was just picked)
-        self.changer.note_extruded(dist)
+        self._move(self.retracted[tool], DERETRACT_SPEED)
         self._set(tool, 0., False, save=False)
 
     # Temperatures
@@ -324,8 +334,13 @@ class IndxAutoRetract:
         changer.toolhead.wait_moves()
         target = self._heat_for(tool)
         try:
-            self._move(-(FULL_RETRACT - dist), RETRACT_SPEED)
-            self._set(tool, FULL_RETRACT, True)
+            # (a lock that is tightened first leaves the filament a
+            # little back by itself)
+            self._tighten_lock()
+            dist = self.retracted[tool]
+            if dist < FULL_RETRACT:
+                self._move(-(FULL_RETRACT - dist), RETRACT_SPEED)
+            self._set(tool, max(dist, FULL_RETRACT), True)
         finally:
             self._restore_temp(target)
         if target:
