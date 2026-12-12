@@ -36,6 +36,26 @@ What `make_profile.py` changes: the five g-code settings above, `gcode_flavor` (
 `binary_gcode` (off: Klipper reads text), `machine_limits_usage` (PrusaSlicer does not write
 limits for Klipper), and the g-code of a colour change and of a pause (`PAUSE`).
 
+## A print that shows the tool offsets
+
+`make_multicolor_3mf.py --checker NX,NY,NZ` cuts a model (`--stl`) or a block (`--block X,Y,Z`)
+into cells that take turns between the tools along X, Y and Z, like a chess board in three
+directions:
+
+```
+python3 make_multicolor_3mf.py block.3mf --block 40,40,4.8 --tools 1,2 --checker 2,2,2
+python3 make_multicolor_3mf.py benchy.3mf --stl 3DBenchy.stl --tools 1,2 --checker 2,2,4
+```
+
+Every layer then has every tool in it, and a nozzle that is not where its offset says shows
+where two cells meet: a seam across X has a step along Y on the walls that it crosses (and a gap
+or a ridge along X in the seam itself), a seam across Y the other way round, a seam between two
+heights shows both as a ledge around the model. Z shows on the bottom and on the top, where
+cells of both tools lie side by side at one height: one of them pressed flatter into the sheet,
+one higher under a finger. The block of the first line is 24 layers with a tool change in each
+(about half an hour at 50 mm/s); it has no overhang, so it says nothing about the print fan -
+the model of the second line does.
+
 ## What the sequences do
 
 They are Prusa's, step for step, with these differences:
