@@ -1739,6 +1739,23 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   switched off first (`stepper_off_for_probing` of `[load_cell_probe]`), as Prusa's firmware
   does - on the printer a sample had 20.6 g of noise with it on and 6.6 g with it off, which
   is the difference between a probe that ends on noise and one that does not. — 2026-12-12
+- **Precise homing: a start that is safe wherever the head is (host-side, no reflash).** A
+  home goes to the stop of its first axis from wherever the head is, at the full current of
+  the motors: from the lane in front of the waste bin of a Core One with INDX that is into the
+  front wall of the bin (it happened on the first printer on 2026-12-12, from above the tool
+  offset sensor, after the motors had timed out there). Klipper can not know where a head is
+  that somebody may have pushed, and Prusa's firmware has no answer either. With
+  `safe_start: True` in `[corexy_home_refine]` every `COREXY_HOME` feels its way first, at
+  `safe_start_current` (0.35 A, what the dock calibration stalls with): back until a motor
+  stalls, `safe_start_backoff` (3 mm) off that, and `safe_start_sidestep` (40 mm, Prusa's step
+  beside the last dock) towards the second stop or until a motor stalls. Then it homes as
+  before, from beside whatever was in the way. `SAFE_START=0`/`1` on the command; the status
+  has `safe_starts` and `last_safe_start`. Off by default: nothing changes without the
+  option. For the test the simulated machine can have the walls of the waste bin stop the
+  head as the frame does (`gpio_sim.c`: blocks; `machine_sim.py`: `set_bin_stops`), and
+  `run_homing_test.py` has `test_safe_start` - homes from the middle of the bed, the lane in
+  front of the bin with and without a nozzle, the last dock, inside the bin and the left edge.
+  — 2026-12-13
 - **INDX tool offsets: the jitter of the Z probes stays on the line (host-side, no reflash).**
   With `JITTER` (or `G427 R`) each probe of the bed was moved at random along X and along Y,
   and the nozzles were compared by X alone on the line that the first one had probed: on a bed
