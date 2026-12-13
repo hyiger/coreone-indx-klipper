@@ -100,6 +100,18 @@ jobs:
     - name: Simulated head, extension board and machine
       run: PYTHON=python coreone/test/indx/run_tests.sh --sim
 
+    # (the runner keeps the logs of a suite that failed: klippy's log,
+    # what the simulated boards saw)
+    - name: Logs of a failed suite
+      if: failure()
+      uses: actions/upload-artifact@v4
+      with:
+        name: sim-logs-${{ github.event_name }}
+        path: |
+          /tmp/indx_*_logs.*
+          /tmp/corexy_*_logs.*
+        retention-days: 7
+
   emu:
     name: firmware in a CPU emulator
     runs-on: ubuntu-22.04
