@@ -1,10 +1,21 @@
 # Prusa Core One+ — Klipper firmware: owner's guide
 
+> **On a Core One with INDX** (what this repository is about, see the
+> [README](../../README.md)): this guide comes from the original port,
+> [coreone-firmware](https://github.com/packerlschupfer/coreone-firmware), and is written
+> for a Core One without INDX. Of it, the **F427** parts apply: the `coexist` image from a
+> USB stick, packed with `PRINTER_VERSION=10` (section 3), and the return to stock
+> (section 4). **Leave the H503 extension board on Prusa's firmware.** The INDX setup that
+> has run on a printer reaches the board over RS-485 with its stock firmware
+> (`[stock_extension]` in [INDX.md](INDX.md)); the `usb` and `autoboot` images below
+> overwrite that firmware and its bootloader, and an extension board on Klipper firmware has
+> not been tried with a head or a tool offset sensor on it.
+
 Flashing, configurations, and returning to stock for the Core One+ Klipper port.
 There are two **independent** MCUs: the **F427** "main" board and the **H503**
 "extension" board. You pick one image for each; any F427 image works with any H503 image.
 
-> Everything here is driven by one script: **`klipper-port/flash.sh <profile>`**.
+> Everything here is driven by one script: **`coreone/flash.sh <profile>`**.
 > Run it with no arguments to list profiles. It prints what each profile does / needs /
 > risks, and asks you to type `yes` before any write.
 

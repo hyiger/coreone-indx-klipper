@@ -1,5 +1,10 @@
 # MCU-side input shaping — hardware bring-up (Phase C)
 
+> A record from the original port
+> ([coreone-firmware](https://github.com/packerlschupfer/coreone-firmware)), kept as written
+> in 2026-08. There the feature has since run on hardware and is on by default (see its
+> README). On a Core One with INDX, phase stepping and its input shaping have not been tried.
+
 Everything up to here is code-complete and offline-validated but **has never run on hardware**.
 This is the ordered procedure for the parts that need the machine. Plan + implementation
 records: `mcu-input-shaping-phaseA.md` (§7 Phase A, §8 Phase B).

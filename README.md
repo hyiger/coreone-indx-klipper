@@ -1,243 +1,249 @@
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: light)" srcset=".github/assets/coreone-mono-mark-black-256.png">
-    <img alt="Core One firmware" src=".github/assets/coreone-mark-512.png" width="180">
-  </picture>
-</p>
+# coreone-indx-klipper — Klipper for the Prusa Core One with INDX
 
-# coreone-firmware — Klipper for the Prusa Core One+
-
-> **This is a fork** of **[Klipper](https://github.com/Klipper3d/klipper) (GPLv3)** carrying an
-> open-firmware port for the **Prusa Core One / Core One+** (STM32F427 xBuddy + STM32H503
-> xBuddy-extension). Upstream copyright and [license (GPLv3)](COPYING) are unchanged.
-> See **[FORK.md](FORK.md)** for what's included + build/flash, and **[CHANGES.md](CHANGES.md)**
-> for the modification disclosure (GPLv3 §5).
+> **Klipper on a Prusa Core One with the INDX tool changer**, eight tools. The printer's main
+> board (xBuddy) runs Klipper; the INDX head, the extension board and the tool offset sensor
+> keep **Prusa's stock firmware**, and Klipper talks to them the way Prusa's firmware does.
 >
-> ⚠️ **Community port — not affiliated with or endorsed by Prusa Research.** It's the author's daily
-> driver on a single Core One+ — steady across 207 completed prints over ~5½ months — but that's one
-> machine's track record, so treat it as such on yours. Flashing custom firmware is at your own risk.
-> It coexists with the Prusa bootloader, so you can return to stock at any time — see
-> [Installation](#installation).
+> This repository is built on **[coreone-firmware](https://github.com/packerlschupfer/coreone-firmware)**
+> by packerlschupfer, the Klipper port for the Core One / Core One+, which in turn is a fork of
+> **[Klipper](https://github.com/Klipper3d/klipper)** (GPLv3). See
+> [Where this comes from](#where-this-comes-from).
 >
-> Questions, or want to chat about the Core One port rather than open an issue for every little
-> thing? Drop into the Discord — there's a **#coreone-firmware** channel:
-> **[discord.gg/vbNaQRQ4cs](https://discord.gg/vbNaQRQ4cs)**
+> ⚠️ **Work in progress, on one printer.** It prints with four tools at reduced speed; a good
+> part of the machine is not tuned or not tried yet — see [Status](#status). It is not
+> affiliated with or endorsed by Prusa Research or Bondtech. Custom firmware is at your own
+> risk.
 
 ## What this is
 
-A full Klipper port for the Prusa Core One+, running on the **stock xBuddy electronics — no
-hardware changes**. It installs *alongside* the Prusa bootloader (chainloaded). Returning the
-**main board** to stock is just reflashing Prusa's official `.bbf` from a USB stick, like a normal
-firmware update. The **extension board (H503)** runs our auto-boot image — Prusa's own puppy
-bootloader (v302) plus a one-line timing change. Prusa's firmware reflashes puppies *through* the
-bootloader protocol, which by design writes only the app region, so stock firmware should detect the
-board over RS-485 and install its own app, leaving our bootloader in place (functionally stock, not
-byte-for-byte). ⚠ The mechanism is verified in Prusa's source; the untested part is **timing** — our
-bootloader auto-chainloads after ~3 s of RS-485 idle, and nobody has measured whether Prusa's startup
-reaches the board inside that window. If it misses you get a failed detection and a power cycle, not
-a brick. A full byte-for-byte restore of the board needs an ST-Link (`restore-h503-swd`). Both boards
-run as Klipper MCUs: the main
-board (STM32F427) and the xBuddy-extension board (STM32H503) — each connected to the host over its
-own USB link.
+A Core One with INDX has one tool head that picks one of eight nozzles ("tools") from docks at
+the front of the printer. Under Prusa's firmware the xBuddy board runs everything and talks to
+the head over the printer's RS-485 bus. This port puts Klipper in the xBuddy's place and leaves
+the rest of the electronics alone:
 
-## Features
+```
+ klippy (host)                 xBuddy (STM32F427)                    INDX head (STM32C092)
+ Raspberry Pi   --USB-->   Klipper firmware     --RS-485-->         stock Prusa firmware
+   motion planning            polls the head every 2 ms              heater control, fans,
+   tool changes, offsets      load cell trigger, heater watchdog     load cell, nozzle detection
+   slicer g-code              drivers, bed, screen
+                                    |
+                                    +--RS-485-->  extension board (stock Prusa firmware)
+                                                  head power, chamber thermistor, fans, LEDs,
+                                                  filament sensors, tool offset sensor (CAN FD)
+```
 
-Most of what follows is a **port of Prusa's own Buddy-firmware behaviour rather than new invention** —
-the work was getting it to run under Klipper on the stock electronics. A few of these happen to be
-uncommon in the wider Klipper ecosystem, so parts of this may be of interest beyond Core One owners.
+- **One board is flashed**: the xBuddy, with an image that starts behind Prusa's bootloader.
+  Nothing is written to the head, the extension board or the tool offset sensor.
+- **One USB cable** goes from the host to the xBuddy.
+- **Going back to Prusa's firmware** is flashing Prusa's `.bbf` from a USB stick, as with any
+  firmware update. The one permanent change is the broken appendix of the xBuddy (see
+  [Installation](#installation)).
 
-- **Phase stepping** — Prusa-style open-loop TMC2130 XDIRECT coil-current drive, executed on the
-  MCU (~8 kHz). **On by default**, and runs with an *empty (uncalibrated) cogging LUT* — the same
-  default as Prusa's own firmware — so it works **without** the accelerometer kit. Per-machine
-  cogging compensation is optional (see [Per-machine calibration](#per-machine-calibration)).
-  Mainline Klipper has no equivalent; prior art for the executor pattern is credited below.
-- **Sensorless homing** — native StallGuard homing with MSCNT microstep-accurate landing
-  (sub-step refinement on top of the usual full-step StallGuard result).
-- **Loadcell Z-probe** — HX717 load cell for first-layer / mesh probing (as on stock). Built on
-  Klipper's upstream `load_cell_probe`; the HX717 driver and its channel interleaving are ours.
-- **Clog / e-stall detection** — loadcell **force-based**, independent of stepping mode (most
-  Klipper setups use a filament-motion sensor for this instead).
-- **Crash detection** — StallGuard-based, so it needs **step/dir mode**. The default is phase
-  stepping (smoother, Prusa-parity), which bypasses StallGuard — so crash detection is **off on the
-  default path**. Set `PHASE_STEP=0` per-print (a `PRINT_START` parameter, e.g. in slicer
-  start-gcode) to enable it, or `SAFE_PRINT_MODE VALUE=1` for a persistent toggle (which also forces
-  an on-bed prime).
-- **Input shaper** — accelerometer-based resonance calibration (optional kit).
-- **Chamber management** — native `temperature_fan` venting (the Core One has no chamber heater).
-- **Multi-sheet Live-Z** — per-sheet first-layer offset storage.
-- **Power-loss recovery.**
-- **Native colour LCD** — ILI9488 320×480 TFT over SPI6 (TX-DMA) with the stock menu layout.
-- **xBuddy-extension board** — enclosure fans, chamber NTC, RGBW LEDs and filament/spool sensor
-  driven directly by Klipper as a second MCU over its own USB link. (Stock Prusa firmware reaches
-  this hardware over Modbus/PuppyBus instead; here RS-485 is used only to *flash* the H503.)
+## Where this comes from
 
-See **[FORK.md](FORK.md)** for the full component list and build details.
+| Layer | Repository | What it brings |
+|---|---|---|
+| Klipper | [Klipper3d/klipper](https://github.com/Klipper3d/klipper), v0.13.0-699 (`c707dd19`) | The firmware and host software all of this runs on |
+| The Core One port | [packerlschupfer/coreone-firmware](https://github.com/packerlschupfer/coreone-firmware), at `de91147e` (2026-11-28, after its release `v0.13.0-core-one.4`) | Klipper on the xBuddy and on the extension board: the STM32F427 and STM32H503 targets, sensorless homing, the load cell as a Z probe, the ILI9488 screen, phase stepping, the RS-485 "puppy" bus, and the build and flash tooling in `coreone/` |
+| This repository | `hyiger/coreone-indx-klipper` | INDX: the head, tool changing, dock and tool offset calibration, the stock extension board, filament sensors, a slicer profile, and a simulated printer to test it all on |
 
-## Architecture
+The history of the original is kept: its commits are the base of `main`, and every change made
+here is a merge on top of them. The original has gone on since `de91147e`; its later changes
+are not merged here.
 
-<p align="center">
-  <img alt="System container view — host driving the F427 and H503 MCUs over USB" src="docs/diagrams/01-system-architecture.png" width="440">
-</p>
+**How the two differ in use.** The original runs a Core One *without* INDX and makes the
+extension board a second Klipper micro-controller on its own USB cable. Here the extension
+board keeps Prusa's firmware and is reached over the RS-485 bus (`[stock_extension]`), since
+the INDX head hangs on a port of that board and the tool offset sensor on its CAN bus. The
+original's way is still in the code and `coreone/docs/INDX.md` covers both, but it has not been
+tried on this printer.
 
-The Pi host (Moonraker + klippy) drives **both** MCUs directly over USB-CDC, as two independent
-Klipper MCUs: the **STM32F427** main board and the **STM32H503** enclosure board (which has its own
-USB-C). There is no runtime bus between them — stock Prusa firmware talks to the extension over
-Modbus/PuppyBus, whereas this port simply gives it to Klipper as a second MCU. The RS-485/PuppyBus
-link is still used, but only as one of the ways to *flash* the H503. Where each capability runs:
+**If your Core One has no INDX, use the original**: it is the project with releases, prebuilt
+images, a host setup ([coreone-host](https://github.com/packerlschupfer/coreone-host)), a
+longer record of prints and a community. Questions about the base port belong there; questions
+about INDX on Klipper belong here.
 
-![Feature map — capabilities by MCU](docs/diagrams/02-feature-map.png)
+## Status
 
-<sub>Diagram sources (PlantUML) live in <a href="docs/diagrams/"><code>docs/diagrams/</code></a> — re-render with <code>plantuml -tpng &lt;file&gt;.puml</code>.</sub>
+All of this is one printer's record: a Core One with INDX and eight tools, a Raspberry Pi 5,
+PLA.
+
+**Has run on the printer**
+
+- The head on its stock firmware: start-up, heater, fans, temperatures, LED, load cell,
+  nozzle detection — polled every 2 ms without bus errors.
+- The extension board on its stock firmware: head power, chamber temperature, the filament
+  sensors of the tools, USB power, the tool offset sensor.
+- Homing of X and Y against the frame with a precise landing, Z homing and the bed mesh with
+  the nozzle as the probe.
+- Dock calibration of all eight docks; every tool picked and parked repeatedly.
+- Tool offset calibration (X, Y and Z) of four tools (`T0` to `T3`), repeating to about
+  0.01 mm.
+- Prints sliced with PrusaSlicer and the profile in `coreone/slicer`. The longest: a
+  four-colour Benchy on 2026-12-13 with **886 tool changes and none failed**, in 5 h 41 min.
+
+**Not there yet**
+
+- **Speed.** The printer runs at 50 mm/s and 500 mm/s² with lowered motor currents. Input
+  shaping and pressure advance are not tuned, so a print takes more than twice the slicer's
+  estimate.
+- **Tools `T4` to `T7`** are picked and parked but have no measured offsets and have not
+  printed.
+- **A home is not safe from every head position**: with the head in front of or inside the
+  waste bin, or in front of the docks, it has to be moved by hand first.
+- **A real filament runout**, the chamber fans as something Klipper controls during a print
+  (they are set once at start-up today), the filtration fan, the vent.
+- **Phase stepping**, inherited from the original, is not enabled on this printer and has
+  never been tried with INDX. The same goes for the other features of the original that the
+  list above does not name.
+- **Materials other than PLA.**
+- **An installer.** There are no releases, no prebuilt images and no ready-made
+  `printer.cfg`; see [Installation](#installation).
+
+One print was lost to a USB link that dropped (a 3 m cable); the same print then ran through
+on another cable. Use a short, good USB cable between the host and the xBuddy.
+
+## What the INDX support covers
+
+Each line is a section of **[coreone/docs/INDX.md](coreone/docs/INDX.md)**, which says how it
+works, how it is configured, where it differs from Prusa's firmware and what to keep in mind.
+
+- **The head** (`[indx_head]`): heater, temperatures, fans, load cell, nozzle detection, LEDs,
+  accelerometer, faults; polled in the micro-controller, with a watchdog on the heater.
+- **The extension board on stock firmware** (`[stock_extension]`): head power, chamber
+  thermistor, fans, LEDs, and the tool offset sensor on the board's CAN bus.
+- **Tool changing** (`[indx_toolchanger]`): `T0`…`T7`, per-tool temperatures and offsets, dock
+  calibration.
+- **Precise homing** (`[corexy_home_refine]`): X and Y to the microstep, from the phase of the
+  motors.
+- **Z homing and bed leveling** with the nozzle on the load cell.
+- **Tool offset calibration** (`[indx_tool_offset]`, `G427`): Z on the bed, X and Y on the
+  tool offset sensor.
+- **Filament**: the sensors of the eight tools, runout, tool mapping and spool join (`M863`,
+  `M864`), automatic retraction of a tool that is not printing, the nozzle cleaner.
+- **The hotend temperature model**: the compensation and the thermal runaway check of Prusa's
+  firmware, and a heater self-test.
+- **Printing from PrusaSlicer**: the g-code Prusa's profile writes, and a profile for Klipper
+  — see [coreone/slicer](coreone/slicer/README.md).
+- **Screen and telemetry**: the tools on the printer's screen; bus statistics and tool change
+  times for Grafana — see [coreone/telemetry](coreone/telemetry/README.md).
+
+Where the port copies a behaviour of Prusa's firmware, it is checked against Prusa's own
+sources (below).
+
+## What is inherited from coreone-firmware
+
+The base port, unchanged in what it does: Klipper on the STM32F427 xBuddy behind Prusa's
+bootloader, sensorless homing with a microstep-accurate landing, the HX717 load cell as Z
+probe, clog and crash detection, phase stepping with input shaping on the micro-controller,
+the ILI9488 colour screen, the STM32H503 target for the extension board, and the build, pack
+and flash scripts in `coreone/`. The original's
+[README](https://github.com/packerlschupfer/coreone-firmware#readme) describes these features
+and what they need; [FORK.md](FORK.md), [coreone/README.md](coreone/README.md) and
+[coreone/docs/OWNERS_GUIDE.md](coreone/docs/OWNERS_GUIDE.md) in this repository are its
+documents for building and flashing.
 
 ## Requirements
 
-- **Printer:** Prusa Core One / Core One+ (xBuddy mainboard: STM32F427 main + STM32H503 extension).
-- **Host:** validated on a Raspberry Pi **4 (4 GB)** over 10+ prints. The core stack idles at
-  ~200 MB resident (klippy + moonraker + ustreamer), so a lower-RAM Pi 4 is very likely fine but
-  untested.
-  **Pi 5 recommended.** Klipper runs kinematics and step generation on the *host* CPU
-  (single-threaded per MCU) and must deliver step timing ahead of real time; the host also does
-  ongoing loadcell force-FIR (clog detection) and filament-sensor processing during prints.
+- **Printer:** a Prusa Core One with INDX, as Prusa's firmware left it: the head, the
+  extension board and the tool offset sensor run the firmware that Prusa's firmware installed
+  (a 9.1.0 build on the printer this was developed on).
+- **Host:** a Raspberry Pi 5 with Klipper, Moonraker and Mainsail (MainsailOS) is what is
+  used. The original's README has measurements on what smaller hosts can do.
+- **A short USB cable** from the host to the xBuddy, and a USB stick to flash from.
+- **The appendix of the xBuddy broken off** — Prusa's own requirement for any custom firmware.
 
-  **Pi 3: usable for an F427-only build, not for the full printer.** Two separate limits, and the
-  one that actually stops you is *not* CPU:
-
-  - **USB is the hard blocker.** The Pi 3's USB is `dwc_otg`, serviced by an **FIQ** — a
-    fast-interrupt path that structurally bypasses `smp_affinity`, so **`isolcpus` does not give
-    Klipper an interrupt-quiet core on a Pi 3** (measured: ~2000 IRQ/s landing on the supposedly
-    isolated core; `dwc_otg.speed=1` cuts it ~8x, both our MCUs being full-speed devices anyway).
-    With **both** MCUs attached that load stalls PID1 past the 60 s systemd hardware watchdog and
-    the board hard-resets, in a loop. A Pi 4 is immune — xHCI behind PCIe-MSI honours affinity
-    (measured **zero** USB interrupts on Klipper's core). So on a Pi 3 you give up the enclosure
-    extension board: no chamber fan or temperature, RGBW lighting or spool sensor.
-  - **CPU is no longer the constraint it once was.** Input shaping now runs **on the F427**, not
-    the host: the host streams raw un-shaped *axis* segments and the MCU convolves per tick
-    (Prusa parity — Prusa shapes on the Buddy MCU too). In a **motion dry-run** on a dense-motion
-    file, F427-only (with `dwc_otg.speed=1`, a required setting for this config), a Pi 3 **matched**
-    a Pi 4 on feed margin — 90,608 segments on both, 1 vs 2 trajectory-starvation events, zero
-    refills, no "Timer too close". **That is a dry run, not a print, though** — a full extruding
-    print on a Pi 3 has not been done. A dry run omits exactly the host work that makes a Pi 3
-    marginal (E-axis step generation, heater PID, the continuous loadcell force-FIR for clog
-    detection, filament-sensor processing), so don't extrapolate the dry-run CPU to a real print;
-    treat Pi 3 F427-only as usable-but-unproven-over-a-full-print.
-
-  Forcing shaping back onto the host costs ~248x the starvation events on a Pi 3 — and ~56x on a
-  Pi 4, so **host-side shaping is expensive on any host; a slow host compounds it rather than
-  causing it.** (The Pi 4 figures were taken with both MCUs and a camera attached where the Pi 3
-  ran one MCU and none, so the comparison is conservative toward the Pi 3, not flattering to it.)
-- **USB ports — plan for this.** Both MCUs take a USB port (the F427 *and* the H503, which has its
-  own USB-C). A Pi 4 has four ports total, so a typical build fills every one:
-  `F427 + H503 + camera + SSD = 4`. Add anything else and you need a powered hub.
-  **A Pi 5 solves this: the SSD moves off USB onto the PCIe 2.0 ×1 FFC connector (NVMe), so all
-  four USB ports stay usable** — MCUs, camera and a spare. If you want, a camera can move off USB
-  too, onto one of the **two 4-lane MIPI CSI connectors**. The Pi 5's USB 3.0 ports also each get
-  full bandwidth, where the Pi 4's two USB 3.0 ports share a single PCIe Gen 2 ×1 link (VL805).
-  And the faster CPU (2.4 GHz A76 vs 1.5 GHz A72) directly helps the host-side load described
-  above. Note the Pi 5 wants a 5 V/5 A USB-PD supply.
-- **Accelerometer: optional.** Phase stepping ships default-on with an empty cogging LUT (Prusa's
-  uncalibrated default), so it runs *without* the input-shaper/accel kit. The kit is only needed
-  for optional per-machine cogging + input-shaper calibration.
-
-## Shopping list
-
-**To install and run it** — no soldering, no debug probe:
-
-| Item | Notes |
-|---|---|
-| Prusa Core One / Core One+ | stock xBuddy electronics, no hardware modification |
-| Raspberry Pi 4 (2 GB+) or **Pi 5** | + PSU and storage; see the USB note above |
-| 2 × USB cables | one per MCU (F427 and H503) |
-| USB stick | to flash the `.bbf` from the printer's own menu |
-| Something to snap the appendix | it's a breakaway PCB tab — see [Installation](#installation) |
-
-**To develop, or to recover a bricked board** — this is where it gets fiddly, because the SWD
-headers are *not fitted from the factory*:
-
-| Item | Notes |
-|---|---|
-| **ST-LINK V3** (we used an STLINK-V3MINIE) | Whatever probe you use, the thing that actually matters is **solid contact** — flaky SWD sessions here traced back to a hand-made connector, not the probe. |
-| **Samtec FTSH-105-01-L-DV-K-A-P-TR** + soldering iron | 1.27 mm 2×5 Cortex-debug header. The F427's **J21 footprint is unpopulated**, so SWD on the main board means soldering this on (and wiring NRST). |
-| **Tag-Connect TC2030-CTX-STDC14** (~€50) | For the **H503**, whose **J9 TC2030 footprint is DNF (bare pads)** — the cable's pogo pins press onto them, so no soldering. Alternatively cold-solder to PA13/PA14. |
-| ST-fork OpenOCD | Mainline OpenOCD has **no STM32H5 target**, so the H503 needs ST's fork. |
-
-You do **not** need any of the second table for normal use — the `.bbf`/USB-stick path covers
-installing, updating and returning to stock. It's for firmware development and for the case where
-you need to talk to a board that won't boot.
+No debug probe and no soldering are needed for this. They are needed to develop on the boards
+or to recover one that does not start; the original's README has the shopping list.
 
 ## Installation
 
-> **One-time prerequisite — break the appendix.** On a factory board the appendix (a small
-> breakaway PCB tab, wired to PA13/SWDIO on the xBuddy) keeps the Prusa bootloader locked to
-> *signed* Prusa firmware. You must snap it off once to allow custom/unsigned firmware — this is
-> Prusa's own requirement for **any** custom firmware
-> ([Prusa guide](https://help.prusa3d.com/article/zoiw36imrs-flashing-custom-firmware)). It's a
-> one-way, permanent snap (Prusa's tamper flag) and it also enables SWD. Returning to stock
-> firmware still works afterwards; the appendix itself does not grow back.
+There is no guided installation yet. It is planned, once all of the hardware is tested and
+running at full speed. Until then this is for people who are at home with Klipper and can read
+a `klippy.log`. In outline:
 
-Once the appendix is broken, the firmware installs like a normal Prusa update: it's delivered as
-an (unsigned) **`.bbf`** — copy it to a USB stick and flash it from the printer's own menu. It
-installs alongside the Prusa bootloader (chainloaded) and does **not** overwrite the bootloader, so
-you can reflash Prusa's official (signed) `.bbf` from USB to return to stock at any time — the
-appendix break is the only permanent change.
+1. **Break the appendix** of the xBuddy, once
+   ([Prusa's guide](https://help.prusa3d.com/article/zoiw36imrs-flashing-custom-firmware)).
+   It is permanent; Prusa's firmware still runs afterwards.
+2. **Build the xBuddy firmware** with `coreone/build.sh coexist` and pack it with
+   `PRINTER_VERSION=10 coreone/pack-bbf.sh`: the bootloader of a Core One with INDX refuses a
+   file made for a Core One (see [OWNERS_GUIDE.md](coreone/docs/OWNERS_GUIDE.md)). For INDX,
+   `CONFIG_INITIAL_PINS` of `coreone/.config` also takes `!PE9` (the head is held in reset
+   until Klipper starts it) and `!PE11` (the fan of the docks is off from the start).
+   **Do not flash the extension board**: the setup described here needs Prusa's firmware on
+   it.
+3. **Flash the `.bbf`** from a USB stick in the printer's own menu.
+4. **Run Klipper from this repository on the host** as well: host and firmware have to
+   match.
+5. **Write the `printer.cfg`.** It is not in this repository. `coreone/docs/INDX.md` has every
+   section with its options, the values that were measured on the first printer, and what the
+   machine needs beyond them (the travel limits with the docks and the waste bin, the homing
+   directions). The tool offset sensor also needs its firmware file, taken out of Prusa's
+   `.bbf` with `coreone/bbf-puppies.py`.
+6. **Calibrate**: precise homing, the docks, the tool offsets — in that order, each described
+   in `INDX.md`.
 
-Prebuilt images are attached to each **[GitHub Release](../../releases)**. Full build + flash
-instructions (SWD / DFU / BBF / RS-485) are in **[FORK.md](FORK.md)** and
-`coreone/docs/OWNERS_GUIDE.md`.
+To return to Prusa's firmware, flash Prusa's `.bbf` from the stick.
 
-## Host configuration
+## Slicing
 
-Printer *configuration* (`printer.cfg`, `boards/xbuddy.cfg`, `h5/extension.cfg`) is **not** in
-this repo — it carries machine-specific serials and lives host-side. The Moonraker + Klipper
-host setup (Ansible) is published separately at
-**[coreone-host](https://github.com/packerlschupfer/coreone-host)**.
+Prusa's profile for the printer is written for Prusa's firmware. `coreone/slicer` has the
+start, tool change and end g-code in a form that Klipper takes, a script that makes a Klipper
+configuration out of Prusa's, and one that makes multi-colour test models. See
+[coreone/slicer/README.md](coreone/slicer/README.md).
 
-## Per-machine calibration
+## Testing
 
-The firmware runs out of the box with sane defaults. For the last few percent of quality, these
-are calibrated **per machine** and stored host-side (see
-[coreone-host](https://github.com/packerlschupfer/coreone-host)):
+Most of the port was written and tested before it ran on a printer, and every change still
+goes through the same tests — see [coreone/test/indx/README.md](coreone/test/indx/README.md):
 
-- **Cogging compensation** — measured with the accelerometer; refines phase-stepping smoothness.
-  Optional; phase stepping runs fine uncalibrated.
-- **Input shaper** — resonance frequencies (accelerometer).
-- **Loadcell / Live-Z** — first-layer offset per sheet.
+- **A simulated printer**: Klipper's own micro-controller code built for Linux, with a
+  simulated head, extension board, tool offset sensor and machine behind it. Whole procedures
+  run on it: homing, dock calibration, tool changes, tool offset calibration, a sliced print.
+- **Emulated boards** that run the firmware as it is built for the xBuddy and the extension
+  board.
+- **Cross-checks against Prusa's sources**: the bus protocol, the hotend temperature model,
+  the spool joins and more are compiled from a checkout of Prusa-Firmware-Buddy and run next
+  to the port.
+- **GitHub Actions** runs the unit tests, the firmware builds, the simulator suites and the
+  emulator on every pull request (`.github/workflows/coreone-test.yaml`).
+
+## Documents
+
+| | |
+|---|---|
+| [coreone/docs/INDX.md](coreone/docs/INDX.md) | The INDX support: every function, its configuration and commands |
+| [coreone/slicer/README.md](coreone/slicer/README.md) | The PrusaSlicer profile and the test models |
+| [coreone/test/indx/README.md](coreone/test/indx/README.md) | The simulator, the emulator and the cross-checks |
+| [coreone/telemetry/README.md](coreone/telemetry/README.md) | The telemetry collector and its Grafana dashboard |
+| [coreone/docker/README.md](coreone/docker/README.md) | A Klipper host in containers |
+| [FORK.md](FORK.md), [coreone/README.md](coreone/README.md), [coreone/docs/OWNERS_GUIDE.md](coreone/docs/OWNERS_GUIDE.md) | From the original: what the base port contains, building, flashing, returning to stock |
+| [CHANGES.md](CHANGES.md) | Every modification to Klipper, dated (GPLv3 §5) |
 
 ## Credits
 
-- **[Klipper](https://github.com/Klipper3d/klipper)** by Kevin O'Connor and contributors
-  (GPLv3) — the firmware this port is built on.
-- **Prusa Research** — the Core One hardware and the Buddy firmware whose behaviours (phase
-  stepping, loadcell probing, crash detection) this port mirrors.
-- The phase-execution timer pattern is adapted from Argo's Snapmaker-U1 executor.
+- **[Klipper](https://github.com/Klipper3d/klipper)** by Kevin O'Connor and contributors — the
+  firmware all of this is built on. Its documentation is at
+  [klipper3d.org](https://www.klipper3d.org/).
+- **[coreone-firmware](https://github.com/packerlschupfer/coreone-firmware)** by
+  packerlschupfer — the Core One port this repository starts from. Without it there would be
+  no Klipper on an xBuddy to add INDX to.
+- **Prusa Research** — the Core One, and the open
+  [Buddy firmware](https://github.com/prusa3d/Prusa-Firmware-Buddy) whose behaviour this port
+  follows and whose sources it is checked against.
+- **Bondtech** — INDX, and the [INDX Suite](https://github.com/BondtechAB/INDX) for Klipper,
+  read as a reference for procedures.
+- The phase-execution timer pattern of the original is adapted from Argo's Snapmaker-U1
+  executor.
 
 ## License
 
-**GPLv3**, unchanged from upstream Klipper — see [COPYING](COPYING). Modifications are disclosed
-in [CHANGES.md](CHANGES.md) per GPLv3 §5.
+**GPLv3**, unchanged from upstream Klipper — see [COPYING](COPYING). Upstream's copyright
+notices and license headers are retained. The modifications are disclosed in
+[CHANGES.md](CHANGES.md) per GPLv3 §5.
 
 The ILI9488 graphical UI bundles anti-aliased font bitmaps
 (`klippy/extras/display/font_aa.py`) rendered from the **DejaVu** fonts, which derive from the
 **Bitstream Vera** fonts. That third-party font licence is reproduced verbatim in
 [`klippy/extras/display/font_aa.LICENSE`](klippy/extras/display/font_aa.LICENSE).
-
----
-
-Upstream's original README follows.
-
-Welcome to the Klipper project!
-
-[![Klipper](docs/img/klipper-logo-small.png)](https://www.klipper3d.org/)
-
-https://www.klipper3d.org/
-
-The Klipper firmware controls 3d-Printers. It combines the power of a
-general purpose computer with one or more micro-controllers. See the
-[features document](https://www.klipper3d.org/Features.html) for more
-information on why you should use the Klipper software.
-
-Start by [installing Klipper software](https://www.klipper3d.org/Installation.html).
-
-Klipper software is Free Software. See the [license](COPYING) or read
-the [documentation](https://www.klipper3d.org/Overview.html). We
-depend on the generous support from our
-[sponsors](https://www.klipper3d.org/Sponsors.html).

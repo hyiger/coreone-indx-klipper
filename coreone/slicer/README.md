@@ -2,8 +2,9 @@
 
 > Tried in the simulator (`coreone/test/indx/run_print_test.py`) and on the first printer:
 > boxes with two tools on 2026-12-11, and on 2026-12-12 a checkerboard block with two tools
-> (PLA, 24 tool changes, 44 minutes, no fault). One printer, PLA, short prints: that is all
-> that is known. A print of several hours with four tools was running when this was written.
+> (PLA, 24 tool changes, 44 minutes, no fault), and on 2026-12-13 a Benchy cut into a
+> checkerboard of four tools (PLA, 886 tool changes, 5 h 41 min at 50 mm/s and 500 mm/s², no
+> fault). One printer and PLA: that is all that is known.
 
 Prusa's profile for the printer is written for Prusa's firmware: its start, tool change and end
 g-code use commands that only that firmware has. This directory has those three sequences in a

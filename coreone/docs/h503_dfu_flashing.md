@@ -1,8 +1,11 @@
 # H503 (xBuddy extension) — inline DFU flashing ritual
 
 > **Advanced / developer doc.** For normal flashing + restore see
-> [OWNERS_GUIDE.md](OWNERS_GUIDE.md) and `klipper-port/flash.sh`. (Software-DFU on the
+> [OWNERS_GUIDE.md](OWNERS_GUIDE.md) and `coreone/flash.sh`. (Software-DFU on the
 > F427 is a hardware dead-end; the owner-guide H503 paths are SWD + RS-485.)
+>
+> **Not for a Core One with INDX as this repository runs it**: there the extension board
+> keeps Prusa's firmware (see the note at the top of the owner's guide).
 
 Flash the extension's STM32H503 over USB-DFU **without removing it from the printer
 and without SWD**. Requires Klipper on the F427 (it controls the extension's power

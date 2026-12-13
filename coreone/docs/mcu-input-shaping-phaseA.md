@@ -1,5 +1,11 @@
 # MCU-side input shaping — Phase A implementation plan
 
+> A record from the original port
+> ([coreone-firmware](https://github.com/packerlschupfer/coreone-firmware)), kept as written
+> in 2026-07; the paths in it (`pfb-klipper/klipper-port/`) are those of the original's
+> development tree before it became a fork. On a Core One with INDX, phase stepping and its
+> input shaping have not been tried.
+
 > **Implementation record (2026-07-29) — see §7 at the bottom.** Steps 1–3 of §3 are DONE
 > and the golden gate PASSES; only step 4 (the on-hardware cycle benchmark) is open.
 > §7 also records where the implementation deviated from this plan and what measurement
