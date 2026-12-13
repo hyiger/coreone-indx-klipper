@@ -1746,6 +1746,21 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   selected and not started stays selected, and a host that streams a print still gets its
   `action:cancel`. New `sd_error_cancel_test.py`, with the real `[virtual_sdcard]`,
   `[pause_resume]` and `[print_stats]` code: error, cancel, next print. — 2026-12-12
+- **Firmware build scripts: the H503 builds from the tree alone, and a git worktree is a
+  checkout (tooling, no reflash).** Two findings of a review of the repository. (1)
+  `h5/build-h5.sh` stopped unless a separate clone of ST's `cmsis_device_h5` was present,
+  copied that unpinned clone over the tracked headers in `lib/stm32h5/include`, tried four
+  patches that are not in the repository, and overwrote `src/stm32/stm32h5.c` with a second
+  copy from `coreone/h5/` - so the image depended on the workstation, and an edit of the
+  file that the build really uses was lost at the next build. All of that is gone: the
+  script builds what is committed and writes nothing into the source tree but `.config`.
+  The second copy (identical to the first) is removed; `src/stm32/stm32h5.c` is the one
+  source. The Prusa puppy bootloader is still needed for the combined autoboot image only
+  (`build-autoboot.sh`). (2) `build.sh` and `h5/build-h5.sh` asked for a `.git` directory,
+  which a linked worktree does not have (its `.git` is a file): they now ask git whether
+  `KLIPPER_DIR` is the root of a checkout. Built in a container from a normal checkout and
+  from a linked worktree: H503 no-boot and puppy, F427 no-boot and Katapult; no tracked
+  file changed; a subdirectory and a directory without git are refused. — 2026-12-12
 - **INDX: filament in the simulated machine (tests only).** `machine_sim.py` has filament in a
   nozzle: it flows only from a hot one, what comes out is in the waste bin, on the print or
   spilled, a hot nozzle oozes unless the filament is pulled back, a blob stays on the nozzle
