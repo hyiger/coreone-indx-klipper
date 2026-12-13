@@ -1673,6 +1673,16 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   New `auto_retract_heat_test.py`. Also: the screen test's stand-in for the tool changer has
   the `finish_lock` that its status reads since the lock is reported as pending - without it
   `run_tests.sh` stopped at that test. — 2026-12-12
+- **Bed mesh: `BED_MESH_RESUME` no longer brings back a mesh that was replaced meanwhile
+  (host-side, no reflash).** A finding of a review of the repository. `BED_MESH_PAUSE` puts
+  the active mesh aside, and nothing forgot it again: after a `BED_MESH_CLEAR`, a
+  `BED_MESH_CALIBRATE` or a `BED_MESH_PROFILE LOAD`, a later `BED_MESH_RESUME` (also one of
+  a later job, after a sequence that failed between pause and resume) turned the old mesh
+  back on, over the new one or over no mesh at all. Now a mesh that is set, cleared or
+  measured anew drops the paused one, and the resume does nothing. An ordinary pause and
+  resume also lost the `ZFADE` of `BED_MESH_OFFSET` (0.25 mm read 0 after the resume): it
+  now comes back with its mesh, and is dropped with a mesh that was replaced. New
+  `bed_mesh_pause_test.py`, with a case for each of the three. — 2026-12-12
 - **Flashing over SWD: an image goes only where it was linked for, and the H503 is written
   only in the Open state, whoever calls the script (tooling, no reflash).** Two findings of a
   review of the repository. (1) `swd-flash.sh` only looked whether the first word of an image
