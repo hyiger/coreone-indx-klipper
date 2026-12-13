@@ -8,7 +8,8 @@
 # micro-controller and host code without hardware - see run_sim_test.py.
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import hashlib, math, os, pty, random, select, struct, threading, time, tty
+import collections, hashlib, math, os, pty, random, select, struct, threading
+import time, tty
 
 BL_PROTOCOL_VERSION = 0x0302
 BL_DEFAULT_ADDRESS = 0x00
@@ -105,6 +106,10 @@ class HeadSim:
         self.samples_made = 0
         self.samples_dropped = 0
         self.merged_requests = 0
+        # What came over the bus last and what the head did (but for the
+        # reads of the fifo, of which there are 500 a second): for the
+        # report of a test that failed (see trace_lines())
+        self.trace = collections.deque(maxlen=160)
         # The longest time between two reads of the fifo (the master
         # reads it every 2ms; the tests reset this)
         self.last_fifo_time = None
@@ -158,6 +163,16 @@ class HeadSim:
             faults = self.faults | fault
             self._power_on()
             self.faults = faults
+            self.trace.append((time.monotonic(), "reset", "fault 0x%x"
+                               % (fault,), ""))
+    # The last of what the head saw, a line each, with the time in
+    # seconds before "now"
+    def trace_lines(self, now=None):
+        if now is None:
+            now = time.monotonic()
+        with self.lock:
+            return ["%9.3f %-10s %-22s %s" % (when - now, mode, what, result)
+                    for when, mode, what, result in self.trace]
     def thermal_fault(self):
         # The head turns its heater off and resets itself
         self.reset(FAULT_NOZZLE_MAX_TEMP)
@@ -474,6 +489,11 @@ class HeadSim:
                 resp = self._handle_modbus(frame, now)
             else:
                 resp = None
+            if not (self.mode == "app" and frame[1] == 0x18):
+                self.trace.append((now, self.mode, "%d bytes %s"
+                                   % (len(frame), frame[:4].hex()),
+                                   "no answer" if resp is None
+                                   else "answer %s" % (resp[:3].hex(),)))
             if resp is None:
                 return None
             if self.drop_responses > 0:
