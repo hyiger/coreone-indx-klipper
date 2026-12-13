@@ -1584,6 +1584,13 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   board read as before (about ten a minute until then), and answers of 249 bytes fetched by
   the hundred without one lost. The final request was not needed there yet. — 2026-12-11
 
+- **Docs: what has been printed, and that the tool offset sensor is reached on stock
+  firmware.** `coreone/slicer/README.md` still said that nothing sliced with the profile had
+  been printed and that the sensor can not be reached while the extension board runs Prusa's
+  firmware. Both were overtaken: boxes with two tools were printed on 2026-12-11 and a
+  checkerboard block on 2026-12-12, and the calibrations of that day ran through
+  `[stock_tool_offset_sensor]` (`INDX.md` called that path simulated and emulated only).
+  The texts now say what was done, on one printer, with PLA. — 2026-12-12
 - **INDX: the tool offset sensor behind the extension board on stock firmware (host-side; needs
   the xBuddy firmware of the entry above; the stream runs on the first printer, ⚠ the
   measurement of X and Y is SIMULATED ONLY).** New section

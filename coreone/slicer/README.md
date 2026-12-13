@@ -1,7 +1,9 @@
 # A PrusaSlicer profile for a Core One with INDX on Klipper
 
-> ⚠ Tried in the simulator only (`coreone/test/indx/run_print_test.py`). Nothing sliced with this
-> has been printed on a printer yet.
+> Tried in the simulator (`coreone/test/indx/run_print_test.py`) and on the first printer:
+> boxes with two tools on 2026-12-11, and on 2026-12-12 a checkerboard block with two tools
+> (PLA, 24 tool changes, 44 minutes, no fault). One printer, PLA, short prints: that is all
+> that is known. A print of several hours with four tools was running when this was written.
 
 Prusa's profile for the printer is written for Prusa's firmware: its start, tool change and end
 g-code use commands that only that firmware has. This directory has those three sequences in a
@@ -95,9 +97,13 @@ They are Prusa's, step for step, with these differences:
 - **`INDX_RETRACT_FOR_PROBING` before the mesh and `INDX_AUTO_RETRACT` at the end**: Prusa's
   firmware empties a nozzle before it probes and pulls the filament back after a print by
   itself; here the g-code asks `[indx_auto_retract]` for it.
-- **The tool offsets are not measured** at the start of a print (`G427`). The sensor for that
-  can not be reached while the extension board runs Prusa's firmware; the offsets are the ones
-  of the printer configuration.
+- **The tool offsets are not measured** at the start of a print (`G427` in Prusa's profile):
+  the offsets are the ones of the printer configuration. Measure them before, with
+  `INDX_TOOL_OFFSET_CALIBRATE` and `SAVE_CONFIG` (see `coreone/docs/INDX.md`); the sensor is
+  reached with Prusa's firmware on the extension board as well (`[stock_tool_offset_sensor]`).
+  It takes about five minutes for two tools, with nozzles that are cleaned and cooled to the
+  probing temperature first, which is why the start g-code does not do it for every print.
+  (The comment in `klipper_start.gcode` still says that the sensor can not be reached.)
 - **The mesh** is one `BED_MESH_CALIBRATE` over the part of the bed that the first layer is on
   (four to seven points each way), where the firmware has four `G29`.
 - **The lock of a tool that was picked** is tightened with `INDX_FINISH_LOCK`, where Prusa's
