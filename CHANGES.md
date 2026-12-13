@@ -1870,6 +1870,34 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `KLIPPER_DIR` is the root of a checkout. Built in a container from a normal checkout and
   from a linked worktree: H503 no-boot and puppy, F427 no-boot and Katapult; no tracked
   file changed; a subdirectory and a directory without git are refused. — 2026-12-12
+- **INDX stock extension board: its fans and leds can be changed while Klipper runs (host-side,
+  no reflash).** `[stock_extension]` wrote the outputs of the board once, at the start, and
+  offered nothing that another section could use: a fan of the chamber ran at one speed for a
+  whole session or not at all. The three fans, the white led and the four channels of the RGBW
+  strip are pwm pins now (`stock_extension:fan1` … `fan3`, `white_led`, `led_red`,
+  `led_green`, `led_blue`, `led_white`), for `[fan_generic]`, `[temperature_fan]`, `[led]` and
+  `[output_pin]`. A change is held back until its print time and then written as the board's
+  whole settings file (the board takes no part of it), through the request that the
+  micro-controller passes on between two requests to the head - 35 bytes, which is exactly
+  what the firmware takes - or directly where no head is polled. No write during a homing or
+  probing move; a board that does not answer is told again every second, also when the
+  outputs are back at what it took last (it may have taken the write whose answer was lost).
+  A change may come from another thread than the reactor's (a `[temperature_fan]` on a sensor
+  of the micro-controller) and is handed over accordingly. An output that a
+  section uses as a pin and that the options of `[stock_extension]` also set is a config
+  error. The status has `fan_speed`, `white_led`, `rgbw_led` and `outputs_pending`, and
+  `STOCK_EXTENSION_STATUS` a line for them. Requests of klippy itself to the board (no head
+  polled) are one at a time now. Limits, in `coreone/docs/INDX.md`: no `shutdown_value` (after
+  a shutdown the board keeps what it had), no tachometer pin, some ten milliseconds late.
+  `run_stock_extension_test.py` has `test_output_pins` (fans, leds, a fan that follows the
+  thermistor of the board, a board that refuses, a restart, no head, an output set twice). On
+  the first printer the same day: `fan2` runs two fans (8600 rpm), `fan3` a third (3370 rpm),
+  `fan1` nothing; the white led lights the chamber and the RGBW strip shows the colours it is
+  set to (red, green, blue and their mixes; its white channel lights nothing there); no
+  request to the head was lost. That is
+  what the sources of the board's firmware say: the two cooling fans of the chamber share a
+  pwm signal that the board sets from `fan1` and then from `fan2`, and `fan3` is the
+  filtration fan. — 2026-12-13
 - **INDX: filament in the simulated machine (tests only).** `machine_sim.py` has filament in a
   nozzle: it flows only from a hot one, what comes out is in the waste bin, on the print or
   spilled, a hot nozzle oozes unless the filament is pulled back, a blob stays on the nozzle

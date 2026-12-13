@@ -65,6 +65,8 @@ class ExtensionSim:
         self.fingerprint_time = 0.6
         self.start_time = 0.3       # from the bootloader into the firmware
         self.reject_config = False
+        # (takes its settings, and the answer gets lost)
+        self.drop_config_answer = False
         self.temperature = 22.4
         self.fan_rpm = [0, 0, 0]
         self.filament_sensors = [FS_NO_FILAMENT] * FS_COUNT
@@ -336,6 +338,8 @@ class ExtensionSim:
             self.config_writes += 1
             if self.config[REG_HEAD_POWER] and not had_power:
                 self.head_power_time = now
+            if self.drop_config_answer:
+                return None
             return add_crc(bytes([APP_ADDRESS, function]) + data[:4])
         return self._exception(function, 1)
     # Returns the answer of the board (None if the frame is not for it)
