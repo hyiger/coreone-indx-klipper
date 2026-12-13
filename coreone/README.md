@@ -1,5 +1,12 @@
 # coreone-firmware — open firmware for the Prusa Core One+ (a two-MCU Klipper port)
 
+> **About this file.** It comes from
+> [coreone-firmware](https://github.com/packerlschupfer/coreone-firmware) and describes the
+> original port on a Core One without INDX: two Klipper micro-controllers, each on its own
+> USB cable. This repository runs a Core One **with INDX** differently (only the xBuddy is
+> flashed, the extension board keeps Prusa's firmware): see the [README](../README.md) and
+> [docs/INDX.md](docs/INDX.md). The "Status" below is the original's, on its printer.
+
 This overlay runs **Klipper** on the Prusa Core One+ instead of stock Buddy firmware.
 The Core One+ is a **two-MCU machine**, and this port targets both:
 

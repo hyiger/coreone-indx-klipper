@@ -102,7 +102,7 @@ PLA.
   `printer.cfg`; see [Installation](#installation).
 
 One print was lost to a USB link that dropped (a 3 m cable); the same print then ran through
-on a short one. Use a short, good USB cable between the host and the xBuddy.
+on another cable. Use a short, good USB cable between the host and the xBuddy.
 
 ## What the INDX support covers
 
@@ -167,9 +167,12 @@ a `klippy.log`. In outline:
    ([Prusa's guide](https://help.prusa3d.com/article/zoiw36imrs-flashing-custom-firmware)).
    It is permanent; Prusa's firmware still runs afterwards.
 2. **Build the xBuddy firmware** with `coreone/build.sh coexist` and pack it with
-   `coreone/pack-bbf.sh` (see [FORK.md](FORK.md)). For INDX, `CONFIG_INITIAL_PINS` of
-   `coreone/.config` also takes `!PE9` (the head is held in reset until Klipper starts it) and
-   `!PE11` (the fan of the docks is off from the start).
+   `PRINTER_VERSION=10 coreone/pack-bbf.sh`: the bootloader of a Core One with INDX refuses a
+   file made for a Core One (see [OWNERS_GUIDE.md](coreone/docs/OWNERS_GUIDE.md)). For INDX,
+   `CONFIG_INITIAL_PINS` of `coreone/.config` also takes `!PE9` (the head is held in reset
+   until Klipper starts it) and `!PE11` (the fan of the docks is off from the start).
+   **Do not flash the extension board**: the setup described here needs Prusa's firmware on
+   it.
 3. **Flash the `.bbf`** from a USB stick in the printer's own menu.
 4. **Run Klipper from this repository on the host** as well: host and firmware have to
    match.
