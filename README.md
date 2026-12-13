@@ -218,6 +218,7 @@ goes through the same tests — see [coreone/test/indx/README.md](coreone/test/i
 | [coreone/test/indx/README.md](coreone/test/indx/README.md) | The simulator, the emulator and the cross-checks |
 | [coreone/telemetry/README.md](coreone/telemetry/README.md) | The telemetry collector and its Grafana dashboard |
 | [coreone/docker/README.md](coreone/docker/README.md) | A Klipper host in containers |
+| [coreone/docs/GPIO_HACKERBOARD.md](coreone/docs/GPIO_HACKERBOARD.md) | Prusa's GPIO board on the xBuddy: its pins as outputs |
 | [FORK.md](FORK.md), [coreone/README.md](coreone/README.md), [coreone/docs/OWNERS_GUIDE.md](coreone/docs/OWNERS_GUIDE.md) | From the original: what the base port contains, building, flashing, returning to stock |
 | [CHANGES.md](CHANGES.md) | Every modification to Klipper, dated (GPLv3 §5) |
 

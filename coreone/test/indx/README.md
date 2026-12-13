@@ -13,6 +13,7 @@ coreone/test/indx/run_tests.sh --sim --emu --prusa ~/src/Prusa-Firmware-Buddy
 | `indx_proto_test.c` | Unit test of `src/indx_proto.c` (Modbus framing, CRC, FIFO parsing) |
 | `hotend_model_test.py` | Unit test of `klippy/extras/indx_hotend_model.py`: Prusa's test cases of the thermal model, the compensation, and the model run as in klippy against a calculated nozzle |
 | `tool_mapping_test.py` | Unit test of the tables in `klippy/extras/indx_tool_mapping.py`: tool mapping and spool joins |
+| `tca6408a_pins_test.py` | Unit test of `klippy/extras/tca6408a.py`: the pins of the I/O expander (Prusa's GPIO board, the fan switches of the extension board) as digital outputs of other sections, with an I2C bus that notes what it is asked |
 | `prusa_join_xcheck.cpp`, `prusa_join_xcheck.py` | Cuts the spool join functions out of `spool_join.cpp` of a Prusa-Firmware-Buddy checkout, compiles them, and runs random operations through them and through the port |
 | `telemetry_test.py` | Unit test of the collector `coreone/telemetry/klipper_telemetry.py`: the line protocol, what of a status becomes a field, tool changes as events, the framing for Prusa's metric handler (with `--prusa DIR` compared with the strings in the handler's source), HTTP writes to a server that is away for a while, a Klipper that restarts |
 | `heater_selftest_test.py` | Unit test of the logic of `klippy/extras/indx_heater_selftest.py` against calculated heaters and a clock of its own |
