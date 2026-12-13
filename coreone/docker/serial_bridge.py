@@ -50,15 +50,22 @@ def pump(fd_a, fd_b):
     # of it being taken
     pending = {fd_a: b"", fd_b: b""}
     stuck_since = {fd_a: None, fd_b: None}
+    # An end that has closed: what it had sent is still passed on
+    closed = None
     while 1:
-        readers = [fd for fd in peer if len(pending[peer[fd]]) < BUFFER]
-        writers = [fd for fd in peer if pending[fd]]
+        if closed is not None:
+            if not pending[peer[closed]]:
+                return closed
+            readers, writers = [], [peer[closed]]
+        else:
+            readers = [fd for fd in peer if len(pending[peer[fd]]) < BUFFER]
+            writers = [fd for fd in peer if pending[fd]]
         now = time.monotonic()
         timeout = None
         for fd in writers:
             left = stuck_since[fd] + STALL_TIME - now
             if left <= 0.:
-                return fd
+                return fd if closed is None else closed
             timeout = left if timeout is None else min(timeout, left)
         readable, writable = select.select(readers, writers, [], timeout)[:2]
         for fd in writable:
@@ -67,7 +74,7 @@ def pump(fd_a, fd_b):
             except BlockingIOError:
                 continue
             except OSError:
-                return fd
+                return fd if closed is None else closed
             if done:
                 pending[fd] = pending[fd][done:]
                 stuck_since[fd] = time.monotonic() if pending[fd] else None
@@ -77,9 +84,10 @@ def pump(fd_a, fd_b):
             except BlockingIOError:
                 continue
             except OSError:
-                return fd
+                data = b""
             if not data:
-                return fd
+                closed = fd
+                break
             other = peer[fd]
             if not pending[other]:
                 stuck_since[other] = time.monotonic()

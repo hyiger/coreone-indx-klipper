@@ -51,9 +51,14 @@ def read_fd(fd, count):
 
 # Two ends (a and b) with pump() between them, as it has them: non-blocking
 class Pumped:
-    def __init__(self):
+    def __init__(self, small_b=False):
         self.a, self.a_inner = socket.socketpair()
         self.b, self.b_inner = socket.socketpair()
+        if small_b:
+            # (an end that holds little, so that a known amount is more
+            # than it takes and less than pump() keeps for it)
+            self.b_inner.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+            self.b.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
         for sock in (self.a_inner, self.b_inner):
             sock.setblocking(False)
         self.result = []
@@ -126,6 +131,18 @@ def test_pump():
     p.a.close()
     check(p.ended(2.) == "a", "an end that closes: %s" % (p.result,))
     p.close()
+    # An end sends its last bytes while the other takes nothing, and
+    # closes: they arrive before the copying ends
+    p = Pumped(small_b=True)
+    block = os.urandom(48000)
+    p.a.sendall(block + b"the last words")
+    p.a.shutdown(socket.SHUT_WR)
+    check(p.ended(0.5) is None, "ended with bytes still to pass on")
+    got = recv_exactly(p.b, 48014)
+    check(got == block + b"the last words",
+          "of 48014 bytes before an end closed, %d came out" % (len(got),))
+    check(p.ended(2.) == "a", "the end that closed: %s" % (p.result,))
+    p.close()
     # The end that takes nothing goes away: noticed, although nothing
     # can be read from it and nothing more is read for it
     p = Pumped()
@@ -147,6 +164,14 @@ def test_pump():
         check(p.ended(3.) == "b", "an end that takes nothing for good: %s"
               % (p.result,))
         check(time.monotonic() - start >= 1., "given up too early")
+        p.close()
+        # ... also when the other end has closed meanwhile (which of
+        # the two is named depends on what was read before)
+        p = Pumped()
+        p.fill(p.a)
+        p.a.close()
+        check(p.ended(3.) is not None, "an end closed, the other takes"
+              " nothing, and the copying goes on")
         p.close()
         # An end that is slow but takes what it gets is not given up
         p = Pumped()
