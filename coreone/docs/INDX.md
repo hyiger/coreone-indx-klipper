@@ -1196,6 +1196,13 @@ Then the results are judged together:
 
 A calibration that fails changes nothing, and raises Z a little to get the nozzle clear.
 
+**Where the head is afterwards.** A calibration and `INDX_TOOL_OFFSET_MEASURE` end with the
+head at `end_position` (the middle of the X and Y travel unless it is set), also when they
+fail: up to `travel_z_height`, along X, then in Y. The sensor is in front of the purge bin,
+and a head that is left above it stays there until the motors switch off; a home from there
+runs back into the bin (it did, on 2026-12-12). Only a head that a failed tool change left
+in a dock is not moved - the message says so, and that is not a place to home from either.
+
 ### The sensor
 
 The tool offset sensor is a board with a coil and an inductance converter, with Prusa's firmware
@@ -1342,6 +1349,7 @@ less from its first measurement:
 #sensor_top_tolerance: 0.2  # a probe of the sensor's top further than this from the last is made again
 #closing_check: True        # INDX_TOOL_OFFSET_CALIBRATE: the first tool once more at the end
 #max_closing_error: 0.1     # how far that may be from its first measurement
+#end_position: x, y         # where the head is left afterwards (default: the middle of X and Y)
 #speed: 100
 #z_speed: 10
 ```

@@ -1617,6 +1617,17 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   taken; what the board says of the sensor's coils lags; and a stream waits out the first
   eight seconds of klippy, in which the screen is drawn. — 2026-12-11
 
+- **INDX tool offsets: the head is moved away from the sensor when a measurement is over
+  (host-side, no reflash).** `INDX_TOOL_OFFSET_CALIBRATE`, `G427` and
+  `INDX_TOOL_OFFSET_MEASURE` could end with the head above the tool offset sensor, which is
+  in front of the purge bin. The motors switch off there after a while, and a home from
+  there runs straight back into the bin: on 2026-12-12 it did. They now end with the head at
+  `end_position` (new option of `[indx_tool_offset]`; the middle of the X and Y travel if it
+  is not set), also when they fail: up to `travel_z_height`, along X at the Y the head has,
+  then in Y - not diagonally, and not through the bin. A head that a failed tool change left
+  in a dock is not moved, and the message says so. New `tool_offset_park_test.py`. This
+  does not make a home safe from everywhere; it takes away the place that the calibration
+  itself left the head in. NOT yet run on the printer. — 2026-12-12
 - **INDX: a model that shows the tool offsets (a script, no code of the printer).**
   `coreone/slicer/make_multicolor_3mf.py --checker NX,NY,NZ` cuts a model or a block
   (`--block X,Y,Z`) into cells that take turns between the tools along X, Y and Z, so that an
