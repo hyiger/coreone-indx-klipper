@@ -1702,6 +1702,17 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   state is not read or is not Open. New `coreone/test/swd_flash_test.sh` (a stand-in for
   OpenOCD, no hardware): 20 cases, among them a wrong-layout image and an H503 whose state
   is unreadable or not Open, all of which stop before any write. — 2026-12-12
+- **HX711/HX717: a load cell on channel B gets its samples (host-side, no reflash).** A
+  finding of a review of the repository. Since the chip can alternate between its two
+  channels, every sample carries its channel and a client gets one channel only - and a
+  client that named none got A. A `[load_cell]` or `[load_cell_probe]` on a chip that is
+  configured with `gain: B-32` (HX711), `B-64` or `B-8` (HX717) names none, so it got an
+  empty list every time: no tare, no calibration, no force. A client that names no channel
+  now gets the one of the `gain` option. Unchanged: on the Core One's shared chip the load
+  cell (configured on A) still gets A only, also while the filament sensor has the chip on
+  B, and the filament sensor and the stall detection name their channel as before. New
+  `hx71x_channel_test.py`: B alone on both chips, A alone, and the shared chip interleaved
+  and one channel at a time. — 2026-12-12
 - **The Klipper container has SciPy; the checker model uses every tool or says that it can
   not.** `coreone/docker/Dockerfile` installs SciPy next to NumPy, and its build makes a
   filter of the load cell probe once: a configuration with `drift_filter_cutoff_frequency`,

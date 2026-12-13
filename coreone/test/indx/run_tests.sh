@@ -54,6 +54,9 @@ trap 'rm -rf "$WORK_DIR"' EXIT
 echo "=== hotend model unit test"
 "$PYTHON" "$TEST_DIR/hotend_model_test.py"
 
+echo "=== HX71x channel unit test"
+"$PYTHON" "$TEST_DIR/hx71x_channel_test.py"
+
 echo "=== tool mapping unit test"
 "$PYTHON" "$TEST_DIR/tool_mapping_test.py"
 
