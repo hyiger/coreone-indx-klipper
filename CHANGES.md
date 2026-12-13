@@ -1666,6 +1666,25 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   New `auto_retract_heat_test.py`. Also: the screen test's stand-in for the tool changer has
   the `finish_lock` that its status reads since the lock is reported as pending - without it
   `run_tests.sh` stopped at that test. — 2026-12-12
+- **Flashing over SWD: an image goes only where it was linked for, and the H503 is written
+  only in the Open state, whoever calls the script (tooling, no reflash).** Two findings of a
+  review of the repository. (1) `swd-flash.sh` only looked whether the first word of an image
+  is a stack pointer. All three F427 layouts have one, so a Katapult app (linked at
+  `0x08008000`) passed for a write at `0x08000000`, over the bootloader, with vectors that
+  point at the wrong addresses. New `swd-image-check.py`: the reset and exception vectors
+  have to point into the image at the address of the write, and the layout has to be told -
+  from the `.layout` file that `build.sh` now writes next to each image (link address from
+  the ELF, and the SHA-256 of the image it is said of), or else from the image's own vector
+  base. Checked on real builds of the three layouts: each is accepted at its own address
+  only. An image whose layout cannot be told is refused (`SWD_ALLOW_UNVERIFIED=1` for one
+  that is known to belong there). `flash-noboot.sh` asks the same check. (2) The check of
+  the H503's product state was in `flash.sh` only; `swd-flash.sh h503 <image>` and
+  `swd-flash.sh stock h503`, which the autoboot build prints as a way to flash, wrote
+  without it. Now `swd-flash.sh` runs `h5/check-rdp.sh` itself, with the probe it writes
+  with (`STLINK_SERIAL` names one) and right before the write, and writes nothing if the
+  state is not read or is not Open. New `coreone/test/swd_flash_test.sh` (a stand-in for
+  OpenOCD, no hardware): 20 cases, among them a wrong-layout image and an H503 whose state
+  is unreadable or not Open, all of which stop before any write. — 2026-12-12
 - **INDX: filament in the simulated machine (tests only).** `machine_sim.py` has filament in a
   nozzle: it flows only from a hot one, what comes out is in the waste bin, on the print or
   spilled, a hot nozzle oozes unless the filament is pulled back, a blob stays on the nozzle

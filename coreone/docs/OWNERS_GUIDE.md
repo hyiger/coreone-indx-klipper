@@ -194,7 +194,19 @@ Our `G28` jogs Y+15 before homing X, which clears the X *sweep* — but that jog
 - **One flash, then confirm it boots** before any second flash (back-to-back SWD writes
   trap the chip mid-reset; only a power-cycle recovers).
 - **The H503 product state must be Open (0xED)** or an SWD write mass-erases the puppy
-  bootloader forever. `h5/check-rdp.sh` gates this (reads it via OpenOCD + an STLINK-V3).
+  bootloader forever. `h5/check-rdp.sh` gates this (reads it via OpenOCD + an STLINK-V3):
+  `swd-flash.sh` runs it itself right before every H503 write, with the probe that writes,
+  and writes nothing if the state is not read or is not Open - also when it is called
+  directly, and for a restore of the stock image.
+- **An F427 image goes only to the address it was linked for.** The three layouts (no
+  bootloader at `0x08000000`, behind Katapult at `0x08008000`, behind Prusa's bootloader at
+  `0x08020200`) all start with a valid stack pointer, so `swd-flash.sh` and
+  `flash-noboot.sh` ask `swd-image-check.py`: the `.layout` file that `build.sh` writes next
+  to each image says where it was linked (and of which file that is said, by SHA-256); for
+  an image without one, the image's own vector base is looked for in it. Vectors that point
+  outside the image at the address of the write, or an image whose layout cannot be told,
+  stop the script before the probe is used. `SWD_ALLOW_UNVERIFIED=1` is for an image that
+  is not a Klipper build and that you know belongs there.
 - The H503 is powered only by the F427's PG2 rail — don't reset the F427 mid-H503-flash.
 
 ---
