@@ -1675,6 +1675,18 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   nothing said so. It now looks for a layout in which every tool has a cell and no two cells
   that touch share one (the chess board wherever that does it: files made before come out the
   same), refuses if there is none, and prints the tools of each band along Z. — 2026-12-12
+- **The telemetry test runs on macOS; the inherited documentation workflow is off (tests and
+  CI only).** Two findings of a review of the repository. (1) `telemetry_test.py` stopped at
+  the first stop of its made up Klipper with "Socket is not connected" on macOS: the
+  collector had closed its side already, and a `shutdown()` of such a connection is an error
+  there (not on Linux). It also ended `run_tests.sh` before the tests after it. The made up
+  Klipper's serving thread now owns its connection, and a stop tells it to end, wakes it
+  wherever it waits and waits for it, so that nothing answers after a stop whichever side
+  closed first. Run five times each with Python 3.10 and 3.13 on macOS and three times on
+  Linux. (2) `klipper3d-deploy.yaml` builds and publishes upstream's documentation site: on
+  this repository its nightly run failed (no Python 3.8 on the runner) and its push trigger
+  names a branch that is not here. It now runs for `Klipper3d/klipper` only, as the other
+  inherited workflows do. — 2026-12-12
 - **INDX: filament in the simulated machine (tests only).** `machine_sim.py` has filament in a
   nozzle: it flows only from a hot one, what comes out is in the waste bin, on the print or
   spilled, a hot nozzle oozes unless the filament is pulled back, a blob stays on the nozzle
