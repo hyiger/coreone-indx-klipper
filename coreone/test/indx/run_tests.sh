@@ -84,6 +84,9 @@ echo "=== HX71x channel unit test"
 echo "=== tool mapping unit test"
 "$PYTHON" "$TEST_DIR/tool_mapping_test.py"
 
+echo "=== TCA6408A pins unit test"
+"$PYTHON" "$TEST_DIR/tca6408a_pins_test.py"
+
 echo "=== bed mesh pause unit test"
 "$PYTHON" "$TEST_DIR/bed_mesh_pause_test.py"
 

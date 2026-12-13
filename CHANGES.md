@@ -1763,6 +1763,22 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   millimetre long or short, inside the limit of the spread. A probe is now moved along the
   line only, a point that would leave the travel of the machine is kept on the line too, and
   the comparison goes by the distance along it. New `tool_offset_line_test.py`. — 2026-12-12
+- **Prusa's GPIO "hackerboard": its pins as digital outputs (host-side, no reflash).**
+  `klippy/extras/tca6408a.py` wrote the eight pins of a TCA6408A once, at the start, for the
+  fan switches of the xBuddy extension. A section with a name is a pin chip now
+  (`[tca6408a hackerboard]`, `pin: hackerboard:P0` … `P7`, `digital_out` only), for Prusa's
+  GPIO board on I2C2 of the xBuddy (`i2c_bus: i2c2_PF1_PF0`, address 0x20; `io_expander2` and
+  `M262` to `M268` of Prusa's firmware). Only the pins that a section uses become outputs; the
+  others stay inputs unless `enable_bits` names them. A change is an I2C write that the host
+  holds back until its print time (the pins share a register, and the sections that use them
+  are not asked in the order of their times). A chip that does not answer at the start is a config error and not a shutdown (the
+  module looks at the status of `i2c_transfer` itself), and a write that fails later is logged
+  and in the status. No pwm, no inputs, no shutdown value, and so no pin for a heater. A
+  section without pins in use does what it did (`enable_bits`, default `0x38`, all pins
+  outputs). `coreone/h5/tca6408a.py`, the copy for the original's host setup, is as it was.
+  `tca6408a_pins_test.py` (in `run_tests.sh`), and klippy in batch mode with the dictionary of
+  the xBuddy firmware. On the first printer the board answers and an LED strip on its first
+  pin is switched with `SET_PIN`. See `coreone/docs/GPIO_HACKERBOARD.md`. — 2026-12-13
 - **INDX slicer profile: the bed ends at least 100 mm below the nozzle.** After the first low
   print with two tools on the printer (2026-12-12) the bed was 50 mm below the print's top, as
   the end g-code had it, and the sheet did not come out under the docks. The end g-code now
@@ -1887,6 +1903,34 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `KLIPPER_DIR` is the root of a checkout. Built in a container from a normal checkout and
   from a linked worktree: H503 no-boot and puppy, F427 no-boot and Katapult; no tracked
   file changed; a subdirectory and a directory without git are refused. — 2026-12-12
+- **INDX stock extension board: its fans and leds can be changed while Klipper runs (host-side,
+  no reflash).** `[stock_extension]` wrote the outputs of the board once, at the start, and
+  offered nothing that another section could use: a fan of the chamber ran at one speed for a
+  whole session or not at all. The three fans, the white led and the four channels of the RGBW
+  strip are pwm pins now (`stock_extension:fan1` … `fan3`, `white_led`, `led_red`,
+  `led_green`, `led_blue`, `led_white`), for `[fan_generic]`, `[temperature_fan]`, `[led]` and
+  `[output_pin]`. A change is held back until its print time and then written as the board's
+  whole settings file (the board takes no part of it), through the request that the
+  micro-controller passes on between two requests to the head - 35 bytes, which is exactly
+  what the firmware takes - or directly where no head is polled. No write during a homing or
+  probing move; a board that does not answer is told again every second, also when the
+  outputs are back at what it took last (it may have taken the write whose answer was lost).
+  A change may come from another thread than the reactor's (a `[temperature_fan]` on a sensor
+  of the micro-controller) and is handed over accordingly. An output that a
+  section uses as a pin and that the options of `[stock_extension]` also set is a config
+  error. The status has `fan_speed`, `white_led`, `rgbw_led` and `outputs_pending`, and
+  `STOCK_EXTENSION_STATUS` a line for them. Requests of klippy itself to the board (no head
+  polled) are one at a time now. Limits, in `coreone/docs/INDX.md`: no `shutdown_value` (after
+  a shutdown the board keeps what it had), no tachometer pin, some ten milliseconds late.
+  `run_stock_extension_test.py` has `test_output_pins` (fans, leds, a fan that follows the
+  thermistor of the board, a board that refuses, a restart, no head, an output set twice). On
+  the first printer the same day: `fan2` runs two fans (8600 rpm), `fan3` a third (3370 rpm),
+  `fan1` nothing; the white led lights the chamber and the RGBW strip shows the colours it is
+  set to (red, green, blue and their mixes; its white channel lights nothing there); no
+  request to the head was lost. That is
+  what the sources of the board's firmware say: the two cooling fans of the chamber share a
+  pwm signal that the board sets from `fan1` and then from `fan2`, and `fan3` is the
+  filtration fan. — 2026-12-13
 - **INDX: filament in the simulated machine (tests only).** `machine_sim.py` has filament in a
   nozzle: it flows only from a hot one, what comes out is in the waste bin, on the print or
   spilled, a hot nozzle oozes unless the filament is pulled back, a blob stays on the nozzle

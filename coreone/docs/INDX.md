@@ -41,6 +41,7 @@ All of it runs in simulation. "On the printer" is the first printer, as of 2026-
 | Accelerometer | `[indx_accelerometer]`: the accelerometer of the head, for `[resonance_tester]` and the `ACCELEROMETER_*` commands — see [Accelerometer](#accelerometer) | no |
 | Heater self-test | `[indx_heater_selftest]`: `INDX_HEATER_SELFTEST` heats the nozzle and the bed and says whether they behave — see [Heater self-test](#heater-self-test) | no |
 | Telemetry | Bus statistics and tool change times in the status, and a collector with a Grafana dashboard that runs next to Klipper — see [Telemetry](#telemetry) | no |
+| Fans and lights of the printer | `[stock_extension]`: the cooling fans of the chamber, the filtration fan, the white lights and the RGBW strip as pins of other sections, on an extension board with its stock firmware — see [Head power](#head-power) | yes |
 | Head LEDs | `SET_INDX_HEAD_LED` | yes |
 | Faults | Thermal faults shut Klipper down and lock the heater out until acknowledged | none has come up |
 
@@ -198,10 +199,10 @@ the board:
 [stock_extension]
 #puppybus: puppybus
 #head_power: True       # the power of the port that the head hangs on
-#fan1_speed: 0          # the three fan outputs of the board, 0 to 1
-#fan2_speed: 0
-#fan3_speed: 0
-#white_led: 0           # the white led strip, 0 to 1
+#fan1_speed: 0          # the three fan outputs of the board, 0 to 1 - for a fan that
+#fan2_speed: 0          # no other section uses as a pin (see below: fan2 is the cooling
+#fan3_speed: 0          # fans of the chamber, fan3 the filtration fan, fan1 does nothing)
+#white_led: 0           # the white led strip, 0 to 1 (the same goes for the leds)
 #rgbw_led: 0, 0, 0, 0   # the RGBW led strip, 0 to 1 each
 #usb_power: False       # the power of the board's USB port
 #port_nreset: False     # the reset line of the port (Prusa's firmware leaves it low with INDX)
@@ -215,6 +216,59 @@ sensor_type: stock_extension
 #report_time: 5         # seconds between two readings
 ```
 
+The fans and the leds of the board are pwm pins for other sections, which have to come after
+`[stock_extension]` in the file: `stock_extension:fan1`, `fan2`, `fan3`, `white_led`, and
+`led_red`, `led_green`, `led_blue`, `led_white` for the RGBW strip. With them the fans and the
+lights are Klipper's own, changed while it runs:
+
+```ini
+[fan_generic filtration_fan]        # SET_FAN_SPEED FAN=filtration_fan SPEED=0.6
+pin: stock_extension:fan3
+
+[temperature_fan chamber_fans]      # on when the chamber is warmer than 55 °C
+pin: stock_extension:fan2
+sensor_type: stock_extension
+control: watermark
+min_temp: 0
+max_temp: 90
+target_temp: 55
+
+[led chamber_light]                 # SET_LED LED=chamber_light WHITE=0.5
+white_pin: stock_extension:white_led
+initial_WHITE: 0.3
+
+[led status_light]                  # SET_LED LED=status_light RED=1 GREEN=0.2
+red_pin: stock_extension:led_red
+green_pin: stock_extension:led_green
+blue_pin: stock_extension:led_blue
+white_pin: stock_extension:led_white
+```
+
+An output is either a pin of another section or set by its option in `[stock_extension]`
+(`fan1_speed` and so on): both for one output is a config error. `printer.stock_extension` has
+`fan_speed`, `white_led` and `rgbw_led` (0 to 1, as the board has them) next to `fan_rpm`, and
+`outputs_pending` while a change has not reached the board; `STOCK_EXTENSION_STATUS` prints
+them.
+
+What hangs on them, going by the sources of the board's firmware and of Prusa's printer
+firmware (`src/puppy/xbuddy_extension`, `src/feature/xbuddy_extension`):
+
+| Pin | What |
+|---|---|
+| `fan2` | The two cooling fans of the chamber. They hang on one pwm signal, and their speeds are the first two of `fan_rpm` |
+| `fan1` | Nothing of its own: the board sets that one signal from `fan1` and then from `fan2`, so what `fan2` says counts. Prusa's firmware writes the same value to both |
+| `fan3` | The filtration fan, the third of `fan_rpm` |
+| `white_led` | The white lights of the chamber |
+| `led_red`, `led_green`, `led_blue`, `led_white` | The RGBW strip ("bed leds" in the sources; at the front of a Core One). One colour for the whole strip: its leds have no address of their own. Prusa's firmware gives it the colour of the status bar below the screen |
+
+On the first printer (2026-12-13, the head polled all the while, no request to the head
+lost) it is as the sources say: `fan2` runs two fans at once (about 4950 rpm at 0.5 and
+8600 rpm at 1, and off at 0), `fan3` a third one (1925 rpm at 0.5, 3370 rpm at 1), `fan1`
+moves nothing, `white_led` lights the chamber, and the RGBW strip at the front showed red,
+green, blue, yellow, cyan and magenta as they were set. With `led_white` alone the strip
+stayed dark: the board drives that channel like the other three, so it is the strip of this
+printer that has nothing on it. White is `led_red`, `led_green` and `led_blue` together.
+
 While klippy connects, the section does what Prusa's firmware does at its start: it asks the
 board's bootloader (bus address `0x11`) to start the firmware that is on the board, waits for
 that firmware to answer (address `0x21`), and writes its settings register file, the power of
@@ -224,9 +278,24 @@ about the firmware and nothing is written to the board.
 
 What to keep in mind:
 
-- **The outputs are set once, at startup.** The fans and leds of the board keep what the config
-  says for the whole session, and `[stock_extension]` has no heater or fan that other sections
-  could use.
+- **A fan or a led changes a little late, and not during a probe.** The board has no clock that
+  Klipper could set a change by: a change is held back on the host until its time and is then
+  one request among those to the head (35 bytes, the longest that the micro-controller passes
+  on; the whole settings file is written, since the board takes no part of it). That takes
+  some ten milliseconds, and it waits while a homing or probing move runs. A board that does
+  not answer is told again every second, and `STOCK_EXTENSION_STATUS` says so until it has
+  taken the change. Good enough for a fan of the chamber and a light; not for anything that
+  has to follow the print to the millisecond. A fan has no `tachometer_pin` here: its speed is
+  in `fan_rpm` of the status.
+- **After a shutdown of Klipper the fans and the leds stay as they were.** The
+  micro-controller passes nothing on to the board any more, and the board keeps what it was
+  told last (there is no `shutdown_value` for these pins). A `FIRMWARE_RESTART` takes the
+  power of the board for a moment, which turns everything off; a `RESTART` writes what the
+  sections start with. The same goes for a host that goes away: the fans run on.
+- **`usb_power`, `head_power` and `port_nreset` are set once, at startup**, and have no pin.
+- **A micro-controller that can not ask the board while it polls the head** (a firmware of
+  before 2026-12-11, see the next point) can not tell it anything either: the outputs then
+  stay at what they were at the start, and the status says that a change is pending.
 - **The readings need a micro-controller that can ask for them.** The bus has one master, and
   while the head is polled (every 2ms) that is the micro-controller. A firmware built from this
   revision sends a request of the host to another device between two requests to the head
@@ -2416,6 +2485,8 @@ to 2026-12-13, the same printer has also run:
   [automatic retraction](#automatic-retraction): see
   [Printing from PrusaSlicer](#printing-from-prusaslicer).
 - **The screen**: the status screen through whole prints.
+- **The fans and the lights of the extension board**, switched while Klipper runs and the
+  head is polled: see [Head power](#head-power).
 
 Not run on the printer at all: the hotend temperature model and its runaway check, the heater
 self-test, tool mapping and spool join, a filament runout, the accelerometer, the telemetry
