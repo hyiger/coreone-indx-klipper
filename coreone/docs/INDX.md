@@ -731,6 +731,8 @@ micro-controller.
 #retract_dist: 30           # where each axis homes from the second time (0: once)
 #settle_time: 1.0           # wait before each coarse homing move
 #speed: 50                  # moves between the measurements
+#accel:                     # the acceleration of a home and its measurements
+#                           # (default: the one the printer has just then)
 #safe_start: False          # a head with a nozzle starts its home with a step
 #                           # to the side that the load cell ends (see "A start
 #                           # from anywhere" below; needs [load_cell_touch])
@@ -924,6 +926,14 @@ whole numbers of the last home, relative to the calibration), `homes` and `failu
   steps of a quarter of a cycle. On the first printer they were spread over three such steps:
   0, 16, 17, 32 and 33 of 64 steps apart. Two measurements that are 33 steps apart count as
   agreeing for that reason. A sensitivity that leaves them closer together is the better one.
+- **Give the home an acceleration of its own (`accel`) once the printer prints faster than it
+  was calibrated.** A home and its measurements run at the acceleration that the printer has
+  at that moment: the `max_accel` of the configuration, or what the last `M204` of a print
+  left. A stall is felt differently at another acceleration, and the calibration was made at
+  one. With `accel` every home, calibration and measurement runs at that value (or at the
+  printer's, if that is lower) and puts back what it found, also when it ends with an error.
+  Prusa's firmware homes a Core One at 1250 mm/s². The first printer was calibrated at 500 and
+  homes at 500, with `max_accel: 7000` for its prints.
 - A stall is only noted at speed. A stop that one motor meets before it is at `measure_speed`
   can not be measured (the command says so): take a larger `origin_offset` then.
 - One motor moves the head less than two do, and it moves it alone: the stall sensitivity that

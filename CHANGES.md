@@ -1805,6 +1805,17 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `tca6408a_pins_test.py` (in `run_tests.sh`), and klippy in batch mode with the dictionary of
   the xBuddy firmware. On the first printer the board answers and an LED strip on its first
   pin is switched with `SET_PIN`. See `coreone/docs/GPIO_HACKERBOARD.md`. — 2026-12-13
+- **Precise homing: an acceleration of its own (host-side, no reflash).** `COREXY_HOME`, its
+  calibration and its measurements ran at whatever acceleration the printer had: `max_accel`,
+  or what a print's last `M204` left. A printer that was calibrated at a bring-up limit and then
+  got the limits of its slicer profile would have homed at fourteen times the acceleration its
+  stops were found with. New option `accel` of `[corexy_home_refine]`: the acceleration of
+  every home, calibration, measurement and of the search that a dock measurement makes (the
+  printer's own, if that is lower); what was there before is put back, also after an error.
+  Without the option nothing changes. `run_homing_test.py`, `test_home_accel` (new): a home at a
+  higher and at a lower limit of the printer, and one that is refused. Found on the first
+  printer on 2026-12-13, when `max_accel` went from 500 to 7000; there the two lines around
+  `COREXY_HOME` in `[homing_override]` did the same until this. — 2026-12-13
 - **INDX slicer profile: the bed ends at least 100 mm below the nozzle.** After the first low
   print with two tools on the printer (2026-12-12) the bed was 50 mm below the print's top, as
   the end g-code had it, and the sheet did not come out under the docks. The end g-code now
