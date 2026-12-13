@@ -1632,6 +1632,33 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `coreone/slicer/make_multicolor_3mf.py --checker NX,NY,NZ` cuts a model or a block
   (`--block X,Y,Z`) into cells that take turns between the tools along X, Y and Z, so that an
   offset that is wrong in any direction shows as a step where two cells meet. — 2026-12-12
+- **CI runs the fork's own tests; the stale-arrival gate no longer needs gigabytes (tests and
+  CI only).** Two findings of a review of the repository. (1) The build test that this
+  repository inherited compiles upstream's configs and runs upstream's klippy tests; none of
+  the Core One or INDX tests ran on a push, and no config of this printer was built. New
+  workflow `coreone-test.yaml` with four jobs: the unit tests (`run_tests.sh`, the flashing
+  checks, the serial bridge, the 27 phase-stepping gates), the firmware of both boards from
+  the shipped configs through `build.sh` and `h5/build-h5.sh` (with the checks those scripts
+  make, and `swd-image-check.py` on the results), the simulated machine (`run_tests.sh
+  --sim`) and the firmware in the CPU emulator (`--emu`). Not in CI: the checks against the
+  Prusa firmware sources, which need a checkout of them. (2) `stale_arrival_test.py`
+  simulates a 180 s pause at 40 kHz, 7.2 million ticks for each of five runs, and held them
+  as lists of events, of text lines and of one dictionary per tick: it was killed at 7.4 GB.
+  It now generates the timeline and counts the answer as it comes
+  (`golden.run_harness_timeline_stream()`): 53 s and 39 MB under a limit of 512 MB, with
+  the same numbers in every row as before. `run_all.sh` also failed its own README check
+  (no row for `pause_validate_test.py`); the row is added, and all 27 gates and the check
+  pass. (3) What the new simulator job found at its first run: `gpio_sim.c`, the library
+  in front of the simulated micro-controller, looked the C library's `timer_settime()` up
+  without a version. On x86-64 that gives the function from before glibc 2.3.3, which sets
+  the first timer of a process and takes any other for none (`EINVAL`) - and the timer of
+  a micro-controller that has restarted itself (`FIRMWARE_RESTART`) is the second of its
+  process. Its timer was never set, nothing was polled, and `test_restart` failed with "the
+  INDX head did not accept its settings". Not on ARM, where there is no such old function,
+  so never on the Pi. The lookup now asks for the current version. For the next time: a
+  machine-suite test that fails prints what the simulated head saw last, klippy logs its
+  messages to and from the mcu when the head does not start, and the job keeps the logs of
+  a failed suite. — 2026-12-12
 - **INDX: a touch of the nozzle from the side (host-side, NO reflash; ⚠ SIMULATED ONLY).** New
   section `[load_cell_touch]` (`klippy/extras/load_cell_touch.py`) and command
   `LOAD_CELL_TOUCH AXIS=X|Y TARGET=|DISTANCE= [SAMPLES=]`: a move along X or Y that the load
