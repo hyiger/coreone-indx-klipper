@@ -23,9 +23,10 @@ command -v openocd >/dev/null 2>&1 || { echo "check-rdp: openocd not found in PA
 openocd --version 2>&1 | grep -qiE 'STMicroelectronics|stcubeide' || {
   echo "check-rdp: needs the STM32CubeIDE build of OpenOCD (ST fork with STM32H5 support);" >&2
   echo "  mainline OpenOCD has no stm32h5x target. ABORT." >&2; exit 2; }
-serial="$(for d in /sys/bus/usb/devices/*; do
+# (STLINK_SERIAL: the probe that swd-flash.sh writes with)
+serial="${STLINK_SERIAL:-$(for d in /sys/bus/usb/devices/*; do
   [ "$(cat "$d/idVendor" 2>/dev/null)" = 0483 ] && [ "$(cat "$d/idProduct" 2>/dev/null)" = 3754 ] \
-    && { cat "$d/serial" 2>/dev/null; break; }; done)"
+    && { cat "$d/serial" 2>/dev/null; break; }; done)}"
 [ -n "$serial" ] || { echo "check-rdp: no genuine STLINK-V3 (0483:3754) on USB" >&2; exit 2; }
 
 echo "check-rdp: reading H503 product state via OpenOCD + STLINK-V3 $serial (read-only)..."

@@ -14,6 +14,8 @@ set -euo pipefail
 BIN="${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/out/klipper-0x08000000.bin}"
 echo "Flashing: $BIN -> 0x08000000"
 [ -f "$BIN" ] || { echo "missing $BIN"; exit 1; }
+# Only an image that was linked for 0x08000000 (see swd-image-check.py)
+python3 "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/swd-image-check.py" f427 "$BIN" 0x08000000 0
 
 openocd -f interface/stlink.cfg -f target/stm32f4x.cfg \
   -c "init" \
