@@ -31,6 +31,9 @@ LAYER_HEIGHT = 0.2
 AUTO_RETRACT = 8.
 # How far the end g-code lowers the bed below the top of the print
 END_BED_DOWN = 50.
+# ... and how far below the nozzle at least (a low print: the sheet has
+# to come out under the docks)
+END_BED_LOW = 100.
 # What the first tool prints around the boxes before it starts on them
 SKIRT_MARGIN = 8.
 # How far the bed of the test heats per second at full power
@@ -261,9 +264,10 @@ class Tests(run_filament_test.Tests):
         # ... with the bed lowered, for the sheet to be taken out
         # (in the coordinates of the g-code: the mesh is in between)
         z = api.query("gcode_move")['gcode_position'][2]
-        check(abs(z - (BOX_SIZE[2] + END_BED_DOWN)) < 0.05,
+        want = max(BOX_SIZE[2] + END_BED_DOWN, END_BED_LOW)
+        check(abs(z - want) < 0.05,
               "the bed is %.2fmm below the head after the print, not %.2f"
-              % (z, BOX_SIZE[2] + END_BED_DOWN))
+              % (z, want))
         # Two tools with PLA: the fan of the docks ran (from the second
         # layer on), and the end of the file turned it off
         check(dock_fan[0] == 0. and max(dock_fan) == 1.

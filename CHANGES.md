@@ -1746,6 +1746,11 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   millimetre long or short, inside the limit of the spread. A probe is now moved along the
   line only, a point that would leave the travel of the machine is kept on the line too, and
   the comparison goes by the distance along it. New `tool_offset_line_test.py`. — 2026-12-12
+- **INDX slicer profile: the bed ends at least 100 mm below the nozzle.** After the first low
+  print with two tools on the printer (2026-12-12) the bed was 50 mm below the print's top, as
+  the end g-code had it, and the sheet did not come out under the docks. The end g-code now
+  lowers it by 50 mm and to 100 mm at least; the macro for a cancelled print in
+  `coreone/slicer/README.md` the same. `print_two_tools.gcode` sliced again. — 2026-12-12
 - **INDX auto retract: a heat wait that fails puts the heater target back (host-side, no
   reflash).** `INDX_AUTO_RETRACT` / `M1705` and `INDX_RETRACT_FOR_PROBING` set the filament's
   temperature and waited for it before the part of the code that puts the old target back: a
