@@ -731,12 +731,16 @@ micro-controller.
 #retract_dist: 30           # where each axis homes from the second time (0: once)
 #settle_time: 1.0           # wait before each coarse homing move
 #speed: 50                  # moves between the measurements
-#safe_start: False          # feel the way before a home (see "A start from
-#                           # anywhere" below)
-#safe_start_current: 0.35   # the motor current of that (A)
-#safe_start_speed:          # default: the homing_speed of the first axis
-#safe_start_backoff: 3      # back from what stopped the head (mm)
-#safe_start_sidestep: 40    # towards the stop of the second axis (mm)
+#safe_start: False          # a head with a nozzle starts its home with a step
+#                           # to the side that the load cell ends (see "A start
+#                           # from anywhere" below; needs [load_cell_touch])
+#safe_start_touch: 12       # that step (mm)
+#safe_start_touch_speed: 20
+#safe_start_current: 0.35   # the motor current of it, and of the feeling (A)
+#safe_start_feel: False     # also feel the way with the motors:
+#safe_start_speed:          #   default: the homing_speed of the first axis
+#safe_start_backoff: 3      #   back from what stopped the head (mm)
+#safe_start_sidestep: 40    #   towards the stop of the second axis (mm)
 #origin_offset: 5           # the origin point, from both stops
 #measure_speed:             # of the motor that measures (the head moves
 #                           # at 0.7 times that); default: its homing_speed
@@ -782,52 +786,75 @@ stop of the nearest point; the command says so if it does not.
 ### A start from anywhere
 
 A home goes straight to the stop of its first axis from wherever the head is, at the full
-current of the motors. On a Core One with INDX that is wrong from some places: from the lane
-in front of the waste bin (where the tool offset sensor and the last dock are) the way back
-ends at the front wall of the bin, and at the far right there is a motor in the way of the
-head. Klipper can not know that the head is there: the motors were off, and the head may have
-been pushed anywhere. Prusa's firmware homes the same way and has no answer to this either.
+current of the motors. On a Core One with INDX that is wrong from one place. The waste bin
+beside the bed has, as high as a nozzle, a front wall and - from its front corner back - 60 mm
+of a wall towards the bed: an L. A head with a nozzle that stands in front of the bin (where
+the tool offset sensor and the last dock are) runs into the front wall on its way back. One
+that stands inside the bin has its way back free and the other wall beside it. A head without
+a nozzle passes over both. Klipper can not know where the head is: the motors were off, and
+the head may have been pushed anywhere. Prusa's firmware homes straight back as well; what
+keeps it out of the wall is that a print ends with its tool parked.
 
-With `safe_start: True` the home feels its way first, at `safe_start_current` (the 0.35 A that
-the dock calibration stalls a head with):
+With `safe_start: True` a head with a nozzle starts its home with **a step to the side that
+the load cell ends** (`[load_cell_touch]`): `safe_start_touch` (12 mm) towards the stop of the
+second axis (left), at `safe_start_touch_speed` and `safe_start_current`. A nozzle that meets
+something stops the head at about a tenth of a kilogram.
 
-1. towards the stop of the first axis (back) until a motor stalls - at the stop, or at
-   whatever is in the way;
-2. `safe_start_backoff` back from that;
-3. `safe_start_sidestep` towards the stop of the second axis (left), or until a motor stalls -
-   at that stop, or at a wall beside the head.
-
-Then it homes as always. Nothing that was felt is taken for anything: the three moves only
-see to it that the home starts from a place that it is safe from.
-
-| The head starts | What the three moves do | The home then starts |
+| The head starts | The step | The home then goes back |
 |---|---|---|
-| over the bed | back to the stop, 40 mm to the left | at the back stop |
-| in a dock | out of the dock and back to the stop, 40 mm to the left | at the back stop |
-| in the lane in front of the bin, or in the last dock, with a nozzle | back to the front wall of the bin, 3 mm off it, 40 mm to the left | beside the bin, over the bed |
-| inside the bin | back, out of the bin (it is open there), to the stop or to what stops the head before it; 40 mm to the left, or to the wall of the bin | at the back, or still in the bin, from where the way back is the right one |
-| at the back right, by the motor | back to the motor, 40 mm to the left | beside the motor |
-| at the left edge | back to the stop, left to the stop | in the corner that it homes to |
+| in front of the bin, or in line with its wall | 12 mm, nothing met | beside the bin, over the bed |
+| inside the bin | the wall ends it after a millimetre or two (and the head goes 1 mm off it) | inside the bin, which is open at the back |
+| anywhere else | 12 mm, or less at the left stop | from 12 mm to the left of where it was |
+| with no nozzle in the head | none: there is nothing to feel with, and nothing that the bin could meet | from where it is |
 
-- **It costs one way back at homing speed and a second or two**, before every `COREXY_HOME`
-  (also one from a place that is known: a home is asked for when a position is in doubt).
-  `COREXY_HOME SAFE_START=0` leaves it out, `SAFE_START=1` does it where the config does not.
-  The homes that a failed measurement repeats start from the origin point and do without.
-- **A stall at this current is a push of some kilograms**, as it is in a dock: less than what
-  a home pushes with, and still a push. It is what meets the wall of the bin: the nozzle, if
-  there is one in the head.
-- **A move that stalls early for no reason does no harm**: the step to the side follows, and
-  then the home.
-- **The stops that are felt are those of the config** (`home_y_first`, the directions of the
-  two axes): nothing here is about a Core One but the reasons.
-- `printer.corexy_home_refine` has `safe_starts` and `last_safe_start` (for each of the two
-  axes: whether a motor stalled, and after how many mm).
+- **The step is as long as the lane in front of the bin is wide**, from the outer face of the
+  wall to the end of X: on the first printer the nozzle meets that face at X252.4 and X ends at
+  262. A bin that is somewhere else wants another `safe_start_touch`.
+- **A head in a dock** is not helped by this and not harmed: the step is ended by the load
+  cell or by motors that give at `safe_start_current`, and the home leaves the dock by the
+  back as it always did.
+- `COREXY_HOME SAFE_START=0` leaves the step out, `SAFE_START=1` makes it where the config does
+  not. The homes that a failed measurement repeats start from the origin point and do without.
+- Without a `[load_cell_touch]` there is no step: see the next point for what there is then.
 
-In the simulation (`test_safe_start` of `run_homing_test.py`, with the walls of the waste bin
-as stops of the simulated head) a home from the middle of the bed, from the lane in front of
-the bin with and without a nozzle, from the last dock with a nozzle, from inside the bin and
-from the left edge ends where a home from anywhere else does, and no wall is pushed in by
-more than 0.2 mm. **On the first printer: see `CHANGES.md` for what was tried.**
+**Feeling the way with the motors** (`safe_start_feel: True`, or `FEEL=1` on the command) is
+for what no nozzle feels. After the step, at `safe_start_current` (0.35 A, what the dock
+calibration stalls a head with): towards the stop of the first axis until a motor stalls,
+`safe_start_backoff` back from that, and `safe_start_sidestep` towards the stop of the second
+axis or until something ends it (a motor that stalls, or the load cell where there is a
+nozzle). Then the home. A stall at that current is still a push of some kilograms, a move that
+stalls early does no harm (the step to the side follows, and then the home), and it costs one
+way back at homing speed before every home. Nothing on a Core One with INDX is known to need
+it: at the back right, where Prusa's dock calibration steps aside "to avoid hardware collision
+with motor during homing", an empty head of the first printer ran to the stop like anywhere
+else.
+
+`printer.corexy_home_refine` has `safe_starts` and `last_safe_start`: `touch` (whether
+something was met, and after how many mm) and, with the feeling, `x` and `y` (whether a motor
+stalled or the load cell ended the move, and after how many mm).
+
+In the simulation: `test_safe_start` of `run_touch_test.py` (the step: a home from in front of
+the bin goes through its front wall without it and beside the bin with it; from inside the
+bin the wall ends the step; an empty head) and of `run_homing_test.py` (the feeling, with the
+walls of the bin as stops of the simulated head: from the middle of the bed, in front of the
+bin with and without a nozzle, the last dock, inside the bin, the left edge). The simulated
+bin has its front wall 40 mm further forward than the first printer's (Y57 for Y97.5): it is
+where a model of the bin was taken to be before the printer was asked.
+
+On the first printer (2026-12-13, bed down, X and Y only):
+
+- **The bin, by touches with a nozzle** (`LOAD_CELL_TOUCH`, 80 g): the front wall is met at
+  Y97.5 (at X254.3; at 3, 10, 20 and 50 mm/s within 0.3 mm of each other - the load cell
+  stops a head at homing speed), the wall towards the bed from the bed's side at X252.4 (at
+  Y100, 110 and 130; nothing at Y95 or in front of it) and from inside at X257.2.
+- **The step**: from the middle of the bed 12 mm, nothing met; from X254.3 Y20, in line with
+  the wall, 12 mm with nothing met and then 186.5 mm back to the stop without a touch; from
+  inside the bin (X258.5 Y120) the wall after 1.3 mm. All with the feeling after it; the home
+  that follows the step directly has run in the simulation only.
+- **The feeling, with an empty head**: six homes, from where the last print had left the head,
+  the middle of the bed, the left edge, the front, the back right and X260 Y163. Each stalled
+  where the frame is (to half a millimetre; none early over up to 201 mm), and each home that
+  followed was precise at its first try.
 
 ### Commands
 

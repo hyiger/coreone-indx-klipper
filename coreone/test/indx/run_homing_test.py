@@ -440,7 +440,7 @@ class Tests(run_toolchanger_test.Tests):
             machine.insert_nozzle(nozzle)
         machine.push_head(x, y)
         machine.max_wall_push = 0.
-        api.gcode_ok("COREXY_HOME SAFE_START=1", 240.)
+        api.gcode_ok("COREXY_HOME SAFE_START=1 FEEL=1", 240.)
         status = self.refine()
         what = "a home from %.1f, %.1f%s" % (
             x, y, "" if nozzle is None else " with a nozzle")

@@ -16,6 +16,14 @@ import machine_sim, run_bed_test, run_toolchanger_test
 from run_sim_test import Session, TestFailure, check, wait_for
 
 TOUCH_SECTION = "[load_cell_touch]\n\n"
+# Precise homing, for the start of a home that is safe wherever the
+# head is (the homes of the test stay as they are: COREXY_HOME is only
+# called by test_safe_start, and without its measurements)
+HOME_SECTION = """[corexy_home_refine]
+settle_time: 0.1
+speed: 100
+
+"""
 # The long wall of the bin and its front wall, and where the nozzle
 # meets them (its centre: a radius from the face)
 WALL_X0, WALL_X1, WALL_Y0, WALL_Y1 = machine_sim.BIN_WALLS[0]
@@ -35,7 +43,7 @@ def build_config(cfg):
     cfg = run_bed_test.build_config(cfg)
     marker = "# (the last section"
     check(cfg.count(marker) == 1, "sim_toolchanger.cfg changed")
-    return cfg.replace(marker, TOUCH_SECTION + marker)
+    return cfg.replace(marker, TOUCH_SECTION + HOME_SECTION + marker)
 
 class TouchSession(Session):
     def read_config(self):
@@ -162,8 +170,87 @@ class Tests(run_bed_test.Tests):
               "the head had bus timeouts")
         self.check_clean()
 
+    # A home of X and Y from wherever the head was left, with the motors
+    # off: a head with a nozzle makes a step to the side first that the
+    # load cell ends.  The simulated nozzle goes through the walls of
+    # the bin (and the machine notes how deep): a home that goes back
+    # from in front of the bin is one through its front wall.
+    def home_from(self, x, y, safe_start):
+        api, machine = self.session.api, self.machine
+        api.gcode_ok("M84")
+        wait_for(lambda: not machine.motors_enabled(), 2.,
+                 "the motors to be turned off")
+        machine.push_head(x, y)
+        with machine.lock:
+            # (the head was put there: it did not go through a wall)
+            machine.cleaner_sides = None
+        machine.max_wall_push = 0.
+        err, out = self.run_script(
+            "COREXY_HOME REFINE=0 SAFE_START=%d" % (safe_start,), 120.)
+        check(err is None, "the home from %.1f, %.1f failed: %s"
+              % (x, y, err))
+        push, machine.max_wall_push = machine.max_wall_push, 0.
+        felt = api.query("corexy_home_refine")['last_safe_start']
+        # (where klippy has the head is where it is)
+        api.gcode_ok("G1 X120 Y100 F6000")
+        api.gcode_ok("M400")
+        head = self.settled(machine.position)
+        check(run_toolchanger_test.near(head, (120., 100.), 0.5),
+              "after the home from %.1f, %.1f the head is at %.2f, %.2f"
+              " and not at 120, 100" % ((x, y) + head))
+        return felt, push
+    def test_safe_start(self):
+        api, machine = self.session.api, self.machine
+        api.gcode_ok("T0", 60.)
+        front = (WALL_X1 + 2.5, 20.)
+        # In front of the bin, as a home was before: through the wall
+        felt, push = self.home_from(front[0], front[1], 0)
+        check(push > machine_sim.MAX_WALL_PUSH,
+              "a home from in front of the bin did not meet its front wall"
+              " (%.2fmm): this test shows nothing" % (push,))
+        violations = machine.take_violations()
+        check(len(violations) == 1 and "wall" in violations[0],
+              "what the machine noted of that: %s" % (violations,))
+        # ... and with the step to the side: 12mm, nothing met, and the
+        # way back is beside the bin
+        felt, push = self.home_from(front[0], front[1], 1)
+        check(felt == {'touch': {'met': False, 'moved': 12.}} and push <= 0.,
+              "a safe start from in front of the bin: %s, %.2fmm in a wall"
+              % (felt, push))
+        # In line with the wall towards the bed (where the tool offset
+        # sensor is)
+        felt, push = self.home_from(.5 * (WALL_X0 + WALL_X1), 5., 1)
+        check(felt == {'touch': {'met': False, 'moved': 12.}} and push <= 0.,
+              "a safe start from in front of the wall: %s, %.2fmm in a wall"
+              % (felt, push))
+        # Inside the bin the wall beside the nozzle ends the step, and
+        # the way back is free
+        inside = WALL_X1 + RADIUS + 1.7
+        felt, push = self.home_from(inside, 100., 1)
+        touch = felt.get('touch', {})
+        # (the motors pull a head that was pushed to where their phase
+        # is: up to 0.64mm from where it was put)
+        check(touch.get('met') is True
+              and 1.0 <= touch.get('moved', 0.) <= 2.5
+              and push <= TRIGGER_DEPTH + TOUCH_TOLERANCE,
+              "a safe start from inside the bin: %s, %.2fmm in a wall"
+              % (felt, push))
+        # Over the bed it is a step to the side
+        felt, push = self.home_from(120., 100., 1)
+        check(felt == {'touch': {'met': False, 'moved': 12.}},
+              "a safe start from the middle of the bed: %s" % (felt,))
+        # A head without a nozzle has nothing to feel with, and nothing
+        # that the bin could meet
+        api.gcode_ok("P0", 60.)
+        felt, push = self.home_from(front[0], front[1], 1)
+        check(felt == {} and push <= 0.,
+              "a safe start with an empty head: %s, %.2fmm in a wall"
+              % (felt, push))
+        self.home_all()
+        self.check_clean()
+
     def get_tests(self):
-        return [self.test_startup, self.test_touch]
+        return [self.test_startup, self.test_touch, self.test_safe_start]
     def run(self):
         try:
             return run_bed_test.Tests.run(self)
