@@ -1675,6 +1675,17 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   nothing said so. It now looks for a layout in which every tool has a cell and no two cells
   that touch share one (the chess board wherever that does it: files made before come out the
   same), refuses if there is none, and prints the tools of each band along Z. — 2026-12-12
+- **HX711/HX717: a load cell on channel B gets its samples (host-side, no reflash).** A
+  finding of a review of the repository. Since the chip can alternate between its two
+  channels, every sample carries its channel and a client gets one channel only - and a
+  client that named none got A. A `[load_cell]` or `[load_cell_probe]` on a chip that is
+  configured with `gain: B-32` (HX711), `B-64` or `B-8` (HX717) names none, so it got an
+  empty list every time: no tare, no calibration, no force. A client that names no channel
+  now gets the one of the `gain` option. Unchanged: on the Core One's shared chip the load
+  cell (configured on A) still gets A only, also while the filament sensor has the chip on
+  B, and the filament sensor and the stall detection name their channel as before. New
+  `hx71x_channel_test.py`: B alone on both chips, A alone, and the shared chip interleaved
+  and one channel at a time. — 2026-12-12
 - **INDX: filament in the simulated machine (tests only).** `machine_sim.py` has filament in a
   nozzle: it flows only from a hot one, what comes out is in the waste bin, on the print or
   spilled, a hot nozzle oozes unless the filament is pulled back, a blob stays on the nozzle
