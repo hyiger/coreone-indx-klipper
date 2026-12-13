@@ -1751,6 +1751,15 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   the end g-code had it, and the sheet did not come out under the docks. The end g-code now
   lowers it by 50 mm and to 100 mm at least; the macro for a cancelled print in
   `coreone/slicer/README.md` the same. `print_two_tools.gcode` sliced again. — 2026-12-12
+- **README: this repository and where it comes from (documentation only).** `README.md` was
+  still the text of the Core One port this repository starts from
+  ([coreone-firmware](https://github.com/packerlschupfer/coreone-firmware), at `de91147e`): its
+  name, its record of prints, its releases and its community. It now says what this repository
+  is (Klipper on a Core One with INDX, the head and the extension board on Prusa's stock
+  firmware), what it takes from the original and from Klipper and what it adds, what has run on
+  the first printer and what has not (as of 2026-12-13), and that there is no guided
+  installation yet. A Core One without INDX is sent to the original. The copy of upstream's
+  README at the end is replaced by links. — 2026-12-13
 - **INDX auto retract: a heat wait that fails puts the heater target back (host-side, no
   reflash).** `INDX_AUTO_RETRACT` / `M1705` and `INDX_RETRACT_FOR_PROBING` set the filament's
   temperature and waited for it before the part of the code that puts the old target back: a
