@@ -29,6 +29,7 @@
 #    mass-erase. (Never use st-flash erase / mass_erase: it wipes the restore target.)
 #  - Move the single V3 between the F427 and H503 SWD between runs.
 set -euo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"
 BACKUP="${BACKUP:-$HOME/git/backup}"
 
 detect_v3() {  # genuine STLINK-V3MINIE = 0483:3754
@@ -79,21 +80,22 @@ if [ -n "$sha" ]; then
   got=$(sha256sum "$img" | cut -c1-12)
   [ "$got" = "$sha" ] || { echo "SHA MISMATCH: $img = $got (expected $sha) — ABORT"; exit 1; }
 fi
-# Safety: confirm a real vector table sits where this address expects it. A coexist
-# descriptor image written to 0x08000000 would overwrite the irreplaceable bootloader.
+# Safety: the image has to belong at this address (swd-image-check.py says how
+# that is told).  A descriptor image at 0x08000000, or a Klipper app that was
+# linked for another layout, would overwrite the irreplaceable bootloader with
+# code whose vectors point somewhere else.  The stock images are known by their
+# SHA-256 above; they are not Klipper builds.
 voff=0; [ "$addr" = 0x08020000 ] && voff=512
-python3 - "$img" "$voff" "$addr" <<'PYGUARD'
-import sys, struct
-img, voff, addr = sys.argv[1], int(sys.argv[2]), sys.argv[3]
-d = open(img, 'rb').read()
-if len(d) < voff + 8:
-    sys.exit(f"SAFETY ABORT: {img} too small for a {addr} image")
-msp = struct.unpack_from('<I', d, voff)[0]
-if not (0x20000000 <= msp < 0x20040000):
-    sys.exit(f"SAFETY ABORT: {img} stack word @+{voff} = 0x{msp:08X} is not valid RAM; "
-             f"does not look like a vector table for {addr}. Wrong image/address. Refusing to flash.")
-PYGUARD
-serial="$(detect_v3)"; [ -n "$serial" ] || { echo "no STLINK-V3 (0483:3754) found on USB"; exit 1; }
+python3 "$HERE/swd-image-check.py" "$target" "$img" "$addr" "$voff" ${sha:+known}
+# (STLINK_SERIAL names the probe where there is more than one, and in the tests)
+serial="${STLINK_SERIAL:-$(detect_v3)}"; [ -n "$serial" ] || { echo "no STLINK-V3 (0483:3754) found on USB"; exit 1; }
+# The H503: its product state has to be Open, or the write mass-erases the puppy
+# bootloader for good.  Checked here, with the probe that writes and right before
+# the write, whoever calls this script (flash.sh checks it as well, before it builds).
+if [ "$target" = h503 ]; then
+  STLINK_SERIAL="$serial" "$HERE/h5/check-rdp.sh" \
+    || { echo "ABORT: the H503 was not confirmed to be in the Open product state - nothing was written." >&2; exit 1; }
+fi
 echo ">> $target  <-  $img  ($(stat -c%s "$img") B${sha:+, sha $sha})  via STLINK-V3 $serial"
 
 args=(-f interface/stlink-dap.cfg -c "adapter serial $serial" -f "$cfg")
