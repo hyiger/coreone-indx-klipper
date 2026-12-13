@@ -56,5 +56,10 @@ fork's firmware (fan power and the power of the head's port): with no pin in use
 `OWNERS_GUIDE.md` and "Head power" in `INDX.md`.
 
 Tested: `coreone/test/indx/tca6408a_pins_test.py` (the logic, with a bus that notes what it is
-asked) and klippy in batch mode with the dictionary of the xBuddy firmware. On a printer: see
-`CHANGES.md`.
+asked) and klippy in batch mode with the dictionary of the xBuddy firmware.
+
+On the first printer (2026-12-13, a Core One with INDX, xBuddy firmware `v0.13.0-813`, the
+configuration above): the board answers at the start, `SET_PIN PIN=aux_light VALUE=1` and
+`VALUE=0` switch its first pin without an I2C error, and the LED strip on that pin lights the
+chamber in the picture of the camera. The head and the extension board, which are polled on
+another bus all the while, were not disturbed.

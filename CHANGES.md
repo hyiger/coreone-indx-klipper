@@ -1759,7 +1759,8 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   section without pins in use does what it did (`enable_bits`, default `0x38`, all pins
   outputs). `coreone/h5/tca6408a.py`, the copy for the original's host setup, is as it was.
   `tca6408a_pins_test.py` (in `run_tests.sh`), and klippy in batch mode with the dictionary of
-  the xBuddy firmware. See `coreone/docs/GPIO_HACKERBOARD.md`. — 2026-12-13
+  the xBuddy firmware. On the first printer the board answers and an LED strip on its first
+  pin is switched with `SET_PIN`. See `coreone/docs/GPIO_HACKERBOARD.md`. — 2026-12-13
 - **INDX slicer profile: the bed ends at least 100 mm below the nozzle.** After the first low
   print with two tools on the printer (2026-12-12) the bed was 50 mm below the print's top, as
   the end g-code had it, and the sheet did not come out under the docks. The end g-code now
