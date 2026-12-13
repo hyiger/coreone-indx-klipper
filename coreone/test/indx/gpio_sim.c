@@ -590,6 +590,27 @@ clock_gettime(clockid_t clk, struct timespec *ts)
     return 0;
 }
 
+// The function of the C library that this file stands in front of.  A
+// library may have several versions of one: dlsym() hands out one
+// without saying which, and for timer_settime() on x86-64 that is the
+// one from before glibc 2.3.3, to which a timer is a small number.  It
+// sets the first timer of a process (number 0) and takes every other for
+// none at all (EINVAL) - and the timer of a micro-controller that has
+// restarted itself (FIRMWARE_RESTART: it runs its program anew in the
+// same process) is the second.  So: the newest version first.
+static void *
+next_function(const char *name)
+{
+    static const char *const versions[] = {
+        "GLIBC_2.34", "GLIBC_2.17", "GLIBC_2.3.3" };
+    for (unsigned i = 0; i < sizeof(versions) / sizeof(versions[0]); i++) {
+        void *func = dlvsym(RTLD_NEXT, name, versions[i]);
+        if (func)
+            return func;
+    }
+    return dlsym(RTLD_NEXT, name);
+}
+
 int
 timer_settime(timer_t timer, int flags, const struct itimerspec *new_value
               , struct itimerspec *old_value)
@@ -597,7 +618,7 @@ timer_settime(timer_t timer, int flags, const struct itimerspec *new_value
     static int (*real_settime)(timer_t, int, const struct itimerspec *
                                , struct itimerspec *);
     if (!real_settime)
-        real_settime = dlsym(RTLD_NEXT, "timer_settime");
+        real_settime = next_function("timer_settime");
     struct itimerspec it = *new_value;
     int64_t wake = to_ns(&it.it_value);
     have_wake = 0;

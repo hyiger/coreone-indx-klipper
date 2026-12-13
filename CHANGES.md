@@ -1630,7 +1630,17 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   (`golden.run_harness_timeline_stream()`): 53 s and 39 MB under a limit of 512 MB, with
   the same numbers in every row as before. `run_all.sh` also failed its own README check
   (no row for `pause_validate_test.py`); the row is added, and all 27 gates and the check
-  pass. — 2026-12-12
+  pass. (3) What the new simulator job found at its first run: `gpio_sim.c`, the library
+  in front of the simulated micro-controller, looked the C library's `timer_settime()` up
+  without a version. On x86-64 that gives the function from before glibc 2.3.3, which sets
+  the first timer of a process and takes any other for none (`EINVAL`) - and the timer of
+  a micro-controller that has restarted itself (`FIRMWARE_RESTART`) is the second of its
+  process. Its timer was never set, nothing was polled, and `test_restart` failed with "the
+  INDX head did not accept its settings". Not on ARM, where there is no such old function,
+  so never on the Pi. The lookup now asks for the current version. For the next time: a
+  machine-suite test that fails prints what the simulated head saw last, klippy logs its
+  messages to and from the mcu when the head does not start, and the job keeps the logs of
+  a failed suite. — 2026-12-12
 - **INDX: a touch of the nozzle from the side (host-side, NO reflash; ⚠ SIMULATED ONLY).** New
   section `[load_cell_touch]` (`klippy/extras/load_cell_touch.py`) and command
   `LOAD_CELL_TOUCH AXIS=X|Y TARGET=|DISTANCE= [SAMPLES=]`: a move along X or Y that the load
