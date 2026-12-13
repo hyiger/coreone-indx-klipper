@@ -131,6 +131,19 @@ class VirtualSD:
             self.current_file = None
             self.print_stats.note_cancel()
         self.file_position = self.file_size = 0
+    def cancel_stopped_job(self):
+        # CANCEL_PRINT for a job that neither runs nor was paused by PAUSE:
+        # one that stopped with an error, or that M25 paused.  Until it is
+        # gone _check_can_load() refuses every other file.
+        if self.work_timer is not None:
+            return
+        state = self.print_stats.state
+        if state == 'error':
+            # print_stats has closed this job (there is nothing left to
+            # note as cancelled): unload it, as SDCARD_RESET_FILE does
+            self._reset_file()
+        elif self.current_file is not None and state == 'paused':
+            self.do_cancel()
     # G-Code commands
     def cmd_error(self, gcmd):
         raise gcmd.error("SD write not supported")
@@ -162,6 +175,9 @@ class VirtualSD:
         # record of what was lost. Moonraker's API path gained its own guard in
         # f3fe0a6; this covers the console/macro path, which no server-side
         # guard can reach.
+        #
+        # Both commands of the message end such a job: CANCEL_PRINT also one
+        # that stopped with an error (see cancel_stopped_job()).
         if self.work_timer is not None:
             raise gcmd.error("SD busy")
         state = self.print_stats.state
