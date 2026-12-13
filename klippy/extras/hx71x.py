@@ -48,6 +48,9 @@ class HX71xBase:
         # gain/channel choices
         self.gain_channel = int(config.getchoice('gain', gain_options,
                                                  default=default_gain))
+        # The channel that the config asks for: what a client gets that
+        # does not name one (see add_client())
+        self.config_channel = self._channel_of(self.gain_channel)
         self._streaming = False
         self._discard = 0
         self._pending_restart = False
@@ -199,13 +202,23 @@ class HX71xBase:
     def get_range(self):
         return -0x800000, 0x7FFFFF
 
+    # The channel of a gain_channel code (1 and 3 are gains of channel A)
+    @staticmethod
+    def _channel_of(gain_channel):
+        return 'A' if gain_channel in (1, 3) else 'B'
+
     # add_client interface. channel selects which interleaved channel the client
     # receives ('A' = loadcell/e-stall, 'B' = filament presence); each batch row
     # carries its channel as row[3] (see _convert_samples), so the client only
     # ever sees its own channel's samples. In legacy (non-interleave) streaming
     # every row is tagged with the single active channel, so a channel='A' client
     # behaves exactly as before whenever chA is the active channel.
-    def add_client(self, callback, channel='A'):
+    # A client that names no channel ([load_cell], [load_cell_probe]) gets the
+    # one of the "gain" option: A by default, B for a chip that is configured
+    # with B-32, B-64 or B-8 - and not what set_gain_channel() selects later.
+    def add_client(self, callback, channel=None):
+        if channel is None:
+            channel = self.config_channel
         def filtered(msg):
             data = msg.get('data')
             if data:
@@ -228,7 +241,7 @@ class HX71xBase:
         adc_factor = 1. / (1 << 23)
         il = self._interleave
         # legacy single-channel: tag every row with the one active channel
-        legacy_ch = 'A' if self.gain_channel in (1, 3) else 'B'
+        legacy_ch = self._channel_of(self.gain_channel)
         count = 0
         for ptime, val in samples:
             if val == SAMPLE_ERROR_DESYNC or val == SAMPLE_ERROR_LONG_READ:

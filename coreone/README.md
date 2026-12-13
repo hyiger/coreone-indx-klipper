@@ -51,7 +51,7 @@ enclosure subsystem and is re-flashable without an ST-Link (USB-DFU or over RS-4
 | `boards/xbuddy.cfg` | **F427 hardware config** (motion, TMC, heaters, loadcell probe, homing) |
 | `printer.cfg` | **consolidated F427 config** = include board cfg + bed_mesh + macros |
 | `test/*.cfg` | focused F427 bring-up configs (homing, motion, tmc, …) + `dump_tmc.py` |
-| `h5/build-h5.sh`, `h5/klipper-h5.patch`, `h5/stm32h5.c`, `h5/.config-h503` | **H503 port** (build + patch + clock) |
+| `h5/build-h5.sh`, `h5/.config-h503`, `h5/.config-h503-boot` | **H503 port**: build script and configs (its sources are in the tree: `src/stm32/stm32h5.c`, `lib/stm32h5/`) |
 | `h5/extension.cfg`, `h5/tca6408a.py` | H503 board config (2nd MCU) + I2C fan-enable module |
 | `out/` | built artifacts |
 | `identify.py` | host-side klippy `IDENTIFY` check |
@@ -69,8 +69,7 @@ Bring-up beyond boot: see `../docs/klipper_phase2_progress.md` and, for the prob
 
 ## Build & flash — H503 extension board
 ```
-git clone --depth 1 https://github.com/STMicroelectronics/cmsis_device_h5.git ~/git/cmsis_device_h5
-h5/build-h5.sh                # vendors CMSIS, applies klipper-h5.patch, builds out/klipper.bin
+h5/build-h5.sh                # builds from the tree as it is (nothing to clone, no patch)
 ```
 Flashing is **SWD only**, on the extension's `J9` Tag-Connect / `TP2`(NRST) `TP3`(SWCLK)
 `TP4`(SWDIO) pads (chip needs power — easiest with the F427 running our Klipper +

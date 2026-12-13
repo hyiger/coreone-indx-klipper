@@ -92,7 +92,8 @@ class BedMesh:
         self.last_position = [0., 0., 0., 0.]
         self.bmc = BedMeshCalibrate(config, self)
         self.z_mesh = None
-        self.paused_mesh = None   # stash for BED_MESH_PAUSE/RESUME
+        # What BED_MESH_PAUSE put aside for BED_MESH_RESUME: (mesh, ZFADE)
+        self.paused_mesh = None
         self.toolhead = None
         self.horizontal_move_z = config.getfloat('horizontal_move_z', 5.)
         self.fade_start = config.getfloat('fade_start', 1.)
@@ -142,6 +143,9 @@ class BedMesh:
         self.toolhead = self.printer.lookup_object('toolhead')
         self.bmc.print_generated_points(logging.info, truncate=True)
     def set_mesh(self, mesh):
+        # A mesh that is set, cleared or measured anew takes the place of
+        # one that BED_MESH_PAUSE put aside
+        self.paused_mesh = None
         if mesh is not None and self.fade_end != self.FADE_DISABLE:
             self.log_fade_complete = True
             if self.base_fade_target is None:
@@ -289,13 +293,21 @@ class BedMesh:
         # clamped edge correction would be wrong. Idempotent; a no-op if already
         # paused or no mesh is active.
         if self.z_mesh is not None:
-            self.paused_mesh = self.z_mesh
+            paused_mesh = (self.z_mesh, self.tool_offset)
             self.set_mesh(None)
+            self.paused_mesh = paused_mesh
     cmd_BED_MESH_RESUME_help = "Re-enable the mesh stashed by BED_MESH_PAUSE"
     def cmd_BED_MESH_RESUME(self, gcmd):
+        # Nothing to do after a BED_MESH_CLEAR, a BED_MESH_CALIBRATE or a
+        # BED_MESH_PROFILE LOAD since the pause (see set_mesh())
         if self.paused_mesh is not None:
-            self.set_mesh(self.paused_mesh)
-            self.paused_mesh = None
+            mesh, tool_offset = self.paused_mesh
+            self.set_mesh(mesh)
+            if tool_offset:
+                # The ZFADE of BED_MESH_OFFSET belongs to this mesh
+                self.tool_offset = tool_offset
+                gcode_move = self.printer.lookup_object('gcode_move')
+                gcode_move.reset_last_position()
     cmd_BED_MESH_OFFSET_help = "Add X/Y offsets to the mesh lookup"
     def cmd_BED_MESH_OFFSET(self, gcmd):
         if self.z_mesh is not None:

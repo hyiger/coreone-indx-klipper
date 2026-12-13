@@ -282,43 +282,73 @@ class FakeKlippy:
         self.status = json.loads(json.dumps(STATUS))
         self.queries = 0
         self.lock = threading.Lock()
-        self.sock = self.conn = None
+        self.sock = self.conn = self.thread = None
+        self.stopping = False
     def start(self):
+        self.stopping = False
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.sock.bind(self.path)
         self.sock.listen(1)
-        threading.Thread(target=self._serve, args=(self.sock,),
-                         daemon=True).start()
+        self.thread = threading.Thread(target=self._serve, args=(self.sock,),
+                                       daemon=True)
+        self.thread.start()
+    # After this nothing listens and nothing answers: the thread that
+    # serves is told to stop, woken wherever it waits, and waited for.
+    # (It owns the connection and closes it; a shutdown() of a connection
+    # that the other side has closed already is an error on macOS.)
     def stop(self):
-        sock, conn = self.sock, self.conn
-        self.sock = self.conn = None
-        os.unlink(self.path)
-        sock.close()
+        self.stopping = True
+        with self.lock:
+            conn = self.conn
         if conn is not None:
-            conn.shutdown(socket.SHUT_RDWR)
-            conn.close()
+            try:
+                conn.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        try:
+            # (out of accept(), which the close of a socket does not end
+            # everywhere)
+            wake = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            wake.connect(self.path)
+            wake.close()
+        except OSError:
+            pass
+        self.thread.join(5.)
+        check(not self.thread.is_alive(), "the made up Klipper does not stop")
+        self.sock.close()
+        os.unlink(self.path)
+        self.sock = self.thread = None
     def _serve(self, sock):
-        while 1:
+        while not self.stopping:
             try:
                 conn, addr = sock.accept()
             except OSError:
                 return
-            self.conn = conn
-            buf = b""
-            while 1:
+            with self.lock:
+                self.conn = conn
+            try:
+                if not self.stopping:
+                    self._talk(conn)
+            finally:
+                with self.lock:
+                    self.conn = None
+                conn.close()
+    def _talk(self, conn):
+        buf = b""
+        while 1:
+            try:
+                data = conn.recv(4096)
+            except OSError:
+                return
+            if not data:
+                return
+            buf += data
+            while b"\x03" in buf:
+                msg, buf = buf.split(b"\x03", 1)
                 try:
-                    data = conn.recv(4096)
+                    conn.sendall(self._handle(json.loads(msg)))
                 except OSError:
-                    break
-                if not data:
-                    break
-                buf += data
-                while b"\x03" in buf:
-                    msg, buf = buf.split(b"\x03", 1)
-                    try:
-                        conn.sendall(self._handle(json.loads(msg)))
-                    except OSError:
-                        break
+                    return
     def _handle(self, req):
         with self.lock:
             if req['method'] == "objects/list":

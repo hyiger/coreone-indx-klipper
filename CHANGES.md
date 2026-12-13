@@ -1584,6 +1584,11 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   board read as before (about ten a minute until then), and answers of 249 bytes fetched by
   the hundred without one lost. The final request was not needed there yet. — 2026-12-11
 
+- **INDX slicer profile: the bed ends at least 100 mm below the nozzle.** After the first low
+  print with two tools on the printer (2026-12-12) the bed was 50 mm below the print's top, as
+  the end g-code had it, and the sheet did not come out under the docks. The end g-code now
+  lowers it by 50 mm and to 100 mm at least; the macro for a cancelled print in
+  `coreone/slicer/README.md` the same. `print_two_tools.gcode` sliced again. — 2026-12-12
 - **INDX: the tool offset sensor behind the extension board on stock firmware (host-side; needs
   the xBuddy firmware of the entry above; the stream runs on the first printer, ⚠ the
   measurement of X and Y is SIMULATED ONLY).** New section
@@ -1630,6 +1635,22 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   wall from both sides (its middle to a motor step, the width of the nozzle with it) and the front
   wall, finds nothing where there is nothing, and probes the bed in between. — 2026-12-12
 
+- **Telemetry: the database of the quick start is offered to its own computer only
+  (tooling).** A finding of a review of the repository. `coreone/telemetry/docker-compose.yml`
+  published InfluxDB on every address of the computer, and that database has no users: whoever
+  reached port 8086 could write to it and read it. It is now published on `127.0.0.1`. For a
+  collector on another computer there is `docker-compose.remote.yml` (with
+  `remote.env.example`): authentication on, a user that may only write for the collector and
+  one that may only read for Grafana's data source, a password for Grafana's own admin, and
+  one named address of the network to listen on; it does not start while a value is
+  missing. The README has both setups, an SSH tunnel as the way that opens nothing, and what
+  to do with a database that has a record already - InfluxDB makes the users only on an
+  empty volume, and with authentication on and no users the first client could make itself
+  the administrator; Grafana likewise keeps the admin password that its volume has. Run here
+  with the real containers: local only by default (refused on the network address); with
+  the second file 401 without a user, 403 for the wrong role, the collector's writer with
+  its user, Grafana's data source working; and the same for a database with a record after
+  the users were made by hand. — 2026-12-12
 - **INDX tool offsets: how well a measurement repeats, and the first tool once more at the end
   (host-side, no reflash), ⚠ NOT RUN ON HARDWARE.** Two things that the inductive tool alignment
   of Bondtech's INDX Suite (`BondtechAB/INDX`, branch `suite-beta`: `docs/tool-align.md`) has and
@@ -1644,11 +1665,136 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   corrected by the closing measurement. `run_tool_offset_test.py` has both (a nozzle that seats
   0.2 mm off on its second pickup, a first tool that is 0.2 mm off at the end of one pass, and
   of every pass). — 2026-12-12
-- **INDX slicer profile: the bed ends at least 100 mm below the nozzle.** After the first low
-  print with two tools on the printer (2026-12-12) the bed was 50 mm below the print's top, as
-  the end g-code had it, and the sheet did not come out under the docks. The end g-code now
-  lowers it by 50 mm and to 100 mm at least; the macro for a cancelled print in
-  `coreone/slicer/README.md` the same. `print_two_tools.gcode` sliced again. — 2026-12-12
+- **Serial bridge of the Docker setup: one direction that is stuck no longer stops the other;
+  the guide no longer names Windows (tooling).** Two findings of a review of the repository.
+  (1) `serial_bridge.py` wrote what it had read from one end to the other in a loop that
+  waited until all of it was taken. With an end that takes nothing (a full buffer), nothing
+  was read from either end meanwhile: the other direction stood still, and an end that went
+  away was not noticed. Each direction now has its own buffer of at most 64 KiB, reading
+  and writing are waited for together, and an end that takes nothing of what waits for it
+  for 30 s is given up as lost, so that both sides start over as after any other loss. (2)
+  The guide named Windows, where `serve` cannot start (it uses POSIX terminals). The guide
+  now says macOS, and what a Windows setup would need; started with a Python for Windows
+  the script says so instead of failing in an import. `serial_bridge_test.py` has the new
+  cases (on `main` it fails with "nothing passes one way while the other way is full");
+  run on macOS and on Linux. Not tried with a real board, as before. — 2026-12-12
+- **INDX tool offsets: a nozzle that was just picked (host-side, no reflash).** Found on the
+  first printer on 2026-12-12: `INDX_TOOL_OFFSET_MEASURE REPICK=1` failed after its first
+  pickup, because the probe of the sensor's top ended in the air - the load cell of the head
+  drifts by hundreds of grams in the minutes after a pickup, and the lock of the nozzle, once
+  made tight, adds about 1.8 kg that settle for a minute. Now the lock of a nozzle that was
+  picked for a measurement is made tight before it is measured (`tighten_lock()` of
+  `[indx_toolchanger]`, what `INDX_FINISH_LOCK` runs; then `pick_settle_time`), and a probe of
+  the sensor's top that is not where the last one was is made again until two agree
+  (`sensor_top_tolerance`). `printer.indx_toolchanger.lock_pending` tells whether a lock is
+  still to be made tight. `run_tool_offset_test.py` pushes the simulated load cell during such
+  a probe. And for every probe with the load cell of the head: the motor of the extruder is
+  switched off first (`stepper_off_for_probing` of `[load_cell_probe]`), as Prusa's firmware
+  does - on the printer a sample had 20.6 g of noise with it on and 6.6 g with it off, which
+  is the difference between a probe that ends on noise and one that does not. — 2026-12-12
+- **INDX tool offsets: the jitter of the Z probes stays on the line (host-side, no reflash).**
+  With `JITTER` (or `G427 R`) each probe of the bed was moved at random along X and along Y,
+  and the nozzles were compared by X alone on the line that the first one had probed: on a bed
+  that is tilted across that line a nozzle of the same length came out up to a tenth of a
+  millimetre long or short, inside the limit of the spread. A probe is now moved along the
+  line only, a point that would leave the travel of the machine is kept on the line too, and
+  the comparison goes by the distance along it. New `tool_offset_line_test.py`. — 2026-12-12
+- **INDX auto retract: a heat wait that fails puts the heater target back (host-side, no
+  reflash).** `INDX_AUTO_RETRACT` / `M1705` and `INDX_RETRACT_FOR_PROBING` set the filament's
+  temperature and waited for it before the part of the code that puts the old target back: a
+  nozzle that did not get there kept the higher target after the command had failed. Now the
+  old target is put back in that case too (a heater that was turned off meanwhile stays off).
+  New `auto_retract_heat_test.py`. Also: the screen test's stand-in for the tool changer has
+  the `finish_lock` that its status reads since the lock is reported as pending - without it
+  `run_tests.sh` stopped at that test. — 2026-12-12
+- **Bed mesh: `BED_MESH_RESUME` no longer brings back a mesh that was replaced meanwhile
+  (host-side, no reflash).** A finding of a review of the repository. `BED_MESH_PAUSE` puts
+  the active mesh aside, and nothing forgot it again: after a `BED_MESH_CLEAR`, a
+  `BED_MESH_CALIBRATE` or a `BED_MESH_PROFILE LOAD`, a later `BED_MESH_RESUME` (also one of
+  a later job, after a sequence that failed between pause and resume) turned the old mesh
+  back on, over the new one or over no mesh at all. Now a mesh that is set, cleared or
+  measured anew drops the paused one, and the resume does nothing. An ordinary pause and
+  resume also lost the `ZFADE` of `BED_MESH_OFFSET` (0.25 mm read 0 after the resume): it
+  now comes back with its mesh, and is dropped with a mesh that was replaced. New
+  `bed_mesh_pause_test.py`, with a case for each of the three. — 2026-12-12
+- **Flashing over SWD: an image goes only where it was linked for, and the H503 is written
+  only in the Open state, whoever calls the script (tooling, no reflash).** Two findings of a
+  review of the repository. (1) `swd-flash.sh` only looked whether the first word of an image
+  is a stack pointer. All three F427 layouts have one, so a Katapult app (linked at
+  `0x08008000`) passed for a write at `0x08000000`, over the bootloader, with vectors that
+  point at the wrong addresses. New `swd-image-check.py`: the reset and exception vectors
+  have to point into the image at the address of the write, and the layout has to be told -
+  from the `.layout` file that `build.sh` now writes next to each image (link address from
+  the ELF, and the SHA-256 of the image it is said of), or else from the image's own vector
+  base. Checked on real builds of the three layouts: each is accepted at its own address
+  only. An image whose layout cannot be told is refused (`SWD_ALLOW_UNVERIFIED=1` for one
+  that is known to belong there). `flash-noboot.sh` asks the same check. (2) The check of
+  the H503's product state was in `flash.sh` only; `swd-flash.sh h503 <image>` and
+  `swd-flash.sh stock h503`, which the autoboot build prints as a way to flash, wrote
+  without it. Now `swd-flash.sh` runs `h5/check-rdp.sh` itself, with the probe it writes
+  with (`STLINK_SERIAL` names one) and right before the write, and writes nothing if the
+  state is not read or is not Open. New `coreone/test/swd_flash_test.sh` (a stand-in for
+  OpenOCD, no hardware): 20 cases, among them a wrong-layout image and an H503 whose state
+  is unreadable or not Open, all of which stop before any write. — 2026-12-12
+- **HX711/HX717: a load cell on channel B gets its samples (host-side, no reflash).** A
+  finding of a review of the repository. Since the chip can alternate between its two
+  channels, every sample carries its channel and a client gets one channel only - and a
+  client that named none got A. A `[load_cell]` or `[load_cell_probe]` on a chip that is
+  configured with `gain: B-32` (HX711), `B-64` or `B-8` (HX717) names none, so it got an
+  empty list every time: no tare, no calibration, no force. A client that names no channel
+  now gets the one of the `gain` option. Unchanged: on the Core One's shared chip the load
+  cell (configured on A) still gets A only, also while the filament sensor has the chip on
+  B, and the filament sensor and the stall detection name their channel as before. New
+  `hx71x_channel_test.py`: B alone on both chips, A alone, and the shared chip interleaved
+  and one channel at a time. — 2026-12-12
+- **The Klipper container has SciPy; the checker model uses every tool or says that it can
+  not.** `coreone/docker/Dockerfile` installs SciPy next to NumPy, and its build makes a
+  filter of the load cell probe once: a configuration with `drift_filter_cutoff_frequency`,
+  which the INDX guide asks for, stopped the container's klippy with "DigitalFilter require the
+  SciPy module". `make_multicolor_3mf.py --checker` took the tool of a cell from the sum of its
+  three indexes, which in 2 by 2 by 2 cells has four values: of eight tools four got a cell and
+  nothing said so. It now looks for a layout in which every tool has a cell and no two cells
+  that touch share one (the chess board wherever that does it: files made before come out the
+  same), refuses if there is none, and prints the tools of each band along Z. — 2026-12-12
+- **The telemetry test runs on macOS; the inherited documentation workflow is off (tests and
+  CI only).** Two findings of a review of the repository. (1) `telemetry_test.py` stopped at
+  the first stop of its made up Klipper with "Socket is not connected" on macOS: the
+  collector had closed its side already, and a `shutdown()` of such a connection is an error
+  there (not on Linux). It also ended `run_tests.sh` before the tests after it. The made up
+  Klipper's serving thread now owns its connection, and a stop tells it to end, wakes it
+  wherever it waits and waits for it, so that nothing answers after a stop whichever side
+  closed first. Run five times each with Python 3.10 and 3.13 on macOS and three times on
+  Linux. (2) `klipper3d-deploy.yaml` builds and publishes upstream's documentation site: on
+  this repository its nightly run failed (no Python 3.8 on the runner) and its push trigger
+  names a branch that is not here. It now runs for `Klipper3d/klipper` only, as the other
+  inherited workflows do. — 2026-12-12
+- **Virtual SD: `CANCEL_PRINT` clears a print that stopped with an error (host-side, no
+  reflash).** A finding of a review of the repository. After an SD print stops with a command
+  error, loading another file is refused with "Use SDCARD_RESET_FILE (or CANCEL_PRINT)
+  first" - but the `CANCEL_PRINT` of `[pause_resume]` did nothing for such a job (it is
+  neither running nor paused by `PAUSE`), so the state stayed `error` and `M23` and
+  `SDCARD_PRINT_FILE` stayed refused. Now `CANCEL_PRINT` unloads a failed job as
+  `SDCARD_RESET_FILE` does (also one whose file is closed already, and also after an earlier
+  pause and cancel), and cancels a job that `M25` paused, the other case in which the
+  message was not true. A paused job is still not overwritten by a load, a file that is
+  selected and not started stays selected, and a host that streams a print still gets its
+  `action:cancel`. New `sd_error_cancel_test.py`, with the real `[virtual_sdcard]`,
+  `[pause_resume]` and `[print_stats]` code: error, cancel, next print. — 2026-12-12
+- **Firmware build scripts: the H503 builds from the tree alone, and a git worktree is a
+  checkout (tooling, no reflash).** Two findings of a review of the repository. (1)
+  `h5/build-h5.sh` stopped unless a separate clone of ST's `cmsis_device_h5` was present,
+  copied that unpinned clone over the tracked headers in `lib/stm32h5/include`, tried four
+  patches that are not in the repository, and overwrote `src/stm32/stm32h5.c` with a second
+  copy from `coreone/h5/` - so the image depended on the workstation, and an edit of the
+  file that the build really uses was lost at the next build. All of that is gone: the
+  script builds what is committed and writes nothing into the source tree but `.config`.
+  The second copy (identical to the first) is removed; `src/stm32/stm32h5.c` is the one
+  source. The Prusa puppy bootloader is still needed for the combined autoboot image only
+  (`build-autoboot.sh`). (2) `build.sh` and `h5/build-h5.sh` asked for a `.git` directory,
+  which a linked worktree does not have (its `.git` is a file): they now ask git whether
+  `KLIPPER_DIR` is the root of a checkout. Built in a container from a normal checkout and
+  from a linked worktree: H503 no-boot and puppy, F427 no-boot and Katapult; no tracked
+  file changed; a subdirectory and a directory without git are refused. — 2026-12-12
 - **INDX: filament in the simulated machine (tests only).** `machine_sim.py` has filament in a
   nozzle: it flows only from a hot one, what comes out is in the waste bin, on the print or
   spilled, a hot nozzle oozes unless the filament is pulled back, a blob stays on the nozzle

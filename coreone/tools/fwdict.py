@@ -27,9 +27,9 @@ A DIRTY TREE STAMPS THE WALL CLOCK INTO THE BINARY. Such a build cannot byte-rep
 comparison between two dirty builds measures the clock, not the inputs, and chasing it
 is chasing nothing.
 
-That is exactly the shape of our H503 story. h5/build-h5.sh `git apply`s klipper-h5.patch
-and friends into a pristine klipper clone, so EVERY overlay H503 build is dirty and
-timestamped:
+That is exactly the shape of our H503 story. The overlay's h5/build-h5.sh `git apply`d
+klipper-h5.patch and friends into a pristine klipper clone, so EVERY overlay H503 build was
+dirty and timestamped:
 
     v0.13.0-691-g04705ae1c-dirty-20260612_100155-bnice
 

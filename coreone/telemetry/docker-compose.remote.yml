@@ -1,0 +1,32 @@
+# With docker-compose.yml, for a collector on another computer:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.remote.yml up -d
+#
+# InfluxDB then asks every client for a user and a password, and listens
+# on one more address: INFLUX_LISTEN, an address of this computer in the
+# network of the printer's host (not 0.0.0.0).  The names below come from
+# the environment or from a file ".env" next to this one (see
+# remote.env.example); nothing starts while one of them is missing.
+#
+# The users of the database are made, and the password of Grafana's admin
+# is set, only when each starts for the first time, with an empty volume.
+# See README.md for a setup that was started without this file before.
+services:
+  influxdb:
+    ports:
+      - "${INFLUX_LISTEN:?the address of this computer that the host of the printer reaches}:8086:8086"
+    environment:
+      - INFLUXDB_HTTP_AUTH_ENABLED=true
+      - INFLUXDB_ADMIN_USER=admin
+      - INFLUXDB_ADMIN_PASSWORD=${INFLUX_ADMIN_PASSWORD:?a password for the administrator of the database}
+      # The collector writes as this user, Grafana reads as the other
+      - INFLUXDB_WRITE_USER=collector
+      - INFLUXDB_WRITE_USER_PASSWORD=${INFLUX_WRITE_PASSWORD:?a password for the collector}
+      - INFLUXDB_READ_USER=grafana
+      - INFLUXDB_READ_USER_PASSWORD=${INFLUX_READ_PASSWORD:?a password for Grafana}
+
+  grafana:
+    environment:
+      - INFLUX_READ_USER=grafana
+      - INFLUX_READ_PASSWORD=${INFLUX_READ_PASSWORD:?a password for Grafana}
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:?a password for the admin of Grafana}

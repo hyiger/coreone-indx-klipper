@@ -8,5 +8,9 @@ datasources:
     url: http://influxdb:8086
     database: klipper
     isDefault: true
+    # (empty unless the database has users: docker-compose.remote.yml)
+    user: $INFLUX_READ_USER
+    secureJsonData:
+      password: $INFLUX_READ_PASSWORD
     jsonData:
       httpMode: GET

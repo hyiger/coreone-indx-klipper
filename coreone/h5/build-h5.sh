@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
-# Build the STM32H503 (xBuddy extension) Klipper port in-tree from this fork. Adds a
-# from-scratch MACH_STM32H5 target (the H5 sources are committed here; the patches below
-# are kept for provenance and no-op when already applied). Vendors the external STM32H5
-# CMSIS device headers at build time. Hardware-validated on a real Core One+ enclosure.
+# Build the STM32H503 (xBuddy extension) Klipper port in-tree from this fork.
+# Everything the Klipper image is built from is committed here: the
+# MACH_STM32H5 target (src/stm32/stm32h5.c and the rest of src/stm32) and the
+# STM32H5 CMSIS device headers (lib/stm32h5/include).  This script copies
+# nothing into the source tree and applies no patch; the one file that it
+# writes there is .config.  (The Prusa puppy bootloader is needed only for the
+# combined autoboot image: see build-autoboot.sh.)
+# Hardware-validated on a real Core One+ enclosure.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -16,7 +20,6 @@ KLIPPER_DIR="${KLIPPER_DIR:-$BUDDY}"             # build in-tree (override to bu
 # preserved by pinning 13.3.1 here; pin 14.2.1 for consistency with build.sh and the next release
 # that builds H503 artifacts. (.1's 13.3.1 provenance is recorded on its release + in CHANGES.)
 WANT_GCC="${WANT_GCC:-14.2.1}"
-CMSIS="${CMSIS_H5:-$HOME/git/cmsis_device_h5}"   # github.com/STMicroelectronics/cmsis_device_h5
 
 # Build variant: 'noboot' (default) = standalone app @0x08000000 for SWD flashing;
 # 'boot' = puppy-app @0x08002000 chain-loaded by the Prusa-Bootloader-Puppy, padded
@@ -29,60 +32,16 @@ case "$VARIANT" in
 esac
 echo "=== build variant: $VARIANT (config: $(basename "$CONFIG_SRC")) ==="
 
-[ -d "$KLIPPER_DIR/.git" ] || { echo "KLIPPER_DIR=$KLIPPER_DIR is not a git checkout"; exit 1; }
-[ -d "$CMSIS/Include" ] || { echo "missing CMSIS H5 headers at $CMSIS (clone cmsis_device_h5)"; exit 1; }
+# KLIPPER_DIR has to be the root of a git checkout (the version in the image
+# comes from git).  A linked worktree is one: its .git is a file.
+TOP="$(git -C "$KLIPPER_DIR" rev-parse --show-toplevel 2>/dev/null || true)"
+[ -n "$TOP" ] && [ "$TOP" -ef "$KLIPPER_DIR" ] \
+    || { echo "KLIPPER_DIR=$KLIPPER_DIR is not the root of a git checkout"; exit 1; }
+[ -f "$KLIPPER_DIR/lib/stm32h5/include/stm32h503xx.h" ] && [ -f "$KLIPPER_DIR/src/stm32/stm32h5.c" ] \
+    || { echo "KLIPPER_DIR=$KLIPPER_DIR has no STM32H5 target (this fork's lib/stm32h5 and src/stm32/stm32h5.c)"; exit 1; }
 
-# 1. Vendor the STM32H5 CMSIS device headers into the Klipper tree
-mkdir -p "$KLIPPER_DIR/lib/stm32h5/include"
-cp "$CMSIS"/Include/*.h "$KLIPPER_DIR/lib/stm32h5/include/"
-# core_cm33.h (Cortex-M33) ships with Klipper's cmsis-core already; copy if absent
-[ -f "$KLIPPER_DIR/lib/cmsis-core/core_cm33.h" ] \
-    || cp "$HOME/git/STM32CubeH5/Drivers/CMSIS/Core/Include/core_cm33.h" \
-          "$KLIPPER_DIR/lib/cmsis-core/" 2>/dev/null || true
-
-# 2. Apply the MACH_STM32H5 source patch (internal.h/Kconfig/Makefile/usbfs.c + new
-#    stm32h5.c), idempotently.
 cd "$KLIPPER_DIR"
-if git apply --check "$HERE/klipper-h5.patch" 2>/dev/null; then
-    git apply "$HERE/klipper-h5.patch"; echo "applied klipper-h5.patch"
-elif git apply --reverse --check "$HERE/klipper-h5.patch" 2>/dev/null; then
-    echo "klipper-h5.patch already applied (skipping)"
-else
-    echo "WARNING: klipper-h5.patch does not apply cleanly against this Klipper SHA"
-fi
-
-# 2a. Apply the H5 ADC DEEPPWD-exit fix to src/stm32/stm32h7_adc.c, idempotently.
-#     (The ADC *clock-enable* fix lives in h5/stm32h5.c, copied below.)
-if git apply --check "$HERE/adc-h5-deeppwd.patch" 2>/dev/null; then
-    git apply "$HERE/adc-h5-deeppwd.patch"; echo "applied adc-h5-deeppwd.patch"
-elif git apply --reverse --check "$HERE/adc-h5-deeppwd.patch" 2>/dev/null; then
-    echo "adc-h5-deeppwd.patch already applied (skipping)"
-fi
-
-# 2a2. Apply the H5 I2C2 bus defs (xBuddy ext TCA6408A on PB10/PB13, AF4) to the v2
-#      driver src/stm32/stm32f0_i2c.c, idempotently.
-if git apply --check "$HERE/i2c-h5.patch" 2>/dev/null; then
-    git apply "$HERE/i2c-h5.patch"; echo "applied i2c-h5.patch"
-elif git apply --reverse --check "$HERE/i2c-h5.patch" 2>/dev/null; then
-    echo "i2c-h5.patch already applied (skipping)"
-fi
-
-# 2a3. Allow the 8 KiB-bootloader offset (CONFIG_STM32_FLASH_START_2000) for H5 — adds
-#      MACH_STM32H5 to the Kconfig gate so the 'boot' variant can place the app at
-#      0x08002000. Harmless for the noboot build (default stays FLASH_START_0000).
-if git apply --check "$HERE/flash-start-2000.patch" 2>/dev/null; then
-    git apply "$HERE/flash-start-2000.patch"; echo "applied flash-start-2000.patch"
-elif git apply --reverse --check "$HERE/flash-start-2000.patch" 2>/dev/null; then
-    echo "flash-start-2000.patch already applied (skipping)"
-fi
-
-# 2b. The standalone h5/stm32h5.c is the SOURCE OF TRUTH for the clock/boot code —
-#     the patch only carries the initial snapshot (it went stale once already: the
-#     USBSEL fix lived here but not in the patch). Always overwrite the patch's copy.
-cp "$HERE/stm32h5.c" "$KLIPPER_DIR/src/stm32/stm32h5.c"
-echo "installed src/stm32/stm32h5.c (overlay copy overrides the patch snapshot)"
-
-# 3. Configure + build. NB: rm -rf out -- a plain `make` does NOT regenerate the
+# Configure + build. NB: rm -rf out -- a plain `make` does NOT regenerate the
 #    command dict when only DECL_ENUMERATION/DECL_COMMAND change (stale
 #    compile_time_request.o), so always start clean for this small overlay build.
 cp "$CONFIG_SRC" .config

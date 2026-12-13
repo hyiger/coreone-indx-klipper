@@ -18,3 +18,5 @@ coreone/h5/*.bin
 coreone/out/
 # Configuration and logs of the Klipper host in containers
 coreone/docker/printer_data/
+# the passwords of coreone/telemetry/docker-compose.remote.yml
+coreone/telemetry/.env

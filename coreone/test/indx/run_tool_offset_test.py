@@ -913,6 +913,47 @@ class Tests(run_toolchanger_test.Tests):
         check(status['tool'] == 1 and status['last_change']['id'] == changes + 2,
               "tool %s after %d tool changes"
               % (status['tool'], status['last_change']['id'] - changes))
+        # The lock of the nozzle that was picked again was made tight
+        # before it was measured
+        check(not status['lock_pending'], "the lock was left as picked")
+        # ... and the motor of the extruder, which a tool change leaves
+        # on, was off for the probes
+        check(not api.query("stepper_enable")['steppers']['extruder'],
+              "the motor of the extruder is on after a probe")
+        # A load cell that moves while the top of the sensor is probed
+        # (as it does on the printer after a pickup): the probe ends in
+        # the air, which is not where the top was before, and is made
+        # again
+        sensor_xy = machine_sim.SENSOR_POSITION
+        def over_sensor():
+            pos = machine.nozzle_position()
+            return (pos is not None and abs(pos[0] - sensor_xy[0]) < 1.
+                    and abs(pos[1] - sensor_xy[1]) < 5. and 2. < pos[2] < 3.)
+        def push():
+            if self.wait_while_running(over_sensor, ended):
+                self.sim.force_counts += 30000
+                done.set()
+        def measure_pushed():
+            done.clear()
+            ended.clear()
+            thread = threading.Thread(target=push)
+            thread.start()
+            try:
+                return self.run_script("INDX_TOOL_OFFSET_MEASURE", 300.)
+            finally:
+                ended.set()
+                thread.join()
+        err, out = self.run_probing(measure_pushed)
+        self.sim.force_counts = 0
+        check(err is None and done.is_set(),
+              "measuring with a load cell that moves failed: %s\n%s"
+              % (err, out))
+        measured = self.parse_measured(out)
+        check("Probing it again" in out
+              and len(re.findall(r"probe: at", out)) == 2
+              and run_toolchanger_test.near(measured, expected, XY_TOLERANCE),
+              "a probe that ended in the air: measured %.3f, %.3f\n%s"
+              % (measured + (out,)))
         self.check_clean()
 
     # The first tool is measured once more after the last one

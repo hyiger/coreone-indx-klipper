@@ -387,6 +387,7 @@ class FakePrinter:
             c.tool = None
             c.verified = True
             c.unknown_nozzle = c.busy = False
+            c.finish_lock = 0.
             c.head_open = True
             c.notice = c.calibrating = None
             c.counts = {'changes': 0, 'failed_changes': 0,
