@@ -1680,6 +1680,13 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   the second file 401 without a user, 403 for the wrong role, the collector's writer with
   its user, Grafana's data source working; and the same for a database with a record after
   the users were made by hand. — 2026-12-12
+- **CI: the suites of the simulated machine run side by side (tests and CI only).** One
+  after the other they took 1 h 38 min on GitHub's runner, of the 2 h that the job had.
+  `run_tests.sh --suites NAME,...` runs the named suites of `--sim` (head, extension,
+  toolchanger, homing, tool_offset, touch, stock_sensor, bed, filament, auto_retract,
+  print, filament_sensor); the workflow has three jobs of about 35 minutes with them.
+  It also runs once for a pull request and not twice (a push of a branch no longer starts
+  it; a push to `main` does). — 2026-12-13
 - **INDX tool offsets: how well a measurement repeats, and the first tool once more at the end
   (host-side, no reflash), ⚠ NOT RUN ON HARDWARE.** Two things that the inductive tool alignment
   of Bondtech's INDX Suite (`BondtechAB/INDX`, branch `suite-beta`: `docs/tool-align.md`) has and

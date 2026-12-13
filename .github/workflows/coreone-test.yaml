@@ -5,7 +5,12 @@
 # (The checks against the Prusa firmware sources, run_tests.sh --prusa,
 # need a checkout of those sources and are not run here.)
 name: Core One tests
-on: [push, pull_request]
+# (a pull request from a branch of this repository is one push as well:
+# run once for it, and again for what lands on main)
+on:
+  push:
+    branches: [main]
+  pull_request:
 
 jobs:
   unit:
@@ -80,10 +85,22 @@ jobs:
         git status --porcelain
         test -z "$(git status --porcelain)"
 
+  # The suites of the simulated machine take 100 minutes one after the
+  # other: three jobs side by side, about 35 minutes each
   sim:
-    name: simulated machine
+    name: simulated machine (${{ matrix.name }})
     runs-on: ubuntu-22.04
-    timeout-minutes: 120
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - name: tool offsets
+          suites: tool_offset
+        - name: tool changer, bed, filament
+          suites: toolchanger,bed,filament,auto_retract
+        - name: head, homing, sensors, print
+          suites: head,extension,homing,touch,stock_sensor,print,filament_sensor
     steps:
     - uses: actions/checkout@v5
 
@@ -98,7 +115,7 @@ jobs:
         pip install -r scripts/klippy-requirements.txt numpy scipy
 
     - name: Simulated head, extension board and machine
-      run: PYTHON=python coreone/test/indx/run_tests.sh --sim
+      run: PYTHON=python coreone/test/indx/run_tests.sh --suites ${{ matrix.suites }}
 
     # (the runner keeps the logs of a suite that failed: klippy's log,
     # what the simulated boards saw)
@@ -106,7 +123,7 @@ jobs:
       if: failure()
       uses: actions/upload-artifact@v4
       with:
-        name: sim-logs-${{ github.event_name }}
+        name: sim-logs-${{ github.event_name }}-${{ strategy.job-index }}
         path: |
           /tmp/indx_*_logs.*
           /tmp/corexy_*_logs.*
