@@ -265,7 +265,9 @@ On the first printer (2026-12-13, the head polled all the while, no request to t
 lost) it is as the sources say: `fan2` runs two fans at once (about 4950 rpm at 0.5 and
 8600 rpm at 1, and off at 0), `fan3` a third one (1925 rpm at 0.5, 3370 rpm at 1), `fan1`
 moves nothing, `white_led` lights the chamber, and the RGBW strip at the front showed red,
-green, blue, white, yellow, cyan and magenta as they were set.
+green, blue, yellow, cyan and magenta as they were set. With `led_white` alone the strip
+stayed dark: the board drives that channel like the other three, so it is the strip of this
+printer that has nothing on it. White is `led_red`, `led_green` and `led_blue` together.
 
 While klippy connects, the section does what Prusa's firmware does at its start: it asks the
 board's bootloader (bus address `0x11`) to start the firmware that is on the board, waits for
