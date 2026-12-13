@@ -122,6 +122,10 @@ class CoreXYHomeRefine:
                                                   minval=0.)
         self.safe_start_sidestep = config.getfloat('safe_start_sidestep',
                                                    40., minval=0.)
+        self.safe_start_touch = config.getfloat('safe_start_touch', 12.,
+                                                minval=0.)
+        self.safe_start_touch_speed = config.getfloat(
+            'safe_start_touch_speed', 20., above=0.)
         self.safe_starts = 0
         self.last_safe_start = None
         # The measurements
@@ -581,6 +585,43 @@ class CoreXYHomeRefine:
     # Wherever that ends, the home that follows starts from a place that
     # it is safe from: beside what was in the way, or at the stop.  What
     # was felt is not taken for anything - the home finds the stops.
+    #
+    # A stall is a push of some kilograms, and what meets a wall is the
+    # nozzle, if the head has one.  A nozzle is also something to feel
+    # with: where there is a [load_cell_touch], a head with a nozzle
+    # first makes a short step sideways that the load cell ends (at a
+    # tenth of that push).  It is as long as the lane is wide that has
+    # something at its end, so the way back is free after it - or a wall
+    # beside the head ends it, and the head is not in that lane.
+    # The step to the side at the end is the load cell's as well then:
+    # a wall beside a head with a nozzle (inside the bin) is met by the
+    # nozzle.  The way back in between is the motors': what a head has
+    # in its way there is the stop, which no nozzle feels.
+    def _touch_step(self, axis, dist, speed):
+        touch = self.printer.lookup_object('load_cell_touch', None)
+        if touch is None or not self.safe_start_touch or not dist:
+            return None
+        toolhead = self.toolhead
+        start = toolhead.get_position()
+        target = start[axis] + self.home_dir[axis] * dist
+        try:
+            contact = touch.touch("xy"[axis], target, speed=speed,
+                                  retreat=False)
+        except self.printer.command_error as e:
+            if self.printer.is_shutdown():
+                raise
+            # (no nozzle in the head, or a load cell that is not to be
+            # used now: then there is nothing to feel with)
+            logging.info("%s: safe start without a touch: %s", self.name,
+                         str(e))
+            return None
+        pos = toolhead.get_position()
+        moved = abs(pos[axis] - start[axis])
+        if contact is not None:
+            # Off what was met (the nozzle rests against it)
+            pos[axis] -= self.home_dir[axis] * min(1., moved)
+            toolhead.manual_move(pos, self.safe_start_touch_speed)
+        return (contact is not None, moved)
     def _safe_start(self):
         toolhead = self.toolhead
         kin = toolhead.get_kinematics()
@@ -607,6 +648,8 @@ class CoreXYHomeRefine:
             pos[first] = near[first] - self.home_dir[first] * travel
             toolhead.set_position(pos, homing_axes="xy")
             self._set_currents(currents, self.safe_start_current)
+            result['touch'] = self._touch_step(
+                second, self.safe_start_touch, self.safe_start_touch_speed)
             stalled, moved = self._feel(
                 first, self.home_dir[first] * travel, speed)
             result['first'] = (stalled, abs(moved))
@@ -619,10 +662,17 @@ class CoreXYHomeRefine:
                 pos[first] -= self.home_dir[first] * backoff
                 toolhead.manual_move(pos, speed)
             if self.safe_start_sidestep:
-                stalled, moved = self._feel(
-                    second, self.home_dir[second] * self.safe_start_sidestep,
-                    speed)
-                result['second'] = (stalled, abs(moved))
+                res = None
+                if result['touch'] is not None:
+                    res = self._touch_step(second, self.safe_start_sidestep,
+                                           speed)
+                if res is None:
+                    stalled, moved = self._feel(
+                        second,
+                        self.home_dir[second] * self.safe_start_sidestep,
+                        speed)
+                    res = (stalled, abs(moved))
+                result['second'] = res
             toolhead.dwell(.1)
         finally:
             if not self.printer.is_shutdown():
@@ -636,6 +686,10 @@ class CoreXYHomeRefine:
             for axis, res in ((first, result.get('first')),
                               (second, result.get('second')))
             if res is not None}
+        if result.get('touch') is not None:
+            self.last_safe_start['touch'] = {
+                'met': result['touch'][0],
+                'moved': round(result['touch'][1], 3)}
         logging.info("%s: safe start: %s", self.name, self.last_safe_start)
     # To the origin point, with a home that there is
     def _goto_origin(self):
