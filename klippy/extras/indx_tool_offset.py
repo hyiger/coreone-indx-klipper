@@ -487,7 +487,12 @@ class IndxToolOffset:
             limits = sorted([(axis_min[axis] - start[axis]) / unit[axis],
                              (axis_max[axis] - start[axis]) / unit[axis]])
             along = max(limits[0], min(limits[1], along))
-        return [start[axis] + unit[axis] * along for axis in range(2)], along
+        # (a point at a limit, worked out from its place on the line, may
+        # come out past it by a rounding error, and the move is refused)
+        pos = [max(axis_min[axis], min(axis_max[axis],
+                                       start[axis] + unit[axis] * along))
+               for axis in range(2)]
+        return pos, along
     # Z: probe the bed at the place of a step on the line.  Returns how
     # far along the line that was, and where the bed is there.
     def _probe_bed(self, step, steps, jitter, samples):

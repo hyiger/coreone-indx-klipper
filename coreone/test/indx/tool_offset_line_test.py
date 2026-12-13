@@ -89,9 +89,27 @@ def test_line():
         obj = make((15., 0.), (65., 50.), tight, seed)
         z = measure(obj, [0, 1, 2], 5.)
         check(max([abs(v) for v in z]) < 1e-9, "at the limits: %s" % (z,))
-        check(all([on_line(obj, p) and 20. - 1e-6 <= p[0] <= 60. + 1e-6
-                   and -1e-6 <= p[1] <= 40. + 1e-6 for p in obj.probed]),
+        check(all([on_line(obj, p) and 20. <= p[0] <= 60.
+                   and 0. <= p[1] <= 40. for p in obj.probed]),
               "probed off the line or out of reach: %s" % (obj.probed,))
+    # ... not by a rounding error either: a move past a limit is refused
+    obj = make((25., 5.), (79., -36.), wide, 0)
+    pos, along = obj._line_point(4, 4, 0.)
+    check(pos[1] == -34.5 and on_line(obj, pos),
+          "the end of a line that leaves the machine: %r" % (pos,))
+    for seed in range(200):
+        rnd = random.Random(seed)
+        limits = ((rnd.uniform(-5., 20.), rnd.uniform(-40., 0.), -5.),
+                  (rnd.uniform(60., 262.), rnd.uniform(40., 206.), 270.))
+        start = (rnd.uniform(25., 55.), rnd.uniform(5., 35.))
+        end = (rnd.uniform(-100., 400.), rnd.uniform(-100., 400.))
+        obj = make(start, end, limits, seed)
+        for step in range(5):
+            pos, along = obj._line_point(step, 4, rnd.choice((0., 5.)))
+            check(all([limits[0][a] <= pos[a] <= limits[1][a]
+                       for a in range(2)]) and on_line(obj, pos),
+                  "%r is off the line %s to %s or out of %s"
+                  % (pos, start, end, limits))
     # A nozzle that is longer is found as that
     obj = make((25., 5.), (65., 45.), wide, 1)
     real_probe = obj._probe
