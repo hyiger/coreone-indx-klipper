@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+# Where [indx_tool_offset] leaves the tool head when a measurement is over
+# (klippy/extras/indx_tool_offset.py)
+#
+# This file may be distributed under the terms of the GNU GPLv3 license.
+import os, sys
+
+TEST_DIR = os.path.dirname(os.path.abspath(__file__))
+REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
+sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
+from extras import indx_tool_offset as to
+
+def check(cond, what):
+    if not cond:
+        raise SystemExit("FAIL %s" % (what,))
+
+class CommandError(Exception):
+    pass
+
+AXIS_MIN, AXIS_MAX = (-1., -34.5, -5.), (262., 206.5, 270.)
+# The purge bin of the Core One: nothing goes through it
+BIN = ((253., 57.), (262., 187.))
+
+class FakeKinematics:
+    def get_status(self, eventtime):
+        return {'axis_minimum': AXIS_MIN, 'axis_maximum': AXIS_MAX}
+
+class FakeToolhead:
+    def __init__(self, pos, homed="xyz"):
+        self.pos = list(pos)
+        self.homed = homed
+        self.moves = []
+        self.fail_moves = False
+    def get_position(self):
+        return list(self.pos) + [0.]
+    def get_status(self, eventtime):
+        return {'homed_axes': self.homed}
+    def get_kinematics(self):
+        return FakeKinematics()
+    def manual_move(self, coord, speed):
+        if self.fail_moves:
+            raise CommandError("Move out of range")
+        start = list(self.pos)
+        for axis, value in enumerate(coord):
+            if value is not None:
+                self.pos[axis] = value
+        self.moves.append((start, list(self.pos)))
+
+class FakeReactor:
+    def monotonic(self):
+        return 0.
+
+class FakeGcode:
+    def __init__(self):
+        self.messages = []
+    def respond_info(self, msg, log=True):
+        self.messages.append(msg)
+
+class FakePrinter:
+    command_error = CommandError
+    def __init__(self):
+        self.shutdown = False
+    def is_shutdown(self):
+        return self.shutdown
+
+class FakeChanger:
+    safe_y_offset = 28.6
+    def __init__(self, toolhead):
+        self.toolhead = toolhead
+        self.docks = [(2.3, -29.2), (37., -28.5), None, (250.6, -28.9)]
+    def _homed_axes(self):
+        return self.toolhead.homed
+
+def make(pos, end_position=None, homed="xyz"):
+    obj = object.__new__(to.IndxToolOffset)
+    obj.printer = FakePrinter()
+    obj.reactor = FakeReactor()
+    obj.gcode = FakeGcode()
+    obj.name = "indx_tool_offset"
+    obj.toolhead = FakeToolhead(pos, homed)
+    obj.changer = FakeChanger(obj.toolhead)
+    obj.end_position = end_position
+    obj.sensor_z, obj.travel_z_height = -2.2, 10.
+    obj.speed, obj.z_speed = 100., 10.
+    return obj
+
+def through_bin(start, end):
+    # Does a straight move in X and Y touch the bin?
+    for i in range(201):
+        x = start[0] + (end[0] - start[0]) * i / 200.
+        y = start[1] + (end[1] - start[1]) * i / 200.
+        if BIN[0][0] <= x <= BIN[1][0] and BIN[0][1] <= y <= BIN[1][1]:
+            return True
+    return False
+
+def test_from_the_sensor():
+    # Above the sensor, in front of the bin: up, along X, then in Y
+    obj = make((256.7, 6.6, 1.8))
+    obj._park_head()
+    th = obj.toolhead
+    check(th.pos == [130.5, 86., 7.8], "the head ends at %s" % (th.pos,))
+    check(len(th.moves) == 3, "moves: %s" % (th.moves,))
+    up, along_x, in_y = th.moves
+    check(up[1][:2] == up[0][:2] and up[1][2] == 7.8, "first up: %s" % (up,))
+    check(along_x[1][1] == along_x[0][1] and along_x[1][0] == 130.5,
+          "then along X: %s" % (along_x,))
+    check(in_y[1][0] == in_y[0][0] and in_y[1][1] == 86.,
+          "then in Y: %s" % (in_y,))
+    check(not [m for m in th.moves if through_bin(m[0], m[1])],
+          "a move through the bin: %s" % (th.moves,))
+    # ... where the one straight move would have been fine here, but
+    # not from everywhere that a measurement ends
+    check(through_bin((256.7, 6.6), (256.7, 100.)),
+          "the test's own bin is not where a move in Y first would hit it")
+
+def test_places():
+    # From everywhere a measurement ends, to wherever it is told to go
+    starts = [(256.7, 6.6, 1.8), (25., 5., 3.), (65., 45., 3.),
+              (2.3, -0.6, 20.), (250.6, -0.3, 12.), (37., 0.1, 5.)]
+    for end in (None, (125., 100.), (20., 180.), (240., 30.)):
+        for start in starts:
+            obj = make(start, end)
+            obj._park_head()
+            th = obj.toolhead
+            want = list(end) if end is not None else [130.5, 86.]
+            check(th.pos[:2] == want, "from %s the head ends at %s, not %s"
+                  % (start, th.pos, want))
+            check(th.pos[2] >= 7.8 and th.pos[2] >= start[2],
+                  "from %s the head is at Z%.1f" % (start, th.pos[2]))
+            check(not [m for m in th.moves if through_bin(m[0], m[1])],
+                  "from %s to %s through the bin: %s" % (start, end, th.moves))
+            check(not obj.gcode.messages, "a message: %s" % (obj.gcode.messages,))
+    # A head that is high enough is not lowered
+    obj = make((256.7, 6.6, 40.))
+    obj._park_head()
+    check(obj.toolhead.pos[2] == 40. and len(obj.toolhead.moves) == 2,
+          "a head at Z40: %s" % (obj.toolhead.moves,))
+
+def test_not_moved():
+    # In a dock (a tool change that failed there): no move, and a word
+    obj = make((37., -20., 5.))
+    obj._park_head()
+    check(not obj.toolhead.moves, "a head in a dock was moved: %s"
+          % (obj.toolhead.moves,))
+    check(len(obj.gcode.messages) == 1 and "dock" in obj.gcode.messages[0],
+          "the message: %s" % (obj.gcode.messages,))
+    # Not homed, or shut down: nothing
+    for homed in ("", "xy", "z"):
+        obj = make((256.7, 6.6, 1.8), homed=homed)
+        obj._park_head()
+        check(not obj.toolhead.moves, "moved with %r homed" % (homed,))
+    obj = make((256.7, 6.6, 1.8))
+    obj.printer.shutdown = True
+    obj._park_head()
+    check(not obj.toolhead.moves, "moved after a shutdown")
+
+def test_after_error():
+    # After a failure the head is moved away as well, and a move that
+    # fails then does not take the place of what went wrong
+    obj = make((256.7, 6.6, 1.8))
+    obj._park_head_after_error()
+    check(obj.toolhead.pos[:2] == [130.5, 86.], "after an error: %s"
+          % (obj.toolhead.pos,))
+    obj = make((256.7, 6.6, 1.8))
+    obj.toolhead.fail_moves = True
+    obj._park_head_after_error()
+    try:
+        obj._park_head()
+        check(False, "a move that fails is not reported")
+    except CommandError:
+        pass
+
+def main():
+    for name, func in sorted(globals().items()):
+        if name.startswith("test_"):
+            func()
+            print("ok   %s" % (name,))
+    print("PASSED")
+
+if __name__ == '__main__':
+    main()

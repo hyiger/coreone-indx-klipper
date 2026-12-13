@@ -27,6 +27,8 @@ TEMP_RESIDENCY_TIME = 5.
 COOLDOWN_TIMEOUT = 600.
 # How often the top of the sensor is probed again until two probes agree
 TOP_RETRIES = 3
+# A tool head this far behind the line in front of the docks is in one
+DOCK_FRONT_MARGIN = 1.
 # Samples after the end of a sweep (the signal is late)
 CAPTURE_TAIL = 0.15
 
@@ -68,6 +70,13 @@ class IndxToolOffset:
                                                above=0.)
         self.safe_z_height = config.getfloat(
             'safe_z_height', 4., above=0., maxval=self.travel_z_height)
+        # Where the head is left when a measurement is over (the middle
+        # of the travel in X and Y if it is not given).  Not above the
+        # sensor: that is in front of what stands beside the bed, the
+        # motors switch off there after a while, and a home from there
+        # goes straight back into it.
+        self.end_position = config.getfloatlist('end_position', None,
+                                                count=2)
         # Sweeps
         self.sensing_z = config.getfloat('sensing_z', 0.2, above=0.)
         self.sweep_sizes = (config.getfloat('sweep_x', 6., above=1.),
@@ -733,6 +742,7 @@ class IndxToolOffset:
                     changer.set_tool_offset(tool, state['previous'][tool],
                                             save=False)
                 self._raise_z()
+                self._park_head_after_error()
             raise
         finally:
             self.running = False
@@ -744,6 +754,7 @@ class IndxToolOffset:
         if state['closing'] is not None:
             self.last_result['closing'] = list(state['closing'])
         changer._change_tool(original_tool, xy_return=False)
+        self._park_head()
         lines = ["Tool offsets:"]
         for tool in tools:
             lines.append("tool %d: %.3f, %.3f, %.3f"
@@ -760,6 +771,44 @@ class IndxToolOffset:
                 self._move(z=z)
             except self.printer.command_error:
                 logging.exception("%s: unable to raise Z", self.name)
+    # Leave the head where a home may start (see end_position): up,
+    # then along X at the Y that it has - the line in front of the docks
+    # and the sensor is free - and only then in Y, not across what
+    # stands beside the bed.
+    def _park_head(self):
+        if self.printer.is_shutdown():
+            return
+        changer = self.changer
+        homed_axes = changer._homed_axes()
+        if [a for a in "xyz" if a not in homed_axes]:
+            return
+        pos = self.toolhead.get_position()
+        fronts = [dock[1] + changer.safe_y_offset
+                  for dock in changer.docks if dock is not None]
+        if fronts and pos[1] < min(fronts) - DOCK_FRONT_MARGIN:
+            # (a tool change that failed in a dock: only the tool
+            # changer knows the way out)
+            self.gcode.respond_info(
+                "The tool head is in a dock (Y%.1f) and stays there. Do"
+                " not home from here." % (pos[1],))
+            return
+        axis_min, axis_max = self._axis_limits()
+        end = self.end_position
+        if end is None:
+            end = [(axis_min[axis] + axis_max[axis]) / 2.
+                   for axis in range(2)]
+        travel_z = min(axis_max[2], self.sensor_z + self.travel_z_height)
+        if pos[2] < travel_z:
+            self._move(z=travel_z)
+        self._move(x=end[0])
+        self._move(y=end[1])
+    # ... after a failure: what went wrong is what is reported
+    def _park_head_after_error(self):
+        try:
+            self._park_head()
+        except self.printer.command_error:
+            logging.exception("%s: unable to move the tool head away",
+                              self.name)
     def _parse_tools(self, gcmd):
         changer = self.changer
         text = gcmd.get('TOOLS', None)
@@ -809,7 +858,7 @@ class IndxToolOffset:
         self._calibrate(self._parse_tools(gcmd), self.measure_z, jitter,
                         samples)
     cmd_INDX_TOOL_OFFSET_MEASURE_help = (
-        "Report where the nozzle in the INDX head is (changes nothing)")
+        "Report where the nozzle in the INDX head is (changes no offset)")
     def cmd_INDX_TOOL_OFFSET_MEASURE(self, gcmd):
         changer = self.changer
         if self.running:
@@ -849,8 +898,12 @@ class IndxToolOffset:
                 if repeat > 1:
                     gcmd.respond_info("measurement %d of %d: x=%.3f y=%.3f"
                                       % ((i + 1, repeat) + samples[-1]))
+        except self.printer.command_error:
+            self._park_head_after_error()
+            raise
         finally:
             self.running = False
+        self._park_head()
         mean = [sum([s[axis] for s in samples]) / repeat for axis in range(2)]
         offset = changer.applied_offset
         msg = ("The nozzle is at x=%.3f y=%.3f relative to the tool head (its"
