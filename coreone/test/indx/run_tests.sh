@@ -62,6 +62,7 @@ echo "=== heater self-test unit test"
 
 echo "=== auto retract heat wait unit test"
 "$PYTHON" "$TEST_DIR/auto_retract_heat_test.py"
+"$PYTHON" "$TEST_DIR/bed_mesh_pause_test.py"
 
 echo "=== aux answer unit test"
 "$PYTHON" "$TEST_DIR/aux_answer_test.py"
