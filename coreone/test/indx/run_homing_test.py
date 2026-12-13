@@ -28,6 +28,9 @@ TEST_DOCK = 3
 
 # Where the head goes to measure, from both stops
 ORIGIN_OFFSET = 8.
+# The acceleration of a home: the max_accel of sim_toolchanger.cfg, so
+# that the homes of the other tests are what they were
+HOME_ACCEL = 4000.
 # How much further out one motor finds the low stop of X and the high
 # stop of Y than two do, in the test of that (on a first printer: 1mm
 # further and 2mm nearer, of 5mm).  Nearer than this and the point of
@@ -48,17 +51,24 @@ origin_offset: %.0f
 retract_dist: 15
 settle_time: 0.1
 speed: 100
+accel: %.0f
 max_error: 3
 max_stop_offset: 5
 measure_start_gcode:
     SET_PIN PIN=measuring VALUE=1
+    SET_GCODE_VARIABLE MACRO=_HOME_ACCEL VARIABLE=seen VALUE={printer.toolhead.max_accel}
 measure_end_gcode:
     SET_PIN PIN=measuring VALUE=0
+
+# (the acceleration that the measurements of a home ran at)
+[gcode_macro _HOME_ACCEL]
+variable_seen: 0
+gcode:
 
 # (gpio_sim.c knows the line)
 [output_pin measuring]
 pin: gpio40
-""" % (ORIGIN_OFFSET,)
+""" % (ORIGIN_OFFSET, HOME_ACCEL)
 
 # What G28 does to X and Y in sim_toolchanger.cfg, and here
 PLAIN_HOME = """    G90
@@ -542,12 +552,49 @@ class Tests(run_toolchanger_test.Tests):
         self.home()
         self.check_reference("after a home that was refused")
         self.check_clean()
+    # A home runs at the acceleration of its option, whatever the print
+    # has left, and gives back what it found
+    def test_home_accel(self):
+        api, machine = self.session.api, self.machine
+        def accel():
+            return api.query("toolhead")['max_accel']
+        was = accel()
+        try:
+            for limit, expected in ((2. * HOME_ACCEL, HOME_ACCEL),
+                                    (.5 * HOME_ACCEL, .5 * HOME_ACCEL)):
+                self.move_away()
+                api.gcode_ok("SET_GCODE_VARIABLE MACRO=_HOME_ACCEL"
+                             " VARIABLE=seen VALUE=0")
+                api.gcode_ok("SET_VELOCITY_LIMIT ACCEL=%.0f" % (limit,))
+                self.home()
+                seen = api.query("gcode_macro _HOME_ACCEL")['seen']
+                check(abs(seen - expected) < 1.,
+                      "with %.0f the home ran at %.0f and not at %.0f"
+                      % (limit, seen, expected))
+                check(abs(accel() - limit) < 1.,
+                      "the home left %.0f where it found %.0f"
+                      % (accel(), limit))
+            # ... also when it ends with an error
+            api.gcode_ok("SET_VELOCITY_LIMIT ACCEL=%.0f" % (2. * HOME_ACCEL,))
+            machine.set_stall_stuck(True)
+            try:
+                self.gcode_error("COREXY_HOME", "reads as met while the head"
+                                 " stands still")
+            finally:
+                machine.set_stall_stuck(False)
+            check(abs(accel() - 2. * HOME_ACCEL) < 1.,
+                  "a home that was refused left %.0f" % (accel(),))
+        finally:
+            api.gcode_ok("SET_VELOCITY_LIMIT ACCEL=%.0f" % (was,))
+        self.home()
+        self.check_reference("after homes at other accelerations")
+        self.check_clean()
     def get_tests(self):
         return [self.test_startup, self.test_measure, self.test_calibrate,
                 self.test_precision, self.test_skipped_cycles,
                 self.test_failures, self.test_home_slide, self.test_dock,
                 self.test_single_motor_stops, self.test_safe_start,
-                self.test_stuck_stops]
+                self.test_stuck_stops, self.test_home_accel]
     def get_setup_tests(self):
         return [self.test_startup, self.test_calibrate]
 
