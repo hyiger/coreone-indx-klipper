@@ -60,6 +60,9 @@ echo "=== tool mapping unit test"
 echo "=== heater self-test unit test"
 "$PYTHON" "$TEST_DIR/heater_selftest_test.py"
 
+echo "=== auto retract heat wait unit test"
+"$PYTHON" "$TEST_DIR/auto_retract_heat_test.py"
+
 echo "=== aux answer unit test"
 "$PYTHON" "$TEST_DIR/aux_answer_test.py"
 

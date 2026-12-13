@@ -1658,6 +1658,14 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   switched off first (`stepper_off_for_probing` of `[load_cell_probe]`), as Prusa's firmware
   does - on the printer a sample had 20.6 g of noise with it on and 6.6 g with it off, which
   is the difference between a probe that ends on noise and one that does not. — 2026-12-12
+- **INDX auto retract: a heat wait that fails puts the heater target back (host-side, no
+  reflash).** `INDX_AUTO_RETRACT` / `M1705` and `INDX_RETRACT_FOR_PROBING` set the filament's
+  temperature and waited for it before the part of the code that puts the old target back: a
+  nozzle that did not get there kept the higher target after the command had failed. Now the
+  old target is put back in that case too (a heater that was turned off meanwhile stays off).
+  New `auto_retract_heat_test.py`. Also: the screen test's stand-in for the tool changer has
+  the `finish_lock` that its status reads since the lock is reported as pending - without it
+  `run_tests.sh` stopped at that test. — 2026-12-12
 - **INDX: filament in the simulated machine (tests only).** `machine_sim.py` has filament in a
   nozzle: it flows only from a hot one, what comes out is in the waste bin, on the print or
   spilled, a hot nozzle oozes unless the filament is pulled back, a blob stays on the nozzle

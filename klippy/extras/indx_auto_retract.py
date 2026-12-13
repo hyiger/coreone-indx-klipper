@@ -280,7 +280,13 @@ class IndxAutoRetract:
             temp = float(filament['nozzle'])
         temp = max(temp, target)
         self._set_temp(temp)
-        self._wait_temp(temp)
+        try:
+            self._wait_temp(temp)
+        except Exception:
+            # (the callers put the target back only for what follows a
+            # wait that came to its end)
+            self._restore_temp(target)
+            raise
         return target
 
     def _restore_temp(self, target):
