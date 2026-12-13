@@ -41,7 +41,7 @@ All of it runs in simulation. "On the printer" is the first printer, as of 2026-
 | Accelerometer | `[indx_accelerometer]`: the accelerometer of the head, for `[resonance_tester]` and the `ACCELEROMETER_*` commands — see [Accelerometer](#accelerometer) | no |
 | Heater self-test | `[indx_heater_selftest]`: `INDX_HEATER_SELFTEST` heats the nozzle and the bed and says whether they behave — see [Heater self-test](#heater-self-test) | no |
 | Telemetry | Bus statistics and tool change times in the status, and a collector with a Grafana dashboard that runs next to Klipper — see [Telemetry](#telemetry) | no |
-| Fans and lights of the printer | `[stock_extension]`: the cooling fans of the chamber, the filtration fan, the white lights and the RGBW strip as pins of other sections, on an extension board with its stock firmware — see [Head power](#head-power) | yes (the RGBW strip was not seen) |
+| Fans and lights of the printer | `[stock_extension]`: the cooling fans of the chamber, the filtration fan, the white lights and the RGBW strip as pins of other sections, on an extension board with its stock firmware — see [Head power](#head-power) | yes |
 | Head LEDs | `SET_INDX_HEAD_LED` | yes |
 | Faults | Thermal faults shut Klipper down and lock the heater out until acknowledged | none has come up |
 
@@ -264,8 +264,8 @@ firmware (`src/puppy/xbuddy_extension`, `src/feature/xbuddy_extension`):
 On the first printer (2026-12-13, the head polled all the while, no request to the head
 lost) it is as the sources say: `fan2` runs two fans at once (about 4950 rpm at 0.5 and
 8600 rpm at 1, and off at 0), `fan3` a third one (1925 rpm at 0.5, 3370 rpm at 1), `fan1`
-moves nothing, and `white_led` lights the chamber. The RGBW strip took its values; it is not
-in the picture of the camera, so whether it lit was not seen.
+moves nothing, `white_led` lights the chamber, and the RGBW strip at the front showed red,
+green, blue, white, yellow, cyan and magenta as they were set.
 
 While klippy connects, the section does what Prusa's firmware does at its start: it asks the
 board's bootloader (bus address `0x11`) to start the firmware that is on the board, waits for

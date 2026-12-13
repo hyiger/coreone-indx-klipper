@@ -1892,7 +1892,8 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `run_stock_extension_test.py` has `test_output_pins` (fans, leds, a fan that follows the
   thermistor of the board, a board that refuses, a restart, no head, an output set twice). On
   the first printer the same day: `fan2` runs two fans (8600 rpm), `fan3` a third (3370 rpm),
-  `fan1` nothing; the white led lights the chamber; no request to the head was lost. That is
+  `fan1` nothing; the white led lights the chamber and the RGBW strip shows the colours it is
+  set to; no request to the head was lost. That is
   what the sources of the board's firmware say: the two cooling fans of the chamber share a
   pwm signal that the board sets from `fan1` and then from `fan2`, and `fan3` is the
   filtration fan. — 2026-12-13
