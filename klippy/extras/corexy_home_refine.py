@@ -129,6 +129,7 @@ class CoreXYHomeRefine:
             'safe_start_touch_speed', 20., above=0.)
         self.safe_starts = 0
         self.last_safe_start = None
+        self.check_stops = config.getboolean('check_stops', True)
         # The measurements
         self.origin_offset = config.getfloat('origin_offset', 5., above=0.)
         self.measure_speed = config.getfloat('measure_speed', None, above=0.)
@@ -505,8 +506,34 @@ class CoreXYHomeRefine:
     # axis moves the first one, so that one homes again after it (and
     # only once before it: that home just gets the head to where the
     # second axis is free to home).
+    # A stop that reads as met while the head stands still ends every
+    # homing move where it starts.  A home is then no home - and the
+    # moves between its parts, and those of the homes that a failed
+    # measurement asks for, take the head a step further from where it
+    # was each time, at the full current of the motors, until something
+    # is in the way.  (On a first printer the stall outputs of the
+    # drivers read as met until a setting of them was made, a second
+    # after the start of klippy; a home that was asked for in that
+    # second, and kept the setting from being made, put the head into
+    # the docks.)
+    def _check_stops(self):
+        if not self.check_stops:
+            return
+        print_time = self.toolhead.get_last_move_time()
+        for rail in self.rails:
+            for mcu_endstop, name in rail.get_endstops():
+                if mcu_endstop.query_endstop(print_time):
+                    raise self.printer.command_error(
+                        "%s: the stop of %s reads as met while the head"
+                        " stands still, so a home would end where it"
+                        " starts. Nothing was moved. (A stall output of a"
+                        " driver that is not set up yet, or not connected:"
+                        " see QUERY_ENDSTOPS. Right after a start of"
+                        " Klipper it may be a matter of a moment.)"
+                        % (self.name, name))
     def _home_coarse(self, safe_start=False, feel=False):
         toolhead = self.toolhead
+        self._check_stops()
         self.refined = self.unstable = False
         self.grid = None
         stepper_enable = self.printer.lookup_object('stepper_enable')

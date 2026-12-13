@@ -750,6 +750,8 @@ micro-controller.
 #                           # a stop (looked for by the calibration)
 #measure_retries: 10
 #retries: 6
+#check_stops: True          # refuse a home while a stop reads as met with the
+#                           # head at rest (see "A start from anywhere")
 #measure_start_gcode:       # run before and after the measurements, for
 #measure_end_gcode:         # motor currents and stall sensitivity
 #calibrated_origin: a, b    # written by SAVE_CONFIG after a calibration
@@ -828,6 +830,19 @@ way back at homing speed before every home. Nothing on a Core One with INDX is k
 it: at the back right, where Prusa's dock calibration steps aside "to avoid hardware collision
 with motor during homing", an empty head of the first printer ran to the stop like anywhere
 else.
+
+**A stop that reads as met while the head stands still** makes every homing move end where it
+starts. The home is then no home, and the moves between its parts - and those of the homes
+that a failed measurement asks for - walk the head a step further each time, at the full
+current of the motors, until something is in the way. `COREXY_HOME` looks at both stops before
+it moves anything and refuses to home if one reads as met (`check_stops`, on by default; a
+printer whose stops read as met at rest for a good reason turns it off). On a Core One the
+stall outputs of the X and Y drivers read as met until they are set to push and pull: with
+`driver_DIAG1_PUSHPULL: 1` in `[tmc2130 stepper_x]` and `[tmc2130 stepper_y]` they are from
+the start. (A `SET_TMC_FIELD ... FIELD=diag1_pushpull` in a `[delayed_gcode]` sets them a
+second after the start of Klipper, and not at all while a command runs. On the first printer
+a home that was asked for within that second, on 2026-12-13, took the head from the middle of
+the bed into the docks in four tries, 40 mm forward and 35 mm to the right each.)
 
 `printer.corexy_home_refine` has `safe_starts` and `last_safe_start`: `touch` (whether
 something was met, and after how many mm) and, with the feeling, `x` and `y` (whether a motor
@@ -2432,7 +2447,9 @@ run this much, cold and without filament:
   `rotation_distance: 8` for Z, where a positive move takes the bed down).
 - **Homing X and Y against the frame**, with two things that the config has to see to. The
   stall outputs of the drivers are open drain and read as triggered until `diag1_pushpull` is
-  set (`SET_TMC_FIELD` after start-up). And the drivers run on a 16MHz clock where Klipper's
+  set (`driver_DIAG1_PUSHPULL: 1` in the sections of the two drivers; it was a `SET_TMC_FIELD`
+  after start-up at first, which leaves a second in which a home goes wrong - see
+  [A start from anywhere](#a-start-from-anywhere)). And the drivers run on a 16MHz clock where Klipper's
   `tmc2130.py` reckons with 13.2MHz: `coolstep_threshold` and every other speed of the driver
   are off by 21% unless they are corrected by hand. With stall detection that works above
   about 40mm/s and a homing speed of 50mm/s, homes that start in the middle of the bed repeat

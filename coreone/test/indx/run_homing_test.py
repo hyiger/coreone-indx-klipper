@@ -504,11 +504,44 @@ class Tests(run_toolchanger_test.Tests):
               "a home felt its way without being asked to")
         self.check_reference("after the safe starts")
         self.check_clean()
+    # Stall outputs that read as met while the head stands still (those
+    # of drivers that are not set up yet): a home is refused, and
+    # nothing moves.  Without the check every homing move ends where it
+    # starts, and the moves in between walk the head away.
+    def test_stuck_stops(self):
+        api, machine = self.session.api, self.machine
+        api.gcode_ok("G1 X120 Y100 F18000")
+        api.gcode_ok("M400")
+        before = self.settled(machine.position)
+        status = self.refine()
+        machine.set_stall_stuck(True)
+        try:
+            self.gcode_error("COREXY_HOME", "reads as met while the head"
+                             " stands still")
+            self.gcode_error("COREXY_HOME SAFE_START=1 FEEL=1",
+                             "reads as met while the head stands still")
+            api.gcode_ok("M84")
+            self.gcode_error("G28 X Y", "Nothing was moved")
+        finally:
+            machine.set_stall_stuck(False)
+        after = self.settled(machine.position)
+        check(run_toolchanger_test.near(before, after, STEP_TOLERANCE),
+              "the head moved from %.3f, %.3f to %.3f, %.3f"
+              % (before + after))
+        now = self.refine()
+        check(now['homes'] == status['homes']
+              and now['failures'] == status['failures']
+              and now['safe_starts'] == status['safe_starts'],
+              "a home that was refused counted: %s" % (now,))
+        self.home()
+        self.check_reference("after a home that was refused")
+        self.check_clean()
     def get_tests(self):
         return [self.test_startup, self.test_measure, self.test_calibrate,
                 self.test_precision, self.test_skipped_cycles,
                 self.test_failures, self.test_home_slide, self.test_dock,
-                self.test_single_motor_stops, self.test_safe_start]
+                self.test_single_motor_stops, self.test_safe_start,
+                self.test_stuck_stops]
     def get_setup_tests(self):
         return [self.test_startup, self.test_calibrate]
 

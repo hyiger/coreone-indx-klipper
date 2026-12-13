@@ -39,7 +39,8 @@ CLOCK_TRACE_SIZE = 256
 BLOCK_COUNT = CLOCK_TRACE + 3 * CLOCK_TRACE_SIZE
 BLOCKS = BLOCK_COUNT + 1
 MAX_BLOCKS = 4
-STATE_SIZE = (BLOCKS + 4 * MAX_BLOCKS) * 4
+STALL_STUCK = BLOCKS + 4 * MAX_BLOCKS
+STATE_SIZE = (STALL_STUCK + 1) * 4
 # What was known at a look at the clock (as in gpio_sim.c)
 CLOCK_TRACE_KINDS = {1: "after its timer was due", 2: "before its timer",
                      3: "no timer set, no sleep", 4: "no timer set, slept"}
@@ -610,6 +611,10 @@ class MachineSim:
     def _violation(self, msg):
         x, y = self.position()
         self.violations.append("%s (head at %.2f, %.2f)" % (msg, x, y))
+    # Stall lines that are high whatever the motors do: the outputs of
+    # drivers that are not set up
+    def set_stall_stuck(self, enable):
+        self.mem[STALL_STUCK] = int(enable)
     # The walls of the waste bin as stops of the head: without this a
     # nozzle goes through them (and the load cell and the list of
     # violations say so), with it the motors are held up as by the

@@ -1765,7 +1765,18 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   **While that last test was set up the nozzle was driven into the bin by a plain move
   through the line of the front wall, and met it** (the owner heard it): not a move of this
   change, and the reason for the rule that a place by the bin is reached by a guarded move.
-  — 2026-12-13
+  **A home is refused while a stop reads as met with the head at rest** (`check_stops`, on
+  by default): every homing move would end where it starts, and the moves between the parts
+  of a home, and of the homes that a failed measurement repeats, walk the head away at full
+  current. It happened on the first printer the same day: the stall outputs of the X and Y
+  drivers are open drain and read as met until `diag1_pushpull` is set, which a
+  `[delayed_gcode]` of the configuration did a second after the start of klippy; a home
+  that a test script asked for within that second (and that kept the delayed g-code from
+  running) took the head from the middle of the bed into the docks between tools 6 and 7 in
+  four tries, and the owner reset the printer. `tmc2130.py` takes `driver_DIAG1_PUSHPULL`
+  and `driver_DIAG0_INT_PUSHPULL` now, so the outputs are set with the driver.
+  `gpio_sim.c` has stall lines that are stuck high (`set_stall_stuck`), and
+  `run_homing_test.py` `test_stuck_stops`: a home is refused and nothing moves. — 2026-12-13
 - **INDX tool offsets: the jitter of the Z probes stays on the line (host-side, no reflash).**
   With `JITTER` (or `G427 R`) each probe of the bed was moved at random along X and along Y,
   and the nozzles were compared by X alone on the line that the first one had probed: on a bed

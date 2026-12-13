@@ -139,6 +139,9 @@ struct sim_state {
     // does not get into x2_min..x2_max, y2_min..y2_max of a block
     int32_t block_count;
     int32_t block[MAX_BLOCKS][4];
+    // Not zero: the stall lines are high whatever the motors do (stall
+    // outputs that are not set up)
+    int32_t stall_stuck;
 };
 
 static struct sim_state *state;
@@ -432,9 +435,11 @@ static int
 get_line(int line)
 {
     if (line == LINE_A_STALL)
-        return state->stall_a && motor_turns(0) && !stall_blind;
+        return state->stall_stuck
+            || (state->stall_a && motor_turns(0) && !stall_blind);
     if (line == LINE_B_STALL)
-        return state->stall_b && motor_turns(1) && !stall_blind;
+        return state->stall_stuck
+            || (state->stall_b && motor_turns(1) && !stall_blind);
     return state->in_level[line];
 }
 
