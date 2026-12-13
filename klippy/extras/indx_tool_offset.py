@@ -25,6 +25,8 @@ TEMP_TOLERANCE = 3.
 TEMP_WINDOW = 1.
 TEMP_RESIDENCY_TIME = 5.
 COOLDOWN_TIMEOUT = 600.
+# How often the top of the sensor is probed again until two probes agree
+TOP_RETRIES = 3
 # Samples after the end of a sweep (the signal is late)
 CAPTURE_TAIL = 0.15
 
@@ -105,6 +107,16 @@ class IndxToolOffset:
         # inductive tool alignment of Bondtech's INDX Suite measures its
         # reference tool again the same way, and holds back a result
         # whose reference moved by more than 0.10mm)
+        # A nozzle that was just picked: its lock is made tight before
+        # it is measured (a print does that with its first extrusion),
+        # and the load cell is given this long to come to rest
+        self.pick_settle_time = config.getfloat('pick_settle_time', 2.,
+                                                minval=0.)
+        # The top of the sensor is where it was before, or it is probed
+        # again (a probe can end in the air: the load cell of the head
+        # drifts by hundreds of grams in the minute after a pickup)
+        self.sensor_top_tolerance = config.getfloat('sensor_top_tolerance',
+                                                    0.2, above=0.)
         self.closing_check = config.getboolean('closing_check', True)
         self.max_closing_error = config.getfloat('max_closing_error', 0.1,
                                                  above=0.)
@@ -116,6 +128,7 @@ class IndxToolOffset:
         self.dump_dir = None
         self.sweep_count = 0
         self.last_result = {}
+        self.last_top_z = None
         self.running = False
         printer.register_event_handler("klippy:connect", self._handle_connect)
         for cmd in ["INDX_TOOL_OFFSET_CALIBRATE", "INDX_TOOL_OFFSET_MEASURE"]:
@@ -364,6 +377,43 @@ class IndxToolOffset:
     # Where is the nozzle that is in the head? Returns its (x, y)
     # relative to the tool head, the sensor being where it is thought
     # to be.
+    # The top of the sensor under the nozzle. A result that is not
+    # where the top was the last time is probed again, and counts once
+    # two probes in a row agree.
+    def _probe_top(self, safe_z):
+        tops = []
+        for attempt in range(1 + TOP_RETRIES):
+            try:
+                top_z = self._probe()
+            except self.printer.command_error:
+                if not self.printer.is_shutdown():
+                    self._move(z=safe_z)
+                raise
+            known = tops[-1:]
+            if self.last_top_z is not None:
+                known.append(self.last_top_z)
+            if [k for k in known
+                if abs(top_z - k) <= self.sensor_top_tolerance]:
+                self.last_top_z = top_z
+                return top_z
+            if known:
+                self.gcode.respond_info(
+                    "The top of the tool offset sensor was probed at z=%.3f,"
+                    " not at %.3f as before. Probing it again."
+                    % (top_z, known[-1]))
+            tops.append(top_z)
+            self._move(z=safe_z)
+        raise self._error(
+            "The top of the tool offset sensor was probed at %s: no two"
+            " probes agree (sensor_top_tolerance: %.2fmm)"
+            % (", ".join(["%.3f" % (t,) for t in tops]),
+               self.sensor_top_tolerance))
+    # A nozzle that was just picked, made ready to be measured (after it
+    # was heated, if it is: filament that is cold in the nozzle holds
+    # the motor back)
+    def _settle_picked(self):
+        if self.changer.tighten_lock() and self.pick_settle_time:
+            self.toolhead.dwell(self.pick_settle_time)
     def _measure_xy(self, seed=(0., 0.)):
         toolhead = self.toolhead
         heater = self.changer.heater
@@ -386,12 +436,7 @@ class IndxToolOffset:
             self._move(z=travel_z)
         self._move(x=coil[0], y=coil[1] + self.probe_y_shift)
         self._move(z=safe_z)
-        try:
-            top_z = self._probe()
-        except self.printer.command_error:
-            if not self.printer.is_shutdown():
-                self._move(z=safe_z)
-            raise
+        top_z = self._probe_top(safe_z)
         self._move(z=top_z + self.sensing_z)
         scan, delta = tool_offset_sweep.plan_scan(
             self._sweep, coil, self.sweep_sizes, axis_min, axis_max,
@@ -445,6 +490,7 @@ class IndxToolOffset:
         return pos[0], z
     def _measure_tool(self, tool, step, state):
         self._reach_probing_temp()
+        self._settle_picked()
         z = None
         if state['measure_z']:
             steps, jitter = len(state['tools']), state['jitter']
@@ -530,6 +576,7 @@ class IndxToolOffset:
         tool = state['tools'][0]
         def measure():
             self._reach_probing_temp()
+            self._settle_picked()
             return self._measure_xy(state['previous'][tool][:2])
         # (not cleaned a second time: plastic on a nozzle is nothing to
         # the coil, and its Z is not measured again)
@@ -776,6 +823,9 @@ class IndxToolOffset:
                 if repick and i:
                     changer._change_tool(None, xy_return=False)
                     changer._change_tool(tool, xy_return=False)
+                # (every sample with the lock tight, the first one too:
+                # a nozzle may have been picked just before the command)
+                self._settle_picked()
                 samples.append(self._measure_xy())
                 if repeat > 1:
                     gcmd.respond_info("measurement %d of %d: x=%.3f y=%.3f"

@@ -1153,6 +1153,28 @@ For each tool, one after the other:
    firmware.
 5. The heaters get their targets back, the head rises to `safe_z_height`.
 
+Two things guard the measurement of a nozzle that was just picked. On the first printer the
+load cell of the head read 400 g more five minutes after a pickup than right after it, and the
+tightening of the lock (which a print does with its first extrusion, or `INDX_FINISH_LOCK`) put
+another 1.8 kg on it that took a minute to come to rest; a probe that started seconds after a
+pickup ended in the air, 3.8 mm above the sensor.
+
+- The lock of a nozzle that was picked for a measurement is made tight before it is measured
+  (after the nozzle was heated, if it is), followed by `pick_settle_time`. A nozzle whose lock
+  is not tight yet is not held as it is in a print.
+- The probe of the sensor's top is compared with the last one: more than
+  `sensor_top_tolerance` away, and it is made again, until two probes agree (four at most).
+
+A third thing is done for every probe with the load cell of the head, here and anywhere else:
+the motor of the extruder is switched off first (`stepper_off_for_probing: extruder` of
+`[load_cell_probe]`; empty for none). It sits by the load cell, a tool change leaves it
+energised, and with it a sample has 20 g of noise where it has 7 g without. Prusa's firmware
+does the same before its probes, and its start g-code before the mesh (`M84 E`).
+
+Neither replaces a load cell probe that ignores drift: see `drift_filter_cutoff_frequency` of
+`[load_cell_probe]`, which is what Prusa's firmware does for its probes (a band of 2.4 to 19 Hz
+and a threshold of 40 to 50 g, where the 125 g of its unfiltered mode are for its self-test).
+
 Then the results are judged together:
 
 - Nozzles that are more than `max_xy_spread` apart in X or Y (or `max_z_spread` in Z) are not
@@ -1314,6 +1336,8 @@ xBuddy needs the firmware of this revision; **simulated and emulated only**):
 #sensor_position_error: 3.0
 #tool_retries: 1            # measure a tool again that could not be measured
 #pass_retries: 1            # measure all tools again if they do not agree
+#pick_settle_time: 2        # rest after the lock of a nozzle that was just picked is made tight
+#sensor_top_tolerance: 0.2  # a probe of the sensor's top further than this from the last is made again
 #closing_check: True        # INDX_TOOL_OFFSET_CALIBRATE: the first tool once more at the end
 #max_closing_error: 0.1     # how far that may be from its first measurement
 #speed: 100
@@ -1342,7 +1366,9 @@ be able to go a little below zero for the probe on the sensor (`position_min` of
 - `G427 [R<mm>] [P<n>]` — the same under the name of Prusa's firmware (`R`: jitter, `P`: probes
   per point).
 - `INDX_TOOL_OFFSET_MEASURE [REPEAT=<n>] [REPICK=0|1] [DUMP=1]` — steps 3 to 5 for the nozzle in
-  the head, as it is: reports where the nozzle is relative to the tool head and changes nothing.
+  the head, as it is: reports where the nozzle is relative to the tool head and changes nothing
+  (but for the lock of a nozzle that was just picked, which is made tight first, as a print
+  has it).
   With good offsets it reports the offset of the tool. `REPEAT=<n>` measures that often and
   reports the mean, how far the measurements are apart and their standard deviation (`samples`,
   `spread` and `deviation` in `last_result`): how well the sensor and the motion repeat with

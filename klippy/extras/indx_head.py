@@ -265,6 +265,14 @@ class IndxLoadCell:
         self.measured_rate = 0.
         self.max_sample_gap = 1.5e6 / LOADCELL_SAMPLE_RATE
         self.unpack_from = struct.Struct("<Ii").unpack_from
+        # The motor of the extruder sits by the load cell.  While it is
+        # energised - and a tool change leaves it so - a sample has three
+        # times the noise (20 g to 7 g on the first printer), so it is
+        # switched off before a probing move.  Prusa's firmware does the
+        # same: "Disable E steppers to reduce noise on loadcell"
+        # (G425.cpp), disable_e_steppers() in probe.cpp.
+        self.quiet_stepper = config.get('stepper_off_for_probing',
+                                        "extruder").strip()
         self.bulk_queue = bulk_sensor.BulkDataQueue(self.mcu, oid=head.oid)
         self.batch_bulk = bulk_sensor.BatchBulkHelper(
             printer, self._process_batch, self._start_measurements,
@@ -291,6 +299,16 @@ class IndxLoadCell:
             raise self.printer.command_error(
                 "There is no nozzle in the INDX head: nothing to probe the"
                 " bed with. Pick a tool first.")
+        self._quiet_motor()
+    # ... and it is to hear as little else as can be (see quiet_stepper)
+    def _quiet_motor(self):
+        if not self.quiet_stepper:
+            return
+        stepper_enable = self.printer.lookup_object('stepper_enable', None)
+        if (stepper_enable is None
+            or self.quiet_stepper not in stepper_enable.get_steppers()):
+            return
+        stepper_enable.set_motors_enable([self.quiet_stepper], False)
     def get_samples_per_second(self):
         return LOADCELL_SAMPLE_RATE
     def get_range(self):
