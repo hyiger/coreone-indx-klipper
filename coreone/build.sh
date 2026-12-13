@@ -31,7 +31,11 @@ case "$VARIANT" in
   *) echo "unknown variant '$VARIANT' (use: noboot | coexist | katapult)"; exit 1 ;;
 esac
 [ -f "$CFG" ] || { echo "missing config $CFG"; exit 1; }
-[ -d "$KLIPPER_DIR/.git" ] || { echo "KLIPPER_DIR=$KLIPPER_DIR is not a git checkout"; exit 1; }
+# KLIPPER_DIR has to be the root of a git checkout (the version in the image
+# comes from git).  A linked worktree is one: its .git is a file.
+TOP="$(git -C "$KLIPPER_DIR" rev-parse --show-toplevel 2>/dev/null || true)"
+[ -n "$TOP" ] && [ "$TOP" -ef "$KLIPPER_DIR" ] \
+  || { echo "KLIPPER_DIR=$KLIPPER_DIR is not the root of a git checkout"; exit 1; }
 
 # Build in-tree: this fork already contains every Core One source file.
 # Resolve + pin the compiler. NO silent fallback: an absent or unexpected gcc aborts loudly,
