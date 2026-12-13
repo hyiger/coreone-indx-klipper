@@ -1666,6 +1666,16 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   New `auto_retract_heat_test.py`. Also: the screen test's stand-in for the tool changer has
   the `finish_lock` that its status reads since the lock is reported as pending - without it
   `run_tests.sh` stopped at that test. — 2026-12-12
+- **Bed mesh: `BED_MESH_RESUME` no longer brings back a mesh that was replaced meanwhile
+  (host-side, no reflash).** A finding of a review of the repository. `BED_MESH_PAUSE` puts
+  the active mesh aside, and nothing forgot it again: after a `BED_MESH_CLEAR`, a
+  `BED_MESH_CALIBRATE` or a `BED_MESH_PROFILE LOAD`, a later `BED_MESH_RESUME` (also one of
+  a later job, after a sequence that failed between pause and resume) turned the old mesh
+  back on, over the new one or over no mesh at all. Now a mesh that is set, cleared or
+  measured anew drops the paused one, and the resume does nothing. An ordinary pause and
+  resume also lost the `ZFADE` of `BED_MESH_OFFSET` (0.25 mm read 0 after the resume): it
+  now comes back with its mesh, and is dropped with a mesh that was replaced. New
+  `bed_mesh_pause_test.py`, with a case for each of the three. — 2026-12-12
 - **Flashing over SWD: an image goes only where it was linked for, and the H503 is written
   only in the Open state, whoever calls the script (tooling, no reflash).** Two findings of a
   review of the repository. (1) `swd-flash.sh` only looked whether the first word of an image
@@ -1694,16 +1704,18 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   nothing said so. It now looks for a layout in which every tool has a cell and no two cells
   that touch share one (the chess board wherever that does it: files made before come out the
   same), refuses if there is none, and prints the tools of each band along Z. — 2026-12-12
-- **Bed mesh: `BED_MESH_RESUME` no longer brings back a mesh that was replaced meanwhile
-  (host-side, no reflash).** A finding of a review of the repository. `BED_MESH_PAUSE` puts
-  the active mesh aside, and nothing forgot it again: after a `BED_MESH_CLEAR`, a
-  `BED_MESH_CALIBRATE` or a `BED_MESH_PROFILE LOAD`, a later `BED_MESH_RESUME` (also one of
-  a later job, after a sequence that failed between pause and resume) turned the old mesh
-  back on, over the new one or over no mesh at all. Now a mesh that is set, cleared or
-  measured anew drops the paused one, and the resume does nothing. An ordinary pause and
-  resume also lost the `ZFADE` of `BED_MESH_OFFSET` (0.25 mm read 0 after the resume): it
-  now comes back with its mesh, and is dropped with a mesh that was replaced. New
-  `bed_mesh_pause_test.py`, with a case for each of the three. — 2026-12-12
+- **Virtual SD: `CANCEL_PRINT` clears a print that stopped with an error (host-side, no
+  reflash).** A finding of a review of the repository. After an SD print stops with a command
+  error, loading another file is refused with "Use SDCARD_RESET_FILE (or CANCEL_PRINT)
+  first" - but the `CANCEL_PRINT` of `[pause_resume]` did nothing for such a job (it is
+  neither running nor paused by `PAUSE`), so the state stayed `error` and `M23` and
+  `SDCARD_PRINT_FILE` stayed refused. Now `CANCEL_PRINT` unloads a failed job as
+  `SDCARD_RESET_FILE` does (also one whose file is closed already, and also after an earlier
+  pause and cancel), and cancels a job that `M25` paused, the other case in which the
+  message was not true. A paused job is still not overwritten by a load, a file that is
+  selected and not started stays selected, and a host that streams a print still gets its
+  `action:cancel`. New `sd_error_cancel_test.py`, with the real `[virtual_sdcard]`,
+  `[pause_resume]` and `[print_stats]` code: error, cancel, next print. — 2026-12-12
 - **INDX: filament in the simulated machine (tests only).** `machine_sim.py` has filament in a
   nozzle: it flows only from a hot one, what comes out is in the waste bin, on the print or
   spilled, a hot nozzle oozes unless the filament is pulled back, a blob stays on the nozzle
