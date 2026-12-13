@@ -1654,7 +1654,10 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   the sensor's top that is not where the last one was is made again until two agree
   (`sensor_top_tolerance`). `printer.indx_toolchanger.lock_pending` tells whether a lock is
   still to be made tight. `run_tool_offset_test.py` pushes the simulated load cell during such
-  a probe. — 2026-12-12
+  a probe. And for every probe with the load cell of the head: the motor of the extruder is
+  switched off first (`stepper_off_for_probing` of `[load_cell_probe]`), as Prusa's firmware
+  does - on the printer a sample had 20.6 g of noise with it on and 6.6 g with it off, which
+  is the difference between a probe that ends on noise and one that does not. — 2026-12-12
 - **INDX: filament in the simulated machine (tests only).** `machine_sim.py` has filament in a
   nozzle: it flows only from a hot one, what comes out is in the waste bin, on the print or
   spilled, a hot nozzle oozes unless the filament is pulled back, a blob stays on the nozzle

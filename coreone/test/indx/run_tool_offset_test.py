@@ -916,6 +916,10 @@ class Tests(run_toolchanger_test.Tests):
         # The lock of the nozzle that was picked again was made tight
         # before it was measured
         check(not status['lock_pending'], "the lock was left as picked")
+        # ... and the motor of the extruder, which a tool change leaves
+        # on, was off for the probes
+        check(not api.query("stepper_enable")['steppers']['extruder'],
+              "the motor of the extruder is on after a probe")
         # A load cell that moves while the top of the sensor is probed
         # (as it does on the printer after a pickup): the probe ends in
         # the air, which is not where the top was before, and is made

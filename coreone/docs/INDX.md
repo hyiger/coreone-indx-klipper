@@ -1165,6 +1165,12 @@ pickup ended in the air, 3.8 mm above the sensor.
 - The probe of the sensor's top is compared with the last one: more than
   `sensor_top_tolerance` away, and it is made again, until two probes agree (four at most).
 
+A third thing is done for every probe with the load cell of the head, here and anywhere else:
+the motor of the extruder is switched off first (`stepper_off_for_probing: extruder` of
+`[load_cell_probe]`; empty for none). It sits by the load cell, a tool change leaves it
+energised, and with it a sample has 20 g of noise where it has 7 g without. Prusa's firmware
+does the same before its probes, and its start g-code before the mesh (`M84 E`).
+
 Neither replaces a load cell probe that ignores drift: see `drift_filter_cutoff_frequency` of
 `[load_cell_probe]`, which is what Prusa's firmware does for its probes (a band of 2.4 to 19 Hz
 and a threshold of 40 to 50 g, where the 125 g of its unfiltered mode are for its self-test).
