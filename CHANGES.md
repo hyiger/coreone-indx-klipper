@@ -1658,6 +1658,13 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   switched off first (`stepper_off_for_probing` of `[load_cell_probe]`), as Prusa's firmware
   does - on the printer a sample had 20.6 g of noise with it on and 6.6 g with it off, which
   is the difference between a probe that ends on noise and one that does not. — 2026-12-12
+- **INDX tool offsets: the jitter of the Z probes stays on the line (host-side, no reflash).**
+  With `JITTER` (or `G427 R`) each probe of the bed was moved at random along X and along Y,
+  and the nozzles were compared by X alone on the line that the first one had probed: on a bed
+  that is tilted across that line a nozzle of the same length came out up to a tenth of a
+  millimetre long or short, inside the limit of the spread. A probe is now moved along the
+  line only, a point that would leave the travel of the machine is kept on the line too, and
+  the comparison goes by the distance along it. New `tool_offset_line_test.py`. — 2026-12-12
 - **INDX auto retract: a heat wait that fails puts the heater target back (host-side, no
   reflash).** `INDX_AUTO_RETRACT` / `M1705` and `INDX_RETRACT_FOR_PROBING` set the filament's
   temperature and waited for it before the part of the code that puts the old target back: a

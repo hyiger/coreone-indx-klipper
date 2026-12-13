@@ -1329,7 +1329,7 @@ xBuddy needs the firmware of this revision; **simulated and emulated only**):
 #z_probe_height: 3
 #measure_z: True
 #probe_samples: 1
-#probe_jitter: 0            # move each Z probe by up to this at random
+#probe_jitter: 0            # move each Z probe by up to this at random, along the line
 #max_xy_spread: 0.4
 #max_z_spread: 0.4
 #sensor_position_update: 0.2

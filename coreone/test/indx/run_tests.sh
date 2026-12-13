@@ -64,6 +64,9 @@ echo "=== auto retract heat wait unit test"
 "$PYTHON" "$TEST_DIR/auto_retract_heat_test.py"
 "$PYTHON" "$TEST_DIR/sd_error_cancel_test.py"
 
+echo "=== tool offset Z probing line unit test"
+"$PYTHON" "$TEST_DIR/tool_offset_line_test.py"
+
 echo "=== aux answer unit test"
 "$PYTHON" "$TEST_DIR/aux_answer_test.py"
 
