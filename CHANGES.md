@@ -1673,6 +1673,15 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   millimetre long or short, inside the limit of the spread. A probe is now moved along the
   line only, a point that would leave the travel of the machine is kept on the line too, and
   the comparison goes by the distance along it. New `tool_offset_line_test.py`. — 2026-12-12
+- **The Klipper container has SciPy; the checker model uses every tool or says that it can
+  not.** `coreone/docker/Dockerfile` installs SciPy next to NumPy, and its build makes a
+  filter of the load cell probe once: a configuration with `drift_filter_cutoff_frequency`,
+  which the INDX guide asks for, stopped the container's klippy with "DigitalFilter require the
+  SciPy module". `make_multicolor_3mf.py --checker` took the tool of a cell from the sum of its
+  three indexes, which in 2 by 2 by 2 cells has four values: of eight tools four got a cell and
+  nothing said so. It now looks for a layout in which every tool has a cell and no two cells
+  that touch share one (the chess board wherever that does it: files made before come out the
+  same), refuses if there is none, and prints the tools of each band along Z. — 2026-12-12
 - **INDX: filament in the simulated machine (tests only).** `machine_sim.py` has filament in a
   nozzle: it flows only from a hot one, what comes out is in the waste bin, on the print or
   spilled, a hot nozzle oozes unless the filament is pulled back, a blob stays on the nozzle
