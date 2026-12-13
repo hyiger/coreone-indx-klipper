@@ -35,6 +35,9 @@ Z_TOLERANCE = 0.03
 PLACE_TOLERANCE = 0.04 + 0.015
 # How far a nozzle gets into the bed before the probe stops it
 PROBE_DEPTH = 0.06
+# Where a measurement leaves the head: the middle of the travel in X and Y
+# (sim_toolchanger.cfg)
+END_POSITION = ((-1. + 262.) / 2., (-34.5 + 208.) / 2.)
 
 Z_HOMING = """endstop_pin: probe:z_virtual_endstop
 position_min: -2
@@ -473,9 +476,12 @@ class Tests(run_toolchanger_test.Tests):
         fitted = sorted([float(s[1]) for s in sweeps])[len(sweeps) // 2]
         check(abs(fitted / period - 1.) < 0.002,
               "sample periods %s, really %.6f" % (sweeps, period))
-        # The head is left above the sensor
+        # The head is not left above the sensor, in front of the bin, but
+        # where a home may start: in the middle of X and Y
         x, y, height = self.nozzle()
-        check(height > 3., "the nozzle is %.2f above the sensor" % (height,))
+        check(abs(x - END_POSITION[0]) < 2. and abs(y - END_POSITION[1]) < 2.
+              and height > 3., "the nozzle is left at %.1f, %.1f, %.2f above"
+              " what is below it" % (x, y, height))
         # Lost samples: the sweep is made again
         done = threading.Event()
         def lose_frames():
@@ -803,7 +809,9 @@ class Tests(run_toolchanger_test.Tests):
               and not self.offset_status()['running'],
               "after a failed calibration: %s" % (status,))
         x, y, height = self.nozzle()
-        check(height > 8., "the nozzle is %.2f above the sensor" % (height,))
+        check(abs(x - END_POSITION[0]) < 2. and abs(y - END_POSITION[1]) < 2.
+              and height > 8., "after a failed calibration the nozzle is at"
+              " %.1f, %.1f, %.2f above what is below it" % (x, y, height))
         check(api.query("extruder")['target'] == 0., "heater left on")
         check(self.session.state()[0] == "ready", "klippy still ready")
         sensor.silent = False
