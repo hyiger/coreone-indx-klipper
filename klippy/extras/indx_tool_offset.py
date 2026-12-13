@@ -468,16 +468,30 @@ class IndxToolOffset:
                 self._move(z=safe_z)
         return x - delta[0], y - delta[1]
 
-    # Z: probe the bed at the place of a step on the line
-    def _probe_bed(self, step, steps, jitter, samples):
+    # Where a step of the Z probing line is: (x, y), and how far that is
+    # along the line from its start.  The jitter moves a point along the
+    # line and nowhere else, and a point that would leave the travel of
+    # the machine is kept on the line as well: the nozzles are compared
+    # by where the first one puts the bed along that line, and a bed
+    # that is tilted across it would show as a difference in height.
+    def _line_point(self, step, steps, jitter):
         axis_min, axis_max = self._axis_limits()
-        t = step / float(steps)
-        pos = []
-        for axis in range(2):
-            p = (self.z_probe_start[axis]
-                 + (self.z_probe_end[axis] - self.z_probe_start[axis]) * t
+        start, end = self.z_probe_start, self.z_probe_end
+        length = math.hypot(end[0] - start[0], end[1] - start[1])
+        unit = [(end[axis] - start[axis]) / length for axis in range(2)]
+        along = (length * step / float(steps)
                  + self.rnd.uniform(-jitter, jitter))
-            pos.append(max(axis_min[axis], min(axis_max[axis], p)))
+        for axis in range(2):
+            if abs(unit[axis]) < 1e-9:
+                continue
+            limits = sorted([(axis_min[axis] - start[axis]) / unit[axis],
+                             (axis_max[axis] - start[axis]) / unit[axis]])
+            along = max(limits[0], min(limits[1], along))
+        return [start[axis] + unit[axis] * along for axis in range(2)], along
+    # Z: probe the bed at the place of a step on the line.  Returns how
+    # far along the line that was, and where the bed is there.
+    def _probe_bed(self, step, steps, jitter, samples):
+        pos, along = self._line_point(step, steps, jitter)
         if self.toolhead.get_position()[2] < self.z_probe_height:
             self._move(z=self.z_probe_height)
         self._move(x=pos[0], y=pos[1])
@@ -487,7 +501,7 @@ class IndxToolOffset:
         finally:
             if not self.printer.is_shutdown():
                 self._move(z=self.z_probe_height)
-        return pos[0], z
+        return along, z
     def _measure_tool(self, tool, step, state):
         self._reach_probing_temp()
         self._settle_picked()
@@ -495,19 +509,19 @@ class IndxToolOffset:
         if state['measure_z']:
             steps, jitter = len(state['tools']), state['jitter']
             samples = state['samples']
-            x, measured = self._probe_bed(step, steps, jitter, samples)
+            along, measured = self._probe_bed(step, steps, jitter, samples)
             if not step:
                 # The reference: where the bed is along the line
-                state['line'] = ((x, measured),
+                state['line'] = ((along, measured),
                                  self._probe_bed(steps, steps, jitter,
                                                  samples))
                 z = 0.
             else:
-                (x0, z0), (x1, z1) = state['line']
-                if abs(x1 - x0) < 1.:
+                (a0, z0), (a1, z1) = state['line']
+                if abs(a1 - a0) < 1.:
                     raise self._error("The ends of the Z probing line are"
                                       " too close")
-                expected = z0 + (z1 - z0) * (x - x0) / (x1 - x0)
+                expected = z0 + (z1 - z0) * (along - a0) / (a1 - a0)
                 z = expected - measured
         seed = state['previous'][tool][:2]
         if not state['measure_xy']:

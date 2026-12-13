@@ -1666,6 +1666,13 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   New `auto_retract_heat_test.py`. Also: the screen test's stand-in for the tool changer has
   the `finish_lock` that its status reads since the lock is reported as pending - without it
   `run_tests.sh` stopped at that test. — 2026-12-12
+- **INDX tool offsets: the jitter of the Z probes stays on the line (host-side, no reflash).**
+  With `JITTER` (or `G427 R`) each probe of the bed was moved at random along X and along Y,
+  and the nozzles were compared by X alone on the line that the first one had probed: on a bed
+  that is tilted across that line a nozzle of the same length came out up to a tenth of a
+  millimetre long or short, inside the limit of the spread. A probe is now moved along the
+  line only, a point that would leave the travel of the machine is kept on the line too, and
+  the comparison goes by the distance along it. New `tool_offset_line_test.py`. — 2026-12-12
 - **INDX: filament in the simulated machine (tests only).** `machine_sim.py` has filament in a
   nozzle: it flows only from a hot one, what comes out is in the waste bin, on the print or
   spilled, a hot nozzle oozes unless the filament is pulled back, a blob stays on the nozzle
