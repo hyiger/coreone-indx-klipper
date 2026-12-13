@@ -1685,15 +1685,6 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   state is not read or is not Open. New `coreone/test/swd_flash_test.sh` (a stand-in for
   OpenOCD, no hardware): 20 cases, among them a wrong-layout image and an H503 whose state
   is unreadable or not Open, all of which stop before any write. — 2026-12-12
-- **The Klipper container has SciPy; the checker model uses every tool or says that it can
-  not.** `coreone/docker/Dockerfile` installs SciPy next to NumPy, and its build makes a
-  filter of the load cell probe once: a configuration with `drift_filter_cutoff_frequency`,
-  which the INDX guide asks for, stopped the container's klippy with "DigitalFilter require the
-  SciPy module". `make_multicolor_3mf.py --checker` took the tool of a cell from the sum of its
-  three indexes, which in 2 by 2 by 2 cells has four values: of eight tools four got a cell and
-  nothing said so. It now looks for a layout in which every tool has a cell and no two cells
-  that touch share one (the chess board wherever that does it: files made before come out the
-  same), refuses if there is none, and prints the tools of each band along Z. — 2026-12-12
 - **HX711/HX717: a load cell on channel B gets its samples (host-side, no reflash).** A
   finding of a review of the repository. Since the chip can alternate between its two
   channels, every sample carries its channel and a client gets one channel only - and a
@@ -1705,6 +1696,27 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   B, and the filament sensor and the stall detection name their channel as before. New
   `hx71x_channel_test.py`: B alone on both chips, A alone, and the shared chip interleaved
   and one channel at a time. — 2026-12-12
+- **The Klipper container has SciPy; the checker model uses every tool or says that it can
+  not.** `coreone/docker/Dockerfile` installs SciPy next to NumPy, and its build makes a
+  filter of the load cell probe once: a configuration with `drift_filter_cutoff_frequency`,
+  which the INDX guide asks for, stopped the container's klippy with "DigitalFilter require the
+  SciPy module". `make_multicolor_3mf.py --checker` took the tool of a cell from the sum of its
+  three indexes, which in 2 by 2 by 2 cells has four values: of eight tools four got a cell and
+  nothing said so. It now looks for a layout in which every tool has a cell and no two cells
+  that touch share one (the chess board wherever that does it: files made before come out the
+  same), refuses if there is none, and prints the tools of each band along Z. — 2026-12-12
+- **Virtual SD: `CANCEL_PRINT` clears a print that stopped with an error (host-side, no
+  reflash).** A finding of a review of the repository. After an SD print stops with a command
+  error, loading another file is refused with "Use SDCARD_RESET_FILE (or CANCEL_PRINT)
+  first" - but the `CANCEL_PRINT` of `[pause_resume]` did nothing for such a job (it is
+  neither running nor paused by `PAUSE`), so the state stayed `error` and `M23` and
+  `SDCARD_PRINT_FILE` stayed refused. Now `CANCEL_PRINT` unloads a failed job as
+  `SDCARD_RESET_FILE` does (also one whose file is closed already, and also after an earlier
+  pause and cancel), and cancels a job that `M25` paused, the other case in which the
+  message was not true. A paused job is still not overwritten by a load, a file that is
+  selected and not started stays selected, and a host that streams a print still gets its
+  `action:cancel`. New `sd_error_cancel_test.py`, with the real `[virtual_sdcard]`,
+  `[pause_resume]` and `[print_stats]` code: error, cancel, next print. — 2026-12-12
 - **INDX: filament in the simulated machine (tests only).** `machine_sim.py` has filament in a
   nozzle: it flows only from a hot one, what comes out is in the waste bin, on the print or
   spilled, a hot nozzle oozes unless the filament is pulled back, a blob stays on the nozzle
