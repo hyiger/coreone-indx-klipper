@@ -8,6 +8,14 @@ import os, sys
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
 sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
+# load_cell imports the code that talks to a micro-controller and, with
+# it, python modules that klippy needs and this test does not: it runs
+# without them, as the other tests that run_tests.sh always runs
+for name in ("serial", "cffi", "greenlet"):
+    try:
+        __import__(name)
+    except ImportError:
+        sys.modules[name] = type(sys)(name)
 from extras import hx71x, load_cell
 
 def check(cond, what):
