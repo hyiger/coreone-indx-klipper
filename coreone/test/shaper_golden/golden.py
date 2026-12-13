@@ -228,45 +228,102 @@ def run_harness_timeline(pulse_dt_x, pulse_ax, pulse_dt_y, pulse_ay,
         ('SEG', axis, (start_clock, duration, start_pos, start_v, half_accel, reanchor))
         ('TICK', now)
     """
-    lines = ['CLOCK %d' % int(CLOCK)]
+    out = []
+    err = run_harness_timeline_stream(pulse_dt_x, pulse_ax, pulse_dt_y, pulse_ay,
+                                      events, proj, retire, out.append, stale=stale)
+    return out, err
+
+
+def _timeline_lines(pulse_dt_x, pulse_ax, pulse_dt_y, pulse_ay, events, proj, retire, stale):
+    yield 'CLOCK %d' % int(CLOCK)
     for ax, (a_list, dt_list) in ((0, (pulse_ax, pulse_dt_x)), (1, (pulse_ay, pulse_dt_y))):
         parts = ['PULSE %d %d' % (ax, len(a_list))]
         for a, dt in zip(a_list, dt_list):
             parts.append('%.17g %d' % (a, dt))
-        lines.append(' '.join(parts))
-    lines.append('PROJ %.17g %.17g %.17g %.17g %.17g %.17g' % proj)
-    lines.append('RETIRE %d' % (1 if retire else 0))
+        yield ' '.join(parts)
+    yield 'PROJ %.17g %.17g %.17g %.17g %.17g %.17g' % proj
+    yield 'RETIRE %d' % (1 if retire else 0)
     if stale is not None:
         # Override the C staleness latch (PE_STALE_S). Pass a value beyond the timeline to
         # observe the PRE-LATCH evaluator -- the oracle in extras/phase_exec.py has no latch,
         # so an oracle COMPARISON must keep it out of the way. See stale_latch_test.py.
-        lines.append('STALE %.17g' % stale)
+        yield 'STALE %.17g' % stale
     for ev in events:
         if ev[0] == 'SEG':
             _, ax, (sc, dur, pos, v, ha, ra) = ev
-            lines.append('SEG %d %d %d %.17g %.17g %.17g %d'
-                         % (ax, sc, dur, pos, v, ha, ra))
+            yield ('SEG %d %d %d %.17g %.17g %.17g %d'
+                   % (ax, sc, dur, pos, v, ha, ra))
         elif ev[0] == 'TICK':
-            lines.append('TICK %d' % ev[1])
+            yield 'TICK %d' % ev[1]
         else:
             raise SystemExit('golden: bad timeline event %r' % (ev,))
-    lines.append('END')
-    r = subprocess.run([HARNESS_BIN], input='\n'.join(lines) + '\n',
-                       capture_output=True, text=True)
-    if r.returncode:
-        sys.stderr.write(r.stdout + r.stderr)
+    yield 'END'
+
+
+def _timeline_row(ln):
+    f = ln.split()
+    assert f[0] == 'T', ln
+    return {'now': int(f[1]), 'xs': float(f[2]), 'ys': float(f[3]),
+            'vxs': float(f[4]), 'vys': float(f[5]),
+            'posA': float(f[6]), 'posB': float(f[7]),
+            'stx': int(f[8]), 'sty': int(f[9]),
+            'angA': int(f[12]), 'angB': int(f[13]),
+            'pa': int(f[14]), 'pb': int(f[15])}
+
+
+def run_harness_timeline_stream(pulse_dt_x, pulse_ax, pulse_dt_y, pulse_ay,
+                                events, proj, retire, on_row, stale=None):
+    """run_harness_timeline for a timeline that is too long to hold.
+
+    `events` may be a generator, and each row of the answer is handed to on_row(row) as the
+    harness prints it instead of being collected: a timeline of millions of ticks then costs
+    the memory of one row. (stale_arrival_test.py simulates a 180 s pause at 40 kHz, 7.2
+    million ticks an arm; held as lists of events, lines and dictionaries that took several
+    GB and was killed by the kernel.) The timestamps and the order of arrival are what the
+    caller generates, exactly as with run_harness_timeline. Returns the harness's stderr.
+    """
+    import tempfile, threading
+    with tempfile.TemporaryFile(mode='w+') as errf:
+        proc = subprocess.Popen([HARNESS_BIN], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=errf, text=True, bufsize=1 << 16)
+        failure = []
+        def feed():
+            # (in a thread: the harness answers while it is still being fed)
+            try:
+                chunk = []
+                for ln in _timeline_lines(pulse_dt_x, pulse_ax, pulse_dt_y, pulse_ay,
+                                          events, proj, retire, stale):
+                    chunk.append(ln)
+                    if len(chunk) >= 4096:
+                        proc.stdin.write('\n'.join(chunk) + '\n')
+                        chunk = []
+                proc.stdin.write('\n'.join(chunk) + '\n')
+            except BrokenPipeError:
+                pass                      # the harness died; its exit code says so below
+            except BaseException as e:    # incl. the SystemExit of a bad event
+                failure.append(e)
+            finally:
+                try:
+                    proc.stdin.close()
+                except OSError:
+                    pass
+        feeder = threading.Thread(target=feed, daemon=True)
+        feeder.start()
+        try:
+            for ln in proc.stdout:
+                on_row(_timeline_row(ln))
+        finally:
+            proc.stdout.close()
+            feeder.join()
+            returncode = proc.wait()
+        errf.seek(0)
+        err = errf.read()
+    if failure:
+        raise failure[0]
+    if returncode:
+        sys.stderr.write(err)
         raise SystemExit('golden: harness run FAILED')
-    out = []
-    for ln in r.stdout.splitlines():
-        f = ln.split()
-        assert f[0] == 'T', ln
-        out.append({'now': int(f[1]), 'xs': float(f[2]), 'ys': float(f[3]),
-                    'vxs': float(f[4]), 'vys': float(f[5]),
-                    'posA': float(f[6]), 'posB': float(f[7]),
-                    'stx': int(f[8]), 'sty': int(f[9]),
-                    'angA': int(f[12]), 'angB': int(f[13]),
-                    'pa': int(f[14]), 'pb': int(f[15])})
-    return out, r.stderr
+    return err
 
 
 def run_harness(pulse_dt_x, pulse_ax, pulse_dt_y, pulse_ay,

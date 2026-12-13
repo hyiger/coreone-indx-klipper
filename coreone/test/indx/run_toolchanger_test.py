@@ -1586,6 +1586,7 @@ class Tests:
             tests = (self.get_setup_tests()
                      + tests[names.index(self.args.start):])
         failed = 0
+        head_trace = []
         try:
             self.session.start()
             for test in tests:
@@ -1596,6 +1597,7 @@ class Tests:
                 except TestFailure as e:
                     failed += 1
                     print("FAIL %s: %s" % (name, e))
+                    head_trace = self.sim.trace_lines()
                     # Each test builds on the ones before it
                     break
                 else:
@@ -1613,6 +1615,16 @@ class Tests:
                   " times for more than %.3fs)"
                   % (self.sim.max_stall, self.sim.stalls,
                      head_sim.STALL_NOTED_TIME))
+            if failed:
+                sim = self.sim
+                print("the simulated head: %s, faults 0x%x, requests %s, %d"
+                      " starts of its firmware, %d watchdog resets, %d merged"
+                      " requests; what it saw up to the failure (seconds"
+                      " before it, its mode, the request, what it did):"
+                      % (sim.mode, sim.faults, sim.requests, sim.app_starts,
+                         sim.watchdog_resets, sim.merged_requests))
+                for line in head_trace:
+                    print("  " + line)
             if self.shm_file is not None:
                 os.remove(self.shm_file)
         return failed

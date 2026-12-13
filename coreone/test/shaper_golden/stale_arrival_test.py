@@ -105,37 +105,61 @@ def run(late_s):
     else:
         push_after = resume + (0.30 + late_s)*CLOCK   # window fully elapsed by late_s
         end = int(push_after + 0.15*CLOCK)
-    ticks = []
-    t = int(S + 0.10*CLOCK)
-    while t < end:
-        ticks.append(t); t += step
-    events = []
-    for sg in hx: events.append(('SEG', 0, sg))
-    for sg in hy: events.append(('SEG', 1, sg))
-    pushed = False
-    for tk in ticks:
-        if not pushed and tk > push_after:
-            for sg in tx: events.append(('SEG', 0, sg))
-            for sg in ty: events.append(('SEG', 1, sg))
-            pushed = True
-        events.append(('TICK', tk & M32))
-    if not pushed:                       # safety: never silently drop the travel
-        raise SystemExit('stale_arrival: travel segments were never pushed')
+    # The timeline is GENERATED and its answer is COUNTED as it comes, never held: a 180 s
+    # pause at 40 kHz is 7.2 million ticks an arm, and as lists of events, text lines and one
+    # dictionary per tick that took several GB (the kernel killed the test, exit 137). The
+    # timestamps, the tick grid and the point at which the travel batch enters the stream are
+    # exactly what the lists held.
+    nt = [0]
+    def timeline():
+        for sg in hx: yield ('SEG', 0, sg)
+        for sg in hy: yield ('SEG', 1, sg)
+        pushed = False
+        t = int(S + 0.10*CLOCK)
+        while t < end:
+            if not pushed and t > push_after:
+                for sg in tx: yield ('SEG', 0, sg)
+                for sg in ty: yield ('SEG', 1, sg)
+                pushed = True
+            yield ('TICK', t & M32)
+            nt[0] += 1
+            t += step
+        if not pushed:                   # safety: never silently drop the travel
+            raise SystemExit('stale_arrival: travel segments were never pushed')
+    ref = int(resume + 0.05*CLOCK) & M32
+    # What the conclusions need of the answer: where motor A was at the first tick, at the
+    # reference tick (the first row with that timestamp) and at the last, and how many ticks
+    # had each status bit set.
+    agg = {'first': None, 'pre': None, 'last': None, 'st': {}, 'pr': {}}
+    ST_BITS = (EV_BEFORE, EV_PAST, EV_EMPTY, 1 << 3)
+    PR_BITS = (PR_HELD, PR_DRY)
+    for bit in ST_BITS: agg['st'][bit] = 0
+    for bit in PR_BITS: agg['pr'][bit] = 0
+    def on_row(g):
+        if agg['first'] is None:
+            agg['first'] = g['posA']
+        if agg['pre'] is None and g['now'] == ref:
+            agg['pre'] = g['posA']
+        agg['last'] = g['posA']
+        st, pr = g['stx'] | g['sty'], g['pa'] | g['pb']
+        if st:
+            for bit in ST_BITS:
+                if st & bit: agg['st'][bit] += 1
+        if pr:
+            for bit in PR_BITS:
+                if pr & bit: agg['pr'][bit] += 1
     # Pin the C STALENESS LATCH out of the way (PE_STALE_S = 8 s). This vector documents the
     # PRE-LATCH evaluator -- the signed-32 wrap the latch exists to stop -- so with the latch
     # live the arm below simply HOLDS and proves nothing about stale ARRIVAL ordering.
     # The latch has its own gate: stale_latch_test.py.
-    got, err = golden.run_harness_timeline(px_dt, px_q[0], py_dt, py_q[0],
-                                           events, proj, retire=True, stale=600.0)
-    ref = int(resume + 0.05*CLOCK) & M32
-    pre = [g for g in got if g['now'] == ref]
-    a_pre = pre[0]['posA'] if pre else got[0]['posA']
-    a_end = got[-1]['posA']
-    st = lambda bit: sum(1 for g in got if (g['stx']|g['sty']) & bit)
-    pr = lambda bit: sum(1 for g in got if (g['pa']|g['pb']) & bit)
-    return {'travel': (a_end - a_pre)/SPM, 'before': st(EV_BEFORE), 'past': st(EV_PAST),
-            'empty': st(EV_EMPTY), 'lagged': st(1 << 3), 'held': pr(PR_HELD),
-            'dry': pr(PR_DRY), 'nseg': len(hx) + len(tx), 'nt': len(ticks),
+    err = golden.run_harness_timeline_stream(px_dt, px_q[0], py_dt, py_q[0],
+                                             timeline(), proj, True, on_row, stale=600.0)
+    a_pre = agg['pre'] if agg['pre'] is not None else agg['first']
+    a_end = agg['last']
+    st, pr = agg['st'], agg['pr']
+    return {'travel': (a_end - a_pre)/SPM, 'before': st[EV_BEFORE], 'past': st[EV_PAST],
+            'empty': st[EV_EMPTY], 'lagged': st[1 << 3], 'held': pr[PR_HELD],
+            'dry': pr[PR_DRY], 'nseg': len(hx) + len(tx), 'nt': nt[0],
             'counters': err.strip()}
 
 

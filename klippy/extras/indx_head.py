@@ -610,6 +610,13 @@ class IndxHead:
         try:
             self._start_head()
         except self.printer.command_error as e:
+            # What was said to the mcu and what it said, with the times:
+            # the log of a start that failed is all there is to go by
+            try:
+                logging.info("indx_head: the start failed (%s)\n%s", e,
+                             self.mcu._serial.dump_debug())
+            except Exception:
+                logging.exception("indx_head: no dump of the messages")
             raise self.printer.config_error(
                 "Unable to start the INDX head: %s\nCheck that the head is"
                 " powered and that its reset_pin is correct." % (str(e),))
