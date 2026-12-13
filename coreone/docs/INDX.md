@@ -218,8 +218,8 @@ lights are Klipper's own, changed while it runs:
 [fan_generic filtration_fan]        # SET_FAN_SPEED FAN=filtration_fan SPEED=0.6
 pin: stock_extension:fan3
 
-[temperature_fan chamber_fan]       # on when the chamber is warmer than 55 °C
-pin: stock_extension:fan1
+[temperature_fan chamber_fans]      # on when the chamber is warmer than 55 °C
+pin: stock_extension:fan2
 sensor_type: stock_extension
 control: watermark
 min_temp: 0
@@ -243,6 +243,12 @@ An output is either a pin of another section or set by its option in `[stock_ext
 `outputs_pending` while a change has not reached the board; `STOCK_EXTENSION_STATUS` prints
 them. Which fan of the printer hangs on which output is for the configuration to find out:
 set one and watch `fan_rpm`.
+
+On the first printer (2026-12-13, the head polled all the while, no request to the head
+lost): `fan2` runs two fans at once, the first two of `fan_rpm` (about 4950 rpm at 0.5 and
+8600 rpm at 1, and off at 0); `fan3` runs a third one (1925 rpm at 0.5, 3370 rpm at 1);
+`fan1` moved nothing. `white_led` lights the chamber. The RGBW strip took its values, and
+nothing was seen of it in the picture of the camera.
 
 While klippy connects, the section does what Prusa's firmware does at its start: it asks the
 board's bootloader (bus address `0x11`) to start the firmware that is on the board, waits for
