@@ -1,0 +1,125 @@
+# The tests of this fork that the build test inherited from Klipper does
+# not run: the unit tests of the Core One and INDX support, the
+# phase-stepping gates, the firmware of both boards from the configs that
+# are shipped, the simulated machine, and the firmware in a CPU emulator.
+# (The checks against the Prusa firmware sources, run_tests.sh --prusa,
+# need a checkout of those sources and are not run here.)
+name: Core One tests
+on: [push, pull_request]
+
+jobs:
+  unit:
+    name: unit tests and phase-stepping gates
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+    - uses: actions/checkout@v5
+
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.11'
+
+    - name: Python modules of klippy
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y libffi-dev
+        pip install -r scripts/klippy-requirements.txt numpy scipy
+
+    - name: INDX unit tests
+      run: coreone/test/indx/run_tests.sh
+
+    - name: Flashing checks (mocked probe)
+      run: coreone/test/swd_flash_test.sh
+
+    - name: Serial bridge of the Docker setup
+      run: python coreone/docker/serial_bridge_test.py
+
+    - name: Phase-stepping gates
+      run: coreone/test/shaper_golden/run_all.sh -q
+
+  firmware:
+    name: firmware of both boards
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+    - uses: actions/checkout@v5
+
+    - name: Compiler
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y gcc-arm-none-eabi libnewlib-arm-none-eabi binutils-arm-none-eabi
+        arm-none-eabi-gcc --version | head -n 1
+
+    # The build scripts pin the compiler of the releases and refuse another
+    # one.  This job checks that the shipped configs build and pass the
+    # scripts' own checks (vector base, FPU ordering, the H503's image
+    # layout), not that the images are those of a release: it accepts the
+    # compiler of the runner.
+    - name: F427 (no bootloader, behind Prusa's bootloader, behind Katapult)
+      run: |
+        export WANT_GCC="$(arm-none-eabi-gcc -dumpfullversion)"
+        coreone/build.sh noboot
+        coreone/build.sh coexist
+        coreone/build.sh katapult
+        ls -l coreone/out
+
+    - name: Each F427 image is accepted at its own address only
+      run: |
+        check() { python3 coreone/swd-image-check.py f427 "coreone/out/$1" "$2" 0; }
+        check klipper-0x08000000.bin 0x08000000
+        check klipper-katapult-0x08008000.bin 0x08008000
+        ! check klipper-katapult-0x08008000.bin 0x08000000
+        ! check klipper-0x08000000.bin 0x08008000
+        ! check klipper.bin 0x08000000
+
+    - name: H503 (no bootloader, puppy)
+      run: |
+        export WANT_GCC="$(arm-none-eabi-gcc -dumpfullversion)"
+        coreone/h5/build-h5.sh noboot
+        coreone/h5/build-h5.sh boot
+        git status --porcelain
+        test -z "$(git status --porcelain)"
+
+  sim:
+    name: simulated machine
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    steps:
+    - uses: actions/checkout@v5
+
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.11'
+
+    - name: Python modules of klippy
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y libffi-dev
+        pip install -r scripts/klippy-requirements.txt numpy scipy
+
+    - name: Simulated head, extension board and machine
+      run: PYTHON=python coreone/test/indx/run_tests.sh --sim
+
+  emu:
+    name: firmware in a CPU emulator
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+    - uses: actions/checkout@v5
+
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.11'
+
+    - name: Compiler and Python modules
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y libffi-dev gcc-arm-none-eabi libnewlib-arm-none-eabi binutils-arm-none-eabi
+        pip install -r scripts/klippy-requirements.txt numpy scipy unicorn pyelftools
+
+    - name: Both boards' firmware against models of their peripherals
+      run: |
+        PYTHON=python coreone/test/indx/run_tests.sh --emu 2>&1 | tee emu.log
+        # (the runner skips the emulator when something is missing: here
+        # that is a failure)
+        ! grep -q "^SKIPPED" emu.log
