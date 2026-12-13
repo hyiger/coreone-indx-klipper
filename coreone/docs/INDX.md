@@ -41,6 +41,7 @@ All of it runs in simulation. "On the printer" is the first printer, as of 2026-
 | Accelerometer | `[indx_accelerometer]`: the accelerometer of the head, for `[resonance_tester]` and the `ACCELEROMETER_*` commands — see [Accelerometer](#accelerometer) | no |
 | Heater self-test | `[indx_heater_selftest]`: `INDX_HEATER_SELFTEST` heats the nozzle and the bed and says whether they behave — see [Heater self-test](#heater-self-test) | no |
 | Telemetry | Bus statistics and tool change times in the status, and a collector with a Grafana dashboard that runs next to Klipper — see [Telemetry](#telemetry) | no |
+| Fans and lights of the printer | `[stock_extension]`: the cooling fans of the chamber, the filtration fan, the white lights and the RGBW strip as pins of other sections, on an extension board with its stock firmware — see [Head power](#head-power) | yes (the RGBW strip was not seen) |
 | Head LEDs | `SET_INDX_HEAD_LED` | yes |
 | Faults | Thermal faults shut Klipper down and lock the heater out until acknowledged | none has come up |
 
@@ -2426,6 +2427,8 @@ to 2026-12-13, the same printer has also run:
   [automatic retraction](#automatic-retraction): see
   [Printing from PrusaSlicer](#printing-from-prusaslicer).
 - **The screen**: the status screen through whole prints.
+- **The fans and the lights of the extension board**, switched while Klipper runs and the
+  head is polled: see [Head power](#head-power).
 
 Not run on the printer at all: the hotend temperature model and its runaway check, the heater
 self-test, tool mapping and spool join, a filament runout, the accelerometer, the telemetry

@@ -74,7 +74,8 @@ PLA.
 - The head on its stock firmware: start-up, heater, fans, temperatures, LED, load cell,
   nozzle detection — polled every 2 ms without bus errors.
 - The extension board on its stock firmware: head power, chamber temperature, the filament
-  sensors of the tools, USB power, the tool offset sensor.
+  sensors of the tools, USB power, the tool offset sensor, and its fans and the white light
+  switched while Klipper runs.
 - Homing of X and Y against the frame with a precise landing, Z homing and the bed mesh with
   the nozzle as the probe.
 - Dock calibration of all eight docks; every tool picked and parked repeatedly.
@@ -92,8 +93,8 @@ PLA.
   printed.
 - **A home is not safe from every head position**: with the head in front of or inside the
   waste bin, or in front of the docks, it has to be moved by hand first.
-- **A real filament runout**, the chamber fans as something Klipper controls during a print
-  (they are set once at start-up today), the filtration fan, the vent.
+- **A real filament runout**, a rule for the chamber fans and the filtration fan during a
+  print (Klipper can set them while it runs; nothing does yet), the vent.
 - **Phase stepping**, inherited from the original, is not enabled on this printer and has
   never been tried with INDX. The same goes for the other features of the original that the
   list above does not name.
@@ -111,8 +112,9 @@ works, how it is configured, where it differs from Prusa's firmware and what to 
 
 - **The head** (`[indx_head]`): heater, temperatures, fans, load cell, nozzle detection, LEDs,
   accelerometer, faults; polled in the micro-controller, with a watchdog on the heater.
-- **The extension board on stock firmware** (`[stock_extension]`): head power, chamber
-  thermistor, fans, LEDs, and the tool offset sensor on the board's CAN bus.
+- **The extension board on stock firmware** (`[stock_extension]`): head power, the chamber
+  thermistor, the chamber fans, the filtration fan and the lights as pins that other sections
+  change while Klipper runs, and the tool offset sensor on the board's CAN bus.
 - **Tool changing** (`[indx_toolchanger]`): `T0`…`T7`, per-tool temperatures and offsets, dock
   calibration.
 - **Precise homing** (`[corexy_home_refine]`): X and Y to the microstep, from the phase of the
