@@ -1366,7 +1366,9 @@ be able to go a little below zero for the probe on the sensor (`position_min` of
 - `G427 [R<mm>] [P<n>]` — the same under the name of Prusa's firmware (`R`: jitter, `P`: probes
   per point).
 - `INDX_TOOL_OFFSET_MEASURE [REPEAT=<n>] [REPICK=0|1] [DUMP=1]` — steps 3 to 5 for the nozzle in
-  the head, as it is: reports where the nozzle is relative to the tool head and changes nothing.
+  the head, as it is: reports where the nozzle is relative to the tool head and changes nothing
+  (but for the lock of a nozzle that was just picked, which is made tight first, as a print
+  has it).
   With good offsets it reports the offset of the tool. `REPEAT=<n>` measures that often and
   reports the mean, how far the measurements are apart and their standard deviation (`samples`,
   `spread` and `deviation` in `last_result`): how well the sensor and the motion repeat with

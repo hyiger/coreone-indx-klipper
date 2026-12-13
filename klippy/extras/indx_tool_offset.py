@@ -823,7 +823,9 @@ class IndxToolOffset:
                 if repick and i:
                     changer._change_tool(None, xy_return=False)
                     changer._change_tool(tool, xy_return=False)
-                    self._settle_picked()
+                # (every sample with the lock tight, the first one too:
+                # a nozzle may have been picked just before the command)
+                self._settle_picked()
                 samples.append(self._measure_xy())
                 if repeat > 1:
                     gcmd.respond_info("measurement %d of %d: x=%.3f y=%.3f"
