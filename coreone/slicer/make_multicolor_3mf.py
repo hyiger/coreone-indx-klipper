@@ -12,9 +12,12 @@
 #       --checker 2,2,2
 #       a block (or with --stl a model) whose cells along X, Y and Z
 #       take turns between the tools, like a chess board in three
-#       directions: every layer has all tools in it, and a nozzle that
-#       is not where its offset says shows as a step where two cells
-#       meet - along X and Y on the walls, along Z on the top
+#       directions: two cells that touch never have the same tool, and
+#       a nozzle that is not where its offset says shows as a step where
+#       they meet - along X and Y on the walls, along Z on the top.
+#       Every tool gets a cell, or the command says that it can not be
+#       done; which tools each band of cells along Z has is printed (a
+#       band of NX by NY cells has room for that many at most).
 #
 # The file is a 3MF project without settings: slice it with a
 # configuration (PrusaSlicer --load klipper.ini --export-gcode out.3mf).
@@ -120,16 +123,49 @@ def split_parts(path, tools, axis):
                       box_vertices, box_triangles))
     return parts
 
+# Which tool each cell of a grid of counts[0] by counts[1] by counts[2]
+# gets: {(i, j, k): index into the tools}.  Two cells that share a face
+# never have the same tool, and every tool has a cell where that can be
+# done; None where it can not (more tools than cells, or no such
+# layout).  The index is (i + a*j + b*k) modulo the number of tools:
+# with a = b = 1, the pattern of a chess board, wherever that gets all
+# tools in.
+def checker_layout(count, counts):
+    cells = [(i, j, k) for i in range(counts[0]) for j in range(counts[1])
+             for k in range(counts[2])]
+    if count == 1:
+        return {cell: 0 for cell in cells}
+    if count > len(cells):
+        return None
+    for a in range(1, count):
+        for b in range(1, count):
+            layout = {(i, j, k): (i + a * j + b * k) % count
+                      for i, j, k in cells}
+            if len(set(layout.values())) == count:
+                return layout
+    return None
+
+# The tools of each band of cells along Z, lowest first
+def checker_bands(layout, tools, counts):
+    return [sorted(set([tools[index] for (i, j, k), index in layout.items()
+                        if k == band])) for band in range(counts[2])]
+
 # Cells that take turns between the tools: the first tool has the
 # model, and each cell of another tool is a modifier
 def checker_parts(vertices, triangles, tools, counts):
     low, high = bounds(vertices)
+    layout = checker_layout(len(tools), counts)
+    if layout is None:
+        raise ValueError(
+            "%d tools can not take turns in %d by %d by %d cells so that"
+            " each of them has a cell and no two cells that touch have the"
+            " same one" % ((len(tools),) + tuple(counts)))
     parts = [("model", "ModelPart", tools[0], vertices, triangles)]
     steps = [(high[axis] - low[axis]) / counts[axis] for axis in range(3)]
     for i in range(counts[0]):
         for j in range(counts[1]):
             for k in range(counts[2]):
-                tool = tools[(i + j + k) % len(tools)]
+                tool = tools[layout[(i, j, k)]]
                 if tool == tools[0]:
                     continue
                 cell = (i, j, k)
@@ -221,7 +257,17 @@ def main():
             vertices, triangles = read_stl(args.stl)
         else:
             parser.error("--checker goes with --block X,Y,Z or --stl FILE")
-        parts = checker_parts(vertices, triangles, tools, counts)
+        if len(set(tools)) != len(tools):
+            parser.error("--checker takes every tool once")
+        try:
+            parts = checker_parts(vertices, triangles, tools, counts)
+        except ValueError as e:
+            parser.error(str(e))
+        bands = checker_bands(checker_layout(len(tools), counts), tools,
+                              counts)
+        for band, band_tools in enumerate(bands):
+            print("cells %d along Z: tools %s"
+                  % (band + 1, ", ".join([str(t) for t in band_tools])))
     elif args.boxes is not None and len(args.boxes) == 3:
         parts = box_parts(args.boxes, tools)
     elif args.stl is not None:
