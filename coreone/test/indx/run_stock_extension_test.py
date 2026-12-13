@@ -417,6 +417,22 @@ class Tests:
                           "the board takes its settings again")
         wait_for(lambda: not self.board()["outputs_pending"], 3.,
                  "nothing is pending any more")
+        # A board that takes a change and whose answer is lost has it,
+        # and klippy does not know: a change back to what the board
+        # had before still has to reach it
+        ext.drop_config_answer = True
+        api.gcode_ok("SET_FAN_SPEED FAN=chamber_fan SPEED=0.2")
+        self.wait_outputs([51, 0, 0, 255, 255, 128, 0, 26],
+                          "a change whose answer is lost")
+        api.gcode_ok("SET_FAN_SPEED FAN=chamber_fan SPEED=1")
+        self.wait_outputs([255, 0, 0, 255, 255, 128, 0, 26],
+                          "back to what the board had, the answer lost")
+        check(self.board()["outputs_pending"],
+              "a write without an answer is pending")
+        ext.drop_config_answer = False
+        wait_for(lambda: not self.board()["outputs_pending"], 3.,
+                 "nothing is pending once the board answers")
+        check(self.head()["state"] == "ready", "head is ready")
         # A restart of klippy: the board runs on, and gets what the
         # sections start with
         s.firmware_restart("gcode/restart")

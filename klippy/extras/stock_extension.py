@@ -217,9 +217,12 @@ class StockExtension:
                                                 for v in rgbw]
         self.option_given = [config.get(option, None) is not None
                              for option in OUTPUT_OPTIONS]
-        # What the board has of them (None: not told yet), and why it
-        # could not be told what it is to have
+        # What the board took last (None: not told yet), and why it
+        # could not be told what it is to have.  After a write without
+        # an answer nobody knows what the board has: it may have taken
+        # the write and its answer was lost.
         self.written_outputs = None
+        self.outputs_unknown = False
         self.output_error = None
         self.output_timer = self.reactor.register_timer(self._write_outputs)
         self.is_shutdown = False
@@ -318,7 +321,12 @@ class StockExtension:
                 return
             self.outputs[index] = pwm
             self.reactor.update_timer(self.output_timer, self.reactor.NOW)
-        self.reactor.register_callback(apply, curtime + max(0., delay))
+        # (this may be another thread than the reactor's: a fan that
+        # follows a temperature sensor of the micro-controller is set
+        # from the thread that reads the serial port)
+        self.reactor.register_async_callback(apply, curtime + max(0., delay))
+    def _outputs_pending(self):
+        return self.outputs_unknown or self.outputs != self.written_outputs
     # Tell the board its outputs (whoever has the bus).  Returns None,
     # or why that did not work.
     def _send_outputs(self, outputs):
@@ -346,8 +354,7 @@ class StockExtension:
         return "no answer from the extension board"
     def _write_outputs(self, eventtime):
         if (self.state != "ready" or self.is_shutdown
-            or self.bus.mcu.is_fileoutput()
-            or self.outputs == self.written_outputs):
+            or self.bus.mcu.is_fileoutput() or not self._outputs_pending()):
             return self.reactor.NEVER
         if self.hold:
             return eventtime + OUTPUT_HOLD_TIME
@@ -359,6 +366,7 @@ class StockExtension:
         if self.is_shutdown:
             return self.reactor.NEVER
         if error is not None:
+            self.outputs_unknown = True
             if error != self.output_error:
                 logging.warning("%s: the fans and leds of the board could"
                                 " not be set: %s", self.name, error)
@@ -369,6 +377,7 @@ class StockExtension:
                          self.name)
         self.output_error = None
         self.written_outputs = outputs
+        self.outputs_unknown = False
         # (another change may have come while this one was on its way)
         return self.reactor.NOW
     def _handle_shutdown(self):
@@ -577,6 +586,7 @@ class StockExtension:
         outputs = list(self.outputs)
         self._write_config()
         self.written_outputs = outputs
+        self.outputs_unknown = False
         if self.sensor_firmware is not None:
             self._answer_digest(not was_running)
         logging.info("%s: %s, head power %s, %s", self.name,
@@ -752,8 +762,8 @@ class StockExtension:
             head.aux_wait_idle()
     def _handle_homing_move_end(self, hmove):
         self.hold = max(0, self.hold - 1)
-    # The outputs as the board has them (0 to 1 each), or as it is to
-    # have them where it was not told yet
+    # The outputs as the board took them last (0 to 1 each), or as it
+    # is to have them where it was not told yet
     def _output_values(self):
         outputs = self.written_outputs
         if outputs is None:
@@ -767,7 +777,7 @@ class StockExtension:
                'nodes': [list(node) for node in self.nodes],
                'fan_speed': values[:FAN_COUNT], 'white_led': values[3],
                'rgbw_led': values[4:],
-               'outputs_pending': self.outputs != self.written_outputs}
+               'outputs_pending': self._outputs_pending()}
         res.update(self.status)
         return res
     cmd_STOCK_EXTENSION_STATUS_help = "Report the state of the extension board"
@@ -800,7 +810,7 @@ class StockExtension:
         values = ["%.0f%%" % (value * 100.,)
                   for value in self._output_values()]
         pending = ""
-        if self.state == "ready" and self.outputs != self.written_outputs:
+        if self.state == "ready" and self._outputs_pending():
             pending = " - a change is not with the board yet"
             if self.output_error is not None:
                 pending += " (%s)" % (self.output_error,)

@@ -1880,7 +1880,10 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   whole settings file (the board takes no part of it), through the request that the
   micro-controller passes on between two requests to the head - 35 bytes, which is exactly
   what the firmware takes - or directly where no head is polled. No write during a homing or
-  probing move; a board that does not answer is told again every second. An output that a
+  probing move; a board that does not answer is told again every second, also when the
+  outputs are back at what it took last (it may have taken the write whose answer was lost).
+  A change may come from another thread than the reactor's (a `[temperature_fan]` on a sensor
+  of the micro-controller) and is handed over accordingly. An output that a
   section uses as a pin and that the options of `[stock_extension]` also set is a config
   error. The status has `fan_speed`, `white_led`, `rgbw_led` and `outputs_pending`, and
   `STOCK_EXTENSION_STATUS` a line for them. Requests of klippy itself to the board (no head
