@@ -323,6 +323,10 @@ class TMC2130:
         tmc.TMCVhighHelper(config, self.mcu_tmc)
         # Allow other registers to be set from the config
         set_config_field = self.fields.set_config_field
+        # (DIAG outputs that push and pull: on a board without a pull-up
+        # on them an open drain output reads as active all the time)
+        set_config_field(config, "diag0_int_pushpull", False)
+        set_config_field(config, "diag1_pushpull", False)
         # CHOPCONF
         set_config_field(config, "toff", 4)
         set_config_field(config, "hstrt", 0)

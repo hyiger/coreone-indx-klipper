@@ -1739,6 +1739,49 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   switched off first (`stepper_off_for_probing` of `[load_cell_probe]`), as Prusa's firmware
   does - on the printer a sample had 20.6 g of noise with it on and 6.6 g with it off, which
   is the difference between a probe that ends on noise and one that does not. — 2026-12-12
+- **Precise homing: a start that is safe wherever the head is (host-side, no reflash).** A
+  home goes to the stop of its first axis from wherever the head is, at the full current of
+  the motors. The waste bin of a Core One with INDX has a front wall and 60 mm of a wall
+  towards the bed that a nozzle meets: a head with a nozzle in front of the bin runs into the
+  front wall on its way back (the first printer did on 2026-12-12, from above the tool offset
+  sensor, after the motors had timed out there). Klipper can not know where a head is that
+  somebody may have pushed, and Prusa's firmware homes the same way. With `safe_start: True`
+  in `[corexy_home_refine]` a head with a nozzle starts every `COREXY_HOME` with a step to
+  the side that the load cell ends (`[load_cell_touch]`; `safe_start_touch` 12 mm, the width
+  of the lane in front of the bin): from in front of the bin nothing is met and the way back
+  is beside it, inside the bin the wall ends the step and the way back is free. An empty head
+  has nothing to feel with and nothing that the bin could meet (`has_probe_tip` of the head's
+  load cell, `has_tip` of `[load_cell_touch]`); a step that can not be made for any other
+  reason ends the home. `safe_start_feel` (off) adds
+  a feeling with the motors at `safe_start_current` (0.35 A): back until a motor stalls, 3 mm
+  off, 40 mm to the side. `SAFE_START=` and `FEEL=` on the command; the status has
+  `safe_starts` and `last_safe_start`. Off by default: nothing changes without the option.
+  Tests: `test_safe_start` in `run_touch_test.py` (the step, with a `[corexy_home_refine]` in
+  that suite's config) and in `run_homing_test.py` (the feeling; for it the simulated machine
+  can have the walls of the bin stop the head as the frame does - `gpio_sim.c`: blocks,
+  `machine_sim.py`: `set_bin_stops`). On the first printer the same day: the bin was found by
+  touches (front wall Y97.5, the wall towards the bed X252.4 to 257.2 - 40 mm further back
+  than the simulated one), the step ran from the middle of the bed, from in line with the
+  wall (nothing met, 186.5 mm back without a touch) and from inside the bin (the wall after
+  1.3 mm), and the feeling ran six times with an empty head, each stall where the frame is.
+  **While that last test was set up the nozzle was driven into the bin by a plain move
+  through the line of the front wall, and met it** (the owner heard it): not a move of this
+  change, and the reason for the rule that a place by the bin is reached by a guarded move.
+  **A home is refused while a stop reads as met with the head at rest** (`check_stops`, on
+  by default): every homing move would end where it starts, and the moves between the parts
+  of a home, and of the homes that a failed measurement repeats, walk the head away at full
+  current. It happened on the first printer the same day: the stall outputs of the X and Y
+  drivers are open drain and read as met until `diag1_pushpull` is set, which a
+  `[delayed_gcode]` of the configuration did a second after the start of klippy; a home
+  that a test script asked for within that second (and that kept the delayed g-code from
+  running) took the head from the middle of the bed into the docks between tools 6 and 7 in
+  four tries, and the owner reset the printer. `tmc2130.py` takes `driver_DIAG1_PUSHPULL`
+  and `driver_DIAG0_INT_PUSHPULL` now, so the outputs are set with the driver.
+  `gpio_sim.c` has stall lines that are stuck high (`set_stall_stuck`), and
+  `run_homing_test.py` `test_stuck_stops`: a home is refused and nothing moves. Also:
+  `test_output_pins` of `run_stock_extension_test.py` asked for the status once, a moment
+  after it had seen a change pending, and failed on a slower computer where the change was
+  not on its way yet; it asks until the board has refused. — 2026-12-13
 - **INDX tool offsets: the jitter of the Z probes stays on the line (host-side, no reflash).**
   With `JITTER` (or `G427 R`) each probe of the bed was moved at random along X and along Y,
   and the nozzles were compared by X alone on the line that the first one had probed: on a bed

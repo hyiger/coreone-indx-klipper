@@ -403,13 +403,20 @@ class Tests:
         # A board that does not take its settings is told again
         ext.reject_config = True
         api.gcode_ok("SET_FAN_SPEED FAN=chamber_fan SPEED=1")
-        wait_for(lambda: self.board()["outputs_pending"], 3.,
-                 "a change that the board refuses is pending")
-        pos = api.output_pos()
-        api.gcode_ok("STOCK_EXTENSION_STATUS")
-        out = api.output_since(pos)
+        # (the change waits for its print time, then the board refuses
+        # it: the status says so once that has happened)
+        def pending_output():
+            pos = api.output_pos()
+            api.gcode_ok("STOCK_EXTENSION_STATUS")
+            out = api.output_since(pos)
+            if "a change is not with the board yet (" in out:
+                return out
+            time.sleep(0.2)
+            return None
+        out = wait_for(pending_output, 5., "a status with a change that the"
+                       " board refuses")
         check("outputs: fans 50%/0%/0%" in out
-              and "a change is not with the board yet (" in out,
+              and self.board()["outputs_pending"],
               "status output with a change that is pending: %s" % (out,))
         check(self.head()["state"] == "ready", "head is ready")
         ext.reject_config = False

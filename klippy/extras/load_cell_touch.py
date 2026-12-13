@@ -61,6 +61,14 @@ class LoadCellTouch:
                     endstop.add_stepper(stepper)
     def _error(self, msg):
         return self.printer.command_error(msg)
+    # Whether there is something to touch with.  False only where the
+    # sensor of the load cell says that there is not (an INDX head
+    # without a nozzle); a load cell that can not be used for another
+    # reason is for touch() to complain about.
+    def has_tip(self):
+        has_probe_tip = getattr(self.probe.get_sensor(), 'has_probe_tip',
+                                None)
+        return has_probe_tip is None or bool(has_probe_tip())
     # One touch: from where the head is, along 'axis' ("x" or "y") to
     # 'target' at most.  Returns where the head was when the load cell
     # triggered (the position on that axis), or None if nothing was met
