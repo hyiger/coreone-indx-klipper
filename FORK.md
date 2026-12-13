@@ -1,13 +1,22 @@
 # coreone-firmware — a Klipper fork for the Prusa Core One+
 
+> **About this file.** It comes from
+> [coreone-firmware](https://github.com/packerlschupfer/coreone-firmware), the Core One port
+> that this repository (`coreone-indx-klipper`) is built on, and describes that port: what it
+> adds to Klipper and how it is built and flashed. That part holds here as well. Where this
+> repository differs — its history, its releases, where the host runs — a note says so. For
+> what this repository adds, see [README.md](README.md) and `coreone/docs/INDX.md`.
+
 This repository is a **fork of [Klipper3d/klipper](https://github.com/Klipper3d/klipper)**
 carrying the open-firmware port for the **Prusa Core One+** (STM32F427 xBuddy + STM32H503
 xBuddy-extension). It is the single source of record for the port — the host (klippy) extras
-**and** the MCU firmware live here together, as a **single squashed commit** on a pinned upstream base.
+**and** the MCU firmware live here together, on a pinned upstream base (in the original as a
+**single squashed commit**; see [History model](#history-model) for this repository).
 
 ## What's in the fork
 - **Base:** vanilla Klipper **v0.13.0-699** (`c707dd19214709dc23684b254a68e3bf69e4cfb3`).
-- **What that commit contains** (logical groupings — these are *not* separate commits in the public log):
+- **What the port contains** (logical groupings — these are *not* separate commits in the
+  original's public log):
   - vendored STM32H5 HAL/CMSIS for the H503
   - STM32F427 + STM32H503 platform support
   - HX717 load cell as Z-probe + extruder filament sensor
@@ -18,15 +27,23 @@ xBuddy-extension). It is the single source of record for the port — the host (
     second Klipper MCU on its own USB) + TCA6408A I/O expander
   - belt tuning, build sheets, soft cancel, mesh progress
   - INDX tool head support, tool changing, tool offset calibration, hotend temperature model and
-    screen (work in progress, **not yet run on hardware** — see `coreone/docs/INDX.md`)
+    screen — added in this repository, not part of the original. Work in progress: it runs on
+    one Core One with INDX since 2026-12-10, parts of it in simulation only — see
+    `coreone/docs/INDX.md`
   - build wiring (Kconfig/Makefile) + `coreone/` build & flash tooling
 - **Deliberately NOT in the fork:** printer *configuration* (`printer.cfg`, `boards/xbuddy.cfg`,
-  `h5/extension.cfg`). Those carry the real serials and live host-side in **`coreone-host`**
-  (ansible), so this fork stays secret-free.
+  `h5/extension.cfg`). Those carry the real serials and live host-side — for the original in
+  **`coreone-host`** (ansible), which knows nothing of INDX — so this fork stays secret-free.
 
 ## History model
 
-The public log is deliberately **one commit** on top of the pinned base, not per-commit history. It is squashed on each release so that internal codenames and review labels never appear in a public repository. The pre-squash per-commit history is preserved on the branch `backup/pre-squash-42`, so the collapse is reversible.
+**This repository** keeps its history: the commits of the original up to `de91147e`
+(2026-11-28) are the base of `main`, and every change since is a pull request merged with a
+merge commit. `main` is never force-pushed, and `CHANGES.md` names commits by their hash.
+There are no release tags and no release assets yet. The rest of this section describes the
+original.
+
+The original's public log is deliberately **one commit** on top of the pinned base, not per-commit history. It is squashed on each release so that internal codenames and review labels never appear in a public repository. The pre-squash per-commit history is preserved on the branch `backup/pre-squash-42`, so the collapse is reversible.
 
 Each release is an **immutable tag** (`v0.13.0-core-one.1`, `.2`, …) at its own squashed commit, with release assets attached to that tag. Tags are never moved, so a pinned tag always matches the binaries published against it. Sort tags with `git tag --sort=version:refname`; plain lexical sort mis-orders them past `.9`.
 
@@ -36,21 +53,30 @@ Each release is an **immutable tag** (`v0.13.0-core-one.1`, `.2`, …) at its ow
 The `coreone/` directory holds the reproducible build/flash tooling:
 - F427: `coreone/.config` → `make`; pack with `coreone/pack-bbf.sh` (needs a venv — see
   `coreone/requirements.txt`).
-- H503: `coreone/h5/build-h5.sh` / `coreone/h5/build-autoboot.sh` (needs the Prusa puppy
-  bootloader source + CMSIS H5).
+- H503: `coreone/h5/build-h5.sh` (everything it builds from is in the tree) /
+  `coreone/h5/build-autoboot.sh` (needs the Prusa puppy bootloader source). Not needed for a
+  Core One with INDX as this repository runs it: there the H503 keeps Prusa's firmware.
 - Flashing: `coreone/flash.sh <profile>` (SWD / DFU / BBF / RS-485). See
   `coreone/docs/OWNERS_GUIDE.md`.
 
 Prebuilt H503 images are **not committed** (they embed a version string and would drift from
-source); build them with the scripts above, or download them from the matching **GitHub Release**.
+source); build them with the scripts above, or download them from the matching **GitHub Release**
+of the original (this repository has no releases).
 
 ## Deployment
+(As the original has it. On the printer of this repository the host's `~/klipper` follows
+`main` here and is updated by hand with `git fetch` and a fast-forward, not from Mainsail's
+update manager.)
+
 The Pi clones this fork at `/home/pi/klipper` and tracks it via Moonraker
 `[update_manager klipper]` (`git_repo`, `primary_branch: main`). Because it's a real fork with a
 clean tree, Mainsail shows it up-to-date — no more "dirty". Pi provisioning (clone + any deploy
 key) lives in `coreone-host`.
 
 ## Maintaining the fork
+(In this repository a change is a pull request against `main`, merged with a merge commit;
+the rule about overlays holds as it stands.)
+
 - **Changes to the port** go here (edit `main`, commit, push). The Pi picks them up via
   `update_manager`. Do **not** re-introduce an overlay/apply-script — that's the divergence this
   fork was created to end.

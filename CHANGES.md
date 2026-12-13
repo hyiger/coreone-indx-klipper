@@ -1751,6 +1751,29 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   the end g-code had it, and the sheet did not come out under the docks. The end g-code now
   lowers it by 50 mm and to 100 mm at least; the macro for a cancelled print in
   `coreone/slicer/README.md` the same. `print_two_tools.gcode` sliced again. — 2026-12-12
+- **README: this repository and where it comes from; the status in the other documents
+  (documentation only).** `README.md` was still the text of the Core One port this repository
+  starts from ([coreone-firmware](https://github.com/packerlschupfer/coreone-firmware), at
+  `de91147e`): its name, its record of prints, its releases and its community. It now says what
+  this repository is (Klipper on a Core One with INDX, the head and the extension board on
+  Prusa's stock firmware), what it takes from the original and from Klipper and what it adds,
+  what has run on the first printer and what has not (as of 2026-12-13), and that there is no
+  guided installation yet. A Core One without INDX is sent to the original. The copy of
+  upstream's README at the end is replaced by links.
+  `coreone/docs/INDX.md` said at its head that nothing in it had run on hardware, and in four
+  more places that a part was "simulated only" or had not seen a printer, long after a printer
+  ran them. The table of functions has a column "On the printer"; the notes on tool changing,
+  the filament sensors, the automatic retraction and printing say what has run and what has not
+  (a runout, the hotend model, the heater self-test, tool mapping and spool join, the
+  accelerometer, the telemetry collector, an extension board on this fork's firmware with a
+  head on it); "Not yet verified on hardware" has a second dated list (to 2026-12-13) and its
+  paragraphs no longer say "nothing" where something is known. `coreone/slicer/README.md` has
+  the print with four tools. The documents that come from the original say so at their head and
+  say what differs here: `FORK.md` (the history is kept and `main` is not force-pushed, no
+  releases, INDX is an addition), `coreone/README.md`, `coreone/docs/OWNERS_GUIDE.md` (on a
+  Core One with INDX only the F427 is flashed, with `PRINTER_VERSION=10`; the H503 keeps
+  Prusa's firmware), `h503_dfu_flashing.md` and the two records of the input shaping on the
+  micro-controller. `klipper-port/flash.sh` in three of them is `coreone/flash.sh`. — 2026-12-13
 - **INDX auto retract: a heat wait that fails puts the heater target back (host-side, no
   reflash).** `INDX_AUTO_RETRACT` / `M1705` and `INDX_RETRACT_FOR_PROBING` set the filament's
   temperature and waited for it before the part of the code that puts the old target back: a

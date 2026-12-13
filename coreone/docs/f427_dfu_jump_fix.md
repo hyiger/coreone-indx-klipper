@@ -116,7 +116,7 @@ to recover. It was reverted from the flashed firmware here; it lives only in thi
 
 ## What to use instead
 
-- **F427:** flash over **SWD** (`klipper-port/flash-noboot.sh`; the probe is marginal, retry the
+- **F427:** flash over **SWD** (`coreone/flash-noboot.sh`; the probe is marginal, retry the
   `mode=UR freq=400` connect — it trains first-try once the contact lands).
 - **H503 (extension):** **USB-DFU works** and is the genuine no-tools path —
   `docs/h503_dfu_flashing.md` (boot-flag at `0x20007C00` + `dfu-util`).
