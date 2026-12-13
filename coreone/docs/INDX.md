@@ -193,8 +193,8 @@ the board:
 #puppybus: puppybus
 #head_power: True       # the power of the port that the head hangs on
 #fan1_speed: 0          # the three fan outputs of the board, 0 to 1 - for a fan that
-#fan2_speed: 0          # no other section uses as a pin (see below)
-#fan3_speed: 0
+#fan2_speed: 0          # no other section uses as a pin (see below: fan2 is the cooling
+#fan3_speed: 0          # fans of the chamber, fan3 the filtration fan, fan1 does nothing)
 #white_led: 0           # the white led strip, 0 to 1 (the same goes for the leds)
 #rgbw_led: 0, 0, 0, 0   # the RGBW led strip, 0 to 1 each
 #usb_power: False       # the power of the board's USB port
@@ -241,14 +241,24 @@ An output is either a pin of another section or set by its option in `[stock_ext
 (`fan1_speed` and so on): both for one output is a config error. `printer.stock_extension` has
 `fan_speed`, `white_led` and `rgbw_led` (0 to 1, as the board has them) next to `fan_rpm`, and
 `outputs_pending` while a change has not reached the board; `STOCK_EXTENSION_STATUS` prints
-them. Which fan of the printer hangs on which output is for the configuration to find out:
-set one and watch `fan_rpm`.
+them.
+
+What hangs on them, going by the sources of the board's firmware and of Prusa's printer
+firmware (`src/puppy/xbuddy_extension`, `src/feature/xbuddy_extension`):
+
+| Pin | What |
+|---|---|
+| `fan2` | The two cooling fans of the chamber. They hang on one pwm signal, and their speeds are the first two of `fan_rpm` |
+| `fan1` | Nothing of its own: the board sets that one signal from `fan1` and then from `fan2`, so what `fan2` says counts. Prusa's firmware writes the same value to both |
+| `fan3` | The filtration fan, the third of `fan_rpm` |
+| `white_led` | The white lights of the chamber |
+| `led_red`, `led_green`, `led_blue`, `led_white` | The RGBW strip ("bed leds" in the sources; at the front of a Core One). One colour for the whole strip: its leds have no address of their own. Prusa's firmware gives it the colour of the status bar below the screen |
 
 On the first printer (2026-12-13, the head polled all the while, no request to the head
-lost): `fan2` runs two fans at once, the first two of `fan_rpm` (about 4950 rpm at 0.5 and
-8600 rpm at 1, and off at 0); `fan3` runs a third one (1925 rpm at 0.5, 3370 rpm at 1);
-`fan1` moved nothing. `white_led` lights the chamber. The RGBW strip took its values, and
-nothing was seen of it in the picture of the camera.
+lost) it is as the sources say: `fan2` runs two fans at once (about 4950 rpm at 0.5 and
+8600 rpm at 1, and off at 0), `fan3` a third one (1925 rpm at 0.5, 3370 rpm at 1), `fan1`
+moves nothing, and `white_led` lights the chamber. The RGBW strip took its values; it is not
+in the picture of the camera, so whether it lit was not seen.
 
 While klippy connects, the section does what Prusa's firmware does at its start: it asks the
 board's bootloader (bus address `0x11`) to start the firmware that is on the board, waits for
