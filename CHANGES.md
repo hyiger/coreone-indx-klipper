@@ -1644,6 +1644,19 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   corrected by the closing measurement. `run_tool_offset_test.py` has both (a nozzle that seats
   0.2 mm off on its second pickup, a first tool that is 0.2 mm off at the end of one pass, and
   of every pass). — 2026-12-12
+- **Serial bridge of the Docker setup: one direction that is stuck no longer stops the other;
+  the guide no longer names Windows (tooling).** Two findings of a review of the repository.
+  (1) `serial_bridge.py` wrote what it had read from one end to the other in a loop that
+  waited until all of it was taken. With an end that takes nothing (a full buffer), nothing
+  was read from either end meanwhile: the other direction stood still, and an end that went
+  away was not noticed. Each direction now has its own buffer of at most 64 KiB, reading
+  and writing are waited for together, and an end that takes nothing of what waits for it
+  for 30 s is given up as lost, so that both sides start over as after any other loss. (2)
+  The guide named Windows, where `serve` cannot start (it uses POSIX terminals). The guide
+  now says macOS, and what a Windows setup would need; started with a Python for Windows
+  the script says so instead of failing in an import. `serial_bridge_test.py` has the new
+  cases (on `main` it fails with "nothing passes one way while the other way is full");
+  run on macOS and on Linux. Not tried with a real board, as before. — 2026-12-12
 - **INDX tool offsets: a nozzle that was just picked (host-side, no reflash).** Found on the
   first printer on 2026-12-12: `INDX_TOOL_OFFSET_MEASURE REPICK=1` failed after its first
   pickup, because the probe of the sensor's top ended in the air - the load cell of the head
@@ -1706,19 +1719,6 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   selected and not started stays selected, and a host that streams a print still gets its
   `action:cancel`. New `sd_error_cancel_test.py`, with the real `[virtual_sdcard]`,
   `[pause_resume]` and `[print_stats]` code: error, cancel, next print. — 2026-12-12
-- **Serial bridge of the Docker setup: one direction that is stuck no longer stops the other;
-  the guide no longer names Windows (tooling).** Two findings of a review of the repository.
-  (1) `serial_bridge.py` wrote what it had read from one end to the other in a loop that
-  waited until all of it was taken. With an end that takes nothing (a full buffer), nothing
-  was read from either end meanwhile: the other direction stood still, and an end that went
-  away was not noticed. Each direction now has its own buffer of at most 64 KiB, reading
-  and writing are waited for together, and an end that takes nothing of what waits for it
-  for 30 s is given up as lost, so that both sides start over as after any other loss. (2)
-  The guide named Windows, where `serve` cannot start (it uses POSIX terminals). The guide
-  now says macOS, and what a Windows setup would need; started with a Python for Windows
-  the script says so instead of failing in an import. `serial_bridge_test.py` has the new
-  cases (on `main` it fails with "nothing passes one way while the other way is full");
-  run on macOS and on Linux. Not tried with a real board, as before. — 2026-12-12
 - **INDX: filament in the simulated machine (tests only).** `machine_sim.py` has filament in a
   nozzle: it flows only from a hot one, what comes out is in the waste bin, on the print or
   spilled, a hot nozzle oozes unless the filament is pulled back, a blob stays on the nozzle
