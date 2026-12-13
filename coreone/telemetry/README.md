@@ -16,7 +16,7 @@ takes to answer, how often a frame is lost) are not known yet.
 
 ## Quick start
 
-On a PC or a server on the network (not necessarily the host of the printer):
+On the computer that keeps the record:
 
 ```bash
 cd coreone/telemetry
@@ -24,16 +24,78 @@ docker compose up -d
 ```
 
 That starts InfluxDB 1.8 (port 8086, database `klipper`) and Grafana (port 3000) with the data
-source and the dashboard *Klipper: Core One with INDX* already set up. Neither asks for a
-password as it comes: set them up properly before the ports are reachable from anywhere but your
-own network.
+source and the dashboard *Klipper: Core One with INDX* already set up.
 
-On the host of the printer:
+- **The database has no users as it comes: whoever reaches port 8086 can write to it and read
+  it.** So it is offered to that computer only (`127.0.0.1:8086`), not to the network.
+- Grafana is offered to the network and asks for a login: `admin` / `admin` the first time,
+  and then for a new password. Give it one.
+
+With the collector on the same computer (the host of the printer, or a PC that runs Klipper):
 
 ```bash
 ~/klipper/coreone/telemetry/klipper_telemetry.py --printer coreone \
+    --influx http://127.0.0.1:8086 --database klipper
+```
+
+### The record on another computer than the printer's host
+
+Two ways. Both were run here with the containers; the collector's writer was run against the
+second, not a whole collector on a printer's host.
+
+**An SSH tunnel** (nothing more is opened; not tried here). The quick start as it is on the
+server, and on the host of the printer a tunnel to it and the collector through the tunnel:
+
+```bash
+ssh -N -L 8086:127.0.0.1:8086 USER@SERVER &
+~/klipper/coreone/telemetry/klipper_telemetry.py --printer coreone \
+    --influx http://127.0.0.1:8086 --database klipper
+```
+
+**Users and passwords, and one address of the network.** On the server:
+
+```bash
+cd coreone/telemetry
+cp remote.env.example .env      # then set the address and the four passwords in it
+chmod 600 .env
+docker compose -f docker-compose.yml -f docker-compose.remote.yml up -d
+```
+
+`docker-compose.remote.yml` turns on InfluxDB's authentication, makes three users (`admin`;
+`collector`, who may only write; `grafana`, who may only read and whom the provisioned data
+source uses), sets the password of Grafana's own `admin`, and has InfluxDB listen on
+`INFLUX_LISTEN` as well: one address of the server, the one in the network that the printer's
+host is in. It does not start while a value is missing. On the host of the printer the user
+and the password come from the environment (see below):
+
+```bash
+INFLUX_USERNAME=collector INFLUX_PASSWORD=... \
+    ~/klipper/coreone/telemetry/klipper_telemetry.py --printer coreone \
     --influx http://SERVER:8086 --database klipper
 ```
+
+What this does and does not do:
+
+- Without a user, or with a wrong password, nothing can be written or read, and no user can be
+  made (checked: 401). `grafana` cannot write (403), `collector` cannot read.
+- The password still crosses the network as it is: this is HTTP. Use it in a network of your
+  own; for anything else take the tunnel, or put a TLS proxy in front. A firewall rule that
+  lets only the printer's host reach port 8086 costs nothing.
+- **InfluxDB makes the users only when it starts with an empty volume.** A database that was
+  started with the plain quick start has none, and with authentication on and no users InfluxDB
+  lets the first client that comes make itself the administrator (checked). So for a database
+  that has a record already, make the users first, while it is local only, and start it with
+  the second file after that:
+
+  ```bash
+  docker compose exec influxdb influx -execute "CREATE USER admin WITH PASSWORD '...' WITH ALL PRIVILEGES"
+  docker compose exec influxdb influx -execute "CREATE USER collector WITH PASSWORD '...'"
+  docker compose exec influxdb influx -execute "GRANT WRITE ON klipper TO collector"
+  docker compose exec influxdb influx -execute "CREATE USER grafana WITH PASSWORD '...'"
+  docker compose exec influxdb influx -execute "GRANT READ ON klipper TO grafana"
+  ```
+
+  with the passwords of `.env`. (Or throw the record away: `docker compose down -v`.)
 
 `--list-objects` shows what the printer has and what would be recorded; `--stdout --once` prints
 one sample. `klipper-telemetry.service` is a systemd unit to keep it running.
