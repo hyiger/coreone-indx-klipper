@@ -10,6 +10,9 @@ on:
       - .github/workflows/klipper3d-deploy.yaml
 jobs:
   deploy:
+    # Publishes upstream's documentation site: not for a fork (as the
+    # other workflows that this repository inherited)
+    if: github.repository == 'Klipper3d/klipper'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
