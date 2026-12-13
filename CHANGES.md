@@ -1644,6 +1644,11 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   corrected by the closing measurement. `run_tool_offset_test.py` has both (a nozzle that seats
   0.2 mm off on its second pickup, a first tool that is 0.2 mm off at the end of one pass, and
   of every pass). — 2026-12-12
+- **INDX slicer profile: the bed ends at least 100 mm below the nozzle.** After the first low
+  print with two tools on the printer (2026-12-12) the bed was 50 mm below the print's top, as
+  the end g-code had it, and the sheet did not come out under the docks. The end g-code now
+  lowers it by 50 mm and to 100 mm at least; the macro for a cancelled print in
+  `coreone/slicer/README.md` the same. `print_two_tools.gcode` sliced again. — 2026-12-12
 - **INDX: filament in the simulated machine (tests only).** `machine_sim.py` has filament in a
   nozzle: it flows only from a hot one, what comes out is in the waste bin, on the print or
   spilled, a hot nozzle oozes unless the filament is pulled back, a blob stays on the nozzle

@@ -64,9 +64,11 @@ They are Prusa's, step for step, with these differences:
   nozzles (`M862.x`, `M115 U`), the print area (`M555`: the mesh gets its area as parameters),
   stuck filament detection (`M591`), the chamber (`M141`, `M191`), the driver mode of the
   extruder (`M569`), `G29 G`, and `M574`.
-- **The bed goes down by 50 mm at the end**, after the tool is parked and the head is out of the
-  way, so that the sheet can be taken out. Prusa's profile for the Core One without INDX has that
-  move ("Move bed down"); its profile for the INDX stops 1 mm above the print. Here it ends
+- **The bed goes down by 50 mm at the end, and to 100 mm below the nozzle at least**, after the
+  tool is parked and the head is out of the way, so that the sheet can be taken out: under a low
+  print the docks are in the way of it otherwise. Prusa's profile for the Core One without INDX
+  has the move by 50 mm ("Move bed down"); its profile for the INDX stops 1 mm above the print.
+  Here it ends
   2 mm short of the end of Z, and is left out for a print that reaches up there: the offset of
   the last tool and the mesh are added to where the g-code says, and a move past the end of an
   axis is an error.
@@ -78,7 +80,7 @@ They are Prusa's, step for step, with these differences:
   [gcode_macro _BED_DOWN_AFTER_CANCEL]
   gcode:
       {% if 'z' in printer.toolhead.homed_axes %}
-      {% set z = [printer.gcode_move.gcode_position.z + 50, printer.toolhead.axis_maximum.z - 1]|min %}
+      {% set z = [[printer.gcode_move.gcode_position.z + 50, 100]|max, printer.toolhead.axis_maximum.z - 1]|min %}
       {% if z > printer.gcode_move.gcode_position.z %}
       G90
       G1 Z{z} F300
