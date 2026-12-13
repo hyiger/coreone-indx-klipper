@@ -112,6 +112,18 @@ class CoreXYHomeRefine:
         self.retract_dist = config.getfloat('retract_dist', 30., minval=0.)
         self.settle_time = config.getfloat('settle_time', 1., minval=0.)
         self.speed = config.getfloat('speed', 50., above=0.)
+        # A start that is safe wherever the head is (see _safe_start)
+        self.safe_start = config.getboolean('safe_start', False)
+        self.safe_start_current = config.getfloat('safe_start_current', 0.35,
+                                                  above=0.)
+        self.safe_start_speed = config.getfloat('safe_start_speed', None,
+                                                above=0.)
+        self.safe_start_backoff = config.getfloat('safe_start_backoff', 3.,
+                                                  minval=0.)
+        self.safe_start_sidestep = config.getfloat('safe_start_sidestep',
+                                                   40., minval=0.)
+        self.safe_starts = 0
+        self.last_safe_start = None
         # The measurements
         self.origin_offset = config.getfloat('origin_offset', 5., above=0.)
         self.measure_speed = config.getfloat('measure_speed', None, above=0.)
@@ -488,13 +500,15 @@ class CoreXYHomeRefine:
     # axis moves the first one, so that one homes again after it (and
     # only once before it: that home just gets the head to where the
     # second axis is free to home).
-    def _home_coarse(self):
+    def _home_coarse(self, safe_start=False):
         toolhead = self.toolhead
         self.refined = self.unstable = False
         self.grid = None
         stepper_enable = self.printer.lookup_object('stepper_enable')
         stepper_enable.set_motors_enable(
             [s.get_name() for s in self.steppers], True)
+        if safe_start:
+            self._safe_start()
         phoming = self.printer.lookup_object('homing')
         dists = [self.origin_offset]
         if self.retract_dist:
@@ -513,6 +527,116 @@ class CoreXYHomeRefine:
                 pos[axis] = (self.home_pos[axis]
                              - self.home_dir[axis] * dist)
                 toolhead.manual_move(pos, self.speed)
+    # The motor currents (see _safe_start)
+    def _get_currents(self):
+        res = []
+        for tmc in self.tmcs:
+            # (the current helper has no public way to it)
+            cmdhelper = getattr(getattr(tmc, 'get_status', None),
+                                '__self__', None)
+            helper = getattr(cmdhelper, 'current_helper', None)
+            if helper is not None:
+                res.append((helper, helper.get_current()[0]))
+        return res
+    def _set_currents(self, currents, current=None):
+        # Set (or, with no current given, restore) the motor currents
+        self.toolhead.flush_step_generation()
+        print_time = self.toolhead.get_last_move_time()
+        for helper, orig_current in currents:
+            run_current = orig_current
+            if current is not None:
+                run_current = min(current, helper.get_current()[3])
+            helper.set_current(run_current, helper.get_current()[2],
+                               print_time)
+    # Move along one axis until a motor stalls, or to the end of the
+    # move.  Returns whether it stalled, and how far the head got.
+    def _feel(self, axis, dist, speed):
+        pos = self.toolhead.get_position()
+        start = pos[axis]
+        pos[axis] += dist
+        hmove = homing.HomingMove(self.printer,
+                                  self.rails[axis].get_endstops())
+        stalled = True
+        try:
+            hmove.homing_move(pos, speed, probe_pos=True)
+        except self.printer.command_error as e:
+            if self.printer.is_shutdown() or "No trigger on" not in str(e):
+                raise
+            stalled = False
+        return stalled, self.toolhead.get_position()[axis] - start
+    # A home goes to the stop of its first axis from wherever the head
+    # is, at the full current of the motors.  That is right from most
+    # places and wrong from some: on a Core One with INDX the way back
+    # (Y) from the lane in front of the waste bin ends at the front wall
+    # of the bin, and at the far right there is a motor in the way.
+    # Klipper can not know where the head is - the motors were off, and
+    # somebody may have pushed it anywhere - so the home feels its way
+    # first, with a current that a stall does no harm at:
+    #  - towards the stop of the first axis until something stops the
+    #    head (the stop, or what is in the way);
+    #  - a little back from that;
+    #  - sideways, towards the stop of the second axis, by a distance
+    #    that takes the head out of any lane with something at its end
+    #    (or until that stops it: the second stop, or a wall beside it).
+    # Wherever that ends, the home that follows starts from a place that
+    # it is safe from: beside what was in the way, or at the stop.  What
+    # was felt is not taken for anything - the home finds the stops.
+    def _safe_start(self):
+        toolhead = self.toolhead
+        kin = toolhead.get_kinematics()
+        first, second = (1, 0) if self.home_y_first else (0, 1)
+        speed = self.safe_start_speed
+        if speed is None:
+            speed = self.rails[first].get_homing_info().speed
+        ranges = [rail.get_range() for rail in self.rails]
+        # (the far end of an axis from its stop, and the stop)
+        far = [r[0] if d > 0 else r[1]
+               for r, d in zip(ranges, self.home_dir)]
+        near = [r[1] if d > 0 else r[0]
+                for r, d in zip(ranges, self.home_dir)]
+        currents = self._get_currents()
+        result = {}
+        try:
+            # Nothing is known about where the head is: a place is made
+            # up that leaves room for the moves (as a home does it: the
+            # move ends where the axis does, and starts as far outside
+            # of it as it takes)
+            travel = abs(far[first] - near[first]) + 5.
+            pos = toolhead.get_position()
+            pos[0], pos[1] = far
+            pos[first] = near[first] - self.home_dir[first] * travel
+            toolhead.set_position(pos, homing_axes="xy")
+            self._set_currents(currents, self.safe_start_current)
+            stalled, moved = self._feel(
+                first, self.home_dir[first] * travel, speed)
+            result['first'] = (stalled, abs(moved))
+            toolhead.dwell(.1)
+            pos = toolhead.get_position()
+            pos[first] = near[first]
+            toolhead.set_position(pos, homing_axes="xy")
+            backoff = min(self.safe_start_backoff, abs(moved))
+            if backoff:
+                pos[first] -= self.home_dir[first] * backoff
+                toolhead.manual_move(pos, speed)
+            if self.safe_start_sidestep:
+                stalled, moved = self._feel(
+                    second, self.home_dir[second] * self.safe_start_sidestep,
+                    speed)
+                result['second'] = (stalled, abs(moved))
+            toolhead.dwell(.1)
+        finally:
+            if not self.printer.is_shutdown():
+                self._set_currents(currents)
+            # (the place was made up)
+            toolhead.flush_step_generation()
+            kin.clear_homing_state("xy")
+        self.safe_starts += 1
+        self.last_safe_start = {
+            "XY"[axis].lower(): {'stalled': res[0], 'moved': round(res[1], 3)}
+            for axis, res in ((first, result.get('first')),
+                              (second, result.get('second')))
+            if res is not None}
+        logging.info("%s: safe start: %s", self.name, self.last_safe_start)
     # To the origin point, with a home that there is
     def _goto_origin(self):
         eventtime = self.printer.get_reactor().monotonic()
@@ -573,7 +697,8 @@ class CoreXYHomeRefine:
                                  " (COREXY_HOME_CALIBRATE)")
             return
         if coarse:
-            self._home_coarse()
+            self._home_coarse(safe_start=gcmd.get_int(
+                'SAFE_START', self.safe_start, minval=0, maxval=1))
             self.homes += 1
         if not refine:
             return
@@ -597,7 +722,7 @@ class CoreXYHomeRefine:
                 " If this goes on, calibrate again (COREXY_HOME_CALIBRATE).")
     cmd_COREXY_HOME_CALIBRATE_help = "Calibrate precise homing"
     def cmd_COREXY_HOME_CALIBRATE(self, gcmd):
-        self._home_coarse()
+        self._home_coarse(safe_start=self.safe_start)
         prev_origin = self.origin
         result = {}
         def calibrate(origin):
@@ -628,7 +753,7 @@ class CoreXYHomeRefine:
     def cmd_COREXY_HOME_MEASURE(self, gcmd):
         samples = gcmd.get_int('SAMPLES', 5, minval=1, maxval=100)
         if gcmd.get_int('HOME', 1, minval=0, maxval=1):
-            self._home_coarse()
+            self._home_coarse(safe_start=self.safe_start)
         names = ["XY"[self.plus_axis], "XY"[1 - self.plus_axis]]
         def measure(origin):
             # The stops are where the calibration found them, or have
@@ -677,7 +802,8 @@ class CoreXYHomeRefine:
                 'origin': None if self.origin is None else list(self.origin),
                 'refined': self.refined, 'unstable': self.unstable,
                 'grid': self.grid, 'homes': self.homes,
-                'failures': self.failures}
+                'failures': self.failures, 'safe_starts': self.safe_starts,
+                'last_safe_start': self.last_safe_start}
 
 def load_config(config):
     return CoreXYHomeRefine(config)

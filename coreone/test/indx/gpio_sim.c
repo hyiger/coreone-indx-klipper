@@ -63,6 +63,7 @@
 #define MAX_LINES 64
 #define MAX_FDS 1024
 #define MAX_DOCKS 8
+#define MAX_BLOCKS 4
 #define SIM_MAGIC 0x494e4458
 
 enum { LINE_A_STEP=1, LINE_A_DIR, LINE_B_STEP, LINE_B_DIR, LINE_Z_STEP,
@@ -133,6 +134,11 @@ struct sim_state {
     // micro-controller found itself late
     int32_t clock_trace_count;
     int32_t clock_trace[CLOCK_TRACE_SIZE][3];
+    // What stands in the frame and stops the head as the frame does
+    // (the walls of the waste bin, for a head with a nozzle): the head
+    // does not get into x2_min..x2_max, y2_min..y2_max of a block
+    int32_t block_count;
+    int32_t block[MAX_BLOCKS][4];
 };
 
 static struct sim_state *state;
@@ -209,6 +215,14 @@ try_move(int32_t step_a, int32_t step_b)
     if ((y2 < y2_min - 1 && y2 < old_y2)
         || (y2 > y2_max + 1 && y2 > old_y2))
         return 0;
+    for (i = 0; i < s->block_count && i < MAX_BLOCKS; i++) {
+        int32_t *bl = s->block[i];
+        // (a head that is in a block - a test put it there - gets out)
+        if (x2 > bl[0] && x2 < bl[1] && y2 > bl[2] && y2 < bl[3]
+            && !(old_x2 > bl[0] && old_x2 < bl[1]
+                 && old_y2 > bl[2] && old_y2 < bl[3]))
+            return 0;
+    }
     s->pos_a = a;
     s->pos_b = b;
     return 1;

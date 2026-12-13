@@ -36,7 +36,10 @@ CLOCK_READ_US = CLOCK_LAG_US + 1
 CLOCK_TRACE_COUNT = HOME_SLID + 1
 CLOCK_TRACE = CLOCK_TRACE_COUNT + 1
 CLOCK_TRACE_SIZE = 256
-STATE_SIZE = (CLOCK_TRACE + 3 * CLOCK_TRACE_SIZE) * 4
+BLOCK_COUNT = CLOCK_TRACE + 3 * CLOCK_TRACE_SIZE
+BLOCKS = BLOCK_COUNT + 1
+MAX_BLOCKS = 4
+STATE_SIZE = (BLOCKS + 4 * MAX_BLOCKS) * 4
 # What was known at a look at the clock (as in gpio_sim.c)
 CLOCK_TRACE_KINDS = {1: "after its timer was due", 2: "before its timer",
                      3: "no timer set, no sleep", 4: "no timer set, slept"}
@@ -106,6 +109,9 @@ BIN_WALLS = ((253.475, 255.165, 57.2, 158.5), (253.475, 264., 57.2, 58.9))
 BIN_NOZZLE_RADIUS = 1.6
 BIN_WALL_STIFFNESS = 130000.
 MAX_WALL_PUSH = 0.5
+# With "bin stops" (see MachineSim.set_bin_stops) the walls stop a head
+# with a nozzle as the frame does, once the nozzle is this far in
+BIN_STOP_PUSH = 0.1
 # The tool offset sensor: a block next to the bed with a coil in it
 SENSOR_POSITION = (257.5, 8.6)
 SENSOR_BLOCK = ((251., 263.), (-2., 20.))
@@ -231,6 +237,7 @@ class MachineSim:
         # a test sets it back)
         self.max_wall_push = 0.
         self.wall_pushed = False
+        self.bin_stops = False
         self.seat_handled = False
         self.last_depth = None
         self.last_e = 0
@@ -603,8 +610,31 @@ class MachineSim:
     def _violation(self, msg):
         x, y = self.position()
         self.violations.append("%s (head at %.2f, %.2f)" % (msg, x, y))
+    # The walls of the waste bin as stops of the head: without this a
+    # nozzle goes through them (and the load cell and the list of
+    # violations say so), with it the motors are held up as by the
+    # frame.  For homes that start where the bin is in the way.
+    def set_bin_stops(self, enable):
+        with self.lock:
+            self.bin_stops = enable
+            self._update_head()
+    def _update_blocks(self):
+        mem = self.mem
+        blocks = []
+        if self.bin_stops and self.head_nozzle is not None:
+            ox, oy, oz = self.nozzle_offsets[self.head_nozzle]
+            grow = BIN_NOZZLE_RADIUS - BIN_STOP_PUSH
+            for x0, x1, y0, y1 in BIN_WALLS:
+                blocks.append((x0 - grow - ox, x1 + grow - ox,
+                               y0 - grow - oy, y1 + grow - oy))
+        mem[BLOCK_COUNT] = 0
+        for i, block in enumerate(blocks[:MAX_BLOCKS]):
+            for j, mm in enumerate(block):
+                mem[BLOCKS + 4 * i + j] = self._to_steps2(mm)
+        mem[BLOCK_COUNT] = len(blocks[:MAX_BLOCKS])
     def _update_head(self):
         self.head_sim.nozzle = self.head_nozzle is not None
+        self._update_blocks()
         # A nozzle in the head does not get past one in a dock
         for i, (x, y) in enumerate(self.docks):
             stop = y - DOCK_STOP_DEPTH

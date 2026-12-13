@@ -425,11 +425,90 @@ class Tests(run_toolchanger_test.Tests):
         self.home()
         self.check_reference("after homes that moved the head")
         self.check_clean()
+    # A home from wherever the head was left or pushed, with the motors
+    # off: it feels its way before it homes.  The walls of the waste
+    # bin stop the head here, as they do on a printer.
+    def safe_home_from(self, x, y, nozzle=None):
+        api, machine = self.session.api, self.machine
+        api.gcode_ok("M84")
+        wait_for(lambda: not machine.motors_enabled(), 2.,
+                 "the motors to be turned off")
+        if nozzle is None:
+            machine.remove_nozzle()
+        else:
+            machine.set_dock_nozzle(nozzle, None)
+            machine.insert_nozzle(nozzle)
+        machine.push_head(x, y)
+        machine.max_wall_push = 0.
+        api.gcode_ok("COREXY_HOME SAFE_START=1", 240.)
+        status = self.refine()
+        what = "a home from %.1f, %.1f%s" % (
+            x, y, "" if nozzle is None else " with a nozzle")
+        check(status['refined'], "%s is not precise: %s" % (what, status))
+        check(machine.max_wall_push <= 0.2,
+              "%s pushed the nozzle %.2fmm into a wall of the bin"
+              % (what, machine.max_wall_push))
+        self.check_reference(what)
+        if nozzle is not None:
+            machine.remove_nozzle()
+            machine.set_dock_nozzle(nozzle, nozzle)
+        felt = status['last_safe_start']
+        print("     %s: %s" % (what, felt))
+        return felt, what
+    def test_safe_start(self):
+        api, machine = self.session.api, self.machine
+        status = self.refine()
+        check(status['safe_starts'] == 0 and status['last_safe_start'] is None,
+              "a safe start that nobody asked for: %s" % (status,))
+        machine.set_bin_stops(True)
+        def check_felt(felt_what, y, x):
+            felt, what = felt_what
+            for axis, (stalled, low, high) in (('y', y), ('x', x)):
+                got = felt[axis]
+                check(got['stalled'] == stalled
+                      and low <= got['moved'] <= high,
+                      "%s: %s %s after %.1fmm, and not %s after %.0f to"
+                      " %.0fmm" % (what, axis.upper(),
+                                   "stalled" if got['stalled'] else "free",
+                                   got['moved'],
+                                   "stalled" if stalled else "free",
+                                   low, high))
+        # The middle of the bed: back to the stop, and 40mm to the left
+        check_felt(self.safe_home_from(120., 100.),
+                   (True, 100., 112.), (False, 39.9, 40.1))
+        # The lane in front of the waste bin, where the tool offset
+        # sensor is: the way back ends at the front wall of the bin, and
+        # the home starts beside it
+        check_felt(self.safe_home_from(257.5, 20., nozzle=0),
+                   (True, 33., 38.), (False, 39.9, 40.1))
+        # The last dock is in that lane
+        dock_x, dock_y = machine.dock_seat(7)
+        check_felt(self.safe_home_from(dock_x, dock_y, nozzle=7),
+                   (True, 82., 88.), (False, 39.9, 40.1))
+        # Inside the bin: it is open at the back
+        check_felt(self.safe_home_from(258.5, 100., nozzle=0),
+                   (True, 100., 112.), (False, 39.9, 40.1))
+        # The left edge of the bed: the step to the left ends at the stop
+        check_felt(self.safe_home_from(5., 100.),
+                   (True, 100., 112.), (True, 3., 9.))
+        # An empty head passes over the bin
+        check_felt(self.safe_home_from(257.5, 20.),
+                   (True, 180., 192.), (False, 39.9, 40.1))
+        machine.set_bin_stops(False)
+        check(self.refine()['safe_starts'] == 6, "safe starts: %s"
+              % (self.refine(),))
+        # A home as it was before stays as it was
+        api.gcode_ok("M84")
+        self.home()
+        check(self.refine()['safe_starts'] == 6,
+              "a home felt its way without being asked to")
+        self.check_reference("after the safe starts")
+        self.check_clean()
     def get_tests(self):
         return [self.test_startup, self.test_measure, self.test_calibrate,
                 self.test_precision, self.test_skipped_cycles,
                 self.test_failures, self.test_home_slide, self.test_dock,
-                self.test_single_motor_stops]
+                self.test_single_motor_stops, self.test_safe_start]
     def get_setup_tests(self):
         return [self.test_startup, self.test_calibrate]
 
