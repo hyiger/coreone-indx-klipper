@@ -67,6 +67,7 @@ class TCA6408APin:
 class TCA6408A:
     def __init__(self, config):
         self.printer = config.get_printer()
+        self.reactor = self.printer.get_reactor()
         self.name = config.get_name()
         self.i2c = bus.MCU_I2C_from_config(config, default_addr=0x20,
                                            default_speed=100000)
@@ -88,7 +89,6 @@ class TCA6408A:
         self.claimed = 0
         self.output = 0
         self.config_reg = 0xff
-        self.last_clock = 0
         self.error = None
         self.is_shutdown = False
         name_parts = self.name.split()
@@ -208,22 +208,28 @@ class TCA6408A:
                             self.name, resp[0], self.output)
         logging.info("%s: outputs 0x%02x, levels 0x%02x", self.name,
                      outputs, self.output)
-    # A pin changes at a print time
+    # A pin changes at a print time.  All pins are in one register, and
+    # the sections that use them are not asked in the order of their
+    # print times: so a change is held back here until its time has
+    # come, and the register is written then with the levels of that
+    # moment.  (That is also what makes this safe to call from another
+    # thread than the reactor's.)
     def set_pin(self, mask, level, print_time):
-        self.set_start_value(mask, level)
+        curtime = self.reactor.monotonic()
+        delay = print_time - self.mcu.estimated_print_time(curtime)
+        def apply(eventtime):
+            self.set_start_value(mask, level)
+            self._write_output()
+        self.reactor.register_async_callback(apply, curtime + max(0., delay))
+    def _write_output(self):
         if self.is_shutdown:
             return
-        clock = self.mcu.print_time_to_clock(print_time)
         i2c = self.i2c
         data = [TCA6408A_REG_OUTPUT, self.output]
         if getattr(i2c, 'i2c_transfer_cmd', None) is None:
-            i2c.i2c_write_noack(data, minclock=self.last_clock,
-                                reqclock=clock)
+            i2c.i2c_write_noack(data)
         else:
-            i2c.i2c_write_only_cmd.send([i2c.get_oid(), data, 0],
-                                        minclock=self.last_clock,
-                                        reqclock=clock)
-        self.last_clock = clock
+            i2c.i2c_write_only_cmd.send([i2c.get_oid(), data, 0])
     def _handle_shutdown(self):
         # The chip keeps its levels: the micro-controller has no rule
         # for it, and takes no command for it any more.  A reset of the

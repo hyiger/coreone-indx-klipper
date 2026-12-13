@@ -1752,8 +1752,9 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   (`[tca6408a hackerboard]`, `pin: hackerboard:P0` … `P7`, `digital_out` only), for Prusa's
   GPIO board on I2C2 of the xBuddy (`i2c_bus: i2c2_PF1_PF0`, address 0x20; `io_expander2` and
   `M262` to `M268` of Prusa's firmware). Only the pins that a section uses become outputs; the
-  others stay inputs unless `enable_bits` names them. A change is an I2C write for its print
-  time. A chip that does not answer at the start is a config error and not a shutdown (the
+  others stay inputs unless `enable_bits` names them. A change is an I2C write that the host
+  holds back until its print time (the pins share a register, and the sections that use them
+  are not asked in the order of their times). A chip that does not answer at the start is a config error and not a shutdown (the
   module looks at the status of `i2c_transfer` itself), and a write that fails later is logged
   and in the status. No pwm, no inputs, no shutdown value, and so no pin for a heater. A
   section without pins in use does what it did (`enable_bits`, default `0x38`, all pins

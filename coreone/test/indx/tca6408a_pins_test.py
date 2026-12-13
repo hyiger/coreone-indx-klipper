@@ -26,13 +26,35 @@ def check(cond, what):
 class FakeError(Exception):
     pass
 
-class FakeMcu:
+# A reactor that runs what it is handed when the test says so, in the
+# order of the times
+class FakeReactor:
     def __init__(self):
+        self.now = 100.
+        self.callbacks = []
+    def monotonic(self):
+        return self.now
+    def register_async_callback(self, callback, waketime=0.):
+        self.callbacks.append((waketime, len(self.callbacks), callback))
+    def run(self, until=None):
+        self.callbacks.sort()
+        while self.callbacks and (until is None
+                                  or self.callbacks[0][0] <= until):
+            waketime, seq, callback = self.callbacks.pop(0)
+            self.now = max(self.now, waketime)
+            callback(self.now)
+        if until is not None:
+            self.now = max(self.now, until)
+
+class FakeMcu:
+    def __init__(self, reactor):
         self.handlers = {}
+        self.reactor = reactor
     def is_fileoutput(self):
         return False
-    def print_time_to_clock(self, print_time):
-        return int(print_time * 1000)
+    # (the print time is the time of the reactor less 100 seconds)
+    def estimated_print_time(self, eventtime):
+        return eventtime - 100.
     def register_serial_response(self, callback, msg, oid=None):
         self.handlers[(msg, oid)] = callback
 
@@ -102,7 +124,10 @@ class FakePrinter:
     config_error = command_error = FakeError
     def __init__(self):
         self.pins = FakePins()
+        self.reactor = FakeReactor()
         self.handlers = {}
+    def get_reactor(self):
+        return self.reactor
     def lookup_object(self, name, default=None):
         return {'pins': self.pins}.get(name, default)
     def register_event_handler(self, event, callback):
@@ -122,7 +147,7 @@ class FakeConfig:
 def make(name="tca6408a hackerboard", transfer_api=True, **options):
     printer = FakePrinter()
     chip = FakeChip()
-    i2c = FakeI2C(FakeMcu(), chip, transfer_api)
+    i2c = FakeI2C(FakeMcu(printer.reactor), chip, transfer_api)
     tca6408a.bus.MCU_I2C_from_config = (
         lambda config, default_addr=None, default_speed=100000: i2c)
     expander = tca6408a.TCA6408A(FakeConfig(printer, name, **options))
@@ -159,17 +184,21 @@ def test_hackerboard():
           "start of the chip: %s" % (chip.log,))
     check(chip.regs[1] == 0x00 and chip.regs[3] == 0xfe,
           "registers after the start: %s" % (chip.regs,))
+    # A change waits for its print time
+    reactor = printer.reactor
     light.set_digital(10., 1)
+    reactor.run(until=109.9)
+    check(chip.regs[1] == 0x00, "the pin is not on before its time")
+    reactor.run(until=110.)
     check(chip.regs[1] == 0x01 and chip.regs[3] == 0xfe,
           "the pin is on: %s" % (chip.regs,))
-    check(i2c.i2c_write_only_cmd.sent == [([1, 0x01], 0, 10000)],
-          "the write is for its print time: %s"
-          % (i2c.i2c_write_only_cmd.sent,))
+    check(i2c.i2c_write_only_cmd.sent == [([1, 0x01], 0, 0)],
+          "one write for it: %s" % (i2c.i2c_write_only_cmd.sent,))
     light.set_digital(12.5, 0)
-    check(chip.regs[1] == 0x00
-          and i2c.i2c_write_only_cmd.sent[-1] == ([1, 0x00], 10000, 12500),
-          "the pin is off, after the write before it: %s"
-          % (i2c.i2c_write_only_cmd.sent,))
+    reactor.run()
+    check(chip.regs[1] == 0x00 and reactor.now == 112.5,
+          "the pin is off at its time: %s at %.1f"
+          % (chip.regs, reactor.now))
     status = expander.get_status(0.)
     check(status == {'output': 0, 'outputs': 0x01, 'error': None},
           "status: %s" % (status,))
@@ -184,11 +213,28 @@ def test_several_pins():
     check(chip.regs[1] == 0x8e and chip.regs[3] == 0x71,
           "levels 0x%02x, directions 0x%02x" % (chip.regs[1], chip.regs[3]))
     b.set_digital(1., 1)
+    printer.reactor.run()
     check(chip.regs[1] == 0x86, "an inverted pin that is on: 0x%02x"
           % (chip.regs[1],))
     a.set_digital(2., 0)
+    printer.reactor.run()
     check(chip.regs[1] == 0x84, "the other pins keep their levels: 0x%02x"
           % (chip.regs[1],))
+    # The sections are not asked in the order of their print times: a
+    # later change of one pin that is handed over first must not come
+    # with an earlier change of another one
+    writes = len(i2c.i2c_write_only_cmd.sent)
+    a.set_digital(20., 1)
+    b.set_digital(15., 0)
+    printer.reactor.run(until=115.)
+    check(chip.regs[1] == 0x8c, "the earlier change alone at its time:"
+          " 0x%02x" % (chip.regs[1],))
+    printer.reactor.run()
+    check(chip.regs[1] == 0x8e
+          and [w[0] for w in i2c.i2c_write_only_cmd.sent[writes:]]
+              == [[1, 0x8c], [1, 0x8e]],
+          "two changes in the order of their times: %s"
+          % (i2c.i2c_write_only_cmd.sent[writes:],))
 
 def test_legacy():
     # No pin in use: all eight are outputs, as before
@@ -220,16 +266,19 @@ def test_write_fails_later():
     printer.handlers["klippy:connect"]()
     chip.present = False
     light.set_digital(5., 1)
+    printer.reactor.run()
     check(expander.get_status(0.)['error'] == "I2C error NACK",
           "a write that fails is in the status: %s"
           % (expander.get_status(0.),))
     chip.present = True
     light.set_digital(6., 1)
+    printer.reactor.run()
     check(expander.get_status(0.)['error'] is None and chip.regs[1] == 1,
           "and gone with the next one that works")
     printer.handlers["klippy:shutdown"]()
     writes = len(chip.log)
     light.set_digital(7., 0)
+    printer.reactor.run()
     check(len(chip.log) == writes, "nothing is sent after a shutdown")
 
 def test_refused_pins():
@@ -256,7 +305,8 @@ def test_old_commands():
     check(chip.regs[1] == 0x01 and chip.regs[3] == 0xfe,
           "registers after the start: %s" % (chip.regs,))
     light.set_digital(3., 0)
-    check(chip.regs[1] == 0x00 and i2c.noack == [([1, 0x00], 0, 3000)],
+    printer.reactor.run()
+    check(chip.regs[1] == 0x00 and i2c.noack == [([1, 0x00], 0, 0)],
           "a write with the old command: %s" % (i2c.noack,))
 
 def main():

@@ -39,8 +39,10 @@ What to keep in mind:
   for anything that wants watching (a heater: `maximum_mcu_duration`). A `FIRMWARE_RESTART`
   does not reset the chip either; the start of klippy that follows writes what the sections
   start with.
-- **A change comes with its print time**, as a write on the I2C bus, like the pins of
-  Klipper's `[sx1509]`: some milliseconds of slack, nothing for step timing.
+- **A change comes at its print time**, as a write on the I2C bus that the host sends when
+  the time has come (all pins are in one register, so the changes of several sections have to
+  reach the chip in the order of their times): some milliseconds of slack, nothing for step
+  timing.
 - **A board that does not answer is a config error** ("the I/O expander does not answer"),
   not a shutdown, with a firmware that has the `i2c_transfer` command (every firmware built
   from this fork since its base). A write that fails later is logged once and shown as
