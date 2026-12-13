@@ -57,12 +57,15 @@ echo "=== hotend model unit test"
 echo "=== tool mapping unit test"
 "$PYTHON" "$TEST_DIR/tool_mapping_test.py"
 
+echo "=== bed mesh pause unit test"
+"$PYTHON" "$TEST_DIR/bed_mesh_pause_test.py"
+
 echo "=== heater self-test unit test"
 "$PYTHON" "$TEST_DIR/heater_selftest_test.py"
 
 echo "=== auto retract heat wait unit test"
 "$PYTHON" "$TEST_DIR/auto_retract_heat_test.py"
-"$PYTHON" "$TEST_DIR/bed_mesh_pause_test.py"
+"$PYTHON" "$TEST_DIR/sd_error_cancel_test.py"
 
 echo "=== aux answer unit test"
 "$PYTHON" "$TEST_DIR/aux_answer_test.py"
