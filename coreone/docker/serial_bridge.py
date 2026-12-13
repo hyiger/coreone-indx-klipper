@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # Carry a serial port over TCP, for a Klipper host in a container that
-# cannot be given the USB port (Docker Desktop on macOS and Windows).
+# cannot be given the USB port (Docker Desktop on macOS).  Runs where
+# there are POSIX terminals: macOS and Linux, not a Python for Windows.
 #
 #   serial_bridge.py serve /dev/cu.usbmodemXXXX     where the board is
 #   serial_bridge.py attach HOST:PORT /tmp/mcu      where klippy runs
@@ -14,11 +15,22 @@
 # Copyright (C) 2026  hyiger
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import argparse, errno, logging, os, select, socket, sys, termios, time, tty
+import argparse, errno, logging, os, select, socket, sys, time
+try:
+    import termios, tty
+except ImportError:
+    # (Windows: see main())
+    termios = tty = None
 
 DEFAULT_PORT = 5577
 RETRY_TIME = 0.5
 CHUNK = 4096
+# How much may wait for an end that does not take it; its source is not
+# read meanwhile
+BUFFER = 65536
+# An end that takes nothing of what waits for it for this long is lost
+# (Klipper gives up on a board within seconds)
+STALL_TIME = 30.
 
 
 def split_address(text, default_host):
@@ -28,24 +40,38 @@ def split_address(text, default_host):
     return host or default_host, int(port)
 
 
-def write_all(fd, data):
-    # The descriptors are non-blocking; wait when one is full
-    while data:
-        try:
-            done = os.write(fd, data)
-        except BlockingIOError:
-            select.select([], [fd], [], 1.)
-            continue
-        data = data[done:]
-
-
 def pump(fd_a, fd_b):
-    # Copy both ways until either end fails or closes; says which did
+    # Copy both ways until either end fails or closes; says which did.
+    # Each direction has its own buffer: an end that takes nothing holds
+    # up its own source only, the other direction goes on, and an end
+    # that fails meanwhile is still noticed.
+    peer = {fd_a: fd_b, fd_b: fd_a}
+    # What waits to be written to each end, and since when without any
+    # of it being taken
+    pending = {fd_a: b"", fd_b: b""}
+    stuck_since = {fd_a: None, fd_b: None}
     while 1:
-        ready = select.select([fd_a, fd_b], [], [])[0]
-        for fd, other in ((fd_a, fd_b), (fd_b, fd_a)):
-            if fd not in ready:
+        readers = [fd for fd in peer if len(pending[peer[fd]]) < BUFFER]
+        writers = [fd for fd in peer if pending[fd]]
+        now = time.monotonic()
+        timeout = None
+        for fd in writers:
+            left = stuck_since[fd] + STALL_TIME - now
+            if left <= 0.:
+                return fd
+            timeout = left if timeout is None else min(timeout, left)
+        readable, writable = select.select(readers, writers, [], timeout)[:2]
+        for fd in writable:
+            try:
+                done = os.write(fd, pending[fd])
+            except BlockingIOError:
                 continue
+            except OSError:
+                return fd
+            if done:
+                pending[fd] = pending[fd][done:]
+                stuck_since[fd] = time.monotonic() if pending[fd] else None
+        for fd in readable:
             try:
                 data = os.read(fd, CHUNK)
             except BlockingIOError:
@@ -54,10 +80,10 @@ def pump(fd_a, fd_b):
                 return fd
             if not data:
                 return fd
-            try:
-                write_all(other, data)
-            except OSError:
-                return other
+            other = peer[fd]
+            if not pending[other]:
+                stuck_since[other] = time.monotonic()
+            pending[other] += data
 
 
 def open_serial(device):
@@ -192,6 +218,9 @@ def main():
     p_attach.add_argument("link", help="path the terminal is linked at,"
                           " the 'serial' of [mcu]")
     args = parser.parse_args()
+    if termios is None:
+        parser.error("this needs a system with POSIX terminals (macOS,"
+                     " Linux); it does not run under a Python for Windows")
     logging.basicConfig(level=logging.INFO, stream=sys.stderr,
                         format="%(asctime)s serial_bridge: %(message)s")
     try:
