@@ -50,8 +50,9 @@ class FakeMcu:
     def __init__(self, reactor):
         self.handlers = {}
         self.reactor = reactor
+        self.fileoutput = False
     def is_fileoutput(self):
-        return False
+        return self.fileoutput
     # (the print time is the time of the reactor less 100 seconds)
     def estimated_print_time(self, eventtime):
         return eventtime - 100.
@@ -103,11 +104,14 @@ class FakeI2C:
         return self.mcu
     def get_oid(self):
         return 3
-    # The commands of a micro-controller of before i2c_transfer
+    # The commands of a micro-controller of before i2c_transfer (and
+    # what klippy uses when it writes a file of commands)
     def i2c_write(self, data, minclock=0, reqclock=0, retry=True):
         self.chip.transfer(data, 0)
     def i2c_read(self, write, read_len, retry=True):
         status, resp = self.chip.transfer(write, read_len)
+        if self.mcu.fileoutput:
+            return None
         return {'response': resp}
     def i2c_write_noack(self, data, minclock=0, reqclock=0):
         self.chip.transfer(data, 0)
@@ -309,12 +313,24 @@ def test_old_commands():
     check(chip.regs[1] == 0x00 and i2c.noack == [([1, 0x00], 0, 0)],
           "a write with the old command: %s" % (i2c.noack,))
 
+def test_file_output():
+    # klippy with a file of commands for its output: there is no clock
+    # to hold a change back by, and nothing answers
+    printer, chip, i2c, expander = make()
+    i2c.mcu.fileoutput = True
+    light = output_pin(expander, "P0")
+    printer.handlers["klippy:connect"]()
+    check(chip.regs[3] == 0xfe, "the start is written: %s" % (chip.regs,))
+    light.set_digital(50., 1)
+    check(chip.regs[1] == 0x01 and not printer.reactor.callbacks,
+          "a change is written at once: %s" % (chip.regs,))
+
 def main():
     # (a write that fails is logged, and one of the tests makes one)
     logging.disable(logging.CRITICAL)
     for test in (test_hackerboard, test_several_pins, test_legacy,
                  test_no_chip, test_write_fails_later, test_refused_pins,
-                 test_old_commands):
+                 test_old_commands, test_file_output):
         test()
         print("ok   %s" % (test.__name__,))
     print("PASSED")

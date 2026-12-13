@@ -215,6 +215,11 @@ class TCA6408A:
     # moment.  (That is also what makes this safe to call from another
     # thread than the reactor's.)
     def set_pin(self, mask, level, print_time):
+        if self.mcu.is_fileoutput():
+            # (no clock to wait by: klippy writes a file of commands)
+            self.set_start_value(mask, level)
+            self._write_output()
+            return
         curtime = self.reactor.monotonic()
         delay = print_time - self.mcu.estimated_print_time(curtime)
         def apply(eventtime):
