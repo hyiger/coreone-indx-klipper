@@ -293,6 +293,12 @@ class IndxLoadCell:
     # feels the bed through the nozzle.  A head without one has nothing
     # to probe with: the bed would be run into the head itself.
     # Prusa's firmware picks a tool before it homes Z.
+    # (for load_cell_touch.py)  False only where the head says that it
+    # has no nozzle: then there is nothing to feel with, and nothing of
+    # the head that reaches as far down as a nozzle does
+    def has_probe_tip(self):
+        status = self.head.status or {}
+        return status.get('nozzle_present') != "absent"
     def check_can_probe(self):
         status = self.head.status or {}
         if status.get('nozzle_present') == "absent":

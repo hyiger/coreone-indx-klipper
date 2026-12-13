@@ -818,6 +818,9 @@ something stops the head at about a tenth of a kilogram.
 - `COREXY_HOME SAFE_START=0` leaves the step out, `SAFE_START=1` makes it where the config does
   not. The homes that a failed measurement repeats start from the origin point and do without.
 - Without a `[load_cell_touch]` there is no step: see the next point for what there is then.
+- **A step that can not be made ends the home** (a load cell that is not calibrated, a sensor
+  that reports an error): X and Y stay unhomed, and the message says that `SAFE_START=0` homes
+  without it. Only a head that says it has no nozzle goes without the step.
 
 **Feeling the way with the motors** (`safe_start_feel: True`, or `FEEL=1` on the command) is
 for what no nozzle feels. After the step, at `safe_start_current` (0.35 A, what the dock

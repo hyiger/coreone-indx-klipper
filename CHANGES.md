@@ -1750,7 +1750,9 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   the side that the load cell ends (`[load_cell_touch]`; `safe_start_touch` 12 mm, the width
   of the lane in front of the bin): from in front of the bin nothing is met and the way back
   is beside it, inside the bin the wall ends the step and the way back is free. An empty head
-  has nothing to feel with and nothing that the bin could meet. `safe_start_feel` (off) adds
+  has nothing to feel with and nothing that the bin could meet (`has_probe_tip` of the head's
+  load cell, `has_tip` of `[load_cell_touch]`); a step that can not be made for any other
+  reason ends the home. `safe_start_feel` (off) adds
   a feeling with the motors at `safe_start_current` (0.35 A): back until a motor stalls, 3 mm
   off, 40 mm to the side. `SAFE_START=` and `FEEL=` on the command; the status has
   `safe_starts` and `last_safe_start`. Off by default: nothing changes without the option.
@@ -1776,7 +1778,10 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   four tries, and the owner reset the printer. `tmc2130.py` takes `driver_DIAG1_PUSHPULL`
   and `driver_DIAG0_INT_PUSHPULL` now, so the outputs are set with the driver.
   `gpio_sim.c` has stall lines that are stuck high (`set_stall_stuck`), and
-  `run_homing_test.py` `test_stuck_stops`: a home is refused and nothing moves. — 2026-12-13
+  `run_homing_test.py` `test_stuck_stops`: a home is refused and nothing moves. Also:
+  `test_output_pins` of `run_stock_extension_test.py` asked for the status once, a moment
+  after it had seen a change pending, and failed on a slower computer where the change was
+  not on its way yet; it asks until the board has refused. — 2026-12-13
 - **INDX tool offsets: the jitter of the Z probes stays on the line (host-side, no reflash).**
   With `JITTER` (or `G427 R`) each probe of the bed was moved at random along X and along Y,
   and the nozzles were compared by X alone on the line that the first one had probed: on a bed

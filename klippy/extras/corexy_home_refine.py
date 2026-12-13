@@ -619,20 +619,27 @@ class CoreXYHomeRefine:
         touch = self.printer.lookup_object('load_cell_touch', None)
         if touch is None or not dist:
             return None
+        if not touch.has_tip():
+            # No nozzle in the head: nothing to feel with, and nothing
+            # that the bin could meet
+            return None
         toolhead = self.toolhead
         start = toolhead.get_position()
         target = start[axis] + self.home_dir[axis] * dist
+        # (a touch that can not be made - a load cell that is not
+        # calibrated, a sensor with an error - ends the home: a step
+        # that is there for safety is not left out without a word)
         try:
             contact = touch.touch("xy"[axis], target, speed=speed,
                                   retreat=False)
         except self.printer.command_error as e:
             if self.printer.is_shutdown():
                 raise
-            # (no nozzle in the head, or a load cell that is not to be
-            # used now: then there is nothing to feel with)
-            logging.info("%s: safe start without a touch: %s", self.name,
-                         str(e))
-            return None
+            raise self.printer.command_error(
+                "%s: the step that a home starts with could not be made, and"
+                " X and Y are not homed: %s (COREXY_HOME SAFE_START=0 homes"
+                " without it - from in front of the waste bin that is into"
+                " its wall.)" % (self.name, str(e)))
         pos = toolhead.get_position()
         moved = abs(pos[axis] - start[axis])
         if contact is not None:
