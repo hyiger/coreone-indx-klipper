@@ -96,6 +96,15 @@ What this does and does not do:
   ```
 
   with the passwords of `.env`. (Or throw the record away: `docker compose down -v`.)
+- **Grafana takes the password of its `admin` from `.env` only when it starts with an empty
+  volume, too.** One that was started with the plain quick start keeps the password it has -
+  `admin` if it was never changed - whatever `.env` says (checked). Set it once, with both
+  files up:
+
+  ```bash
+  docker compose -f docker-compose.yml -f docker-compose.remote.yml exec grafana \
+      grafana cli admin reset-admin-password 'the GRAFANA_ADMIN_PASSWORD of .env'
+  ```
 
 `--list-objects` shows what the printer has and what would be recorded; `--stdout --once` prints
 one sample. `klipper-telemetry.service` is a systemd unit to keep it running.

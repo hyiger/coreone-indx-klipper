@@ -8,8 +8,9 @@
 # the environment or from a file ".env" next to this one (see
 # remote.env.example); nothing starts while one of them is missing.
 #
-# The users are made when the database starts for the first time, with an
-# empty volume.  See README.md for a database that has a record already.
+# The users of the database are made, and the password of Grafana's admin
+# is set, only when each starts for the first time, with an empty volume.
+# See README.md for a setup that was started without this file before.
 services:
   influxdb:
     ports:

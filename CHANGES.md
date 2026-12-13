@@ -1641,10 +1641,11 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   missing. The README has both setups, an SSH tunnel as the way that opens nothing, and what
   to do with a database that has a record already - InfluxDB makes the users only on an
   empty volume, and with authentication on and no users the first client could make itself
-  the administrator. Run here with the real containers: local only by default (refused on
-  the network address); with the second file 401 without a user, 403 for the wrong role,
-  the collector's writer with its user, Grafana's data source working; and the same for a
-  database with a record after the users were made by hand. — 2026-12-12
+  the administrator; Grafana likewise keeps the admin password that its volume has. Run here
+  with the real containers: local only by default (refused on the network address); with
+  the second file 401 without a user, 403 for the wrong role, the collector's writer with
+  its user, Grafana's data source working; and the same for a database with a record after
+  the users were made by hand. — 2026-12-12
 - **INDX tool offsets: how well a measurement repeats, and the first tool once more at the end
   (host-side, no reflash), ⚠ NOT RUN ON HARDWARE.** Two things that the inductive tool alignment
   of Bondtech's INDX Suite (`BondtechAB/INDX`, branch `suite-beta`: `docs/tool-align.md`) has and
