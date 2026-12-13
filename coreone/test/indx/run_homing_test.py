@@ -13,7 +13,7 @@ import os, random, re, sys
 
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TEST_DIR)
-import run_toolchanger_test
+import machine_sim, run_toolchanger_test
 from run_sim_test import Session, check, wait_for
 
 # The stalls of the tests are noted up to this many steps late: a
@@ -481,10 +481,16 @@ class Tests(run_toolchanger_test.Tests):
         # the home starts beside it
         check_felt(self.safe_home_from(257.5, 20., nozzle=0),
                    (True, 33., 38.), (False, 39.9, 40.1))
-        # The last dock is in that lane
-        dock_x, dock_y = machine.dock_seat(7)
-        check_felt(self.safe_home_from(dock_x, dock_y, nozzle=7),
-                   (True, 82., 88.), (False, 39.9, 40.1))
+        # The last dock is in that lane: a head that stands in front of
+        # it (clear of the dock, where the lock of the head is the
+        # machine's to work)
+        dock_x, dock_y = machine.docks[7]
+        start_y = dock_y + machine_sim.DOCK_CLEAR + 4.
+        wall_y = (machine_sim.BIN_WALLS[1][2] - machine_sim.BIN_NOZZLE_RADIUS
+                  + machine_sim.BIN_STOP_PUSH)
+        check_felt(self.safe_home_from(dock_x, start_y, nozzle=7),
+                   (True, wall_y - start_y - 3., wall_y - start_y + 3.),
+                   (False, 39.9, 40.1))
         # Inside the bin: it is open at the back
         check_felt(self.safe_home_from(258.5, 100., nozzle=0),
                    (True, 100., 112.), (False, 39.9, 40.1))
