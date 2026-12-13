@@ -1248,7 +1248,9 @@ What the port does with frames it cannot move, as `TOOL_OFFSET_SENSOR_STATUS` re
 
 With Prusa's firmware on the extension board (`[stock_extension]`) the board is the master of
 the sensor's bus, and `[stock_tool_offset_sensor]` is the sensor for the calibration (⚠ the
-xBuddy needs the firmware of this revision; **simulated and emulated only**):
+xBuddy needs the firmware of this revision). On the first printer since 2026-12-12:
+calibrations of two and of four tools, the first tool measured again at the end 0.03 mm or
+less from its first measurement:
 
 - The board takes the sensor into use once klippy has shown it the digest of the sensor's
   firmware (`tool_offset_sensor_firmware` of `[stock_extension]`, see [head power](#head-power)).
