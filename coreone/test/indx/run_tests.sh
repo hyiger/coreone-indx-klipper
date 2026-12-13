@@ -54,6 +54,9 @@ trap 'rm -rf "$WORK_DIR"' EXIT
 echo "=== hotend model unit test"
 "$PYTHON" "$TEST_DIR/hotend_model_test.py"
 
+echo "=== HX71x channel unit test"
+"$PYTHON" "$TEST_DIR/hx71x_channel_test.py"
+
 echo "=== tool mapping unit test"
 "$PYTHON" "$TEST_DIR/tool_mapping_test.py"
 
@@ -62,7 +65,7 @@ echo "=== heater self-test unit test"
 
 echo "=== auto retract heat wait unit test"
 "$PYTHON" "$TEST_DIR/auto_retract_heat_test.py"
-"$PYTHON" "$TEST_DIR/hx71x_channel_test.py"
+"$PYTHON" "$TEST_DIR/sd_error_cancel_test.py"
 
 echo "=== aux answer unit test"
 "$PYTHON" "$TEST_DIR/aux_answer_test.py"
