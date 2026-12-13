@@ -49,5 +49,5 @@ print(f"  combined OK: 131072 B, descriptor valid (fp {fp.hex()[:16]}...) -> aut
 PYEOF
 echo ""
 echo "Flash to the H503 @0x08000000 (RDP-gated, Open required):"
-echo "  flash.sh h503-autoboot-swd      # or: swd-flash.sh h503 $OUT"
+echo "  flash.sh h503-autoboot-swd      # or: swd-flash.sh h503 $OUT (it checks the Open state itself)"
 echo "Then power-cycle -> the H503 auto-boots klipper-puppy over USB (no PUPPY_START)."

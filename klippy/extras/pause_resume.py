@@ -94,6 +94,10 @@ class PauseResume:
             self.v_sd.do_cancel()
         else:
             gcmd.respond_info("action:cancel")
+        if self.v_sd is not None:
+            # A print from the virtual sdcard that stopped with an error
+            # (or that M25 paused) is still loaded
+            self.v_sd.cancel_stopped_job()
         self.cmd_CLEAR_PAUSE(gcmd)
 
 def load_config(config):
