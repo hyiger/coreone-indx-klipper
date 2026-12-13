@@ -6,10 +6,17 @@
 # start: it gets the board from its bootloader into its firmware and
 # writes the registers that set its outputs.  Nothing is flashed.
 #
-# The outputs are set once, while klippy connects.  After that the bus
-# is the micro-controller's, which polls the head: what the board is
-# asked then (its status, with the filament sensors of the tools - see
-# [indx_filament_sensors]) goes through [indx_head].
+# The outputs are set while klippy connects.  After that the bus is
+# the micro-controller's, which polls the head: what the board is asked
+# then (its status, with the filament sensors of the tools - see
+# [indx_filament_sensors]) and what it is told (its fans and leds, when
+# another config section changes them) goes through [indx_head].
+#
+# The fans and the leds of the board are pwm pins for other sections:
+#   [fan_generic chamber_fan]
+#   pin: stock_extension:fan1
+#   [led chamber_light]
+#   white_pin: stock_extension:white_led
 #
 # The thermistor of the chamber hangs on the board:
 #   [temperature_sensor chamber]
@@ -74,6 +81,24 @@ TOS_STATUS_REGS = 2
 # The "Config" register file - it can only be written as a whole
 CONFIG_ADDRESS = 0x9000
 CONFIG_REGS = 13
+# The outputs of the board that are a value from 0 to 255, by their
+# place in that file - and by the name that another config section
+# asks for one with (as a pwm pin)
+OUTPUT_PINS = {'fan1': 0, 'fan2': 1, 'fan3': 2, 'white_led': 3,
+               'led_red': 4, 'led_green': 5, 'led_blue': 6, 'led_white': 7}
+OUTPUT_COUNT = 8
+# The option of the section that sets an output which no other section
+# uses
+OUTPUT_OPTIONS = ['fan1_speed', 'fan2_speed', 'fan3_speed', 'white_led',
+                  'rgbw_led', 'rgbw_led', 'rgbw_led', 'rgbw_led']
+# The longest request that the micro-controller passes on to the board
+# while it polls the head, crc and all (its INDX_REQ_MAX - a longer one
+# is an error of the host to it, and it stops)
+AUX_REQUEST_MAX = 35
+# How long a change of an output waits for the next try when the board
+# could not be told
+OUTPUT_RETRY_TIME = 1.
+OUTPUT_HOLD_TIME = 0.100
 
 # The thermistor of the board as a temperature sensor: asks the board
 # every report_time, unless somebody else did in that time
@@ -115,6 +140,30 @@ class ExtensionTemperature:
         self._callback(mcu.estimated_print_time(measured_time), self.temp)
         return measured_time + self.report_time
 
+# An output of the board as a pwm pin of another config section (a fan,
+# a led).  What is set here reaches the board when its time has come,
+# and not to the millisecond: see StockExtension.set_output().
+class ExtensionPin:
+    def __init__(self, extension, index, invert):
+        self.extension = extension
+        self.index = index
+        self.invert = invert
+    def get_mcu(self):
+        return self.extension.bus.mcu
+    def setup_max_duration(self, max_duration):
+        pass
+    def setup_cycle_time(self, cycle_time, hardware_pwm=False):
+        pass
+    def _pwm(self, value):
+        value = max(0., min(1., value))
+        if self.invert:
+            value = 1. - value
+        return int(value * 255. + .5)
+    def setup_start_value(self, start_value, shutdown_value):
+        self.extension.set_start_value(self.index, self._pwm(start_value))
+    def set_pwm(self, print_time, value):
+        self.extension.set_output(self.index, print_time, self._pwm(value))
+
 # The registers of the status file
 def decode_status(regs):
     return {
@@ -147,21 +196,39 @@ class StockExtension:
                                      minval=1, maxval=247)
         self.bootloader_address = config.getint(
             'bootloader_address', ADDR_BOOTLOADER, minval=1, maxval=247)
-        # Outputs (set once, at startup)
+        # Outputs that are set once, at startup
         self.head_power = config.getboolean('head_power', True)
         self.port_nreset = config.getboolean('port_nreset', False)
         self.usb_power = config.getboolean('usb_power', False)
-        self.fan_pwm = [
+        # The fans and the leds (0 to 255 each, see OUTPUT_PINS): what
+        # the config says of them, until a section that uses one as a
+        # pin says otherwise
+        fan_pwm = [
             int(config.getfloat('fan%d_speed' % (i + 1,), 0.,
                                 minval=0., maxval=1.) * 255. + .5)
             for i in range(FAN_COUNT)]
-        self.white_led = int(config.getfloat('white_led', 0., minval=0.,
-                                             maxval=1.) * 255. + .5)
+        white_led = int(config.getfloat('white_led', 0., minval=0.,
+                                        maxval=1.) * 255. + .5)
         rgbw = config.getfloatlist('rgbw_led', (0., 0., 0., 0.), count=4)
         if min(rgbw) < 0. or max(rgbw) > 1.:
             raise config.error("rgbw_led values of [%s] must be between 0"
                                " and 1" % (self.name,))
-        self.rgbw_led = [int(v * 255. + .5) for v in rgbw]
+        self.outputs = fan_pwm + [white_led] + [int(v * 255. + .5)
+                                                for v in rgbw]
+        self.option_given = [config.get(option, None) is not None
+                             for option in OUTPUT_OPTIONS]
+        # What the board has of them (None: not told yet), and why it
+        # could not be told what it is to have
+        self.written_outputs = None
+        self.output_error = None
+        self.output_timer = self.reactor.register_timer(self._write_outputs)
+        self.is_shutdown = False
+        # One request at a time, where klippy itself has the bus (the
+        # micro-controller answers a request by its kind, not by a
+        # number)
+        self.bus_mutex = self.reactor.mutex()
+        ppins = printer.lookup_object('pins')
+        ppins.register_chip('stock_extension', self)
         self.power_on_delay = config.getfloat('power_on_delay', 0.5,
                                               minval=0., maxval=5.)
         # The firmware that the tool offset sensor has, for the board to
@@ -203,6 +270,8 @@ class StockExtension:
                                        self._handle_homing_move_begin)
         printer.register_event_handler("homing:homing_move_end",
                                        self._handle_homing_move_end)
+        printer.register_event_handler("klippy:shutdown",
+                                       self._handle_shutdown)
         pheaters = printer.load_object(config, 'heaters')
         pheaters.add_sensor_factory('stock_extension', self._create_sensor)
         gcode = printer.lookup_object('gcode')
@@ -211,12 +280,102 @@ class StockExtension:
                                desc=self.cmd_STOCK_EXTENSION_STATUS_help)
     def _pause(self, delay):
         self.reactor.pause(self.reactor.monotonic() + delay)
-    def _config_registers(self):
-        return (self.fan_pwm + [self.white_led] + self.rgbw_led
+    def _config_registers(self, outputs=None):
+        if outputs is None:
+            outputs = self.outputs
+        return (list(outputs)
                 + [int(self.usb_power), int(self.head_power),
                    int(self.port_nreset),
                    0,       # frequency of the white led (0: the default)
                    1])      # activity
+    # The fans and the leds of the board as pins of other config sections
+    def setup_pin(self, pin_type, pin_params):
+        pin = pin_params['pin']
+        if pin_type != 'pwm' or pin not in OUTPUT_PINS:
+            raise self.printer.lookup_object('pins').error(
+                "The extension board only has the pwm pins %s"
+                % (", ".join(["'%s'" % (name,) for name in OUTPUT_PINS]),))
+        index = OUTPUT_PINS[pin]
+        if self.option_given[index]:
+            raise self.printer.config_error(
+                "The pin '%s' of the extension board is used by another"
+                " section, and '%s' of [%s] sets the same output: remove"
+                " one of the two" % (pin, OUTPUT_OPTIONS[index], self.name))
+        return ExtensionPin(self, index, pin_params['invert'])
+    # What an output is to be from the start (called while the config
+    # is read)
+    def set_start_value(self, index, pwm):
+        self.outputs[index] = pwm
+    # A fan or a led of the board changes.  The board acts on what it
+    # is told at once, so the change is held back until its time, and
+    # then waits for the bus: it is one request among those to the
+    # head, and none is made during a probing move.
+    def set_output(self, index, print_time, pwm):
+        curtime = self.reactor.monotonic()
+        delay = print_time - self.bus.mcu.estimated_print_time(curtime)
+        def apply(eventtime):
+            if self.outputs[index] == pwm:
+                return
+            self.outputs[index] = pwm
+            self.reactor.update_timer(self.output_timer, self.reactor.NOW)
+        self.reactor.register_callback(apply, curtime + max(0., delay))
+    # Tell the board its outputs (whoever has the bus).  Returns None,
+    # or why that did not work.
+    def _send_outputs(self, outputs):
+        request = self._write_request(self.address, CONFIG_ADDRESS,
+                                      self._config_registers(outputs))
+        head = self.get_head()
+        if head is None:
+            # The bus is klippy's
+            with self.bus_mutex:
+                resp = self.bus.txrx(request)
+            if (len(resp) == 8 and resp[:6] == request[:6]
+                and puppybus.crc16_ibm(resp[:6]) == resp[6] | (resp[7] << 8)):
+                return None
+            return "no answer from the extension board"
+        if not head.has_aux_requests():
+            return ("the firmware of the micro-controller can not tell the"
+                    " board anything while it polls the head (it is too old)")
+        if len(request) + 2 > AUX_REQUEST_MAX:
+            return "the request is too long for the micro-controller"
+        result, resp = head.aux_request(request, self._aux_time(8))
+        if not result and resp == request[:6]:
+            return None
+        if result:
+            return head.describe_aux_result(result)
+        return "no answer from the extension board"
+    def _write_outputs(self, eventtime):
+        if (self.state != "ready" or self.is_shutdown
+            or self.bus.mcu.is_fileoutput()
+            or self.outputs == self.written_outputs):
+            return self.reactor.NEVER
+        if self.hold:
+            return eventtime + OUTPUT_HOLD_TIME
+        outputs = list(self.outputs)
+        try:
+            error = self._send_outputs(outputs)
+        except self.printer.command_error as e:
+            error = str(e)
+        if self.is_shutdown:
+            return self.reactor.NEVER
+        if error is not None:
+            if error != self.output_error:
+                logging.warning("%s: the fans and leds of the board could"
+                                " not be set: %s", self.name, error)
+            self.output_error = error
+            return self.reactor.monotonic() + OUTPUT_RETRY_TIME
+        if self.output_error is not None:
+            logging.info("%s: the fans and leds of the board are set again",
+                         self.name)
+        self.output_error = None
+        self.written_outputs = outputs
+        # (another change may have come while this one was on its way)
+        return self.reactor.NOW
+    def _handle_shutdown(self):
+        # The board keeps what it was told last: after a shutdown the
+        # micro-controller passes nothing on.  (A reset of the
+        # micro-controller takes the power of the board.)
+        self.is_shutdown = True
     # Modbus requests to the firmware of the board (blocking)
     def _read_status(self, retries=1):
         request = struct.pack(">BBHH", self.address, MODBUS_READ_INPUT,
@@ -307,7 +466,8 @@ class StockExtension:
     def _bus_read(self, address, file_address, count):
         request = struct.pack(">BBHH", address, MODBUS_READ_INPUT,
                               file_address, count)
-        resp = self.bus.txrx(request)
+        with self.bus_mutex:
+            resp = self.bus.txrx(request)
         if (len(resp) == 3 + count * 2 + 2
             and resp[:3] == request[:2] + bytes([count * 2])
             and puppybus.crc16_ibm(resp[:-2]) == resp[-2] | (resp[-1] << 8)):
@@ -414,7 +574,9 @@ class StockExtension:
         self.status = decode_status(regs)
         self.have_status = True
         self.status_time = self.reactor.monotonic()
+        outputs = list(self.outputs)
         self._write_config()
+        self.written_outputs = outputs
         if self.sensor_firmware is not None:
             self._answer_digest(not was_running)
         logging.info("%s: %s, head power %s, %s", self.name,
@@ -590,11 +752,22 @@ class StockExtension:
             head.aux_wait_idle()
     def _handle_homing_move_end(self, hmove):
         self.hold = max(0, self.hold - 1)
+    # The outputs as the board has them (0 to 1 each), or as it is to
+    # have them where it was not told yet
+    def _output_values(self):
+        outputs = self.written_outputs
+        if outputs is None:
+            outputs = self.outputs
+        return [round(pwm / 255., 3) for pwm in outputs]
     def _create_sensor(self, config):
         return ExtensionTemperature(config, self)
     def get_status(self, eventtime):
+        values = self._output_values()
         res = {'state': self.state, 'head_power': self.head_power,
-               'nodes': [list(node) for node in self.nodes]}
+               'nodes': [list(node) for node in self.nodes],
+               'fan_speed': values[:FAN_COUNT], 'white_led': values[3],
+               'rgbw_led': values[4:],
+               'outputs_pending': self.outputs != self.written_outputs}
         res.update(self.status)
         return res
     cmd_STOCK_EXTENSION_STATUS_help = "Report the state of the extension board"
@@ -624,6 +797,16 @@ class StockExtension:
             msg.append("filament sensors of the tools: %s" % (", ".join(
                 ["%d %s" % (i, FILAMENT_SENSOR_STATES[state])
                  for i, state in enumerate(status['filament_sensors'])]),))
+        values = ["%.0f%%" % (value * 100.,)
+                  for value in self._output_values()]
+        pending = ""
+        if self.state == "ready" and self.outputs != self.written_outputs:
+            pending = " - a change is not with the board yet"
+            if self.output_error is not None:
+                pending += " (%s)" % (self.output_error,)
+        msg.append("outputs: fans %s, white led %s, rgbw led %s%s"
+                   % ("/".join(values[:FAN_COUNT]), values[3],
+                      "/".join(values[4:]), pending))
         if when == "now":
             msg.extend(self._describe_bus())
         if self.sensor_firmware is not None:

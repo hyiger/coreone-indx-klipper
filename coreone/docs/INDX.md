@@ -192,10 +192,10 @@ the board:
 [stock_extension]
 #puppybus: puppybus
 #head_power: True       # the power of the port that the head hangs on
-#fan1_speed: 0          # the three fan outputs of the board, 0 to 1
-#fan2_speed: 0
+#fan1_speed: 0          # the three fan outputs of the board, 0 to 1 - for a fan that
+#fan2_speed: 0          # no other section uses as a pin (see below)
 #fan3_speed: 0
-#white_led: 0           # the white led strip, 0 to 1
+#white_led: 0           # the white led strip, 0 to 1 (the same goes for the leds)
 #rgbw_led: 0, 0, 0, 0   # the RGBW led strip, 0 to 1 each
 #usb_power: False       # the power of the board's USB port
 #port_nreset: False     # the reset line of the port (Prusa's firmware leaves it low with INDX)
@@ -209,6 +209,41 @@ sensor_type: stock_extension
 #report_time: 5         # seconds between two readings
 ```
 
+The fans and the leds of the board are pwm pins for other sections, which have to come after
+`[stock_extension]` in the file: `stock_extension:fan1`, `fan2`, `fan3`, `white_led`, and
+`led_red`, `led_green`, `led_blue`, `led_white` for the RGBW strip. With them the fans and the
+lights are Klipper's own, changed while it runs:
+
+```ini
+[fan_generic filtration_fan]        # SET_FAN_SPEED FAN=filtration_fan SPEED=0.6
+pin: stock_extension:fan3
+
+[temperature_fan chamber_fan]       # on when the chamber is warmer than 55 °C
+pin: stock_extension:fan1
+sensor_type: stock_extension
+control: watermark
+min_temp: 0
+max_temp: 90
+target_temp: 55
+
+[led chamber_light]                 # SET_LED LED=chamber_light WHITE=0.5
+white_pin: stock_extension:white_led
+initial_WHITE: 0.3
+
+[led status_light]                  # SET_LED LED=status_light RED=1 GREEN=0.2
+red_pin: stock_extension:led_red
+green_pin: stock_extension:led_green
+blue_pin: stock_extension:led_blue
+white_pin: stock_extension:led_white
+```
+
+An output is either a pin of another section or set by its option in `[stock_extension]`
+(`fan1_speed` and so on): both for one output is a config error. `printer.stock_extension` has
+`fan_speed`, `white_led` and `rgbw_led` (0 to 1, as the board has them) next to `fan_rpm`, and
+`outputs_pending` while a change has not reached the board; `STOCK_EXTENSION_STATUS` prints
+them. Which fan of the printer hangs on which output is for the configuration to find out:
+set one and watch `fan_rpm`.
+
 While klippy connects, the section does what Prusa's firmware does at its start: it asks the
 board's bootloader (bus address `0x11`) to start the firmware that is on the board, waits for
 that firmware to answer (address `0x21`), and writes its settings register file, the power of
@@ -218,9 +253,24 @@ about the firmware and nothing is written to the board.
 
 What to keep in mind:
 
-- **The outputs are set once, at startup.** The fans and leds of the board keep what the config
-  says for the whole session, and `[stock_extension]` has no heater or fan that other sections
-  could use.
+- **A fan or a led changes a little late, and not during a probe.** The board has no clock that
+  Klipper could set a change by: a change is held back on the host until its time and is then
+  one request among those to the head (35 bytes, the longest that the micro-controller passes
+  on; the whole settings file is written, since the board takes no part of it). That takes
+  some ten milliseconds, and it waits while a homing or probing move runs. A board that does
+  not answer is told again every second, and `STOCK_EXTENSION_STATUS` says so until it has
+  taken the change. Good enough for a fan of the chamber and a light; not for anything that
+  has to follow the print to the millisecond. A fan has no `tachometer_pin` here: its speed is
+  in `fan_rpm` of the status.
+- **After a shutdown of Klipper the fans and the leds stay as they were.** The
+  micro-controller passes nothing on to the board any more, and the board keeps what it was
+  told last (there is no `shutdown_value` for these pins). A `FIRMWARE_RESTART` takes the
+  power of the board for a moment, which turns everything off; a `RESTART` writes what the
+  sections start with. The same goes for a host that goes away: the fans run on.
+- **`usb_power`, `head_power` and `port_nreset` are set once, at startup**, and have no pin.
+- **A micro-controller that can not ask the board while it polls the head** (a firmware of
+  before 2026-12-11, see the next point) can not tell it anything either: the outputs then
+  stay at what they were at the start, and the status says that a change is pending.
 - **The readings need a micro-controller that can ask for them.** The bus has one master, and
   while the head is polled (every 2ms) that is the micro-controller. A firmware built from this
   revision sends a request of the host to another device between two requests to the head

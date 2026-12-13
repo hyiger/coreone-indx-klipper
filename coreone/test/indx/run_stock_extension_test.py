@@ -39,6 +39,36 @@ report_time: 1
 """
 HEAD_SECTIONS += CHAMBER_SECTION
 
+# Sections that use the fans and the leds of the board as pins (they
+# have to come after [stock_extension])
+OUTPUT_SECTIONS = """
+[fan_generic chamber_fan]
+pin: stock_extension:fan1
+kick_start_time: 0
+
+[temperature_fan chamber_cooling]
+pin: stock_extension:fan2
+kick_start_time: 0
+sensor_type: stock_extension
+report_time: 1
+control: watermark
+max_delta: 1
+min_temp: 0
+max_temp: 100
+target_temp: 55
+
+[led chamber_light]
+white_pin: stock_extension:white_led
+initial_WHITE: 0.4
+
+[led status_light]
+red_pin: stock_extension:led_red
+green_pin: stock_extension:led_green
+blue_pin: stock_extension:led_blue
+white_pin: stock_extension:led_white
+initial_BLUE: 1
+"""
+
 # The registers a config without any option must write: everything off
 # but the power of the head (and the "activity" value)
 DEFAULT_CONFIG = [0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 1]
@@ -312,6 +342,116 @@ class Tests:
         ext.temperature = 27.
         self.wait_chamber(27.)
 
+    # The fans and the leds of the board as pins of other sections: what
+    # those set reaches the board while the head is polled
+    def wait_outputs(self, want, what):
+        ext = self.ext
+        wait_for(lambda: ext.config[:8] == want, 5.,
+                 "%s: outputs %s (the board has %s)"
+                 % (what, want, ext.config[:8]))
+    def test_output_pins(self):
+        ext, sim = self.ext, self.sim
+        self.session.stop()
+        ext.power_on()
+        ext.temperature = 30.
+        self.session = s = self.new_session("pins", "usb_power: True",
+                                            HEAD_SECTIONS + OUTPUT_SECTIONS)
+        writes = ext.config_writes
+        s.start()
+        s.wait_state("ready")
+        api = s.api
+        # What the sections start with, in the one write of the start
+        check(ext.config == [0, 0, 0, 102, 0, 0, 255, 0, 1, 1, 0, 0, 1]
+              and ext.config_writes == writes + 1,
+              "outputs after the start: %s in %d writes"
+              % (ext.config, ext.config_writes - writes))
+        check(self.head()["state"] == "ready" and sim.powered,
+              "head is ready")
+        api.gcode_ok("SET_FAN_SPEED FAN=chamber_fan SPEED=0.5")
+        self.wait_outputs([128, 0, 0, 102, 0, 0, 255, 0], "a fan")
+        writes = ext.config_writes
+        api.gcode_ok("SET_LED LED=status_light RED=1 GREEN=0.5 BLUE=0"
+                     " WHITE=0.1")
+        api.gcode_ok("SET_LED LED=chamber_light WHITE=1")
+        self.wait_outputs([128, 0, 0, 255, 255, 128, 0, 26], "the leds")
+        time.sleep(0.5)
+        check(1 <= ext.config_writes - writes <= 5,
+              "%d writes for five leds" % (ext.config_writes - writes,))
+        # (the rest of the settings stays as it was: the head has power)
+        check(ext.config[8:] == [1, 1, 0, 0, 1] and sim.powered
+              and self.head()["state"] == "ready",
+              "the other settings: %s" % (ext.config,))
+        board = self.board()
+        check(board["fan_speed"] == [0.502, 0., 0.]
+              and board["white_led"] == 1.
+              and board["rgbw_led"] == [1., 0.502, 0., 0.102]
+              and board["outputs_pending"] is False,
+              "status of the outputs: %s" % (board,))
+        pos = api.output_pos()
+        api.gcode_ok("STOCK_EXTENSION_STATUS")
+        out = api.output_since(pos)
+        check("outputs: fans 50%/0%/0%, white led 100%, rgbw led"
+              " 100%/50%/0%/10%" in out and "not with the board" not in out,
+              "status output: %s" % (out,))
+        # A fan that follows the thermistor of the board
+        ext.temperature = 58.
+        self.wait_outputs([128, 255, 0, 255, 255, 128, 0, 26],
+                          "a hot chamber")
+        ext.temperature = 40.
+        self.wait_outputs([128, 0, 0, 255, 255, 128, 0, 26],
+                          "a chamber that has cooled")
+        # A board that does not take its settings is told again
+        ext.reject_config = True
+        api.gcode_ok("SET_FAN_SPEED FAN=chamber_fan SPEED=1")
+        wait_for(lambda: self.board()["outputs_pending"], 3.,
+                 "a change that the board refuses is pending")
+        pos = api.output_pos()
+        api.gcode_ok("STOCK_EXTENSION_STATUS")
+        out = api.output_since(pos)
+        check("outputs: fans 50%/0%/0%" in out
+              and "a change is not with the board yet (" in out,
+              "status output with a change that is pending: %s" % (out,))
+        check(self.head()["state"] == "ready", "head is ready")
+        ext.reject_config = False
+        self.wait_outputs([255, 0, 0, 255, 255, 128, 0, 26],
+                          "the board takes its settings again")
+        wait_for(lambda: not self.board()["outputs_pending"], 3.,
+                 "nothing is pending any more")
+        # A restart of klippy: the board runs on, and gets what the
+        # sections start with
+        s.firmware_restart("gcode/restart")
+        s.wait_state("ready")
+        check(ext.config == [0, 0, 0, 102, 0, 0, 255, 0, 1, 1, 0, 0, 1],
+              "outputs after a restart: %s" % (ext.config,))
+        s.stop()
+        # Without a head the bus is klippy's own
+        ext.power_on()
+        self.session = s = self.new_session(
+            "pins_alone", "head_power: False\nfan3_speed: 0.2",
+            OUTPUT_SECTIONS)
+        s.start()
+        s.wait_state("ready")
+        check(ext.config[:8] == [0, 0, 51, 102, 0, 0, 255, 0],
+              "outputs after the start, no head: %s" % (ext.config,))
+        s.api.gcode_ok("SET_FAN_SPEED FAN=chamber_fan SPEED=0.25")
+        self.wait_outputs([64, 0, 51, 102, 0, 0, 255, 0],
+                          "a fan, no head")
+        s.stop()
+        # An output has one master
+        ext.power_on()
+        self.session = s = self.new_session(
+            "pins_twice", "fan1_speed: 0.5", HEAD_SECTIONS + OUTPUT_SECTIONS)
+        s.start()
+        msg = s.wait_state("error")
+        check("'fan1'" in msg and "fan1_speed" in msg,
+              "error of an output that is set twice: %s" % (msg,))
+        s.stop()
+        ext.power_on()
+        ext.temperature = 22.4
+        self.session = self.new_session("after_pins", "", HEAD_SECTIONS)
+        self.session.start()
+        self.session.wait_state("ready")
+
     # The board asks for the digest of the firmware of the tool offset
     # sensor: with the file that the sensor has, the sensor is taken
     # into use; with another one the board wants the sensor flashed,
@@ -375,7 +515,7 @@ class Tests:
         tests = [
             self.test_startup, self.test_status, self.test_host_restart,
             self.test_firmware_restart, self.test_slow_fingerprint,
-            self.test_sensor_digest,
+            self.test_sensor_digest, self.test_output_pins,
             self.test_no_board, self.test_wrong_board,
             self.test_settings_refused, self.test_outputs]
         failed = 0
