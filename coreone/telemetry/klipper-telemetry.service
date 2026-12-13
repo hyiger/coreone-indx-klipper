@@ -1,5 +1,6 @@
 # Runs klipper_telemetry.py on the host of the printer.  Copy to
-# /etc/systemd/system/, set the user, the paths and the server, then:
+# /etc/systemd/system/, set the user, the paths and the server (127.0.0.1
+# for a database on this host or behind an SSH tunnel), then:
 #   sudo systemctl enable --now klipper-telemetry
 #
 # A user name, password or token for the server goes in the file that

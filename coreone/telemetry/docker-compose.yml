@@ -1,11 +1,17 @@
 # InfluxDB and Grafana for the record that klipper_telemetry.py writes
 # (see README.md).  Both keep their data in volumes of their own.
+#
+# As it is, the database has no users and takes what anyone writes, so it
+# is offered to this computer only (127.0.0.1): for a collector that runs
+# here, or one that comes through an SSH tunnel.  For a collector that
+# reaches it over the network, add docker-compose.remote.yml (users and
+# passwords, and the one address to listen on).
 services:
   influxdb:
     image: influxdb:1.8
     restart: unless-stopped
     ports:
-      - "8086:8086"
+      - "127.0.0.1:8086:8086"
     environment:
       - INFLUXDB_DB=klipper
     volumes:
@@ -20,6 +26,10 @@ services:
       - influxdb
     environment:
       - GF_DASHBOARDS_MIN_REFRESH_INTERVAL=1s
+      # The user that Grafana reads the database as (none without
+      # docker-compose.remote.yml)
+      - INFLUX_READ_USER=
+      - INFLUX_READ_PASSWORD=
     volumes:
       - grafana:/var/lib/grafana
       - ./grafana/provisioning:/etc/grafana/provisioning:ro
