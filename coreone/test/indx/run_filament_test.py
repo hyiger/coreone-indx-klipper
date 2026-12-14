@@ -49,7 +49,7 @@ PA_TOLERANCE = 0.02
 # lets it, for tests that have no filament to mind), and takes the
 # pattern of a pressure advance calibration
 OLD_MIN_TEMP = "min_extrude_temp: 0\n"
-NEW_MIN_TEMP = ("min_extrude_temp: %.0f\nmax_extrude_cross_section: 50\n"
+NEW_MIN_TEMP = ("max_extrude_cross_section: 50\nmin_extrude_temp: %.0f\n"
                 % (MELT_TEMP,))
 PA_SECTION = "\n[indx_pressure_advance]\n"
 
