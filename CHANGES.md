@@ -1789,6 +1789,17 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   millimetre long or short, inside the limit of the spread. A probe is now moved along the
   line only, a point that would leave the travel of the machine is kept on the line too, and
   the comparison goes by the distance along it. New `tool_offset_line_test.py`. — 2026-12-12
+- **A touch from the side ends at a limit of the force too (host-side, no reflash).** The
+  trigger of `[load_cell_touch]` sees the load cell through the filter that takes its drift
+  out, and so does not see a force that builds up slowly. On the first printer (2026-12-14) two
+  touches of a part beside the purge position - one with `TRIGGER_FORCE=250`, one along the
+  part's sloped front - pushed the nozzle on until the 2 kg of `force_safety_limit` ended
+  them. New option `force_limit` (500 g; `FORCE_LIMIT` on `LOAD_CELL_TOUCH`): that far from
+  the zero of the touch, unfiltered, the head stops as well, and the touch is a "slow" one - a
+  contact for the moves that guard, an error for a measurement of several, told as such for a
+  single one. `load_cell_probe.py`: for a touch the safety range is counted from the tare of
+  the move whatever `force_safety_limit_from_tare` says. `run_touch_test.py`, `test_touch`:
+  a touch that the limit ends. ⚠ SIMULATED ONLY. — 2026-12-14
 - **INDX: the nozzle cleaner is found with the load cell (host-side, no reflash).** The sequences of the cleaner went to where a cleaner is meant to be, with an
   `origin_offset` for a printer to set by hand; Prusa's firmware finds the cleaner
   (`indx_nozzle_cleaner_calibration.cpp`), and owners report that it is what keeps blobs out

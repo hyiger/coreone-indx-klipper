@@ -109,6 +109,48 @@ class Tests(run_bed_test.Tests):
               and abs(outer[0] - expected) < TOUCH_TOLERANCE,
               "five touches of the outer face: %s" % (outer,))
         self.take_push()
+        # A touch that the trigger does not end is ended by the limit of
+        # the force: here by one that is lower than the force the
+        # trigger waits for, on a printer by a force that builds up too
+        # slowly for the filter of the trigger.  It is told as what it
+        # is, the nozzle goes back, and it was no deeper in the wall
+        # than that force takes it.
+        slow = ("AXIS=X TARGET=%.2f TRIGGER_FORCE=250 FORCE_LIMIT=120"
+                % (WALL_X0 + 2.,))
+        err, out = self.run_script("LOAD_CELL_TOUCH " + slow, 120.)
+        m = re.search(r"met something before X(-?[0-9.]+): the force built"
+                      r" up slowly, to 120g", out)
+        check(err is None and m is not None
+              and -TOUCH_TOLERANCE < float(m.group(1)) - expected < 0.3,
+              "a touch that the limit of the force ends: %s, %s; the"
+              " nozzle meets the wall at %.3f" % (err, out, expected))
+        x, y, height = self.nozzle()
+        push = self.take_push()
+        check(abs(x - before[0]) < 0.045 and abs(y - before[1]) < 0.045
+              and 0.02 < push < 0.3,
+              "after that touch the nozzle is at %.3f, %.3f and was at"
+              " %.3f, %.3f before; it was %.3fmm in the wall"
+              % (x, y, before[0], before[1], push))
+        check(api.query("load_cell_touch")['last_result'].get('slow')
+              is True, "the status after that touch: %s"
+              % (api.query("load_cell_touch"),))
+        # Several of them are no measurement of a place: an error, with
+        # the nozzle back where it was
+        self.gcode_error("LOAD_CELL_TOUCH SAMPLES=3 " + slow,
+                         "the force built up slowly", 120.)
+        x, y, height = self.nozzle()
+        push = self.take_push()
+        check(abs(x - before[0]) < 0.045 and abs(y - before[1]) < 0.045
+              and push < 0.3,
+              "after the touches that failed the nozzle is at %.3f, %.3f"
+              " and was at %.3f, %.3f before; it was %.3fmm in the wall"
+              % (x, y, before[0], before[1], push))
+        # ... and the next touch is an ordinary one again
+        res = self.touch("AXIS=X TARGET=%.2f" % (WALL_X0 + 2.,))
+        check(res is not None and abs(res[0] - expected) < TOUCH_TOLERANCE,
+              "a touch after those: %s, the nozzle meets the wall at %.3f"
+              % (res, expected))
+        self.take_push()
         # Round the end of the wall, and its inner face from inside the
         # bin.  The middle of the two is the middle of the wall whatever
         # the width of the nozzle, and their distance tells that width.

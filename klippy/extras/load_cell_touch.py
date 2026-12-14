@@ -16,12 +16,23 @@
 # the reading stayed within 3 g on the way to the wall of the cleaner,
 # and rose by 28 g and by 95 g in the two steps of 0.05 mm that followed.
 #
+# The trigger looks at the reading through a filter that takes out what
+# changes slowly (the drift of a load cell), and so it does not see a
+# force that builds up slowly: a nozzle that goes up a slope, or into
+# something soft.  On the first printer two touches of a part beside the
+# purge position went on to the 2 kg of force_safety_limit that way.  A
+# touch therefore has a limit of its own, 'force_limit', counted from its
+# zero and without the filter: where the reading gets that far the head
+# stops as well, and the touch is one whose place is not exact ("slow").
+#
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import logging
 from . import trigger_analog
 
 AXES = ("x", "y")
 NO_TRIGGER = "No trigger on"
+# (what the trigger says when the reading leaves the range of the limit)
+FORCE_LIMIT = "RAW_RANGE"
 
 class LoadCellTouch:
     def __init__(self, config):
@@ -36,6 +47,10 @@ class LoadCellTouch:
         # touches that may differ by 0.4 mm with one left out at each
         # end)
         self.trigger_force = config.getfloat('trigger_force', 80., above=0.)
+        # (no less than the 100 g that force_safety_limit may be)
+        self.force_limit = config.getfloat('force_limit', 500., minval=100.,
+                                           above=self.trigger_force)
+        self.slow = False
         self.speed = config.getfloat('speed', 3., above=0.)
         self.retreat_speed = config.getfloat('retreat_speed', 10., above=0.)
         self.accel = config.getfloat('accel', 500., above=0.)
@@ -74,8 +89,11 @@ class LoadCellTouch:
     # triggered (the position on that axis), or None if nothing was met
     # on the way.  With 'retreat' the head goes back to where it
     # started; without, it stays where it stopped - against what it met.
+    # 'slow' says afterwards whether it was the limit of the force that
+    # ended the touch and not the trigger: there is something, but where
+    # the head stopped is further on than where the nozzle met it.
     def touch(self, axis, target, speed=None, trigger_force=None,
-              retreat=True):
+              retreat=True, force_limit=None):
         if axis not in AXES:
             raise self._error("A touch is along X or along Y")
         toolhead = self.printer.lookup_object('toolhead')
@@ -87,6 +105,8 @@ class LoadCellTouch:
             speed = self.speed
         if trigger_force is None:
             trigger_force = self.trigger_force
+        if force_limit is None:
+            force_limit = self.force_limit
         idx = AXES.index(axis)
         start = toolhead.get_position()
         if abs(target - start[idx]) < 0.01:
@@ -96,11 +116,13 @@ class LoadCellTouch:
         gcode = self.printer.lookup_object('gcode')
         gcmd = gcode.create_gcode_command(
             "LOAD_CELL_TOUCH", "LOAD_CELL_TOUCH",
-            {'TRIGGER_FORCE': "%.3f" % (trigger_force,)})
+            {'TRIGGER_FORCE': "%.3f" % (trigger_force,),
+             'FORCE_SAFETY_LIMIT': "%.3f" % (force_limit,)})
         max_accel = toolhead.get_max_velocity()[1]
         toolhead.set_max_velocities(None, min(max_accel, self.accel),
                                     None, None)
         contact = None
+        self.slow = False
         try:
             # (the head at rest, then the zero of the load cell)
             toolhead.dwell(self.settle_time)
@@ -109,7 +131,17 @@ class LoadCellTouch:
                                              self.endstops[axis])
                 contact = epos[idx]
             except self.printer.command_error as e:
-                if NO_TRIGGER not in str(e) or self.printer.is_shutdown():
+                if self.printer.is_shutdown():
+                    raise
+                if FORCE_LIMIT in str(e):
+                    # The head is where the limit stopped it
+                    contact = toolhead.get_position()[idx]
+                    self.slow = True
+                    logging.info(
+                        "%s: along %s from %.3f: %.0fg without a trigger,"
+                        " stopped at %.3f", self.name, axis.upper(),
+                        start[idx], force_limit, contact)
+                elif NO_TRIGGER not in str(e):
                     raise
             if retreat:
                 toolhead.manual_move(start[:3], self.retreat_speed)
@@ -120,16 +152,25 @@ class LoadCellTouch:
     # Several touches, each from where the head is now and back to it.
     # Returns (median, spread, contacts): the spread is that of the
     # contacts without the lowest and the highest one (of four or more).
-    # None if a touch met nothing.
+    # None if a touch met nothing.  A touch that the limit of the force
+    # ended says nothing exact about a place: that is an error here.
     def measure(self, axis, target, samples=None, speed=None,
-                trigger_force=None):
+                trigger_force=None, force_limit=None):
         if samples is None:
             samples = self.samples
         contacts = []
         for i in range(samples):
-            contact = self.touch(axis, target, speed, trigger_force)
+            contact = self.touch(axis, target, speed, trigger_force,
+                                 force_limit=force_limit)
             if contact is None:
                 return None
+            if self.slow:
+                raise self._error(
+                    "The nozzle met something along %s before %.2f that the"
+                    " load cell did not feel as a touch: the force built up"
+                    " slowly (something soft, or a slope).  The head went"
+                    " back when the limit of the force was reached."
+                    % (axis.upper(), contact))
             contacts.append(contact)
         ordered = sorted(contacts)
         median = ordered[len(ordered) // 2]
@@ -168,10 +209,28 @@ class LoadCellTouch:
         samples = gcmd.get_int('SAMPLES', 1, minval=1, maxval=20)
         speed = gcmd.get_float('SPEED', self.speed, above=0.)
         force = gcmd.get_float('TRIGGER_FORCE', self.trigger_force, above=0.)
-        res = self.measure(axis, target - offset, samples, speed, force)
+        limit = gcmd.get_float('FORCE_LIMIT', self.force_limit, minval=100.)
+        name = axis.upper()
+        if samples == 1:
+            # (one touch may be a slow one: it is told as what it is)
+            contact = self.touch(axis, target - offset, speed, force,
+                                 force_limit=limit)
+            res = None if contact is None else (contact, 0., [contact])
+            if self.slow:
+                contact += offset
+                self.last_result = {'axis': axis, 'position': contact,
+                                    'spread': 0., 'samples': 1,
+                                    'slow': True}
+                gcmd.respond_info(
+                    "touch: the nozzle met something before %s%.3f: the"
+                    " force built up slowly, to %.0fg without a trigger, so"
+                    " the place is not exact" % (name, contact, limit))
+                return
+        else:
+            res = self.measure(axis, target - offset, samples, speed, force,
+                               limit)
         if res is not None:
             res = (res[0] + offset, res[1], [c + offset for c in res[2]])
-        name = axis.upper()
         if res is None:
             self.last_result = {'axis': axis, 'position': None,
                                 'spread': 0., 'samples': samples}

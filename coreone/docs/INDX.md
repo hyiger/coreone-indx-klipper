@@ -1104,17 +1104,20 @@ was written; the command itself is simulated only.**
 #settle_time: 0.5       # seconds at rest before the load cell is zeroed
 #samples: 5             # touches of a measurement
 #max_spread: 0.4        # mm that they may be apart (the lowest and the highest left out)
+#force_limit: 500       # grams from the zero of a touch that end it whatever the trigger
+                        # says (see "A force that builds up slowly" below)
 ```
 
 The defaults are Prusa's for its touches of the cleaner.
 
 - `LOAD_CELL_TOUCH AXIS=X|Y TARGET=<position>|DISTANCE=<mm> [SAMPLES=<n>] [SPEED=<mm/s>]
-  [TRIGGER_FORCE=<g>]` — from where the nozzle is, towards the target (in the coordinates of
-  `G1`) or over the distance (with its sign). Reports where the nozzle met something, or that
-  nothing was met on the way, and goes back to where it started after each touch. With
-  `SAMPLES` the median, and how far the touches were apart.
+  [TRIGGER_FORCE=<g>] [FORCE_LIMIT=<g>]` — from where the nozzle is, towards the target (in the
+  coordinates of `G1`) or over the distance (with its sign). Reports where the nozzle met
+  something, or that nothing was met on the way, and goes back to where it started after each
+  touch. With `SAMPLES` the median, and how far the touches were apart.
 - For other modules: `touch(axis, target)` returns the position of the tool head at the contact
-  (`None`: nothing met) and `measure(axis, target)` the median and the spread of several.
+  (`None`: nothing met; `slow` says afterwards whether the limit of the force ended it) and
+  `measure(axis, target)` the median and the spread of several.
 
 What to know:
 
@@ -1132,6 +1135,18 @@ What to know:
 - Where the nozzle meets a wall is its centre, half its width short of the face. Touching a
   wall from both sides gives the middle of the wall whatever that width is, and the width
   with it (Prusa's trick for the cleaner).
+- **A force that builds up slowly is not felt as a touch.** The trigger looks at the reading
+  through the filter that takes the drift of a load cell out (`drift_filter_cutoff_frequency`),
+  and what rises slowly is drift to it: a nozzle that goes up a slope, or into something that
+  gives. On the first printer two touches of a part beside the purge position (one that asked
+  for 250 g, one along its sloped front) went on to the 2 kg of `force_safety_limit` that way;
+  a rigid wall at 3 mm/s is felt at 80 g, and only just at 250. So a touch has a limit of its
+  own: `force_limit` grams from its zero, without the filter, stop the head as well. Such a
+  touch is "slow": there is something, but the head stopped further on than where the nozzle
+  met it. `LOAD_CELL_TOUCH` says so for a single touch; a measurement of several is an error
+  then, with the nozzle back where it started; the moves that are there to guard (the step of a
+  home, the crossings of the cleaner calibration) take it for what was met. Do not look for how
+  stiff something is with a higher `TRIGGER_FORCE`.
 
 ## Tool mapping and spool join
 
