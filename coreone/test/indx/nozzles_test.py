@@ -204,8 +204,8 @@ def test_set_nozzle():
     fails(printer, "SET_NOZZLE", "out of range", TOOL=1, DIAMETER=0)
     # What is kept is what the next start has
     kept = dict(printer.objects['save_variables'].allVariables)
-    check(kept == {'nozzle_tool3': [0.25, 0, 0, 1, None],
-                   'nozzle_tool5': [0.4, 1, 1, 0, None]},
+    check(kept == {'nozzle_tool3': [0.25, 0, 0, 1, 1, None],
+                   'nozzle_tool5': [0.4, 1, 1, 0, 0, None]},
           "kept: %s" % (kept,))
     printer, nozzles, changer = make(kept=kept)
     now = status(nozzles)
@@ -219,7 +219,8 @@ def test_set_nozzle():
           " measured" in out, "QUERY_NOZZLES said '%s'" % (out,))
     # Something else under the name is no reason to stop
     printer, nozzles, changer = make(kept={'nozzle_tool1': "0.6",
-                                           'nozzle_tool2': [0, 0, 0, 0, None]})
+                                           'nozzle_tool2': [0, 0, 0, 0, 0,
+                                                            None]})
     check(status(nozzles)['nozzles'][1]['diameter'] == 0.4
           and status(nozzles)['nozzles'][2]['diameter'] == 0.4,
           "what was kept is not a nozzle")
@@ -240,7 +241,7 @@ def test_stale():
     printer.send_event("indx_tool_offset:calibrated", [2, 9])
     check(not nozzles.is_stale(2), "after a calibration")
     kept = dict(printer.objects['save_variables'].allVariables)
-    check(kept['nozzle_tool2'] == [0.6, 0, 0, 0, [0.15, 0.25, 0.35]],
+    check(kept['nozzle_tool2'] == [0.6, 0, 0, 0, 0, [0.15, 0.25, 0.35]],
           "kept: %s" % (kept,))
     # A restart with a SAVE_CONFIG has them, one without has the old ones
     printer, nozzles, changer = make(kept=kept)
@@ -256,6 +257,49 @@ def test_stale():
     check(not nozzles.is_stale(2), "offsets that were set by hand")
     # A tool that nothing is known of has the offsets it has
     check(not nozzles.is_stale(0), "a tool that was never measured")
+    # What is measured of a new nozzle is what is up to date: X and Y
+    # alone leave its Z that of the nozzle before, and the other way
+    run(printer, "SET_NOZZLE", TOOL=4)
+    printer.send_event("indx_tool_offset:calibrated", [4], True, False,
+                       (0., 0.))
+    check(nozzles.is_stale(4) and "since its Z offset was measured"
+          in run(printer, "QUERY_NOZZLES"), "X and Y alone were measured")
+    kept = dict(printer.objects['save_variables'].allVariables)
+    check(kept['nozzle_tool4'][3:5] == [0, 1], "kept: %s" % (kept,))
+    printer.send_event("indx_tool_offset:calibrated", [4], False, True,
+                       (0., 0.))
+    check(not nozzles.is_stale(4), "Z was measured as well")
+    run(printer, "SET_NOZZLE", TOOL=4)
+    printer.send_event("indx_tool_offset:calibrated", [4], False, True,
+                       (0., 0.))
+    check(nozzles.is_stale(4) and "since its X and Y offsets were measured"
+          in run(printer, "QUERY_NOZZLES"), "Z alone was measured")
+    printer.send_event("indx_toolchanger:offset_set", 4)
+    check(not nozzles.is_stale(4), "offsets set by hand vouch for all")
+
+# A calibration of some tools that finds the sensor elsewhere moves the
+# offsets of all the others along: those are still the measured ones
+def test_sensor_moved():
+    printer, nozzles, changer = make()
+    for tool in range(4):
+        changer.offsets[tool] = (0.1 * tool, 0.2, 0.3)
+    printer.send_event("indx_tool_offset:calibrated", [0, 1, 2, 3])
+    # Tool 3 is restarted into other offsets: stale, and it stays so
+    changer.offsets[3] = (0.5, 0.5, 0.5)
+    check(nozzles.stale_tools() == [3], "before: %s" % (nozzles.stale_tools(),))
+    shift = (0.06, -0.04)
+    for tool in (2, 3):
+        x, y, z = changer.offsets[tool]
+        changer.offsets[tool] = (x - shift[0], y - shift[1], z)
+    changer.offsets[0] = (0.01, 0.19, 0.3)
+    changer.offsets[1] = (0.12, 0.21, 0.31)
+    printer.send_event("indx_tool_offset:calibrated", [0, 1], True, True,
+                       shift)
+    check(nozzles.stale_tools() == [3],
+          "after the sensor moved: %s" % (nozzles.stale_tools(),))
+    kept = printer.objects['save_variables'].allVariables
+    check(near(kept['nozzle_tool2'][5], (0.2 - 0.06, 0.2 + 0.04, 0.3)),
+          "kept of a tool that was moved along: %s" % (kept['nozzle_tool2'],))
 
 def test_file_check():
     printer, nozzles, changer = make()
@@ -327,7 +371,8 @@ def test_reference():
     # (a tool has no offsets while it is measured)
     for tool in state['tools']:
         changer.set_tool_offset(tool, (0., 0., 0.), save=False)
-    offset._apply(results, state)
+    check(offset._apply(results, state) == (0., 0.),
+          "a measurement against a reference moves no other tool")
     check(near(changer.offsets[3], (0.23, -0.13, 0.35)),
           "tool 3 against tool 0: %s" % (changer.offsets[3],))
     check(changer.offsets[0] == previous[0]
@@ -353,9 +398,11 @@ def test_reference():
         changer.offsets[tool] = value
     state = {'tools': [0, 1], 'previous': list(previous),
              'measure_xy': True, 'reference': None}
-    offset._apply({0: (0.2, 0., 0.), 1: (0.4, 0., 0.1)}, state)
+    shift = offset._apply({0: (0.2, 0., 0.), 1: (0.4, 0., 0.1)}, state)
     check(near(changer.offsets[0], (-0.1, 0., 0.))
           and near(changer.offsets[1], (0.1, 0., 0.1))
+          and near(shift, (0.3, 0.))
+          and near(changer.offsets[5], (0.05 - 0.3, -0.05, 0.5))
           and near(offset.sensor_position, (255.7, 9.)),
           "without a reference: %s %s %s" % (
               changer.offsets[0], changer.offsets[1], offset.sensor_position))
@@ -399,8 +446,9 @@ def test_stale_tools():
         check(False, "STALE=1 without [indx_nozzles]")
 
 if __name__ == "__main__":
-    for test in (test_defaults, test_set_nozzle, test_stale, test_file_check,
-                 test_reference, test_stale_tools):
+    for test in (test_defaults, test_set_nozzle, test_stale,
+                 test_sensor_moved, test_file_check, test_reference,
+                 test_stale_tools):
         test()
         print("ok   %s" % (test.__name__,))
     print("PASSED")

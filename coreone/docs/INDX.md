@@ -2197,7 +2197,9 @@ nozzles for plain ones.
 3. `SAVE_CONFIG`. Without it the next restart has the offsets of before, and the tool counts
    as not measured again: what was measured is kept beside the nozzle, and compared.
 
-Offsets that are set by hand (`SET_INDX_TOOL_OFFSET`) count as measured.
+Offsets that are set by hand (`SET_INDX_TOOL_OFFSET`) count as measured. X and Y on the one
+hand and Z on the other are kept track of apart: a calibration with `Z=0` or `XY=0` leaves
+the tool not measured in what it left out.
 
 ### What to keep in mind
 

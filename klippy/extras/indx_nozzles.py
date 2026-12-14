@@ -61,11 +61,13 @@ class IndxNozzles:
         count = self.changer.tool_count
         self.nozzles = [Nozzle(*self.default) for i in range(count)]
         # A nozzle that was put in since the offsets of its tool were
-        # measured, and the offsets that were measured with the nozzle
-        # that a tool has (None: not known).  Measured offsets only last
-        # with a SAVE_CONFIG: after a restart without one a tool has
-        # the offsets of before again, and that is how it shows.
-        self.changed = [False] * count
+        # measured (in X and Y, and in Z: they can be measured apart),
+        # and the offsets that the tool had when they were last measured
+        # (None: not known).  Measured offsets only last with a
+        # SAVE_CONFIG: after a restart without one a tool has the
+        # offsets of before again, and that is how it shows.
+        self.changed_xy = [False] * count
+        self.changed_z = [False] * count
         self.measured = [None] * count
         self.told = [False] * count
         self.save_variables = None
@@ -82,8 +84,9 @@ class IndxNozzles:
         self.gcode.register_command("M862.1", self.cmd_M862_1,
                                     desc=self.cmd_M862_1_help)
     # What is kept of a tool: a list without a space in it (it goes
-    # through a g-code command), [diameter, high flow, hardened, changed,
-    # the measured offsets or None]
+    # through a g-code command), [diameter, high flow, hardened, changed
+    # since X and Y were measured, changed since Z was, the measured
+    # offsets or None]
     def _var(self, tool):
         return 'nozzle_tool%d' % (tool,)
     def _handle_connect(self):
@@ -95,7 +98,8 @@ class IndxNozzles:
         for tool in range(len(self.nozzles)):
             value = saved.get(self._var(tool))
             try:
-                diameter, high_flow, hardened, changed, measured = value
+                (diameter, high_flow, hardened, changed_xy, changed_z,
+                 measured) = value
                 nozzle = Nozzle(float(diameter), bool(high_flow),
                                 bool(hardened))
                 if measured is not None:
@@ -110,7 +114,8 @@ class IndxNozzles:
                                     " understood: %r", self.name, tool, value)
                 continue
             self.nozzles[tool] = nozzle
-            self.changed[tool] = bool(changed)
+            self.changed_xy[tool] = bool(changed_xy)
+            self.changed_z[tool] = bool(changed_z)
             self.measured[tool] = measured
             self.told[tool] = True
     def _persist(self, tool):
@@ -121,14 +126,15 @@ class IndxNozzles:
         if measured is not None:
             measured = "[%s]" % (",".join(["%.4f" % (v,) for v in measured]),)
         self.gcode.run_script_from_command(
-            "SAVE_VARIABLE VARIABLE=%s VALUE=[%.3f,%d,%d,%d,%s]" % (
+            "SAVE_VARIABLE VARIABLE=%s VALUE=[%.3f,%d,%d,%d,%d,%s]" % (
                 self._var(tool), nozzle.diameter, nozzle.high_flow,
-                nozzle.hardened, self.changed[tool], measured))
+                nozzle.hardened, self.changed_xy[tool], self.changed_z[tool],
+                measured))
     def get_nozzle(self, tool):
         return self.nozzles[tool]
     # Whether the offsets of a tool are of another nozzle than it has
     def is_stale(self, tool):
-        if self.changed[tool]:
+        if self.changed_xy[tool] or self.changed_z[tool]:
             return True
         measured = self.measured[tool]
         if measured is None:
@@ -138,21 +144,42 @@ class IndxNozzles:
             > OFFSET_TOLERANCE
     def stale_tools(self):
         return [t for t in range(len(self.nozzles)) if self.is_stale(t)]
-    # The offsets of these tools were measured (indx_tool_offset.py)
-    def _handle_calibrated(self, tools):
+    # The offsets of these tools were measured (indx_tool_offset.py):
+    # in X and Y, in Z, or both.  shift: by how much the X and Y of
+    # every other tool were moved along (what all nozzles had in common
+    # was put down to the sensor) - those are the offsets that were
+    # measured for them still, in other numbers.
+    def _handle_calibrated(self, tools, measure_xy=True, measure_z=True,
+                           shift=(0., 0.)):
+        if shift[0] or shift[1]:
+            for tool, measured in enumerate(self.measured):
+                if measured is None or tool in tools:
+                    continue
+                self.measured[tool] = (measured[0] - shift[0],
+                                       measured[1] - shift[1], measured[2])
+                self._persist(tool)
         for tool in tools:
             if not 0 <= tool < len(self.nozzles):
                 continue
-            self.changed[tool] = False
+            if measure_xy:
+                self.changed_xy[tool] = False
+            if measure_z:
+                self.changed_z[tool] = False
             self.measured[tool] = tuple(self.changer.offsets[tool])
             self._persist(tool)
     # ... or set by hand (SET_INDX_TOOL_OFFSET): somebody vouches
     def _handle_offset_set(self, tool):
         self._handle_calibrated([tool])
     def _why_stale(self, tool):
-        if self.changed[tool]:
+        axes = [name for name, changed in (
+            ("X and Y", self.changed_xy[tool]), ("Z", self.changed_z[tool]))
+                if changed]
+        if len(axes) == 2:
             return ("its nozzle was changed since its offsets were"
                     " measured")
+        if axes:
+            return ("its nozzle was changed since its %s offset%s measured"
+                    % (axes[0], " was" if axes[0] == "Z" else "s were"))
         return ("its offsets are not the ones that were measured with"
                 " this nozzle (a restart without SAVE_CONFIG)")
     def _get_tool(self, gcmd, name, mapped=False):
@@ -186,7 +213,7 @@ class IndxNozzles:
         self.nozzles[tool] = nozzle
         self.told[tool] = True
         if not keep:
-            self.changed[tool] = True
+            self.changed_xy[tool] = self.changed_z[tool] = True
         self._persist(tool)
         msg = "Tool %d has a nozzle of %s." % (tool, nozzle.describe())
         if self.is_stale(tool):

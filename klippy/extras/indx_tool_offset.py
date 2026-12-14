@@ -655,6 +655,8 @@ class IndxToolOffset:
                     " Check that the nozzles are clean and seated."
                     % (spread(tools, 2), self.max_z_spread))
         return None
+    # Returns by how much the X and Y offsets of the tools that were
+    # not measured were moved (with the place of the sensor)
     def _apply(self, results, state):
         changer = self.changer
         tools = sorted(results)
@@ -683,7 +685,7 @@ class IndxToolOffset:
                 if new_z is not None:
                     z = z_base + new_z
                 changer.set_tool_offset(tool, (x, y, z))
-            return
+            return (0., 0.)
         if len(tools) >= 2 and state['measure_xy']:
             average = [sum([results[t][axis] for t in tools]) / len(tools)
                        for axis in range(2)]
@@ -710,6 +712,7 @@ class IndxToolOffset:
             elif not shift[0] and not shift[1]:
                 continue
             changer.set_tool_offset(tool, (x - shift[0], y - shift[1], z))
+        return tuple(shift)
     # reference: a tool that keeps its offsets, and that the others are
     # measured against (it is measured first)
     def _calibrate(self, tools, measure_z, jitter, samples, clean=None,
@@ -778,16 +781,19 @@ class IndxToolOffset:
             raise
         finally:
             self.running = False
-        self._apply(results, state)
+        shift = self._apply(results, state)
         self.last_result = {
             'tools': list(tools),
             'offsets': [list(changer.offsets[t]) for t in tools],
             'sensor_position': list(self.sensor_position),
             'reference': reference}
-        # (for what keeps track of which offsets are up to date:
-        # indx_nozzles.py)
-        self.printer.send_event("indx_tool_offset:calibrated",
-                                [t for t in tools if t != reference])
+        # For what keeps track of which offsets are up to date
+        # (indx_nozzles.py): the tools whose offsets were measured, in
+        # which axes, and what the others were moved by
+        self.printer.send_event(
+            "indx_tool_offset:calibrated",
+            [t for t in tools if t != reference], measure_xy,
+            bool(measure_z and len(tools) >= 2), shift)
         if state['closing'] is not None:
             self.last_result['closing'] = list(state['closing'])
         changer._change_tool(original_tool, xy_return=False)
