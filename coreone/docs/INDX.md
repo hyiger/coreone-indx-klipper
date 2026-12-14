@@ -2199,6 +2199,13 @@ Lines that move the head are left out of a list that is opened while the printer
   has no temperature (`No nozzle`); a nozzle that is not known reads `NOZZLE ?`.
 - A row of tools: each with its filament — or, where none is set, its target temperature, if it
   has one. The tool in the head is highlighted; a tool whose dock is not calibrated reads `unset`.
+- With [`[indx_nozzles]`](#the-nozzle-of-each-tool) each tool has **its nozzle on a line of its
+  own**, between its name and its filament: `0.4 HF` for a high flow nozzle of 0.4 mm, `0.4` for
+  a plain one, `0.25`. It is in amber while the offsets of the tool are those of another nozzle
+  (until `INDX_TOOL_OFFSET_CALIBRATE STALE=1`). The nozzle tile has it too (`T3  PLA  0.25`).
+  The third line is made of a few pixels of the tiles, of the buttons and of the gaps between
+  the rows; the panel of the job keeps its size. Without the section the row has the two lines
+  it had.
 - The header reads `Changing tool` or `Dock calibration` while the printer is not printing.
 - The line under the position (under the progress bar while printing) says what needs attention:
   why the printer shut down, the last error of a command (for 30 seconds), a lost nozzle (until
@@ -2222,10 +2229,14 @@ The text screen is laid out by the printer configuration (`[display_data]`); the
 
 ## The nozzle of each tool
 
-> On a printer so far (2026-12-14): `[indx_nozzles]` with eight high flow nozzles of 0.4 mm,
-> `QUERY_NOZZLES`, and the check of a print's eight `M862.1` lines, which let the print
-> start. A file that is refused, `SET_NOZZLE`, the stale offsets and the measurement of one
-> tool against a reference have only run in unit tests and on the simulated machine.
+> On a printer so far (2026-12-14): `[indx_nozzles]` with eight high flow nozzles of 0.4 mm
+> and a print with them; then a nozzle of 0.25 mm in one tool and a plain one of 0.4 mm in
+> another, each told with `SET_NOZZLE`: `M862.1` refused what was sliced for another diameter
+> or for a high flow nozzle, took a file for a plain nozzle on a high flow one, and warned
+> of the tool that was not measured; `INDX_TOOL_OFFSET_CALIBRATE STALE=1` measured the tool
+> with the plain 0.4 mm nozzle against tool 0 (0.01 mm from its offsets of before in X and Y,
+> 0.027 mm in Z) and left the other tools alone. Not yet: the measurement of the tool with
+> the 0.25 mm nozzle, and a print with either.
 
 A tool is a nozzle, and nozzles differ: in diameter, in whether they are made for a high flow,
 in whether they stand an abrasive filament. Klipper has one `nozzle_diameter`, in `[extruder]`.
@@ -2291,7 +2302,8 @@ the tool not measured in what it left out.
 - Klipper's own `nozzle_diameter` of `[extruder]` stays what the configuration says, whatever
   tool is in the head: it only matters for `max_extrude_cross_section`, which a printer with
   a nozzle cleaner sets by itself. The hotend model has nothing that depends on the nozzle.
-- Nothing of this is on the printer's screen.
+- The printer's [screen](#graphical-status-screen) shows the nozzle of every tool, and which
+  tools are not measured. They are set from the console (`SET_NOZZLE`), not from its menu.
 
 ## Pressure advance calibration
 

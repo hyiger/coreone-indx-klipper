@@ -46,6 +46,10 @@ STRIP_GAP = 4        # between the tools of the tool strip
 STATUS_ROWS = [('tiles', 52, 120), ('panel', 180, 80), ('buttons', 268, 44)]
 TOOL_STATUS_ROWS = [('tiles', 50, 98), ('strip', 154, 40),
                     ('panel', 200, 62), ('buttons', 268, 44)]
+# ... and with [indx_nozzles] that row has three lines: the tool, its
+# nozzle, its filament
+NOZZLE_STATUS_ROWS = [('tiles', 48, 95), ('strip', 147, 60),
+                      ('panel', 211, 62), ('buttons', 277, 37)]
 DRAIN_TIME = 0.050   # seconds between queue drains while a budget applies
 ERROR_SHOW_TIME = 30.     # seconds an error stays on the status screen
 MENU_ERROR_TIME = 8.      # seconds an error replaces the menu title
@@ -215,6 +219,20 @@ class Widgets:
 def fmt_temp(t):
     return "%d\xb0" % (int(round(t)),)
 
+def fmt_nozzle(nozzle, width=None, font='small'):
+    # The nozzle of a tool (printer.indx_nozzles): "0.4 HF", "0.25" -
+    # or, where that is too wide, "0.4HF" or ".4H"
+    text = "%g" % (nozzle['diameter'],)
+    hf = nozzle['high_flow']
+    forms = [text + (" HF" if hf else ""), text + ("HF" if hf else ""),
+             (text[1:] if text.startswith("0.") else text)
+             + ("H" if hf else "")]
+    if width is not None:
+        for form in forms:
+            if get_font(font).width(form) <= width:
+                return form
+    return forms[0] if width is None else forms[-1]
+
 def fmt_time(secs):
     secs = int(max(secs, 0.))
     h, m = secs // 3600, (secs // 60) % 60
@@ -307,6 +325,14 @@ class GraphicUI:
             loaded[i] if i < len(loaded) and loaded[i] != '---' else None
             for i in range(count)]
         ts['held'] = ts['tool'] if ts['state'] == 'ready' else -1
+        # The nozzle of each tool, and whether its offsets are those of
+        # another nozzle (None without [indx_nozzles])
+        ts['nozzles'] = None
+        nozzles = self._lookup('indx_nozzles')
+        if nozzles is not None:
+            ns = nozzles.get_status(eventtime)
+            ts['nozzles'] = list(zip(ns['nozzles'],
+                                     ns['stale_offsets']))[:count]
         return ts
     def _notice(self, state, ts, eventtime):
         # What the user has to know before anything else: text, color
@@ -349,6 +375,8 @@ class GraphicUI:
         # The widgets tile the whole screen, so nothing needs a background
         # fill underneath; these are the gaps between them
         rows = STATUS_ROWS if ts is None else TOOL_STATUS_ROWS
+        if ts is not None and ts['nozzles']:
+            rows = NOZZLE_STATUS_ROWS
         for i, (x, y, gw, gh) in enumerate(status_gaps(rows)):
             w.fill('gap%d' % (i,), x, y, gw, gh, BG)
         rows = {name: (y, h) for name, y, h in rows}
@@ -458,13 +486,20 @@ class GraphicUI:
         name = "T%d" % (tool,)
         if ts['filaments'][tool]:
             name = "%s  %s" % (name, ts['filaments'][tool])
+        if ts['nozzles']:
+            name = "%s  %s" % (name, fmt_nozzle(ts['nozzles'][tool][0]))
         return name, val, "No sensor"
     def _tool_strip(self, w, row, ts):
-        # One cell a tool: its name, and its filament or its target
+        # One cell a tool: its name, and its filament or its target.  If
+        # the printer knows the nozzles, the nozzle of the tool is on a
+        # line of its own between the two - in amber while the offsets
+        # of the tool are those of another nozzle.
         y, h = row
         count = ts['tool_count']
         pitch = (SCREEN_W - 2 * MARGIN + STRIP_GAP) // count
         cw = pitch - STRIP_GAP
+        lines = 3 if ts['nozzles'] else 2
+        lh = h // lines
         for i in range(count):
             x = MARGIN + i * pitch
             held = i == ts['held']
@@ -478,9 +513,21 @@ class GraphicUI:
             bg = ORANGE if held else PANEL
             fg = GREY if ts['docks'][i] is None else TEXT
             k = 'tool%d.' % (i,)
-            w.text(k + 'name', x, y, cw, h // 2, "T%d" % (i,), 'small', fg,
-                   bg, 'center')
-            w.text(k + 'sub', x, y + h // 2, cw, h - h // 2, sub, 'small',
+            w.text(k + 'name', x, y, cw, lh, "T%d" % (i,), 'small', fg, bg,
+                   'center')
+            if ts['nozzles']:
+                nozzle, stale = ts['nozzles'][i]
+                ncol = DIM
+                if ts['docks'][i] is None:
+                    ncol = GREY
+                elif held:
+                    ncol = TEXT
+                elif stale:
+                    ncol = AMBER
+                w.text(k + 'noz', x, y + lh, cw, lh,
+                       fmt_nozzle(nozzle, cw), 'small', ncol, bg, 'center')
+            w.text(k + 'sub', x, y + (lines - 1) * lh, cw,
+                   h - (lines - 1) * lh, sub, 'small',
                    TEXT if held else DIM, bg, 'center')
             gap = STRIP_GAP
             if i == count - 1:

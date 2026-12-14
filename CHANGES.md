@@ -1813,6 +1813,16 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   (`machine_sim.set_bin_shift`). The firmware's wizard around it is not ported. Run on the
   first printer on 2026-12-14: 0.51 mm in X and 0.56 mm in Y at the first try, the touches
   within 0.005 mm; the refusals on the simulated machine only. — 2026-12-13
+- **Screen: the nozzle of each tool (host-side, no reflash).** The row of tools of the
+  status screen had the filament of each tool; the owner of the first printer, with a
+  0.25 mm and a plain 0.4 mm nozzle among six high flow ones (2026-12-14), wanted the nozzle
+  there as well. With `[indx_nozzles]` every tool has three lines - its name, its nozzle
+  (`0.4 HF`, `0.4`, `0.25`; shortened where a name is too wide for a cell), its filament - the
+  nozzle in amber while the tool's offsets are those of another nozzle, and the tile of the
+  tool in the head names the nozzle too. The line comes out of 3 pixels of the tiles, 7 of
+  the buttons and the gaps between the rows (`NOZZLE_STATUS_ROWS` in `ili9488_ui.py`);
+  without the section nothing changes. `screen_ui_test.py`, `test_nozzles`. INDX.md also
+  says what of `[indx_nozzles]` has run on that printer. — 2026-12-14
 - **A safe start goes back to where its step began (host-side, no reflash).** A home with
   `safe_start` whose step met something went 1 mm off it and back from there. On the first
   printer (2026-12-14) the step and the home right after it ran with a nozzle from in front of
