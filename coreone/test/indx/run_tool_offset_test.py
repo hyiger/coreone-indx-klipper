@@ -929,6 +929,28 @@ class Tests(run_toolchanger_test.Tests):
         check(not any(stale()), "stale offsets at the end: %s" % (stale(),))
         self.wait_sensor("ready")
         self.check_clean()
+        # The purge of the cleaner goes with the area of the nozzle: its
+        # 25mm take 6.25s through 0.4mm (4mm/s) and 16s through 0.25mm
+        api.gcode_ok("T1 S1", 90.)
+        api.gcode_ok("G12 S90", 60.)
+        durations = []
+        try:
+            for diameter in (0.4, 0.25):
+                api.gcode_ok("SET_NOZZLE TOOL=1 DIAMETER=%.2f KEEP_OFFSET=1"
+                             % (diameter,))
+                api.gcode_ok("G12 S20", 120.)
+                start = time.monotonic()
+                api.gcode_ok("G12 S20", 120.)
+                durations.append(time.monotonic() - start)
+        finally:
+            api.gcode_ok("SET_NOZZLE TOOL=1 DIAMETER=0.4 KEEP_OFFSET=1")
+        check(8. < durations[1] - durations[0] < 12.,
+              "the purges through 0.4mm and 0.25mm took %.1fs and %.1fs"
+              % tuple(durations))
+        api.gcode_ok("G12 S91", 60.)
+        check(not any(stale()), "stale offsets after the purges: %s"
+              % (stale(),))
+        self.check_clean()
 
     def cool_nozzle(self):
         api = self.session.api
