@@ -1,0 +1,289 @@
+# The nozzle of each tool of a printer with an INDX head
+#
+# A tool is a nozzle, and nozzles differ: in diameter, in whether they
+# are made for a high flow, in whether they stand an abrasive filament.
+# Klipper has one nozzle_diameter, in [extruder].  This keeps what each
+# tool has (SET_NOZZLE, kept over restarts with [save_variables]), holds
+# the nozzles that a g-code file was sliced for against it (M862.1, as
+# Prusa's start g-code sends it for every tool of a print), and knows
+# which tools have offsets that were measured with another nozzle than
+# the one they have now.
+#
+#   [indx_nozzles]
+#   #diameter: 0.4       # of a tool that nobody has told (default: the
+#   #                    # nozzle_diameter of [extruder])
+#   #high_flow: False
+#   #hardened: False
+#   #check: error        # a file that was sliced for another nozzle than
+#   #                    # the tool has: error, warn or off
+#   #stale_offsets: warn # a file that uses a tool whose nozzle was changed
+#   #                    # since its offsets were measured: error, warn, off
+#
+# This file may be distributed under the terms of the GNU GPLv3 license.
+import logging
+
+DIAMETER_TOLERANCE = 0.001
+# Offsets that differ by less are the same (the configuration keeps
+# three decimals)
+OFFSET_TOLERANCE = 0.0006
+ACTIONS = {'error': 'error', 'warn': 'warn', 'off': 'off'}
+
+class Nozzle:
+    def __init__(self, diameter, high_flow, hardened):
+        self.diameter = diameter
+        self.high_flow = high_flow
+        self.hardened = hardened
+    def describe(self):
+        words = ["%.2f mm" % (self.diameter,)]
+        if self.high_flow:
+            words.append("high flow")
+        if self.hardened:
+            words.append("hardened")
+        return ", ".join(words)
+    def get_status(self):
+        return {'diameter': self.diameter, 'high_flow': self.high_flow,
+                'hardened': self.hardened}
+
+class IndxNozzles:
+    def __init__(self, config):
+        self.printer = printer = config.get_printer()
+        self.name = config.get_name()
+        self.gcode = printer.lookup_object('gcode')
+        self.changer = printer.load_object(config, 'indx_toolchanger')
+        default_diameter = config.getsection('extruder').getfloat(
+            'nozzle_diameter', 0.4, above=0., note_valid=False)
+        self.default = (
+            config.getfloat('diameter', default_diameter, above=0.),
+            config.getboolean('high_flow', False),
+            config.getboolean('hardened', False))
+        self.check = config.getchoice('check', ACTIONS, 'error')
+        self.stale_check = config.getchoice('stale_offsets', ACTIONS, 'warn')
+        count = self.changer.tool_count
+        self.nozzles = [Nozzle(*self.default) for i in range(count)]
+        # A nozzle that was put in since the offsets of its tool were
+        # measured (in X and Y, and in Z: they can be measured apart),
+        # and the offsets that the tool had when they were last measured
+        # (None: not known).  Measured offsets only last with a
+        # SAVE_CONFIG: after a restart without one a tool has the
+        # offsets of before again, and that is how it shows.
+        self.changed_xy = [False] * count
+        self.changed_z = [False] * count
+        self.measured = [None] * count
+        self.told = [False] * count
+        self.save_variables = None
+        printer.register_event_handler("klippy:connect",
+                                       self._handle_connect)
+        printer.register_event_handler("indx_tool_offset:calibrated",
+                                       self._handle_calibrated)
+        printer.register_event_handler("indx_toolchanger:offset_set",
+                                       self._handle_offset_set)
+        self.gcode.register_command("SET_NOZZLE", self.cmd_SET_NOZZLE,
+                                    desc=self.cmd_SET_NOZZLE_help)
+        self.gcode.register_command("QUERY_NOZZLES", self.cmd_QUERY_NOZZLES,
+                                    desc=self.cmd_QUERY_NOZZLES_help)
+        self.gcode.register_command("M862.1", self.cmd_M862_1,
+                                    desc=self.cmd_M862_1_help)
+    # What is kept of a tool: a list without a space in it (it goes
+    # through a g-code command), [diameter, high flow, hardened, changed
+    # since X and Y were measured, changed since Z was, the measured
+    # offsets or None]
+    def _var(self, tool):
+        return 'nozzle_tool%d' % (tool,)
+    def _handle_connect(self):
+        self.save_variables = self.printer.lookup_object('save_variables',
+                                                         None)
+        if self.save_variables is None:
+            return
+        saved = self.save_variables.allVariables
+        for tool in range(len(self.nozzles)):
+            value = saved.get(self._var(tool))
+            try:
+                (diameter, high_flow, hardened, changed_xy, changed_z,
+                 measured) = value
+                nozzle = Nozzle(float(diameter), bool(high_flow),
+                                bool(hardened))
+                if measured is not None:
+                    measured = tuple([float(v) for v in measured])
+                    if len(measured) != 3:
+                        raise ValueError
+                if nozzle.diameter <= 0.:
+                    raise ValueError
+            except (TypeError, ValueError):
+                if value is not None:
+                    logging.warning("%s: what was kept of tool %d is not"
+                                    " understood: %r", self.name, tool, value)
+                continue
+            self.nozzles[tool] = nozzle
+            self.changed_xy[tool] = bool(changed_xy)
+            self.changed_z[tool] = bool(changed_z)
+            self.measured[tool] = measured
+            self.told[tool] = True
+    def _persist(self, tool):
+        if self.save_variables is None:
+            return
+        nozzle = self.nozzles[tool]
+        measured = self.measured[tool]
+        if measured is not None:
+            measured = "[%s]" % (",".join(["%.4f" % (v,) for v in measured]),)
+        self.gcode.run_script_from_command(
+            "SAVE_VARIABLE VARIABLE=%s VALUE=[%.3f,%d,%d,%d,%d,%s]" % (
+                self._var(tool), nozzle.diameter, nozzle.high_flow,
+                nozzle.hardened, self.changed_xy[tool], self.changed_z[tool],
+                measured))
+    def get_nozzle(self, tool):
+        return self.nozzles[tool]
+    # Whether the offsets of a tool are of another nozzle than it has
+    def is_stale(self, tool):
+        if self.changed_xy[tool] or self.changed_z[tool]:
+            return True
+        measured = self.measured[tool]
+        if measured is None:
+            return False
+        offsets = self.changer.offsets[tool]
+        return max([abs(m - o) for m, o in zip(measured, offsets)]) \
+            > OFFSET_TOLERANCE
+    def stale_tools(self):
+        return [t for t in range(len(self.nozzles)) if self.is_stale(t)]
+    # The offsets of these tools were measured (indx_tool_offset.py):
+    # in X and Y, in Z, or both.  shift: by how much the X and Y of
+    # every other tool were moved along (what all nozzles had in common
+    # was put down to the sensor) - those are the offsets that were
+    # measured for them still, in other numbers.
+    def _handle_calibrated(self, tools, measure_xy=True, measure_z=True,
+                           shift=(0., 0.)):
+        if shift[0] or shift[1]:
+            for tool, measured in enumerate(self.measured):
+                if measured is None or tool in tools:
+                    continue
+                self.measured[tool] = (measured[0] - shift[0],
+                                       measured[1] - shift[1], measured[2])
+                self._persist(tool)
+        for tool in tools:
+            if not 0 <= tool < len(self.nozzles):
+                continue
+            if measure_xy:
+                self.changed_xy[tool] = False
+            if measure_z:
+                self.changed_z[tool] = False
+            # (only what was measured is new: an axis that was left
+            # out keeps what was measured of it before, if anything)
+            offsets = tuple(self.changer.offsets[tool])
+            measured = self.measured[tool]
+            if measured is not None:
+                offsets = ((offsets[:2] if measure_xy else measured[:2])
+                           + ((offsets[2],) if measure_z
+                              else (measured[2],)))
+            self.measured[tool] = offsets
+            self._persist(tool)
+    # ... or set by hand (SET_INDX_TOOL_OFFSET): somebody vouches
+    def _handle_offset_set(self, tool):
+        self._handle_calibrated([tool])
+    def _why_stale(self, tool):
+        axes = [name for name, changed in (
+            ("X and Y", self.changed_xy[tool]), ("Z", self.changed_z[tool]))
+                if changed]
+        if len(axes) == 2:
+            return ("its nozzle was changed since its offsets were"
+                    " measured")
+        if axes:
+            return ("its nozzle was changed since its %s offset%s measured"
+                    % (axes[0], " was" if axes[0] == "Z" else "s were"))
+        return ("its offsets are not the ones that were measured with"
+                " this nozzle (a restart without SAVE_CONFIG)")
+    def _get_tool(self, gcmd, name, mapped=False):
+        tool = gcmd.get_int(name, None, minval=0)
+        if tool is None:
+            tool = self.changer.tool
+            if tool is None:
+                raise gcmd.error("%s: which tool? (%s=)"
+                                 % (gcmd.get_command(), name))
+            return tool
+        if mapped:
+            tool = self.changer._map_tool(tool)
+        if tool is None or not 0 <= tool < len(self.nozzles):
+            raise gcmd.error("%s: there is no tool %s"
+                             % (gcmd.get_command(), gcmd.get(name)))
+        return tool
+    cmd_SET_NOZZLE_help = "Tell which nozzle a tool of the INDX head has"
+    def cmd_SET_NOZZLE(self, gcmd):
+        tool = self._get_tool(gcmd, 'TOOL')
+        old = self.nozzles[tool]
+        nozzle = Nozzle(
+            gcmd.get_float('DIAMETER', old.diameter, above=0., maxval=2.),
+            bool(gcmd.get_int('HIGH_FLOW', old.high_flow, minval=0,
+                              maxval=1)),
+            bool(gcmd.get_int('HARDENED', old.hardened, minval=0,
+                              maxval=1)))
+        # To tell what a tool has is to say that it was put there: the
+        # offsets of the tool are those of the nozzle before, unless
+        # the printer is told that nothing was touched
+        keep = gcmd.get_int('KEEP_OFFSET', 0, minval=0, maxval=1)
+        self.nozzles[tool] = nozzle
+        self.told[tool] = True
+        if not keep:
+            self.changed_xy[tool] = self.changed_z[tool] = True
+        self._persist(tool)
+        msg = "Tool %d has a nozzle of %s." % (tool, nozzle.describe())
+        if self.is_stale(tool):
+            msg += (" Its offsets are those of another nozzle: measure"
+                    " them (INDX_TOOL_OFFSET_CALIBRATE STALE=1) and"
+                    " SAVE_CONFIG.")
+        if self.save_variables is None:
+            msg += (" Without [save_variables] that is forgotten at the"
+                    " next restart.")
+        gcmd.respond_info(msg)
+    cmd_QUERY_NOZZLES_help = "Report the nozzles of the INDX tools"
+    def cmd_QUERY_NOZZLES(self, gcmd):
+        lines = []
+        for tool, nozzle in enumerate(self.nozzles):
+            line = "Tool %d: %s" % (tool, nozzle.describe())
+            if not self.told[tool]:
+                line += " (as configured: nobody has told)"
+            if self.is_stale(tool):
+                line += " - %s" % (self._why_stale(tool),)
+            lines.append(line)
+        gcmd.respond_info("\n".join(lines))
+    # What a file asks of the nozzle of a tool, as Prusa's firmware has
+    # it: P - the diameter that it was sliced for, F - sliced for a high
+    # flow nozzle, A - its filament is abrasive; T - the tool (of the
+    # file: through the tool mapping), Q - report
+    cmd_M862_1_help = "Check the nozzle of a tool against a g-code file"
+    def cmd_M862_1(self, gcmd):
+        params = gcmd.get_command_parameters()
+        tool = self._get_tool(gcmd, 'T', mapped=True)
+        nozzle = self.nozzles[tool]
+        if 'Q' in params:
+            gcmd.respond_info("Tool %d: %s" % (tool, nozzle.describe()))
+            return
+        problems = []
+        diameter = gcmd.get_float('P', None, above=0.)
+        if (diameter is not None
+            and abs(diameter - nozzle.diameter) > DIAMETER_TOLERANCE):
+            problems.append("was sliced for a nozzle of %.2f mm"
+                            % (diameter,))
+        if gcmd.get_int('F', 0, minval=0, maxval=1) and not nozzle.high_flow:
+            problems.append("was sliced for a high flow nozzle")
+        if gcmd.get_int('A', 0, minval=0, maxval=1) and not nozzle.hardened:
+            problems.append("has an abrasive filament, and the nozzle is"
+                            " not hardened")
+        if problems and self.check != 'off':
+            self._report(gcmd, self.check, "The file %s for tool %d, which"
+                         " has one of %s (SET_NOZZLE)."
+                         % (" and ".join(problems), tool, nozzle.describe()))
+        if self.is_stale(tool) and self.stale_check != 'off':
+            self._report(gcmd, self.stale_check, "Tool %d: %s. Measure them"
+                         " (INDX_TOOL_OFFSET_CALIBRATE STALE=1) and"
+                         " SAVE_CONFIG." % (tool, self._why_stale(tool)))
+    def _report(self, gcmd, action, msg):
+        if action == 'error':
+            raise gcmd.error(msg)
+        gcmd.respond_info("Warning: " + msg)
+    def get_status(self, eventtime):
+        return {'nozzles': [n.get_status() for n in self.nozzles],
+                'told': list(self.told),
+                'stale_offsets': [self.is_stale(t)
+                                  for t in range(len(self.nozzles))],
+                'kept': self.save_variables is not None}
+
+def load_config(config):
+    return IndxNozzles(config)

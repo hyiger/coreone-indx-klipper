@@ -1141,6 +1141,8 @@ class IndxToolchanger:
         offset = tuple([gcmd.get_float(axis, prev) for axis, prev
                         in zip("XYZ", self.offsets[tool])])
         self.set_tool_offset(tool, offset)
+        # (somebody vouches for these offsets: indx_nozzles.py)
+        self.printer.send_event("indx_toolchanger:offset_set", tool)
         gcmd.respond_info(
             "Tool %d offset: %.3f, %.3f, %.3f\nThe SAVE_CONFIG command will"
             " update the printer config file and restart the printer."

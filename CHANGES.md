@@ -1816,6 +1816,23 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   higher and at a lower limit of the printer, and one that is refused. Found on the first
   printer on 2026-12-13, when `max_accel` went from 500 to 7000; there the two lines around
   `COREXY_HOME` in `[homing_override]` did the same until this. — 2026-12-13
+- **INDX: the nozzle of each tool, and one tool measured against another (host-side, no
+  reflash; ⚠ SIMULATED ONLY).** New `[indx_nozzles]`: the diameter of the nozzle of every
+  tool, whether it is a high flow one and whether it is hardened (`SET_NOZZLE`,
+  `QUERY_NOZZLES`; kept with `[save_variables]`). `M862.1` of a file - which `[indx_gcode]`
+  took for nothing, and does without the section - is held against it: a file that was
+  sliced for another nozzle than its tool has is stopped before anything is heated (`check`).
+  A tool whose nozzle was changed has the offsets of the nozzle before: it counts as not
+  measured until its offsets are measured or set, a file that uses it is told
+  (`stale_offsets`), and a restart without `SAVE_CONFIG` after the measurement has it not
+  measured again. `indx_tool_offset.py`: `REFERENCE=<n>` measures tools against one that
+  keeps its offsets (what that one reads off by is taken off the others; the other tools and
+  the sensor stay), `STALE=1` the tools that are not measured against the first that is, and
+  the event `indx_tool_offset:calibrated`; `indx_toolchanger.py`: the event
+  `indx_toolchanger:offset_set`. `klipper_start.gcode` has the `M862.1` lines of Prusa's
+  profile again. `nozzles_test.py` (new), `run_tool_offset_test.py` `test_changed_nozzle`
+  (new); the simulated printer has `[indx_nozzles]` with high flow nozzles. A print does not
+  measure such tools by itself: that is not decided. — 2026-12-13
 - **INDX: pressure advance measured with the load cell (host-side, no reflash).** New
   `[indx_pressure_advance]`: the tool in the head extrudes a pattern of slow and fast flow in
   the waste bin, on the lane of the nozzle cleaner, with a few values of pressure advance, and

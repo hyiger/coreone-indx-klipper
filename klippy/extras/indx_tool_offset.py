@@ -655,11 +655,37 @@ class IndxToolOffset:
                     " Check that the nozzles are clean and seated."
                     % (spread(tools, 2), self.max_z_spread))
         return None
+    # Returns by how much the X and Y offsets of the tools that were
+    # not measured were moved (with the place of the sensor)
     def _apply(self, results, state):
         changer = self.changer
         tools = sorted(results)
         previous = state['previous']
         shift = [0., 0.]
+        reference = state.get('reference')
+        if reference is not None:
+            # Some tools are measured against one that keeps what it
+            # has: what that one is off by today (the home, the sensor,
+            # the warmth of the printer) is what all of them are off by
+            if state['measure_xy']:
+                shift = [results[reference][axis] - previous[reference][axis]
+                         for axis in range(2)]
+            z_base = previous[reference][2]
+            # (a tool has no offsets while it is measured: the
+            # reference gets back the ones it had)
+            changer.set_tool_offset(reference, previous[reference],
+                                    save=False)
+            for tool in tools:
+                if tool == reference:
+                    continue
+                x, y, z = previous[tool]
+                new_x, new_y, new_z = results[tool]
+                if state['measure_xy']:
+                    x, y = new_x - shift[0], new_y - shift[1]
+                if new_z is not None:
+                    z = z_base + new_z
+                changer.set_tool_offset(tool, (x, y, z))
+            return (0., 0.)
         if len(tools) >= 2 and state['measure_xy']:
             average = [sum([results[t][axis] for t in tools]) / len(tools)
                        for axis in range(2)]
@@ -686,9 +712,18 @@ class IndxToolOffset:
             elif not shift[0] and not shift[1]:
                 continue
             changer.set_tool_offset(tool, (x - shift[0], y - shift[1], z))
+        return tuple(shift)
+    # reference: a tool that keeps its offsets, and that the others are
+    # measured against (it is measured first)
     def _calibrate(self, tools, measure_z, jitter, samples, clean=None,
-                   measure_xy=True, closing=False):
+                   measure_xy=True, closing=False, reference=None):
         changer = self.changer
+        if reference is not None:
+            tools = [reference] + [t for t in tools if t != reference]
+            if len(tools) < 2:
+                raise self._error(
+                    "Tool %d is the reference: there is no other tool to"
+                    " measure against it" % (reference,))
         if self.running:
             raise self._error("A tool offset calibration is running")
         if measure_xy and self.sensor is None:
@@ -720,7 +755,7 @@ class IndxToolOffset:
         state = {'tools': tools, 'measure_z': measure_z, 'jitter': jitter,
                  'samples': samples, 'previous': list(changer.offsets),
                  'clean': bool(clean), 'measure_xy': measure_xy,
-                 'closing': None}
+                 'closing': None, 'reference': reference}
         original_tool = changer.tool
         self.running = True
         try:
@@ -746,11 +781,19 @@ class IndxToolOffset:
             raise
         finally:
             self.running = False
-        self._apply(results, state)
+        shift = self._apply(results, state)
         self.last_result = {
             'tools': list(tools),
             'offsets': [list(changer.offsets[t]) for t in tools],
-            'sensor_position': list(self.sensor_position)}
+            'sensor_position': list(self.sensor_position),
+            'reference': reference}
+        # For what keeps track of which offsets are up to date
+        # (indx_nozzles.py): the tools whose offsets were measured, in
+        # which axes, and what the others were moved by
+        self.printer.send_event(
+            "indx_tool_offset:calibrated",
+            [t for t in tools if t != reference], measure_xy,
+            bool(measure_z and len(tools) >= 2), shift)
         if state['closing'] is not None:
             self.last_result['closing'] = list(state['closing'])
         changer._change_tool(original_tool, xy_return=False)
@@ -846,8 +889,37 @@ class IndxToolOffset:
         closing = bool(gcmd.get_int('CLOSE', int(self.closing_check),
                                     minval=0, maxval=1))
         self._set_dump(gcmd)
+        reference = gcmd.get_int('REFERENCE', None, minval=0,
+                                 maxval=self.changer.tool_count - 1)
+        if gcmd.get_int('STALE', 0, minval=0, maxval=1):
+            tools, reference = self._stale_tools(gcmd, tools, reference)
+            if not tools:
+                gcmd.respond_info("The offsets of these tools were all"
+                                  " measured with the nozzles that they have")
+                return
         self._calibrate(tools, measure_z, jitter, samples, clean, measure_xy,
-                        closing)
+                        closing, reference)
+    # The tools among these whose nozzle was changed since their offsets
+    # were measured ([indx_nozzles]), and a tool to measure them against
+    def _stale_tools(self, gcmd, tools, reference):
+        nozzles = self.printer.lookup_object('indx_nozzles', None)
+        if nozzles is None:
+            raise gcmd.error("STALE=1 needs [indx_nozzles], which knows"
+                             " when a nozzle was changed")
+        stale = [t for t in tools if nozzles.is_stale(t)]
+        if not stale:
+            return [], None
+        if reference is None:
+            changer = self.changer
+            fresh = [t for t, dock in enumerate(changer.docks)
+                     if dock is not None and not nozzles.is_stale(t)]
+            if fresh:
+                reference = fresh[0]
+        elif nozzles.is_stale(reference):
+            raise gcmd.error("Tool %d can not be the reference: its own"
+                             " nozzle was changed since its offsets were"
+                             " measured" % (reference,))
+        return stale, reference
     cmd_G427_help = "Measure the nozzle offsets of the INDX tools"
     def cmd_G427(self, gcmd):
         # As in Prusa's firmware: R - move each Z probe by up to this

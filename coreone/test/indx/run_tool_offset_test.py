@@ -860,6 +860,76 @@ class Tests(run_toolchanger_test.Tests):
         self.wait_sensor("ready")
         self.check_clean()
 
+    # A nozzle is changed for another one: its tool is measured against
+    # one that keeps its offsets, and the others are left alone
+    def test_changed_nozzle(self):
+        api, machine = self.session.api, self.machine
+        def stale():
+            return api.query("indx_nozzles")['stale_offsets']
+        check(not any(stale()), "stale offsets: %s" % (stale(),))
+        err, out = self.run_script("INDX_TOOL_OFFSET_CALIBRATE STALE=1")
+        check(err is None and "were all measured with the nozzles" in out,
+              "with nothing to measure: %s '%s'" % (err, out))
+        before = self.changer()['offsets']
+        position = self.offset_status()['sensor_position']
+        old = machine.nozzle_offsets[2]
+        delta = (0.21, -0.13, 0.08)
+        try:
+            # The nozzle of tool 2 is a wider one, and sits elsewhere
+            machine.nozzle_offsets[2] = tuple(
+                [o + d for o, d in zip(old, delta)])
+            api.gcode_ok("SET_NOZZLE TOOL=2 DIAMETER=0.6")
+            check(stale() == [t == 2 for t in range(8)],
+                  "stale offsets: %s" % (stale(),))
+            # A file that was sliced for the nozzle of before is stopped,
+            # one for this nozzle is told that the tool is not measured
+            self.gcode_error("M862.1 T2 P0.4 A0 F1",
+                             "was sliced for a nozzle of 0.40 mm for tool 2")
+            err, out = self.run_script("M862.1 T2 P0.6 A0 F1")
+            check(err is None and "Warning: Tool 2: its nozzle was changed"
+                  in out, "M862.1 for the new nozzle: %s '%s'" % (err, out))
+            err, out = self.run_script("M862.1 T1 P0.4 A0 F1")
+            check(err is None and not out.strip(),
+                  "M862.1 for another tool: %s '%s'" % (err, out))
+            self.gcode_error("INDX_TOOL_OFFSET_CALIBRATE STALE=1"
+                             " REFERENCE=2", "can not be the reference")
+            err, out = self.run_probing(lambda: self.run_script(
+                "INDX_TOOL_OFFSET_CALIBRATE STALE=1 CLEAN=0", 600.))
+            check(err is None, "the stale tool was not measured: %s\n%s"
+                  % (err, out))
+            check("Tool 0: x=" in out and "Tool 2: x=" in out
+                  and "Tool 1: x=" not in out,
+                  "what was measured: %s" % (out,))
+            offsets = self.changer()['offsets']
+            for tool in range(8):
+                if tool != 2:
+                    check(offsets[tool] == before[tool],
+                          "tool %d went from %s to %s"
+                          % (tool, before[tool], offsets[tool]))
+            moved = [a - b for a, b in zip(offsets[2], before[2])]
+            self.note_error("changed nozzle", moved[:2], delta[:2])
+            check(run_toolchanger_test.near(moved[:2], delta[:2],
+                                            XY_TOLERANCE)
+                  and abs(moved[2] - delta[2]) < Z_TOLERANCE,
+                  "the offsets of tool 2 moved by %s, its nozzle by %s"
+                  % (moved, delta))
+            check(self.offset_status()['sensor_position'] == position,
+                  "the sensor went from %s to %s"
+                  % (position, self.offset_status()['sensor_position']))
+            check(not any(stale()), "stale offsets: %s" % (stale(),))
+            err, out = self.run_script("M862.1 T2 P0.6 A0 F1")
+            check(err is None and not out.strip(),
+                  "M862.1 after the calibration: %s '%s'" % (err, out))
+        finally:
+            # (the nozzle of before, for the tests that follow)
+            machine.nozzle_offsets[2] = old
+            api.gcode_ok("SET_INDX_TOOL_OFFSET TOOL=2 X=%.3f Y=%.3f Z=%.3f"
+                         % tuple(before[2]))
+            api.gcode_ok("SET_NOZZLE TOOL=2 DIAMETER=0.4 KEEP_OFFSET=1")
+        check(not any(stale()), "stale offsets at the end: %s" % (stale(),))
+        self.wait_sensor("ready")
+        self.check_clean()
+
     def cool_nozzle(self):
         api = self.session.api
         api.gcode_ok("M104 S0")
@@ -1060,7 +1130,8 @@ class Tests(run_toolchanger_test.Tests):
                 self.test_measure,
                 self.test_calibrate, self.test_save, self.test_outlier,
                 self.test_cleaned, self.test_failure, self.test_z_only,
-                self.test_repeat, self.test_closing]
+                self.test_changed_nozzle, self.test_repeat,
+                self.test_closing]
     def run(self):
         try:
             return run_toolchanger_test.Tests.run(self)
