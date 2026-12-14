@@ -63,9 +63,9 @@ G0 Z40 F10000
 M190 S{first_layer_bed_temperature[initial_tool]} ; wait for bed temp
 G1 F10000
 
-; (Prusa's profile measures the tool offsets here, G427.  The sensor for
-; that is not reachable while the extension board runs Prusa's firmware:
-; the offsets are the ones of the printer configuration.)
+; (Prusa's profile measures the tool offsets here, G427, for every
+; print.  Here the offsets are the ones of the printer configuration:
+; measure them with INDX_TOOL_OFFSET_CALIBRATE and SAVE_CONFIG.)
 
 ; Ask for the pressure advance of every tool of the print to be measured
 ; with the load cell, at the temperature of its filament and the flow of
@@ -92,7 +92,13 @@ M104 S{if is_nil(idle_temperature[initial_tool])}100{else}{idle_temperature[init
 M190 S{first_layer_bed_temperature[initial_tool]} ; wait for bed temp
 M107
 
-M109 R{probe_temp} ; wait for temp
+; The nozzle that probes the bed is cleaned first, as Prusa's start does
+; in G427: purged in the waste bin, wiped on the brush while what is on
+; it is soft, and cooled to the temperature that its filament is probed
+; at (not Prusa's probe_temp above: 150 for PLA, where that has 170).
+; A nozzle that is not cleaned leaves a dot of its filament at every
+; point of the mesh.
+INDX_CLEAN_NOZZLE FOR_PROBING=1
 
 ;
 ; MBL

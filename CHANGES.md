@@ -1833,6 +1833,16 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   may fall by 2 s per s of pressure advance (1.5 there) - on the first printer it falls by 1.4
   to 1.6. On that printer (2026-12-13): tool 0 three times 0.025 to 0.026, four tools between
   0.028 and 0.046 from recordings; no print with it yet. — 2026-12-13
+- **INDX slicer profile: the nozzle is cleaned before it probes the mesh.** The start g-code
+  left Prusa's `G427` out and with it the cleaning of the nozzles before the bed is probed:
+  the first tool probed the mesh at 170 °C as it came out of its dock, and left a dot of
+  filament at every point (reported on the first printer, 2026-12-13; lighter since the
+  filament is pulled back first). `INDX_CLEAN_NOZZLE FOR_PROBING=1` is in the place of
+  `M109 R{probe_temp}` now: a purge, a wipe on the brush while what is on the nozzle is soft,
+  and the temperature that `[filaments]` has for probing (150 °C for PLA). About two minutes
+  and one purge a print. `print_two_tools.gcode` sliced again (it has the `M574` lines of
+  the profile as well now); `run_print_test.py` counts the purge, and runs without the
+  pressure advance calibration of a print. ⚠ Not printed with on the printer yet. — 2026-12-13
 - **INDX slicer profile: the bed ends at least 100 mm below the nozzle.** After the first low
   print with two tools on the printer (2026-12-12) the bed was 50 mm below the print's top, as
   the end g-code had it, and the sheet did not come out under the docks. The end g-code now

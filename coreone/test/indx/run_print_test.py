@@ -16,7 +16,7 @@ TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TEST_DIR)
 import machine_sim, run_bed_test, run_filament_test, run_toolchanger_test
 from run_sim_test import Session, TestFailure, check, wait_for
-from run_filament_test import MELT_TEMP, SOFT_TEMP, FILAMENT
+from run_filament_test import MELT_TEMP, SOFT_TEMP, FILAMENT, PURGE
 from run_tool_offset_test import PROBE_DEPTH
 
 # The file, and what is in it: two boxes side by side around the middle
@@ -62,6 +62,12 @@ def build_config(cfg):
     for old, new in BED_CONFIG + ((OLD_EXTRUDER, NEW_EXTRUDER),):
         check(cfg.count(old) == 1, "sim_toolchanger.cfg changed")
         cfg = cfg.replace(old, new)
+    # The pressure advance of the tools is not measured in this print
+    # (run_filament_test.py does that): what the file extrudes is what
+    # is counted
+    old = run_filament_test.PA_SECTION
+    check(cfg.count(old) == 1, "the config of run_filament_test.py changed")
+    cfg = cfg.replace(old, old + "calibrate_in_print: False\n")
     # (the profile empties a nozzle before the mesh and after the print)
     return cfg + "\n[indx_auto_retract]\n"
 
@@ -112,6 +118,18 @@ def read_print(path):
                 fresh = False
             elif cmd == "INDX_FINISH_LOCK" and tool is not None and fresh:
                 push(FINISH_LOCK)
+                fresh = False
+            elif (cmd == "INDX_CLEAN_NOZZLE" and tool is not None
+                  and "FOR_PROBING=1" in [p.upper() for p in parts[1:]]):
+                # Before the mesh: a purge in the waste bin (which
+                # makes the lock of a nozzle that was just picked tight),
+                # and the filament pulled back - forth by as much first,
+                # which is purged as well.  What is pulled back is
+                # pushed forth again before the next extrusion, by
+                # itself: the file knows nothing of it.
+                was_in_bin, in_bin = in_bin, True
+                push(PURGE + AUTO_RETRACT)
+                in_bin = was_in_bin
                 fresh = False
             elif cmd == "INDX_AUTO_RETRACT" and tool is not None:
                 # In the waste bin: forth by what "retracted" is - which
