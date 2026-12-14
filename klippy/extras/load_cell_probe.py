@@ -268,11 +268,12 @@ class LoadCellProbeConfigHelper:
     def get_safety_limit_grams(self, gcmd=None):
         return self._force_safety_limit_param.get(gcmd)
 
-    def get_safety_range(self, gcmd=None, tare_counts=None):
+    def get_safety_range(self, gcmd=None, tare_counts=None, from_tare=False):
         counts_per_gram = self._load_cell.get_counts_per_gram()
         # calculate the safety band
         zero = self._load_cell.get_reference_tare_counts()
-        if self._safety_limit_from_tare and tare_counts is not None:
+        if ((self._safety_limit_from_tare or from_tare)
+            and tare_counts is not None):
             zero = tare_counts
         safety_counts = int(counts_per_gram * self.get_safety_limit_grams(gcmd))
         safety_min = int(zero - safety_counts)
@@ -323,7 +324,7 @@ class LoadCellProbingMove:
 
     # pauses for the last move to complete and then
     # sets the endstop tare value and range
-    def _pause_and_tare(self, gcmd):
+    def _pause_and_tare(self, gcmd, from_tare=False):
         collector = self._start_collector()
         num_samples = self._config_helper.get_tare_samples(gcmd)
         # use collect_min collected samples are not wasted
@@ -336,7 +337,7 @@ class LoadCellProbingMove:
         self._load_cell.tare(tare_counts)
         # update raw range
         safety_min, safety_max = self._config_helper.get_safety_range(
-            gcmd, tare_counts)
+            gcmd, tare_counts, from_tare)
         self._mcu_trigger_analog.set_raw_range(safety_min, safety_max)
         # update internal tare value
         gpc = self._config_helper.get_grams_per_count() * FRAC_GRAMS_CONV
@@ -374,7 +375,11 @@ class LoadCellProbingMove:
     # A move to 'pos' that the trigger ends: not down to the bed, but
     # along X or Y until something meets the nozzle from the side.
     # 'endstop' has the steppers of that move (a TriggerAnalogEndstop).
-    # gcmd may carry TRIGGER_FORCE and TARE_SAMPLES, as for a probe.
+    # gcmd may carry TRIGGER_FORCE and TARE_SAMPLES, as for a probe, and
+    # FORCE_SAFETY_LIMIT: for this move that limit is counted from the
+    # zero of the move, whatever force_safety_limit_from_tare says - it
+    # is what ends a touch whose force rises too slowly for the filter
+    # of the trigger (the error says RAW_RANGE).
     def touch_move(self, gcmd, pos, speed, endstop):
         if not self._load_cell.is_calibrated():
             raise self._printer.command_error("Load Cell not calibrated")
@@ -384,7 +389,7 @@ class LoadCellProbingMove:
             check_can_probe()
         # (the load cell does not rest at one reading: see
         # force_safety_limit_from_tare)
-        self._pause_and_tare(gcmd)
+        self._pause_and_tare(gcmd, from_tare=True)
         phoming = self._printer.lookup_object('homing')
         return phoming.probing_move(endstop, pos, speed)
 
