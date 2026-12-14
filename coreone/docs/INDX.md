@@ -859,8 +859,10 @@ the bin goes through its front wall without it and beside the bin with it; from 
 bin the wall ends the step; an empty head) and of `run_homing_test.py` (the feeling, with the
 walls of the bin as stops of the simulated head: from the middle of the bed, in front of the
 bin with and without a nozzle, the last dock, inside the bin, the left edge). The simulated
-bin has its front wall 40 mm further forward than the first printer's (Y57 for Y97.5): it is
-where a model of the bin was taken to be before the printer was asked.
+bin has its front wall 40 mm further forward than the first printer's (Y57 for Y97.5): there
+are two bins, and Prusa's firmware knows both (`nozzle_cleaner.hpp`: the extended one is the
+shorter, 40 mm closer to the blocks of the cleaner). The simulated printer has the standard
+bin, the first printer the extended one.
 
 On the first printer (2026-12-13, bed down, X and Y only):
 
@@ -1641,6 +1643,8 @@ numbers.
 [indx_nozzle_cleaner]
 #origin: 260.35, 63.5        # of the coordinates of the cleaner (Core One)
 #origin_offset: 0, 0         # where this printer's cleaner is, relative to that
+#                            # (INDX_CLEANER_CALIBRATE finds it)
+#calibration_speed: 50       # between the touches of that calibration
 #speed: 300                  # of a G750 without F
 #z_speed: 10
 #approach_z_lift: 3.0        # lift before the nozzle goes to the cleaner by itself
@@ -1680,6 +1684,9 @@ the printer configuration has to include the bin.
   the fan to where the filament is still soft, wipe (`deep_clean`), cool down to the temperature
   for probing, leave the bin. Without a known filament: purge at `default_cleaning_temp`, wipe
   at `probing_temp_limit`.
+- `INDX_CLEANER_CALIBRATE [SAMPLES=<n>]` — find the cleaner with the nozzle in the head, cold
+  (`SAMPLES`: touches each time, default: that of `[load_cell_touch]`, 5): see
+  [Where the cleaner is](#where-the-cleaner-is).
 - `INDX_CLEAN_TOOLS [TOOLS=<n>,<n>,...] [TEMP=<°C>]` — pick the tools one after the other and
   wipe each nozzle hot (the printing temperature of its filament, or `TEMP`, or
   `default_wipe_temp`), without moving filament. The last one ends up in its dock, and all of
@@ -1693,10 +1700,43 @@ tightens the tool lock if it is the first extrusion after a pick.
 
 `printer.indx_nozzle_cleaner` has `origin`, `running` and `sequence_counts`.
 
+### Where the cleaner is
+
+> ⚠ Not run on a printer yet (2026-12-13): the simulated machine only. On the first printer
+> single touches of the same wall (made for another purpose, further to the front) put it
+> half a millimetre to the right of where it is meant to be.
+
+A cleaner is not mounted to the tenth of a millimetre, and the sequences are: a nozzle that
+goes through the silicone a millimetre beside its groove is wiped on one side. `origin_offset`
+is where this printer's cleaner is, and `INDX_CLEANER_CALIBRATE` finds it, as
+`indx_nozzle_cleaner_calibration.cpp` of Prusa's firmware does - with
+[`[load_cell_touch]`](#a-touch-from-the-side), five touches each time, 3 mm/s
+and 80 g:
+
+1. The wall of the bin towards the bed is touched from outside, out of the lane beside the
+   bin (G750 X-12 Y77).
+2. The nozzle goes around the end of that wall - up the lane to behind the tray, over to the
+   lane of the V-groove, down - and touches the wall from inside. The middle between the two
+   is where the cleaner is in X, whatever the radius of the nozzle; and the radius comes out
+   of the two as well (it has to be between 1.0 and 2.1 mm: more is plastic on the nozzle).
+3. The end of the wall, which is the back edge of the tray, is touched from behind, in line
+   with the wall: less the radius, that is where the cleaner is in Y.
+
+The cleaner may be up to 3 mm from its place in either direction. `SAVE_CONFIG` keeps what
+was found (`origin_offset`); a calibration that fails leaves what was there, and the nozzle
+clear of the bin. It needs a tool in the head with a clean nozzle of 0.4 mm, below 50 °C with
+the heater off - a hot nozzle marks the bin, and what is soft on it gives way - and X and Y
+homed. `printer.indx_nozzle_cleaner` has `origin_offset` and `last_calibration`.
+
+**Watch the first run on a printer.** The lanes that the nozzle takes are those of the
+firmware, for a cleaner that is within those 3 mm; the touches stop at 80 g, the moves between
+them do not.
+
 ### Where it differs from Prusa's firmware
 
-- **The position of the cleaner is not calibrated.** The firmware finds the brush with the load
-  cell and stores an offset; here `origin_offset` is set by hand.
+- The calibration of the cleaner has the two touches of the firmware's, and nothing of its
+  wizard: no step for the height of the cleaner (a screw), no placing of the head by hand
+  where the load cell finds nothing, and it does not tell which of the two bins a printer has.
 - The fill level of the waste bin is not tracked, and nothing asks for it to be emptied.
 - The automatic retraction after a purge (the firmware's `M1705`) is
   [`[indx_auto_retract]`](#automatic-retraction)'s: without that section `purge_clean` leaves

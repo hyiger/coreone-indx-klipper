@@ -1789,6 +1789,18 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   millimetre long or short, inside the limit of the spread. A probe is now moved along the
   line only, a point that would leave the travel of the machine is kept on the line too, and
   the comparison goes by the distance along it. New `tool_offset_line_test.py`. — 2026-12-12
+- **INDX: the nozzle cleaner is found with the load cell (host-side, no reflash; ⚠ SIMULATED
+  ONLY).** The sequences of the cleaner went to where a cleaner is meant to be, with an
+  `origin_offset` for a printer to set by hand; Prusa's firmware finds the cleaner
+  (`indx_nozzle_cleaner_calibration.cpp`), and owners report that it is what keeps blobs out
+  of prints. New `INDX_CLEANER_CALIBRATE`: the wall of the bin is touched from both sides
+  (`[load_cell_touch]`) - the middle is where the cleaner is in X, and the radius of the
+  nozzle comes out of it - then the end of the wall from behind, for Y. What is found is
+  `origin_offset` (`SAVE_CONFIG`); a cleaner more than 3 mm from its place, a nozzle that
+  comes out wider than 2.1 mm or narrower than 1.0, a hot nozzle and touches that disagree
+  are refused, with the nozzle left clear of the bin. `run_touch_test.py`,
+  `test_cleaner_calibration` (new); the simulated cleaner can be mounted off its place
+  (`machine_sim.set_bin_shift`). The firmware's wizard around it is not ported. — 2026-12-13
 - **Prusa's GPIO "hackerboard": its pins as digital outputs (host-side, no reflash).**
   `klippy/extras/tca6408a.py` wrote the eight pins of a TCA6408A once, at the start, for the
   fan switches of the xBuddy extension. A section with a name is a pin chip now

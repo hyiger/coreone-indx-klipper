@@ -20,6 +20,37 @@ DEFAULT_ORIGIN = (260.35, 63.5)
 WASTEBIN_SAFE_POINT = (-10.35, -8.)
 BRUSH_AVOID_Y = 101.
 EPSILON = 0.01
+# Where the cleaner is found with the load cell (INDX_CLEANER_CALIBRATE;
+# nozzle_cleaner.hpp and indx_nozzle_cleaner_calibration.cpp of Prusa's
+# firmware), relative to the origin.  The wall of the bin towards the
+# bed is touched from both sides at WALL_TOUCH_Y: from outside out of
+# the lane at WALL_ENTRY_X, no further than WALL_PROBE_MAX_X, and from
+# inside out of the lane of the V-groove (X0), no further than the
+# middle of the wall.  The end of that wall - the back edge of the tray
+# - is touched from behind, out of PURGE_ENTRY_Y, no further than
+# PURGE_PROBE_MIN_Y.
+WALL_TOUCH_Y = 77.
+WALL_ENTRY_X = -12.
+WALL_PROBE_MAX_X = -2.
+WALL_THICKNESS = 1.69
+WALL_MIDDLE_X = -6.03
+PURGE_BACK_Y = 95.
+PURGE_PROBE_MIN_Y = PURGE_BACK_Y - 3.
+PURGE_ENTRY_Y = PURGE_BACK_Y + 4.
+# The radius of a nozzle where it meets the wall: what it is taken for
+# before it is measured, and what a measurement may give (more: plastic
+# on the nozzle, or a wall that is met high up the cone; less: touches
+# that are too close together to be two faces of the wall)
+NOZZLE_RADIUS_ESTIMATE = 1.6
+NOZZLE_RADIUS_MIN = 1.0
+NOZZLE_RADIUS_MAX = 2.1
+# The cleaner may be this far from where it is meant to be (mm)
+CALIBRATION_TOLERANCE = 3.
+# The nozzle that the calibration is made for (mm), and what it may be
+# hot at the most (a hot nozzle marks the bin, and what is soft on it
+# gives way)
+CALIBRATION_NOZZLE = 0.4
+CALIBRATION_MAX_TEMP = 50.
 # A nozzle is at a temperature when it gets there, or stays this close
 # below it for this long; one that cools down may end this much above
 # (as in indx_tool_offset.py)
@@ -164,6 +195,10 @@ class IndxNozzleCleaner:
                                                   minval=0.)
         self.clean_before_measuring = config.getboolean(
             'clean_before_measuring', True)
+        # Between the touches of a calibration (mm/s)
+        self.calibration_speed = config.getfloat('calibration_speed', 50.,
+                                                 above=0.)
+        self.last_calibration = None
         self.sequences = {}
         for name, script in SEQUENCES.items():
             self.sequences[name] = clean_script(
@@ -182,7 +217,8 @@ class IndxNozzleCleaner:
         self.purge_position_callback = None
         self.printer.register_event_handler("klippy:connect",
                                             self._handle_connect)
-        for cmd in ["INDX_CLEAN_NOZZLE", "INDX_CLEAN_TOOLS"]:
+        for cmd in ["INDX_CLEAN_NOZZLE", "INDX_CLEAN_TOOLS",
+                    "INDX_CLEANER_CALIBRATE"]:
             self.gcode.register_command(
                 cmd, getattr(self, "cmd_" + cmd),
                 desc=getattr(self, "cmd_" + cmd + "_help"))
@@ -542,10 +578,161 @@ class IndxNozzleCleaner:
             # The tools end up in their docks and cold
             raise gcmd.error("Not available while printing")
         self.clean_tools(tools, temp)
+    # Find the cleaner with the load cell, as Prusa's firmware does: the
+    # wall of the bin from both sides (its middle is where the cleaner
+    # is in X, whatever the radius of the nozzle - which comes out of
+    # it as well), then the end of that wall from behind (where the
+    # cleaner is in Y).  Everything here is where the cleaner is meant
+    # to be: what was found before does not count.
+    cmd_INDX_CLEANER_CALIBRATE_help = (
+        "Find the nozzle cleaner with the nozzle in the INDX head")
+    def cmd_INDX_CLEANER_CALIBRATE(self, gcmd):
+        touch = self.printer.lookup_object('load_cell_touch', None)
+        if touch is None:
+            raise gcmd.error("The cleaner is found with [load_cell_touch]")
+        changer = self.changer
+        changer._check_usable()
+        tool = changer.tool
+        if tool is None or not touch.has_tip():
+            raise gcmd.error("There is no nozzle in the INDX head to find"
+                             " the cleaner with")
+        self._check_homed()
+        if self.running is not None:
+            raise gcmd.error("The nozzle cleaner is running '%s'"
+                             % (self.running,))
+        nozzles = self.printer.lookup_object('indx_nozzles', None)
+        if nozzles is not None:
+            diameter = nozzles.get_nozzle(tool).diameter
+            if abs(diameter - CALIBRATION_NOZZLE) > 0.001:
+                raise gcmd.error(
+                    "The cleaner is found with a nozzle of %.1f mm, and tool"
+                    " %d has one of %.2f mm"
+                    % (CALIBRATION_NOZZLE, tool, diameter))
+        temp, target = changer.heater.get_temp(self.reactor.monotonic())
+        if target or temp > CALIBRATION_MAX_TEMP:
+            raise gcmd.error(
+                "The nozzle has %.0fC: the cleaner is found with a cold one"
+                " (below %.0fC, heater off)" % (temp, CALIBRATION_MAX_TEMP))
+        # Out of the bin, or to in front of it, with what is known of
+        # where it is
+        if self.is_inside_bin():
+            self.run_sequence('exit_cleaner')
+        else:
+            self._approach()
+        samples = gcmd.get_int('SAMPLES', None, minval=1)
+        previous = self.origin_offset
+        self.origin_offset = (0., 0.)
+        self.running = 'calibration'
+        try:
+            result = self._calibrate(touch, samples)
+        except self.printer.command_error:
+            self.origin_offset = previous
+            raise
+        finally:
+            self.running = None
+            if not self.printer.is_shutdown():
+                self.printer.lookup_object('gcode_move').reset_last_position()
+        offset = (result['offset_x'], result['offset_y'])
+        self.origin_offset = offset
+        self.last_calibration = result
+        configfile = self.printer.lookup_object('configfile')
+        configfile.set(self.name, 'origin_offset', "%.3f, %.3f" % offset)
+        gcmd.respond_info(
+            "The nozzle cleaner is %.2fmm in X and %.2fmm in Y from where it"
+            " is meant to be (the nozzle is %.2fmm wide where it met the"
+            " wall; the touches were up to %.2fmm apart). SAVE_CONFIG keeps"
+            " that." % (offset + (2. * result['nozzle_radius'],
+                                  result['spread'])))
+    def _calibrate(self, touch, samples=None):
+        toolhead = self._toolhead()
+        speed = self.calibration_speed
+        def move(x=None, y=None):
+            hx, hy = self.head_position(x, y)
+            toolhead.manual_move([hx, hy], speed)
+            toolhead.wait_moves()
+        # What a touch found, as a place of the nozzle from the origin
+        def measure(axis, target, what):
+            head = self.head_position(*((target, None) if axis == 'x'
+                                        else (None, target)))
+            idx = "xy".index(axis)
+            res = touch.measure(axis, head[idx], samples)
+            if res is None:
+                raise self._error("The cleaner was not found: %s was not"
+                                  " met" % (what,))
+            median, spread, contacts = res
+            if spread > touch.max_spread:
+                raise self._error(
+                    "The cleaner was not found: the touches of %s are"
+                    " %.2fmm apart (at most %.2fmm)"
+                    % (what, spread, touch.max_spread))
+            origin = self.get_origin()[idx]
+            return (median + self.changer.applied_offset[idx] - origin,
+                    spread)
+        def check_offset(value, axis):
+            if abs(value) > CALIBRATION_TOLERANCE:
+                raise self._error(
+                    "The cleaner was not found: it would be %.2fmm in %s"
+                    " from where it is meant to be (at most %.1fmm)"
+                    % (value, axis, CALIBRATION_TOLERANCE))
+        # In front of the wall, down the lane that is clear of it: X
+        # first, then Y
+        move(x=WALL_ENTRY_X)
+        move(y=WALL_TOUCH_Y)
+        outer, outer_spread = measure('x', WALL_PROBE_MAX_X,
+                                      "the wall from outside")
+        # Where the cleaner is by that touch alone, with the radius that
+        # a nozzle is taken to have: good enough for the way around the
+        # wall and for where the touch from inside has to end
+        estimate = outer - (WALL_MIDDLE_X - .5 * WALL_THICKNESS
+                            - NOZZLE_RADIUS_ESTIMATE)
+        check_offset(estimate, "X")
+        # Around the end of the wall to its other side: up the lane to
+        # behind the tray, over to the lane of the V-groove, and down
+        move(y=PURGE_ENTRY_Y)
+        move(x=estimate)
+        move(y=WALL_TOUCH_Y)
+        try:
+            # (the middle of the nozzle never gets past that of the wall)
+            inner, inner_spread = measure('x', WALL_MIDDLE_X + estimate,
+                                          "the wall from inside")
+        finally:
+            # Out of the bin again, whatever came of it
+            if not self.printer.is_shutdown():
+                move(y=PURGE_ENTRY_Y)
+        middle = .5 * (outer + inner)
+        radius = .5 * (inner - outer - WALL_THICKNESS)
+        offset_x = middle - WALL_MIDDLE_X
+        if radius > NOZZLE_RADIUS_MAX:
+            raise self._error(
+                "The cleaner was not found: the nozzle would be %.2fmm wide"
+                " where it met the wall (at most %.1fmm). There is plastic"
+                " on it, or the wall is too high for it: clean the nozzle,"
+                " check the height of the cleaner."
+                % (2. * radius, 2. * NOZZLE_RADIUS_MAX))
+        if radius < NOZZLE_RADIUS_MIN:
+            raise self._error(
+                "The cleaner was not found: the nozzle would be %.2fmm wide"
+                " where it met the wall (at least %.1fmm). Check the height"
+                " of the cleaner." % (2. * radius, 2. * NOZZLE_RADIUS_MIN))
+        check_offset(offset_x, "X")
+        # The end of the wall, from behind: the middle of the nozzle
+        # stops its radius short of it
+        move(x=middle)
+        back, back_spread = measure('y', PURGE_PROBE_MIN_Y,
+                                    "the end of the wall")
+        offset_y = back - radius - PURGE_BACK_Y
+        check_offset(offset_y, "Y")
+        # Aside, to the lane beside the bin
+        move(x=WALL_ENTRY_X)
+        return {'offset_x': offset_x, 'offset_y': offset_y,
+                'nozzle_radius': radius, 'wall_middle': middle,
+                'spread': max(outer_spread, inner_spread, back_spread)}
     def get_status(self, eventtime):
         return {'origin': list(self.get_origin()),
+                'origin_offset': list(self.origin_offset),
                 'running': self.running,
-                'sequence_counts': dict(self.sequence_counts)}
+                'sequence_counts': dict(self.sequence_counts),
+                'last_calibration': self.last_calibration}
 
 def load_config(config):
     return IndxNozzleCleaner(config)

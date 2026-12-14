@@ -38,6 +38,8 @@ INSIDE_X = 260.35
 # and how near a touch has to come to where the wall is
 TRIGGER_DEPTH = 0.06
 TOUCH_TOLERANCE = 0.1
+# The cleaner is found this close to where it is (mm)
+CLEANER_TOLERANCE = 0.1
 
 def build_config(cfg):
     cfg = run_bed_test.build_config(cfg)
@@ -249,8 +251,83 @@ class Tests(run_bed_test.Tests):
         self.home_all()
         self.check_clean()
 
+    # The cleaner is found where it is: the wall of the bin from both
+    # sides, and its end from behind
+    def test_cleaner_calibration(self):
+        api, machine = self.session.api, self.machine
+        def cleaner():
+            return api.query("indx_nozzle_cleaner")
+        api.gcode_ok("T0", 60.)
+        api.gcode_ok("G1 X120 Y100 F12000")
+        check(cleaner()['origin_offset'] == [0., 0.],
+              "the cleaner is at %s" % (cleaner()['origin_offset'],))
+        # (five touches each time once, two after that: the simulated
+        # micro-controller of a machine that is busy is behind its
+        # clock by a little more with every slow step)
+        for shift, samples in (((0.6, -0.8), ""), ((-1.2, 0.5), " SAMPLES=2")):
+            machine.set_bin_shift(*shift)
+            err, out = self.run_script("INDX_CLEANER_CALIBRATE" + samples,
+                                       400.)
+            check(err is None, "the cleaner was not found at %s: %s\n%s"
+                  % (shift, err, out))
+            now = cleaner()
+            found, last = now['origin_offset'], now['last_calibration']
+            self.note_error("cleaner", found, shift)
+            check(run_toolchanger_test.near(found, shift, CLEANER_TOLERANCE),
+                  "the cleaner is %s from where it is meant to be, and was"
+                  " found %s from there" % (shift, found))
+            check(abs(last['nozzle_radius'] - machine_sim.BIN_NOZZLE_RADIUS)
+                  < CLEANER_TOLERANCE and "SAVE_CONFIG keeps that" in out,
+                  "the calibration found a nozzle of %.2fmm and said '%s'"
+                  % (2. * last['nozzle_radius'], out))
+            x, y = self.nozzle()[:2]
+            check(x < machine_sim.BIN_WALL_X + shift[0] - 3.
+                  and now['running'] is None,
+                  "the nozzle is at %.2f, %.2f afterwards" % (x, y))
+            self.check_clean()
+        # What is found goes for the sequences of the cleaner
+        api.gcode_ok("G12 S90", 60.)
+        api.gcode_ok("G750 Y87 F50")
+        x, y = self.nozzle()[:2]
+        want = (machine_sim.CLEANER_ORIGIN[0] + found[0],
+                machine_sim.CLEANER_ORIGIN[1] + 87. + found[1])
+        check(run_toolchanger_test.near((x, y), want, 0.05),
+              "the purge position is at %.2f, %.2f and not at %.2f, %.2f"
+              % ((x, y) + want))
+        api.gcode_ok("G12 S91", 60.)
+        # A cleaner that is too far from its place is not taken, nor is
+        # one that is not there; what was found before stays
+        for shift, text in (((3.6, 0.), "mm in X from where it is meant"),
+                            ((0., -3.5), "mm in Y from where it is meant"),
+                            ((14., 0.), "the wall from outside was not"
+                             " met")):
+            machine.set_bin_shift(*shift)
+            self.gcode_error("INDX_CLEANER_CALIBRATE SAMPLES=2", text, 400.)
+            now = cleaner()
+            check(now['origin_offset'] == found and now['running'] is None,
+                  "after a calibration that failed: %s" % (now,))
+            x, y = self.nozzle()[:2]
+            check(machine.wall_push() <= 0.,
+                  "the nozzle is left at a wall, at %.2f, %.2f" % (x, y))
+        machine.set_bin_shift(0., 0.)
+        # Not with a hot nozzle, and not without one
+        api.gcode_ok("M104 S100")
+        self.gcode_error("INDX_CLEANER_CALIBRATE", "with a cold one")
+        api.gcode_ok("M104 S0")
+        api.gcode_ok("P0", 60.)
+        self.gcode_error("INDX_CLEANER_CALIBRATE", "no nozzle in the INDX"
+                         " head")
+        api.gcode_ok("T0", 60.)
+        err, out = self.run_script("INDX_CLEANER_CALIBRATE SAMPLES=2", 400.)
+        check(err is None and run_toolchanger_test.near(
+            cleaner()['origin_offset'], (0., 0.), CLEANER_TOLERANCE),
+              "the cleaner at its place: %s, %s"
+              % (err, cleaner()['origin_offset']))
+        api.gcode_ok("G1 X120 Y100 F12000")
+        self.check_clean()
     def get_tests(self):
-        return [self.test_startup, self.test_touch, self.test_safe_start]
+        return [self.test_startup, self.test_touch, self.test_safe_start,
+                self.test_cleaner_calibration]
     def run(self):
         try:
             return run_bed_test.Tests.run(self)
