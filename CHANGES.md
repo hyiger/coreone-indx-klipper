@@ -1816,6 +1816,23 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   higher and at a lower limit of the printer, and one that is refused. Found on the first
   printer on 2026-12-13, when `max_accel` went from 500 to 7000; there the two lines around
   `COREXY_HOME` in `[homing_override]` did the same until this. — 2026-12-13
+- **INDX: pressure advance measured with the load cell (host-side, no reflash).** New
+  `[indx_pressure_advance]`: the tool in the head extrudes a pattern of slow and fast flow in
+  the waste bin, on the lane of the nozzle cleaner, with a few values of pressure advance, and
+  the value with which the force on the nozzle changes when the flow is commanded to is the
+  result. A port of `src/feature/pressure_advance_calibration` of
+  hyiger/Prusa-Firmware-Buddy: `pa_estimator.py` is its estimator class by class, with its
+  unit tests (`pa_estimator_test.py`). `M574` asks for it (made when the tool is in the cleaner
+  about to purge, or with `I` at once), `M573 R` uses it, `INDX_PA_CALIBRATE` makes it by
+  hand; `[indx_gcode]` took both M-codes for nothing before, and does so without the section.
+  `klipper_start.gcode` has the `M574` lines of Prusa's profile again. `indx_nozzle_cleaner.py`:
+  the move of `G750` is a method, and the cleaner tells when a tool is at the purge position
+  with its blob off. The simulated machine has a nozzle whose pressure follows the extruder
+  (`machine_sim.set_nozzle_pressure`), and the simulated head a force by the time of a sample;
+  `run_filament_test.py`, `test_pressure_advance`. One number is not the firmware's: the lag
+  may fall by 2 s per s of pressure advance (1.5 there) - on the first printer it falls by 1.4
+  to 1.6. On that printer (2026-12-13): tool 0 three times 0.025 to 0.026, four tools between
+  0.028 and 0.046 from recordings; no print with it yet. — 2026-12-13
 - **INDX slicer profile: the bed ends at least 100 mm below the nozzle.** After the first low
   print with two tools on the printer (2026-12-12) the bed was 50 mm below the print's top, as
   the end g-code had it, and the sheet did not come out under the docks. The end g-code now

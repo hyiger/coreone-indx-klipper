@@ -31,15 +31,32 @@ PURGE = 25.
 # A blob of less than this is none (mm of filament)
 CLEAN_BLOB = 0.01
 
+# The pressure in the simulated nozzle follows the extruder with this
+# delay (s), and the load cell sees this much of it (counts for every
+# mm/s of filament: 150 g).  The calibration of the test goes between
+# these feedrates (mm/s of filament; the simulated motor has a hundredth
+# of a millimetre to a step, a slower flow is a few steps a plateau).
+PRESSURE_TAU = 0.05
+PRESSURE_COUNTS = 15000.
+PA_FEEDRATE = 8.
+PA_SLOW_FEEDRATE = 2.
+# What comes out is that delay to within this (the simulated machine
+# makes a step of its pressure every millisecond or two, and the
+# computer of a test run has other things to do)
+PA_TOLERANCE = 0.02
+
 # The printer does not extrude with a cold nozzle (sim_toolchanger.cfg
-# lets it, for tests that have no filament to mind)
+# lets it, for tests that have no filament to mind), and takes the
+# pattern of a pressure advance calibration
 OLD_MIN_TEMP = "min_extrude_temp: 0\n"
-NEW_MIN_TEMP = "min_extrude_temp: %.0f\n" % (MELT_TEMP,)
+NEW_MIN_TEMP = ("min_extrude_temp: %.0f\nmax_extrude_cross_section: 50\n"
+                % (MELT_TEMP,))
+PA_SECTION = "\n[indx_pressure_advance]\n"
 
 def build_config(cfg):
     cfg = run_bed_test.build_config(cfg)
     check(cfg.count(OLD_MIN_TEMP) == 1, "sim_toolchanger.cfg changed")
-    return cfg.replace(OLD_MIN_TEMP, NEW_MIN_TEMP)
+    return cfg.replace(OLD_MIN_TEMP, NEW_MIN_TEMP) + PA_SECTION
 
 class FilamentSession(Session):
     def read_config(self):
@@ -51,8 +68,14 @@ class Tests(run_bed_test.Tests):
                                     session_class=session_class)
         self.max_blob = 0.
         self.probe_error = 0.
+        self.sim.force_at_func = self.machine.pressure_force
     def filament(self):
         return self.machine.get_filament()
+    def run_output(self, script, timeout=300.):
+        api = self.session.api
+        pos = api.output_pos()
+        api.gcode_ok(script, timeout)
+        return api.output_since(pos)
     def blob(self):
         with self.machine.lock:
             return self.filament().blob
@@ -225,9 +248,129 @@ class Tests(run_bed_test.Tests):
               " homes it, with a cleaned nozzle that is cold" % (error,))
         check(machine.spilled < 5.1, "%.2fmm were spilled" % (machine.spilled,))
         self.check_clean()
+    # The pressure advance of a nozzle is measured in the waste bin: the
+    # lag of the force behind the flow, with a few values of pressure
+    # advance, is zero at the delay of the nozzle
+    def test_pressure_advance(self):
+        api, machine = self.session.api, self.machine
+        def status():
+            return api.query("indx_pressure_advance")
+        def advance():
+            return api.query("extruder")['pressure_advance']
+        def bin_y():
+            return self.nozzle()[1] - machine_sim.CLEANER_ORIGIN[1]
+        calibrate = ("INDX_PA_CALIBRATE TEMP=%.0f FEEDRATE=%.0f"
+                     " SLOW_FEEDRATE=%.0f" % (PRINT_TEMP, PA_FEEDRATE,
+                                              PA_SLOW_FEEDRATE))
+        api.gcode_ok("G1 X120 Y100 Z20 F12000")
+        api.gcode_ok("SET_PRESSURE_ADVANCE ADVANCE=0.011")
+        self.take_cleaner()
+        spilled = machine.spilled
+        # A force that has nothing to do with the flow: no result, and
+        # no error either
+        machine.set_nozzle_pressure(None)
+        fill = machine.bin_fill
+        out = self.run_output(calibrate, 400.)
+        check("was not calibrated: force does not follow the flow" in out,
+              "without a pressure the calibration said '%s'" % (out,))
+        now = status()
+        check(now['results'][0] is None and not now['running']
+              and now['failures'][0] == "force does not follow the flow",
+              "after a calibration without a force: %s" % (now,))
+        check(abs(advance() - 0.011) < 1e-6,
+              "the pressure advance is %.4f after a calibration that"
+              " failed" % (advance(),))
+        check(machine.bin_fill - fill > PURGE
+              and self.nozzle()[0] < machine_sim.BIN_WALL_X,
+              "%.1fmm went into the bin, and the nozzle is at %s"
+              % (machine.bin_fill - fill, self.nozzle()))
+        # A nozzle whose pressure follows the extruder late
+        machine.set_nozzle_pressure(PRESSURE_TAU, PRESSURE_COUNTS)
+        result = None
+        for attempt in range(3):
+            out = self.run_output(calibrate, 400.)
+            now = status()
+            result = now['results'][0]
+            if result is not None:
+                break
+            print("     attempt %d: %s" % (attempt + 1, out.strip()))
+        check(result is not None, "no calibration came out: %s" % (now,))
+        last = now['last']
+        print("     pressure advance %.4f for a delay of %.3f (%s)" % (
+            result, PRESSURE_TAU, ", ".join(
+                ["%.3f: %+.1f ms" % (s['pressure_advance'], s['lag'] * 1000.)
+                 for s in last['steps']])))
+        check(abs(result - PRESSURE_TAU) < PA_TOLERANCE,
+              "the pressure advance came out as %.4f, the nozzle is %.3fs"
+              " late" % (result, PRESSURE_TAU))
+        check("Pressure advance T0: %.4f" % (result,) in out,
+              "the calibration said '%s'" % (out,))
+        check(len(last['steps']) == 4 and last['steps'][0]['lag'] > 0.02
+              and last['steps'][0]['pressure_advance'] == 0.,
+              "the steps of the calibration: %s" % (last['steps'],))
+        check(abs(advance() - 0.011) < 1e-6,
+              "the pressure advance is %.4f after a calibration"
+              % (advance(),))
+        # M573 R puts the result in the place of what the slicer set,
+        # unless the calibration is turned off
+        api.gcode_ok("M572 S0.02")
+        api.gcode_ok("M573 R")
+        check(abs(advance() - result) < 1e-6,
+              "M573 R left a pressure advance of %.4f" % (advance(),))
+        api.gcode_ok("M573 S0")
+        api.gcode_ok("M572 S0.02")
+        api.gcode_ok("M573 R")
+        check(abs(advance() - 0.02) < 1e-6,
+              "M573 R set %.4f with the calibration off" % (advance(),))
+        api.gcode_ok("M574 S0 V35 T%.0f F%.0f" % (PRINT_TEMP, PA_FEEDRATE))
+        check(not status()['requested'][0],
+              "M574 asked for a calibration that is turned off")
+        api.gcode_ok("M573 S1")
+        out = self.run_output("M573")
+        check("calibration on" in out and "T0: %.4f" % (result,) in out,
+              "M573 said '%s'" % (out,))
+        # A print asks for it (M574), and it is made when the tool is
+        # in the cleaner with its blob shaken off, about to purge; the
+        # nozzle is at the purge position again afterwards
+        api.gcode_ok("M574 S0 V35 T%.0f F%.0f L%.0f"
+                     % (PRINT_TEMP, PA_FEEDRATE, PA_SLOW_FEEDRATE))
+        check(status()['requested'][0], "M574 asked for nothing")
+        api.gcode_ok("G12 S90", 60.)
+        fill = machine.bin_fill
+        for attempt in range(3):
+            out = self.run_output("G12 S30", 400.)
+            now = status()
+            if now['results'][0] is not None:
+                break
+            check("was not calibrated" in out, "G12 S30 said '%s'" % (out,))
+            api.gcode_ok("M574 S0 V35 T%.0f F%.0f L%.0f"
+                         % (PRINT_TEMP, PA_FEEDRATE, PA_SLOW_FEEDRATE))
+        check(now['results'][0] is not None and not now['requested'][0]
+              and abs(now['results'][0] - PRESSURE_TAU) < PA_TOLERANCE,
+              "after a calibration in the cleaner: %s" % (now,))
+        check(abs(bin_y() - 87.) < 0.2,
+              "the nozzle is at Y%.2f of the cleaner after it" % (bin_y(),))
+        check(machine.bin_fill - fill > 10.,
+              "%.1fmm went into the bin" % (machine.bin_fill - fill,))
+        # (and once is enough)
+        fill = machine.bin_fill
+        api.gcode_ok("G12 S30", 60.)
+        api.gcode_ok("M400")
+        check(machine.bin_fill - fill < 0.1,
+              "a second G12 S30 extruded %.1fmm" % (machine.bin_fill - fill,))
+        api.gcode_ok("G12 S20", 90.)
+        api.gcode_ok("G12 S91", 60.)
+        api.gcode_ok("M104 S0")
+        api.gcode_ok("SET_PRESSURE_ADVANCE ADVANCE=0")
+        machine.set_nozzle_pressure(None)
+        check(machine.spilled - spilled < 0.1,
+              "%.2fmm were spilled" % (machine.spilled - spilled,))
+        api.gcode_ok("G1 X120 Y100 F12000")
+        self.check_clean()
     def get_tests(self):
         return [self.test_startup, self.test_cold, self.test_purge,
-                self.test_ooze, self.test_spill, self.test_dirty_probe]
+                self.test_ooze, self.test_spill, self.test_dirty_probe,
+                self.test_pressure_advance]
     def run(self):
         try:
             return run_bed_test.Tests.run(self)

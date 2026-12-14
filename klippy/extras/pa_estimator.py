@@ -490,15 +490,16 @@ class StepResponseAnalyzer:
 
 # The lag as a line over the pressure advance
 class Line:
-    def __init__(self, lag_at_zero, slope, residual):
+    def __init__(self, lag_at_zero, slope, residual, min_slope, max_slope):
         self.lag_at_zero = lag_at_zero
         # (s of lag per s of pressure advance)
         self.slope = slope
         # RMS distance of the weighted lags from the line (s)
         self.residual = residual
+        self.min_slope = min_slope
+        self.max_slope = max_slope
     def is_slope_plausible(self):
-        return (PressureAdvanceSearch.min_slope <= self.slope
-                <= PressureAdvanceSearch.max_slope)
+        return self.min_slope <= self.slope <= self.max_slope
 
 # Picks the values of pressure advance to measure the step response
 # with, and finds the one that the lag is zero with
@@ -521,11 +522,17 @@ class PressureAdvanceSearch:
     # steps: the number of step responses to measure; max_residual: the
     # tolerated RMS distance of the lags from the line through them,
     # which is mostly the distance of those with a lag close to zero.
+    # min_slope, max_slope: other limits of the slope than the
+    # firmware's.
     def __init__(self, max_pressure_advance=0.2, steps=4,
-                 max_residual=0.004):
+                 max_residual=0.004, min_slope=None, max_slope=None):
         self.max_pressure_advance = max_pressure_advance
         self.steps = max(self.min_steps, min(self.max_steps, steps))
         self.max_residual = max_residual
+        if min_slope is not None:
+            self.min_slope = min_slope
+        if max_slope is not None:
+            self.max_slope = max_slope
         self.points = []
     def step_count(self):
         return self.steps
@@ -557,7 +564,9 @@ class PressureAdvanceSearch:
         for k, lag in self.points:
             residual = lag - (lag_at_zero + slope * k)
             squared_residuals += weight(lag) * residual * residual
-        return Line(lag_at_zero, slope, math.sqrt(squared_residuals / sum_w))
+        return Line(lag_at_zero, slope,
+                    math.sqrt(squared_residuals / sum_w),
+                    self.min_slope, self.max_slope)
     # The pressure advance to measure the step response with next, or
     # None if there are enough of them
     def next(self):

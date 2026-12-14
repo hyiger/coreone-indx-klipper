@@ -67,6 +67,22 @@ G1 F10000
 ; that is not reachable while the extension board runs Prusa's firmware:
 ; the offsets are the ones of the printer configuration.)
 
+; Ask for the pressure advance of every tool of the print to be measured
+; with the load cell, at the temperature of its filament and the flow of
+; an outer perimeter (as Prusa's profile does).  [indx_pressure_advance]
+; makes the measurement when the tool is in the cleaner for the first
+; time, and M573 R after the M572 of a filament puts the result to use.
+; Without that section the lines do nothing.
+{local perimeter_flow_rate = 1.0 * (external_perimeter_speed > 0 ? external_perimeter_speed : (perimeter_speed > 0 ? perimeter_speed : 100)) * (layer_height * (external_perimeter_extrusion_width - layer_height) + 3.14159 * (layer_height/2) * (layer_height/2))}
+{if (is_extruder_used[0] and filament_type[0] != "FLEX")}M574 S0 V35 T{temperature[0]} F{ (filament_max_volumetric_speed[0] > 0 ? min(perimeter_flow_rate, filament_max_volumetric_speed[0]) : perimeter_flow_rate ) / (3.14159 / 4 * filament_diameter[0] * filament_diameter[0]) }{endif}
+{if (is_extruder_used[1] and filament_type[1] != "FLEX")}M574 S1 V35 T{temperature[1]} F{ (filament_max_volumetric_speed[1] > 0 ? min(perimeter_flow_rate, filament_max_volumetric_speed[1]) : perimeter_flow_rate ) / (3.14159 / 4 * filament_diameter[1] * filament_diameter[1]) }{endif}
+{if (is_extruder_used[2] and filament_type[2] != "FLEX")}M574 S2 V35 T{temperature[2]} F{ (filament_max_volumetric_speed[2] > 0 ? min(perimeter_flow_rate, filament_max_volumetric_speed[2]) : perimeter_flow_rate ) / (3.14159 / 4 * filament_diameter[2] * filament_diameter[2]) }{endif}
+{if (is_extruder_used[3] and filament_type[3] != "FLEX")}M574 S3 V35 T{temperature[3]} F{ (filament_max_volumetric_speed[3] > 0 ? min(perimeter_flow_rate, filament_max_volumetric_speed[3]) : perimeter_flow_rate ) / (3.14159 / 4 * filament_diameter[3] * filament_diameter[3]) }{endif}
+{if (is_extruder_used[4] and filament_type[4] != "FLEX")}M574 S4 V35 T{temperature[4]} F{ (filament_max_volumetric_speed[4] > 0 ? min(perimeter_flow_rate, filament_max_volumetric_speed[4]) : perimeter_flow_rate ) / (3.14159 / 4 * filament_diameter[4] * filament_diameter[4]) }{endif}
+{if (is_extruder_used[5] and filament_type[5] != "FLEX")}M574 S5 V35 T{temperature[5]} F{ (filament_max_volumetric_speed[5] > 0 ? min(perimeter_flow_rate, filament_max_volumetric_speed[5]) : perimeter_flow_rate ) / (3.14159 / 4 * filament_diameter[5] * filament_diameter[5]) }{endif}
+{if (is_extruder_used[6] and filament_type[6] != "FLEX")}M574 S6 V35 T{temperature[6]} F{ (filament_max_volumetric_speed[6] > 0 ? min(perimeter_flow_rate, filament_max_volumetric_speed[6]) : perimeter_flow_rate ) / (3.14159 / 4 * filament_diameter[6] * filament_diameter[6]) }{endif}
+{if (is_extruder_used[7] and filament_type[7] != "FLEX")}M574 S7 V35 T{temperature[7]} F{ (filament_max_volumetric_speed[7] > 0 ? min(perimeter_flow_rate, filament_max_volumetric_speed[7]) : perimeter_flow_rate ) / (3.14159 / 4 * filament_diameter[7] * filament_diameter[7]) }{endif}
+
 T{initial_tool} S1 L0 D0
 
 {if first_layer_bed_temperature[initial_tool] <= 60}M106 S70{endif}

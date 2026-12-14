@@ -25,7 +25,7 @@
 #   INDX_PA_CALIBRATE TEMP= FEEDRATE= ...   what M574 ... I does
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import logging
+import logging, math
 from . import pa_estimator
 
 # Filament feedrates (mm/s): slower than this the force changes too
@@ -52,6 +52,12 @@ MAX_PRESSURE_ADVANCE = 0.2
 # so the nozzle can go anywhere in it (Y of a G750 move)
 MIN_CLEANER_Y = 76.
 MAX_CLEANER_Y = 93.
+# The steepest that the lag may fall with the pressure advance (s per
+# s).  The firmware has -1.5.  On the first printer under Klipper the
+# lag falls by 1.4 to 1.6 around the result (the flow changes to the
+# slow feedrate alone: by 1.6), and one calibration in three took its
+# own measurements for implausible and tried a value far off instead.
+MIN_SLOPE = -2.
 # How long to wait for the samples of a pattern to get here (s)
 SAMPLE_DELIVERY_TIMEOUT = 1.
 
@@ -167,10 +173,10 @@ class IndxPressureAdvance:
         self.running = False
         printer.register_event_handler("klippy:connect",
                                        self._handle_connect)
-        # (a print starts without the results of the one before)
-        for event in ("virtual_sdcard:load_file",
-                      "virtual_sdcard:reset_file"):
-            printer.register_event_handler(event, self.reset)
+        # A print starts without the results of the one before (a file
+        # that is loaded for a print resets the one that was)
+        printer.register_event_handler("virtual_sdcard:reset_file",
+                                       self.reset)
         self.gcode.register_command("M574", self.cmd_M574,
                                     desc=self.cmd_M574_help)
         self.gcode.register_command("M573", self.cmd_M573,
@@ -370,6 +376,27 @@ class IndxPressureAdvance:
                         pressure_advance, name,
                         round((curve.begin + first * curve.resolution)
                               * 1000.), " ".join(points)))
+    # The pattern is a lot of filament for the little that the head
+    # moves, more than a printer lets a print extrude: tell before
+    # the nozzle is heated for it
+    def _check_extrusion(self, pattern):
+        extruder = self._toolhead().get_extruder()
+        max_ratio = getattr(extruder, 'max_extrude_ratio', None)
+        if max_ratio is None:
+            return
+        # (a first pattern starts in the middle of the wiggle)
+        ratio = max([pattern.lead_in_length / (.5 * self.wiggle),
+                     pattern.fast_length / self.wiggle,
+                     pattern.slow_length / self.wiggle])
+        if ratio > max_ratio:
+            area = extruder.filament_area
+            raise self.printer.command_error(
+                "%s: the pattern extrudes %.1fmm^2 of filament for a"
+                " millimeter of the head, and the extruder is allowed"
+                " %.1fmm^2. Set max_extrude_cross_section of the extruder"
+                " to %.0f or more."
+                % (self.name, ratio * area, max_ratio * area,
+                   math.ceil(ratio * area)))
     # Calibrate the pressure advance of the tool in the head, with its
     # nozzle at the purge position of the cleaner
     def _calibrate(self, tool, request):
@@ -390,16 +417,28 @@ class IndxPressureAdvance:
         cleaner_y = max(MIN_CLEANER_Y + .5 * self.wiggle,
                         min(MAX_CLEANER_Y - .5 * self.wiggle, cleaner_y))
         search = pa_estimator.PressureAdvanceSearch(
-            max_pressure_advance=MAX_PRESSURE_ADVANCE, steps=request.steps)
+            max_pressure_advance=MAX_PRESSURE_ADVANCE, steps=request.steps,
+            min_slope=MIN_SLOPE)
         self.last = {'tool': tool, 'temp': request.temp, 'feedrate': fast,
                      'slow_feedrate': slow, 'cleaner_y': cleaner_y,
                      'steps': [], 'result': None, 'failure': None}
-        cleaner._set_temp(request.temp)
-        cleaner._wait_temp(request.temp)
         stepper = self._extruder_stepper()
         original = (stepper.pressure_advance,
                     stepper.pressure_advance_smooth_time)
         smooth_time = original[1]
+        cycles = request.cycles
+        if cycles is not None:
+            cycles = max(MIN_CYCLES, min(MAX_CYCLES, cycles))
+        else:
+            cycles = pa_estimator.plan_cycles(
+                slow, fast, self.extruder_accel, smooth_time,
+                DEFAULT_STEP_LENGTH, DEFAULT_MIN_CYCLES, MAX_CYCLES)
+        pattern = pa_estimator.plan_pattern(
+            slow, fast, self.extruder_accel, smooth_time, cycles)
+        self.last['cycles'] = cycles
+        self._check_extrusion(pattern)
+        cleaner._set_temp(request.temp)
+        cleaner._wait_temp(request.temp)
         # Out of the silicone V-groove that the purge position is in,
         # and back there afterwards
         offset = self.changer.applied_offset
@@ -412,16 +451,6 @@ class IndxPressureAdvance:
             if self.prime_length:
                 cleaner.move(e=self.prime_length, speed=fast,
                              purge_current=False)
-            cycles = request.cycles
-            if cycles is not None:
-                cycles = max(MIN_CYCLES, min(MAX_CYCLES, cycles))
-            else:
-                cycles = pa_estimator.plan_cycles(
-                    slow, fast, self.extruder_accel, smooth_time,
-                    DEFAULT_STEP_LENGTH, DEFAULT_MIN_CYCLES, MAX_CYCLES)
-            pattern = pa_estimator.plan_pattern(
-                slow, fast, self.extruder_accel, smooth_time, cycles)
-            self.last['cycles'] = cycles
             logging.info(
                 "%s: T%d: %.0f C, %.2f/%.2f mm/s, %d cycles, %.1f mm of"
                 " filament per step, at Y%.1f of the cleaner", self.name,

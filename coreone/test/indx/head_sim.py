@@ -84,6 +84,9 @@ class HeadSim:
         self._force_counts = self._last_force_counts = 0
         self._force_time = 0.
         self.force_func = None      # what presses on the nozzle (counts)
+        # ... and what did at a time (time.monotonic()) that is given:
+        # for a force that is to be right to the millisecond
+        self.force_at_func = None
         # What the accelerometer reads (16 bits per axis of the chip) at
         # a time of time.monotonic(), and how far its clock is off
         self.accel_func = lambda t: ACCEL_REST
@@ -241,6 +244,10 @@ class HeadSim:
                 force = self._last_force_counts
             if self.force_func is not None:
                 force += self.force_func()
+            if self.force_at_func is not None:
+                force += self.force_at_func(
+                    self.start_time + (sample_us - self.clock_offset_us)
+                    / (1e6 * self.clock_scale))
             raw = int(force + random.gauss(0., 20.))
             self.loadcell_queue.append((int(sample_us) & 0xffffffff, raw))
 

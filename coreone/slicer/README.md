@@ -69,7 +69,12 @@ They are Prusa's, step for step, with these differences:
 - **Left out**, because only Prusa's firmware has them: the checks of printer, firmware and
   nozzles (`M862.x`, `M115 U`), the print area (`M555`: the mesh gets its area as parameters),
   stuck filament detection (`M591`), the chamber (`M141`, `M191`), the driver mode of the
-  extruder (`M569`), `G29 G`, and `M574`.
+  extruder (`M569`) and `G29 G`.
+- **`M574` and `M573 R` are Prusa's, and here they do something**: with
+  `[indx_pressure_advance]` in the printer configuration the pressure advance of every tool of
+  a print is measured with the load cell, in the waste bin, when the tool is first picked
+  (under a minute a tool), and used in the place of the filament's `M572`. Without that
+  section both do nothing. See "Pressure advance calibration" in `coreone/docs/INDX.md`.
 - **The bed goes down by 50 mm at the end, and to 100 mm below the nozzle at least**, after the
   tool is parked and the head is out of the way, so that the sheet can be taken out: under a low
   print the docks are in the way of it otherwise. Prusa's profile for the Core One without INDX
