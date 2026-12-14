@@ -297,8 +297,13 @@ class Tests(run_bed_test.Tests):
         api.gcode_ok("G12 S91", 60.)
         # A cleaner that is too far from its place is not taken, nor is
         # one that is not there; what was found before stays
+        # (2.9 mm further back is within what a cleaner may be off by,
+        # and too much for the way around the end of its wall: the load
+        # cell is what keeps the nozzle out of that end)
         for shift, text in (((3.6, 0.), "mm in X from where it is meant"),
                             ((0., -3.5), "mm in Y from where it is meant"),
+                            ((0., 2.9), "the end of the wall of the bin is"
+                             " in the way"),
                             ((14., 0.), "the wall from outside was not"
                              " met")):
             machine.set_bin_shift(*shift)
@@ -306,9 +311,12 @@ class Tests(run_bed_test.Tests):
             now = cleaner()
             check(now['origin_offset'] == found and now['running'] is None,
                   "after a calibration that failed: %s" % (now,))
+            # (beside the bin or behind it, not over its wall)
             x, y = self.nozzle()[:2]
-            check(machine.wall_push() <= 0.,
-                  "the nozzle is left at a wall, at %.2f, %.2f" % (x, y))
+            wall = machine_sim.BIN_WALL_X + shift[0]
+            check(machine.wall_push() <= 0. and abs(x - wall) > 3.,
+                  "the nozzle is left at %.2f, %.2f, with the wall at X%.2f"
+                  % (x, y, wall))
         machine.set_bin_shift(0., 0.)
         # Not with a hot nozzle, and not without one
         api.gcode_ok("M104 S100")

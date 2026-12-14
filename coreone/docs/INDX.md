@@ -1722,15 +1722,18 @@ and 80 g:
 3. The end of the wall, which is the back edge of the tray, is touched from behind, in line
    with the wall: less the radius, that is where the cleaner is in Y.
 
-The cleaner may be up to 3 mm from its place in either direction. `SAVE_CONFIG` keeps what
-was found (`origin_offset`); a calibration that fails leaves what was there, and the nozzle
-clear of the bin. It needs a tool in the head with a clean nozzle of 0.4 mm, below 50 °C with
+The cleaner may be up to 3 mm from its place in either direction - but only 2.4 mm further
+back: the way around the end of the wall is 4 mm behind where that end is meant to be, and a
+nozzle is 1.6 mm to its side. The two moves across the line of the wall are watched by the
+load cell (20 mm/s), and a wall that is met there ends the calibration. `SAVE_CONFIG` keeps
+what was found (`origin_offset`); a calibration that fails leaves what was there, and the
+nozzle clear of the bin. It needs a tool in the head with a clean nozzle of 0.4 mm, below 50 °C with
 the heater off - a hot nozzle marks the bin, and what is soft on it gives way - and X and Y
 homed. `printer.indx_nozzle_cleaner` has `origin_offset` and `last_calibration`.
 
 **Watch the first run on a printer.** The lanes that the nozzle takes are those of the
-firmware, for a cleaner that is within those 3 mm; the touches stop at 80 g, the moves between
-them do not.
+firmware, for a cleaner that is within those 3 mm; the touches and the two moves across the
+line of the wall stop at 80 g, the moves along the lanes do not.
 
 ### Where it differs from Prusa's firmware
 

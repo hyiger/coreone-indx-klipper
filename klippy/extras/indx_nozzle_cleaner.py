@@ -51,6 +51,13 @@ CALIBRATION_TOLERANCE = 3.
 # gives way)
 CALIBRATION_NOZZLE = 0.4
 CALIBRATION_MAX_TEMP = 50.
+# The way around the end of the wall is 4 mm behind where that end is
+# meant to be, and a nozzle is 1.6 mm to its side: with a cleaner that
+# is further back than it should be by more than the rest, the end of
+# the wall is in the way.  Where the cleaner is in Y is not known when
+# that way is taken, so the load cell watches the two moves across the
+# line of the wall, at this speed (mm/s).
+CALIBRATION_GUARD_SPEED = 20.
 # A nozzle is at a temperature when it gets there, or stays this close
 # below it for this long; one that cools down may end this much above
 # (as in indx_tool_offset.py)
@@ -668,6 +675,22 @@ class IndxNozzleCleaner:
             origin = self.get_origin()[idx]
             return (median + self.changer.applied_offset[idx] - origin,
                     spread)
+        # A move in X across the line of the wall, behind its end: felt
+        # by the load cell, and given up where something is met
+        def cross(x):
+            start = toolhead.get_position()
+            contact = touch.touch('x', self.head_position(x, None)[0],
+                                  speed=CALIBRATION_GUARD_SPEED,
+                                  retreat=False)
+            if contact is None:
+                return
+            toolhead.manual_move(start[:3], speed)
+            toolhead.wait_moves()
+            raise self._error(
+                "The cleaner was not found: the end of the wall of the bin"
+                " is in the way around it. The cleaner is further back than"
+                " it is meant to be, by more than %.1fmm."
+                % (PURGE_ENTRY_Y - PURGE_BACK_Y - NOZZLE_RADIUS_ESTIMATE,))
         def check_offset(value, axis):
             if abs(value) > CALIBRATION_TOLERANCE:
                 raise self._error(
@@ -689,7 +712,7 @@ class IndxNozzleCleaner:
         # Around the end of the wall to its other side: up the lane to
         # behind the tray, over to the lane of the V-groove, and down
         move(y=PURGE_ENTRY_Y)
-        move(x=estimate)
+        cross(estimate)
         move(y=WALL_TOUCH_Y)
         try:
             # (the middle of the nozzle never gets past that of the wall)
@@ -717,13 +740,18 @@ class IndxNozzleCleaner:
         check_offset(offset_x, "X")
         # The end of the wall, from behind: the middle of the nozzle
         # stops its radius short of it
-        move(x=middle)
-        back, back_spread = measure('y', PURGE_PROBE_MIN_Y,
-                                    "the end of the wall")
-        offset_y = back - radius - PURGE_BACK_Y
-        check_offset(offset_y, "Y")
-        # Aside, to the lane beside the bin
-        move(x=WALL_ENTRY_X)
+        cross(middle)
+        try:
+            back, back_spread = measure('y', PURGE_PROBE_MIN_Y,
+                                        "the end of the wall")
+            offset_y = back - radius - PURGE_BACK_Y
+            check_offset(offset_y, "Y")
+        finally:
+            # Aside, to the lane beside the bin, along the line that was
+            # crossed on the way in - also when the end of the wall was
+            # not where it may be: the nozzle is not left over the wall
+            if not self.printer.is_shutdown():
+                move(x=WALL_ENTRY_X)
         return {'offset_x': offset_x, 'offset_y': offset_y,
                 'nozzle_radius': radius, 'wall_middle': middle,
                 'spread': max(outer_spread, inner_spread, back_spread)}
