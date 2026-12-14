@@ -798,6 +798,66 @@ class Tests:
               "through the wall: %s" % (violations,))
         api.gcode_ok("G12 S91", 60.)
         self.check_clean()
+        # A tool change knows the bin.  A nozzle that is inside it when
+        # it is to be parked leaves by the cleaner's way out first - a
+        # park goes to its dock in a straight line, and from in there
+        # that is through the wall (the first printer's nozzle went that
+        # way, 2026-12-14)
+        api.gcode_ok("G12 S20", 60.)
+        self.take_cleaner()
+        self.take_events()
+        exits = api.query("indx_nozzle_cleaner")['sequence_counts'][
+            'exit_cleaner']
+        machine.max_wall_push = 0.
+        api.gcode_ok("P0 S1", 90.)
+        check(self.take_events() == ["parked in 1"],
+              "tool 1 was not parked from inside the bin")
+        counts = api.query("indx_nozzle_cleaner")['sequence_counts']
+        check(counts['exit_cleaner'] == exits + 1
+              and machine.max_wall_push <= 0.,
+              "a park from inside the bin: %d exits before, counts %s, the"
+              " nozzle %.2fmm in a wall"
+              % (exits, counts, machine.max_wall_push))
+        self.check_clean()
+        # ... and a change that returns to where it began does not take
+        # the new nozzle back into the bin
+        api.gcode_ok("T1 S1", 90.)
+        api.gcode_ok("G12 S90", 60.)
+        api.gcode_ok("T0", 90.)
+        check(not near(self.settled(machine.position),
+                       self.cleaner_pos(0., 99.5), 20.),
+              "a tool change from inside the bin went back into it: the"
+              " head is at %.2f, %.2f" % self.settled(machine.position))
+        check(machine.max_wall_push <= 0., "that change put the nozzle"
+              " %.2fmm into a wall" % (machine.max_wall_push,))
+        self.check_clean()
+        # The last dock is to the right of the bin's corner: from the
+        # cleaner's exit the straight line to it is through the wall
+        # (past its front end by a hair, on the first printer's shorter
+        # bin).  The nozzle goes around the corner, with P0 ...
+        api.gcode_ok("T7 S1", 90.)
+        api.gcode_ok("G12 S90", 60.)
+        api.gcode_ok("G12 S91", 60.)
+        machine.max_wall_push = 0.
+        api.gcode_ok("P0 S1", 90.)
+        check(machine.max_wall_push <= 0., "the park of the last tool from"
+              " the cleaner's exit put the nozzle %.2fmm into a wall"
+              % (machine.max_wall_push,))
+        self.check_clean()
+        # ... and with the G27 of a print's tool change
+        api.gcode_ok("T7 S1", 90.)
+        api.gcode_ok("G12 S90", 60.)
+        api.gcode_ok("G12 S91", 60.)
+        machine.max_wall_push = 0.
+        api.gcode_ok("G27 W3", 60.)
+        self.check_head_at(self.dock_front(7), "G27 from the cleaner's exit")
+        check(machine.max_wall_push <= 0., "G27 of the last tool from the"
+              " cleaner's exit put the nozzle %.2fmm into a wall"
+              % (machine.max_wall_push,))
+        self.check_clean()
+        api.gcode_ok("T1", 90.)
+        self.take_events()
+        self.take_cleaner()
         # Before a nozzle is measured: purged hot, wiped where the
         # filament is soft, cooled down for probing
         api.gcode_ok("SET_FILAMENT TYPE=ASA TOOL=1")

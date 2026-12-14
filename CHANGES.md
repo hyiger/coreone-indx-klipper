@@ -1789,6 +1789,23 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   millimetre long or short, inside the limit of the spread. A probe is now moved along the
   line only, a point that would leave the travel of the machine is kept on the line too, and
   the comparison goes by the distance along it. New `tool_offset_line_test.py`. — 2026-12-12
+- **INDX: a tool change knows the waste bin (host-side, no reflash).** A park, a pick and
+  `G27 W3` took the head to a dock in a straight line from where it was. With a nozzle inside
+  the bin that line is through the bin's wall: on the first printer (2026-12-14) a macro of the
+  printer configuration wiped a nozzle and sent `P0` without `G12 S91`, and the wall dragged
+  the nozzle part of the way out of the head. And from the cleaner's exit to the last dock,
+  which is to the right of the bin's corner, the line is through the wall of a standard bin
+  and past the front end of the extended one's with nothing to spare (0.4 mm of overlap by
+  touches on that printer). `indx_nozzle_cleaner.py`, `clear_way`: a nozzle in the cleaner
+  (the bin or the brush) leaves by `exit_cleaner` and the point in front of the bin's corner;
+  one behind the cleaner goes to the left of it first; one that goes to the right of that
+  corner from behind it passes that point first. `indx_toolchanger.py` asks
+  for it before every way to a dock (`_goto_dock_front`, `G27`) when the head holds a nozzle,
+  and a change that returns to where it began does not take a nozzle back into the bin.
+  `run_toolchanger_test.py`, `test_cleaner`: a park from inside the bin, a change from
+  inside it, and the park and the `G27` of the last tool from the cleaner's exit. INDX.md
+  also names what the touches of 2026-12-14 met beside the purge position: the silicone V
+  notch that the filament is purged into. ⚠ SIMULATED ONLY. — 2026-12-14
 - **A touch from the side ends at a limit of the force too (host-side, no reflash).** The
   trigger of `[load_cell_touch]` sees the load cell through the filter that takes its drift
   out, and so does not see a force that builds up slowly. On the first printer (2026-12-14) two

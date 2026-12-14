@@ -809,21 +809,22 @@ something stops the head at about a tenth of a kilogram.
 | The head starts | The step | The home then goes back |
 |---|---|---|
 | in front of the bin, or in line with its wall | 12 mm, nothing met | beside the bin, over the bed |
-| inside the bin, in the lane of the cleaner | the wall ends it, or the part beside the purge position does at once; the head goes back to where the step began | in that lane, which is the way of the cleaner out of the bin |
+| inside the bin, in the lane of the cleaner | the wall ends it, or the silicone notch at the purge position does at once; the head goes back to where the step began | in that lane, which is the way of the cleaner out of the bin |
 | anywhere else | 12 mm, or less at the left stop | from 12 mm to the left of where it was |
 | with no nozzle in the head | none: there is nothing to feel with, and nothing that the bin could meet | from where it is |
 
 - **The step is as long as the lane in front of the bin is wide**, from the outer face of the
   wall to the end of X: on the first printer the nozzle meets that face at X252.4 and X ends at
   262. A bin that is somewhere else wants another `safe_start_touch`.
-- **Inside the bin only the lane of the cleaner is free.** Beside the purge position a part of
-  the cleaner stands between the wall and that lane, a quarter of a millimetre from a nozzle
-  that is in it (touches on the first printer: 8 mm long, nothing on the other side of the
-  lane). So the head goes back to where its step began and not just off what it met: a nozzle
-  that was in the lane - where a purge, a wipe or a cleaning that was cut short leaves it - is
-  in it again. **Not covered: a nozzle that somebody put between the lane and the wall by
-  hand**, in front of that part. The step can not tell the wall from the part, the home goes
-  back from there as it would without the step, and into the part.
+- **Inside the bin only the lane of the cleaner is free.** At the purge position the nozzle
+  stands in a V notch of silicone, which the filament is purged into so that it forms a ball
+  (the owner of the first printer; Prusa's sources call the lane that of the "V-groove"). Its
+  side towards the wall is a quarter of a millimetre from a nozzle that is in the lane
+  (touches on that printer: 8 mm long, nothing within reach on the other side). So the head
+  goes back to where its step began and not just off what it met: a nozzle that was in the
+  lane - where a purge, a wipe or a cleaning that was cut short leaves it - is in it again. **Not covered: a nozzle that somebody put between the lane and the wall by
+  hand**, in front of that notch. The step can not tell the wall from the notch, the home goes
+  back from there as it would without the step, and into the notch.
 - **A head in a dock** is not helped by this and not harmed: the step is ended by the load
   cell or by motors that give at `safe_start_current`, and the home leaves the dock by the
   back as it always did.
@@ -1738,6 +1739,29 @@ A sequence that works on the brush first goes into the bin if the nozzle is outs
 outside does nothing: a nozzle gets to the brush from inside the bin only. A purge is made with
 a raised extruder current (`purge_current`, as the sequences of the firmware set it) and
 tightens the tool lock if it is the first extrusion after a pick.
+
+**A tool change knows the bin.** A park, a pick or the `G27 W3` of a print take the head to a
+dock in a straight line from where it is, and for a nozzle at the bin that line is wrong in three
+ways:
+
+- **From inside the cleaner** - in the bin or at the brush - it is through the wall. The
+  nozzle leaves by the cleaner's way out first (`exit_cleaner`, then the point in front of
+  the bin's corner), and a change that returns to where it began (`T<n>` without `S1`) does
+  not take the new nozzle back in: it stays in front of its dock.
+- **From behind the cleaner** (further back than its brush, to the right of the lane beside
+  the bin) the nozzle goes to the left first, to the line of that lane.
+- **From the cleaner's exit to the last dock**, which is to the right of the bin's corner, it
+  is through the wall of a standard bin and past the front end of the wall of the shorter,
+  extended one with nothing to spare (by touches on the first printer the nozzle would overlap
+  that corner by 0.4 mm; it has parked that way in every print with eight tools, and nobody
+  heard it). The nozzle goes to the point in front of the corner first, as on its way into
+  the cleaner.
+
+A head without a nozzle passes over the bin and goes straight. On the first printer the first
+of these happened on 2026-12-14: a macro of the printer configuration wiped the nozzle and
+sent `P0` without `G12 S91` between them, and the nozzle was dragged part of the way out of
+the head by the wall. A slicer's g-code leaves the cleaner before it parks; what is typed, or
+written into a macro, may not. ⚠ Simulated only.
 
 `printer.indx_nozzle_cleaner` has `origin`, `running` and `sequence_counts`.
 

@@ -19,6 +19,9 @@ DEFAULT_ORIGIN = (260.35, 63.5)
 # the bin, and where a nozzle passes the brush on its way to the bin
 WASTEBIN_SAFE_POINT = (-10.35, -8.)
 BRUSH_AVOID_Y = 101.
+# Behind the cleaner (the strokes over its brush end at 118.5): from
+# there a straight line to the left passes behind the wall of the bin
+CLEANER_BACK_Y = 125.
 EPSILON = 0.01
 # Where the cleaner is found with the load cell (INDX_CLEANER_CALIBRATE;
 # nozzle_cleaner.hpp and indx_nozzle_cleaner_calibration.cpp of Prusa's
@@ -486,6 +489,51 @@ class IndxNozzleCleaner:
         toolhead.manual_move([x, y], self.speed)
         toolhead.wait_moves()
         self.printer.lookup_object('gcode_move').reset_last_position()
+    # For what takes a nozzle from where it is to somewhere else in a
+    # straight line and knows nothing of the bin (a tool change, G27):
+    #  - a nozzle in the cleaner - in the bin or at the brush - leaves
+    #    by the cleaner's way out;
+    #  - one behind the cleaner goes to the left of it first, where the
+    #    way to the front passes the wall on its outside;
+    #  - one that is on its way to the right of the bin's corner (the
+    #    last dock is there) goes to the point in front of that corner
+    #    first: from the cleaner's exit the straight line to that dock
+    #    is through the wall, or past its front end with nothing to
+    #    spare.
+    def _zone(self):
+        pos = self._toolhead().get_position()
+        offset = self.changer.applied_offset
+        origin = self.get_origin()
+        x = pos[0] + offset[0] - origin[0]
+        y = pos[1] + offset[1] - origin[1]
+        if (x <= WASTEBIN_SAFE_POINT[0] + EPSILON
+            or y <= WASTEBIN_SAFE_POINT[1] + EPSILON):
+            return None
+        return 'cleaner' if y < CLEANER_BACK_Y else 'behind'
+    def is_in_cleaner(self):
+        return self._zone() == 'cleaner'
+    def clear_way(self, target_x):
+        toolhead = self._toolhead()
+        homed_axes = toolhead.get_status(self.reactor.monotonic())[
+            'homed_axes']
+        if 'x' not in homed_axes or 'y' not in homed_axes:
+            return
+        zone = self._zone()
+        if zone == 'cleaner':
+            # (ends at the point in front of the corner)
+            self._leave()
+            return
+        x, y = self.head_position(*WASTEBIN_SAFE_POINT)
+        moved = False
+        if zone == 'behind':
+            toolhead.manual_move([x, None], self.speed)
+            moved = True
+        if target_x > x + EPSILON and toolhead.get_position()[1] > y + EPSILON:
+            toolhead.manual_move([x, y], self.speed)
+            moved = True
+        if moved:
+            toolhead.wait_moves()
+            self.printer.lookup_object('gcode_move').reset_last_position()
     def _set_fan(self, speed):
         fan = self.printer.lookup_object('fan', None)
         if fan is None:
