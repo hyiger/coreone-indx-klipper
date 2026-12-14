@@ -646,8 +646,15 @@ class CoreXYHomeRefine:
         pos = toolhead.get_position()
         moved = abs(pos[axis] - start[axis])
         if contact is not None:
-            # Off what was met (the nozzle rests against it)
-            pos[axis] -= self.home_dir[axis] * min(1., moved)
+            # Off what was met (the nozzle rests against it), back to
+            # where the step began: a nozzle that stood where the home
+            # can pass - in the lane of the cleaner, which is all of the
+            # bin that it can pass in - stands there again.  (A
+            # millimetre off the wall of the bin is not such a place:
+            # the part beside the purge position is in the way there.)
+            # (along the axis of the step only: the place of the other
+            # one is made up, outside of what a move may end at)
+            pos[axis] = start[axis]
             toolhead.manual_move(pos, self.safe_start_touch_speed)
         return (contact is not None, moved)
     # For what no nozzle feels and no load cell is there for, the home

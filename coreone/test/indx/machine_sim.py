@@ -108,6 +108,15 @@ MAX_NOZZLE_PUSH = 0.6
 # counts 100 to a gram).
 BIN_WALLS = ((253.475, 255.165, 57.2, 158.5), (253.475, 264., 57.2, 58.9))
 BIN_NOZZLE_RADIUS = 1.6
+# The part beside the purge position, between the wall and the lane of
+# the cleaner, as touches found it on the first printer (2026-12-14):
+# from 87 to 93.5 behind the cleaner's origin, its face 1.95 from the
+# middle of the lane - a quarter of a millimetre from a nozzle that is
+# in the lane, and in the way of one that is not.  Only with
+# MachineSim.set_bin_part: the real one is rounded at both ends and lets
+# a nozzle past that is a little off the lane, which this block would
+# not.
+BIN_PART = (255.165, 260.35 - 1.95, 63.5 + 87., 63.5 + 93.5)
 BIN_WALL_STIFFNESS = 130000.
 MAX_WALL_PUSH = 0.5
 # With "bin stops" (see MachineSim.set_bin_stops) the walls stop a head
@@ -256,6 +265,7 @@ class MachineSim:
         self.max_wall_push = 0.
         self.wall_pushed = False
         self.bin_stops = False
+        self.bin_part = False
         self.seat_handled = False
         self.last_depth = None
         self.last_e = 0
@@ -510,8 +520,13 @@ class MachineSim:
     # moves the whole of it: the brush and where a purge lands too)
     def bin_walls(self):
         dx, dy = self.bin_shift
+        walls = BIN_WALLS + ((BIN_PART,) if self.bin_part else ())
         return [(x0 + dx, x1 + dx, y0 + dy, y1 + dy)
-                for x0, x1, y0, y1 in BIN_WALLS]
+                for x0, x1, y0, y1 in walls]
+    def set_bin_part(self, enable):
+        with self.lock:
+            self.bin_part = enable
+            self._update_blocks()
     def set_bin_shift(self, dx, dy):
         with self.lock:
             self.bin_shift = (dx, dy)

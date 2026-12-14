@@ -809,13 +809,21 @@ something stops the head at about a tenth of a kilogram.
 | The head starts | The step | The home then goes back |
 |---|---|---|
 | in front of the bin, or in line with its wall | 12 mm, nothing met | beside the bin, over the bed |
-| inside the bin | the wall ends it after a millimetre or two (and the head goes 1 mm off it) | inside the bin, which is open at the back |
+| inside the bin, in the lane of the cleaner | the wall ends it, or the part beside the purge position does at once; the head goes back to where the step began | in that lane, which is the way of the cleaner out of the bin |
 | anywhere else | 12 mm, or less at the left stop | from 12 mm to the left of where it was |
 | with no nozzle in the head | none: there is nothing to feel with, and nothing that the bin could meet | from where it is |
 
 - **The step is as long as the lane in front of the bin is wide**, from the outer face of the
   wall to the end of X: on the first printer the nozzle meets that face at X252.4 and X ends at
   262. A bin that is somewhere else wants another `safe_start_touch`.
+- **Inside the bin only the lane of the cleaner is free.** Beside the purge position a part of
+  the cleaner stands between the wall and that lane, a quarter of a millimetre from a nozzle
+  that is in it (touches on the first printer: 8 mm long, nothing on the other side of the
+  lane). So the head goes back to where its step began and not just off what it met: a nozzle
+  that was in the lane - where a purge, a wipe or a cleaning that was cut short leaves it - is
+  in it again. **Not covered: a nozzle that somebody put between the lane and the wall by
+  hand**, in front of that part. The step can not tell the wall from the part, the home goes
+  back from there as it would without the step, and into the part.
 - **A head in a dock** is not helped by this and not harmed: the step is ended by the load
   cell or by motors that give at `safe_start_current`, and the home leaves the dock by the
   back as it always did.
@@ -873,8 +881,16 @@ On the first printer (2026-12-13, bed down, X and Y only):
   Y100, 110 and 130; nothing at Y95 or in front of it) and from inside at X257.2.
 - **The step**: from the middle of the bed 12 mm, nothing met; from X254.3 Y20, in line with
   the wall, 12 mm with nothing met and then 186.5 mm back to the stop without a touch; from
-  inside the bin (X258.5 Y120) the wall after 1.3 mm. All with the feeling after it; the home
-  that follows the step directly has run in the simulation only.
+  inside the bin (X258.5 Y120) the wall after 1.3 mm. All with the feeling after it.
+- **The step and the home right after it (2026-12-14, tool 0, cold):** from X254.3 Y20 12 mm
+  with nothing met, from the purge position inside the bin (reached by `eject_blob`) a contact
+  after 0.33 mm; both homes precise at the first try. `safe_start: True` has been in that
+  printer's configuration since. What ended the second step so early is the part beside the
+  purge position: from the lane the nozzle meets it 0.24 to 0.75 mm to the left over 8 mm
+  (most closely 3 mm behind the purge position), nothing within 1.1 mm to the right, and the
+  wall 3.45 mm to the left in front of it. A guarded move back along the wall, 1 mm off it -
+  the way of the home as it was then - ran into that part. The head going back to where the
+  step began has run in the simulation only.
 - **The feeling, with an empty head**: six homes, from where the last print had left the head,
   the middle of the bed, the left edge, the front, the back right and X260 Y163. Each stalled
   where the frame is (to half a millimetre; none early over up to 201 mm), and each home that
