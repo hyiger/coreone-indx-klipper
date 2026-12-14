@@ -237,6 +237,37 @@ class Tests(run_bed_test.Tests):
               and push <= TRIGGER_DEPTH + TOUCH_TOLERANCE,
               "a safe start from inside the bin: %s, %.2fmm in a wall"
               % (felt, push))
+        # ... but only in the lane of the cleaner, as the first printer
+        # showed: beside the purge position a part stands between the
+        # wall and the lane.  From the lane in front of it the wall ends
+        # the step, and the home goes back from where the step began,
+        # past that part.  (Half a millimetre to the right of the
+        # middle of the lane, for what the motors pull the head by: a
+        # nozzle that is 0.35mm to the left is at the part.)
+        machine.set_bin_part(True)
+        lane = INSIDE_X + .5
+        to_wall = lane - (WALL_X1 + RADIUS)
+        felt, push = self.home_from(lane, 100., 1)
+        touch = felt.get('touch', {})
+        check(touch.get('met') is True
+              and abs(touch.get('moved', 0.) - to_wall) < 0.8
+              and push <= TRIGGER_DEPTH + TOUCH_TOLERANCE,
+              "a safe start from the lane of the cleaner: %s (the wall is"
+              " %.2fmm away), %.2fmm in a wall or in the part beside the"
+              " lane" % (felt, to_wall, push))
+        # From the purge position the part itself ends the step, at
+        # once, and the way back is the lane again
+        part_y = .5 * (machine_sim.BIN_PART[2] + machine_sim.BIN_PART[3])
+        to_part = lane - (machine_sim.BIN_PART[1] + RADIUS)
+        felt, push = self.home_from(lane, part_y, 1)
+        touch = felt.get('touch', {})
+        check(touch.get('met') is True
+              and abs(touch.get('moved', 0.) - to_part) < 0.8
+              and push <= TRIGGER_DEPTH + TOUCH_TOLERANCE,
+              "a safe start from the purge position: %s (the part is"
+              " %.2fmm away), %.2fmm in it or in a wall"
+              % (felt, to_part, push))
+        machine.set_bin_part(False)
         # Over the bed it is a step to the side
         felt, push = self.home_from(120., 100., 1)
         check(felt == {'touch': {'met': False, 'moved': 12.}},

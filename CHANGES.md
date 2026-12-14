@@ -1802,6 +1802,19 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   (`machine_sim.set_bin_shift`). The firmware's wizard around it is not ported. Run on the
   first printer on 2026-12-14: 0.51 mm in X and 0.56 mm in Y at the first try, the touches
   within 0.005 mm; the refusals on the simulated machine only. — 2026-12-13
+- **A safe start goes back to where its step began (host-side, no reflash).** A home with
+  `safe_start` whose step met something went 1 mm off it and back from there. On the first
+  printer (2026-12-14) the step and the home right after it ran with a nozzle from in front of
+  the bin (12 mm, nothing met) and from the purge position inside it (a contact after
+  0.33 mm), both precise - and touches showed why the second step ended so early: a part of
+  the cleaner stands between the wall and the lane beside the purge position, 0.24 mm from a
+  nozzle in the lane, and a guarded move back along the wall, 1 mm off it, ran into it. So
+  from the lane in front of that part the old step left the nozzle where the home could not
+  pass. Now the head returns to where the step began: a nozzle that was in the lane is in it
+  again. Not covered, and said so in INDX.md: a nozzle put by hand between the lane and the
+  wall. `machine_sim.py`: that part, as an option (`set_bin_part`); `run_touch_test.py`,
+  `test_safe_start`: from the lane in front of it and from the purge position.
+  ⚠ The change SIMULATED ONLY. — 2026-12-14
 - **Prusa's GPIO "hackerboard": its pins as digital outputs (host-side, no reflash).**
   `klippy/extras/tca6408a.py` wrote the eight pins of a TCA6408A once, at the start, for the
   fan switches of the xBuddy extension. A section with a name is a pin chip now
