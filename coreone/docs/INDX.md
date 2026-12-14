@@ -39,6 +39,7 @@ All of it runs in simulation. "On the printer" is the first printer, as of 2026-
 | Thermal runaway check | The same section: a model of the nozzle, fed with the energy the head reports, stops a heater whose reading cannot be right | no |
 | Screen | The tool in the head, the tools and their filaments, tool changes, dock calibration and errors on the printer's screen and in its menu — see [Screen](#screen) | the status screen and the knob; of the menu little |
 | Accelerometer | `[indx_accelerometer]`: the accelerometer of the head, for `[resonance_tester]` and the `ACCELEROMETER_*` commands — see [Accelerometer](#accelerometer) | yes: the input shaper of the first printer was measured with it |
+| The nozzle of each tool | `[indx_nozzles]`: the diameter and the kind of the nozzle of every tool (`SET_NOZZLE`), held against what a file was sliced for (`M862.1`), and which tools have offsets of another nozzle — see [The nozzle of each tool](#the-nozzle-of-each-tool) | no |
 | Pressure advance calibration | `[indx_pressure_advance]`: the pressure advance of a tool, measured with the load cell while it extrudes into the waste bin (`M574`, `M573`, `INDX_PA_CALIBRATE`) — see [Pressure advance calibration](#pressure-advance-calibration) | the measurement; not yet in a print |
 | Heater self-test | `[indx_heater_selftest]`: `INDX_HEATER_SELFTEST` heats the nozzle and the bed and says whether they behave — see [Heater self-test](#heater-self-test) | no |
 | Telemetry | Bus statistics and tool change times in the status, and a collector with a Grafana dashboard that runs next to Klipper — see [Telemetry](#telemetry) | no |
@@ -1550,9 +1551,18 @@ be able to go a little below zero for the probe on the sensor (`position_min` of
 ### Commands
 
 - `INDX_TOOL_OFFSET_CALIBRATE [TOOLS=<n>,<n>,...] [XY=0|1] [Z=0|1] [CLEAN=0|1] [CLOSE=0|1]
-  [SAMPLES=<n>] [JITTER=<mm>] [DUMP=1]` — measure the tools (default: every tool with a
-  calibrated dock). `CLOSE=0` leaves out the closing measurement of the first tool (one tool
-  change and one measurement less).
+  [SAMPLES=<n>] [JITTER=<mm>] [DUMP=1] [REFERENCE=<n>] [STALE=1]` — measure the tools (default:
+  every tool with a calibrated dock). `CLOSE=0` leaves out the closing measurement of the
+  first tool (one tool change and one measurement less).
+  **`REFERENCE=<n>` measures the tools against tool `n`, which keeps its offsets**: it is
+  measured first, and what it reads off its offsets by is taken off the others (X and Y; Z
+  is the difference to it). The tools that are not named and the place of the sensor stay as
+  they are. That is how one tool is measured anew without the rest: a measurement of today
+  is not one of last week - on the first printer all eight tools read 0.02 and 0.04 mm
+  off together between two calibrations of one day. `STALE=1` measures, of the tools that are
+  named, those whose nozzle was changed since their offsets were measured
+  ([`[indx_nozzles]`](#the-nozzle-of-each-tool)), against the first tool that is up to date
+  (or `REFERENCE`); with all of them stale it is a calibration of all, as without the option.
   **`XY=0` measures Z alone, on the bed, without the tool offset sensor** — what a printer can
   do whose sensor is out of reach; it is the default when the configuration has neither
   `[tool_offset_sensor]` nor `[stock_tool_offset_sensor]`, and X and Y stay what they were. Needs Z homed (X
@@ -1840,7 +1850,8 @@ something else. There are two things for that:
 | `M201 X<a> Y<a>` | A limit of the acceleration (the lower of the two) |
 | `M204 S<a>` (or `P` and `T`) | The acceleration, up to that limit and **up to the `max_accel` of the printer configuration**. Klipper's own `M204` sets whatever it is given |
 | `M573`, `M574` | Nothing, unless the configuration has `[indx_pressure_advance]`: see [Pressure advance calibration](#pressure-advance-calibration) |
-| `M862.1`–`M862.6`, `M569`, `M591`, `M141`, `M191`, `M142`, `M870`, `M75`–`M77`, `M17`, `M900`, `M203`, `M205`, `M302`, `M486` | Nothing (`printer.indx_gcode.ignored` counts them) |
+| `M862.1` | Nothing, unless the configuration has `[indx_nozzles]`: see [The nozzle of each tool](#the-nozzle-of-each-tool) |
+| `M862.2`–`M862.6`, `M569`, `M591`, `M141`, `M191`, `M142`, `M870`, `M75`–`M77`, `M17`, `M900`, `M203`, `M205`, `M302`, `M486` | Nothing (`printer.indx_gcode.ignored` counts them) |
 
 A command that another section of the configuration already has is left to it; `M84`, `M18`,
 `M190`, `M106` and `M107` are wrapped, and do what they did before for anything but the cases
@@ -2131,6 +2142,76 @@ The text screen is laid out by the printer configuration (`[display_data]`); the
   menu therefore change their text, not their number: `Park tool` with an empty head does nothing,
   `Not calibrating` and `Nothing to save` neither.
 - Long filament names are cut in the row of tools (`PETG-CF` does not fit).
+
+## The nozzle of each tool
+
+> Not run on a printer yet (2026-12-13): unit tests and the simulated machine only.
+
+A tool is a nozzle, and nozzles differ: in diameter, in whether they are made for a high flow,
+in whether they stand an abrasive filament. Klipper has one `nozzle_diameter`, in `[extruder]`.
+`[indx_nozzles]` keeps what each tool has, holds a g-code file against it, and knows which
+tools have offsets that were measured with another nozzle than the one they have now.
+
+```ini
+[indx_nozzles]
+#diameter: 0.4          # of a tool that nobody has told (default: the
+#                       # nozzle_diameter of [extruder])
+#high_flow: False
+#hardened: False
+#check: error           # a file that was sliced for another nozzle than its
+#                       # tool has: error, warn or off
+#stale_offsets: warn    # a file that uses a tool whose nozzle was changed
+#                       # since its offsets were measured: error, warn or off
+```
+
+It keeps what it is told over restarts if the configuration has `[save_variables]` (as
+`nozzle_tool<n>`), and says so if it has not. Set the three defaults to what the printer came
+with: a file of Prusa's profiles for high flow nozzles is refused by a printer that takes its
+nozzles for plain ones.
+
+### Commands
+
+- `SET_NOZZLE [TOOL=<n>] [DIAMETER=<mm>] [HIGH_FLOW=0|1] [HARDENED=0|1] [KEEP_OFFSET=1]` — tell
+  which nozzle a tool has (default: the tool in the head; what is not named stays). **To tell
+  it is to say that the nozzle was put there**: the offsets of the tool are those of the nozzle
+  before, and the tool counts as not measured until its offsets are measured or set
+  (`KEEP_OFFSET=1`: nothing was touched, the printer is only told what it has).
+- `QUERY_NOZZLES` — the nozzle of every tool, and which tools are not measured.
+- `M862.1 [T<tool>] P<diameter> [A<0|1>] [F<0|1>]` — what a file asks of the nozzle of a tool
+  (of the file: through the [tool mapping](#tool-mapping-and-spool-join)), as Prusa's start
+  g-code sends it for every tool of a print: the diameter it was sliced for, an abrasive
+  filament (`A1`: the nozzle has to be hardened), a high flow nozzle (`F1`). A file for a
+  plain nozzle is fine on a high flow one. `M862.1 Q` reports the nozzle.
+- `INDX_TOOL_OFFSET_CALIBRATE STALE=1 [TOOLS=<n>,...]` — measure the tools that are not
+  measured, against a tool that is (see [Tool offset calibration](#tool-offset-calibration)).
+- `printer.indx_nozzles` has `nozzles` (`diameter`, `high_flow`, `hardened` by tool), `told`,
+  `stale_offsets` and `kept`.
+
+### After a nozzle was changed
+
+1. `SET_NOZZLE TOOL=3 DIAMETER=0.4 HIGH_FLOW=0` (a plain 0.4 mm nozzle for a soft filament, say).
+2. `INDX_TOOL_OFFSET_CALIBRATE STALE=1`: tool 3 is measured against the first tool that is up
+   to date. That tool keeps its offsets, and what it reads off by today - the home, the
+   sensor, the warmth of the printer - is taken off what tool 3 reads. The other tools are
+   not picked.
+3. `SAVE_CONFIG`. Without it the next restart has the offsets of before, and the tool counts
+   as not measured again: what was measured is kept beside the nozzle, and compared.
+
+Offsets that are set by hand (`SET_INDX_TOOL_OFFSET`) count as measured. X and Y on the one
+hand and Z on the other are kept track of apart: a calibration with `Z=0` or `XY=0` leaves
+the tool not measured in what it left out.
+
+### What to keep in mind
+
+- **A print does not measure a tool that is not measured.** It is told (or stopped, with
+  `stale_offsets: error`) when the file names the tool; whether the start of a print should
+  measure such tools by itself is not decided.
+- The printer can not see a nozzle. A nozzle that was changed without a `SET_NOZZLE` is the
+  nozzle of before to it.
+- Klipper's own `nozzle_diameter` of `[extruder]` stays what the configuration says, whatever
+  tool is in the head: it only matters for `max_extrude_cross_section`, which a printer with
+  a nozzle cleaner sets by itself. The hotend model has nothing that depends on the nozzle.
+- Nothing of this is on the printer's screen.
 
 ## Pressure advance calibration
 

@@ -66,10 +66,16 @@ the model of the second line does.
 
 They are Prusa's, step for step, with these differences:
 
-- **Left out**, because only Prusa's firmware has them: the checks of printer, firmware and
-  nozzles (`M862.x`, `M115 U`), the print area (`M555`: the mesh gets its area as parameters),
+- **Left out**, because only Prusa's firmware has them: the checks of printer and firmware
+  (`M862.2` to `M862.6`, `M115 U`), the print area (`M555`: the mesh gets its area as parameters),
   stuck filament detection (`M591`), the chamber (`M141`, `M191`), the driver mode of the
   extruder (`M569`) and `G29 G`.
+- **`M862.1`, the check of the nozzles, is Prusa's and is kept**: with `[indx_nozzles]` in the
+  printer configuration a file that was sliced for another nozzle than a tool has (diameter,
+  high flow, an abrasive filament in a nozzle that is not hardened) is stopped before anything
+  is heated, and a tool whose nozzle was changed since its offsets were measured is told.
+  Without that section the lines do nothing. See "The nozzle of each tool" in
+  `coreone/docs/INDX.md`.
 - **`M574` and `M573 R` are Prusa's, and here they do something**: with
   `[indx_pressure_advance]` in the printer configuration the pressure advance of every tool of
   a print is measured with the load cell, in the waste bin, when the tool is first picked
