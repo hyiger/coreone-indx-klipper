@@ -1,0 +1,406 @@
+#!/usr/bin/env python3
+# The nozzle of each tool (klippy/extras/indx_nozzles.py), and the tool
+# offsets of some tools measured against one that keeps what it has
+# (klippy/extras/indx_tool_offset.py), with a printer that is only
+# what these two ask of it
+#
+# This file may be distributed under the terms of the GNU GPLv3 license.
+import ast, os, sys
+
+TEST_DIR = os.path.dirname(os.path.abspath(__file__))
+REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
+sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
+from extras import indx_nozzles, indx_tool_offset
+
+def check(cond, what):
+    if not cond:
+        raise SystemExit("FAIL %s" % (what,))
+
+class CommandError(Exception):
+    pass
+
+class FakeGcmd:
+    def __init__(self, command, **params):
+        self.command = command
+        self.params = dict([(k, str(v)) for k, v in params.items()])
+        self.messages = []
+    error = CommandError
+    def get_command(self):
+        return self.command
+    def get_command_parameters(self):
+        return self.params
+    def get(self, name, default=None):
+        return self.params.get(name, default)
+    def _number(self, name, default, parser, minval=None, maxval=None,
+                above=None):
+        if name not in self.params:
+            return default
+        value = parser(self.params[name])
+        if ((minval is not None and value < minval)
+            or (maxval is not None and value > maxval)
+            or (above is not None and value <= above)):
+            raise CommandError("%s: %s=%s is out of range"
+                               % (self.command, name, self.params[name]))
+        return value
+    def get_int(self, name, default=None, **limits):
+        return self._number(name, default, int, **limits)
+    def get_float(self, name, default=None, **limits):
+        return self._number(name, default, float, **limits)
+    def respond_info(self, msg, log=True):
+        self.messages.append(msg)
+
+class FakeSaveVariables:
+    def __init__(self):
+        self.allVariables = {}
+
+# (SAVE_VARIABLE is all that is run as a script)
+class FakeGcode:
+    def __init__(self, printer):
+        self.printer = printer
+        self.commands = {}
+        self.messages = []
+    def register_command(self, cmd, func, desc=None):
+        self.commands[cmd] = func
+    def respond_info(self, msg, log=True):
+        self.messages.append(msg)
+    def run_script_from_command(self, script):
+        words = script.split()
+        check(words[0] == "SAVE_VARIABLE" and len(words) == 3,
+              "a script that is not one SAVE_VARIABLE: '%s'" % (script,))
+        params = dict([w.split("=", 1) for w in words[1:]])
+        save = self.printer.objects['save_variables']
+        save.allVariables[params['VARIABLE']] = ast.literal_eval(
+            params['VALUE'])
+
+class FakeConfigfile:
+    def __init__(self):
+        self.values = {}
+    def set(self, section, option, value):
+        self.values[(section, option)] = value
+
+class FakeMapping:
+    def __init__(self):
+        self.table = {}
+    def map_tool(self, gcode_tool):
+        return self.table.get(gcode_tool, gcode_tool)
+
+class FakeChanger:
+    def __init__(self, printer, count=8):
+        self.printer = printer
+        self.name = "indx_toolchanger"
+        self.tool_count = count
+        self.tool = None
+        self.offsets = [(0., 0., 0.)] * count
+        self.docks = [(10. * i, 0.) for i in range(count)]
+        self.mapping = FakeMapping()
+        self.saved = {}
+    def _map_tool(self, gcode_tool):
+        return self.mapping.map_tool(gcode_tool)
+    def set_tool_offset(self, tool, offset, save=True):
+        self.offsets[tool] = tuple(offset)
+        if save:
+            self.saved[tool] = tuple(offset)
+
+class FakePrinter:
+    command_error = CommandError
+    config_error = CommandError
+    def __init__(self, save=True):
+        self.objects = {}
+        self.handlers = {}
+        self.objects['gcode'] = FakeGcode(self)
+        self.objects['indx_toolchanger'] = FakeChanger(self)
+        self.objects['configfile'] = FakeConfigfile()
+        if save:
+            self.objects['save_variables'] = FakeSaveVariables()
+    def lookup_object(self, name, default=None):
+        return self.objects.get(name, default)
+    def load_object(self, config, name):
+        return self.objects[name]
+    def register_event_handler(self, event, callback):
+        self.handlers.setdefault(event, []).append(callback)
+    def send_event(self, event, *params):
+        return [cb(*params) for cb in self.handlers.get(event, [])]
+
+class FakeConfig:
+    def __init__(self, printer, options=None, name="indx_nozzles"):
+        self.printer = printer
+        self.options = options or {}
+        self.name = name
+    error = CommandError
+    def get_printer(self):
+        return self.printer
+    def get_name(self):
+        return self.name
+    def getsection(self, section):
+        return FakeConfig(self.printer, {'nozzle_diameter': 0.4}, section)
+    def getfloat(self, option, default=None, **limits):
+        return float(self.options.get(option, default))
+    def getboolean(self, option, default=None):
+        return bool(self.options.get(option, default))
+    def getchoice(self, option, choices, default=None):
+        return choices[self.options.get(option, default)]
+
+def make(options=None, save=True, kept=None):
+    printer = FakePrinter(save)
+    if kept:
+        printer.objects['save_variables'].allVariables.update(kept)
+    nozzles = indx_nozzles.IndxNozzles(FakeConfig(printer, options))
+    printer.objects['indx_nozzles'] = nozzles
+    printer.send_event("klippy:connect")
+    return printer, nozzles, printer.objects['indx_toolchanger']
+
+def run(printer, command, **params):
+    gcmd = FakeGcmd(command, **params)
+    printer.objects['gcode'].commands[command](gcmd)
+    return "\n".join(gcmd.messages)
+
+def fails(printer, command, text, **params):
+    try:
+        out = run(printer, command, **params)
+    except CommandError as e:
+        check(text in str(e), "'%s' failed with '%s' and not with '%s'"
+              % (command, e, text))
+        return
+    check(False, "'%s' did not fail (it said '%s')" % (command, out))
+
+def status(nozzles):
+    return nozzles.get_status(0.)
+
+def test_defaults():
+    printer, nozzles, changer = make()
+    now = status(nozzles)
+    check(len(now['nozzles']) == 8 and now['kept']
+          and now['nozzles'][3] == {'diameter': 0.4, 'high_flow': False,
+                                    'hardened': False}
+          and not any(now['stale_offsets']) and not any(now['told']),
+          "a printer that was told nothing: %s" % (now,))
+    printer, nozzles, changer = make({'diameter': 0.6, 'high_flow': True})
+    check(status(nozzles)['nozzles'][0] == {
+        'diameter': 0.6, 'high_flow': True, 'hardened': False},
+          "the nozzle of the configuration")
+    out = run(printer, "QUERY_NOZZLES")
+    check(out.count("\n") == 7 and "Tool 0: 0.60 mm, high flow (as"
+          " configured" in out, "QUERY_NOZZLES said '%s'" % (out,))
+
+def test_set_nozzle():
+    printer, nozzles, changer = make()
+    fails(printer, "SET_NOZZLE", "which tool?")
+    changer.tool = 3
+    out = run(printer, "SET_NOZZLE", DIAMETER=0.25)
+    check("Tool 3 has a nozzle of 0.25 mm." in out
+          and "INDX_TOOL_OFFSET_CALIBRATE STALE=1" in out,
+          "SET_NOZZLE said '%s'" % (out,))
+    out = run(printer, "SET_NOZZLE", TOOL=5, HIGH_FLOW=1, HARDENED=1,
+              KEEP_OFFSET=1)
+    check("Tool 5 has a nozzle of 0.40 mm, high flow, hardened." == out,
+          "SET_NOZZLE said '%s'" % (out,))
+    now = status(nozzles)
+    check(now['stale_offsets'] == [False, False, False, True, False,
+                                   False, False, False]
+          and now['told'][3] and now['told'][5] and not now['told'][0],
+          "after two SET_NOZZLE: %s" % (now,))
+    check(nozzles.stale_tools() == [3], "stale_tools")
+    fails(printer, "SET_NOZZLE", "there is no tool", TOOL=8)
+    fails(printer, "SET_NOZZLE", "out of range", TOOL=1, DIAMETER=0)
+    # What is kept is what the next start has
+    kept = dict(printer.objects['save_variables'].allVariables)
+    check(kept == {'nozzle_tool3': [0.25, 0, 0, 1, None],
+                   'nozzle_tool5': [0.4, 1, 1, 0, None]},
+          "kept: %s" % (kept,))
+    printer, nozzles, changer = make(kept=kept)
+    now = status(nozzles)
+    check(now['nozzles'][3]['diameter'] == 0.25
+          and now['nozzles'][5] == {'diameter': 0.4, 'high_flow': True,
+                                    'hardened': True}
+          and nozzles.stale_tools() == [3] and now['told'][3],
+          "after a restart: %s" % (now,))
+    out = run(printer, "QUERY_NOZZLES")
+    check("Tool 3: 0.25 mm - its nozzle was changed since its offsets were"
+          " measured" in out, "QUERY_NOZZLES said '%s'" % (out,))
+    # Something else under the name is no reason to stop
+    printer, nozzles, changer = make(kept={'nozzle_tool1': "0.6",
+                                           'nozzle_tool2': [0, 0, 0, 0, None]})
+    check(status(nozzles)['nozzles'][1]['diameter'] == 0.4
+          and status(nozzles)['nozzles'][2]['diameter'] == 0.4,
+          "what was kept is not a nozzle")
+    # Without [save_variables] it works until the restart, and says so
+    printer, nozzles, changer = make(save=False)
+    out = run(printer, "SET_NOZZLE", TOOL=0, DIAMETER=0.6)
+    check("forgotten at the next restart" in out and not status(nozzles)['kept']
+          and status(nozzles)['nozzles'][0]['diameter'] == 0.6,
+          "without save_variables: '%s'" % (out,))
+
+def test_stale():
+    printer, nozzles, changer = make()
+    changer.offsets[2] = (0.1, 0.2, 0.3)
+    run(printer, "SET_NOZZLE", TOOL=2, DIAMETER=0.6)
+    check(nozzles.is_stale(2), "a nozzle that was changed")
+    # Its offsets are measured: up to date, and kept as measured
+    changer.offsets[2] = (0.15, 0.25, 0.35)
+    printer.send_event("indx_tool_offset:calibrated", [2, 9])
+    check(not nozzles.is_stale(2), "after a calibration")
+    kept = dict(printer.objects['save_variables'].allVariables)
+    check(kept['nozzle_tool2'] == [0.6, 0, 0, 0, [0.15, 0.25, 0.35]],
+          "kept: %s" % (kept,))
+    # A restart with a SAVE_CONFIG has them, one without has the old ones
+    printer, nozzles, changer = make(kept=kept)
+    changer.offsets[2] = (0.15, 0.25, 0.35)
+    check(not nozzles.is_stale(2), "after a restart with the offsets")
+    changer.offsets[2] = (0.1, 0.2, 0.3)
+    check(nozzles.is_stale(2) and "restart without SAVE_CONFIG"
+          in run(printer, "QUERY_NOZZLES"),
+          "after a restart without the offsets")
+    # Offsets that are set by hand are vouched for
+    changer.offsets[2] = (0.12, 0.2, 0.3)
+    printer.send_event("indx_toolchanger:offset_set", 2)
+    check(not nozzles.is_stale(2), "offsets that were set by hand")
+    # A tool that nothing is known of has the offsets it has
+    check(not nozzles.is_stale(0), "a tool that was never measured")
+
+def test_file_check():
+    printer, nozzles, changer = make()
+    run(printer, "SET_NOZZLE", TOOL=1, DIAMETER=0.4, HIGH_FLOW=1,
+        KEEP_OFFSET=1)
+    check(run(printer, "M862.1", T=1, P=0.4, A=0, F=1) == "",
+          "a file that fits")
+    check(run(printer, "M862.1", T=1, P="0.40", F=0) == "",
+          "a file for a plain nozzle on a high flow one")
+    fails(printer, "M862.1", "was sliced for a nozzle of 0.60 mm for tool 1,"
+          " which has one of 0.40 mm, high flow", T=1, P=0.6, F=1)
+    fails(printer, "M862.1", "was sliced for a high flow nozzle for tool 0",
+          T=0, P=0.4, F=1)
+    fails(printer, "M862.1", "abrasive filament", T=1, P=0.4, A=1, F=1)
+    fails(printer, "M862.1", "which tool?", P=0.4)
+    changer.tool = 1
+    check(run(printer, "M862.1", P=0.4) == "", "the tool in the head")
+    check("Tool 1: 0.40 mm, high flow" == run(printer, "M862.1", Q=""),
+          "M862.1 Q")
+    # The tool of a file is a tool of the printer through the mapping
+    changer.mapping.table = {0: 1}
+    check(run(printer, "M862.1", T=0, P=0.4, F=1) == "", "a mapped tool")
+    changer.mapping.table = {}
+    # A tool with stale offsets: a warning, an error, or nothing
+    run(printer, "SET_NOZZLE", TOOL=1)
+    out = run(printer, "M862.1", T=1, P=0.4, F=1)
+    check(out.startswith("Warning: Tool 1: its nozzle was changed since"),
+          "stale offsets: '%s'" % (out,))
+    printer, nozzles, changer = make({'stale_offsets': 'error',
+                                      'check': 'warn'})
+    out = run(printer, "M862.1", T=2, P=0.6)
+    check(out.startswith("Warning: The file was sliced for a nozzle of"
+                         " 0.60 mm for tool 2"), "check: warn: '%s'" % (out,))
+    run(printer, "SET_NOZZLE", TOOL=2)
+    fails(printer, "M862.1", "its nozzle was changed", T=2, P=0.4)
+    printer, nozzles, changer = make({'stale_offsets': 'off',
+                                      'check': 'off'})
+    run(printer, "SET_NOZZLE", TOOL=2)
+    check(run(printer, "M862.1", T=2, P=0.6, F=1, A=1) == "",
+          "both checks off")
+
+# The part of [indx_tool_offset] that turns measurements into offsets
+class FakeOffset:
+    _apply = indx_tool_offset.IndxToolOffset._apply
+    _stale_tools = indx_tool_offset.IndxToolOffset._stale_tools
+    def __init__(self, printer):
+        self.printer = printer
+        self.changer = printer.objects['indx_toolchanger']
+        self.gcode = printer.objects['gcode']
+        self.name = "indx_tool_offset"
+        self.sensor_position = (256., 9.)
+        self.sensor_position_update = 0.05
+
+def near(a, b):
+    return max([abs(x - y) for x, y in zip(a, b)]) < 1e-9
+
+def test_reference():
+    printer, nozzles, changer = make()
+    offset = FakeOffset(printer)
+    previous = [(0.01 * t, -0.01 * t, 0.1 * t) for t in range(8)]
+    for tool, value in enumerate(previous):
+        changer.offsets[tool] = value
+    # Tool 3 has a new nozzle, 0.2 and -0.1 from where the old one was
+    # and 0.05 longer; today everything reads 0.04 and -0.03 off
+    state = {'tools': [0, 3], 'previous': list(previous),
+             'measure_xy': True, 'reference': 0}
+    results = {0: (0.04, -0.03, 0.), 3: (0.03 + 0.2 + 0.04, -0.03 - 0.1 - 0.03,
+                                         0.3 + 0.05)}
+    # (a tool has no offsets while it is measured)
+    for tool in state['tools']:
+        changer.set_tool_offset(tool, (0., 0., 0.), save=False)
+    offset._apply(results, state)
+    check(near(changer.offsets[3], (0.23, -0.13, 0.35)),
+          "tool 3 against tool 0: %s" % (changer.offsets[3],))
+    check(changer.offsets[0] == previous[0]
+          and all([changer.offsets[t] == previous[t]
+                   for t in (1, 2, 4, 5, 6, 7)])
+          and offset.sensor_position == (256., 9.) and list(changer.saved) == [3],
+          "the reference, the other tools and the sensor are as they were")
+    # Z alone, against another reference
+    for tool, value in enumerate(previous):
+        changer.offsets[tool] = value
+    state = {'tools': [2, 5], 'previous': list(previous),
+             'measure_xy': False, 'reference': 2}
+    for tool in state['tools']:
+        changer.set_tool_offset(tool, previous[tool][:2] + (0.,), save=False)
+    offset._apply({2: (None, None, 0.), 5: (None, None, 0.4)}, state)
+    check(near(changer.offsets[5], (0.05, -0.05, 0.2 + 0.4))
+          and changer.offsets[2] == previous[2],
+          "Z of tool 5 against tool 2: %s, %s" % (changer.offsets[5],
+                                                  changer.offsets[2]))
+    # Without a reference nothing has changed: what all tools have in
+    # common is put down to the sensor
+    for tool, value in enumerate(previous):
+        changer.offsets[tool] = value
+    state = {'tools': [0, 1], 'previous': list(previous),
+             'measure_xy': True, 'reference': None}
+    offset._apply({0: (0.2, 0., 0.), 1: (0.4, 0., 0.1)}, state)
+    check(near(changer.offsets[0], (-0.1, 0., 0.))
+          and near(changer.offsets[1], (0.1, 0., 0.1))
+          and near(offset.sensor_position, (255.7, 9.)),
+          "without a reference: %s %s %s" % (
+              changer.offsets[0], changer.offsets[1], offset.sensor_position))
+
+def test_stale_tools():
+    printer, nozzles, changer = make()
+    offset = FakeOffset(printer)
+    gcmd = FakeGcmd("INDX_TOOL_OFFSET_CALIBRATE")
+    check(offset._stale_tools(gcmd, list(range(8)), None) == ([], None),
+          "nothing is stale")
+    run(printer, "SET_NOZZLE", TOOL=3)
+    run(printer, "SET_NOZZLE", TOOL=6)
+    check(offset._stale_tools(gcmd, list(range(8)), None) == ([3, 6], 0),
+          "two stale tools, against the first that is not")
+    check(offset._stale_tools(gcmd, [1, 3], None) == ([3], 0),
+          "of the tools that are named")
+    check(offset._stale_tools(gcmd, list(range(8)), 5) == ([3, 6], 5),
+          "a reference that is named")
+    try:
+        offset._stale_tools(gcmd, list(range(8)), 6)
+    except CommandError as e:
+        check("can not be the reference" in str(e), str(e))
+    else:
+        check(False, "a stale reference was taken")
+    # The first tool that is not stale and has a dock
+    run(printer, "SET_NOZZLE", TOOL=0)
+    changer.docks[1] = None
+    check(offset._stale_tools(gcmd, list(range(8)), None) == ([0, 3, 6], 2),
+          "the reference is the first tool that can be one")
+    # All stale: all are measured, as without the option
+    for tool in range(8):
+        run(printer, "SET_NOZZLE", TOOL=tool)
+    check(offset._stale_tools(gcmd, list(range(8)), None)
+          == (list(range(8)), None), "all tools are stale")
+    del printer.objects['indx_nozzles']
+    try:
+        offset._stale_tools(gcmd, [0], None)
+    except CommandError as e:
+        check("needs [indx_nozzles]" in str(e), str(e))
+    else:
+        check(False, "STALE=1 without [indx_nozzles]")
+
+if __name__ == "__main__":
+    for test in (test_defaults, test_set_nozzle, test_stale, test_file_check,
+                 test_reference, test_stale_tools):
+        test()
+        print("ok   %s" % (test.__name__,))
+    print("PASSED")
