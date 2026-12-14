@@ -87,6 +87,9 @@ echo "=== tool mapping unit test"
 echo "=== TCA6408A pins unit test"
 "$PYTHON" "$TEST_DIR/tca6408a_pins_test.py"
 
+echo "=== pressure advance estimator unit test"
+"$PYTHON" "$TEST_DIR/pa_estimator_test.py"
+
 echo "=== bed mesh pause unit test"
 "$PYTHON" "$TEST_DIR/bed_mesh_pause_test.py"
 

@@ -154,6 +154,13 @@ PRINT_GAP = 0.6
 # Up to this far over the bare bed it is the first layer of a print (a
 # later layer gets to bare bed too, at the edge of what is below it)
 FIRST_LAYER_MAX = 0.35
+# The pressure in a nozzle (for a test that turns it on:
+# set_nozzle_pressure) follows the feedrate of the extruder as a first
+# order low pass, and the load cell sees it - which is what a pressure
+# advance calibration measures.  So many updates of it are remembered
+# (about a millisecond each), for a load cell sample that is made a
+# little after its time.
+PRESSURE_HISTORY = 1000
 # Travel of the lock: open at zero
 LOCK_RANGE = 12.
 LOCK_SLACK = 0.5
@@ -219,6 +226,15 @@ class MachineSim:
         # waste bin and what went somewhere else (mm of filament)
         self.filaments = {}
         self.filament_time = None
+        # The pressure in the nozzle of the head (see PRESSURE_HISTORY):
+        # its time constant (None: there is none), what the load cell
+        # sees of it (counts per mm/s of filament), the pressure itself
+        # (as the feedrate that it would settle at), and what it was
+        self.pressure_tau = None
+        self.pressure_counts = 0.
+        self.pressure = 0.
+        self.pressure_time = None
+        self.pressure_history = []
         self.bin_fill = self.spilled = 0.
         # What was printed: how high it is by now over each millimeter
         # of the bed, and by nozzle how much filament went into it, the
@@ -315,6 +331,52 @@ class MachineSim:
                 self.first_layer[nozzle] = [height, height]
             else:
                 span[0], span[1] = min(span[0], height), max(span[1], height)
+    # A nozzle whose pressure follows the extruder with a delay of tau
+    # seconds (None: no pressure), which the load cell sees with
+    # counts_per_feedrate counts for every mm/s of filament
+    def set_nozzle_pressure(self, tau, counts_per_feedrate=0.):
+        with self.lock:
+            self.pressure_tau = tau
+            self.pressure_counts = counts_per_feedrate
+            self.pressure = 0.
+            self.pressure_time = None
+            self.pressure_history = []
+    def _update_pressure(self, delta_e, pushing):
+        now = time.monotonic()
+        last, self.pressure_time = self.pressure_time, now
+        tau = self.pressure_tau
+        if tau is None or last is None or now <= last:
+            return
+        dt = now - last
+        # Only hot filament that the motor has hold of builds pressure
+        feedrate = 0.
+        filament = self.filaments.get(self.head_nozzle)
+        if (pushing and filament is not None and not filament.retracted
+            and self.head_sim.temp >= filament.melt_temp):
+            feedrate = delta_e / dt
+        self.pressure += (feedrate - self.pressure) * dt / (tau + dt)
+        history = self.pressure_history
+        history.append((now, self.pressure))
+        if len(history) > 2 * PRESSURE_HISTORY:
+            self.pressure_history = history[-PRESSURE_HISTORY:]
+    # What the load cell saw of that pressure at a time (for
+    # head_sim.force_at_func, which is another thread: the history is
+    # only ever appended to, or replaced)
+    def pressure_force(self, when):
+        history = self.pressure_history
+        if self.pressure_tau is None or not history:
+            return 0.
+        i = len(history) - 1
+        while i > 0 and history[i][0] > when:
+            i -= 1
+        before = history[i]
+        if i + 1 >= len(history) or before[0] > when:
+            return self.pressure_counts * before[1]
+        after = history[i + 1]
+        span = after[0] - before[0]
+        part = (when - before[0]) / span if span > 0. else 0.
+        return self.pressure_counts * (
+            before[1] + (after[1] - before[1]) * part)
     # The extruder motor moved filament (not the lock), and time passed
     def _update_filament(self, delta_e):
         now = time.monotonic()
@@ -719,6 +781,7 @@ class MachineSim:
         # The extruder motor
         if not (in_dock and depth <= LOCK_ZONE):
             self._update_filament(delta_e)
+        self._update_pressure(delta_e, not (in_dock and depth <= LOCK_ZONE))
         if in_dock and depth <= LOCK_ZONE:
             self.lock_pos = max(0., min(LOCK_RANGE, self.lock_pos + delta_e))
         elif self.head_nozzle is not None and self.tight_need:

@@ -179,6 +179,7 @@ class IndxNozzleCleaner:
             desc=self.cmd_SET_INDX_CLEANER_ACCEL_help)
         # The max_accel of the printer configuration
         self.config_accel = None
+        self.purge_position_callback = None
         self.printer.register_event_handler("klippy:connect",
                                             self._handle_connect)
         for cmd in ["INDX_CLEAN_NOZZLE", "INDX_CLEAN_TOOLS"]:
@@ -233,7 +234,6 @@ class IndxNozzleCleaner:
         # As in Prusa's firmware: X, Y - relative to the origin of the
         # cleaner, E - relative, F - mm/s, L - slower for a flexible
         # filament, A - do not wait for the move
-        toolhead = self._toolhead()
         params = gcmd.get_command_parameters()
         x = gcmd.get_float('X', None)
         y = gcmd.get_float('Y', None)
@@ -243,6 +243,16 @@ class IndxNozzleCleaner:
             filament = self._filament_params(self.changer.tool)
             if filament is not None and filament['is_flexible']:
                 speed *= self.flexible_speed_factor
+        self.move(x, y, e, speed, wait='A' not in params)
+    # The move of G750, also for other modules: x and y from the origin
+    # of the cleaner, e relative, speed in mm/s.  purge_current: with
+    # the current of a purge for an extrusion (which is then waited
+    # for, whatever wait says).
+    def move(self, x=None, y=None, e=None, speed=None, wait=True,
+             purge_current=True):
+        toolhead = self._toolhead()
+        if speed is None:
+            speed = self.speed
         if x is not None or y is not None:
             self._check_homed()
         pos = list(toolhead.get_position())
@@ -253,7 +263,8 @@ class IndxNozzleCleaner:
         extruded = 0.
         if e is not None:
             newpos[3] += e
-            currents = self._extruder_currents()
+            if purge_current:
+                currents = self._extruder_currents()
             self.changer.prepare_e_move(e)
             if self.changer.finish_lock:
                 # The first extrusion after a pick tightens the lock
@@ -271,7 +282,7 @@ class IndxNozzleCleaner:
             self.changer.note_extruded(extruded)
             if e is not None:
                 self.changer.note_e_move(e)
-            if 'A' not in params or currents:
+            if wait or currents:
                 toolhead.wait_moves()
         finally:
             if currents:
@@ -334,7 +345,10 @@ class IndxNozzleCleaner:
         number = gcmd.get_int('S', 0)
         if number not in G12_SEQUENCES:
             raise gcmd.error("G12 S%d: unknown sequence" % (number,))
-        self.run_sequence(G12_SEQUENCES[number])
+        name = G12_SEQUENCES[number]
+        self.run_sequence(name)
+        if name == 'eject_blob':
+            self._at_purge_position()
     cmd_INDX_CLEAN_NOZZLE_help = "Run a sequence of the nozzle cleaner"
     def cmd_INDX_CLEAN_NOZZLE(self, gcmd):
         if gcmd.get_int('FOR_PROBING', 0, minval=0, maxval=1):
@@ -349,6 +363,16 @@ class IndxNozzleCleaner:
             raise gcmd.error("Unknown sequence '%s' (there are: %s)"
                              % (name, ", ".join(sorted(self.sequences))))
         self.run_sequence(name)
+    # A tool is at the purge position with its blob shaken off, about
+    # to purge (a tool change of a print, or before a measurement): the
+    # place and the time for what needs a nozzle that extrudes into the
+    # bin (indx_pressure_advance.py).  The nozzle has to be there again
+    # afterwards.
+    def set_purge_position_callback(self, callback):
+        self.purge_position_callback = callback
+    def _at_purge_position(self):
+        if self.purge_position_callback is not None:
+            self.purge_position_callback()
     # Things that are made of sequences
     def _heaters(self):
         return self.printer.lookup_object('heaters')
@@ -446,6 +470,7 @@ class IndxNozzleCleaner:
             wipe = probing = self.probing_temp_limit
         self._approach()
         self.run_sequence('eject_blob')
+        self._at_purge_position()
         self._set_temp(cleaning)
         self._wait_temp(cleaning)
         self.run_sequence('purge_clean')

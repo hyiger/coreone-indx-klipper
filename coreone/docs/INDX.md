@@ -38,7 +38,8 @@ All of it runs in simulation. "On the printer" is the first printer, as of 2026-
 | Temperature compensation | `[indx_hotend_model]`: corrects the head's nozzle reading for extrusion, fan and heating — see [Hotend temperature model](#hotend-temperature-model) | no |
 | Thermal runaway check | The same section: a model of the nozzle, fed with the energy the head reports, stops a heater whose reading cannot be right | no |
 | Screen | The tool in the head, the tools and their filaments, tool changes, dock calibration and errors on the printer's screen and in its menu — see [Screen](#screen) | the status screen and the knob; of the menu little |
-| Accelerometer | `[indx_accelerometer]`: the accelerometer of the head, for `[resonance_tester]` and the `ACCELEROMETER_*` commands — see [Accelerometer](#accelerometer) | no |
+| Accelerometer | `[indx_accelerometer]`: the accelerometer of the head, for `[resonance_tester]` and the `ACCELEROMETER_*` commands — see [Accelerometer](#accelerometer) | yes: the input shaper of the first printer was measured with it |
+| Pressure advance calibration | `[indx_pressure_advance]`: the pressure advance of a tool, measured with the load cell while it extrudes into the waste bin (`M574`, `M573`, `INDX_PA_CALIBRATE`) — see [Pressure advance calibration](#pressure-advance-calibration) | the measurement; not yet in a print |
 | Heater self-test | `[indx_heater_selftest]`: `INDX_HEATER_SELFTEST` heats the nozzle and the bed and says whether they behave — see [Heater self-test](#heater-self-test) | no |
 | Telemetry | Bus statistics and tool change times in the status, and a collector with a Grafana dashboard that runs next to Klipper — see [Telemetry](#telemetry) | no |
 | Fans and lights of the printer | `[stock_extension]`: the cooling fans of the chamber, the filtration fan, the white lights and the RGBW strip as pins of other sections, on an extension board with its stock firmware — see [Head power](#head-power) | yes |
@@ -1838,7 +1839,8 @@ something else. There are two things for that:
 | `M600`, `M601` | `PAUSE` |
 | `M201 X<a> Y<a>` | A limit of the acceleration (the lower of the two) |
 | `M204 S<a>` (or `P` and `T`) | The acceleration, up to that limit and **up to the `max_accel` of the printer configuration**. Klipper's own `M204` sets whatever it is given |
-| `M862.1`–`M862.6`, `M573`, `M574`, `M569`, `M591`, `M141`, `M191`, `M142`, `M870`, `M75`–`M77`, `M17`, `M900`, `M203`, `M205`, `M302`, `M486` | Nothing (`printer.indx_gcode.ignored` counts them) |
+| `M573`, `M574` | Nothing, unless the configuration has `[indx_pressure_advance]`: see [Pressure advance calibration](#pressure-advance-calibration) |
+| `M862.1`–`M862.6`, `M569`, `M591`, `M141`, `M191`, `M142`, `M870`, `M75`–`M77`, `M17`, `M900`, `M203`, `M205`, `M302`, `M486` | Nothing (`printer.indx_gcode.ignored` counts them) |
 
 A command that another section of the configuration already has is left to it; `M84`, `M18`,
 `M190`, `M106` and `M107` are wrapped, and do what they did before for anything but the cases
@@ -2129,6 +2131,112 @@ The text screen is laid out by the printer configuration (`[display_data]`); the
   menu therefore change their text, not their number: `Park tool` with an empty head does nothing,
   `Not calibrating` and `Nothing to save` neither.
 - Long filament names are cut in the row of tools (`PETG-CF` does not fit).
+
+## Pressure advance calibration
+
+> On the first printer (2026-12-13, PLA at 215 °C, between 0.5 and 5 mm/s of filament): the
+> force on the nozzle changes by 1.2 to 2.8 kg between the two flows, the lag of the force
+> falls in a line with the pressure advance, and the result is there in under a minute a tool.
+> Tool 0 three times over: 0.025, 0.025, 0.026. Four tools from recordings of the same
+> pattern: 0.028, 0.030, 0.032 and - a filament that takes twice the force - 0.046, where the
+> slicer profile has 0.027 for all of them. **Not run yet: a print that asks for it (`M574`)
+> and uses it (`M573 R`).**
+
+The pressure in a nozzle follows the extruder with a delay, and pressure advance makes the
+extruder lead by a time: the right value is the one with which the force on the nozzle changes
+exactly when the flow is commanded to. `[indx_pressure_advance]` measures that with the load
+cell of the head. The method, its numbers and its two commands are those of
+`src/feature/pressure_advance_calibration` of the firmware fork
+[hyiger/Prusa-Firmware-Buddy](https://github.com/hyiger/Prusa-Firmware-Buddy) (`M573` and
+`M574` there; Prusa's slicer profiles send both, and no firmware of Prusa's whose source is
+published knows them).
+
+```ini
+[indx_pressure_advance]
+#calibrate_in_print: True   # M574 of a print is followed, and M573 R uses the result
+#cleaner_y: 77              # where on the lane of the cleaner the nozzle hangs free
+#                           # (Y of a G750 move; the purge position is at 87)
+#wiggle: 0.4                # the head goes back and forth by this much meanwhile
+#lane_speed: 50
+#prime_length: 5            # pushed through before the measurement (mm of filament)
+#extruder_accel: 600        # of the extruder, between the two feedrates
+#min_force_step: 10         # the force has to change by this much (g)
+#load_cell_delay: 0.0017    # how old a sample of the load cell is by its time (s)
+#load_cell: load_cell_probe
+```
+
+It needs `[indx_nozzle_cleaner]`, a load cell that is calibrated (`counts_per_gram`), and an
+extruder that is allowed the pattern: `max_extrude_cross_section: 50` in `[extruder]` (the
+command says what it needs if that is too little).
+
+### How it works
+
+- The tool in the head goes to the purge position of the cleaner and from there along the lane
+  of the cleaner to `cleaner_y`, out of the silicone V-groove: nothing may touch the nozzle.
+- It extrudes a pattern: a slow lead-in, then four times a fast and a slow leg (a tenth of the
+  fast feedrate unless told otherwise), each long enough for the pressure to settle and for a
+  plateau of 80 ms to average the force in. The head moves 0.4 mm back and forth meanwhile,
+  because pressure advance only applies to a move of the head; each leg gets the acceleration
+  of the head that makes the extruder accelerate at `extruder_accel`.
+- For every change of the flow the lag is the time between the commanded change (from where
+  the motor was in the plateaus before and after, less its lead) and the change of the force
+  (from the force integrated between the two plateaus, whatever the shape of the change). The
+  lag of a pattern is the mean of the changes up and the changes down.
+- The first pattern is extruded without pressure advance, the second with that lag as the
+  pressure advance, the others where a line through the lags so far crosses zero - which, after
+  four patterns, is the result. The pressure advance that was set before is back afterwards.
+
+A nozzle needs the less pressure advance the faster the filament flows: the result suits
+prints that go about as fast as the calibration did (1 to 8 mm/s of filament).
+
+### Commands
+
+- `INDX_PA_CALIBRATE TEMP=<°C> FEEDRATE=<mm/s of filament> [SLOW_FEEDRATE=<mm/s>] [CYCLES=<n>]
+  [STEPS=<n>] [Y=<mm>] [CURVES=1] [FIRST=<s> LAST=<s>]` — calibrate the tool in the head now:
+  into the cleaner, the measurement, a purge and a wipe, and out again. `CURVES=1` reports how
+  the force follows the flow with every value tried (thousandths of the way from the force
+  before a change to the settled one, a point every 10 ms); `FIRST` and `LAST` try `STEPS`
+  values spread evenly between the two in the place of the search.
+- `M574 [S<tool>] T<°C> F<mm/s of filament> [L<mm/s>] [C<n>] [N<n>] [Y<mm>] [D] [P<s> Q<s>]
+  [I]` — ask for the calibration of a tool of a print (`S`: through the tool mapping). It is
+  made the next time that tool is in the cleaner with its blob shaken off, about to purge
+  (`G12 S30` of a tool change, or before the tool is measured). `I`: now, as
+  `INDX_PA_CALIBRATE`. `V` is taken and means nothing, as in the firmware. Unlike in a move,
+  `F` is in mm/s.
+- `M573 R` — set the pressure advance to the calibrated one of the tool in the head, if it has
+  one from this print: a slicer puts it after the `M572` of a filament. `M573 S0` / `S1` turns
+  the calibration in a print off and on until the next restart; `M573` alone reports.
+- `printer.indx_pressure_advance` has `enabled`, `running`, `results`, `failures` and
+  `requested` by tool, and `last` with the lags of the last calibration.
+
+A calibration that has no result says why ("force does not follow the flow", "measurements
+disagree", "out of range", ...) and is no error: a print goes on with the pressure advance of
+its slicer. The results are forgotten when a file is loaded for a print.
+
+### Where it differs from the firmware
+
+- **The lag may fall faster with the pressure advance: up to 2 s per s, where the firmware has
+  1.5.** On the first printer it falls by 1.4 to 1.6 around the result, and with 1.5 one
+  calibration in three took its own measurements for implausible, tried a value far off and
+  ended with "measurements disagree". Why the lag falls faster than the one-for-one of a
+  nozzle that is a plain delay is not known; the changes to the slow flow do it (1.6), not
+  those to the fast one (1.1).
+- The samples of a pattern are evaluated when it is over, not as they come.
+- `M573 S` lasts until a restart (`calibrate_in_print` is what stays); the firmware stores it.
+- Nothing is shown on the printer's screen, and nothing counts what went into the waste bin.
+- The stall detection of the extruder that the firmware turns off for the pattern is not
+  there to turn off.
+
+### What to keep in mind
+
+- **The flow matters.** `F` of Prusa's profile is the flow of an outer perimeter. A print
+  whose infill flows twice as fast gets a pressure advance that is too high for that.
+- The load cell reads 20 g of noise a sample with the extruder motor on. A filament or a
+  nozzle that changes the force by less than `min_force_step` gets no result.
+- A calibration extrudes 30 to 60 mm of filament into the bin, as a strand.
+- The time of a load cell sample comes from the clock of the head, which Klipper follows; an
+  offset between the two would shift every result by as much. The firmware's
+  `load_cell_delay` is taken as it is, and nothing has been measured against a printed test.
 
 ## Accelerometer
 

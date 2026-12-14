@@ -49,11 +49,12 @@ BED_CONFIG = (("[heater_generic test_bed]\n", "[heater_bed]\n"),
               ("bed_heater: test_bed\n", "bed_heater: heater_bed\n"),
               ("max_power: 0.8\nmin_temp: 0\nmax_temp: 100\n",
                "max_power: 0.8\nmin_temp: 0\nmax_temp: 120\n"))
-# A purge is a lot of filament on a short way, and the file names its
+# A purge is a lot of filament on a short way (run_filament_test.py
+# has max_extrude_cross_section for that), and the file names its
 # objects and has arcs (G2, G3: "arc fitting" of the print profile)
 OLD_EXTRUDER = "min_extrude_temp: %.0f\n" % (MELT_TEMP,)
-NEW_EXTRUDER = (OLD_EXTRUDER + "max_extrude_cross_section: 50\n"
-                "max_extrude_only_distance: 100\n\n[exclude_object]\n\n"
+NEW_EXTRUDER = (OLD_EXTRUDER
+                + "max_extrude_only_distance: 100\n\n[exclude_object]\n\n"
                 "[gcode_arcs]\nresolution: 0.1\n")
 
 def build_config(cfg):
