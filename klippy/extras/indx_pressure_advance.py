@@ -165,7 +165,6 @@ class IndxPressureAdvance:
         self.failures = [None] * tool_count
         self.last = None
         self.running = False
-        self.samples = None
         printer.register_event_handler("klippy:connect",
                                        self._handle_connect)
         # (a print starts without the results of the one before)
@@ -229,13 +228,6 @@ class IndxPressureAdvance:
                 pressure_advance, stepper.pressure_advance_smooth_time)
         return True
 
-    # The samples of the load cell, from where they come in
-    def _on_samples(self, msg):
-        if self.samples is None:
-            return False
-        for row in msg['data']:
-            self.samples.append((row[0], row[2]))
-        return True
     # Extrude the pattern with a pressure advance and evaluate how the
     # force responds.  The head goes back and forth around center_y (of
     # the cleaner) meanwhile.
@@ -252,8 +244,17 @@ class IndxPressureAdvance:
                                      "the load cell is not calibrated")
         mcu = self.load_cell.sensor.get_mcu()
         fileoutput = mcu.is_fileoutput()
-        self.samples = samples = []
-        self.load_cell.add_client(self._on_samples)
+        # The samples of the load cell, from where they come in (the
+        # load cell drops a client that answers False)
+        samples = []
+        collecting = [True]
+        def on_samples(msg):
+            if not collecting[0]:
+                return False
+            for row in msg['data']:
+                samples.append((row[0], row[2]))
+            return True
+        self.load_cell.add_client(on_samples)
         max_accel = toolhead.get_max_velocity()[1]
         try:
             # The analyzer needs to see the extruder at rest first.  And
@@ -269,7 +270,10 @@ class IndxPressureAdvance:
                 self.reactor.pause(now + .02)
             start_time = toolhead.get_last_move_time()
             e_start = stepper.find_past_position(start_time)
-            y = center_y
+            # (where the nozzle is on the lane: a pattern ends half
+            # a wiggle from the middle)
+            y = (toolhead.get_position()[1]
+                 + self.changer.applied_offset[1] - cleaner.get_origin()[1])
             for leg in range(pattern.leg_count()):
                 length = pattern.leg_length(leg)
                 next_y = center_y + (.5 * self.wiggle if y < center_y
@@ -298,7 +302,7 @@ class IndxPressureAdvance:
                     break
                 self.reactor.pause(now + .02)
         finally:
-            self.samples = None
+            collecting[0] = False
             toolhead.set_max_velocities(None, max_accel, None, None)
         curve = pa_estimator.ResponseCurve()
         analyzer = pa_estimator.StepResponseAnalyzer(
