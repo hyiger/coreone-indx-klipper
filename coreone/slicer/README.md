@@ -117,7 +117,12 @@ They are Prusa's, step for step, with these differences:
   reached with Prusa's firmware on the extension board as well (`[stock_tool_offset_sensor]`).
   It takes about five minutes for two tools, with nozzles that are cleaned and cooled to the
   probing temperature first, which is why the start g-code does not do it for every print.
-  (The comment in `klipper_start.gcode` still says that the sensor can not be reached.)
+- **The nozzle that probes the mesh is cleaned first** (`INDX_CLEAN_NOZZLE FOR_PROBING=1`):
+  purged, wiped on the brush while what is on it is soft, and cooled to the temperature that
+  its filament is probed at in `[filaments]` - 150 °C for PLA, where Prusa's `M109 R{probe_temp}`
+  has 170. In Prusa's start that cleaning is a part of `G427`; without it the nozzle left a dot
+  of filament at every point of the mesh on the first printer (lighter ones once the filament
+  was pulled back before the mesh, but dots). It takes about two minutes and one purge.
 - **The mesh** is one `BED_MESH_CALIBRATE` over the part of the bed that the first layer is on
   (four to seven points each way), where the firmware has four `G29`.
 - **The lock of a tool that was picked** is tightened with `INDX_FINISH_LOCK`, where Prusa's
