@@ -69,10 +69,11 @@ G1 F10000
 
 ; Ask for the pressure advance of every tool of the print to be measured
 ; with the load cell, at the temperature of its filament and the flow of
-; an outer perimeter (as Prusa's profile does).  [indx_pressure_advance]
-; makes the measurement when the tool is in the cleaner for the first
-; time, and M573 R after the M572 of a filament puts the result to use.
-; Without that section the lines do nothing.
+; an outer perimeter (as Prusa's profile does).  The section
+; indx_pressure_advance of the printer configuration makes the
+; measurement when the tool is in the cleaner for the first time, and
+; M573 R after the M572 of a filament puts the result to use.  Without
+; that section the lines do nothing.
 {local perimeter_flow_rate = 1.0 * (external_perimeter_speed > 0 ? external_perimeter_speed : (perimeter_speed > 0 ? perimeter_speed : 100)) * (layer_height * (external_perimeter_extrusion_width - layer_height) + 3.14159 * (layer_height/2) * (layer_height/2))}
 {if (is_extruder_used[0] and filament_type[0] != "FLEX")}M574 S0 V35 T{temperature[0]} F{ (filament_max_volumetric_speed[0] > 0 ? min(perimeter_flow_rate, filament_max_volumetric_speed[0]) : perimeter_flow_rate ) / (3.14159 / 4 * filament_diameter[0] * filament_diameter[0]) }{endif}
 {if (is_extruder_used[1] and filament_type[1] != "FLEX")}M574 S1 V35 T{temperature[1]} F{ (filament_max_volumetric_speed[1] > 0 ? min(perimeter_flow_rate, filament_max_volumetric_speed[1]) : perimeter_flow_rate ) / (3.14159 / 4 * filament_diameter[1] * filament_diameter[1]) }{endif}
