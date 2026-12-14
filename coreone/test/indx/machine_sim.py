@@ -204,6 +204,7 @@ class MachineSim:
             mem[DOCK_Y2 + i] = self._to_steps2(y - DOCK_STOP_DEPTH)
         self.blocked_lost = None
         self.cleaner_sides = None
+        self.bin_shift = (0., 0.)
         self.fixed_phase = False
         self.coil_seen = None
         # What the nozzle cleaner saw: filament that went into the bin
@@ -411,7 +412,9 @@ class MachineSim:
                 x, y, height = self.nozzle_position()
                 cell = (int(math.floor(x)), int(math.floor(y)))
                 top = self.print_top.get(cell, 0.)
-                if x > BIN_WALL_X and BIN_PURGE_Y[0] <= y <= BIN_PURGE_Y[1]:
+                bin_x, bin_y = x - self.bin_shift[0], y - self.bin_shift[1]
+                if (bin_x > BIN_WALL_X
+                    and BIN_PURGE_Y[0] <= bin_y <= BIN_PURGE_Y[1]):
                     self.bin_fill += out
                 elif height - top > PRINT_GAP:
                     self.spilled += out
@@ -497,11 +500,23 @@ class MachineSim:
             return 0.
         x, y = nozzle[:2]
         push = 0.
-        for x0, x1, y0, y1 in BIN_WALLS:
+        for x0, x1, y0, y1 in self.bin_walls():
             dx = max(x0 - x, 0., x - x1)
             dy = max(y0 - y, 0., y - y1)
             push = max(push, BIN_NOZZLE_RADIUS - math.hypot(dx, dy))
         return push
+    # The walls of the bin where this machine has them: a cleaner is
+    # not mounted to the tenth of a millimetre (set_bin_shift, which
+    # moves the whole of it: the brush and where a purge lands too)
+    def bin_walls(self):
+        dx, dy = self.bin_shift
+        return [(x0 + dx, x1 + dx, y0 + dy, y1 + dy)
+                for x0, x1, y0, y1 in BIN_WALLS]
+    def set_bin_shift(self, dx, dy):
+        with self.lock:
+            self.bin_shift = (dx, dy)
+            self.cleaner_sides = None
+            self._update_blocks()
     def wall_force(self, nozzle):
         push = self.wall_push(nozzle)
         self.max_wall_push = max(self.max_wall_push, push)
@@ -691,7 +706,7 @@ class MachineSim:
         if self.bin_stops and self.head_nozzle is not None:
             ox, oy, oz = self.nozzle_offsets[self.head_nozzle]
             grow = BIN_NOZZLE_RADIUS - BIN_STOP_PUSH
-            for x0, x1, y0, y1 in BIN_WALLS:
+            for x0, x1, y0, y1 in self.bin_walls():
                 blocks.append((x0 - grow - ox, x1 + grow - ox,
                                y0 - grow - oy, y1 + grow - oy))
         mem[BLOCK_COUNT] = 0
@@ -714,7 +729,8 @@ class MachineSim:
         if nozzle is None:
             self.cleaner_sides = None
             return
-        x, y = nozzle[:2]
+        # (where the nozzle is from where the cleaner is meant to be)
+        x, y = nozzle[0] - self.bin_shift[0], nozzle[1] - self.bin_shift[1]
         # Which side of the wall and of the brush the nozzle is on (a
         # nozzle that is right on one of them has not changed sides)
         last = self.cleaner_sides
