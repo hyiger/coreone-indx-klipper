@@ -1789,8 +1789,7 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   millimetre long or short, inside the limit of the spread. A probe is now moved along the
   line only, a point that would leave the travel of the machine is kept on the line too, and
   the comparison goes by the distance along it. New `tool_offset_line_test.py`. — 2026-12-12
-- **INDX: the nozzle cleaner is found with the load cell (host-side, no reflash; ⚠ SIMULATED
-  ONLY).** The sequences of the cleaner went to where a cleaner is meant to be, with an
+- **INDX: the nozzle cleaner is found with the load cell (host-side, no reflash).** The sequences of the cleaner went to where a cleaner is meant to be, with an
   `origin_offset` for a printer to set by hand; Prusa's firmware finds the cleaner
   (`indx_nozzle_cleaner_calibration.cpp`), and owners report that it is what keeps blobs out
   of prints. New `INDX_CLEANER_CALIBRATE`: the wall of the bin is touched from both sides
@@ -1800,7 +1799,9 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   comes out wider than 2.1 mm or narrower than 1.0, a hot nozzle and touches that disagree
   are refused, with the nozzle left clear of the bin. `run_touch_test.py`,
   `test_cleaner_calibration` (new); the simulated cleaner can be mounted off its place
-  (`machine_sim.set_bin_shift`). The firmware's wizard around it is not ported. — 2026-12-13
+  (`machine_sim.set_bin_shift`). The firmware's wizard around it is not ported. Run on the
+  first printer on 2026-12-14: 0.51 mm in X and 0.56 mm in Y at the first try, the touches
+  within 0.005 mm; the refusals on the simulated machine only. — 2026-12-13
 - **Prusa's GPIO "hackerboard": its pins as digital outputs (host-side, no reflash).**
   `klippy/extras/tca6408a.py` wrote the eight pins of a TCA6408A once, at the start, for the
   fan switches of the xBuddy extension. A section with a name is a pin chip now
@@ -1871,7 +1872,9 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   and the temperature that `[filaments]` has for probing (150 °C for PLA). About two minutes
   and one purge a print. `print_two_tools.gcode` sliced again (it has the `M574` lines of
   the profile as well now); `run_print_test.py` counts the purge, and runs without the
-  pressure advance calibration of a print. ⚠ Not printed with on the printer yet. — 2026-12-13
+  pressure advance calibration of a print. Printed with on the first printer on 2026-12-14
+  (eight tools, 97 changes, 38.7 min from start to end): one purge and one wipe before the
+  mesh. — 2026-12-13
 - **INDX slicer profile: the bed ends at least 100 mm below the nozzle.** After the first low
   print with two tools on the printer (2026-12-12) the bed was 50 mm below the print's top, as
   the end g-code had it, and the sheet did not come out under the docks. The end g-code now
