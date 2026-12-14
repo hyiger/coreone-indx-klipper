@@ -855,6 +855,41 @@ class Tests:
               " cleaner's exit put the nozzle %.2fmm into a wall"
               % (machine.max_wall_push,))
         self.check_clean()
+        # ... and from over a print, where the way of the last tool is
+        # around the corner too: the nozzle is up and its filament back
+        # before anything moves sideways
+        api.gcode_ok("G1 X100 Y100 Z0.4 F18000")
+        api.gcode_ok("M400")
+        start = self.settled(machine.position)
+        z0, e0 = self.z_position(), self.e_position()
+        low, done = [], []
+        def watch():
+            while not done:
+                x, y = machine.position()
+                z = machine.z_position() - self.z_origin
+                e = machine.e_position()
+                if (max(abs(x - start[0]), abs(y - start[1])) > 1.
+                    and (z < z0 + 2. - 0.05 or e > e0 - 8. + 0.05)):
+                    low.append((x, y, z, e))
+                time.sleep(0.005)
+        thread = threading.Thread(target=watch)
+        thread.start()
+        try:
+            api.gcode_ok("G27 W3 Z2 P2 R8 V20", 60.)
+            api.gcode_ok("M400")
+        finally:
+            done.append(True)
+            thread.join()
+        check(not low, "G27 of the last tool from over the bed moved"
+              " sideways before the nozzle was up and the filament back:"
+              " at %s (it began at %.2f, %.2f, Z %.2f, E %.2f)"
+              % (low[:1], start[0], start[1], z0, e0))
+        self.check_head_at(self.dock_front(7), "G27 from over the bed")
+        check(abs(self.z_position() - z0 - 2.) < 0.02
+              and abs(self.e_position() - e0 + 8.) < 0.02,
+              "after it Z is at %.3f and the extruder went by %.3fmm"
+              % (self.z_position(), self.e_position() - e0))
+        self.check_clean()
         api.gcode_ok("T1", 90.)
         self.take_events()
         self.take_cleaner()

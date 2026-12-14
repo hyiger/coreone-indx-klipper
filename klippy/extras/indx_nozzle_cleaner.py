@@ -512,28 +512,36 @@ class IndxNozzleCleaner:
         return 'cleaner' if y < CLEANER_BACK_Y else 'behind'
     def is_in_cleaner(self):
         return self._zone() == 'cleaner'
-    def clear_way(self, target_x):
+    # Whether the way of a nozzle to target_x is not the straight line:
+    # for what has to lift the nozzle, or pull its filament back, before
+    # anything moves sideways (G27 over a print)
+    def blocks_way(self, target_x):
         toolhead = self._toolhead()
         homed_axes = toolhead.get_status(self.reactor.monotonic())[
             'homed_axes']
         if 'x' not in homed_axes or 'y' not in homed_axes:
+            return False
+        if self._zone() is not None:
+            return True
+        x, y = self.head_position(*WASTEBIN_SAFE_POINT)
+        return (target_x > x + EPSILON
+                and toolhead.get_position()[1] > y + EPSILON)
+    def clear_way(self, target_x):
+        if not self.blocks_way(target_x):
             return
+        toolhead = self._toolhead()
         zone = self._zone()
         if zone == 'cleaner':
             # (ends at the point in front of the corner)
             self._leave()
             return
         x, y = self.head_position(*WASTEBIN_SAFE_POINT)
-        moved = False
         if zone == 'behind':
             toolhead.manual_move([x, None], self.speed)
-            moved = True
         if target_x > x + EPSILON and toolhead.get_position()[1] > y + EPSILON:
             toolhead.manual_move([x, y], self.speed)
-            moved = True
-        if moved:
-            toolhead.wait_moves()
-            self.printer.lookup_object('gcode_move').reset_last_position()
+        toolhead.wait_moves()
+        self.printer.lookup_object('gcode_move').reset_last_position()
     def _set_fan(self, speed):
         fan = self.printer.lookup_object('fan', None)
         if fan is None:

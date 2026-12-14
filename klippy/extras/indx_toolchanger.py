@@ -921,7 +921,6 @@ class IndxToolchanger:
         retract = gcmd.get_float('R', 0., minval=0.)
         retract_speed = gcmd.get_float('V', 40., above=0.)
         self.toolhead.wait_moves()
-        self._clear_bin(dock[0])
         start = self.get_position()
         end = list(start)
         for i in (0, 1):
@@ -936,10 +935,27 @@ class IndxToolchanger:
             elif lift_mode == 1 or start[2] < lift:
                 end[2] = min(lift, top)
         end[3] = start[3] - retract
-        dist = math.hypot(end[0] - start[0], end[1] - start[1])
         speed = self.travel_speed
         self.busy = True
         try:
+            cleaner = self._nozzle_cleaner()
+            if (cleaner is not None and self._has_nozzle()
+                and cleaner.blocks_way(dock[0])):
+                # The way is around the waste bin, and not the straight
+                # line that Z is raised and the filament pulled back
+                # along: up and back first, where the nozzle is - it may
+                # be over a print - and then the way
+                if end[2] != start[2]:
+                    self.move(start[:2] + [end[2], start[3]],
+                              self.z_hop_speed)
+                if retract:
+                    self.move(start[:2] + [end[2], end[3]], retract_speed)
+                    retract = 0.
+                self.toolhead.wait_moves()
+                self._clear_bin(dock[0])
+                start = self.get_position()
+                end[2:] = start[2:]
+            dist = math.hypot(end[0] - start[0], end[1] - start[1])
             if dist < EPSILON:
                 # Already there: up, and the retraction by itself
                 if end[2] != start[2]:
