@@ -1712,9 +1712,12 @@ tightens the tool lock if it is the first extrusion after a pick.
 
 ### Where the cleaner is
 
-> ⚠ Not run on a printer yet (2026-12-13): the simulated machine only. On the first printer
-> single touches of the same wall (made for another purpose, further to the front) put it
-> half a millimetre to the right of where it is meant to be.
+> Run on one printer (2026-12-14, with the extended bin, tool 0, cold): found at the first
+> try, 0.51 mm to the right and 0.56 mm further back than where the cleaner is meant to be,
+> the five touches of each of the three within 0.005 mm, the nozzle 3.42 mm wide where it met
+> the wall. A print with eight tools and 97 changes went through the cleaner 51 times after
+> it. The failures - a wall in the way, a cleaner that is too far off - have only happened on
+> the simulated machine.
 
 A cleaner is not mounted to the tenth of a millimetre, and the sequences are: a nozzle that
 goes through the silicone a millimetre beside its groove is wiped on one side. `origin_offset`
@@ -2188,7 +2191,10 @@ The text screen is laid out by the printer configuration (`[display_data]`); the
 
 ## The nozzle of each tool
 
-> Not run on a printer yet (2026-12-13): unit tests and the simulated machine only.
+> On a printer so far (2026-12-14): `[indx_nozzles]` with eight high flow nozzles of 0.4 mm,
+> `QUERY_NOZZLES`, and the check of a print's eight `M862.1` lines, which let the print
+> start. A file that is refused, `SET_NOZZLE`, the stale offsets and the measurement of one
+> tool against a reference have only run in unit tests and on the simulated machine.
 
 A tool is a nozzle, and nozzles differ: in diameter, in whether they are made for a high flow,
 in whether they stand an abrasive filament. Klipper has one `nozzle_diameter`, in `[extruder]`.
