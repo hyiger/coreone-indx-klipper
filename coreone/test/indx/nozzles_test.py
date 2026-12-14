@@ -276,6 +276,26 @@ def test_stale():
           in run(printer, "QUERY_NOZZLES"), "Z alone was measured")
     printer.send_event("indx_toolchanger:offset_set", 4)
     check(not nozzles.is_stale(4), "offsets set by hand vouch for all")
+    # A tool that a restart left with other offsets than were measured
+    # is not made good by a measurement of its Z alone ...
+    changer.offsets[5] = (0.3, 0.3, 0.3)
+    printer.send_event("indx_tool_offset:calibrated", [5])
+    changer.offsets[5] = (0.1, 0.1, 0.1)
+    check(nozzles.is_stale(5), "offsets of before a calibration")
+    changer.offsets[5] = (0.1, 0.1, 0.33)
+    printer.send_event("indx_tool_offset:calibrated", [5], False, True,
+                       (0., 0.))
+    check(nozzles.is_stale(5), "X and Y of before, after Z was measured")
+    kept = printer.objects['save_variables'].allVariables
+    check(kept['nozzle_tool5'][5] == [0.3, 0.3, 0.33],
+          "kept: %s" % (kept['nozzle_tool5'],))
+    # ... nor by one of X and Y alone, but by both
+    changer.offsets[5] = (0.31, 0.29, 0.1)
+    printer.send_event("indx_tool_offset:calibrated", [5], True, False,
+                       (0., 0.))
+    check(nozzles.is_stale(5), "Z of before, after X and Y were measured")
+    changer.offsets[5] = (0.31, 0.29, 0.33)
+    check(not nozzles.is_stale(5), "what was measured, in two parts")
 
 # A calibration of some tools that finds the sensor elsewhere moves the
 # offsets of all the others along: those are still the measured ones

@@ -165,7 +165,15 @@ class IndxNozzles:
                 self.changed_xy[tool] = False
             if measure_z:
                 self.changed_z[tool] = False
-            self.measured[tool] = tuple(self.changer.offsets[tool])
+            # (only what was measured is new: an axis that was left
+            # out keeps what was measured of it before, if anything)
+            offsets = tuple(self.changer.offsets[tool])
+            measured = self.measured[tool]
+            if measured is not None:
+                offsets = ((offsets[:2] if measure_xy else measured[:2])
+                           + ((offsets[2],) if measure_z
+                              else (measured[2],)))
+            self.measured[tool] = offsets
             self._persist(tool)
     # ... or set by hand (SET_INDX_TOOL_OFFSET): somebody vouches
     def _handle_offset_set(self, tool):
