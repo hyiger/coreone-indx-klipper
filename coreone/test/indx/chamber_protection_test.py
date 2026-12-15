@@ -1,0 +1,281 @@
+#!/usr/bin/env python3
+# The fans of [chamber_protection] against requests that reach a fan
+# while it is held (klippy/extras/chamber_protection.py)
+#
+# A fan of klippy is set in two ways: at once, or by a command, which is
+# given to the fan when its time in the print has come.  A command that
+# was made before the chamber got hot can reach its fan after that, past
+# anything that looks at what the fan is asked for.  The simulated
+# machine can not make that happen at a given moment; this does, with a
+# fan that keeps what commands ask for until it is told to give it out.
+#
+# This file may be distributed under the terms of the GNU GPLv3 license.
+import os, sys
+
+TEST_DIR = os.path.dirname(os.path.abspath(__file__))
+REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
+sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
+from extras import chamber_protection
+
+def check(cond, what):
+    if not cond:
+        raise SystemExit("FAIL %s" % (what,))
+
+# The fan of klippy/extras/fan.py, as far as it matters: its power is
+# what it was asked for times max_power, and a command waits
+class FakeFan:
+    def __init__(self, max_power=1.):
+        self.max_power = max_power
+        self.power = 0.
+        self.queued = []
+    def _apply_speed(self, value):
+        self.power = max(0., min(self.max_power, value * self.max_power))
+    def set_speed(self, value, print_time=None):
+        self._apply_speed(value)
+    def set_speed_from_command(self, value):
+        self.queued.append(value)
+    # (the time of the commands has come: past whoever watches the two
+    # ways above)
+    def flush(self):
+        queued, self.queued = self.queued, []
+        for value in queued:
+            self._apply_speed(value)
+    def get_status(self, eventtime):
+        return {'speed': self.power, 'rpm': None}
+
+class FakeFanSection:
+    def __init__(self, max_power=1.):
+        self.fan = FakeFan(max_power)
+
+class FakeSensor:
+    measured_min = 20.
+    def __init__(self):
+        self.temp = 30.
+    def get_temp(self, eventtime):
+        return self.temp, 0.
+
+class FakeHeater:
+    def __init__(self):
+        self.target = 0.
+    def get_temp(self, eventtime):
+        return 25., self.target
+    def set_temp(self, temp):
+        self.target = temp
+
+class FakeHeaters:
+    def __init__(self):
+        self.heaters = {'extruder': FakeHeater(), 'heater_bed': FakeHeater()}
+    def turn_off_all_heaters(self, print_time=0.):
+        for heater in self.heaters.values():
+            heater.set_temp(0.)
+
+class FakeMutex:
+    def __enter__(self):
+        return self
+    def __exit__(self, *args):
+        return False
+
+# G-code: CANCEL_PRINT is a command of it or not, and stops the print
+# or - a macro of that name that does not - leaves it running
+class FakeGcode:
+    def __init__(self, printer):
+        self.printer = printer
+        self.said = []
+        self.ran = []
+        self.ready_gcode_handlers = {}
+        self.cancel_works = True
+    def register_command(self, cmd, func, desc=None):
+        pass
+    def respond_info(self, msg):
+        self.said.append(msg)
+    def get_mutex(self):
+        return FakeMutex()
+    def run_script_from_command(self, script):
+        self.ran.append(script)
+        if script == "CANCEL_PRINT" and self.cancel_works:
+            self.printer.objects['print_stats'].state = "cancelled"
+
+class FakePrintStats:
+    def __init__(self):
+        self.state = "standby"
+    def get_status(self, eventtime):
+        return {'state': self.state}
+
+class FakeSdcard:
+    def __init__(self, printer):
+        self.printer = printer
+        self.cancels = 0
+    def do_cancel(self):
+        self.cancels += 1
+        self.printer.objects['print_stats'].state = "cancelled"
+
+# (what is put off is done at once)
+class FakeReactor:
+    def monotonic(self):
+        return 0.
+    def register_callback(self, callback):
+        callback(0.)
+
+class FakeTemplate:
+    def create_template_context(self):
+        return {}
+    def render(self, context):
+        return ""
+
+class FakeGcodeMacro:
+    def load_template(self, config, name, default=None):
+        return FakeTemplate()
+
+class ConfigError(Exception):
+    pass
+
+class FakePrinter:
+    config_error = ConfigError
+    def __init__(self):
+        self.objects = {
+            'gcode': FakeGcode(self), 'heaters': FakeHeaters(),
+            'print_stats': FakePrintStats(),
+            'virtual_sdcard': FakeSdcard(self),
+            'gcode_macro': FakeGcodeMacro(),
+            'temperature_sensor chamber': FakeSensor(),
+            'fan_generic chamber_fans': FakeFanSection(),
+            'fan_generic filtration_fan': FakeFanSection(0.8)}
+    def get_reactor(self):
+        return FakeReactor()
+    def lookup_object(self, name, default=None):
+        return self.objects.get(name, default)
+    def load_object(self, config, name):
+        return self.objects[name]
+    def register_event_handler(self, event, callback):
+        pass
+    def is_shutdown(self):
+        return False
+
+class FakeConfig:
+    error = ConfigError
+    def __init__(self, printer):
+        self.printer = printer
+    def get_printer(self):
+        return self.printer
+    def get_name(self):
+        return "chamber_protection"
+    def get(self, option, default=None):
+        return default
+    def getlist(self, option):
+        return ["fan_generic chamber_fans", "fan_generic filtration_fan"]
+    def getfloat(self, option, default=None, **kwargs):
+        return default
+
+def main():
+    printer = FakePrinter()
+    guard = chamber_protection.ChamberProtection(FakeConfig(printer))
+    guard._handle_connect()
+    sensor = printer.objects['temperature_sensor chamber']
+    fans = printer.objects['fan_generic chamber_fans'].fan
+    filtration = printer.objects['fan_generic filtration_fan'].fan
+    heaters = printer.objects['heaters'].heaters
+    def step(temp):
+        sensor.temp = temp
+        guard._step(0.)
+    # Fans that are set, in a chamber that is not hot
+    fans.set_speed(0.3)
+    filtration.set_speed_from_command(0.5)
+    filtration.flush()
+    step(30.)
+    check(guard.state == "ok" and fans.power == 0.3
+          and abs(filtration.power - 0.4) < 1e-9 and not guard.wanted,
+          "a cool chamber: %s, fans %s, %s"
+          % (guard.state, fans.power, filtration.power))
+    # A command for less that was made before the chamber got hot, and
+    # reaches its fan after
+    fans.set_speed_from_command(0.)
+    step(61.)
+    check(guard.state == "overheating" and fans.power == 1.
+          and abs(filtration.power - 0.8) < 1e-9
+          and guard.wanted['fan_generic chamber_fans'] == 0.3
+          and abs(guard.wanted['fan_generic filtration_fan'] - 0.5) < 1e-9,
+          "a hot chamber: fans %s, %s, wanted %s"
+          % (fans.power, filtration.power, guard.wanted))
+    fans.flush()
+    check(fans.power == 0., "the command did not reach the fan")
+    step(61.)
+    check(fans.power == 1. and guard.wanted['fan_generic chamber_fans'] == 0.,
+          "after a command that came late: fan %s, wanted %s"
+          % (fans.power, guard.wanted))
+    # ... and stays: a fan that is at full power is not written again
+    step(61.)
+    check(fans.power == 1. and abs(filtration.power - 0.8) < 1e-9,
+          "a second check: fans %s, %s" % (fans.power, filtration.power))
+    # What a fan is asked for while it is held is kept, not given to it:
+    # for less, for full power, either way of being set
+    fans.set_speed_from_command(0.6)
+    filtration.set_speed(1.)
+    check(not fans.queued and fans.power == 1.
+          and abs(filtration.power - 0.8) < 1e-9
+          and guard.wanted == {'fan_generic chamber_fans': 0.6,
+                               'fan_generic filtration_fan': 1.},
+          "requests for held fans: queued %s, fans %s, %s, wanted %s"
+          % (fans.queued, fans.power, filtration.power, guard.wanted))
+    # An older command that comes late now does not count for more than
+    # what was asked for since
+    fans._apply_speed(0.2)
+    step(58.)
+    check(fans.power == 1. and guard.wanted['fan_generic chamber_fans'] == 0.6
+          and guard.state == "overheating",
+          "an old command after a new request: fan %s, wanted %s"
+          % (fans.power, guard.wanted))
+    # Released: each fan gets what it was asked for last
+    step(54.)
+    check(guard.state == "ok" and not guard.wanted and not guard.asked
+          and fans.power == 0.6 and abs(filtration.power - 0.8) < 1e-9,
+          "after the chamber cooled: %s, fans %s, %s"
+          % (guard.state, fans.power, filtration.power))
+    fans.set_speed(0.25)
+    check(fans.power == 0.25, "a fan that is free: %s" % (fans.power,))
+    # A critical chamber: no heater is on, and none that is set again
+    heaters['heater_bed'].set_temp(100.)
+    step(66.)
+    check(guard.state == "critical" and heaters['heater_bed'].target == 0.
+          and fans.power == 1.,
+          "a critical chamber: %s, bed target %s, fan %s"
+          % (guard.state, heaters['heater_bed'].target, fans.power))
+    heaters['extruder'].set_temp(215.)
+    step(62.)
+    said = printer.objects['gcode'].said
+    check(guard.state == "critical" and heaters['extruder'].target == 0.
+          and "is turned off again" in said[-1],
+          "a heater that was set in a critical chamber: target %s, %s"
+          % (heaters['extruder'].target, said[-1:]))
+    step(50.)
+    check(guard.state == "ok" and fans.power == 0.25,
+          "after a critical chamber: %s, fan %s" % (guard.state, fans.power))
+    # A print in a critical chamber is stopped: by CANCEL_PRINT where
+    # there is one that does it, and directly where there is none, or
+    # one that leaves the print running
+    gcode = printer.objects['gcode']
+    stats = printer.objects['print_stats']
+    sdcard = printer.objects['virtual_sdcard']
+    for has_command, works, want_ran, want_cancels in (
+            (False, True, False, 1), (True, True, True, 0),
+            (True, False, True, 1)):
+        gcode.ready_gcode_handlers = ({'CANCEL_PRINT': None} if has_command
+                                      else {})
+        gcode.cancel_works = works
+        gcode.ran, sdcard.cancels = [], 0
+        stats.state = "printing"
+        heaters['heater_bed'].set_temp(100.)
+        step(66.)
+        check(stats.state == "cancelled"
+              and ("CANCEL_PRINT" in gcode.ran) == want_ran
+              and sdcard.cancels == want_cancels
+              and heaters['heater_bed'].target == 0.,
+              "a print in a critical chamber, CANCEL_PRINT %s: print '%s',"
+              " ran %s, %d direct, bed target %s"
+              % (("that works" if works else "that does not") if has_command
+                 else "unknown", stats.state, gcode.ran, sdcard.cancels,
+                 heaters['heater_bed'].target))
+        step(50.)
+    print("PASSED")
+
+if __name__ == "__main__":
+    main()

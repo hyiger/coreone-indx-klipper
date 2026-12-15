@@ -1789,6 +1789,15 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   millimetre long or short, inside the limit of the spread. A probe is now moved along the
   line only, a point that would leave the travel of the machine is kept on the line too, and
   the comparison goes by the distance along it. New `tool_offset_line_test.py`. — 2026-12-12
+- **A chamber that gets too hot: `[chamber_protection]` (host-side, no reflash).** New
+  `klippy/extras/chamber_protection.py`, the protective part of what Prusa's firmware does
+  with the chamber of a Core One (`fan_cooling.hpp`, `overheating_alarm.cpp`): from 60 °C
+  the fans that the section is given run at full power whatever they were set to, from
+  65 °C a print is cancelled and all heaters are turned off as well, and below 55 °C the fans
+  are what they were set to again. It regulates nothing below those temperatures. Until now
+  nothing in this port looked at the thermistor of the chamber. Test: `test_chamber_protection`
+  of `run_stock_extension_test.py`, with the thermistor and the fans of the simulated
+  extension board. ⚠ SIMULATED ONLY. — 2026-12-14
 - **INDX: a purge of the cleaner goes with the nozzle (host-side, no reflash).** The purges
   of the cleaner's sequences are 25 mm at 4 mm/s, 9.6 mm³/s: right for the high flow nozzles
   of 0.4 mm that a printer comes with, far too much for a nozzle of 0.25 mm (before a first

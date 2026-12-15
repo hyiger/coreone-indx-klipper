@@ -43,6 +43,7 @@ All of it runs in simulation. "On the printer" is the first printer, as of 2026-
 | Pressure advance calibration | `[indx_pressure_advance]`: the pressure advance of a tool, measured with the load cell while it extrudes into the waste bin (`M574`, `M573`, `INDX_PA_CALIBRATE`) — see [Pressure advance calibration](#pressure-advance-calibration) | the measurement; not yet in a print |
 | Heater self-test | `[indx_heater_selftest]`: `INDX_HEATER_SELFTEST` heats the nozzle and the bed and says whether they behave — see [Heater self-test](#heater-self-test) | no |
 | Telemetry | Bus statistics and tool change times in the status, and a collector with a Grafana dashboard that runs next to Klipper — see [Telemetry](#telemetry) | no |
+| Chamber protection | `[chamber_protection]`: the fans of the chamber at full power from 60 °C, the print stopped and the heaters off from 65 °C, as Prusa's firmware does it — see [Head power](#head-power) | no |
 | Fans and lights of the printer | `[stock_extension]`: the cooling fans of the chamber, the filtration fan, the white lights and the RGBW strip as pins of other sections, on an extension board with its stock firmware — see [Head power](#head-power) | yes |
 | Head LEDs | `SET_INDX_HEAD_LED` | yes |
 | Faults | Thermal faults shut Klipper down and lock the heater out until acknowledged | none has come up |
@@ -270,6 +271,51 @@ moves nothing, `white_led` lights the chamber, and the RGBW strip at the front s
 green, blue, yellow, cyan and magenta as they were set. With `led_white` alone the strip
 stayed dark: the board drives that channel like the other three, so it is the strip of this
 printer that has nothing on it. White is `led_red`, `led_green` and `led_blue` together.
+
+**A chamber that gets too hot** softens what the printer is made of and what it prints.
+Prusa's firmware watches the thermistor of the board and overrides the fans
+(`src/feature/chamber/fan_cooling.hpp`, `overheating_alarm.cpp`; the numbers are a Core
+One's), and `[chamber_protection]` does the same with the fans that it is given:
+
+```
+[fan_generic chamber_fans]
+pin: stock_extension:fan2
+
+[fan_generic filtration_fan]
+pin: stock_extension:fan3
+
+[temperature_sensor chamber]
+sensor_type: stock_extension
+
+[chamber_protection]
+fans: fan_generic chamber_fans, fan_generic filtration_fan
+#sensor: temperature_sensor chamber
+#overheating_temp: 60
+#critical_temp: 65
+#recovery_temp: 55
+#overheating_gcode:
+#critical_gcode:
+```
+
+- **From 60 °C** the fans run at full power, whatever they were set to. A fan that is set
+  meanwhile stays at full power, and gets what it was set to last when it is released.
+- **From 65 °C** all heaters are turned off as well, at once, and a print that runs or is
+  paused is cancelled as soon as g-code is free (with `CANCEL_PRINT`, or directly on a
+  printer that has no such command): a print that waits for a
+  temperature keeps g-code to itself for as long as it waits, and the heaters are not left on
+  for that. A print that is started while the chamber is critical is stopped again, and a
+  heater that is set while it is critical is turned off again.
+- **Below 55 °C** the fans are what they were set to again. A chamber that was critical stays
+  that until then, however it cools down.
+
+It regulates nothing: below those temperatures the fans do what they are told
+(`SET_FAN_SPEED`). The two g-code templates run once when a state begins, after what the
+section does by itself, with `temperature` as a variable; one that fails is said and
+changes nothing of the rest. A fan with a `max_power` is given that, and gets back what it
+was asked for. `printer.chamber_protection` has
+`state` (`ok`, `overheating`, `critical`), `temperature` and `held_fans`;
+`CHAMBER_PROTECTION_STATUS` prints them. A sensor that has not read anything yet does
+nothing, and so does a klippy that is shut down: it can not run a fan. ⚠ Simulated only.
 
 While klippy connects, the section does what Prusa's firmware does at its start: it asks the
 board's bootloader (bus address `0x11`) to start the firmware that is on the board, waits for
