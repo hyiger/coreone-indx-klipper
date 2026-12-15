@@ -1805,7 +1805,12 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `run_toolchanger_test.py`, `test_cleaner`: a park from inside the bin, a change from
   inside it, and the park and the `G27` of the last tool from the cleaner's exit. INDX.md
   also names what the touches of 2026-12-14 met beside the purge position: the silicone V
-  notch that the filament is purged into. ⚠ SIMULATED ONLY. — 2026-12-14
+  notch that the filament is purged into.
+  The way of a measurement to the tool offset sensor (`indx_tool_offset.py`), which is in front
+  of the bin, goes around the corner as well: after a `G12 S91`, `INDX_TOOL_OFFSET_MEASURE` went
+  straight to the sensor from the cleaner's exit, through the wall of a standard bin (found by a
+  test in the simulator, where the nozzle was pushed 0.5 mm into the wall and through its front
+  end). ⚠ SIMULATED ONLY. — 2026-12-14
 - **A touch from the side ends at a limit of the force too (host-side, no reflash).** The
   trigger of `[load_cell_touch]` sees the load cell through the filter that takes its drift
   out, and so does not see a force that builds up slowly. On the first printer (2026-12-14) two

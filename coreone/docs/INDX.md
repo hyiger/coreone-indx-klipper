@@ -1757,6 +1757,12 @@ ways:
   heard it). The nozzle goes to the point in front of the corner first, as on its way into
   the cleaner.
 
+The way to the tool offset sensor, which is in front of the bin, is made the same way: a
+measurement that starts with the nozzle in the cleaner or at its exit
+(`INDX_TOOL_OFFSET_MEASURE` after a `G12 S91`) went straight to the sensor, through the wall
+of a standard bin - a calibration, which cleans the nozzle first, already left by the point in
+front of the corner.
+
 A head without a nozzle passes over the bin and goes straight. On the first printer the first
 of these happened on 2026-12-14: a macro of the printer configuration wiped the nozzle and
 sent `P0` without `G12 S91` between them, and the nozzle was dragged part of the way out of
