@@ -1,0 +1,213 @@
+# Protective cooling of the chamber of a Prusa Core One
+#
+# Copyright (C) 2026  coreone-firmware contributors
+#
+# This file may be distributed under the terms of the GNU GPLv3 license.
+#
+# A chamber that gets too hot softens what the printer is made of and
+# what it prints.  Prusa's firmware watches the thermistor of the
+# extension board and, whatever the fans were set to
+# (src/feature/chamber/fan_cooling.hpp, overheating_alarm.cpp; the
+# numbers are those of a Core One):
+#   from 60C     the chamber fans run at full power ("overheating")
+#   from 65C     the print is stopped and all heaters are turned off as
+#                well ("critical")
+#   below 55C    the fans are what they were set to again
+# This is that.  It regulates nothing: what the fans do below those
+# temperatures is what they are told.
+#
+#   [chamber_protection]
+#   fans: fan_generic chamber_fans, fan_generic filtration_fan
+#   #sensor: temperature_sensor chamber
+#   #overheating_temp: 60
+#   #critical_temp: 65
+#   #recovery_temp: 55
+#   #overheating_gcode:
+#   #critical_gcode:
+#
+# fans are the sections whose fans cool the chamber - with a
+# [stock_extension] the two cooling fans (its fan2) and the filtration
+# fan (fan3), which Prusa's firmware runs at full power as well.  The
+# g-code templates run once when a state begins, after what this module
+# does by itself (critical: CANCEL_PRINT if a print runs or is paused,
+# TURN_OFF_HEATERS).
+#
+#   CHAMBER_PROTECTION_STATUS
+#
+# A print that is started while the chamber is critical is stopped again.
+# A sensor that has not read anything yet does nothing.
+import logging
+
+CHECK_INTERVAL = 1.
+# A fan is "at full power" from here
+FULL_SPEED = 1.
+EPSILON = 0.001
+
+class ChamberProtection:
+    def __init__(self, config):
+        self.printer = config.get_printer()
+        self.reactor = self.printer.get_reactor()
+        self.gcode = self.printer.lookup_object('gcode')
+        self.name = config.get_name()
+        self.sensor_name = config.get('sensor', "temperature_sensor chamber")
+        self.fan_names = [n.strip() for n in config.getlist('fans')]
+        if not self.fan_names:
+            raise config.error("%s: fans names no fan" % (self.name,))
+        self.overheating_temp = config.getfloat('overheating_temp', 60.,
+                                                above=0.)
+        self.critical_temp = config.getfloat('critical_temp', 65.,
+                                             minval=self.overheating_temp)
+        self.recovery_temp = config.getfloat('recovery_temp', 55.,
+                                             below=self.overheating_temp)
+        gcode_macro = self.printer.load_object(config, 'gcode_macro')
+        self.overheating_gcode = gcode_macro.load_template(
+            config, 'overheating_gcode', '')
+        self.critical_gcode = gcode_macro.load_template(
+            config, 'critical_gcode', '')
+        self.sensor = None
+        self.fans = []
+        # "ok", "overheating" or "critical"
+        self.state = "ok"
+        self.temperature = None
+        # What each fan was set to when it was taken over, or has been
+        # set to since
+        self.wanted = {}
+        # (what a critical chamber is answered with is under way)
+        self.acting = False
+        self.timer = None
+        self.printer.register_event_handler("klippy:connect",
+                                            self._handle_connect)
+        self.printer.register_event_handler("klippy:ready",
+                                            self._handle_ready)
+        self.gcode.register_command("CHAMBER_PROTECTION_STATUS",
+                                    self.cmd_CHAMBER_PROTECTION_STATUS,
+                                    desc=self.cmd_STATUS_help)
+    def _handle_connect(self):
+        self.sensor = self.printer.lookup_object(self.sensor_name, None)
+        if self.sensor is None or not hasattr(self.sensor, 'get_temp'):
+            raise self.printer.config_error(
+                "%s: there is no sensor '%s'" % (self.name, self.sensor_name))
+        for name in self.fan_names:
+            obj = self.printer.lookup_object(name, None)
+            fan = getattr(obj, 'fan', None)
+            if fan is None or not hasattr(fan, 'set_speed'):
+                raise self.printer.config_error(
+                    "%s: '%s' is not a section with a fan" % (self.name, name))
+            self.fans.append((name, fan))
+    def _handle_ready(self):
+        self.timer = self.reactor.register_timer(
+            self._check, self.reactor.monotonic() + CHECK_INTERVAL)
+    # The temperature of the chamber, or None before the first reading
+    def _read(self, eventtime):
+        if getattr(self.sensor, 'measured_min', 0.) > 1e6:
+            return None
+        return self.sensor.get_temp(eventtime)[0]
+    def _is_printing(self, eventtime):
+        print_stats = self.printer.lookup_object('print_stats', None)
+        if print_stats is None:
+            return False
+        return print_stats.get_status(eventtime)['state'] in ("printing",
+                                                              "paused")
+    def _check(self, eventtime):
+        if self.printer.is_shutdown():
+            return eventtime + CHECK_INTERVAL
+        try:
+            self._step(eventtime)
+        except Exception:
+            # (an error in a timer of the reactor would stop klippy)
+            logging.exception("%s: check", self.name)
+        return eventtime + CHECK_INTERVAL
+    def _step(self, eventtime):
+        temp = self.temperature = self._read(eventtime)
+        if temp is None:
+            return
+        was = self.state
+        if temp >= self.critical_temp:
+            self.state = "critical"
+        elif temp >= self.overheating_temp:
+            if was == "ok":
+                self.state = "overheating"
+        elif temp < self.recovery_temp:
+            self.state = "ok"
+        if self.state == "ok":
+            if was != "ok":
+                self._release_fans()
+                self._say("The chamber is back at %.0fC: its fans are what"
+                          " they were set to again" % (temp,))
+            return
+        self._hold_fans(eventtime)
+        if self.state == "overheating" and was == "ok":
+            self._say("The chamber is at %.0fC: its fans run at full power"
+                      " until it is below %.0fC"
+                      % (temp, self.recovery_temp))
+            self._run(self.overheating_gcode, False)
+        elif (self.state == "critical" and not self.acting
+              and (was != "critical" or self._is_printing(eventtime))):
+            self.acting = True
+            self._say("The chamber is at %.0fC, which is critical: the"
+                      " heaters are turned off%s, and the fans run at full"
+                      " power until it is below %.0fC"
+                      % (temp, (" and the print is stopped"
+                                if self._is_printing(eventtime) else ""),
+                         self.recovery_temp))
+            self._run(self.critical_gcode, True)
+    def _say(self, msg):
+        logging.info("%s: %s", self.name, msg)
+        self.gcode.respond_info(msg)
+    # Full power for the fans.  One that is set to something else
+    # meanwhile is taken over again, and gets that when it is released.
+    def _hold_fans(self, eventtime):
+        for name, fan in self.fans:
+            speed = fan.get_status(eventtime)['speed']
+            if name not in self.wanted or speed < FULL_SPEED - EPSILON:
+                self.wanted[name] = speed
+                fan.set_speed(FULL_SPEED)
+    def _release_fans(self):
+        for name, fan in self.fans:
+            if name in self.wanted:
+                fan.set_speed(self.wanted[name])
+        self.wanted = {}
+    # What a state begins with: between two commands of what runs (a
+    # print), as a command of its own
+    def _run(self, template, critical):
+        self.reactor.register_callback(
+            lambda e: self._run_script(template, critical))
+    def _run_script(self, template, critical):
+        try:
+            with self.gcode.get_mutex():
+                eventtime = self.reactor.monotonic()
+                script = []
+                if critical:
+                    if self._is_printing(eventtime):
+                        script.append("CANCEL_PRINT")
+                    script.append("TURN_OFF_HEATERS")
+                context = template.create_template_context()
+                context['temperature'] = self.temperature
+                script.append(template.render(context))
+                self.gcode.run_script_from_command("\n".join(script))
+        except Exception:
+            logging.exception("%s: what is done for a chamber that is %s",
+                              self.name, "critical" if critical
+                              else "overheating")
+        finally:
+            if critical:
+                self.acting = False
+    cmd_STATUS_help = "Report the protective cooling of the chamber"
+    def cmd_CHAMBER_PROTECTION_STATUS(self, gcmd):
+        temp = self.temperature
+        gcmd.respond_info(
+            "chamber: %s, %s (fans at full power from %.0fC, the print"
+            " stopped and the heaters off from %.0fC, back to normal below"
+            " %.0fC)"
+            % ("no reading yet" if temp is None else "%.1fC" % (temp,),
+               self.state, self.overheating_temp, self.critical_temp,
+               self.recovery_temp))
+    def get_status(self, eventtime):
+        return {'state': self.state, 'temperature': self.temperature,
+                'overheating_temp': self.overheating_temp,
+                'critical_temp': self.critical_temp,
+                'recovery_temp': self.recovery_temp,
+                'held_fans': sorted(self.wanted)}
+
+def load_config(config):
+    return ChamberProtection(config)

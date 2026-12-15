@@ -73,6 +73,32 @@ initial_BLUE: 1
 # but the power of the head (and the "activity" value)
 DEFAULT_CONFIG = [0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 1]
 
+# The fans of the chamber with what keeps it from getting too hot, and
+# a print that can be stopped (the folder of its files is filled in)
+PROTECTION_SECTIONS = """
+[fan_generic chamber_fans]
+pin: stock_extension:fan2
+kick_start_time: 0
+
+[fan_generic filtration_fan]
+pin: stock_extension:fan3
+kick_start_time: 0
+
+[chamber_protection]
+fans: fan_generic chamber_fans, fan_generic filtration_fan
+overheating_gcode:
+    RESPOND MSG="it was {temperature|round|int} when it got hot"
+critical_gcode:
+    RESPOND MSG="it was {temperature|round|int} when it got critical"
+
+[respond]
+
+[virtual_sdcard]
+path: %s
+
+[pause_resume]
+"""
+
 class Tests:
     def __init__(self, args, workdir):
         self.args = args
@@ -534,11 +560,118 @@ class Tests:
         self.session.start()
         self.session.wait_state("ready")
 
+    # The chamber is kept from getting too hot (chamber_protection.py):
+    # its fans at full power from 60C, the print stopped and the heaters
+    # off from 65C, as they were set below 55C
+    def test_chamber_protection(self):
+        ext = self.ext
+        self.session.stop()
+        ext.power_on()
+        ext.temperature = 30.
+        gcodes = os.path.join(self.workdir, "protect_gcodes")
+        os.makedirs(gcodes, exist_ok=True)
+        with open(os.path.join(gcodes, "long.gcode"), "w") as f:
+            f.write("G4 P200\n" * 600)
+        self.session = s = self.new_session(
+            "protect", "usb_power: True",
+            HEAD_SECTIONS + PROTECTION_SECTIONS % (gcodes,))
+        s.start()
+        s.wait_state("ready")
+        api = s.api
+        def fans():
+            return ext.config[1:3]
+        def state():
+            return api.query("chamber_protection")
+        def target():
+            return api.query("heater_generic nozzle")['target']
+        def print_state():
+            return api.query("print_stats")['state']
+        def wait_fans(want, what):
+            wait_for(lambda: fans() == want, 6., "%s: fans %s (the board has"
+                     " %s)" % (what, want, fans()))
+        api.gcode_ok("SET_FAN_SPEED FAN=chamber_fans SPEED=0.3")
+        wait_fans([77, 0], "a fan that is set")
+        wait_for(lambda: state()['temperature'] is not None, 5.,
+                 "a reading of the chamber")
+        check(state()['state'] == "ok" and state()['held_fans'] == []
+              and abs(state()['temperature'] - 30.) < 0.1,
+              "a cool chamber: %s" % (state(),))
+        # Warm is nothing yet
+        ext.temperature = 59.
+        self.wait_chamber(59.)
+        time.sleep(2.5)
+        check(fans() == [77, 0] and state()['state'] == "ok",
+              "at 59C: fans %s, %s" % (fans(), state()))
+        # Too hot: full power, whatever the fans are set to meanwhile
+        pos = api.output_pos()
+        ext.temperature = 61.
+        wait_fans([255, 255], "a chamber at 61C")
+        check(state()['state'] == "overheating"
+              and state()['held_fans'] == ["fan_generic chamber_fans",
+                                           "fan_generic filtration_fan"]
+              and "its fans run at full power" in api.output_since(pos)
+              and "it was 61 when it got hot" in api.output_since(pos),
+              "at 61C: %s\n%s" % (state(), api.output_since(pos)))
+        api.gcode_ok("SET_FAN_SPEED FAN=chamber_fans SPEED=0.5")
+        time.sleep(3.)
+        check(fans() == [255, 255], "the fans after one was set to 50%% in a"
+              " hot chamber: %s" % (fans(),))
+        # ... until it is below 55C
+        ext.temperature = 57.
+        self.wait_chamber(57.)
+        time.sleep(2.5)
+        check(fans() == [255, 255] and state()['state'] == "overheating",
+              "at 57C, cooling down: fans %s, %s" % (fans(), state()))
+        ext.temperature = 54.
+        wait_fans([128, 0], "a chamber that has cooled to 54C")
+        check(state()['state'] == "ok" and state()['held_fans'] == []
+              and "what they were set to again" in api.output_since(pos),
+              "at 54C: %s\n%s" % (state(), api.output_since(pos)))
+        # Critical in a print: it is stopped, and the heaters are off
+        api.gcode_ok("SET_HEATER_TEMPERATURE HEATER=nozzle TARGET=100")
+        api.gcode_ok("SDCARD_PRINT_FILE FILENAME=long.gcode", 30.)
+        wait_for(lambda: print_state() == "printing", 5., "the print to"
+                 " start")
+        check(target() == 100., "the nozzle's target: %s" % (target(),))
+        pos = api.output_pos()
+        ext.temperature = 66.
+        wait_for(lambda: print_state() == "cancelled" and target() == 0., 10.,
+                 "the print to be stopped and the heater off (print '%s',"
+                 " target %s)" % (print_state(), target()))
+        wait_fans([255, 255], "a chamber at 66C")
+        out = api.output_since(pos)
+        check(state()['state'] == "critical" and "which is critical" in out
+              and "and the print is stopped" in out
+              and "it was 66 when it got critical" in out and "!!" not in out,
+              "at 66C: %s\n%s" % (state(), out))
+        # A print that is started in a critical chamber is stopped again
+        api.gcode_ok("SET_HEATER_TEMPERATURE HEATER=nozzle TARGET=100")
+        api.gcode_ok("SDCARD_PRINT_FILE FILENAME=long.gcode", 30.)
+        wait_for(lambda: print_state() == "cancelled" and target() == 0., 10.,
+                 "a print in a critical chamber to be stopped (print '%s',"
+                 " target %s)" % (print_state(), target()))
+        # Critical until it is below 55C, however it cools down
+        ext.temperature = 62.
+        self.wait_chamber(62.)
+        time.sleep(2.5)
+        check(state()['state'] == "critical" and fans() == [255, 255],
+              "at 62C after 66C: %s, fans %s" % (state(), fans()))
+        ext.temperature = 50.
+        wait_fans([128, 0], "a chamber that has cooled to 50C")
+        check(state()['state'] == "ok", "at 50C: %s" % (state(),))
+        pos = api.output_pos()
+        api.gcode_ok("CHAMBER_PROTECTION_STATUS")
+        out = api.output_since(pos)
+        check("chamber: 50.0C, ok (fans at full power from 60C" in out,
+              "the status: %s" % (out,))
+        ext.temperature = 22.4
+        check(self.head()["state"] == "ready", "head is ready")
     def run(self):
         tests = [
             self.test_startup, self.test_status, self.test_host_restart,
             self.test_firmware_restart, self.test_slow_fingerprint,
             self.test_sensor_digest, self.test_output_pins,
+            self.test_chamber_protection,
             self.test_no_board, self.test_wrong_board,
             self.test_settings_refused, self.test_outputs]
         failed = 0
