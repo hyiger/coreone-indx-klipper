@@ -355,7 +355,8 @@ lcd_type: ili9488
 class FakePrinter:
     config_error = configfile.error
     command_error = gcode_module.CommandError
-    def __init__(self, tools=8, filaments=True, changer=True, loaded=()):
+    def __init__(self, tools=8, filaments=True, changer=True, loaded=(),
+                 nozzles=None):
         self.reactor = FakeReactor()
         self.objects = {}
         self.restarts = 0
@@ -402,6 +403,14 @@ class FakePrinter:
             c.docks = list(c.nominal_docks)
             c.offsets = [(0., 0., 0.)] * tools
             objects['indx_toolchanger'] = c
+        # What printer.indx_nozzles reports: (diameter, high flow, stale)
+        # for each tool
+        if nozzles is not None:
+            objects['indx_nozzles'] = StatusObject(
+                nozzles=[{'diameter': d, 'high_flow': hf, 'hardened': False}
+                         for d, hf, stale in nozzles],
+                told=[True] * len(nozzles),
+                stale_offsets=[stale for d, hf, stale in nozzles], kept=True)
         self.filaments = None
         if filaments:
             self.filaments = f = object.__new__(filaments_module.Filaments)
@@ -808,6 +817,99 @@ def test_tool_screen(options):
     check(msg['text'].startswith("INDX hotend thermal runaway")
           and msg['fg'] == ui.RED, "the reason of the shutdown")
     save(printer, options, "tools_runaway")
+
+def test_nozzles(options):
+    # With [indx_nozzles] a tool has its nozzle beside its name
+    nozzles = [(0.4, True, False)] * 8
+    nozzles[3] = (0.25, False, True)
+    nozzles[4] = (0.4, False, True)
+    nozzles[6] = (0.6, True, False)
+    printer = FakePrinter(loaded=["PLA", "PETG", None, "PLA", "PLA", "FLEX"],
+                          nozzles=nozzles)
+    check_tiling(printer, "nozzles")
+    texts = printer.texts()
+    check([texts['tool%d.noz' % (i,)] for i in range(8)]
+          == ["0.4 HF", "0.4 HF", "0.4 HF", "0.25", "0.4", "0.4 HF",
+              "0.6 HF", "0.4 HF"],
+          "the nozzles of the tools: %s"
+          % ([texts['tool%d.noz' % (i,)] for i in range(8)],))
+    check([strip_cell(printer, i)[:2] for i in (0, 3)]
+          == [("T0", "PLA"), ("T3", "PLA")], "names and filaments stay")
+    # Three lines a tool: its name, its nozzle, its filament
+    boxes = [printer.widget('tool0.' + key)['box']
+             for key in ('name', 'noz', 'sub')]
+    check(boxes == [(10, 147, 54, 20), (10, 167, 54, 20), (10, 187, 54, 20)],
+          "the three lines of a tool: %s" % (boxes,))
+    check(ui.fmt_nozzle({'diameter': 0.25, 'high_flow': True}, 54) == ".25H"
+          and ui.fmt_nozzle({'diameter': 0.25, 'high_flow': True})
+          == "0.25 HF" and ui.fmt_nozzle({'diameter': 1., 'high_flow': False},
+                                        54) == "1",
+          "a nozzle whose name is too wide for a cell is shortened")
+    # A tool whose offsets are those of another nozzle is in amber
+    check(printer.widget('tool3.noz')['fg'] == ui.AMBER
+          and printer.widget('tool4.noz')['fg'] == ui.AMBER
+          and printer.widget('tool0.noz')['fg'] == ui.DIM,
+          "a tool that is not measured stands out")
+    for key, text in texts.items():
+        box = printer.widget(key)['box']
+        font = ui.get_font(printer.ui.shown[key][5])
+        check(font.width(text) <= box[2] - 2 * printer.ui.shown[key][9]
+              and font.height <= box[3],
+              "the text %r fits its box %s" % (text, box))
+    check(ui.status_gaps(ui.NOZZLE_STATUS_ROWS)[0] == (0, 44, 480, 4)
+          and ui.NOZZLE_STATUS_ROWS[-1][1] + ui.NOZZLE_STATUS_ROWS[-1][2]
+          <= ui.SCREEN_H, "the rows of the screen with nozzles")
+    save(printer, options, "nozzles_empty_head")
+    # The tool in the head: its nozzle in full on the tile
+    printer.set_tool(3)
+    check_repaint(printer, "nozzle of the tool in the head")
+    check_tiling(printer, "nozzle of the tool in the head")
+    texts = printer.texts()
+    check(texts[TILE0 + 'name'] == "T3  PLA  0.25", "the tile of a tool with"
+          " a nozzle of 0.25: %r" % (texts[TILE0 + 'name'],))
+    check(printer.widget('tool3.noz')['fg'] == ui.TEXT
+          and printer.widget('tool3.noz')['bg'] == ui.ORANGE
+          and printer.widget('tool3.name')['bg'] == ui.ORANGE,
+          "the tool in the head is marked as a whole")
+    save(printer, options, "nozzles_t3")
+    printer.set_tool(0)
+    check_repaint(printer, "high flow nozzle in the head")
+    check(printer.texts()[TILE0 + 'name'] == "T0  PLA  0.4 HF",
+          "the tile of a tool with a high flow nozzle: %r"
+          % (printer.texts()[TILE0 + 'name'],))
+    # A print: the job panel has the room it had, and no text is cut
+    stats = printer.objects['print_stats'].status
+    stats.update(state="printing", filename="parts/checker8_clean.gcode",
+                 print_duration=600.)
+    printer.objects['display_status'].status['progress'] = 0.42
+    printer.changer.targets[0] = 215.
+    printer.objects['extruder'].status.update(temperature=214.6, target=215.)
+    check_repaint(printer, "print with nozzles")
+    check_tiling(printer, "print with nozzles")
+    texts = printer.texts()
+    check(texts['job.name'] == "checker8_clean"
+          and texts['job.info'].startswith("42%")
+          and texts['hdr.state'] == "Printing", "the job panel: %s"
+          % ({k: v for k, v in texts.items() if k.startswith('job')},))
+    for key, text in texts.items():
+        box = printer.widget(key)['box']
+        font = ui.get_font(printer.ui.shown[key][5])
+        check(font.width(text) <= box[2] - 2 * printer.ui.shown[key][9]
+              and font.height <= box[3],
+              "the text %r fits its box %s while printing" % (text, box))
+    save(printer, options, "nozzles_print")
+    stats.update(state="standby", filename="", print_duration=0.)
+    printer.objects['display_status'].status['progress'] = 0.
+    check_repaint(printer, "after the print")
+    # A dock that is not calibrated: its nozzle is as grey as its name
+    printer.changer.docks[5] = None
+    check_repaint(printer, "nozzle of a tool without a dock")
+    check(printer.widget('tool5.noz')['fg'] == ui.GREY,
+          "the nozzle of a tool without a dock")
+    # Fewer tools: wider cells
+    printer = FakePrinter(tools=4, nozzles=nozzles[:4])
+    check_tiling(printer, "nozzles of four tools")
+    check(printer.texts()['tool3.noz'] == "0.25", "four tools")
 
 def test_tool_counts(options):
     # Fewer tools, and fewer filaments than tools
@@ -1235,6 +1337,7 @@ def main():
         os.makedirs(options.preview)
     test_plain_screen(options)
     test_tool_screen(options)
+    test_nozzles(options)
     test_tool_counts(options)
     test_active_tool()
     test_menu_structure()
