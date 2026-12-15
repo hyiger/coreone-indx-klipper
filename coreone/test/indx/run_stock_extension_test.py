@@ -623,10 +623,17 @@ class Tests:
               and "its fans run at full power" in api.output_since(pos)
               and "it was 61 when it got hot" in api.output_since(pos),
               "at 61C: %s\n%s" % (state(), api.output_since(pos)))
+        # (a fan that is set meanwhile stays where it is - not for a
+        # moment anything else - and gets that when it is released: also
+        # one that is set to full power)
         api.gcode_ok("SET_FAN_SPEED FAN=chamber_fans SPEED=0.5")
-        time.sleep(3.)
-        check(fans() == [255, 204], "the fans after one was set to 50%% in a"
-              " hot chamber: %s" % (fans(),))
+        api.gcode_ok("SET_FAN_SPEED FAN=filtration_fan SPEED=1")
+        seen, end = set(), time.monotonic() + 3.
+        while time.monotonic() < end:
+            seen.add(tuple(fans()))
+            time.sleep(0.02)
+        check(seen == {(255, 204)}, "the fans after they were set in a hot"
+              " chamber: %s" % (sorted(seen),))
         # ... until it is below 55C
         ext.temperature = 57.
         self.wait_chamber(57.)
@@ -634,10 +641,12 @@ class Tests:
         check(fans() == [255, 204] and state()['state'] == "overheating",
               "at 57C, cooling down: fans %s, %s" % (fans(), state()))
         ext.temperature = 54.
-        wait_fans([128, 102], "a chamber that has cooled to 54C")
+        wait_fans([128, 204], "a chamber that has cooled to 54C")
         check(state()['state'] == "ok" and state()['held_fans'] == []
               and "what they were set to again" in api.output_since(pos),
               "at 54C: %s\n%s" % (state(), api.output_since(pos)))
+        api.gcode_ok("SET_FAN_SPEED FAN=filtration_fan SPEED=0.5")
+        wait_fans([128, 102], "fans that are set again")
         # Critical in a print: it is stopped, and the heaters are off
         api.gcode_ok("SET_HEATER_TEMPERATURE HEATER=nozzle TARGET=100")
         api.gcode_ok("SDCARD_PRINT_FILE FILENAME=long.gcode", 30.)
@@ -655,6 +664,14 @@ class Tests:
               and "and the print is stopped" in out
               and "it was 66 when it got critical" in out and "!!" not in out,
               "at 66C: %s\n%s" % (state(), out))
+        # A heater that is set in a critical chamber is turned off again
+        pos = api.output_pos()
+        api.gcode_ok("SET_HEATER_TEMPERATURE HEATER=nozzle TARGET=100")
+        wait_for(lambda: target() == 0., 4., "a heater that is set in a"
+                 " critical chamber to be off again (target %s)"
+                 % (target(),))
+        check("is turned off again" in api.output_since(pos),
+              "a heater in a critical chamber: %s" % (api.output_since(pos),))
         # A print that is started in a critical chamber is stopped again
         api.gcode_ok("SET_HEATER_TEMPERATURE HEATER=nozzle TARGET=100")
         api.gcode_ok("SDCARD_PRINT_FILE FILENAME=long.gcode", 30.)

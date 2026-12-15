@@ -39,14 +39,15 @@
 #
 #   CHAMBER_PROTECTION_STATUS
 #
-# A print that is started while the chamber is critical is stopped again.
-# A sensor that has not read anything yet does nothing.
+# A print that is started while the chamber is critical is stopped again,
+# and a heater that is set while it is critical is turned off again.  A
+# fan that is set while it is held at full power stays there, and gets
+# what it was set to last when it is released.  A sensor that has not
+# read anything yet does nothing.
 import logging
 
 CHECK_INTERVAL = 1.
-# A fan is "at full power" from here
 FULL_SPEED = 1.
-EPSILON = 0.001
 
 class ChamberProtection:
     def __init__(self, config):
@@ -77,6 +78,8 @@ class ChamberProtection:
         # What each fan was set to when it was taken over, or has been
         # set to since
         self.wanted = {}
+        # (how each fan is set, past what keeps its requests while held)
+        self.fan_set = {}
         # (what a critical chamber is answered with is under way)
         self.acting = False
         self.timer = None
@@ -99,6 +102,26 @@ class ChamberProtection:
                 raise self.printer.config_error(
                     "%s: '%s' is not a section with a fan" % (self.name, name))
             self.fans.append((name, fan))
+            self._watch_fan(name, fan)
+    # What a fan is asked for while it is held is kept for when it is
+    # released, and not given to it: a request for full power can not be
+    # told from the power that it has, and one for less would slow it
+    # down until the next check.
+    def _watch_fan(self, name, fan):
+        set_speed, set_from_command = fan.set_speed, fan.set_speed_from_command
+        def held_set_speed(value, print_time=None):
+            if name in self.wanted:
+                self.wanted[name] = value
+                return
+            set_speed(value, print_time)
+        def held_set_speed_from_command(value):
+            if name in self.wanted:
+                self.wanted[name] = value
+                return
+            set_from_command(value)
+        fan.set_speed = held_set_speed
+        fan.set_speed_from_command = held_set_speed_from_command
+        self.fan_set[name] = set_speed
     def _handle_ready(self):
         self.timer = self.reactor.register_timer(
             self._check, self.reactor.monotonic() + CHECK_INTERVAL)
@@ -146,17 +169,26 @@ class ChamberProtection:
                       " until it is below %.0fC"
                       % (temp, self.recovery_temp))
             self._run(self.overheating_gcode, False)
-        elif (self.state == "critical" and not self.acting
-              and (was != "critical" or self._is_printing(eventtime))):
-            self.acting = True
-            self._heaters_off()
-            self._say("The chamber is at %.0fC, which is critical: the"
-                      " heaters are turned off%s, and the fans run at full"
-                      " power until it is below %.0fC"
-                      % (temp, (" and the print is stopped"
-                                if self._is_printing(eventtime) else ""),
-                         self.recovery_temp))
-            self._run(self.critical_gcode, True)
+        elif self.state == "critical":
+            entering = was != "critical"
+            printing = self._is_printing(eventtime)
+            # No heater is on in a critical chamber: not the ones that
+            # were, and not one that is set while it is
+            if entering or self._heaters_on(eventtime):
+                self._heaters_off()
+                if not entering and not printing:
+                    self._say("The chamber is still critical (%.0fC): a"
+                              " heater that was set is turned off again"
+                              % (temp,))
+            if not self.acting and (entering or printing):
+                self.acting = True
+                self._say("The chamber is at %.0fC, which is critical: the"
+                          " heaters are turned off%s, and the fans run at"
+                          " full power until it is below %.0fC"
+                          % (temp, (" and the print is stopped"
+                                    if printing else ""),
+                             self.recovery_temp))
+                self._run(self.critical_gcode, True)
     def _say(self, msg):
         logging.info("%s: %s", self.name, msg)
         self.gcode.respond_info(msg)
@@ -165,6 +197,12 @@ class ChamberProtection:
         heaters = self.printer.lookup_object('heaters', None)
         if heaters is not None:
             heaters.turn_off_all_heaters()
+    def _heaters_on(self, eventtime):
+        heaters = self.printer.lookup_object('heaters', None)
+        if heaters is None:
+            return False
+        return any([heater.get_temp(eventtime)[1] > 0.
+                    for heater in heaters.heaters.values()])
     # What a fan is asked for, 0 to 1.  (Its status has what it is
     # given: with a max_power that is less than what was asked for.)
     def _fan_request(self, fan, eventtime):
@@ -173,19 +211,17 @@ class ChamberProtection:
         if not max_power:
             return speed
         return min(1., speed / max_power)
-    # Full power for the fans.  One that is set to something else
-    # meanwhile is taken over again, and gets that when it is released.
+    # Full power for the fans, until they are released
     def _hold_fans(self, eventtime):
         for name, fan in self.fans:
-            speed = self._fan_request(fan, eventtime)
-            if name not in self.wanted or speed < FULL_SPEED - EPSILON:
-                self.wanted[name] = speed
-                fan.set_speed(FULL_SPEED)
+            if name not in self.wanted:
+                self.wanted[name] = self._fan_request(fan, eventtime)
+                self.fan_set[name](FULL_SPEED)
     def _release_fans(self):
+        wanted, self.wanted = self.wanted, {}
         for name, fan in self.fans:
-            if name in self.wanted:
-                fan.set_speed(self.wanted[name])
-        self.wanted = {}
+            if name in wanted:
+                self.fan_set[name](wanted[name])
     # What a state begins with: between two commands of what runs (a
     # print), as a command of its own
     def _run(self, template, critical):
