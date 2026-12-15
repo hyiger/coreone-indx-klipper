@@ -29,8 +29,13 @@
 # [stock_extension] the two cooling fans (its fan2) and the filtration
 # fan (fan3), which Prusa's firmware runs at full power as well.  The
 # g-code templates run once when a state begins, after what this module
-# does by itself (critical: CANCEL_PRINT if a print runs or is paused,
-# TURN_OFF_HEATERS).
+# does by itself, and an error in one of them changes nothing of that.
+#
+# Critical: the heaters are turned off at once - not as a command, which
+# would wait for one that is running (a print that waits for a
+# temperature keeps g-code to itself for as long as it waits) - and a
+# print that runs or is paused is cancelled with CANCEL_PRINT as soon as
+# g-code is free.
 #
 #   CHAMBER_PROTECTION_STATUS
 #
@@ -144,6 +149,7 @@ class ChamberProtection:
         elif (self.state == "critical" and not self.acting
               and (was != "critical" or self._is_printing(eventtime))):
             self.acting = True
+            self._heaters_off()
             self._say("The chamber is at %.0fC, which is critical: the"
                       " heaters are turned off%s, and the fans run at full"
                       " power until it is below %.0fC"
@@ -154,11 +160,24 @@ class ChamberProtection:
     def _say(self, msg):
         logging.info("%s: %s", self.name, msg)
         self.gcode.respond_info(msg)
+    # All heaters off, now: their targets are set, which needs no g-code
+    def _heaters_off(self):
+        heaters = self.printer.lookup_object('heaters', None)
+        if heaters is not None:
+            heaters.turn_off_all_heaters()
+    # What a fan is asked for, 0 to 1.  (Its status has what it is
+    # given: with a max_power that is less than what was asked for.)
+    def _fan_request(self, fan, eventtime):
+        speed = fan.get_status(eventtime)['speed']
+        max_power = getattr(fan, 'max_power', 1.)
+        if not max_power:
+            return speed
+        return min(1., speed / max_power)
     # Full power for the fans.  One that is set to something else
     # meanwhile is taken over again, and gets that when it is released.
     def _hold_fans(self, eventtime):
         for name, fan in self.fans:
-            speed = fan.get_status(eventtime)['speed']
+            speed = self._fan_request(fan, eventtime)
             if name not in self.wanted or speed < FULL_SPEED - EPSILON:
                 self.wanted[name] = speed
                 fan.set_speed(FULL_SPEED)
@@ -173,22 +192,41 @@ class ChamberProtection:
         self.reactor.register_callback(
             lambda e: self._run_script(template, critical))
     def _run_script(self, template, critical):
+        what = "critical" if critical else "overheating"
         try:
             with self.gcode.get_mutex():
-                eventtime = self.reactor.monotonic()
-                script = []
+                # What has to be done comes first, and by itself: an
+                # error of the template must not keep it from happening
                 if critical:
-                    if self._is_printing(eventtime):
-                        script.append("CANCEL_PRINT")
-                    script.append("TURN_OFF_HEATERS")
-                context = template.create_template_context()
-                context['temperature'] = self.temperature
-                script.append(template.render(context))
-                self.gcode.run_script_from_command("\n".join(script))
+                    try:
+                        if self._is_printing(self.reactor.monotonic()):
+                            self.gcode.run_script_from_command("CANCEL_PRINT")
+                    except Exception:
+                        logging.exception("%s: cancelling the print",
+                                          self.name)
+                    # (again, and as the command, which other sections
+                    # may have more to do for: what ran until g-code was
+                    # free may have set a heater)
+                    self._heaters_off()
+                    try:
+                        self.gcode.run_script_from_command("TURN_OFF_HEATERS")
+                    except Exception:
+                        logging.exception("%s: TURN_OFF_HEATERS", self.name)
+                try:
+                    context = template.create_template_context()
+                    context['temperature'] = self.temperature
+                    script = template.render(context)
+                    if script.strip():
+                        self.gcode.run_script_from_command(script)
+                except Exception:
+                    logging.exception("%s: the g-code for a chamber that is"
+                                      " %s", self.name, what)
+                    self.gcode.respond_info(
+                        "The g-code of %s for a chamber that is %s failed"
+                        " (see the log)" % (self.name, what))
         except Exception:
             logging.exception("%s: what is done for a chamber that is %s",
-                              self.name, "critical" if critical
-                              else "overheating")
+                              self.name, what)
         finally:
             if critical:
                 self.acting = False

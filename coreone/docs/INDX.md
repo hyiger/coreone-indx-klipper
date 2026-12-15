@@ -300,15 +300,18 @@ fans: fan_generic chamber_fans, fan_generic filtration_fan
 - **From 60 °C** the fans run at full power, whatever they were set to. A fan that is set to
   something else meanwhile is taken back to full power within a second, and gets what it was
   set to last when it is released.
-- **From 65 °C** a print that runs or is paused is cancelled (`CANCEL_PRINT`) and all heaters
-  are turned off as well. A print that is started while the chamber is critical is stopped
-  again.
+- **From 65 °C** all heaters are turned off as well, at once, and a print that runs or is
+  paused is cancelled (`CANCEL_PRINT`) as soon as g-code is free: a print that waits for a
+  temperature keeps g-code to itself for as long as it waits, and the heaters are not left on
+  for that. A print that is started while the chamber is critical is stopped again.
 - **Below 55 °C** the fans are what they were set to again. A chamber that was critical stays
   that until then, however it cools down.
 
 It regulates nothing: below those temperatures the fans do what they are told
 (`SET_FAN_SPEED`). The two g-code templates run once when a state begins, after what the
-section does by itself, with `temperature` as a variable. `printer.chamber_protection` has
+section does by itself, with `temperature` as a variable; one that fails is said and
+changes nothing of the rest. A fan with a `max_power` is given that, and gets back what it
+was asked for. `printer.chamber_protection` has
 `state` (`ok`, `overheating`, `critical`), `temperature` and `held_fans`;
 `CHAMBER_PROTECTION_STATUS` prints them. A sensor that has not read anything yet does
 nothing, and so does a klippy that is shut down: it can not run a fan. ⚠ Simulated only.

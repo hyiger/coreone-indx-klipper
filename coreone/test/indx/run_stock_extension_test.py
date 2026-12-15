@@ -83,18 +83,26 @@ kick_start_time: 0
 [fan_generic filtration_fan]
 pin: stock_extension:fan3
 kick_start_time: 0
+max_power: 0.8
 
 [chamber_protection]
 fans: fan_generic chamber_fans, fan_generic filtration_fan
 overheating_gcode:
     RESPOND MSG="it was {temperature|round|int} when it got hot"
 critical_gcode:
+    {% if printer["gcode_macro _BREAK"].on %}
+    {action_raise_error("a template that fails")}
+    {% endif %}
     RESPOND MSG="it was {temperature|round|int} when it got critical"
+
+[gcode_macro _BREAK]
+variable_on: False
+gcode:
 
 [respond]
 
 [virtual_sdcard]
-path: %s
+path: @GCODES@
 
 [pause_resume]
 """
@@ -574,7 +582,7 @@ class Tests:
             f.write("G4 P200\n" * 600)
         self.session = s = self.new_session(
             "protect", "usb_power: True",
-            HEAD_SECTIONS + PROTECTION_SECTIONS % (gcodes,))
+            HEAD_SECTIONS + PROTECTION_SECTIONS.replace("@GCODES@", gcodes))
         s.start()
         s.wait_state("ready")
         api = s.api
@@ -589,8 +597,11 @@ class Tests:
         def wait_fans(want, what):
             wait_for(lambda: fans() == want, 6., "%s: fans %s (the board has"
                      " %s)" % (what, want, fans()))
+        # (the filtration fan has a max_power of 0.8: 204 is its full
+        # power, and 102 the half of it)
         api.gcode_ok("SET_FAN_SPEED FAN=chamber_fans SPEED=0.3")
-        wait_fans([77, 0], "a fan that is set")
+        api.gcode_ok("SET_FAN_SPEED FAN=filtration_fan SPEED=0.5")
+        wait_fans([77, 102], "fans that are set")
         wait_for(lambda: state()['temperature'] is not None, 5.,
                  "a reading of the chamber")
         check(state()['state'] == "ok" and state()['held_fans'] == []
@@ -600,12 +611,12 @@ class Tests:
         ext.temperature = 59.
         self.wait_chamber(59.)
         time.sleep(2.5)
-        check(fans() == [77, 0] and state()['state'] == "ok",
+        check(fans() == [77, 102] and state()['state'] == "ok",
               "at 59C: fans %s, %s" % (fans(), state()))
         # Too hot: full power, whatever the fans are set to meanwhile
         pos = api.output_pos()
         ext.temperature = 61.
-        wait_fans([255, 255], "a chamber at 61C")
+        wait_fans([255, 204], "a chamber at 61C")
         check(state()['state'] == "overheating"
               and state()['held_fans'] == ["fan_generic chamber_fans",
                                            "fan_generic filtration_fan"]
@@ -614,16 +625,16 @@ class Tests:
               "at 61C: %s\n%s" % (state(), api.output_since(pos)))
         api.gcode_ok("SET_FAN_SPEED FAN=chamber_fans SPEED=0.5")
         time.sleep(3.)
-        check(fans() == [255, 255], "the fans after one was set to 50%% in a"
+        check(fans() == [255, 204], "the fans after one was set to 50%% in a"
               " hot chamber: %s" % (fans(),))
         # ... until it is below 55C
         ext.temperature = 57.
         self.wait_chamber(57.)
         time.sleep(2.5)
-        check(fans() == [255, 255] and state()['state'] == "overheating",
+        check(fans() == [255, 204] and state()['state'] == "overheating",
               "at 57C, cooling down: fans %s, %s" % (fans(), state()))
         ext.temperature = 54.
-        wait_fans([128, 0], "a chamber that has cooled to 54C")
+        wait_fans([128, 102], "a chamber that has cooled to 54C")
         check(state()['state'] == "ok" and state()['held_fans'] == []
               and "what they were set to again" in api.output_since(pos),
               "at 54C: %s\n%s" % (state(), api.output_since(pos)))
@@ -638,7 +649,7 @@ class Tests:
         wait_for(lambda: print_state() == "cancelled" and target() == 0., 10.,
                  "the print to be stopped and the heater off (print '%s',"
                  " target %s)" % (print_state(), target()))
-        wait_fans([255, 255], "a chamber at 66C")
+        wait_fans([255, 204], "a chamber at 66C")
         out = api.output_since(pos)
         check(state()['state'] == "critical" and "which is critical" in out
               and "and the print is stopped" in out
@@ -654,11 +665,49 @@ class Tests:
         ext.temperature = 62.
         self.wait_chamber(62.)
         time.sleep(2.5)
-        check(state()['state'] == "critical" and fans() == [255, 255],
+        check(state()['state'] == "critical" and fans() == [255, 204],
               "at 62C after 66C: %s, fans %s" % (state(), fans()))
         ext.temperature = 50.
-        wait_fans([128, 0], "a chamber that has cooled to 50C")
+        wait_fans([128, 102], "a chamber that has cooled to 50C")
         check(state()['state'] == "ok", "at 50C: %s" % (state(),))
+        # A print that waits for a temperature keeps g-code to itself:
+        # the heaters go off all the same, and the print is cancelled
+        # when it lets go - also with a template that fails
+        with open(os.path.join(gcodes, "wait.gcode"), "w") as f:
+            f.write("SET_HEATER_TEMPERATURE HEATER=nozzle TARGET=100\n"
+                    "TEMPERATURE_WAIT SENSOR=\"heater_generic nozzle\""
+                    " MINIMUM=95\n"
+                    "TEMPERATURE_WAIT SENSOR=\"heater_generic nozzle\""
+                    " MAXIMUM=60\n" + "G4 P200\n" * 600)
+        def nozzle():
+            return api.query("heater_generic nozzle")['temperature']
+        api.gcode_ok("SET_GCODE_VARIABLE MACRO=_BREAK VARIABLE=on VALUE=True")
+        api.gcode_ok("SDCARD_PRINT_FILE FILENAME=wait.gcode", 30.)
+        wait_for(lambda: nozzle() >= 96., 180., "the nozzle to get hot (%.0fC)"
+                 % (nozzle(),))
+        time.sleep(2.5)
+        check(print_state() == "printing" and target() == 100.,
+              "a print that waits for the nozzle to cool: '%s', target %s"
+              % (print_state(), target()))
+        pos = api.output_pos()
+        ext.temperature = 66.
+        wait_for(lambda: target() == 0., 4., "the heater to be off while the"
+                 " print waits (target %s)" % (target(),))
+        check(print_state() == "printing" and nozzle() > 60.,
+              "the print while it still waits: '%s', nozzle %.0fC"
+              % (print_state(), nozzle()))
+        wait_for(lambda: print_state() == "cancelled", 240.,
+                 "the print to be cancelled once the wait is over ('%s',"
+                 " nozzle %.0fC)" % (print_state(), nozzle()))
+        wait_for(lambda: "failed (see the log)" in api.output_since(pos), 5.,
+                 "the word about the template that failed")
+        check(target() == 0. and state()['state'] == "critical"
+              and fans() == [255, 204],
+              "after a critical chamber in a wait: target %s, %s, fans %s"
+              % (target(), state(), fans()))
+        api.gcode_ok("SET_GCODE_VARIABLE MACRO=_BREAK VARIABLE=on VALUE=False")
+        ext.temperature = 50.
+        wait_fans([128, 102], "a chamber that has cooled again")
         pos = api.output_pos()
         api.gcode_ok("CHAMBER_PROTECTION_STATUS")
         out = api.output_since(pos)
