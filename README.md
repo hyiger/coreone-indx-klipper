@@ -95,7 +95,8 @@ PLA.
   waste bin, or in front of the docks, it has to be moved by hand first.
 - **A real filament runout**, a rule for the chamber fans and the filtration fan during a
   print (Klipper can set them while it runs; `[chamber_protection]` runs them at full power
-  in a chamber that is too hot, in the simulator so far, and nothing regulates them yet),
+  in a chamber that is too hot and `[chamber_cooling]` towards the temperature that a file
+  asks for, both in the simulator so far; the filtration fan has no rule of its own yet),
   the vent.
 - **Phase stepping**, inherited from the original, is not enabled on this printer and has
   never been tried with INDX. The same goes for the other features of the original that the

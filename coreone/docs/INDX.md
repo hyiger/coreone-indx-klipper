@@ -44,6 +44,7 @@ All of it runs in simulation. "On the printer" is the first printer, as of 2026-
 | Heater self-test | `[indx_heater_selftest]`: `INDX_HEATER_SELFTEST` heats the nozzle and the bed and says whether they behave — see [Heater self-test](#heater-self-test) | no |
 | Telemetry | Bus statistics and tool change times in the status, and a collector with a Grafana dashboard that runs next to Klipper — see [Telemetry](#telemetry) | no |
 | Chamber protection | `[chamber_protection]`: the fans of the chamber at full power from 60 °C, the print stopped and the heaters off from 65 °C, as Prusa's firmware does it — see [Head power](#head-power) | no |
+| Chamber temperature | `[chamber_cooling]`: `M141` and `M191`, and the fans of the chamber run towards the target as Prusa's firmware runs them — see [Head power](#head-power) | no |
 | Fans and lights of the printer | `[stock_extension]`: the cooling fans of the chamber, the filtration fan, the white lights and the RGBW strip as pins of other sections, on an extension board with its stock firmware — see [Head power](#head-power) | yes |
 | Head LEDs | `SET_INDX_HEAD_LED` | yes |
 | Faults | Thermal faults shut Klipper down and lock the heater out until acknowledged | none has come up |
@@ -316,6 +317,52 @@ was asked for. `printer.chamber_protection` has
 `state` (`ok`, `overheating`, `critical`), `temperature` and `held_fans`;
 `CHAMBER_PROTECTION_STATUS` prints them. A sensor that has not read anything yet does
 nothing, and so does a klippy that is shut down: it can not run a fan. ⚠ Simulated only.
+
+**The temperature of the chamber.** PrusaSlicer writes the temperature that a filament wants
+the chamber to have into every file - `M141 S20` for PLA, from the filament profile - and
+`M191` where a filament has a minimal one. A Core One has nothing that heats its chamber but
+the bed, and the two fans that cool it. Prusa's firmware runs those fans towards the target,
+and `[chamber_cooling]` does it the same way (`src/feature/chamber/fan_cooling.cpp`, the
+regulator that a print starts with):
+
+```
+[chamber_cooling]
+fans: fan_generic chamber_fans
+#sensor: temperature_sensor chamber
+#max_auto_speed: 0.4
+#max_target: 55
+#bed_correction: True
+#wait_tolerance: 3
+#wait_timeout: 1800
+```
+
+- Once a second the power of the fans goes up by 1.5 of 255 for every degree that the
+  chamber is above the target, and down by as much for every degree below it - never above
+  `max_auto_speed` (40 %, the "Chamber Fan Max Control Limit" of the firmware's menu). Fans
+  that run get 40 of 255 at least, and 100 to start with.
+- **So with PLA the fans run at 40 % for all of a print**: its chamber is never at 20 °C.
+  That is what a Core One on Prusa's firmware does, and what it sounds like.
+- Without a target the fans are off and left alone (`SET_FAN_SPEED` is yours). A print that
+  ends leaves no target. With a target the fans are this section's: what is set by hand is
+  overwritten within a second.
+- `M141 S<temperature>` sets the target (`S0`: none), at most `max_target` - 55 °C on a
+  Core One, 5 below where the protection begins. `M191 S`, `R` or `C` sets it and waits for
+  the chamber to get there from below, from either side or from above, to within
+  `wait_tolerance`. It waits as `M190` does - nothing else runs meanwhile - and gives up
+  after `wait_timeout` seconds with a message, where Prusa's firmware asks: the bed alone
+  warms a chamber slowly, and may not get it there.
+- The temperature that counts is the one that Prusa's firmware shows and regulates: the
+  thermistor is low in the chamber, and under a bed that is hotter than it reads the chamber
+  is taken to be a little warmer (35 °C under a bed of 60 °C count as 35.9 °C).
+  `bed_correction: False` takes the thermistor as it is.
+- A `[chamber_protection]` that holds the fans at full power comes first: it keeps what
+  the fans are set to meanwhile, and the regulator has them again when they are released.
+
+`printer.chamber_cooling` has `target`, `temperature`, `thermistor`, `speed` and `held`;
+`CHAMBER_COOLING_STATUS` and `SET_CHAMBER_TEMPERATURE [TARGET=<temperature>]` print them.
+Without the section `M141` and `M191` do nothing, as before. Not there yet: the ramp that
+newer profiles ask for with `M106` (`N`, `G`), the filtration fan's own rule, the vent, and
+a bed that is kept hot to warm the chamber. ⚠ Simulated only.
 
 While klippy connects, the section does what Prusa's firmware does at its start: it asks the
 board's bootloader (bus address `0x11`) to start the firmware that is on the board, waits for
@@ -2004,7 +2051,8 @@ something else. There are two things for that:
 | `M204 S<a>` (or `P` and `T`) | The acceleration, up to that limit and **up to the `max_accel` of the printer configuration**. Klipper's own `M204` sets whatever it is given |
 | `M573`, `M574` | Nothing, unless the configuration has `[indx_pressure_advance]`: see [Pressure advance calibration](#pressure-advance-calibration) |
 | `M862.1` | Nothing, unless the configuration has `[indx_nozzles]`: see [The nozzle of each tool](#the-nozzle-of-each-tool) |
-| `M862.2`–`M862.6`, `M569`, `M591`, `M141`, `M191`, `M142`, `M870`, `M75`–`M77`, `M17`, `M900`, `M203`, `M205`, `M302`, `M486` | Nothing (`printer.indx_gcode.ignored` counts them) |
+| `M141`, `M191` | The target of the chamber with `[chamber_cooling]`; nothing without it |
+| `M862.2`–`M862.6`, `M569`, `M591`, `M142`, `M870`, `M75`–`M77`, `M17`, `M900`, `M203`, `M205`, `M302`, `M486` | Nothing (`printer.indx_gcode.ignored` counts them) |
 
 A command that another section of the configuration already has is left to it; `M84`, `M18`,
 `M190`, `M106` and `M107` are wrapped, and do what they did before for anything but the cases

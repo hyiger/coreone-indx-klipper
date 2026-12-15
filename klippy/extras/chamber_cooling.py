@@ -1,0 +1,295 @@
+# The temperature of the chamber of a Prusa Core One: a target, and the
+# fans that cool towards it
+#
+# Copyright (C) 2026  coreone-firmware contributors
+#
+# This file may be distributed under the terms of the GNU GPLv3 license.
+#
+# PrusaSlicer writes the temperature that a filament wants the chamber to
+# have into every file (M141 S20 for PLA, from "chamber_temperature" of
+# the filament profile; M191 where a filament has a minimal one).  A Core
+# One has nothing that heats its chamber but the bed, and two fans that
+# cool it.  Prusa's firmware runs those fans towards the target
+# (src/feature/chamber/fan_cooling.cpp, the "legacy" regulator, which is
+# what a print starts with; src/feature/xbuddy_extension):
+#   - once a second the fans' power goes up by 1.5 (of 255) for every
+#     degree that the chamber is above the target, and down by as much for
+#     every degree below it;
+#   - never above 102 of 255 (40%, "Chamber Fan Max Control Limit");
+#   - fans that run are given 40 of 255 at least, and 100 to start with;
+#   - without a target the fans are off, and a print that ends leaves no
+#     target.
+# So with PLA they run at 40% for as long as the chamber is above 20C -
+# all of a print - and that is what this does as well.
+#
+#   [chamber_cooling]
+#   fans: fan_generic chamber_fans
+#   #sensor: temperature_sensor chamber
+#   #max_auto_speed: 0.4
+#   #max_target: 55
+#   #bed_correction: True
+#   #wait_tolerance: 3
+#   #wait_timeout: 1800
+#
+#   M141 S<temperature>       the target; S0: none
+#   M191 S|R|C<temperature>   the target, and wait for the chamber to get
+#                             there: S from below, C from above, R either
+#   SET_CHAMBER_TEMPERATURE [TARGET=<temperature>]
+#   CHAMBER_COOLING_STATUS
+#
+# The temperature that counts is the one that Prusa's firmware shows and
+# regulates (Chamber::current_temperature): the thermistor of the
+# extension board is low in the chamber, and with a bed that is hotter
+# than it reads the chamber is taken to be a little warmer.
+# bed_correction: False takes the thermistor as it is.
+#
+# With a target the fans are this section's: what SET_FAN_SPEED sets is
+# overwritten within a second.  Without one they are left alone.  A
+# [chamber_protection] that holds the fans at full power comes first: it
+# keeps what the fans are set to meanwhile, and gives them that when it
+# releases them.
+#
+# M191 waits as M190 does - nothing else runs meanwhile, a print can not
+# be cancelled in it - and gives up after wait_timeout seconds with a
+# message: the chamber of a Core One is warmed by the bed alone, which
+# takes long and may not get there at all.
+import logging, math
+
+CHECK_INTERVAL = 1.
+# The regulator of Prusa's firmware, in the units of its pwm (0 to 255)
+PWM_MAX = 255.
+INTEGRATION = 1.5
+MIN_PWM = 40.
+SPIN_UP_PWM = 100.
+# Checks for which a fan that starts gets its spin-up power
+SPIN_UP_CHECKS = 2
+# Chamber::current_temperature of a Core One: the thermistor reads low
+# under a hot bed
+CORRECTION_MIN_TEMP = 20.
+CORRECTION_BED_MAX = 120.
+CORRECTION_CHAMBER_MAX = 60.
+CORRECTION_GAIN = 6.
+# How often a wait says where it is (seconds)
+WAIT_REPORT = 30.
+
+# The temperature of the chamber as Prusa's firmware takes it
+def corrected_temperature(temp, bed_temp):
+    if (temp is None or bed_temp is None or bed_temp <= temp
+        or temp <= CORRECTION_MIN_TEMP):
+        return temp
+    offset = CORRECTION_GAIN / (
+        (CORRECTION_BED_MAX - CORRECTION_MIN_TEMP)
+        * math.sqrt(CORRECTION_CHAMBER_MAX - CORRECTION_MIN_TEMP))
+    return temp + (offset * (bed_temp - temp)
+                   * math.sqrt(temp - CORRECTION_MIN_TEMP))
+
+# One step of the regulator: the pwm it remembers, and what the fans get
+def regulate(last, temp, target, max_pwm, spin_up):
+    out = max(0., min(max_pwm, last + INTEGRATION * (temp - target)))
+    pwm = float(int(out))
+    if pwm > 0.:
+        pwm = max(pwm, SPIN_UP_PWM if spin_up else MIN_PWM)
+    return out, pwm
+
+class ChamberCooling:
+    def __init__(self, config):
+        self.printer = config.get_printer()
+        self.reactor = self.printer.get_reactor()
+        self.gcode = self.printer.lookup_object('gcode')
+        self.name = config.get_name()
+        self.sensor_name = config.get('sensor', "temperature_sensor chamber")
+        self.fan_names = [n.strip() for n in config.getlist('fans')]
+        if not self.fan_names:
+            raise config.error("%s: fans names no fan" % (self.name,))
+        self.max_auto_speed = config.getfloat('max_auto_speed', 102. / PWM_MAX,
+                                              above=0., maxval=1.)
+        self.max_target = config.getfloat('max_target', 55., above=0.)
+        self.bed_correction = config.getboolean('bed_correction', True)
+        self.wait_tolerance = config.getfloat('wait_tolerance', 3., minval=0.)
+        self.wait_timeout = config.getfloat('wait_timeout', 1800., above=0.)
+        self.sensor = self.bed = self.protection = None
+        self.fans = []
+        self.target = None
+        self.thermistor = self.temperature = None
+        # The regulator: its pwm, and what the fans were given
+        self.output = 0.
+        self.pwm = 0.
+        self.running = 0
+        self.held = False
+        self.was_printing = False
+        self.printer.register_event_handler("klippy:connect",
+                                            self._handle_connect)
+        self.printer.register_event_handler("klippy:ready",
+                                            self._handle_ready)
+        for cmd, func, desc in (
+                ("M141", self.cmd_M141, self.cmd_M141_help),
+                ("M191", self.cmd_M191, self.cmd_M191_help),
+                ("SET_CHAMBER_TEMPERATURE", self.cmd_SET_CHAMBER_TEMPERATURE,
+                 self.cmd_SET_help),
+                ("CHAMBER_COOLING_STATUS", self.cmd_CHAMBER_COOLING_STATUS,
+                 self.cmd_STATUS_help)):
+            self.gcode.register_command(cmd, func, desc=desc)
+    def _handle_connect(self):
+        self.sensor = self.printer.lookup_object(self.sensor_name, None)
+        if self.sensor is None or not hasattr(self.sensor, 'get_temp'):
+            raise self.printer.config_error(
+                "%s: there is no sensor '%s'" % (self.name, self.sensor_name))
+        for name in self.fan_names:
+            obj = self.printer.lookup_object(name, None)
+            fan = getattr(obj, 'fan', None)
+            if fan is None or not hasattr(fan, 'set_speed'):
+                raise self.printer.config_error(
+                    "%s: '%s' is not a section with a fan" % (self.name, name))
+            self.fans.append((name, fan))
+        if self.bed_correction:
+            self.bed = self.printer.lookup_object('heater_bed', None)
+        self.protection = self.printer.lookup_object('chamber_protection',
+                                                     None)
+    def _handle_ready(self):
+        self.reactor.register_timer(
+            self._check, self.reactor.monotonic() + CHECK_INTERVAL)
+    # The temperatures: of the thermistor, and the one that counts
+    def _read(self, eventtime):
+        if getattr(self.sensor, 'measured_min', 0.) > 1e6:
+            self.thermistor = self.temperature = None
+            return None
+        temp = self.thermistor = self.sensor.get_temp(eventtime)[0]
+        bed_temp = None
+        if self.bed is not None:
+            bed_temp = self.bed.get_status(eventtime)['temperature']
+        self.temperature = corrected_temperature(temp, bed_temp)
+        return self.temperature
+    def _is_printing(self, eventtime):
+        print_stats = self.printer.lookup_object('print_stats', None)
+        if print_stats is None:
+            return False
+        return print_stats.get_status(eventtime)['state'] in ("printing",
+                                                              "paused")
+    def _check(self, eventtime):
+        if self.printer.is_shutdown():
+            return eventtime + CHECK_INTERVAL
+        try:
+            self._step(eventtime)
+        except Exception:
+            # (an error in a timer of the reactor would stop klippy)
+            logging.exception("%s: check", self.name)
+        return eventtime + CHECK_INTERVAL
+    def _step(self, eventtime):
+        temp = self._read(eventtime)
+        # A print that is over leaves no target
+        printing = self._is_printing(eventtime)
+        if self.was_printing and not printing and self.target is not None:
+            self._set_target(None)
+            self.gcode.respond_info("The print is over: the chamber has no"
+                                    " target any more")
+        self.was_printing = printing
+        if self.target is None or temp is None:
+            return
+        self.output, pwm = regulate(
+            self.output, temp, self.target, self.max_auto_speed * PWM_MAX,
+            self.running < SPIN_UP_CHECKS)
+        self.running = self.running + 1 if pwm else 0
+        # (while [chamber_protection] holds the fans at full power it
+        # keeps what they are set to for when it releases them: the
+        # regulator goes on, and has them again then)
+        self.held = (self.protection is not None
+                     and self.protection.get_status(eventtime)['state']
+                     != "ok")
+        self._set_fans(pwm)
+    def _set_fans(self, pwm):
+        self.pwm = pwm
+        for name, fan in self.fans:
+            fan.set_speed(pwm / PWM_MAX)
+    def _set_target(self, target):
+        had = self.target
+        self.target = target
+        if target is None:
+            self.output = 0.
+            self.running = 0
+            if had is not None:
+                self._set_fans(0.)
+            self.pwm = 0.
+    def _check_target(self, gcmd, target):
+        if target <= 0.:
+            return None
+        if target > self.max_target:
+            gcmd.respond_info("The chamber of this printer is not to get"
+                              " hotter than %.0fC: that is the target, not"
+                              " %.0fC" % (self.max_target, target))
+            target = self.max_target
+        return target
+    cmd_M141_help = "Set the temperature that the chamber is cooled towards"
+    def cmd_M141(self, gcmd):
+        target = gcmd.get_float('S', None)
+        if target is None:
+            return
+        self._set_target(self._check_target(gcmd, target))
+    cmd_SET_help = "Set the temperature that the chamber is cooled towards"
+    def cmd_SET_CHAMBER_TEMPERATURE(self, gcmd):
+        target = gcmd.get_float('TARGET', None)
+        if target is not None:
+            self._set_target(self._check_target(gcmd, target))
+        self.cmd_CHAMBER_COOLING_STATUS(gcmd)
+    cmd_M191_help = "Set the temperature of the chamber and wait for it"
+    def cmd_M191(self, gcmd):
+        for key, heating, cooling in (('S', True, False), ('R', True, True),
+                                      ('C', False, True)):
+            target = gcmd.get_float(key, None)
+            if target is not None:
+                break
+        else:
+            return
+        target = self._check_target(gcmd, target)
+        self._set_target(target)
+        if target is None:
+            return
+        if self.printer.get_start_args().get('debugoutput') is not None:
+            return
+        reactor = self.reactor
+        eventtime = start = last_report = reactor.monotonic()
+        while not self.printer.is_shutdown():
+            temp = self._read(eventtime)
+            if temp is not None and not (
+                    (heating and temp < target - self.wait_tolerance)
+                    or (cooling and temp > target + self.wait_tolerance)):
+                return
+            if (self.protection is not None
+                and self.protection.get_status(eventtime)['state']
+                == "critical"):
+                return
+            if eventtime - start >= self.wait_timeout:
+                gcmd.respond_info(
+                    "The chamber did not get to %.0fC in %.0f minutes (it is"
+                    " at %s): going on without"
+                    % (target, self.wait_timeout / 60.,
+                       "%.0fC" % (temp,) if temp is not None
+                       else "an unknown temperature"))
+                return
+            if eventtime - last_report >= WAIT_REPORT:
+                last_report = eventtime
+                gcmd.respond_info(
+                    "Waiting for the chamber: %s of %.0fC"
+                    % ("%.1f" % (temp,) if temp is not None else "?", target))
+            eventtime = reactor.pause(eventtime + 1.)
+    cmd_STATUS_help = "Report the temperature of the chamber and its fans"
+    def cmd_CHAMBER_COOLING_STATUS(self, gcmd):
+        temp = self.temperature
+        gcmd.respond_info(
+            "chamber: %s%s, target %s, fans %s"
+            % ("no reading yet" if temp is None else "%.1fC" % (temp,),
+               ("" if temp is None or self.thermistor is None
+                or abs(temp - self.thermistor) < 0.05
+                else " (the thermistor reads %.1fC)" % (self.thermistor,)),
+               "none" if self.target is None else "%.0fC" % (self.target,),
+               ("left alone" if self.target is None
+                else "held at full power by chamber_protection" if self.held
+                else "at %.0f%%" % (100. * self.pwm / PWM_MAX,))))
+    def get_status(self, eventtime):
+        return {'target': self.target, 'temperature': self.temperature,
+                'thermistor': self.thermistor,
+                'speed': round(self.pwm / PWM_MAX, 3),
+                'held': self.held, 'max_target': self.max_target,
+                'max_auto_speed': self.max_auto_speed}
+
+def load_config(config):
+    return ChamberCooling(config)
