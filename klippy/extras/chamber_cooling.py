@@ -49,6 +49,14 @@
 # keeps what the fans are set to meanwhile, and gives them that when it
 # releases them.
 #
+# A printer with Prusa's advanced filtration cools its chamber with the
+# fan of the filter and not with the other two, at 70% at most
+# (XBuddyExtension::max_cooling_pwm):
+#   fans: fan_generic filtration_fan
+#   max_auto_speed: 0.7
+# A [chamber_filtration] with the same fan then gives it the least that it
+# runs at.
+#
 # M191 waits as M190 does - nothing else runs meanwhile, a print can not
 # be cancelled in it - and gives up after wait_timeout seconds with a
 # message: the chamber of a Core One is warmed by the bed alone, which
@@ -109,6 +117,7 @@ class ChamberCooling:
         self.wait_tolerance = config.getfloat('wait_tolerance', 3., minval=0.)
         self.wait_timeout = config.getfloat('wait_timeout', 1800., above=0.)
         self.sensor = self.bed = self.protection = None
+        self.filtration = None
         self.fans = []
         self.target = None
         self.thermistor = self.temperature = None
@@ -146,6 +155,8 @@ class ChamberCooling:
         if self.bed_correction:
             self.bed = self.printer.lookup_object('heater_bed', None)
         self.protection = self.printer.lookup_object('chamber_protection',
+                                                     None)
+        self.filtration = self.printer.lookup_object('chamber_filtration',
                                                      None)
     def _handle_ready(self):
         self.reactor.register_timer(
@@ -204,7 +215,16 @@ class ChamberCooling:
     def _set_fans(self, pwm):
         self.pwm = pwm
         for name, fan in self.fans:
-            fan.set_speed(pwm / PWM_MAX)
+            speed = pwm / PWM_MAX
+            if self.filtration is not None:
+                # (the fan of a filter that also cools gets the more of
+                # what the two want)
+                speed = max(speed, self.filtration.get_speed(name))
+            fan.set_speed(speed)
+    # Whether a fan is set by this section now, at every check
+    def drives(self, name):
+        return (self.target is not None and self.temperature is not None
+                and name in self.fan_names)
     def _set_target(self, target):
         had = self.target
         self.target = target

@@ -1,0 +1,347 @@
+#!/usr/bin/env python3
+# The rule of [chamber_filtration], and the fan that it shares with
+# [chamber_cooling] (klippy/extras/chamber_filtration.py)
+#
+# With a clock of its own: ten minutes after a print are ten minutes.
+#
+# This file may be distributed under the terms of the GNU GPLv3 license.
+import os, sys
+
+TEST_DIR = os.path.dirname(os.path.abspath(__file__))
+REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
+sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
+from extras import chamber_cooling, chamber_filtration, filaments
+
+FILTER_FAN = 'fan_generic filtration_fan'
+
+def check(cond, what):
+    if not cond:
+        raise SystemExit("FAIL %s" % (what,))
+
+class FakeFan:
+    def __init__(self):
+        self.speed = 0.
+    def set_speed(self, value, print_time=None):
+        self.speed = value
+
+class FakeFanSection:
+    def __init__(self):
+        self.fan = FakeFan()
+
+class FakeSensor:
+    measured_min = 20.
+    def __init__(self):
+        self.temp = 25.
+    def get_temp(self, eventtime):
+        return self.temp, 0.
+
+class FakeHeaters:
+    def __init__(self, nozzle):
+        self.nozzle = nozzle
+    def lookup_heater(self, name):
+        check(name == 'extruder', "the heater '%s'" % (name,))
+        return self.nozzle
+
+class FakeFilaments:
+    def __init__(self):
+        self.tool, self.loaded = 0, ['PLA', 'ASA', '---']
+    def get_status(self, eventtime):
+        return {'active_tool': self.tool, 'loaded': list(self.loaded)}
+    def known(self, name):
+        return name in filaments.PRESETS
+    def params(self, name):
+        return dict(filaments.FIELDS, **filaments.PRESETS[name])
+
+class FakePrintStats:
+    def __init__(self):
+        self.state, self.start = "standby", 0.
+    def get_status(self, eventtime):
+        return {'state': self.state, 'total_duration':
+                eventtime - self.start if self.state != "standby" else 0.}
+
+class FakeSaveVariables:
+    def __init__(self):
+        self.allVariables = {}
+
+class FakeGcode:
+    def __init__(self, printer):
+        self.printer = printer
+        self.said, self.commands = [], {}
+    def register_command(self, cmd, func, desc=None):
+        self.commands[cmd] = func
+    def respond_info(self, msg):
+        self.said.append(msg)
+    def run_script(self, script):
+        parts = dict([p.split('=') for p in script.split()[1:]])
+        self.printer.objects['save_variables'].allVariables[
+            parts['VARIABLE']] = float(parts['VALUE'])
+    run_script_from_command = run_script
+
+class FakeGcmd:
+    def __init__(self, gcode, params):
+        self.gcode, self.params = gcode, params
+    def get_float(self, name, default=None, **kwargs):
+        return float(self.params.get(name, default)) if (
+            name in self.params) else default
+    def get_int(self, name, default=None, **kwargs):
+        return int(self.params[name]) if name in self.params else default
+    def respond_info(self, msg):
+        self.gcode.said.append(msg)
+
+class FakeReactor:
+    def __init__(self):
+        self.now = 1000.
+    def monotonic(self):
+        return self.now
+    def register_callback(self, callback):
+        callback(self.now)
+
+class FakePrinter:
+    config_error = Exception
+    def __init__(self):
+        self.reactor = FakeReactor()
+        self.nozzle = FakeSensor()
+        self.objects = {
+            'heaters': FakeHeaters(self.nozzle), 'filaments': FakeFilaments(),
+            'print_stats': FakePrintStats(),
+            'save_variables': FakeSaveVariables(),
+            'temperature_sensor chamber': FakeSensor(),
+            FILTER_FAN: FakeFanSection()}
+        self.objects['gcode'] = FakeGcode(self)
+    def get_reactor(self):
+        return self.reactor
+    def lookup_object(self, name, default=None):
+        return self.objects.get(name, default)
+    def register_event_handler(self, event, callback):
+        pass
+    def is_shutdown(self):
+        return False
+
+class FakeConfig:
+    error = Exception
+    def __init__(self, printer, name, options={}):
+        self.printer, self.name, self.options = printer, name, options
+    def get_printer(self):
+        return self.printer
+    def get_name(self):
+        return self.name
+    def get(self, option, default=None, **kwargs):
+        return self.options.get(option, default)
+    def getlist(self, option):
+        return [FILTER_FAN]
+    getfloat = getboolean = get
+
+class Machine:
+    def __init__(self, options={}, cooling=False, used=0.):
+        self.printer = printer = FakePrinter()
+        printer.objects['save_variables'].allVariables[
+            chamber_filtration.VARIABLE] = used
+        self.cooling = None
+        self.rule = chamber_filtration.ChamberFiltration(
+            FakeConfig(printer, 'chamber_filtration', options))
+        printer.objects['chamber_filtration'] = self.rule
+        if cooling:
+            self.cooling = chamber_cooling.ChamberCooling(
+                FakeConfig(printer, 'chamber_cooling',
+                           {'max_auto_speed': 0.7, 'bed_correction': False}))
+            printer.objects['chamber_cooling'] = self.cooling
+            self.cooling._handle_connect()
+        self.rule._handle_connect()
+        self.gcode = printer.objects['gcode']
+        self.fan = printer.objects[FILTER_FAN].fan
+        self.stats = printer.objects['print_stats']
+        self.filaments = printer.objects['filaments']
+        self.chamber = printer.objects['temperature_sensor chamber']
+    def run(self, seconds):
+        for i in range(int(seconds)):
+            self.printer.reactor.now += 1.
+            for module in (self.cooling, self.rule):
+                if module is not None:
+                    module._step(self.printer.reactor.now)
+    def command(self, name, **params):
+        self.gcode.commands[name](FakeGcmd(self.gcode, params))
+    def nozzle(self, temp):
+        self.printer.nozzle.temp = temp
+    def start_print(self):
+        self.stats.state = "printing"
+        self.stats.start = self.printer.reactor.now
+    def saved(self):
+        return self.printer.objects['save_variables'].allVariables[
+            chamber_filtration.VARIABLE]
+
+def test_need():
+    need = chamber_filtration.needs_filtration
+    asa = dict(filaments.FIELDS, **filaments.PRESETS['ASA'])
+    pla = dict(filaments.FIELDS, **filaments.PRESETS['PLA'])
+    check(need(260., asa, False, None) and need(176., asa, False, None)
+          and not need(174., asa, False, None)
+          and not need(25., asa, False, None), "ASA")
+    check(not need(215., pla, False, None) and need(215., pla, True, None)
+          and need(215., pla, False, True) and not need(60., pla, True, True),
+          "PLA")
+    check(not need(260., asa, True, False), "M148")
+    # A filament whose preheat temperature is above its nozzle's
+    odd = dict(pla, preheat=300., filtration=True)
+    check(need(211., odd, False, None) and not need(205., odd, False, None),
+          "an odd preheat temperature")
+
+def test_print():
+    m = Machine()
+    # PLA: the fan is left alone
+    m.fan.speed = 0.25
+    m.nozzle(215.)
+    m.start_print()
+    m.run(30)
+    check(m.fan.speed == 0.25 and m.rule.speed == 0., "PLA: the fan is at %s"
+          % (m.fan.speed,))
+    # ASA: from the hot nozzle to the end of the print, also while no
+    # nozzle is hot, and for ten minutes after it
+    m.filaments.tool = 1
+    m.nozzle(100.)
+    m.run(5)
+    check(m.fan.speed == 0.25, "ASA that is not hot yet: %s" % (m.fan.speed,))
+    m.nozzle(260.)
+    m.run(2)
+    check(m.fan.speed == 0.4, "ASA: the fan is at %s" % (m.fan.speed,))
+    m.filaments.tool = -1
+    m.nozzle(30.)
+    m.run(3600)
+    check(m.fan.speed == 0.4 and m.rule.rule.state == "filtering",
+          "ASA, a long pause with an empty head: %s" % (m.fan.speed,))
+    # (a fan that is set meanwhile is taken back)
+    m.fan.speed = 0.
+    m.run(1)
+    check(m.fan.speed == 0.4, "a fan that was set by hand: %s"
+          % (m.fan.speed,))
+    m.stats.state = "complete"
+    m.run(598)
+    check(m.fan.speed == 0.4 and m.rule.rule.state == "after",
+          "ten minutes after the print: %s" % (m.fan.speed,))
+    m.command('CHAMBER_FILTRATION')
+    check("on for another 0 min (40%)" in m.gcode.said[-1],
+          "the report: %s" % (m.gcode.said[-1],))
+    m.run(5)
+    check(m.fan.speed == 0. and m.rule.rule.state == "off",
+          "after ten minutes: %s" % (m.fan.speed,))
+    # ... and left alone from then on
+    m.fan.speed = 0.3
+    m.run(10)
+    check(m.fan.speed == 0.3, "the fan after all of it: %s" % (m.fan.speed,))
+    # (what ran was counted: 3600 seconds and some, and is saved)
+    check(4190. < m.rule.used < 4215. and abs(m.saved() - m.rule.used) < 1.,
+          "the filter ran for %s s, saved %s" % (m.rule.used, m.saved()))
+
+# A print of PLA that starts within a second of the end of one of ASA
+def test_jobs():
+    m = Machine({'after_print_time': 0.})
+    m.filaments.tool = 1
+    m.nozzle(260.)
+    m.start_print()
+    m.run(20)
+    check(m.fan.speed == 0.4, "ASA: %s" % (m.fan.speed,))
+    m.filaments.tool = 0
+    m.nozzle(215.)
+    m.run(5)
+    check(m.fan.speed == 0.4, "ASA and PLA in one print: %s" % (m.fan.speed,))
+    m.start_print()
+    m.run(2)
+    check(m.fan.speed == 0., "the next print, of PLA: %s" % (m.fan.speed,))
+
+def test_override():
+    m = Machine()
+    m.nozzle(215.)
+    m.start_print()
+    m.run(5)
+    m.command('M147')
+    m.run(2)
+    check(m.fan.speed == 0.4, "M147 with PLA: %s" % (m.fan.speed,))
+    m.command('M148')
+    m.run(602)
+    check(m.fan.speed == 0. and m.rule.get_status(0.)['override'] == "off",
+          "M148: %s" % (m.fan.speed,))
+    m.stats.state = "complete"
+    m.run(2)
+    check(m.rule.override is None, "M148 after its print")
+    # One of a print that starts and ends between two checks
+    m.start_print()
+    m.command('M147')
+    m.stats.state = "complete"
+    m.run(2)
+    check(m.rule.override is None, "M147 of a short print")
+    # One without a print stays for the next
+    m.command('M148')
+    m.run(5)
+    check(m.rule.override is False, "M148 without a print")
+
+# The fan of a filter that also cools (chamber_cooling.py)
+def test_shared():
+    m = Machine(cooling=True)
+    m.chamber.temp = 30.
+    m.filaments.tool = 1
+    m.nozzle(260.)
+    m.start_print()
+    m.run(3)
+    check(m.fan.speed == 0.4, "filtering without a target: %s"
+          % (m.fan.speed,))
+    # A chamber that is too warm for its target: more than the filter
+    m.command('M141', S=20)
+    m.run(30)
+    check(abs(m.fan.speed - 0.7) < 0.01, "cooling and filtering: %s"
+          % (m.fan.speed,))
+    # One that is not: the filter's least
+    m.chamber.temp = 15.
+    m.run(60)
+    check(m.fan.speed == 0.4, "filtering in a cool chamber: %s"
+          % (m.fan.speed,))
+    # The end of the print takes the target, not the filter
+    m.stats.state = "complete"
+    m.nozzle(30.)
+    m.run(1)
+    check(m.cooling.target is None and m.fan.speed == 0.4,
+          "right after the print: target %s, fan %s"
+          % (m.cooling.target, m.fan.speed))
+    m.run(605)
+    check(m.fan.speed == 0., "ten minutes after: %s" % (m.fan.speed,))
+    # PLA: the fan only cools
+    m.filaments.tool = 0
+    m.nozzle(215.)
+    m.chamber.temp = 30.
+    m.start_print()
+    m.command('M141', S=20)
+    m.run(30)
+    check(abs(m.fan.speed - 0.7) < 0.01 and m.rule.speed == 0.,
+          "PLA: %s" % (m.fan.speed,))
+    m.stats.state = "complete"
+    m.run(2)
+    check(m.fan.speed == 0., "after PLA: %s" % (m.fan.speed,))
+
+def test_filter():
+    hour = 3600.
+    for used, state, words in ((499., "ok", None),
+                               (501., "due soon", "to be changed soon"),
+                               (601., "due", "it is to be changed.")):
+        m = Machine(used=used * hour)
+        check(m.rule.get_status(0.)['filter_state'] == state,
+              "%d hours: %s" % (used, m.rule.get_status(0.)))
+        m.start_print()
+        m.run(2)
+        said = [s for s in m.gcode.said if "filter of the chamber" in s]
+        check(len(said) == (words is not None)
+              and (words is None or words in said[0]),
+              "%d hours, said: %s" % (used, said))
+    m.command('CHAMBER_FILTER_CHANGED')
+    check(m.rule.used == 0. and m.saved() == 0.
+          and m.rule.get_status(0.)['filter_state'] == "ok",
+          "a new filter: %s" % (m.rule.get_status(0.),))
+    # A setting that was written by hand is no reason not to start
+    check(Machine(used="much").rule.used == 0., "hours that are no number")
+
+def main():
+    for test in (test_need, test_print, test_jobs, test_override, test_shared,
+                 test_filter):
+        test()
+        print("ok   %s" % (test.__name__,))
+    print("PASSED")
+
+if __name__ == "__main__":
+    main()
