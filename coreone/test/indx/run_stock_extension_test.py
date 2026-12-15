@@ -801,6 +801,13 @@ class Tests:
             steps.append(int(pwm))
         check(steps == [100, 100, 45, 60, 75, 90, 102, 102],
               "the regulator, 10C above its target: %s" % (steps,))
+        # (a limit below what fans that run get at least is the limit)
+        out, steps = 0., []
+        for i in range(6):
+            out, pwm = chamber_cooling.regulate(out, 30., 20., 25.5, i < 2)
+            steps.append(pwm)
+        check(max(steps) == 25.5, "the regulator with a limit of 10%%: %s"
+              % (steps,))
         ext = self.ext
         self.session.stop()
         ext.power_on()
@@ -809,6 +816,8 @@ class Tests:
         os.makedirs(gcodes, exist_ok=True)
         with open(os.path.join(gcodes, "pla.gcode"), "w") as f:
             f.write("M141 S20\n" + "G4 P200\n" * 600)
+        with open(os.path.join(gcodes, "short.gcode"), "w") as f:
+            f.write("M141 S20\n")
         self.session = s = self.new_session(
             "cooling", "usb_power: True",
             HEAD_SECTIONS + COOLING_SECTIONS.replace("@GCODES@", gcodes))
@@ -912,6 +921,20 @@ class Tests:
                  "no target after the print (%s, fan %s)" % (state(), fan()))
         check("the chamber has no target any more" in api.output_since(pos),
               "after the print: %s" % (api.output_since(pos),))
+        # ... also that of a file which is over between two checks
+        for i in range(3):
+            api.gcode_ok("SDCARD_PRINT_FILE FILENAME=short.gcode", 30.)
+            wait_for(lambda: print_state() == "complete", 10.,
+                     "a short file to end ('%s')" % (print_state(),))
+            wait_for(lambda: state()['target'] is None and fan() == 0, 5.,
+                     "no target after a short file (%s, fan %s)"
+                     % (state(), fan()))
+        # A target that is set without a print stays
+        api.gcode_ok("M141 S40")
+        time.sleep(2.5)
+        check(state()['target'] == 40., "M141 without a print: %s"
+              % (state(),))
+        api.gcode_ok("M141 S0")
         # M191 waits: for a chamber that warms up
         start = time.monotonic()
         later(3., 38.)

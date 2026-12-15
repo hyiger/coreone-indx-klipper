@@ -88,7 +88,8 @@ def regulate(last, temp, target, max_pwm, spin_up):
     out = max(0., min(max_pwm, last + INTEGRATION * (temp - target)))
     pwm = float(int(out))
     if pwm > 0.:
-        pwm = max(pwm, SPIN_UP_PWM if spin_up else MIN_PWM)
+        # (max_pwm is a limit also for these two)
+        pwm = min(max_pwm, max(pwm, SPIN_UP_PWM if spin_up else MIN_PWM))
     return out, pwm
 
 class ChamberCooling:
@@ -116,7 +117,8 @@ class ChamberCooling:
         self.pwm = 0.
         self.running = 0
         self.held = False
-        self.was_printing = False
+        # The target is one that a print had
+        self.print_target = False
         self.printer.register_event_handler("klippy:connect",
                                             self._handle_connect)
         self.printer.register_event_handler("klippy:ready",
@@ -176,13 +178,16 @@ class ChamberCooling:
         return eventtime + CHECK_INTERVAL
     def _step(self, eventtime):
         temp = self._read(eventtime)
-        # A print that is over leaves no target
-        printing = self._is_printing(eventtime)
-        if self.was_printing and not printing and self.target is not None:
-            self._set_target(None)
-            self.gcode.respond_info("The print is over: the chamber has no"
-                                    " target any more")
-        self.was_printing = printing
+        # A print that is over leaves no target.  (Whether a print had the
+        # target is noted when it is set as well: a short file may start
+        # and end between two checks.)
+        if self.target is not None:
+            if self._is_printing(eventtime):
+                self.print_target = True
+            elif self.print_target:
+                self._set_target(None)
+                self.gcode.respond_info("The print is over: the chamber has"
+                                        " no target any more")
         if self.target is None or temp is None:
             return
         self.output, pwm = regulate(
@@ -203,6 +208,8 @@ class ChamberCooling:
     def _set_target(self, target):
         had = self.target
         self.target = target
+        self.print_target = (target is not None and self._is_printing(
+            self.reactor.monotonic()))
         if target is None:
             self.output = 0.
             self.running = 0
