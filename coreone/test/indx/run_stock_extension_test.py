@@ -730,6 +730,31 @@ class Tests:
         out = api.output_since(pos)
         check("chamber: 50.0C, ok (fans at full power from 60C" in out,
               "the status: %s" % (out,))
+        # A printer without [pause_resume] has no CANCEL_PRINT: its
+        # print is stopped all the same
+        self.session.stop()
+        ext.power_on()
+        ext.temperature = 30.
+        plain = PROTECTION_SECTIONS.replace("\n[pause_resume]\n", "\n")
+        check(plain != PROTECTION_SECTIONS, "the sections of the test changed")
+        self.session = s = self.new_session(
+            "protect_plain", "usb_power: True",
+            HEAD_SECTIONS + plain.replace("@GCODES@", gcodes))
+        s.start()
+        s.wait_state("ready")
+        api = s.api
+        api.gcode_ok("SET_HEATER_TEMPERATURE HEATER=nozzle TARGET=100")
+        api.gcode_ok("SDCARD_PRINT_FILE FILENAME=long.gcode", 30.)
+        wait_for(lambda: print_state() == "printing", 5., "the print to"
+                 " start")
+        pos = api.output_pos()
+        ext.temperature = 66.
+        wait_for(lambda: print_state() == "cancelled" and target() == 0., 10.,
+                 "a print to be stopped without CANCEL_PRINT (print '%s',"
+                 " target %s)" % (print_state(), target()))
+        check("Unknown command" not in api.output_since(pos),
+              "stopping a print without CANCEL_PRINT: %s"
+              % (api.output_since(pos),))
         ext.temperature = 22.4
         check(self.head()["state"] == "ready", "head is ready")
     def run(self):

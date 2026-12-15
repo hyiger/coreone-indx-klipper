@@ -69,22 +69,58 @@ class FakeHeaters:
         for heater in self.heaters.values():
             heater.set_temp(0.)
 
+class FakeMutex:
+    def __enter__(self):
+        return self
+    def __exit__(self, *args):
+        return False
+
+# G-code: CANCEL_PRINT is a command of it or not, and stops the print
+# or - a macro of that name that does not - leaves it running
 class FakeGcode:
-    def __init__(self):
+    def __init__(self, printer):
+        self.printer = printer
         self.said = []
+        self.ran = []
+        self.ready_gcode_handlers = {}
+        self.cancel_works = True
     def register_command(self, cmd, func, desc=None):
         pass
     def respond_info(self, msg):
         self.said.append(msg)
+    def get_mutex(self):
+        return FakeMutex()
+    def run_script_from_command(self, script):
+        self.ran.append(script)
+        if script == "CANCEL_PRINT" and self.cancel_works:
+            self.printer.objects['print_stats'].state = "cancelled"
 
+class FakePrintStats:
+    def __init__(self):
+        self.state = "standby"
+    def get_status(self, eventtime):
+        return {'state': self.state}
+
+class FakeSdcard:
+    def __init__(self, printer):
+        self.printer = printer
+        self.cancels = 0
+    def do_cancel(self):
+        self.cancels += 1
+        self.printer.objects['print_stats'].state = "cancelled"
+
+# (what is put off is done at once)
 class FakeReactor:
     def monotonic(self):
         return 0.
     def register_callback(self, callback):
-        pass
+        callback(0.)
 
 class FakeTemplate:
-    pass
+    def create_template_context(self):
+        return {}
+    def render(self, context):
+        return ""
 
 class FakeGcodeMacro:
     def load_template(self, config, name, default=None):
@@ -97,7 +133,9 @@ class FakePrinter:
     config_error = ConfigError
     def __init__(self):
         self.objects = {
-            'gcode': FakeGcode(), 'heaters': FakeHeaters(),
+            'gcode': FakeGcode(self), 'heaters': FakeHeaters(),
+            'print_stats': FakePrintStats(),
+            'virtual_sdcard': FakeSdcard(self),
             'gcode_macro': FakeGcodeMacro(),
             'temperature_sensor chamber': FakeSensor(),
             'fan_generic chamber_fans': FakeFanSection(),
@@ -211,6 +249,32 @@ def main():
     step(50.)
     check(guard.state == "ok" and fans.power == 0.25,
           "after a critical chamber: %s, fan %s" % (guard.state, fans.power))
+    # A print in a critical chamber is stopped: by CANCEL_PRINT where
+    # there is one that does it, and directly where there is none, or
+    # one that leaves the print running
+    gcode = printer.objects['gcode']
+    stats = printer.objects['print_stats']
+    sdcard = printer.objects['virtual_sdcard']
+    for has_command, works, want_ran, want_cancels in (
+            (False, True, False, 1), (True, True, True, 0),
+            (True, False, True, 1)):
+        gcode.ready_gcode_handlers = ({'CANCEL_PRINT': None} if has_command
+                                      else {})
+        gcode.cancel_works = works
+        gcode.ran, sdcard.cancels = [], 0
+        stats.state = "printing"
+        heaters['heater_bed'].set_temp(100.)
+        step(66.)
+        check(stats.state == "cancelled"
+              and ("CANCEL_PRINT" in gcode.ran) == want_ran
+              and sdcard.cancels == want_cancels
+              and heaters['heater_bed'].target == 0.,
+              "a print in a critical chamber, CANCEL_PRINT %s: print '%s',"
+              " ran %s, %d direct, bed target %s"
+              % (("that works" if works else "that does not") if has_command
+                 else "unknown", stats.state, gcode.ran, sdcard.cancels,
+                 heaters['heater_bed'].target))
+        step(50.)
     print("PASSED")
 
 if __name__ == "__main__":

@@ -34,8 +34,8 @@
 # Critical: the heaters are turned off at once - not as a command, which
 # would wait for one that is running (a print that waits for a
 # temperature keeps g-code to itself for as long as it waits) - and a
-# print that runs or is paused is cancelled with CANCEL_PRINT as soon as
-# g-code is free.
+# print that runs or is paused is cancelled as soon as g-code is free:
+# with CANCEL_PRINT, or directly where a printer has no such command.
 #
 #   CHAMBER_PROTECTION_STATUS
 #
@@ -251,12 +251,7 @@ class ChamberProtection:
                 # What has to be done comes first, and by itself: an
                 # error of the template must not keep it from happening
                 if critical:
-                    try:
-                        if self._is_printing(self.reactor.monotonic()):
-                            self.gcode.run_script_from_command("CANCEL_PRINT")
-                    except Exception:
-                        logging.exception("%s: cancelling the print",
-                                          self.name)
+                    self._cancel_print()
                     # (again, and as the command, which other sections
                     # may have more to do for: what ran until g-code was
                     # free may have set a heater)
@@ -283,6 +278,31 @@ class ChamberProtection:
         finally:
             if critical:
                 self.acting = False
+    # A print that runs or is paused is stopped: with CANCEL_PRINT where
+    # there is one ([pause_resume] has it, and a printer configuration
+    # may have a macro of that name that does more), and by the section
+    # that prints the file itself where there is none or it did not stop
+    # the print.  (An unknown command is no error to klippy: it would
+    # just go on printing.)
+    def _cancel_print(self):
+        if not self._is_printing(self.reactor.monotonic()):
+            return
+        handlers = getattr(self.gcode, 'ready_gcode_handlers', {})
+        if 'CANCEL_PRINT' in handlers:
+            try:
+                self.gcode.run_script_from_command("CANCEL_PRINT")
+            except Exception:
+                logging.exception("%s: CANCEL_PRINT", self.name)
+        if not self._is_printing(self.reactor.monotonic()):
+            return
+        sdcard = self.printer.lookup_object('virtual_sdcard', None)
+        if sdcard is None:
+            logging.error("%s: nothing to stop the print with", self.name)
+            return
+        try:
+            sdcard.do_cancel()
+        except Exception:
+            logging.exception("%s: stopping the print", self.name)
     cmd_STATUS_help = "Report the protective cooling of the chamber"
     def cmd_CHAMBER_PROTECTION_STATUS(self, gcmd):
         temp = self.temperature

@@ -300,7 +300,8 @@ fans: fan_generic chamber_fans, fan_generic filtration_fan
 - **From 60 °C** the fans run at full power, whatever they were set to. A fan that is set
   meanwhile stays at full power, and gets what it was set to last when it is released.
 - **From 65 °C** all heaters are turned off as well, at once, and a print that runs or is
-  paused is cancelled (`CANCEL_PRINT`) as soon as g-code is free: a print that waits for a
+  paused is cancelled as soon as g-code is free (with `CANCEL_PRINT`, or directly on a
+  printer that has no such command): a print that waits for a
   temperature keeps g-code to itself for as long as it waits, and the heaters are not left on
   for that. A print that is started while the chamber is critical is stopped again, and a
   heater that is set while it is critical is turned off again.
