@@ -443,6 +443,10 @@ class IndxToolOffset:
         safe_z = self.sensor_z + self.safe_z_height
         if pos[2] < travel_z:
             self._move(z=travel_z)
+        # (the sensor is in front of the waste bin: from the cleaner, or
+        # from its exit, the straight line to it is through the bin's
+        # wall or past its front corner - as to the last dock)
+        self.changer._clear_bin(coil[0])
         self._move(x=coil[0], y=coil[1] + self.probe_y_shift)
         self._move(z=safe_z)
         top_z = self._probe_top(safe_z)

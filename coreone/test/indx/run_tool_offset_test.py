@@ -943,6 +943,22 @@ class Tests(run_toolchanger_test.Tests):
         self.cool_nozzle()
         expected = self.expected_measured(
             1, self.offset_status()['sensor_position'])
+        # From the exit of the cleaner, and from the cleaner itself: the
+        # straight line to the sensor is through the wall of the waste
+        # bin - the way to the sensor is around its corner
+        for script in ("G12 S90\nG12 S91", "G12 S90\nG750 X0 Y87 F100"):
+            api.gcode_ok(script, 60.)
+            self.check_clean()
+            err, out = self.run_probing(lambda: self.run_script(
+                "INDX_TOOL_OFFSET_MEASURE", 300.))
+            check(err is None, "measuring after '%s' failed: %s"
+                  % (script.replace("\n", ", "), err))
+            self.check_clean()
+            measured = self.parse_measured(out)
+            check(run_toolchanger_test.near(measured, expected, XY_TOLERANCE),
+                  "after '%s': measured %.3f, %.3f - the nozzle is at %.3f,"
+                  " %.3f" % ((script.replace("\n", ", "),) + measured
+                            + tuple(expected)))
         err, out = self.run_probing(lambda: self.run_script(
             "INDX_TOOL_OFFSET_MEASURE REPEAT=3", 300.))
         check(err is None, "measuring three times failed: %s" % (err,))

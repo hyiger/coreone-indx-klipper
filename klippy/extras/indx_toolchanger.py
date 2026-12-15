@@ -630,7 +630,19 @@ class IndxToolchanger:
     def _is_near_nominal(self, tool, pos):
         return all([abs(p - n) <= self.dock_tolerance + EPSILON
                     for p, n in zip(pos, self.nominal_docks[tool])])
+    # A nozzle that is in the waste bin, or beside it, does not get to
+    # where it is to go in a straight line (indx_nozzle_cleaner.py,
+    # clear_way).  A head without a nozzle passes over the bin.
+    def _has_nozzle(self):
+        return self.tool is not None or self.unknown_nozzle
+    def _nozzle_cleaner(self):
+        return self.printer.lookup_object('indx_nozzle_cleaner', None)
+    def _clear_bin(self, target_x):
+        cleaner = self._nozzle_cleaner()
+        if cleaner is not None and self._has_nozzle():
+            cleaner.clear_way(target_x)
     def _goto_dock_front(self, dock):
+        self._clear_bin(dock[0])
         # The docks may only be approached and left straight along Y
         safe_y = dock[1] + self.safe_y_offset
         pos = self.toolhead.get_position()
@@ -790,6 +802,12 @@ class IndxToolchanger:
                 self._get_dock(tool)
         self.toolhead.wait_moves()
         self._ensure_xy_homed()
+        # (a nozzle that starts in the cleaner is not taken back into
+        # it: the way back would be a straight line as well)
+        cleaner = self._nozzle_cleaner()
+        if (xy_return and cleaner is not None and self._has_nozzle()
+            and cleaner.is_in_cleaner()):
+            xy_return = False
         self.busy = True
         change = {'id': self.last_change['id'] + 1,
                   'from_tool': -1 if old_tool is None else old_tool,
@@ -917,10 +935,27 @@ class IndxToolchanger:
             elif lift_mode == 1 or start[2] < lift:
                 end[2] = min(lift, top)
         end[3] = start[3] - retract
-        dist = math.hypot(end[0] - start[0], end[1] - start[1])
         speed = self.travel_speed
         self.busy = True
         try:
+            cleaner = self._nozzle_cleaner()
+            if (cleaner is not None and self._has_nozzle()
+                and cleaner.blocks_way(dock[0])):
+                # The way is around the waste bin, and not the straight
+                # line that Z is raised and the filament pulled back
+                # along: up and back first, where the nozzle is - it may
+                # be over a print - and then the way
+                if end[2] != start[2]:
+                    self.move(start[:2] + [end[2], start[3]],
+                              self.z_hop_speed)
+                if retract:
+                    self.move(start[:2] + [end[2], end[3]], retract_speed)
+                    retract = 0.
+                self.toolhead.wait_moves()
+                self._clear_bin(dock[0])
+                start = self.get_position()
+                end[2:] = start[2:]
+            dist = math.hypot(end[0] - start[0], end[1] - start[1])
             if dist < EPSILON:
                 # Already there: up, and the retraction by itself
                 if end[2] != start[2]:
