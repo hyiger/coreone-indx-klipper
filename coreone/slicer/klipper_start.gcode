@@ -45,6 +45,12 @@ global low_temp_types = "PLA|PVA|BVOH|FLEX|TPU|TPE|PVB";
 {if (is_extruder_used[6])}M862.1 T6 P{nozzle_diameter[6]} A{(filament_abrasive[6] ? 1 : 0)} F{(nozzle_high_flow[6] ? 1 : 0)}{endif}
 {if (is_extruder_used[7])}M862.1 T7 P{nozzle_diameter[7]} A{(filament_abrasive[7] ? 1 : 0)} F{(nozzle_high_flow[7] ? 1 : 0)}{endif}
 
+; How many layers the print has, for the print status of Klipper (what
+; Mainsail shows, and what its "pause at layer" goes by).  The first
+; layer is told at the end of this g-code, the others by the g-code of a
+; layer change.
+SET_PRINT_STATS_INFO TOTAL_LAYER=[total_layer_count]
+
 G90 ; use absolute coordinates
 M83 ; extruder relative mode
 ; The limit of the acceleration: what the machine limits of the profile
@@ -203,3 +209,4 @@ G12 S91 ; Exit cleaning station
 G0 Z1.2 ; Lift
 M400
 M221 S100 ; set flow to 100%
+SET_PRINT_STATS_INFO CURRENT_LAYER=1

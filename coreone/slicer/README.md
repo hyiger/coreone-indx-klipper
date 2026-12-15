@@ -37,7 +37,18 @@ profile differs.
 
 What `make_profile.py` changes: the five g-code settings above, `gcode_flavor` (Klipper),
 `binary_gcode` (off: Klipper reads text), `machine_limits_usage` (PrusaSlicer does not write
-limits for Klipper), and the g-code of a colour change and of a pause (`PAUSE`).
+limits for Klipper), and the g-code of a pause (`PAUSE`) and of a colour change (`M600`).
+
+**Layers, a pause and a colour change.** The start g-code tells Klipper how many layers the
+print has and the g-code of a layer change which one is printed
+(`SET_PRINT_STATS_INFO TOTAL_LAYER=`, `CURRENT_LAYER=`): Mainsail shows "layer 12 of 80", and
+its `SET_PAUSE_AT_LAYER LAYER=<n>` and `SET_PAUSE_NEXT_LAYER` (mainsail.cfg) pause the print
+there - before the first move of that layer. PrusaSlicer's "Add pause print" at a layer
+writes `PAUSE`, and its "Add colour change" writes `M600`. In this port `M600` is a pause as
+well. A printer whose configuration has a macro of that name gets what the macro does: on the
+first printer it unloads the tool that prints at the waste bin, asks for the new filament,
+loads, purges and goes on. There is nothing that pauses at a height: a layer is what the
+print status knows.
 
 ## A print that shows the tool offsets
 

@@ -213,6 +213,11 @@ class Tests(run_filament_test.Tests):
                             if "Unknown command" in l][:10]),))
         api.gcode_ok("M400")
         self.check_clean()
+        # The file told its layers (the print status of Klipper)
+        info = api.query("print_stats")['info']
+        layers = int(round(BOX_SIZE[2] / LAYER_HEIGHT))
+        check(info == {'total_layer': layers, 'current_layer': layers},
+              "the layers of the print status: %s" % (info,))
         # Each tool printed its box, and what the file has for it
         x0 = PRINT_CENTER[0] - BOX_SIZE[0]
         y0 = PRINT_CENTER[1] - .5 * BOX_SIZE[1]
