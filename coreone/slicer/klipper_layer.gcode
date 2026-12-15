@@ -1,5 +1,6 @@
 ;AFTER_LAYER_CHANGE
 ;[layer_z]
+SET_PRINT_STATS_INFO CURRENT_LAYER={layer_num + 1}
 
 ; dock fan control
 {if layer_num == 1 or layer_num == 3}

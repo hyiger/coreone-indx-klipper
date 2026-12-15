@@ -1819,6 +1819,17 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   straight to the sensor from the cleaner's exit, through the wall of a standard bin (found by a
   test in the simulator, where the nozzle was pushed 0.5 mm into the wall and through its front
   end). ⚠ SIMULATED ONLY. — 2026-12-14
+- **Slicer profile: the layers of a print, and `M600` for a colour change.** The start g-code
+  of `coreone/slicer` now tells Klipper how many layers a print has, and the g-code of a layer
+  change which one is printed (`SET_PRINT_STATS_INFO`; PrusaSlicer writes no layer g-code for
+  the first layer, so the start g-code ends with `CURRENT_LAYER=1`). Mainsail shows the layer,
+  and its `SET_PAUSE_AT_LAYER` and `SET_PAUSE_NEXT_LAYER` work: there was nothing to pause a
+  print at a layer with. `make_profile.py` writes `M600` for a colour change where it wrote
+  `PAUSE`: the same pause in this port (`indx_gcode.py`), and a filament change on a printer
+  whose configuration has a macro of that name. `print_two_tools.gcode` has the new lines as
+  PrusaSlicer writes them, and `run_print_test.py` checks the layers of the print status.
+  A file that was sliced before has none of this: slice again with a profile made anew.
+  ⚠ SIMULATED ONLY. — 2026-12-14
 - **A touch from the side ends at a limit of the force too (host-side, no reflash).** The
   trigger of `[load_cell_touch]` sees the load cell through the filter that takes its drift
   out, and so does not see a force that builds up slowly. On the first printer (2026-12-14) two

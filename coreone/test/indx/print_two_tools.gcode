@@ -67,6 +67,12 @@ M141 S20 ; set chamber temperature
 M862.1 T0 P0.4 A0 F1
 M862.1 T1 P0.4 A0 F1
 
+; How many layers the print has, for the print status of Klipper (what
+; Mainsail shows, and what its "pause at layer" goes by).  The first
+; layer is told at the end of this g-code, the others by the g-code of a
+; layer change.
+SET_PRINT_STATS_INFO TOTAL_LAYER=3
+
 
 
 
@@ -213,6 +219,7 @@ G12 S91 ; Exit cleaning station
 G0 Z1.2 ; Lift
 M400
 M221 S100 ; set flow to 100%
+SET_PRINT_STATS_INFO CURRENT_LAYER=1
 M141 S20 ; set chamber temperature
 G21 ; set units to millimeters
 G90 ; use absolute coordinates
@@ -690,6 +697,7 @@ G1 X126.156 Y109.588 Z.2 F21000
 G1 X144.368 Y111.368 Z.519
 ;AFTER_LAYER_CHANGE
 ;0.4
+SET_PRINT_STATS_INFO CURRENT_LAYER=2
 
 ; dock fan control
 
@@ -1227,6 +1235,7 @@ G1 X124.775 Y111.775 Z.6 F8080.409
 G1 X124.775 Y111.775 Z.6 F21000
 ;AFTER_LAYER_CHANGE
 ;0.6
+SET_PRINT_STATS_INFO CURRENT_LAYER=3
 
 ; dock fan control
 

@@ -29,14 +29,16 @@ GCODE_FILES = {
     'layer_gcode': "klipper_layer.gcode",
 }
 # Other settings: Klipper's g-code, in a file that can be read, and a
-# pause where Prusa's firmware has commands of its own
+# pause where Prusa's firmware has commands of its own.  A colour change
+# is M600: a pause as well ([indx_gcode]), unless the printer
+# configuration has a macro of that name that changes the filament.
 SETTINGS = {
     'gcode_flavor': "klipper",
     'binary_gcode': "0",
     # (PrusaSlicer does not write machine limits for Klipper: they are
     # the printer configuration's)
     'machine_limits_usage': "time_estimate_only",
-    'color_change_gcode': "PAUSE",
+    'color_change_gcode': "M600",
     'pause_print_gcode': "PAUSE",
 }
 # The keywords of the printer notes that tie Prusa's print and filament
