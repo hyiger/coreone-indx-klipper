@@ -1789,6 +1789,14 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   millimetre long or short, inside the limit of the spread. A probe is now moved along the
   line only, a point that would leave the travel of the machine is kept on the line too, and
   the comparison goes by the distance along it. New `tool_offset_line_test.py`. — 2026-12-12
+- **INDX: a purge of the cleaner goes with the nozzle (host-side, no reflash).** The purges
+  of the cleaner's sequences are 25 mm at 4 mm/s, 9.6 mm³/s: right for the high flow nozzles
+  of 0.4 mm that a printer comes with, far too much for a nozzle of 0.25 mm (before a first
+  printer got one, 2026-12-14). With `[indx_nozzles]` an extrusion of the cleaner with the
+  nozzle at rest is slowed by the area of the nozzle in the head over that of a 0.4 mm one
+  (`indx_nozzle_cleaner.py`, `_purge_speed_factor`); 0.4 mm and wider are as before.
+  `run_tool_offset_test.py`, `test_changed_nozzle`: the purge through 0.25 mm takes its
+  16 s. ⚠ SIMULATED ONLY. — 2026-12-14
 - **INDX: a tool change knows the waste bin (host-side, no reflash).** A park, a pick and
   `G27 W3` took the head to a dock in a straight line from where it was. With a nozzle inside
   the bin that line is through the bin's wall: on the first printer (2026-12-14) a macro of the

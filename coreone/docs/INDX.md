@@ -2332,6 +2332,13 @@ the tool not measured in what it left out.
 - Klipper's own `nozzle_diameter` of `[extruder]` stays what the configuration says, whatever
   tool is in the head: it only matters for `max_extrude_cross_section`, which a printer with
   a nozzle cleaner sets by itself. The hotend model has nothing that depends on the nozzle.
+- **A purge of the nozzle cleaner is slower through a narrow nozzle.** The sequences purge
+  25 mm at 4 mm/s (9.6 mm³/s), which a nozzle of 0.25 mm does not let through. With
+  `[indx_nozzles]` an extrusion of the cleaner with the nozzle at rest is made at the speed of
+  the sequence times the area of the nozzle over that of a 0.4 mm one: 1.6 mm/s through
+  0.25 mm; a nozzle of 0.4 mm or more gets what the sequence says. A high flow nozzle and a
+  plain one of the same diameter get the same (Prusa's firmware has one purge for all as
+  well). What a print purges at a tool change is the slicer's, by the filament's profile.
 - The printer's [screen](#graphical-status-screen) shows the nozzle of every tool, and which
   tools are not measured. They are set from the console (`SET_NOZZLE`), not from its menu.
 

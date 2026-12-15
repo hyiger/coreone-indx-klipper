@@ -19,6 +19,9 @@ DEFAULT_ORIGIN = (260.35, 63.5)
 # the bin, and where a nozzle passes the brush on its way to the bin
 WASTEBIN_SAFE_POINT = (-10.35, -8.)
 BRUSH_AVOID_Y = 101.
+# The nozzle that the purges of the sequences are made for (25 mm at
+# 4 mm/s: 9.6 mm3/s).  A narrower one gets less, by its area.
+PURGE_NOZZLE = 0.4
 # Behind the cleaner (the strokes over its brush end at 118.5): from
 # there a straight line to the left passes behind the wall of the bin
 CLEANER_BACK_Y = 125.
@@ -309,6 +312,8 @@ class IndxNozzleCleaner:
         extruded = 0.
         if e is not None:
             newpos[3] += e
+            if e > 0. and x is None and y is None:
+                speed *= self._purge_speed_factor()
             if purge_current:
                 currents = self._extruder_currents()
             self.changer.prepare_e_move(e)
@@ -334,6 +339,17 @@ class IndxNozzleCleaner:
             if currents:
                 self.changer._set_currents(currents)
             gcode_move.reset_last_position()
+    # A purge - an extrusion with the nozzle at rest - through a nozzle
+    # that is narrower than the one the sequences were written for:
+    # slower by the area of the nozzle, which [indx_nozzles] knows.
+    # (0.25 mm: 1.6 mm/s where a 0.4 mm nozzle gets 4.)
+    def _purge_speed_factor(self):
+        nozzles = self.printer.lookup_object('indx_nozzles', None)
+        tool = self.changer.tool
+        if nozzles is None or tool is None:
+            return 1.
+        diameter = nozzles.get_nozzle(tool).diameter
+        return min(1., (diameter / PURGE_NOZZLE)**2)
     # Sequences
     def run_sequence(self, name):
         if name not in self.sequences:
