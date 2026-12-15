@@ -80,7 +80,9 @@ They are Prusa's, step for step, with these differences:
 - **Left out**, because only Prusa's firmware has them: the checks of printer and firmware
   (`M862.2` to `M862.6`, `M115 U`), the print area (`M555`: the mesh gets its area as parameters),
   stuck filament detection (`M591`), the chamber (`M141`, `M191`), the driver mode of the
-  extruder (`M569`) and `G29 G`.
+  extruder (`M569`) and `G29 G`. (PrusaSlicer writes an `M141` with the chamber temperature
+  of the filament profile into every file by itself: `[chamber_cooling]` of the printer
+  configuration acts on it, and without that section it does nothing.)
 - **`M862.1`, the check of the nozzles, is Prusa's and is kept**: with `[indx_nozzles]` in the
   printer configuration a file that was sliced for another nozzle than a tool has (diameter,
   high flow, an abrasive filament in a nozzle that is not hardened) is stopped before anything

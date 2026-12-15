@@ -107,6 +107,30 @@ path: @GCODES@
 [pause_resume]
 """
 
+# The fans of the chamber with what keeps it from getting too hot and
+# what cools it towards a target (a wait that gives up soon)
+COOLING_SECTIONS = """
+[fan_generic chamber_fans]
+pin: stock_extension:fan2
+kick_start_time: 0
+
+[fan_generic filtration_fan]
+pin: stock_extension:fan3
+kick_start_time: 0
+
+[chamber_protection]
+fans: fan_generic chamber_fans, fan_generic filtration_fan
+
+[chamber_cooling]
+fans: fan_generic chamber_fans
+wait_timeout: 6
+
+[virtual_sdcard]
+path: @GCODES@
+
+[pause_resume]
+"""
+
 class Tests:
     def __init__(self, args, workdir):
         self.args = args
@@ -757,12 +781,195 @@ class Tests:
               % (api.output_since(pos),))
         ext.temperature = 22.4
         check(self.head()["state"] == "ready", "head is ready")
+    # The chamber is cooled towards the temperature that a file asks for
+    # (chamber_cooling.py): M141, the fans as Prusa's firmware runs them,
+    # no target after a print, and M191 waits
+    def test_chamber_cooling(self):
+        import threading
+        sys.path.insert(0, os.path.join(TEST_DIR, "..", "..", "..", "klippy",
+                                        "extras"))
+        import chamber_cooling
+        # The temperature that counts, and the regulator, as numbers
+        corrected = chamber_cooling.corrected_temperature
+        check(abs(corrected(35., 60.) - 35.919) < 0.001
+              and corrected(19., 60.) == 19. and corrected(35., 30.) == 35.
+              and corrected(None, 60.) is None and corrected(35., None) == 35.,
+              "the chamber under a bed of 60C: %s" % (corrected(35., 60.),))
+        out, steps = 0., []
+        for i in range(8):
+            out, pwm = chamber_cooling.regulate(out, 30., 20., 102., i < 2)
+            steps.append(int(pwm))
+        check(steps == [100, 100, 45, 60, 75, 90, 102, 102],
+              "the regulator, 10C above its target: %s" % (steps,))
+        # (a limit below what fans that run get at least is the limit)
+        out, steps = 0., []
+        for i in range(6):
+            out, pwm = chamber_cooling.regulate(out, 30., 20., 25.5, i < 2)
+            steps.append(pwm)
+        check(max(steps) == 25.5, "the regulator with a limit of 10%%: %s"
+              % (steps,))
+        ext = self.ext
+        self.session.stop()
+        ext.power_on()
+        ext.temperature = 30.
+        gcodes = os.path.join(self.workdir, "cooling_gcodes")
+        os.makedirs(gcodes, exist_ok=True)
+        with open(os.path.join(gcodes, "pla.gcode"), "w") as f:
+            f.write("M141 S20\n" + "G4 P200\n" * 600)
+        with open(os.path.join(gcodes, "short.gcode"), "w") as f:
+            f.write("M141 S20\n")
+        self.session = s = self.new_session(
+            "cooling", "usb_power: True",
+            HEAD_SECTIONS + COOLING_SECTIONS.replace("@GCODES@", gcodes))
+        s.start()
+        s.wait_state("ready")
+        api = s.api
+        def fan():
+            return ext.config[1]
+        def state():
+            return api.query("chamber_cooling")
+        def print_state():
+            return api.query("print_stats")['state']
+        def watch(seconds):
+            seen, end = [], time.monotonic() + seconds
+            while time.monotonic() < end:
+                seen.append(fan())
+                time.sleep(0.05)
+            return seen
+        def later(delay, temp):
+            def run():
+                time.sleep(delay)
+                ext.temperature = temp
+            thread = threading.Thread(target=run, daemon=True)
+            thread.start()
+            return thread
+        wait_for(lambda: state()['temperature'] is not None, 5.,
+                 "a reading of the chamber")
+        # Without a target the fans are left alone
+        api.gcode_ok("SET_FAN_SPEED FAN=chamber_fans SPEED=0.2")
+        wait_for(lambda: fan() == 51, 5., "a fan that is set (%s)" % (fan(),))
+        time.sleep(2.5)
+        check(fan() == 51 and state()['target'] is None
+              and state()['speed'] == 0.,
+              "without a target: fan %s, %s" % (fan(), state()))
+        # A target below the chamber: the fans start, and run at 40%
+        api.gcode_ok("M141 S20")
+        seen = watch(12.)
+        check(fan() == 102 and 100 in seen and max(seen) == 102
+              and state()['target'] == 20. and state()['speed'] == 0.4,
+              "10C above the target: the fans had %s, %s"
+              % (sorted(set(seen)), state()))
+        # Below the target they slow down - never slower than they run
+        # at all - and stop
+        ext.temperature = 15.
+        seen = watch(22.)
+        running = [v for v in seen if v]
+        check(fan() == 0 and running and min(running) == 40,
+              "5C below the target: the fans had %s" % (sorted(set(seen)),))
+        # No target above what the printer may get to
+        pos = api.output_pos()
+        api.gcode_ok("M141 S70")
+        check(state()['target'] == 55.
+              and "not to get hotter than 55C" in api.output_since(pos),
+              "M141 S70: %s\n%s" % (state(), api.output_since(pos)))
+        # A chamber that is too hot: the protection has the fans, and
+        # nothing else is written meanwhile
+        ext.temperature = 30.
+        api.gcode_ok("M141 S20")
+        wait_for(lambda: fan() == 102, 15., "the fans at 40%% (%s)" % (fan(),))
+        ext.temperature = 61.
+        wait_for(lambda: fan() == 255, 6., "the fans at full power (%s)"
+                 % (fan(),))
+        seen = watch(4.)
+        check(set(seen) == {255} and state()['held'],
+              "in a hot chamber the fans had %s, %s"
+              % (sorted(set(seen)), state()))
+        ext.temperature = 54.
+        wait_for(lambda: fan() == 102 and not state()['held'], 8.,
+                 "the fans at 40%% again (%s)" % (fan(),))
+        seen = watch(3.)
+        check(set(seen) == {102}, "after the hot chamber the fans had %s"
+              % (sorted(set(seen)),))
+        api.gcode_ok("M141 S0")
+        wait_for(lambda: fan() == 0, 5., "the fans off without a target")
+        check(state()['target'] is None, "M141 S0: %s" % (state(),))
+        # A target that goes while the fans are held: they are off when
+        # they are released
+        api.gcode_ok("M141 S20")
+        wait_for(lambda: fan() == 102, 15., "the fans at 40%% (%s)" % (fan(),))
+        ext.temperature = 61.
+        wait_for(lambda: fan() == 255, 6., "the fans at full power (%s)"
+                 % (fan(),))
+        api.gcode_ok("M141 S0")
+        time.sleep(2.5)
+        check(fan() == 255 and state()['target'] is None,
+              "no target in a hot chamber: fan %s, %s" % (fan(), state()))
+        ext.temperature = 54.
+        wait_for(lambda: fan() == 0, 8., "the fans off after a hot chamber"
+                 " (%s)" % (fan(),))
+        time.sleep(2.5)
+        check(fan() == 0, "the fans came on again: %s" % (fan(),))
+        # The target of a print ends with it
+        ext.temperature = 30.
+        pos = api.output_pos()
+        api.gcode_ok("SDCARD_PRINT_FILE FILENAME=pla.gcode", 30.)
+        wait_for(lambda: print_state() == "printing" and fan() == 102, 20.,
+                 "the fans of a print at 40%% ('%s', %s)"
+                 % (print_state(), fan()))
+        api.gcode_ok("CANCEL_PRINT", 30.)
+        wait_for(lambda: state()['target'] is None and fan() == 0, 6.,
+                 "no target after the print (%s, fan %s)" % (state(), fan()))
+        check("the chamber has no target any more" in api.output_since(pos),
+              "after the print: %s" % (api.output_since(pos),))
+        # ... also that of a file which is over between two checks
+        for i in range(3):
+            api.gcode_ok("SDCARD_PRINT_FILE FILENAME=short.gcode", 30.)
+            wait_for(lambda: print_state() == "complete", 10.,
+                     "a short file to end ('%s')" % (print_state(),))
+            wait_for(lambda: state()['target'] is None and fan() == 0, 5.,
+                     "no target after a short file (%s, fan %s)"
+                     % (state(), fan()))
+        # A target that is set without a print stays
+        api.gcode_ok("M141 S40")
+        time.sleep(2.5)
+        check(state()['target'] == 40., "M141 without a print: %s"
+              % (state(),))
+        api.gcode_ok("M141 S0")
+        # M191 waits: for a chamber that warms up
+        start = time.monotonic()
+        later(3., 38.)
+        api.gcode_ok("M191 S40", 30.)
+        took = time.monotonic() - start
+        check(2.5 < took < 12. and state()['target'] == 40.,
+              "M191 S40 took %.1fs, %s" % (took, state()))
+        # ... for one that cools down
+        start = time.monotonic()
+        later(3., 27.)
+        api.gcode_ok("M191 C25", 30.)
+        took = time.monotonic() - start
+        check(2.5 < took < 12. and state()['target'] == 25.,
+              "M191 C25 took %.1fs, %s" % (took, state()))
+        # ... and not for ever
+        pos = api.output_pos()
+        start = time.monotonic()
+        api.gcode_ok("M191 S55", 30.)
+        took = time.monotonic() - start
+        check(5. < took < 11.
+              and "did not get to 55C" in api.output_since(pos),
+              "M191 S55 took %.1fs: %s" % (took, api.output_since(pos)))
+        pos = api.output_pos()
+        api.gcode_ok("SET_CHAMBER_TEMPERATURE TARGET=0")
+        out = api.output_since(pos)
+        check("chamber: 27.0C, target none, fans left alone" in out
+              and "!!" not in out, "the status: %s" % (out,))
+        ext.temperature = 22.4
+        check(self.head()["state"] == "ready", "head is ready")
     def run(self):
         tests = [
             self.test_startup, self.test_status, self.test_host_restart,
             self.test_firmware_restart, self.test_slow_fingerprint,
             self.test_sensor_digest, self.test_output_pins,
-            self.test_chamber_protection,
+            self.test_chamber_protection, self.test_chamber_cooling,
             self.test_no_board, self.test_wrong_board,
             self.test_settings_refused, self.test_outputs]
         failed = 0

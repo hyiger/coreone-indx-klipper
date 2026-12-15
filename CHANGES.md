@@ -1828,6 +1828,19 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   straight to the sensor from the cleaner's exit, through the wall of a standard bin (found by a
   test in the simulator, where the nozzle was pushed 0.5 mm into the wall and through its front
   end). ⚠ SIMULATED ONLY. — 2026-12-14
+- **The temperature of the chamber: `[chamber_cooling]`, `M141` and `M191` (host-side, no
+  reflash).** New `klippy/extras/chamber_cooling.py`. PrusaSlicer writes the chamber
+  temperature of a filament into every file (`M141 S20` for PLA), and this port ignored it.
+  With the section the fans of the chamber are run towards that target as Prusa's firmware
+  runs them (`fan_cooling.cpp`, the regulator a print starts with: 1.5 of 255 per degree and
+  second, at most 40 %, 40 of 255 at least for fans that run and 100 to start them) - so they
+  run at 40 % through a print with PLA, as on stock firmware. No target without a print's
+  `M141`, none after a print, at most 55 °C. `M191` waits for the chamber (and gives up
+  after `wait_timeout`). The temperature is corrected by the bed as the firmware does it.
+  `[chamber_protection]` comes first: while it holds the fans, what they are set to is kept
+  for when it releases them. `M141` and `M191` do
+  nothing without the section, as before. Test: `test_chamber_cooling` of
+  `run_stock_extension_test.py`. ⚠ SIMULATED ONLY. — 2026-12-15
 - **Slicer profile: the layers of a print, and `M600` for a colour change.** The start g-code
   of `coreone/slicer` now tells Klipper how many layers a print has, and the g-code of a layer
   change which one is printed (`SET_PRINT_STATS_INFO`; PrusaSlicer writes no layer g-code for
