@@ -16,7 +16,10 @@
 #   - for 10 minutes after that.
 # Both at 40%, whether the filament is printed or only loaded.  This is
 # that.  It also counts the hours that the filter has run (Prusa rates
-# its filter for 600) and says when it is due.
+# its filter for 600) and says when it is due: all the time that a fan of
+# it runs, also when that is to cool the chamber or was set by hand -
+# the air goes through the filter then as well.  (Prusa's firmware counts
+# the filtration alone.)
 #
 #   [chamber_filtration]
 #   fans: fan_generic filtration_fan
@@ -118,15 +121,15 @@ class ChamberFiltration:
         self.heater = self.filaments = self.cooling = None
         self.save_variables = None
         self.fans = []
-        # M147 and M148: for one print
+        # M147 and M148: for one print, this one (None: the next)
         self.override = None
-        self.override_print = False
+        self.override_job = None
         self.speed = 0.
         self.active = False
-        # Prints: whether there was one at the last check, how long it
-        # had run, and a number for each
+        # Prints: whether there was one at the last check, when it was
+        # started, and a number for each
         self.was_printing = False
-        self.last_duration = 0.
+        self.job_start = 0.
         self.job_count = 0
         # The filter: how long it has run, and what of that is not saved
         self.used = self.unsaved = 0.
@@ -186,15 +189,17 @@ class ChamberFiltration:
             return None
         status = print_stats.get_status(eventtime)
         printing = status['state'] in ("printing", "paused")
-        duration = status.get('total_duration', 0.)
-        if printing and (not self.was_printing
-                         or duration < self.last_duration):
-            self.job_count += 1
-            self._check_filter()
-        elif self.was_printing and not printing:
+        if printing:
+            # (total_duration counts pauses as well: this stays the same
+            # for all of a print)
+            start = eventtime - status['total_duration']
+            if not self.was_printing or start > self.job_start + 0.1:
+                self.job_count += 1
+                self.job_start = start
+                self._check_filter()
+        elif self.was_printing:
             self._check_filter()
         self.was_printing = printing
-        self.last_duration = duration
         return self.job_count if printing else None
     def _check(self, eventtime):
         if self.printer.is_shutdown():
@@ -207,13 +212,14 @@ class ChamberFiltration:
         return eventtime + CHECK_INTERVAL
     def _step(self, eventtime):
         job = self._job(eventtime)
-        # M147 and M148 end with their print.  (Whether a print had one is
-        # noted when it is given as well: a short file may start and end
-        # between two checks.)
+        # M147 and M148 end with their print, also when the next one has
+        # started since the last check.  (Which print it is is noted when
+        # they are given as well: a short file may start and end between
+        # two checks.)
         if self.override is not None:
-            if job is not None:
-                self.override_print = True
-            elif self.override_print:
+            if self.override_job is None:
+                self.override_job = job
+            elif job != self.override_job:
                 self._set_override(None)
         needed = needs_filtration(
             self.heater.get_temp(eventtime)[0],
@@ -236,18 +242,20 @@ class ChamberFiltration:
                 fan.set_speed(0.)
     def _set_override(self, override):
         self.override = override
-        self.override_print = (
-            override is not None
-            and self._job(self.reactor.monotonic()) is not None)
-    # The time that the filter runs
+        self.override_job = None
+        if override is not None:
+            self.override_job = self._job(self.reactor.monotonic())
+    # The time that the filter runs, whatever its fan runs for
     def _count(self, eventtime):
         last, self.last_check = self.last_check, eventtime
-        if self.speed > 0. and last is not None:
+        running = any([fan.get_status(eventtime)['speed'] > 0.
+                       for name, fan in self.fans])
+        if running and last is not None:
             passed = max(0., min(eventtime - last, 60.))
             self.used += passed
             self.unsaved += passed
         if self.unsaved >= SAVE_INTERVAL or (self.unsaved >= 1.
-                                             and not self.speed):
+                                             and not running):
             self._save()
     def _save(self):
         self.unsaved = 0.

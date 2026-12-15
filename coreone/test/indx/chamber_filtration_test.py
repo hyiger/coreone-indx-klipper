@@ -23,6 +23,8 @@ class FakeFan:
         self.speed = 0.
     def set_speed(self, value, print_time=None):
         self.speed = value
+    def get_status(self, eventtime):
+        return {'speed': self.speed, 'rpm': None}
 
 class FakeFanSection:
     def __init__(self):
@@ -188,6 +190,8 @@ def test_need():
 def test_print():
     m = Machine()
     # PLA: the fan is left alone
+    m.run(5)
+    check(m.rule.used == 0., "the filter at rest: %s s" % (m.rule.used,))
     m.fan.speed = 0.25
     m.nozzle(215.)
     m.start_print()
@@ -223,13 +227,14 @@ def test_print():
     m.run(5)
     check(m.fan.speed == 0. and m.rule.rule.state == "off",
           "after ten minutes: %s" % (m.fan.speed,))
+    # What ran was counted - 3600 seconds, 600 after the print and 37
+    # before - and is saved
+    check(4225. < m.rule.used < 4245. and abs(m.saved() - m.rule.used) < 1.,
+          "the filter ran for %s s, saved %s" % (m.rule.used, m.saved()))
     # ... and left alone from then on
     m.fan.speed = 0.3
     m.run(10)
     check(m.fan.speed == 0.3, "the fan after all of it: %s" % (m.fan.speed,))
-    # (what ran was counted: 3600 seconds and some, and is saved)
-    check(4190. < m.rule.used < 4215. and abs(m.saved() - m.rule.used) < 1.,
-          "the filter ran for %s s, saved %s" % (m.rule.used, m.saved()))
 
 # A print of PLA that starts within a second of the end of one of ASA
 def test_jobs():
@@ -272,6 +277,28 @@ def test_override():
     m.command('M148')
     m.run(5)
     check(m.rule.override is False, "M148 without a print")
+    m.start_print()
+    m.run(30)
+    check(m.rule.override is False, "M148 in the print after it")
+    # ... and not for the one after that, also if it starts before the
+    # next check: ASA is filtered again
+    m.filaments.tool = 1
+    m.nozzle(260.)
+    m.run(5)
+    check(m.fan.speed == 0., "ASA with M148: %s" % (m.fan.speed,))
+    m.start_print()
+    m.run(2)
+    check(m.rule.override is None and m.fan.speed == 0.4,
+          "the print after the one with M148: %s, %s"
+          % (m.rule.override, m.fan.speed))
+    # One that the next print gives itself is its own (the ten minutes
+    # after the print before still run)
+    m.start_print()
+    m.command('M148')
+    m.run(605)
+    check(m.rule.override is False and m.fan.speed == 0.,
+          "M148 at the start of the next print: %s, %s"
+          % (m.rule.override, m.fan.speed))
 
 # The fan of a filter that also cools (chamber_cooling.py)
 def test_shared():
@@ -308,12 +335,18 @@ def test_shared():
     m.chamber.temp = 30.
     m.start_print()
     m.command('M141', S=20)
+    used = m.rule.used
     m.run(30)
     check(abs(m.fan.speed - 0.7) < 0.01 and m.rule.speed == 0.,
           "PLA: %s" % (m.fan.speed,))
     m.stats.state = "complete"
     m.run(2)
     check(m.fan.speed == 0., "after PLA: %s" % (m.fan.speed,))
+    # (that went through the filter as well)
+    check(28. <= m.rule.used - used <= 32.
+          and abs(m.saved() - m.rule.used) < 1.,
+          "the filter cooled for %s s, saved %s"
+          % (m.rule.used - used, m.saved()))
 
 def test_filter():
     hour = 3600.

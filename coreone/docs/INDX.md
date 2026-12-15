@@ -391,9 +391,11 @@ fans: fan_generic filtration_fan
   the rest of it. Without the section both do nothing.
 - While it filters, the fan is this section's: what is set by hand is overwritten within a
   second. When it does not, the fan is left alone.
-- The hours that the filter has run are counted and kept with `[save_variables]`. When it
-  is due (Prusa rates its filter for 600 hours), or soon will be, the start and the end of a
-  print say so. `CHAMBER_FILTER_CHANGED` starts a new count.
+- The hours that the filter has run are counted and kept with `[save_variables]`: all that
+  its fan runs, also to cool the chamber (below) or set by hand, as the air goes through the
+  filter then too. (Prusa's firmware counts the filtration alone.) When it is due (Prusa
+  rates its filter for 600 hours), or soon will be, the start and the end of a print say so.
+  `CHAMBER_FILTER_CHANGED` starts a new count.
 
 `printer.chamber_filtration` has `state` (`off`, `filtering`, `after`), `speed`, `override`,
 `always`, `filter_hours`, `filter_life` and `filter_state`; `CHAMBER_FILTRATION [ALWAYS=<0|1>]`
