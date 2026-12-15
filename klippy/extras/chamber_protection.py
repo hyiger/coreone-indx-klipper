@@ -48,6 +48,7 @@ import logging
 
 CHECK_INTERVAL = 1.
 FULL_SPEED = 1.
+EPSILON = 0.001
 
 class ChamberProtection:
     def __init__(self, config):
@@ -78,8 +79,10 @@ class ChamberProtection:
         # What each fan was set to when it was taken over, or has been
         # set to since
         self.wanted = {}
-        # (how each fan is set, past what keeps its requests while held)
+        # (how each fan is set, past what keeps its requests while held;
+        # the fans that were asked for something while they were held)
         self.fan_set = {}
+        self.asked = set()
         # (what a critical chamber is answered with is under way)
         self.acting = False
         self.timer = None
@@ -112,11 +115,13 @@ class ChamberProtection:
         def held_set_speed(value, print_time=None):
             if name in self.wanted:
                 self.wanted[name] = value
+                self.asked.add(name)
                 return
             set_speed(value, print_time)
         def held_set_speed_from_command(value):
             if name in self.wanted:
                 self.wanted[name] = value
+                self.asked.add(name)
                 return
             set_from_command(value)
         fan.set_speed = held_set_speed
@@ -211,14 +216,26 @@ class ChamberProtection:
         if not max_power:
             return speed
         return min(1., speed / max_power)
-    # Full power for the fans, until they are released
+    # Full power for the fans, until they are released.  A fan may be
+    # found at less: a command that was made before the fan was held
+    # is given to it when its time in the print has come, which can be
+    # after.  It is taken back to full power at the next check, and what
+    # that command wanted is what the fan gets when it is released -
+    # unless it was asked for something else since.
     def _hold_fans(self, eventtime):
         for name, fan in self.fans:
+            request = self._fan_request(fan, eventtime)
             if name not in self.wanted:
-                self.wanted[name] = self._fan_request(fan, eventtime)
-                self.fan_set[name](FULL_SPEED)
+                self.wanted[name] = request
+            elif request < FULL_SPEED - EPSILON:
+                if name not in self.asked:
+                    self.wanted[name] = request
+            else:
+                continue
+            self.fan_set[name](FULL_SPEED)
     def _release_fans(self):
         wanted, self.wanted = self.wanted, {}
+        self.asked = set()
         for name, fan in self.fans:
             if name in wanted:
                 self.fan_set[name](wanted[name])
