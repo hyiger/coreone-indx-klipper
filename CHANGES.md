@@ -1906,6 +1906,14 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   the buttons and the gaps between the rows (`NOZZLE_STATUS_ROWS` in `ili9488_ui.py`);
   without the section nothing changes. `screen_ui_test.py`, `test_nozzles`. INDX.md also
   says what of `[indx_nozzles]` has run on that printer. — 2026-12-14
+- **Two ways into the wall of the waste bin (host-side, no reflash).** `COREXY_HOME
+  SAFE_START=1` and `safe_start: True` homed without their step to the side, and without a
+  word, where there is no `[load_cell_touch]` (or `safe_start_touch` is 0): the command moves
+  nothing now and the option is refused at the start of klippy, unless the motors feel the
+  way. And a tool offset calibration whose cleaning failed with the nozzle in the waste bin
+  parked the head straight along X, through the wall: it leaves by the cleaner's way out. New
+  `safe_start_test.py`; a failed cleaning in `run_tool_offset_test.py`. (Issues 71 and 72.)
+  ⚠ SIMULATED ONLY. — 2026-12-15
 - **A safe start goes back to where its step began (host-side, no reflash).** A home with
   `safe_start` whose step met something went 1 mm off it and back from there. On the first
   printer (2026-12-14) the step and the home right after it ran with a nozzle from in front of

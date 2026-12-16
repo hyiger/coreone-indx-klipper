@@ -1015,7 +1015,9 @@ something stops the head at about a tenth of a kilogram.
   back as it always did.
 - `COREXY_HOME SAFE_START=0` leaves the step out, `SAFE_START=1` makes it where the config does
   not. The homes that a failed measurement repeats start from the origin point and do without.
-- Without a `[load_cell_touch]` there is no step: see the next point for what there is then.
+- **Without a `[load_cell_touch]` (or with `safe_start_touch: 0`) there is no step, and no home
+  that claims to have made it**: `safe_start: True` is refused when klippy starts, and
+  `COREXY_HOME SAFE_START=1` moves nothing - unless the motors feel the way, see below.
 - **A step that can not be made ends the home** (a load cell that is not calibrated, a sensor
   that reports an error): X and Y stay unhomed, and the message says that `SAFE_START=0` homes
   without it. Only a head that says it has no nozzle goes without the step.
