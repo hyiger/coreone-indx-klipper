@@ -47,10 +47,21 @@ class FakeFanSection:
     def __init__(self, max_power=1.):
         self.fan = FakeFan(max_power)
 
+# (and the sensor of the extension board behind it, which knows when it
+# read)
+class FakeBoardSensor:
+    def __init__(self):
+        self.read_time = 0.
+    def get_read_time(self):
+        return self.read_time
+    def get_report_time_delta(self):
+        return 5.
+
 class FakeSensor:
     measured_min = 20.
     def __init__(self):
         self.temp = 30.
+        self.sensor = FakeBoardSensor()
     def get_temp(self, eventtime):
         return self.temp, 0.
 
@@ -275,6 +286,53 @@ def main():
                  else "unknown", stats.state, gcode.ran, sdcard.cancels,
                  heaters['heater_bed'].target))
         step(50.)
+    # A sensor that stops reading: the last temperature is not taken for
+    # the one that there is
+    said[:] = []
+    fans.set_speed(0.25)
+    gcode.ready_gcode_handlers = {'CANCEL_PRINT': None}
+    gcode.cancel_works = True
+    stats.state = "printing"
+    heaters['heater_bed'].set_temp(100.)
+    sensor.temp, sensor.sensor.read_time = 50., 1000.
+    def at(now):
+        guard._step(now)
+        return guard.state, fans.power, heaters['heater_bed'].target
+    check(at(1001.) == ("ok", 0.25, 100.) and at(1059.) == ("ok", 0.25, 100.)
+          and guard.temperature == 50., "a reading that is a minute old")
+    check(at(1061.) == ("overheating", 1., 100.) and guard.temperature is None
+          and "was not read for 61 seconds" in said[-1]
+          and stats.state == "printing",
+          "no reading for more than a minute: %s, %s" % (at(1061.), said))
+    count = len(said)
+    check(at(1200.) == ("overheating", 1., 100.) and len(said) == count,
+          "still no reading: %s" % (said,))
+    check(at(1301.) == ("critical", 1., 0.) and stats.state == "cancelled"
+          and "was not read for 301 seconds, which is critical" in said[-1],
+          "no reading for five minutes: %s, print '%s', %s"
+          % (at(1301.), stats.state, said))
+    heaters['extruder'].set_temp(215.)
+    at(1310.)
+    check(heaters['extruder'].target == 0.
+          and "still critical (no reading)" in said[-1],
+          "a heater that is set without a reading: %s" % (said[-1],))
+    # ... and one that comes back decides again
+    sensor.sensor.read_time = 1400.
+    check(at(1401.)[:2] == ("ok", 0.25) and guard.temperature == 50.
+          and "is back at 50C" in said[-1],
+          "a reading after all: %s, %s" % (at(1401.), said[-1]))
+    sensor.temp, sensor.sensor.read_time = 61., 1410.
+    check(at(1411.)[0] == "overheating", "a hot chamber after it")
+    at(1500.)
+    sensor.sensor.read_time = 1510.
+    check(at(1511.)[0] == "overheating" and guard.temperature == 61.,
+          "a chamber that was and is hot: %s" % (guard.state,))
+    sensor.temp, sensor.sensor.read_time = 50., 1520.
+    check(at(1521.)[:2] == ("ok", 0.25), "cool at last: %s" % (at(1521.),))
+    # A sensor that does not know when it read is as it was
+    sensor.sensor = object()
+    check(at(99999.)[0] == "ok" and guard.reading_age is None,
+          "a sensor without times: %s" % (guard.state,))
     print("PASSED")
 
 if __name__ == "__main__":

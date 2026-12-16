@@ -408,9 +408,11 @@ class XBuddyTests:
         sent = fifo_samples(bus.responses)
         got = []
         bulk = [m for m in msgs if m['#name'] == 'sensor_bulk_data']
-        check(all(b['sequence'] == (a['sequence'] + 1) & 0xffff
-                  for a, b in zip(bulk, bulk[1:]))
-              , "Load cell messages were lost on the way to the host")
+        gaps = ["%d after %d" % (b['sequence'], a['sequence'])
+                for a, b in zip(bulk, bulk[1:])
+                if b['sequence'] != (a['sequence'] + 1) & 0xffff]
+        check(not gaps, "Load cell messages were lost on the way to the"
+              " host: %s" % (", ".join(gaps),))
         for m in bulk:
             data = m['data']
             got.extend(struct.unpack("<Ii", data[i:i + 8])

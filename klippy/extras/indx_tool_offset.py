@@ -821,7 +821,10 @@ class IndxToolOffset:
     # Leave the head where a home may start (see end_position): up,
     # then along X at the Y that it has - the line in front of the docks
     # and the sensor is free - and only then in Y, not across what
-    # stands beside the bed.
+    # stands beside the bed.  A nozzle whose cleaning failed is in the
+    # waste bin, with the wall of the bin beside it however far the bed
+    # is down: it leaves by the cleaner's way out first.  (If that fails
+    # the head stays there: nothing is moved sideways after it.)
     def _park_head(self):
         if self.printer.is_shutdown():
             return
@@ -847,6 +850,7 @@ class IndxToolOffset:
         travel_z = min(axis_max[2], self.sensor_z + self.travel_z_height)
         if pos[2] < travel_z:
             self._move(z=travel_z)
+        changer._clear_bin(end[0])
         self._move(x=end[0])
         self._move(y=end[1])
     # ... after a failure: what went wrong is what is reported
