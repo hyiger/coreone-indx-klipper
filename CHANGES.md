@@ -2100,6 +2100,11 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   B, and the filament sensor and the stall detection name their channel as before. New
   `hx71x_channel_test.py`: B alone on both chips, A alone, and the shared chip interleaved
   and one channel at a time. — 2026-12-12
+- **The checker model counts only cells with something in them (tools).** With `--stl`
+  `make_multicolor_3mf.py --checker` took every cell of the grid around a model for one that is
+  printed, and named tools that had only empty ones. It works out how much of the model is in
+  each cell now: every tool gets one with something to print, or the script says that it can
+  not be done. New `checker_model_test.py`. (Issue 79.) — 2026-12-15
 - **The Klipper container has SciPy; the checker model uses every tool or says that it can
   not.** `coreone/docker/Dockerfile` installs SciPy next to NumPy, and its build makes a
   filter of the load cell probe once: a configuration with `drift_filter_cutoff_frequency`,

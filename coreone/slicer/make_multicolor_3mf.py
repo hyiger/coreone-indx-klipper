@@ -15,9 +15,10 @@
 #       directions: two cells that touch never have the same tool, and
 #       a nozzle that is not where its offset says shows as a step where
 #       they meet - along X and Y on the walls, along Z on the top.
-#       Every tool gets a cell, or the command says that it can not be
-#       done; which tools each band of cells along Z has is printed (a
-#       band of NX by NY cells has room for that many at most).
+#       Every tool gets a cell with some of the model in it, or the
+#       command says that it can not be done; which tools each band of
+#       cells along Z has is printed (a band of NX by NY cells has room
+#       for that many at most).
 #
 # The file is a 3MF project without settings: slice it with a
 # configuration (PrusaSlicer --load klipper.ini --export-gcode out.3mf).
@@ -123,43 +124,122 @@ def split_parts(path, tools, axis):
                       box_vertices, box_triangles))
     return parts
 
+# A cell with less of the model than this in it (mm^3: a line of a few
+# millimeters in one layer) is as good as empty
+MIN_CELL_VOLUME = 0.5
+
+# The part of a polygon on one side of a plane across an axis
+def clip(points, axis, value, above):
+    res = []
+    for p, q in zip(points, points[1:] + points[:1]):
+        dp, dq = p[axis] - value, q[axis] - value
+        if not above:
+            dp, dq = -dp, -dq
+        if dp >= 0.:
+            res.append(p)
+        if dp * dq < 0.:
+            share = dp / (dp - dq)
+            res.append(tuple([a + share * (b - a) for a, b in zip(p, q)]))
+    return res
+
+# How much of a closed model is in each cell of the grid (mm^3).  The
+# volume between z0 and z1 in a column of cells is the sum, over the
+# surface in that column, of its area seen from above (that of what faces
+# down taken off) times its height over z0, that of z1 at most: what
+# stands upright, as the sides of the column do, has no such area.
+def cell_volumes(vertices, triangles, counts):
+    low, high = bounds(vertices)
+    edges = [[low[axis] + i * (high[axis] - low[axis]) / counts[axis]
+              for i in range(counts[axis] + 1)] for axis in range(3)]
+    volumes = {(i, j, k): 0. for i in range(counts[0])
+               for j in range(counts[1]) for k in range(counts[2])}
+    def pieces(polygon, axis):
+        for i in range(counts[axis]):
+            start, end = edges[axis][i:i + 2]
+            if (max([p[axis] for p in polygon]) <= start
+                or min([p[axis] for p in polygon]) >= end):
+                continue
+            part = clip(clip(polygon, axis, start, True), axis, end, False)
+            if len(part) >= 3:
+                yield i, part
+    for triangle in triangles:
+        corners = [vertices[v] for v in triangle]
+        (ax, ay), (bx, by), (cx, cy) = [p[:2] for p in corners]
+        if abs((bx - ax) * (cy - ay) - (cx - ax) * (by - ay)) < 1e-12:
+            continue
+        for i, column in pieces(corners, 0):
+            for j, part in pieces(column, 1):
+                for k in range(counts[2]):
+                    z0, z1 = edges[2][k:k + 2]
+                    # (below z0 it counts for nothing, above z1 in full;
+                    # a face right at z1 is in the first of the two)
+                    halves = [(clip(clip(part, 2, z0, True), 2, z1, False),
+                               False)]
+                    if max([p[2] for p in part]) > z1:
+                        halves.append((clip(part, 2, z1, True), True))
+                    for piece, full in halves:
+                        for p, q in zip(piece[1:], piece[2:]):
+                            o = piece[0]
+                            area = .5 * ((p[0] - o[0]) * (q[1] - o[1])
+                                         - (q[0] - o[0]) * (p[1] - o[1]))
+                            height = z1 - z0
+                            if not full:
+                                height = (o[2] + p[2] + q[2]) / 3. - z0
+                            volumes[(i, j, k)] += area * height
+    # (a model that is inside out)
+    if sum(volumes.values()) < 0.:
+        volumes = {cell: -volume for cell, volume in volumes.items()}
+    return volumes
+
 # Which tool each cell of a grid of counts[0] by counts[1] by counts[2]
 # gets: {(i, j, k): index into the tools}.  Two cells that share a face
-# never have the same tool, and every tool has a cell where that can be
-# done; None where it can not (more tools than cells, or no such
-# layout).  The index is (i + a*j + b*k) modulo the number of tools:
-# with a = b = 1, the pattern of a chess board, wherever that gets all
-# tools in.
-def checker_layout(count, counts):
+# never have the same tool, and every tool has one of the cells that are
+# "used" (all of them, if it is not given) where that can be done; None
+# where it can not (more tools than cells, or no such layout).  The index
+# is (i + a*j + b*k) modulo the number of tools: with a = b = 1, the
+# pattern of a chess board, wherever that gets all tools in.
+def checker_layout(count, counts, used=None):
     cells = [(i, j, k) for i in range(counts[0]) for j in range(counts[1])
              for k in range(counts[2])]
+    if used is None:
+        used = cells
     if count == 1:
         return {cell: 0 for cell in cells}
-    if count > len(cells):
+    if count > len(used):
         return None
     for a in range(1, count):
         for b in range(1, count):
             layout = {(i, j, k): (i + a * j + b * k) % count
                       for i, j, k in cells}
-            if len(set(layout.values())) == count:
+            if len(set([layout[cell] for cell in used])) == count:
                 return layout
     return None
 
-# The tools of each band of cells along Z, lowest first
-def checker_bands(layout, tools, counts):
-    return [sorted(set([tools[index] for (i, j, k), index in layout.items()
-                        if k == band])) for band in range(counts[2])]
+# The tools of each band of cells along Z, lowest first: those that have
+# one of the cells that are used
+def checker_bands(layout, tools, counts, used):
+    return [sorted(set([tools[layout[cell]] for cell in used
+                        if cell[2] == band])) for band in range(counts[2])]
 
 # Cells that take turns between the tools: the first tool has the
-# model, and each cell of another tool is a modifier
+# model, and each cell of another tool is a modifier.  Returns the parts
+# and the tools of each band of cells.
 def checker_parts(vertices, triangles, tools, counts):
     low, high = bounds(vertices)
-    layout = checker_layout(len(tools), counts)
+    volumes = cell_volumes(vertices, triangles, counts)
+    used = [cell for cell, volume in sorted(volumes.items())
+            if volume >= MIN_CELL_VOLUME]
+    layout = checker_layout(len(tools), counts, used)
     if layout is None:
+        empty = ""
+        if len(used) < len(volumes):
+            empty = (" (%d of the %d cells have nothing of the model in"
+                     " them)" % (len(volumes) - len(used), len(volumes)))
         raise ValueError(
             "%d tools can not take turns in %d by %d by %d cells so that"
-            " each of them has a cell and no two cells that touch have the"
-            " same one" % ((len(tools),) + tuple(counts)))
+            " each of them has a cell to print and no two cells that touch"
+            " have the same one%s"
+            % ((len(tools),) + tuple(counts) + (empty,)))
     parts = [("model", "ModelPart", tools[0], vertices, triangles)]
     steps = [(high[axis] - low[axis]) / counts[axis] for axis in range(3)]
     for i in range(counts[0]):
@@ -180,7 +260,7 @@ def checker_parts(vertices, triangles, tools, counts):
                 parts.append(("cell %d %d %d" % (i + 1, j + 1, k + 1),
                               "ParameterModifier", tool, box_vertices,
                               box_triangles))
-    return parts
+    return parts, checker_bands(layout, tools, counts, used)
 
 def write_3mf(path, parts, center):
     all_vertices = [v for part in parts for v in part[3]]
@@ -260,14 +340,13 @@ def main():
         if len(set(tools)) != len(tools):
             parser.error("--checker takes every tool once")
         try:
-            parts = checker_parts(vertices, triangles, tools, counts)
+            parts, bands = checker_parts(vertices, triangles, tools, counts)
         except ValueError as e:
             parser.error(str(e))
-        bands = checker_bands(checker_layout(len(tools), counts), tools,
-                              counts)
         for band, band_tools in enumerate(bands):
             print("cells %d along Z: tools %s"
-                  % (band + 1, ", ".join([str(t) for t in band_tools])))
+                  % (band + 1, ", ".join([str(t) for t in band_tools])
+                     or "none (nothing of the model is there)"))
     elif args.boxes is not None and len(args.boxes) == 3:
         parts = box_parts(args.boxes, tools)
     elif args.stl is not None:
