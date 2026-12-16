@@ -60,7 +60,7 @@ They need the INDX sections of [INDX.md](../docs/INDX.md) - `[indx_toolchanger]`
 | `cancel.cfg` | After a cancelled print the bed goes down and the vent of the chamber is closed | simulated only |
 | `print_delay.cfg` | `PRINT_AFTER FILE=<name> HOURS=<h>`: a print that starts later | simulated only |
 | `screen.cfg` | `SCREEN_HOME`, `SCREEN_PICK`, `SCREEN_PARK`, `SCREEN_MOVE`: what a touchscreen may send without knowing where the head is | simulated only |
-| `client.cfg` | The settings of Mainsail's macros: where a pause parks, what a cancelled print runs | yes |
+| `client.cfg` | The settings of Mainsail's macros: where a pause parks, what a cancelled print runs. A print that is paused while its nozzle purges in the waste bin leaves the bin by the cleaner's way, and goes back in by it | the settings; the way out of the bin simulated only |
 
 Each file says at its top what its commands do, and with which moves.
 
@@ -70,10 +70,15 @@ changes take a hot nozzle into the waste bin. Calibrate the docks and find the c
 
 ## Writing more of them
 
-- A nozzle that is in the waste bin leaves it by `G12 S91` and nothing else. A tool change knows
-  that way, a `G1` does not: on the first printer a macro took a nozzle through the wall.
+- A nozzle that is in the waste bin leaves it by `G12 S91` and nothing else
+  (`printer.indx_nozzle_cleaner.in_cleaner` says whether it is there). A tool change knows that
+  way, a `G1` does not: on the first printer a macro took a nozzle through the wall.
 - A macro reads the state of the printer once, when it begins. What is true only after a move or
-  a tool change belongs into a macro of its own that is called after it.
+  a tool change belongs into a macro of its own that is called after it. A `[delayed_gcode]` is
+  read when its time comes, also while another command runs: what it decides belongs into a macro
+  that it calls.
+- There is one prompt at a time. What comes up by itself looks first whether something else waits
+  for an answer.
 - After a command of a letter and a number klippy leaves the `=` at the value: `M600 TOOL=1`
   has `=1` in `params.TOOL`.
 - The name of a macro has no digit after a letter unless it is a g-code (`_M600_X` is read as

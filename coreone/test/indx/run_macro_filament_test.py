@@ -427,6 +427,47 @@ class Tests(run_print_test.Tests):
               "at the M600 of the file: print '%s', %s\n%s"
               % (self.print_state(), m, api.output_since(pos)[-1500:]))
         self.check_clean()
+        # M600 again (the line of the file has ended meanwhile): the prompt,
+        # and nothing moves.  The nozzle is in the bin, and the way of a
+        # change that begins is through its wall.
+        out = api.output_since(pos)
+        check("!!" not in out, "the M600 of the file:\n%s" % (out[-1500:],))
+        place = self.settled(machine.position)
+        back = machine.get_filament(tool).retracted
+        for i in range(2):
+            again = api.output_pos()
+            api.gcode_ok("M600", 400.)
+            check(api.output_since(again).count("action:prompt_show") == 1
+                  and self.m600() == m or self.m600()['filepos'] > 0,
+                  "M600 again: %s, before %s" % (self.m600(), m))
+            self.check_head_at(place, "M600 again", 0.1)
+            time.sleep(0.5)
+        check(self.m600()['step'] == "unloaded"
+              and self.m600()['back'] == m['back']
+              and abs(machine.get_filament(tool).retracted - back) < 0.01
+              and self.m600()['filepos'] == api.query("virtual_sdcard")[
+                  'file_position'], "M600 again: %s" % (self.m600(),))
+        self.check_clean()
+        # The buttons of the web interface: neither a pause nor a resume
+        # takes the nozzle out of the bin
+        for script in ("RESUME", "PAUSE"):
+            self.gcode_error(script, "waste bin", 400.)
+            self.check_head_at(place, script, 0.1)
+            check(self.print_state() == "paused"
+                  and self.m600()['step'] == "unloaded",
+                  "%s: print '%s', %s" % (script, self.print_state(),
+                                          self.m600()))
+        self.check_clean()
+        # Taken out by hand: no filament over the bed, and M600 brings it
+        # back
+        api.gcode_ok("G12 S91\nG1 X125 Y105 F6000\nM400", 60.)
+        self.push_filament(tool)
+        self.gcode_error("_PRINT_CHANGE_LOAD", "not in the waste bin")
+        api.gcode_ok("M600", 400.)
+        self.check_head_at(place, "M600 after the nozzle was taken out", 0.1)
+        self.check_clean()
+        # (what follows is looked at from here: those errors were wanted)
+        pos = api.output_pos()
         self.push_filament(tool)
         api.gcode_ok("_PRINT_CHANGE_LOAD", 400.)
         check(self.m600()['step'] == "loaded", "after the load: %s"
