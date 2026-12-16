@@ -174,6 +174,10 @@ class CoreXYHomeRefine:
             "COREXY_HOME_MEASURE", self.cmd_COREXY_HOME_MEASURE,
             desc=self.cmd_COREXY_HOME_MEASURE_help)
     def _handle_connect(self):
+        problem = self._check_safe_start(self.safe_start_feel)
+        if self.safe_start and problem is not None:
+            raise self.printer.config_error(
+                "%s: safe_start is on, and %s" % (self.name, problem))
         self.toolhead = self.printer.lookup_object('toolhead')
         kin = self.toolhead.get_kinematics()
         self.rails = kin.rails[:2]
@@ -534,8 +538,31 @@ class CoreXYHomeRefine:
                         " see QUERY_ENDSTOPS. Right after a start of"
                         " Klipper it may be a matter of a moment.)"
                         % (self.name, name))
+    # What a home that was asked to start safely lacks for that, or None.
+    # (With "feel" the motors feel the way, which takes nothing else.)
+    def _check_safe_start(self, feel):
+        if feel:
+            return None
+        if self.printer.lookup_object('load_cell_touch', None) is None:
+            return ("there is no [load_cell_touch], which the step to the"
+                    " side that it starts with needs (safe_start_feel: True"
+                    " or FEEL=1 has the motors feel the way instead)")
+        if not self.safe_start_touch:
+            return ("safe_start_touch is 0, which leaves out the step to the"
+                    " side that it starts with")
+        return None
     def _home_coarse(self, safe_start=False, feel=False):
         toolhead = self.toolhead
+        if safe_start:
+            # (a protection that was asked for is not left out without a
+            # word: the home would go straight back, and from in front of
+            # the waste bin into its wall)
+            problem = self._check_safe_start(feel)
+            if problem is not None:
+                raise self.printer.command_error(
+                    "%s: a home with a safe start was asked for, and %s."
+                    " Nothing was moved. (COREXY_HOME SAFE_START=0 homes"
+                    " without it.)" % (self.name, problem))
         self._check_stops()
         self.refined = self.unstable = False
         self.grid = None

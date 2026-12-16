@@ -1809,6 +1809,14 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   Without the section `M147` and `M148` do nothing. Tests: `chamber_filtration_test.py` (with a
   clock of its own) and `test_chamber_filtration` of `run_stock_extension_test.py`.
   ⚠ SIMULATED ONLY. — 2026-12-15
+- **The extension board with its stock firmware: no old temperature, no heater (host-side, no
+  reflash).** When the board stopped answering, its last temperature was passed on as a new
+  one for ever, and `[chamber_protection]` saw a chamber that was well. A reading is passed on
+  once now, with its own time, and a chamber without one counts as overheating after a minute
+  (`max_reading_age`) and as critical after five (`critical_reading_age`): the heaters go off
+  and the print is stopped, until there is a reading again. And an output of the board is
+  refused as the pin of a heater: the board keeps it on when klippy is gone. (Issues 70 and
+  76.) ⚠ SIMULATED ONLY. — 2026-12-15
 - **A chamber that gets too hot: `[chamber_protection]` (host-side, no reflash).** New
   `klippy/extras/chamber_protection.py`, the protective part of what Prusa's firmware does
   with the chamber of a Core One (`fan_cooling.hpp`, `overheating_alarm.cpp`): from 60 °C
@@ -1914,6 +1922,14 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   the buttons and the gaps between the rows (`NOZZLE_STATUS_ROWS` in `ili9488_ui.py`);
   without the section nothing changes. `screen_ui_test.py`, `test_nozzles`. INDX.md also
   says what of `[indx_nozzles]` has run on that printer. — 2026-12-14
+- **Two ways into the wall of the waste bin (host-side, no reflash).** `COREXY_HOME
+  SAFE_START=1` and `safe_start: True` homed without their step to the side, and without a
+  word, where there is no `[load_cell_touch]` (or `safe_start_touch` is 0): the command moves
+  nothing now and the option is refused at the start of klippy, unless the motors feel the
+  way. And a tool offset calibration whose cleaning failed with the nozzle in the waste bin
+  parked the head straight along X, through the wall: it leaves by the cleaner's way out. New
+  `safe_start_test.py`; a failed cleaning in `run_tool_offset_test.py`. (Issues 71 and 72.)
+  ⚠ SIMULATED ONLY. — 2026-12-15
 - **A safe start goes back to where its step began (host-side, no reflash).** A home with
   `safe_start` whose step met something went 1 mm off it and back from there. On the first
   printer (2026-12-14) the step and the home right after it ran with a nozzle from in front of
@@ -2046,6 +2062,14 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   resume also lost the `ZFADE` of `BED_MESH_OFFSET` (0.25 mm read 0 after the resume): it
   now comes back with its mesh, and is dropped with a mesh that was replaced. New
   `bed_mesh_pause_test.py`, with a case for each of the three. — 2026-12-12
+- **Flashing over SWD: the H503's app is not written over its bootloader (tools, no reflash).**
+  `swd-image-check.py` looked at no more than the stack pointer of an H503 image, so
+  `klipper-h503-puppy.bin`, which belongs at `0x08002000`, passed for a write at `0x08000000`.
+  It is told by where it was linked now, as an F427 image is: `h5/build-h5.sh` writes a
+  `.layout` file too, and the combined image of `h5/build-autoboot.sh` is known by its two
+  parts and its descriptor. In CI two of the three images that have to be refused could be
+  accepted without a failure (`!` before a command keeps the shell from stopping). New
+  `swd_image_check_test.py`. (Issues 73 and 81.) — 2026-12-15
 - **Flashing over SWD: an image goes only where it was linked for, and the H503 is written
   only in the Open state, whoever calls the script (tooling, no reflash).** Two findings of a
   review of the repository. (1) `swd-flash.sh` only looked whether the first word of an image
@@ -2085,6 +2109,13 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   nothing said so. It now looks for a layout in which every tool has a cell and no two cells
   that touch share one (the chess board wherever that does it: files made before come out the
   same), refuses if there is none, and prints the tools of each band along Z. — 2026-12-12
+- **INDX: a long answer of the extension board leaves room for the load cell (MCU; a reflash of
+  the xBuddy brings it, nothing needs it).** A piece of such an answer could go into the
+  transmit buffer of a serial console right before samples of the load cell, which then had no
+  room and were dropped. `src/indx_head.c` sends the pieces only while nothing is asked of the
+  head, one between two requests at most. The emulator found it, and nobody knew: the job in CI
+  passed whatever the tests said (no `pipefail`). Both are put right. (Issues 75 and 80.)
+  ⚠ EMULATOR ONLY. — 2026-12-15
 - **The telemetry test runs on macOS; the inherited documentation workflow is off (tests and
   CI only).** Two findings of a review of the repository. (1) `telemetry_test.py` stopped at
   the first stop of its made up Klipper with "Socket is not connected" on macOS: the

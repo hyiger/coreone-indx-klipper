@@ -103,6 +103,12 @@ echo "=== auto retract heat wait unit test"
 "$PYTHON" "$TEST_DIR/auto_retract_heat_test.py"
 "$PYTHON" "$TEST_DIR/sd_error_cancel_test.py"
 
+echo "=== SWD image check unit test"
+"$PYTHON" "$TEST_DIR/swd_image_check_test.py"
+
+echo "=== safe start of a home unit test"
+"$PYTHON" "$TEST_DIR/safe_start_test.py"
+
 echo "=== chamber protection unit test"
 "$PYTHON" "$TEST_DIR/chamber_protection_test.py"
 

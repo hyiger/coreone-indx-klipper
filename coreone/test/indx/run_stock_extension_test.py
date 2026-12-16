@@ -87,6 +87,8 @@ max_power: 0.8
 
 [chamber_protection]
 fans: fan_generic chamber_fans, fan_generic filtration_fan
+max_reading_age: 6
+critical_reading_age: 14
 overheating_gcode:
     RESPOND MSG="it was {temperature|round|int} when it got hot"
 critical_gcode:
@@ -571,6 +573,23 @@ class Tests:
         check("'fan1'" in msg and "fan1_speed" in msg,
               "error of an output that is set twice: %s" % (msg,))
         s.stop()
+        # ... and is no pin for a heater: the board would leave it on
+        # when klippy is gone
+        ext.power_on()
+        self.session = s = self.new_session(
+            "pins_heater", "", HEAD_SECTIONS + """
+[heater_generic chamber_heater]
+heater_pin: stock_extension:fan1
+sensor_type: stock_extension
+control: watermark
+min_temp: 0
+max_temp: 80
+""")
+        s.start()
+        msg = s.wait_state("error")
+        check("'fan1' is not suitable for a heater" in msg,
+              "error of a heater on an output: %s" % (msg,))
+        s.stop()
         ext.power_on()
         ext.temperature = 22.4
         self.session = self.new_session("after_pins", "", HEAD_SECTIONS)
@@ -798,6 +817,30 @@ class Tests:
         out = api.output_since(pos)
         check("chamber: 50.0C, ok (fans at full power from 60C" in out,
               "the status: %s" % (out,))
+        # A board that does not answer any more, with a chamber that was
+        # cool when it last did: the heaters do not stay on for that
+        # (the fans hang on the board, and get what they are to have when
+        # it is back)
+        api.gcode_ok("SET_HEATER_TEMPERATURE HEATER=nozzle TARGET=100")
+        pos = api.output_pos()
+        ext.silent = True
+        wait_for(lambda: state()['state'] == "overheating", 12.,
+                 "a chamber without a reading to count as hot: %s"
+                 % (state(),))
+        check(state()['temperature'] is None and target() == 100.
+              and "was not read for" in api.output_since(pos),
+              "without a reading: %s, target %s\n%s"
+              % (state(), target(), api.output_since(pos)))
+        wait_for(lambda: target() == 0., 14., "the heater to be off without a"
+                 " reading: %s" % (state(),))
+        check(state()['state'] == "critical", "without a reading: %s"
+              % (state(),))
+        ext.silent = False
+        wait_for(lambda: state()['state'] == "ok", 10., "a chamber that is"
+                 " read again to be as it was: %s" % (state(),))
+        check(abs(state()['temperature'] - 50.) < 0.1
+              and state()['held_fans'] == [], "read again: %s" % (state(),))
+        wait_fans([128, 102], "fans after the board was silent")
         # A printer without [pause_resume] has no CANCEL_PRINT: its
         # print is stopped all the same
         self.session.stop()

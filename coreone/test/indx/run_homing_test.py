@@ -513,8 +513,20 @@ class Tests(run_toolchanger_test.Tests):
         machine.set_bin_stops(False)
         check(self.refine()['safe_starts'] == 6, "safe starts: %s"
               % (self.refine(),))
-        # A home as it was before stays as it was
+        # This config has no [load_cell_touch]: without the motors that
+        # feel the way there is nothing to start safely with, and the
+        # head stays where it is
         api.gcode_ok("M84")
+        wait_for(lambda: not machine.motors_enabled(), 1.,
+                 "the motors to be turned off")
+        before = machine.position()
+        self.gcode_error("COREXY_HOME SAFE_START=1 FEEL=0",
+                         "there is no [load_cell_touch]")
+        check(machine.position() == before and not machine.motors_enabled()
+              and self.refine()['safe_starts'] == 6,
+              "a safe start without a load cell moved the head from %s to"
+              " %s: %s" % (before, machine.position(), self.refine()))
+        # A home as it was before stays as it was
         self.home()
         check(self.refine()['safe_starts'] == 6,
               "a home felt its way without being asked to")

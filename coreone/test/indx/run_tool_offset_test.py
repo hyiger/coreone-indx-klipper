@@ -817,6 +817,30 @@ class Tests(run_toolchanger_test.Tests):
         sensor.silent = False
         self.wait_sensor("ready")
         self.check_clean()
+        # A cleaning that fails while the nozzle is in the waste bin (its
+        # filament wants more than the head heats to): the head leaves by
+        # the way out of the cleaner, and not through its wall
+        api.gcode_ok("SET_FILAMENT TYPE=PVB TOOL=0")
+        api.gcode_ok("M865 SPVB T400")
+        exits = api.query("indx_nozzle_cleaner")['sequence_counts'][
+            'exit_cleaner']
+        err, out = self.run_script("INDX_TOOL_OFFSET_CALIBRATE TOOLS=0,1"
+                                   " CLEAN=1", 600.)
+        check(err is not None and "400" in err, "a cleaning at 400C: %s"
+              % (err,))
+        self.check_clean()
+        counts = api.query("indx_nozzle_cleaner")['sequence_counts']
+        x, y, height = self.nozzle()
+        check(counts['exit_cleaner'] == exits + 1
+              and abs(x - END_POSITION[0]) < 2.
+              and abs(y - END_POSITION[1]) < 2.,
+              "after a cleaning that failed the nozzle is at %.1f, %.1f (%s)"
+              % (x, y, counts))
+        check(self.changer()['offsets'] == before
+              and api.query("extruder")['target'] == 0.,
+              "after a cleaning that failed: %s" % (self.changer(),))
+        api.gcode_ok("M865 SPVB R")
+        api.gcode_ok("CLEAR_FILAMENT TOOL=0")
 
     # Z alone is measured without the sensor (XY=0): for a printer whose
     # sensor is not in reach.  X and Y stay what they were.
