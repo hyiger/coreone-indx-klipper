@@ -84,6 +84,17 @@ MAX_NOZZLE_CRUSH = 1.
 # The side play of a head in a dock, and what a nozzle needs
 LANE_TOLERANCE = 1.2
 SEAT_TOLERANCE = 0.3
+# The lever of the chamber's vent, beside the dock of tool 3 (a guess
+# from the moves of Prusa's firmware, as everything here).  With that
+# dock empty the head may be in VENT_ROOM (x0, x1, y0).  It opens the
+# vent when it comes from the right and the lever is in its way, and
+# closes it when it comes from the left, further in; and a little way
+# back does not take the lever along.
+VENT_TOOL = 3
+VENT_ROOM = (106., 125., -12.5)
+VENT_FRONT = -5.            # nothing of it is in front of this
+VENT_OPENS = (119., 115.5, -6.5)
+VENT_CLOSES = (110., 116.5, -11.)
 # The bed: where the Z motor is when a nozzle touches it at X=0, Y=0,
 # and how much it is out of level (mm per mm)
 BED_Z = -6.
@@ -268,6 +279,10 @@ class MachineSim:
         self.bin_part = False
         self.seat_handled = False
         self.last_depth = None
+        # The vent: None (there is no lever), "open" or "closed", and how
+        # far to either side the head was since it moved the lever
+        self.vent = None
+        self.vent_range = None
         self.last_e = 0
         # The furthest that the extruder was (mm; a test sets it back)
         self.e_peak = 0.
@@ -766,6 +781,32 @@ class MachineSim:
                 filament.blob *= 1. - WIPE_SHARE
         if x > BIN_WALL_X and BIN_PURGE_Y[0] <= y <= BIN_PURGE_Y[1]:
             self.purged += delta_e
+    def set_vent(self, vent):
+        with self.lock:
+            self.vent = vent
+    # Whether the head is where the lever is, beside the dock.  Moves the
+    # lever.
+    def _update_vent(self, x, y):
+        x0, x1, y0 = VENT_ROOM
+        if self.vent is None or not x0 <= x <= x1 or y >= VENT_FRONT:
+            self.vent_range = None
+            return False
+        low, high = self.vent_range or (x, x)
+        self.vent_range = low, high = min(low, x), max(high, x)
+        turned = None
+        if high >= VENT_OPENS[0] and x <= VENT_OPENS[1] and y <= VENT_OPENS[2]:
+            turned = "open"
+        elif (low <= VENT_CLOSES[0] and x >= VENT_CLOSES[1]
+              and y <= VENT_CLOSES[2]):
+            turned = "closed"
+        if turned is not None:
+            if self.head_nozzle != VENT_TOOL:
+                self._violation("the lever of the vent met a head that does"
+                                " not hold tool %d" % (VENT_TOOL,))
+            self.vent = turned
+            self.events.append("vent " + turned)
+            self.vent_range = x, x
+        return y >= y0 and self.dock_nozzles[VENT_TOOL] is None
     def _update(self):
         x, y = self.position()
         e = self.mem[STEPS_E]
@@ -777,8 +818,10 @@ class MachineSim:
         for i, (dock_x, dock_y) in enumerate(self.docks):
             if abs(x - dock_x) <= LANE_TOLERANCE:
                 dock, depth = i, y - dock_y
+        dock_edge = min([d[1] for d in self.docks]) + DOCK_CLEAR
+        at_vent = self._update_vent(x, y)
         if dock is None:
-            if y < min([d[1] for d in self.docks]) + DOCK_CLEAR:
+            if y < dock_edge and not at_vent:
                 if self.last_depth != "crash":
                     self._violation("the head hit the docks from the side")
                 self.last_depth = "crash"

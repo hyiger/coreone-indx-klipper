@@ -63,6 +63,21 @@ M140 S{first_layer_bed_temperature[initial_tool]} ; set bed temp
 ; Home XY
 G28 X Y
 
+; The vent of the chamber: open for filaments that want a cool chamber,
+; closed for a print with one that wants a warm one.  The section
+; indx_chamber_vent of the printer configuration moves it, where it is
+; not there yet; without that section the line does nothing.
+{local vent_types = ""}
+{if is_extruder_used[0]}{vent_types = vent_types + filament_type[0] + ","}{endif}
+{if is_extruder_used[1]}{vent_types = vent_types + filament_type[1] + ","}{endif}
+{if is_extruder_used[2]}{vent_types = vent_types + filament_type[2] + ","}{endif}
+{if is_extruder_used[3]}{vent_types = vent_types + filament_type[3] + ","}{endif}
+{if is_extruder_used[4]}{vent_types = vent_types + filament_type[4] + ","}{endif}
+{if is_extruder_used[5]}{vent_types = vent_types + filament_type[5] + ","}{endif}
+{if is_extruder_used[6]}{vent_types = vent_types + filament_type[6] + ","}{endif}
+{if is_extruder_used[7]}{vent_types = vent_types + filament_type[7] + ","}{endif}
+CHAMBER_VENT PRINT="{vent_types}"
+
 ; Pick tool for Z homing
 {if is_extruder_used[0]}T0 S1 L2 D0
 {elsif is_extruder_used[1]}T1 S1 L2 D0

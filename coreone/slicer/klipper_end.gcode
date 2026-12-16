@@ -18,6 +18,8 @@ M106 P6 S0 ; turn off dock fan
 
 P0 S1 ; park tool
 
+CHAMBER_VENT PRINT_END=1 ; close the vent of the chamber, if it is open
+
 G1 X242 Y205 F10200 ; park
 {if max_layer_z + 1 < max_print_height - 2}G1 Z{z_offset+min(max(max_layer_z+50, 100), max_print_height - 2)} F720 ; Move bed down{endif}
 M400 ; wait

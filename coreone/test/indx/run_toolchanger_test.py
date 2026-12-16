@@ -1099,6 +1099,106 @@ class Tests:
         if before >= 0:
             api.gcode_ok("T%d" % (before,), 90.)
         self.check_clean()
+    # The vent of the chamber, whose lever is moved with tool 3
+    # (indx_chamber_vent.py)
+    def test_vent(self):
+        api, machine = self.session.api, self.machine
+        def state():
+            return api.query("indx_chamber_vent")['state']
+        def moved(script, events, what):
+            self.take_events()
+            api.gcode_ok(script, 120.)
+            # (a lock gets tight on the way, or not)
+            seen = [e for e in self.take_events() if e != "lock tight"]
+            check(seen == events, "%s: %s and not %s" % (what, seen, events))
+            self.check_clean()
+        def there_and_back(tool, vent):
+            return (["parked in %d" % (tool,), "picked 3", "vent " + vent,
+                     "parked in 3", "picked %d" % (tool,)])
+        check(self.changer()['tool'] == 1 and state() == "unknown",
+              "no tool, or the vent is known: %s" % (state(),))
+        self.home()
+        machine.set_vent("closed")
+        self.take_events()
+        # The tool that moves it has to have a dock
+        self.gcode_error("M870 O", "Dock 3 is not calibrated")
+        check(self.take_events() == [], "a vent without a dock")
+        api.gcode_ok("INDX_DOCK_CALIBRATE DOCK=3", 90.)
+        wait_for(lambda: not machine.motors_enabled(), 1.,
+                 "the motors to be turned off")
+        machine.push_head_into_dock(3)
+        api.gcode_ok("INDX_DOCK_ACCEPT", 60.)
+        self.home()
+        api.gcode_ok("T1", 90.)
+        # Open, and everything as before: the tool, where it was, and
+        # the acceleration
+        api.gcode_ok("G1 X120 Y100 Z5 F18000")
+        api.gcode_ok("M204 S2500")
+        accel = api.query("toolhead")['max_accel']
+        moved("M870 O", there_and_back(1, "open"), "M870 O")
+        check(state() == "open" and self.changer()['tool'] == 1,
+              "after M870 O: %s" % (state(),))
+        self.check_head_at((120., 100.), "after M870 O")
+        check(abs(self.z_position() - 5.) < 0.02,
+              "Z is at %.3f after M870 O" % (self.z_position(),))
+        check(api.query("toolhead")['max_accel'] == accel,
+              "the acceleration after M870 O: %s" % (api.query("toolhead"),))
+        # The next move of g-code starts from there
+        api.gcode_ok("G1 X110 F18000")
+        api.gcode_ok("M400")
+        self.check_head_at((110., 100.), "a move after M870 O")
+        # What a print wants: as it is, not known, closed, open again
+        moved('CHAMBER_VENT PRINT="PLA,PETG,PLA,"', [], "a vent that is open")
+        moved('CHAMBER_VENT PRINT="WOOD,"', [], "a filament without numbers")
+        moved('CHAMBER_VENT PRINT=""', [], "a print without filaments")
+        moved('CHAMBER_VENT PRINT="PLA,ASA,"', there_and_back(1, "closed"),
+              "a print with ASA")
+        moved('CHAMBER_VENT PRINT_END=1', [], "a print that had it closed")
+        moved('CHAMBER_VENT PRINT="PLA,"', there_and_back(1, "open"),
+              "a print of PLA")
+        moved('CHAMBER_VENT PRINT_END=1', there_and_back(1, "closed"),
+              "the end of that print")
+        self.check_head_at((110., 100.), "after the print")
+        # Out of the waste bin, and not back into it
+        api.gcode_ok("G12 S90", 60.)
+        moved("M870 O", there_and_back(1, "open"), "from the waste bin")
+        check(machine.position()[1] < 5., "the head is at %.1f, %.1f"
+              % machine.position())
+        api.gcode_ok("G1 Y100 F18000")
+        # Its own tool stays in the head, and an empty head empty
+        api.gcode_ok("T3", 90.)
+        moved("M870 C", ["vent closed"], "with tool 3")
+        check(self.changer()['tool'] == 3, "tool 3 is gone")
+        api.gcode_ok("P0", 90.)
+        moved("M870 O", ["picked 3", "vent open", "parked in 3"],
+              "with an empty head")
+        # With the motors off it homes first
+        api.gcode_ok("M84")
+        moved("M870 C", ["picked 3", "vent closed", "parked in 3"],
+              "without a home")
+        # Moved by hand, or by request only
+        moved("CHAMBER_VENT STATE=open", [], "by hand")
+        check(state() == "open", "by hand: %s" % (state(),))
+        api.gcode_ok("CHAMBER_VENT CONTROL=manual")
+        pos = api.output_pos()
+        moved('CHAMBER_VENT PRINT="ASA,"', [], "control: manual")
+        out = api.output_since(pos)
+        check("is to be closed for this print (ASA" in out
+              and state() == "closed", "control: manual: %s" % (out,))
+        api.gcode_ok("CHAMBER_VENT CONTROL=off")
+        moved('CHAMBER_VENT PRINT="PLA,"', [], "control: off")
+        check(state() == "closed", "control: off: %s" % (state(),))
+        api.gcode_ok("CHAMBER_VENT CONTROL=automatic")
+        self.gcode_error("M870 O C", "not both")
+        self.gcode_error("CHAMBER_VENT CONTROL=ajar", "CONTROL is one of")
+        self.gcode_error("CHAMBER_VENT STATE=ajar", "STATE is one of")
+        # As it was for the tests that follow
+        machine.set_vent(None)
+        self.home()
+        api.gcode_ok("G1 X120 Y100 Z5 F18000")
+        api.gcode_ok("T1", 90.)
+        self.take_events()
+        self.check_clean()
     def test_tool_mapping(self):
         api, machine, sim = self.session.api, self.machine, self.sim
         check(self.changer()['tool'] == 1, "no tool")
@@ -1644,7 +1744,7 @@ class Tests:
                 self.test_fresh_lock,
                 self.test_offsets, self.test_retries, self.test_restart,
                 self.test_park_nozzle, self.test_cleaner,
-                self.test_print_commands,
+                self.test_print_commands, self.test_vent,
                 self.test_tool_mapping, self.test_heater_selftest,
                 self.test_hotend_model, self.test_lost_tool,
                 self.test_runaway]
