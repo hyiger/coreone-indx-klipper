@@ -1537,7 +1537,7 @@ sensor_tool1: filament_switch_sensor tool1
 and the sensors are what they were; `startup_only`: the firmware of the micro-controller can
 not ask the board, the sensors are what they were when Klipper started), `sensors` (for each
 tool `has_filament`, `no_filament`, `not_calibrated`, `uninitialized`, `disconnected` or
-`unknown`), `filament_detected` and `runout_tool`. Each `filament_switch_sensor tool<n>` has
+`unknown`), `filament_detected`, `enabled` and `runout_tool`. Each `filament_switch_sensor tool<n>` has
 `filament_detected`, `enabled` and `state`.
 
 ### Where it differs from Prusa's firmware
