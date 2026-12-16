@@ -1,0 +1,83 @@
+# Macros for a Core One with INDX
+
+Filament, the filament change in a print, the cold pull and what else a printer of this port is
+used with day by day: g-code macros for the printer's configuration, with prompts in Mainsail.
+They are the ones that the first printer runs.
+
+## Setting them up
+
+In `printer.cfg`, after Mainsail's own macros:
+
+```ini
+[include mainsail.cfg]
+[include ../../klipper/coreone/macros/indx.cfg]
+
+[force_move]
+enable_force_move: True
+
+[save_variables]
+filename: ~/printer_data/config/variables.cfg
+```
+
+The path goes from the directory of `printer.cfg` to the checkout that Klipper runs from, so
+that the macros are always the ones that belong to the code. (It is the one of a MainsailOS
+installation; an absolute path does as well.) `[force_move]` and `[save_variables]` only if the
+configuration does not have them yet.
+
+They need the INDX sections of [INDX.md](../docs/INDX.md) - `[indx_toolchanger]`,
+`[indx_gcode]`, `[indx_nozzle_cleaner]`, `[indx_auto_retract]`, `[filaments]` - and the
+`[homing_override]` described there ("A home that is safe to start").
+`[indx_filament_sensors]`, `[indx_nozzles]` and `[indx_chamber_vent]` are used if they are there
+(`autoload.cfg` and the change after a runout need the sensors).
+
+- **To change something, do not edit the files here**: the next update of the checkout would
+  stumble over it. A section of the same name in `printer.cfg` after the include changes the
+  options that it has and leaves the rest, for example
+  ```ini
+  [gcode_macro AUTOLOAD]
+  variable_enabled: False
+  ```
+- **To leave files out**, include the ones you want instead of `indx.cfg`, with `client.cfg` and
+  `filament.cfg` first: the others build on them, and `screen.cfg` on `cold_pull.cfg` too.
+- **A filament that runs out** starts the filament change with
+  ```ini
+  [indx_filament_sensors]
+  runout_gcode:
+      M600
+  ```
+
+## What there is
+
+| File | Commands | On the first printer |
+|---|---|---|
+| `filament.cfg` | `LOAD_FILAMENT`, `UNLOAD_FILAMENT`, `CHANGE_FILAMENT` `[TOOL=<n>]`: the procedures of Prusa's firmware, in the waste bin | yes |
+| | `M600 [TOOL=<n>]`: the filament change in a print, also after a runout and for a colour change from the slicer. With `TOOL` only if that tool is in the head | yes; `TOOL` simulated only |
+| | `PURGE_FILAMENT`; `LOAD_ALL`, `UNLOAD_ALL`, `CHANGE_ALL` `[TOOLS=<n,n,...>]` | simulated only |
+| `cold_pull.cfg` | `COLD_PULL TOOL=<n>`: a guided cold pull | yes |
+| `autoload.cfg` | Filament that is pushed into an empty tool is offered to be loaded. `AUTOLOAD ENABLE=0` turns it off | yes |
+| `wastebin.cfg` | `WASTEBIN`: how full the waste bin is, by count. `WASTEBIN EMPTIED=1` after it was emptied | yes |
+| `idle_timeout.cfg` | A print that is paused for long keeps the bed and the motors on, and only the nozzle goes off | simulated only |
+| `cancel.cfg` | After a cancelled print the bed goes down and the vent of the chamber is closed | simulated only |
+| `print_delay.cfg` | `PRINT_AFTER FILE=<name> HOURS=<h>`: a print that starts later | simulated only |
+| `screen.cfg` | `SCREEN_HOME`, `SCREEN_PICK`, `SCREEN_PARK`, `SCREEN_MOVE`: what a touchscreen may send without knowing where the head is | simulated only |
+| `client.cfg` | The settings of Mainsail's macros: where a pause parks, what a cancelled print runs | yes |
+
+Each file says at its top what its commands do, and with which moves.
+
+**The first time, stay beside the printer** with a hand at the power switch: the loads and the
+changes take a hot nozzle into the waste bin. Calibrate the docks and find the cleaner
+(`INDX_CLEANER_CALIBRATE`) before.
+
+## Writing more of them
+
+- A nozzle that is in the waste bin leaves it by `G12 S91` and nothing else. A tool change knows
+  that way, a `G1` does not: on the first printer a macro took a nozzle through the wall.
+- A macro reads the state of the printer once, when it begins. What is true only after a move or
+  a tool change belongs into a macro of its own that is called after it.
+- After a command of a letter and a number klippy leaves the `=` at the value: `M600 TOOL=1`
+  has `=1` in `params.TOOL`.
+- The name of a macro has no digit after a letter unless it is a g-code (`_M600_X` is read as
+  `_M600`).
+
+They are tested in the simulated machine: `coreone/test/indx/run_tests.sh --suites
+macro_filament,macros` (see [the tests](../test/indx/README.md)).

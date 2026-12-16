@@ -1817,6 +1817,18 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   and the print is stopped, until there is a reading again. And an output of the board is
   refused as the pin of a heater: the board keeps it on when klippy is gone. (Issues 70 and
   76.) ⚠ SIMULATED ONLY. — 2026-12-15
+- **The macros of the first printer: `coreone/macros` (configuration, no reflash).** Load,
+  unload and change of a tool's filament or of several, `M600` in a print (also after a runout
+  and for a colour change), a purge, a guided cold pull, filament that is offered to be loaded
+  when it is pushed in, the count of the waste bin, a print that starts later, what happens
+  after a cancelled print and while a paused one waits, and the moves that a touchscreen may
+  send. `[include ../../klipper/coreone/macros/indx.cfg]` after Mainsail's `mainsail.cfg`; its
+  README says what they need and which of them have run on a printer. New in them:
+  `M600 TOOL=<n>` is refused when that tool is not in the head, and `screen.cfg`. They run in
+  the simulated machine: `run_macro_filament_test.py`, `run_macro_autoload_test.py`,
+  `run_macro_cancel_test.py`, `run_macro_screen_test.py`, and `macros_test.py` for the set
+  (suites `macro_filament` and `macros` of `run_tests.sh`, two more jobs of the CI). For the
+  tests Mainsail's `mainsail.cfg` is here unchanged (GPLv3). — 2026-12-15
 - **A chamber that gets too hot: `[chamber_protection]` (host-side, no reflash).** New
   `klippy/extras/chamber_protection.py`, the protective part of what Prusa's firmware does
   with the chamber of a Core One (`fan_cooling.hpp`, `overheating_alarm.cpp`): from 60 °C

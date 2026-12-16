@@ -1523,7 +1523,8 @@ tool `has_filament`, `no_filament`, `not_calibrated`, `uninitialized`, `disconne
   and taken out. Here one command takes what is there for filament (or for none).
 - A runout in the firmware starts its filament change (`M600`: unload, ask, load, purge). Here
   the print is paused, and what happens then is the `PAUSE` and `RESUME` of the printer
-  configuration.
+  configuration - or, with `runout_gcode: M600` and [coreone/macros](../macros/README.md), that
+  filament change.
 - The sensor is where the filament enters the printer. The print stops (or joins) when the end
   of the filament passes it; what is still in the tube to the nozzle is not printed.
 - Not ported: the check for filament before a print starts, autoload, the remapping of sensors
