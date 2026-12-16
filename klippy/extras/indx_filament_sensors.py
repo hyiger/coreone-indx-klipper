@@ -379,6 +379,7 @@ class IndxFilamentSensors:
         return {'state': self.state,
                 'sensors': [s.state for s in self.sensors],
                 'filament_detected': [s.detected for s in self.sensors],
+                'enabled': [s.enabled for s in self.sensors],
                 'runout_tool': self.runout_tool}
 
 def load_config(config):
