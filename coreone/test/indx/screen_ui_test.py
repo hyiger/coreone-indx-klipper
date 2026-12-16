@@ -334,8 +334,14 @@ class FakeDisplay:
         return col + len(mixed_text)
     def _note_activity(self, eventtime):
         pass
+    def request_redraw(self):
+        pass
 
 class FakeLcd:
+    _woken_at = None
+    def _note_activity(self, eventtime):
+        # (a screen that is not dark: see test_prompt_safety)
+        self.activity = eventtime
     # What the graphical UI uses of the ILI9488 chip
     def __init__(self, printer, display):
         self.printer = printer
@@ -579,7 +585,7 @@ def check_tiling(printer, what):
     printer.flush()
     counts = panel.count_writes()
     check(0 not in counts, "%s: the whole screen is drawn" % (what,))
-    if not printer.menu.is_running():
+    if printer.ui.layout == 'status':
         twice = counts.pop(2, 0)
         check(twice == 100, "%s: the header dot is drawn over" % (what,))
     check(list(counts) == [1], "%s: nothing is drawn twice (%r)"
@@ -1328,6 +1334,284 @@ def test_menu_commands():
           % (sorted(want - run),))
 
 
+######################################################################
+# The prompts of macros
+######################################################################
+
+def say(printer, *actions):
+    # As RESPOND TYPE=command MSG="action:prompt_..." does
+    for action in actions:
+        printer.gcode.respond_raw("// action:prompt_" + action)
+
+LOAD = ("begin Load PLA into tool 2",
+        "text Push the filament into the tool until it reaches the drive"
+        " gears. Do not force it.",
+        "footer_button Continue|_LOAD_FILAMENT_RUN|primary",
+        "footer_button Abort|_LOAD_FILAMENT_ABORT|error", "show")
+# (the footer comes before the buttons of the text here: it is still
+# the last row)
+AUTOLOAD = ("begin Filament in tool 3",
+            "text Filament was pushed into tool 3. Load it?",
+            "footer_button Not now|_AUTOLOAD_DISMISS|secondary",
+            "button_group_start") + tuple(
+                ["button %s|_AUTOLOAD_LOAD TOOL=3 FILAMENT=%s|primary"
+                 % (f, f) for f in ("PLA", "PETG", "ASA", "ABS", "PC", "TPU")]
+            ) + ("button_group_end", "show")
+
+class PromptPrinter:
+    # A printer whose g-code is only noted, and whose callbacks wait
+    def __init__(self, **kwargs):
+        self.printer = p = FakePrinter(**kwargs)
+        self.ran = []
+        self.callbacks = []
+        self.during = self.before = None
+        self.locked = False
+        def run_script(script):
+            check(self.locked, "the g-code has its turn")
+            self.ran.append(script)
+            if self.during is not None:
+                self.during()
+        p.gcode.run_script_from_command = run_script
+        p.gcode.get_mutex = lambda: self
+        p.reactor.register_callback = self.callbacks.append
+        p.ui._handle_ready()
+    # The mutex of the g-code: what another command does before it is free
+    def __enter__(self):
+        if self.before is not None:
+            self.before()
+        self.locked = True
+    def __exit__(self, *args):
+        self.locked = False
+    def key(self, key, wait=2.):
+        self.printer.reactor.now += wait
+        self.printer.menu.key_event(key, self.printer.reactor.now)
+    def run(self):
+        logging.disable(logging.CRITICAL)
+        try:
+            while self.callbacks:
+                self.callbacks.pop(0)(self.printer.reactor.now)
+        finally:
+            logging.disable(logging.NOTSET)
+        ran, self.ran = self.ran, []
+        return ran
+    def layout(self):
+        self.printer.flush()
+        return self.printer.ui.layout
+    def chosen(self):
+        # The label of the button that is filled with a colour
+        self.printer.flush()
+        labels = [sig[4] for key, sig in self.printer.ui.shown.items()
+                  if re.match(r'prompt\.row\d+\.b\d', key) and sig[6] == ui.TEXT]
+        check(len(labels) == 1, "one button is chosen (%r)" % (labels,))
+        return labels[0]
+
+def test_prompt(options):
+    pp = PromptPrinter(loaded=["PLA"] * 8)
+    printer = pp.printer
+    menu = printer.menu
+    check(pp.layout() == 'status', "no prompt, no dialog")
+    # Nothing is shown before the macro says so
+    say(printer, *LOAD[:-1])
+    check(pp.layout() == 'status', "a prompt that is not complete")
+    say(printer, "show")
+    check(pp.layout() == 'prompt', "the prompt is there")
+    check_tiling(printer, "a prompt")
+    check_repaint(printer, "a prompt")
+    texts = printer.texts()
+    check(texts['prompt.title'] == "Load PLA into tool 2"
+          and " ".join([texts[k] for k in sorted(texts)
+                        if k.startswith('prompt.text')]) == LOAD[1][5:],
+          "what the prompt says (%r)" % (texts,))
+    save(printer, options, "prompt_load")
+    # The knob chooses - not past the ends - and a press sends
+    check(pp.chosen() == "Continue", "the first button is chosen")
+    pp.key('up')
+    check(pp.chosen() == "Continue", "there is nothing before the first")
+    pp.key('down')
+    check(pp.chosen() == "Abort", "the next one is chosen")
+    check(printer.widget('prompt.row0.b1')['bg'] == ui.RED,
+          "... in its own colour")
+    check_repaint(printer, "a prompt with another button")
+    pp.key('fast_down')
+    check(pp.chosen() == "Abort", "there is nothing after the last")
+    pp.key('click')
+    check(not menu.is_running(), "the press does not open the menu")
+    check(pp.chosen() == "Please wait", "the button was pressed")
+    # The macro ends the prompt
+    pp.during = lambda: say(printer, "end")
+    check(pp.run() == ["_LOAD_FILAMENT_ABORT"], "its g-code is sent")
+    pp.during = None
+    check(pp.layout() == 'status', "the prompt is gone")
+    check_repaint(printer, "after a prompt")
+    pp.key('click')
+    check(menu.is_running() and pp.layout() == 'menu',
+          "the knob is the menu's again")
+    # One that comes up while the menu is open is in front of it
+    say(printer, *AUTOLOAD)
+    check(pp.layout() == 'prompt', "a prompt in front of the menu")
+    check_tiling(printer, "a prompt with many buttons")
+    save(printer, options, "prompt_autoload")
+    order = []
+    for i in range(7):
+        order.append(pp.chosen())
+        pp.key('down')
+    check(order == ["PLA", "PETG", "ASA", "ABS", "PC", "TPU", "Not now"],
+          "the buttons in their order, the footer last (%r)" % (order,))
+    pp.key('up')
+    pp.key('click')
+    check(pp.run() == ["_AUTOLOAD_LOAD TOOL=3 FILAMENT=TPU"],
+          "the g-code of a button with parameters")
+    # Answered in the web interface
+    say(printer, "end")
+    check(pp.layout() == 'menu', "the menu is there again")
+    # A button without g-code of its own sends its label, and a prompt
+    # without buttons is closed by a press
+    menu.exit()
+    say(printer, "begin Done", "button M400", "show")
+    pp.key('click')
+    check(pp.run() == ["M400"], "a button with a label only")
+    say(printer, "begin To read", "text Nothing to choose here.", "show")
+    check(pp.layout() == 'prompt', "a prompt without buttons")
+    check_tiling(printer, "a prompt without buttons")
+    pp.key('click')
+    check(pp.layout() == 'status' and pp.run() == [],
+          "a prompt without buttons is closed")
+    # What is no prompt is nobody's business
+    printer.gcode.respond_raw("// action:pause")
+    printer.gcode.respond_raw("echo: action:prompt_begin no")
+    say(printer, "show", "text x", "nonsense")
+    check(pp.layout() == 'status', "other messages")
+
+# What keeps a press from doing what nobody wanted
+def test_prompt_safety(options):
+    pp = PromptPrinter(loaded=["PLA"] * 8)
+    printer = pp.printer
+    prompts = printer.ui.prompts
+    # A press that was meant for what was there before
+    say(printer, *LOAD)
+    pp.key('click', 0.5)
+    check(pp.run() == [] and pp.layout() == 'prompt',
+          "a press right after the prompt came up")
+    # ... and one that wakes a dark screen
+    printer.lcd._woken_at = printer.reactor.now + 2.
+    pp.key('click', 2.)
+    check(pp.run() == [], "a press on a dark screen")
+    # Twice is once, also if the other buttons are tried meanwhile
+    pp.key('click')
+    pp.key('click', 0.1)
+    pp.key('down')
+    pp.key('click')
+    # ... and an error leaves the prompt, with what was wrong
+    def fail():
+        pp.key('click')
+        printer.gcode.respond_raw("!! The filament sensor of tool 2 sees no"
+                                  " filament: push it in, then Continue again")
+        raise gcode_module.CommandError("no filament")
+    pp.during = fail
+    check(pp.run() == ["_LOAD_FILAMENT_RUN"], "a button is sent once")
+    pp.during = None
+    pp.key('click', 0.1)
+    check(pp.run() == [], "a press right after the error")
+    check(pp.layout() == 'prompt' and pp.chosen() == "Continue",
+          "the prompt is still there after an error")
+    error = printer.widget('prompt.text0')
+    said = " ".join([text for key, text in sorted(printer.texts().items())
+                     if key.startswith('prompt.text')])
+    check(printer.widget('prompt.title')['bg'] == ui.RED
+          and error['fg'] == ui.AMBER
+          and said.startswith("The filament sensor of tool 2 sees no filament:"
+                              " push it in, then Continue again")
+          and said.endswith("Do not force it."),
+          "... and says what was wrong (%r)" % (said,))
+    check_tiling(printer, "a prompt with an error")
+    save(printer, options, "prompt_error")
+    pp.key('click')
+    # Answered in the web interface before the g-code got its turn
+    say(printer, "end")
+    check(pp.run() == [], "the g-code of a prompt that is gone")
+    # ... or while another command ran that the button had to wait for:
+    # an answer in the web interface, and a macro that asks something else
+    for other in (("end",), ("end",) + AUTOLOAD):
+        say(printer, *LOAD)
+        pp.key('click')
+        pp.before = lambda: say(printer, *other)
+        check(pp.run() == [], "an answer that came too late")
+        pp.before = None
+        check(pp.layout() == ('status' if len(other) == 1 else 'prompt'),
+              "what is there after it")
+        say(printer, "end")
+    # (an error from before a prompt is not shown in it)
+    say(printer, *LOAD)
+    pp.layout()
+    check(printer.widget('prompt.title')['bg'] == ui.HEADER,
+          "an old error in a new prompt")
+    # Hidden: the menu can be used, the status screen says that there is
+    # something, and the same button is chosen when it is back
+    pp.key('down')
+    pp.key('long_click')
+    check(pp.layout() == 'status' and pp.run() == [], "the prompt is hidden")
+    printer.ui.last_error = None
+    printer.flush()
+    msg = printer.widget('pos.msg')
+    check("hold the knob" in msg['text'] and msg['fg'] == ui.AMBER
+          and ui.get_font('small').width(msg['text']) <= msg['box'][2] - 24,
+          "the status screen says that a prompt waits (%r)" % (msg,))
+    save(printer, options, "prompt_hidden")
+    pp.key('click')
+    check(printer.menu.is_running() and pp.layout() == 'menu',
+          "the menu with a hidden prompt")
+    printer.menu.exit()
+    pp.key('long_click')
+    pp.key('click', 0.2)
+    check(pp.run() == [], "a press right after it is back")
+    check(pp.layout() == 'prompt' and not printer.menu.is_running()
+          and pp.chosen() == "Abort", "the prompt is back")
+    pp.key('back')
+    check(pp.layout() == 'status', "the back button hides it as well")
+    # The next one is not hidden, and a shutdown ends them all
+    say(printer, *AUTOLOAD)
+    check(pp.layout() == 'prompt', "the next prompt")
+    printer.shutdown_msg = "Lost communication with MCU 'mcu'"
+    check(pp.layout() == 'status', "a shutdown is what the screen shows")
+    prompts._handle_end()
+    printer.shutdown_msg = None
+    check(pp.layout() == 'status', "no prompt after it")
+    pp.key('click')
+    check(printer.menu.is_running(), "the menu after a shutdown")
+
+# More than there is room for
+def test_prompt_sizes(options):
+    pp = PromptPrinter()
+    printer = pp.printer
+    word = "filament " * 12
+    for texts in (0, 1, 3, 8):
+        for count in (0, 1, 2, 3, 4, 7, 12, 20, 40):
+            for footer in (0, 1, 2, 4):
+                say(printer, "begin " + "A title that is too long for it " * 3,
+                    *["text " + word] * texts)
+                say(printer, *["button B%d|G4 P%d" % (i, i)
+                               for i in range(count)])
+                say(printer, *["footer_button A long label %d|G4" % (i,)
+                               for i in range(footer)])
+                say(printer, "show")
+                total = count + footer
+                # (the first, the last and one in between)
+                for steps in (0, total // 2, total):
+                    for i in range(steps):
+                        pp.key('down', 0.01)
+                    what = "%d texts, %d and %d buttons" % (texts, count,
+                                                            footer)
+                    if steps == 0 or total > 8:
+                        check_tiling(printer, what)
+                    if total:
+                        pp.chosen()
+    save(printer, options, "prompt_full")
+    lines = ui.wrap_text(ui.get_font('normal'), "a " + "x" * 200 + " b", 400)
+    check(lines == ["a", "x" * 200, "b"], "a word that is too long")
+    check(ui.wrap_text(ui.get_font('normal'), "", 400) == [""],
+          "an empty text is an empty line")
+
+
 def main():
     opts = optparse.OptionParser("%prog [options]")
     opts.add_option("--preview", help="write pictures of the screens to"
@@ -1346,6 +1630,9 @@ def main():
     test_menu_nozzle()
     test_menu_docks(options)
     test_menu_commands()
+    test_prompt(options)
+    test_prompt_safety(options)
+    test_prompt_sizes(options)
     print("screen_ui_test: all tests passed")
 
 if __name__ == '__main__':

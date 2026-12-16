@@ -131,6 +131,8 @@ works, how it is configured, where it differs from Prusa's firmware and what to 
   firmware, and a heater self-test.
 - **Printing from PrusaSlicer**: the g-code Prusa's profile writes, and a profile for Klipper
   — see [coreone/slicer](coreone/slicer/README.md).
+- **Macros**: load, unload, the filament change in a print (`M600`), a guided cold pull,
+  filament that is loaded when it is pushed in — see [coreone/macros](coreone/macros/README.md).
 - **Screen and telemetry**: the tools on the printer's screen; bus statistics and tool change
   times for Grafana — see [coreone/telemetry](coreone/telemetry/README.md).
 
@@ -220,6 +222,7 @@ goes through the same tests — see [coreone/test/indx/README.md](coreone/test/i
 |---|---|
 | [coreone/docs/INDX.md](coreone/docs/INDX.md) | The INDX support: every function, its configuration and commands |
 | [coreone/slicer/README.md](coreone/slicer/README.md) | The PrusaSlicer profile and the test models |
+| [coreone/macros/README.md](coreone/macros/README.md) | The macros: setting them up, what they do, what has run on a printer |
 | [coreone/test/indx/README.md](coreone/test/indx/README.md) | The simulator, the emulator and the cross-checks |
 | [coreone/telemetry/README.md](coreone/telemetry/README.md) | The telemetry collector and its Grafana dashboard |
 | [coreone/docker/README.md](coreone/docker/README.md) | A Klipper host in containers |

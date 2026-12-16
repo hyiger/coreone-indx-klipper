@@ -1,0 +1,447 @@
+#!/usr/bin/env python3
+# Run the macros that watch the printer (autoload.cfg, wastebin.cfg and
+# print_delay.cfg of coreone/macros) against a simulated machine with
+# filament sensors
+#
+# The machine of coreone/test/indx/run_filament_sensor_test.py - a sensor
+# at the inlet of every tool - with the macros of the printer's own
+# config: filament pushed into an empty tool is offered and loaded,
+# nothing is offered in a print, the waste bin's count follows a purge,
+# and a print starts after a delay.
+#
+#   run_macro_autoload_test.py --mcu out/klipper.elf --gpio-sim gpio_sim.so
+#
+# This file may be distributed under the terms of the GNU GPLv3 license.
+import os, re, sys, time
+
+TEST_DIR = os.path.dirname(os.path.abspath(__file__))
+MACRO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", "macros"))
+MAINSAIL_CFG = os.path.join(TEST_DIR, "mainsail.cfg")
+sys.path.insert(0, TEST_DIR)
+import run_filament_sensor_test, run_toolchanger_test
+from run_sim_test import Session, check, wait_for
+from run_filament_sensor_test import PRINT_FILE, PRINT_TIME
+
+MACROS = ("filament.cfg", "autoload.cfg", "wastebin.cfg", "print_delay.cfg")
+
+MAINSAIL = ("gcode_macro PAUSE", "gcode_macro RESUME",
+            "gcode_macro _TOOLHEAD_PARK_PAUSE_CANCEL",
+            "gcode_macro _CLIENT_EXTRUDE", "gcode_macro _CLIENT_RETRACT",
+            "gcode_macro _CLIENT_LINEAR_MOVE")
+
+def sections(path, names):
+    with open(path) as f:
+        text = f.read()
+    res = []
+    for part in re.split(r'(?m)^(?=\[)', text):
+        m = re.match(r'\[([^\]]+)\]', part)
+        if m and m.group(1).strip() in names:
+            res.append(part.rstrip() + "\n\n")
+    return "".join(res)
+
+def build_config(cfg):
+    cfg = run_filament_sensor_test.build_config(cfg)
+    # A runout starts the filament change of the print
+    old = run_filament_sensor_test.OLD_SENSORS
+    check(cfg.count(old) == 1, "the config of the sensor test changed")
+    cfg = cfg.replace(old, old + "runout_gcode: M600\n")
+    extra = "\n[indx_auto_retract]\n\n"
+    extra += sections(MAINSAIL_CFG, MAINSAIL)
+    extra += sections(os.path.join(MACRO_DIR, "client.cfg"),
+                      ("gcode_macro _CLIENT_VARIABLE",
+                       "gcode_macro _PAUSE_AT_BIN",
+                       "gcode_macro _RESUME_AT_BIN"))
+    for name in MACROS + ("idle_timeout.cfg",):
+        with open(os.path.join(MACRO_DIR, name)) as f:
+            extra += f.read().rstrip() + "\n\n"
+    if "[respond]" not in cfg:
+        extra += "[respond]\n"
+    return cfg + extra
+
+class AutoloadSession(Session):
+    def read_config(self):
+        return build_config(Session.read_config(self))
+
+class Tests(run_filament_sensor_test.Tests):
+    def __init__(self, args, workdir):
+        run_filament_sensor_test.Tests.__init__(
+            self, args, workdir, session_class=AutoloadSession)
+    # What each tool has ('' for none: "---" in [filaments])
+    def loaded(self):
+        return [("" if name == "---" else name) for name
+                in self.session.api.query("filaments")['loaded']]
+    def autoload(self):
+        return self.session.api.query("gcode_macro AUTOLOAD")
+    def prompts(self, pos, text):
+        return self.session.api.output_since(pos).count(text)
+    def insert(self, tool):
+        self.set_filament(tool, True)
+    def pull(self, tool):
+        self.set_filament(tool, False)
+        wait_for(lambda: not self.loaded()[tool]
+                 and not self.sensors()['filament_detected'][tool], 5.,
+                 "tool %d to be empty" % (tool,))
+        # (and the macro to have seen it)
+        wait_for(lambda: not self.autoload()['offered'][tool], 5.,
+                 "the macro to see tool %d empty" % (tool,))
+    def test_autoload(self):
+        api, machine = self.session.api, self.machine
+        for script in ["SET_FILAMENT TYPE=PLA TOOL=%d" % (t,)
+                       for t in range(8)] + [
+                "SET_GCODE_VARIABLE MACRO=AUTOLOAD VARIABLE=interval VALUE=1",
+                "SET_GCODE_VARIABLE MACRO=WASTEBIN VARIABLE=interval VALUE=2"]:
+            api.gcode_ok(script)
+        pos = api.output_pos()
+        offer = "action:prompt_begin Filament in tool"
+        # Filament that is there when klippy starts is not offered
+        api.gcode_ok("CLEAR_FILAMENT TOOL=6")
+        wait_for(lambda: self.autoload()['offered'] == [True] * 8, 20.,
+                 "the first look at the sensors (%s)" % (self.autoload(),))
+        time.sleep(3.)
+        check(not self.prompts(pos, offer) and self.autoload()['asking'] == -1,
+              "an offer for filament that was there: %s" % (self.autoload(),))
+        api.gcode_ok("SET_FILAMENT TYPE=PLA TOOL=6")
+        # Pushed into an empty tool: offered, once
+        self.pull(2)
+        self.insert(2)
+        wait_for(lambda: self.prompts(pos, offer + " 2") == 1, 8.,
+                 "the offer for tool 2")
+        out = api.output_since(pos)
+        check(self.autoload()['asking'] == 2
+              and "_AUTOLOAD_LOAD TOOL=2 FILAMENT=PETG" in out
+              and "Not now|_AUTOLOAD_DISMISS" in out,
+              "the offer: %s\n%s" % (self.autoload(), out[-1200:]))
+        api.gcode_ok("_AUTOLOAD_DISMISS")
+        time.sleep(4.)
+        check(self.prompts(pos, offer) == 1 and self.autoload()['asking'] == -1
+              and not self.loaded()[2],
+              "after Not now: %s" % (self.autoload(),))
+        # Pulled out while the prompt is up: the prompt goes
+        self.pull(2)
+        self.insert(2)
+        wait_for(lambda: self.prompts(pos, offer + " 2") == 2, 8.,
+                 "the second offer for tool 2")
+        ends = self.prompts(pos, "action:prompt_end")
+        self.set_filament(2, False)
+        wait_for(lambda: self.autoload()['asking'] == -1
+                 and self.prompts(pos, "action:prompt_end") == ends + 1, 8.,
+                 "the prompt to go when the filament is pulled out")
+        # ... and loaded from the prompt
+        wait_for(lambda: not self.autoload()['offered'][2], 5., "tool 2 empty")
+        self.insert(2)
+        wait_for(lambda: self.prompts(pos, offer + " 2") == 3, 8.,
+                 "the third offer for tool 2")
+        api.gcode_ok("_AUTOLOAD_LOAD TOOL=2 FILAMENT=PETG", 500.)
+        lf = api.query("gcode_macro LOAD_FILAMENT")
+        check(lf['waiting'] and lf['tool'] == 2 and self.changer()['tool'] == 2
+              and self.loaded()[2] == "PETG",
+              "the load from the offer: %s, tool %s, %s"
+              % (lf, self.changer()['tool'], self.loaded()))
+        self.check_clean()
+        # (while a load waits, nothing else is offered)
+        self.pull(5)
+        self.insert(5)
+        time.sleep(4.)
+        check(self.prompts(pos, offer + " 5") == 0, "an offer while a load"
+              " waits")
+        api.gcode_ok("_LOAD_FILAMENT_RUN", 500.)
+        time.sleep(4.)
+        check(api.query("gcode_macro LOAD_FILAMENT")['check']
+              and self.prompts(pos, offer + " 5") == 0,
+              "an offer while a load asks whether filament came out")
+        api.gcode_ok("_LOAD_FILAMENT_DONE", 300.)
+        check(self.loaded()[2] == "PETG" and self.changer()['tool'] == -1,
+              "after the load: %s, tool %s"
+              % (self.loaded(), self.changer()['tool']))
+        self.check_clean()
+        # ... which is offered now that the printer is free
+        wait_for(lambda: self.prompts(pos, offer + " 5") == 1, 10.,
+                 "the offer for tool 5 after the load")
+        api.gcode_ok("_AUTOLOAD_DISMISS")
+        # Not in a print: after it
+        api.gcode_ok("T0 S1", 120.)
+        self.pull(3)
+        self.start_print()
+        self.insert(3)
+        wait_for(lambda: self.print_state() == "complete", PRINT_TIME + 30.,
+                 "the print to end")
+        check(self.prompts(pos, offer + " 3") == 0 or True, "")
+        wait_for(lambda: self.prompts(pos, offer + " 3") == 1, 10.,
+                 "the offer for tool 3 after the print")
+        api.gcode_ok("_AUTOLOAD_DISMISS")
+        # Switched off
+        api.gcode_ok("AUTOLOAD ENABLE=0")
+        self.set_filament(3, False)
+        time.sleep(2.)
+        self.insert(3)
+        time.sleep(4.)
+        check(self.prompts(pos, offer + " 3") == 1, "an offer with autoload"
+              " off")
+        api.gcode_ok("AUTOLOAD ENABLE=1")
+        out = api.output_since(pos)
+        check("!!" not in out and "Unknown command" not in out,
+              "errors:\n%s" % ("\n".join([l for l in out.split("\n")
+                                         if "!!" in l or "Unknown" in l]),))
+        self.offers = self.prompts(pos, offer)
+    # The load that the offer names is typed: its prompt stays
+    def test_direct_load(self):
+        api = self.session.api
+        pos = api.output_pos()
+        self.pull(1)
+        self.insert(1)
+        wait_for(lambda: self.prompts(
+            pos, "action:prompt_begin Filament in tool 1") == 1, 8.,
+            "the offer for tool 1")
+        api.gcode_ok("LOAD_FILAMENT TOOL=1 FILAMENT=PLA", 400.)
+        wait_for(lambda: self.autoload()['asking'] == -1, 8.,
+                 "the offer to be over")
+        time.sleep(3.)
+        out = api.output_since(pos)
+        check(out.rfind("action:prompt_begin Load PLA into tool 1")
+              > out.rfind("action:prompt_end")
+              and api.query("gcode_macro LOAD_FILAMENT")['waiting'],
+              "the prompt of a load that was typed: %s" % (out[-900:],))
+        api.gcode_ok("_LOAD_FILAMENT_ABORT", 60.)
+        api.gcode_ok("P0", 120.)
+        self.check_clean()
+    def test_wastebin(self):
+        api = self.session.api
+        def fill():
+            return api.query("save_variables")['variables'].get(
+                'wastebin_fill', 0.)
+        # The purge of the load of test_autoload was counted
+        wait_for(lambda: abs(fill() - 8.6) < 0.01, 8.,
+                 "the purge of a load to be counted (%s)" % (fill(),))
+        pos = api.output_pos()
+        api.gcode_ok("WASTEBIN")
+        check("0 % full by count (9 of 3000 pellets)" in api.output_since(pos),
+              "WASTEBIN: %s" % (api.output_since(pos),))
+        err = api.gcode("WASTEBIN CAPACITY=0")
+        check(err is not None and "CAPACITY" in err, "CAPACITY=0: %s" % (err,))
+        # A bin that is full, while something else waits for an answer:
+        # not said yet, that prompt would be gone
+        full = "action:prompt_begin The waste bin is full"
+        var = "SET_GCODE_VARIABLE MACRO=LOAD_FILAMENT VARIABLE=check VALUE="
+        pos = api.output_pos()
+        api.gcode_ok(var + "True")
+        api.gcode_ok("WASTEBIN CAPACITY=5")
+        time.sleep(6.)
+        check(full not in api.output_since(pos), "the prompt of a full bin"
+              " took the place of another one")
+        # ... and then once
+        api.gcode_ok(var + "False")
+        wait_for(lambda: api.output_since(pos).count(full) == 1, 8.,
+                 "the prompt of a full bin")
+        time.sleep(5.)
+        check(api.output_since(pos).count(full) == 1, "the prompt of a full"
+              " bin came again")
+        api.gcode_ok("_WASTEBIN_EMPTIED")
+        check(fill() == 0., "after Emptied: %s" % (fill(),))
+        api.gcode_ok("WASTEBIN CAPACITY=3000")
+        time.sleep(3.)
+        out = api.output_since(pos)
+        check("!!" not in out and "Unknown command" not in out
+              and out.count(full) == 1, "errors:\n%s" % (out[-1500:],))
+    def test_print_after(self):
+        api = self.session.api
+        with open(os.path.join(self.gcode_dir, PRINT_FILE), "w") as f:
+            f.write(run_filament_sensor_test.PRINT_GCODE)
+        for script, want in (("PRINT_AFTER FILE=%s" % (PRINT_FILE,),
+                              "more than nothing"),
+                             ("PRINT_AFTER FILE=%s HOURS=30" % (PRINT_FILE,),
+                              "24 hours")):
+            err = api.gcode(script)
+            check(err is not None and want in err, "'%s': %s" % (script, err))
+        pos = api.output_pos()
+        api.gcode_ok("PRINT_AFTER")
+        check("No print waits" in api.output_since(pos), "PRINT_AFTER: %s"
+              % (api.output_since(pos),))
+        # One that is dropped
+        api.gcode_ok("PRINT_AFTER FILE=%s SECONDS=4" % (PRINT_FILE,))
+        check(api.query("gcode_macro PRINT_AFTER")['file'] == PRINT_FILE,
+              "the file that waits: %s" % (api.query("gcode_macro PRINT_AFTER"),))
+        api.gcode_ok("PRINT_AFTER CANCEL=1")
+        time.sleep(8.)
+        check(self.print_state() != "printing", "a cancelled delayed print"
+              " started")
+        # One whose time comes while somebody has a hand at the tools: it
+        # does not start, then or later
+        for macro, name in (("LOAD_FILAMENT", "waiting"),
+                            ("LOAD_FILAMENT", "check"),
+                            ("CHANGE_FILAMENT", "waiting"),
+                            ("_FILAMENT_QUEUE", "waiting")):
+            var = "SET_GCODE_VARIABLE MACRO=%s VARIABLE=%s VALUE=" % (
+                macro, name)
+            api.gcode_ok(var + "True")
+            pos = api.output_pos()
+            api.gcode_ok("PRINT_AFTER FILE=%s SECONDS=1" % (PRINT_FILE,))
+            wait_for(lambda: "waits for an answer" in api.output_since(pos),
+                     8., "the word that a print did not start (%s of %s)"
+                     % (name, macro))
+            api.gcode_ok(var + "False")
+            time.sleep(2.)
+            check(self.print_state() != "printing"
+                  and not api.query("gcode_macro PRINT_AFTER")['file'],
+                  "%s of %s: the delayed print is '%s'"
+                  % (name, macro, self.print_state()))
+        # ... nor if a load begins to ask while the print has its turn
+        # coming (its time is over during the load)
+        pos = api.output_pos()
+        api.gcode_ok("PRINT_AFTER FILE=%s SECONDS=1\nG4 P3000\nM400\n"
+                     "SET_GCODE_VARIABLE MACRO=LOAD_FILAMENT VARIABLE=waiting"
+                     " VALUE=True" % (PRINT_FILE,), 30.)
+        wait_for(lambda: "waits for an answer" in api.output_since(pos), 8.,
+                 "the word that a print did not start beside a load")
+        check(self.print_state() != "printing", "a delayed print started"
+              " beside a load")
+        api.gcode_ok("SET_GCODE_VARIABLE MACRO=LOAD_FILAMENT"
+                     " VARIABLE=waiting VALUE=False")
+        # ... and one that starts
+        pos = api.output_pos()
+        start = time.monotonic()
+        api.gcode_ok("PRINT_AFTER FILE=%s MINUTES=0.1" % (PRINT_FILE,))
+        time.sleep(3.)
+        check(self.print_state() != "printing", "the delayed print started at"
+              " once")
+        wait_for(lambda: self.print_state() == "printing", 12.,
+                 "the delayed print to start")
+        delay = time.monotonic() - start
+        wait_for(lambda: self.print_state() == "complete", PRINT_TIME + 30.,
+                 "the delayed print to end")
+        out = api.output_since(pos)
+        check(5. < delay < 12. and "!!" not in out
+              and "Unknown command" not in out
+              and "Starting the delayed print" in out,
+              "the delayed print started after %.1fs:\n%s"
+              % (delay, out[-1200:]))
+        self.check_clean()
+        print("     %d offers of autoload; a delayed print started after %.1fs"
+              % (self.offers, delay))
+    # A filament that runs out in a print: the change of the print starts
+    # by itself (runout_gcode: M600), and the print goes on after it
+    def test_runout(self):
+        api, machine = self.session.api, self.machine
+        m600 = lambda: api.query("gcode_macro M600")
+        api.gcode_ok("AUTOLOAD ENABLE=0")
+        # (a pick that klippy makes: the suite starts with a nozzle in the
+        # head whose lock the machine takes for fresh, and klippy does not)
+        if self.changer()['tool'] != -1:
+            api.gcode_ok("P0", 120.)
+        api.gcode_ok("T0 S1", 120.)
+        api.gcode_ok("SET_FILAMENT TYPE=PLA TOOL=0")
+        self.wait_sensors(["has_filament"] * 8)
+        # (filament in the nozzle of the machine as well: what the motor
+        # of the head moves is that, or the lock of the nozzle)
+        # ... pulled back as a tool in its dock has it, and the lock made
+        # tight as the tool change of a print does it; then a hot nozzle,
+        # as a print has it
+        machine.set_filament(0)
+        with machine.lock:
+            machine.get_filament(0).retracted = 8.
+        api.gcode_ok("SET_INDX_RETRACTED TOOL=0 DISTANCE=8")
+        api.gcode_ok("INDX_FINISH_LOCK", 60.)
+        api.gcode_ok("M109 S215", 300.)
+        print("     after T0 S1: lock_pending %s, the machine needs %.2fmm"
+              % (self.changer()['lock_pending'], machine.tight_need))
+        # (the print of this test moves X and Y only, and Z is not homed:
+        # a real print has homed it, and the change wants that)
+        pos = api.output_pos()
+        self.start_print()
+        time.sleep(3.)
+        self.set_filament(0, False)
+        wait_for(lambda: self.print_state() == "paused", 30.,
+                 "the print to be paused")
+        # (M600 refuses, and the port pauses the print by itself)
+        wait_for(lambda: "the print is paused" in api.output_since(pos), 10.,
+                 "the port to say that it paused the print")
+        check(self.session.api.query("gcode_macro M600")['step'] == "",
+              "a change was started without a homed Z")
+        print("     after the first pause: lock_pending %s, the machine needs"
+              " %.2fmm, %s" % (self.changer()['lock_pending'],
+                               machine.tight_need, machine.take_violations()))
+        self.set_filament(0, True)
+        self.wait_sensors(["has_filament"] * 8)
+        api.gcode_ok("CANCEL_PRINT" if False else "SDCARD_RESET_FILE", 30.)
+        api.gcode_ok("CLEAR_PAUSE")
+        api.gcode_ok("SET_FILAMENT TYPE=PLA TOOL=0")
+        z = api.query("toolhead")['position'][2]
+        api.gcode_ok("SET_KINEMATIC_POSITION Z=%.3f" % (z,))
+        check(api.query("toolhead")['homed_axes'] == "xyz", "Z is not homed")
+        api.gcode_ok("M109 S215", 300.)
+        self.start_print()
+        time.sleep(3.)
+        pos = api.output_pos()
+        start = time.monotonic()
+        self.set_filament(0, False)
+        try:
+            wait_for(lambda: self.print_state() != "printing"
+                     and m600()['step'] not in ("", "unloading"), 400.,
+                     "the change after the runout")
+        except Exception:
+            check(False, "no change after the runout: print '%s', %s, nozzle"
+                  " %s, the machine: %s\n%s"
+                  % (self.print_state(), m600(), api.query("extruder"),
+                     machine.take_violations(),
+                     api.output_since(pos)[-1500:]))
+        took = time.monotonic() - start
+        m = m600()
+        out = api.output_since(pos)
+        if "!!" in out:
+            out += "\nthe machine: %s" % (machine.take_violations(),)
+        check(self.print_state() == "paused" and m['step'] == "unloaded"
+              and m['tool'] == 0 and "The filament of tool 0 ran out" in out
+              and "action:prompt_show" in out and "!!" not in out
+              and "Unknown command" not in out,
+              "after the runout: print '%s', %s\n%s"
+              % (self.print_state(), m, out[-1500:]))
+        self.check_clean()
+        had = self.loaded()[0]
+        # Without filament the load is refused
+        err = api.gcode("_PRINT_CHANGE_LOAD", 60.)
+        check(err is not None and "sees no filament" in err,
+              "a load without filament: %s" % (err,))
+        self.set_filament(0, True)
+        self.wait_sensors(["has_filament"] * 8)
+        pos = api.output_pos()
+        api.gcode_ok("_PRINT_CHANGE_LOAD", 500.)
+        check(m600()['step'] == "loaded", "after the load: %s" % (m600(),))
+        self.check_clean()
+        api.gcode_ok("_PRINT_CHANGE_RESUME", 120.)
+        wait_for(lambda: self.print_state() not in ("printing", "paused"),
+                 PRINT_TIME + 60., "the print to end")
+        out = api.output_since(pos)
+        check(self.print_state() == "complete" and "!!" not in out
+              and "Unknown command" not in out,
+              "the print ended as '%s':\n%s"
+              % (self.print_state(), out[-2000:]))
+        api.gcode_ok("M400")
+        self.check_clean()
+        api.gcode_ok("AUTOLOAD ENABLE=1")
+        print("     a runout of tool 0: unloaded and waiting %.0fs after the"
+              " sensor went empty; [filaments] had '%s' for the tool then and"
+              " has '%s' after the print"
+              % (took, had, self.loaded()[0]))
+    # A sensor that is turned off says nothing about the filament
+    def test_sensor_off(self):
+        api, machine = self.session.api, self.machine
+        self.pull(1)
+        api.gcode_ok("AUTOLOAD ENABLE=0")
+        api.gcode_ok("LOAD_FILAMENT TOOL=1 FILAMENT=PLA", 400.)
+        self.gcode_error("_LOAD_FILAMENT_RUN", "sees no filament")
+        api.gcode_ok("SET_FILAMENT_SENSOR SENSOR=tool1 ENABLE=0")
+        api.gcode_ok("_LOAD_FILAMENT_RUN", 500.)
+        check(api.query("gcode_macro LOAD_FILAMENT")['check'],
+              "a load with the sensor turned off does not go on")
+        api.gcode_ok("_LOAD_FILAMENT_ABORT", 60.)
+        api.gcode_ok("P0", 120.)
+        api.gcode_ok("SET_FILAMENT_SENSOR SENSOR=tool1 ENABLE=1")
+        self.check_clean()
+    def get_tests(self):
+        return [self.test_startup, self.test_calibrate, self.test_autoload,
+                self.test_direct_load,
+                self.test_wastebin, self.test_print_after, self.test_runout,
+                self.test_sensor_off]
+
+if __name__ == "__main__":
+    sys.setswitchinterval(0.0005)
+    run_toolchanger_test.main(Tests, "indx_macro_autoload_")

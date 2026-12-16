@@ -1818,6 +1818,21 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   and the print is stopped, until there is a reading again. And an output of the board is
   refused as the pin of a heater: the board keeps it on when klippy is gone. (Issues 70 and
   76.) ⚠ SIMULATED ONLY. — 2026-12-15
+- **The macros of the first printer: `coreone/macros` (configuration, no reflash).** Load,
+  unload and change of a tool's filament or of several, `M600` in a print (also after a runout
+  and for a colour change), a purge, a guided cold pull, filament that is offered to be loaded
+  when it is pushed in, the count of the waste bin, a print that starts later, what happens
+  after a cancelled print and while a paused one waits, and the moves that a touchscreen may
+  send. `[include ../../klipper/coreone/macros/indx.cfg]` after Mainsail's `mainsail.cfg`; its
+  README says what they need and which of them have run on a printer. New in them:
+  `M600 TOOL=<n>` is refused when that tool is not in the head, `screen.cfg`, and the way of a
+  pause out of the waste bin: a print that was paused while its nozzle purged took it through
+  the wall of the bin to the place of the pause, and back (in the simulated machine; Mainsail's
+  macros know nothing of the bin). For that `printer.indx_nozzle_cleaner` has `in_cleaner`. They run in
+  the simulated machine: `run_macro_filament_test.py`, `run_macro_autoload_test.py`,
+  `run_macro_cancel_test.py`, `run_macro_screen_test.py`, and `macros_test.py` for the set
+  (suites `macro_filament` and `macros` of `run_tests.sh`, two more jobs of the CI). For the
+  tests Mainsail's `mainsail.cfg` is here unchanged (GPLv3). — 2026-12-15
 - **A chamber that gets too hot: `[chamber_protection]` (host-side, no reflash).** New
   `klippy/extras/chamber_protection.py`, the protective part of what Prusa's firmware does
   with the chamber of a Core One (`fan_cooling.hpp`, `overheating_alarm.cpp`): from 60 °C
@@ -1913,6 +1928,15 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   (`machine_sim.set_bin_shift`). The firmware's wizard around it is not ported. Run on the
   first printer on 2026-12-14: 0.51 mm in X and 0.56 mm in Y at the first try, the touches
   within 0.005 mm; the refusals on the simulated machine only. — 2026-12-13
+- **Screen: the prompts of macros (host-side, no reflash).** What a macro asks with
+  `action:prompt_...` was shown by a web interface only. With `ui: graphic` the screen of the
+  printer has the same dialog: the knob chooses a button, a press sends its g-code, holding the
+  knob hides the dialog and brings it back, and an answer in one place ends it in both. A press
+  in the first second of a dialog, one that woke a dark screen and one while a button's g-code
+  runs do nothing. New `klippy/extras/ili9488_prompt.py`; `ili9488_ui.py` draws it,
+  `display/menu.py` lets something in front of the menu take the keys (`key_filter`).
+  `screen_ui_test.py`: `test_prompt`, `test_prompt_safety`, `test_prompt_sizes`.
+  ⚠ SIMULATED ONLY. — 2026-12-15
 - **Screen: the nozzle of each tool (host-side, no reflash).** The row of tools of the
   status screen had the filament of each tool; the owner of the first printer, with a
   0.25 mm and a plain 0.4 mm nozzle among six high flow ones (2026-12-14), wanted the nozzle

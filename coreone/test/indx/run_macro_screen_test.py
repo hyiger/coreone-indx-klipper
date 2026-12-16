@@ -1,0 +1,210 @@
+#!/usr/bin/env python3
+# Run what a touchscreen moves the printer with (screen.cfg of
+# coreone/macros) in the simulated machine
+#
+#   run_macro_screen_test.py --mcu out/klipper.elf --gpio-sim gpio_sim.so
+#
+# This file may be distributed under the terms of the GNU GPLv3 license.
+import os, sys, time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import run_macro_cancel_test as cancel
+from run_macro_filament_test import sections, MACRO_DIR
+from run_sim_test import Session, check, wait_for
+import run_toolchanger_test
+
+MIDDLE = (125., 105.)
+NAMES = ("_SCREEN_CHECK", "SCREEN_HOME", "_SCREEN_ASIDE", "_SCREEN_HOME_XY",
+         "SCREEN_PICK", "SCREEN_PARK", "SCREEN_MOVE", "_SCREEN_MOVE_BY")
+START = 'G28 X Y\nT0 S1\nG28 Z\nG1 Z10 F600\nG1 X120 Y100 F9000\n'
+# Every one of them, as the screen sends it
+ALL = ("SCREEN_HOME", "SCREEN_HOME AXES=XY", "SCREEN_PICK TOOL=1",
+       "SCREEN_PARK", "SCREEN_MOVE X=1", "SCREEN_MOVE Z=1")
+
+def build_config(cfg):
+    extra = sections(os.path.join(MACRO_DIR, "screen.cfg"))
+    for name in NAMES:
+        check("[gcode_macro %s]" % (name,) in extra, "%s is missing" % (name,))
+    return cancel.build_config(cfg) + "\n" + extra
+
+class ScreenSession(Session):
+    def read_config(self):
+        return build_config(Session.read_config(self))
+
+class Tests(cancel.Tests):
+    def __init__(self, args, workdir):
+        orig, cancel.CancelSession = cancel.CancelSession, ScreenSession
+        cancel.Tests.__init__(self, args, workdir)
+        cancel.CancelSession = orig
+    def ok(self, script, timeout=240.):
+        self.session.api.gcode_ok(script, timeout)
+        self.session.api.gcode_ok("M400", 60.)
+    def z(self):
+        return self.session.api.query("gcode_move")['gcode_position'][2]
+    def homed(self):
+        return self.session.api.query("toolhead")['homed_axes']
+    def tool(self):
+        return self.changer()['tool']
+    def in_bin(self):
+        self.ok("G12 S90")
+        x, y = self.settled(self.machine.position)
+        check(x > 255. and y > 120., "not in the waste bin: %.1f, %.1f"
+              % (x, y))
+    # None of them moves anything
+    def refused(self, scripts, text, what):
+        before = self.settled(self.machine.position)
+        z = self.machine.z_position()
+        for script in scripts:
+            self.gcode_error(script, text)
+        self.check_head_at(before, what, 0.05)
+        check(abs(self.machine.z_position() - z) < 0.01
+              and not self.seen(), "%s: something moved" % (what,))
+        self.check_clean()
+
+    # From a printer that knows nothing
+    def test_home(self):
+        self.refused(["SCREEN_MOVE X=1", "SCREEN_MOVE Z=1"], "not homed",
+                     "before a home")
+        self.refused(["SCREEN_HOME AXES=Z"], "AXES=Z", "AXES=Z")
+        self.ok("SCREEN_HOME AXES=XY")
+        check(self.homed() == "xy" and self.tool() == -1,
+              "after AXES=XY: homed '%s', tool %s" % (self.homed(),
+                                                      self.tool()))
+        self.refused(["SCREEN_MOVE Z=1"], "not homed", "without Z")
+        self.ok("SCREEN_HOME")
+        check(self.homed() == "xyz" and self.tool() == 0
+              and abs(self.z() - 50.) < 0.01,
+              "after SCREEN_HOME: homed '%s', tool %s, Z %.2f"
+              % (self.homed(), self.tool(), self.z()))
+        self.check_head_at(MIDDLE, "after SCREEN_HOME", 0.3)
+        self.seen()
+        self.check_clean()
+    def test_move(self):
+        self.ok("SCREEN_MOVE X=10")
+        self.check_head_at((135., 105.), "X=10", 0.3)
+        self.ok("SCREEN_MOVE X=-35.0 Y=45.0")
+        self.check_head_at((100., 150.), "X and Y", 0.3)
+        self.ok("SCREEN_MOVE Z=5")
+        check(abs(self.z() - 55.) < 0.01, "Z=5: Z %.2f" % (self.z(),))
+        self.refused(["SCREEN_MOVE X=141", "SCREEN_MOVE X=-96",
+                      "SCREEN_MOVE Y=51", "SCREEN_MOVE Y=-141",
+                      "SCREEN_MOVE Z=-54", "SCREEN_MOVE Z=211",
+                      "SCREEN_MOVE X=A"], "is free", "out of the area")
+        # In front of the last dock, with the bin behind it
+        self.ok("G1 X258 Y0.7 F6000")
+        self.refused(["SCREEN_MOVE Y=50", "SCREEN_MOVE X=-2 Y=150"],
+                     "waste bin is in the way", "in front of the bin")
+        self.refused(["SCREEN_MOVE X=2"], "is free", "further to the right")
+        self.ok("SCREEN_MOVE X=-18.5 Y=150")
+        self.check_head_at((239.5, 150.7), "past the corner of the bin", 0.3)
+        # ... and where a print parks the head
+        self.ok("G1 X242 Y205 F6000")
+        self.ok("SCREEN_MOVE X=-50")
+        self.check_head_at((192., 205.), "from the back", 0.3)
+        self.check_clean()
+    # With the nozzle in the waste bin: no way through its wall
+    def test_bin(self):
+        self.in_bin()
+        self.refused(["SCREEN_MOVE X=-30", "SCREEN_MOVE Y=-50",
+                      "SCREEN_MOVE X=-30 Y=-50"], "", "in the bin")
+        self.ok("SCREEN_HOME")
+        self.check_head_at(MIDDLE, "home from the bin", 0.3)
+        self.check_clean()
+        self.in_bin()
+        self.ok("SCREEN_HOME AXES=XY")
+        self.check_head_at(MIDDLE, "home of X and Y from the bin", 0.3)
+        self.check_clean()
+        self.in_bin()
+        self.seen()
+        self.ok("SCREEN_PICK TOOL=1")
+        check(self.seen() == ["parked in 0", "picked 1"] and self.tool() == 1,
+              "a pick from the bin: tool %s" % (self.tool(),))
+        self.check_clean()
+        self.in_bin()
+        self.ok("SCREEN_PARK")
+        check(self.seen() == ["parked in 1"] and self.tool() == -1,
+              "a park from the bin: tool %s" % (self.tool(),))
+        self.check_clean()
+        # The motors were off: X and Y are homed first
+        self.ok("M84")
+        self.ok("SCREEN_PICK TOOL=1")
+        check(self.seen() == ["picked 1"] and self.tool() == 1,
+              "a pick after M84: tool %s" % (self.tool(),))
+        self.ok("SCREEN_MOVE Y=50")
+        self.ok("M84")
+        self.ok("SCREEN_PARK")
+        check(self.seen() == ["parked in 1"] and self.tool() == -1,
+              "a park after M84: tool %s" % (self.tool(),))
+        self.gcode_error("SCREEN_PICK TOOL=8", "0 to 7")
+        self.gcode_error("SCREEN_PICK", "0 to 7")
+        self.check_clean()
+    # A load that waits for the filament, and for the answer whether it
+    # came out
+    def test_load(self):
+        self.ok("SCREEN_HOME")
+        self.ok("LOAD_FILAMENT TOOL=0 FILAMENT=PLA", 500.)
+        self.seen()
+        self.refused(ALL, "waits for an answer", "a load that waits")
+        self.push_filament(0)
+        self.ok("_LOAD_FILAMENT_RUN", 500.)
+        self.seen()
+        self.refused(ALL, "waits for an answer", "a load that asks")
+        self.ok("_LOAD_FILAMENT_DONE", 300.)
+        # Aborted: the nozzle stays in the bin
+        self.ok("LOAD_FILAMENT TOOL=0 FILAMENT=PLA", 500.)
+        self.ok("_LOAD_FILAMENT_ABORT")
+        x, y = self.settled(self.machine.position)
+        check(x > 255., "an aborted load left the bin: X %.1f" % (x,))
+        self.ok("SCREEN_HOME")
+        self.check_head_at(MIDDLE, "home after an aborted load", 0.3)
+        # A cold pull that waits
+        self.ok("SET_GCODE_VARIABLE MACRO=COLD_PULL VARIABLE=step"
+                " VALUE='\"pull\"'")
+        self.seen()
+        self.refused(ALL, "cold pull", "a cold pull that waits")
+        self.ok("SET_GCODE_VARIABLE MACRO=COLD_PULL VARIABLE=step"
+                " VALUE='\"none\"'")
+        self.check_clean()
+    def test_print(self):
+        self.start("screen.gcode", START + cancel.WAIT)
+        wait_for(lambda: self.tool() == 0 and "xyz" == self.homed()
+                 and abs(self.machine.position()[0] - 120.) < 0.2
+                 and abs(self.machine.position()[1] - 100.) < 0.2, 180.,
+                 "the print to get to its place")
+        time.sleep(1.)
+        self.seen()
+        self.refused(ALL, "while a print is running", "in a print")
+        # A load that waited when the print was started does not go on
+        for name, scripts in (("waiting", ["_LOAD_FILAMENT_RUN"]),
+                              ("check", ["_LOAD_FILAMENT_AGAIN",
+                                         "_LOAD_FILAMENT_DONE"])):
+            var = ("SET_GCODE_VARIABLE MACRO=LOAD_FILAMENT VARIABLE=%s VALUE="
+                   % (name,))
+            self.session.api.gcode_ok(var + "True")
+            self.refused(scripts, "while a print is running",
+                         "a load in a print")
+            self.session.api.gcode_ok(var + "False")
+        # (and the head where a pause parks it)
+        self.ok("PAUSE", 60.)
+        time.sleep(1.)
+        self.refused(ALL, "while a print is paused", "in a pause")
+        # A head without a tool gets one, and nothing else is done
+        self.ok("P0")
+        self.seen()
+        self.refused([s for s in ALL if "PICK" not in s],
+                     "while a print is paused", "paused without a tool")
+        self.ok("SCREEN_PICK TOOL=0")
+        check(self.seen() == ["picked 0"] and self.tool() == 0
+              and self.print_state() == "paused",
+              "a pick in a pause: tool %s, print '%s'"
+              % (self.tool(), self.print_state()))
+        self.ok("CANCEL_PRINT", 120.)
+        self.idle()
+        self.check_clean()
+    def get_tests(self):
+        return [self.test_startup, self.test_home, self.test_move,
+                self.test_bin, self.test_load, self.test_print]
+
+if __name__ == "__main__":
+    sys.setswitchinterval(0.0005)
+    run_toolchanger_test.main(Tests, "indx_macro_screen_")
