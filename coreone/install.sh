@@ -37,6 +37,39 @@ say()  { echo "==> $*"; }
 stop() { echo "ERROR: $*" >&2; exit 1; }
 usage() { sed -n '2,/^set -euo/{/^set -euo/d;s/^# \{0,1\}//;p;}' "${BASH_SOURCE[0]}"; }
 
+api() { curl -fsS -m 10 "$@"; }
+
+# Nothing is changed under a print.  (000: no answer, as for some seconds
+# after a restart of Moonraker.  503: Klipper is not running, and so is no
+# print)
+check_no_print() {
+  local ANSWER CODE STATE
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    ANSWER="$(curl -s -m 10 -w '\n%{http_code}' "$MOONRAKER/printer/objects/query?print_stats" || true)"
+    CODE="${ANSWER##*$'\n'}"
+    [ "$CODE" = 000 ] && [ "$UNCHECKED" = 0 ] || break
+    sleep 2
+  done
+  STATE="$(printf '%s' "${ANSWER%$'\n'*}" | python3 -c '
+import json, sys
+try:
+    print(json.load(sys.stdin)["result"]["status"]["print_stats"]["state"])
+except Exception:
+    print("")')"
+  case "$CODE:$STATE" in
+    503:*|200:standby|200:complete|200:cancelled|200:error) ;;
+    200:printing|200:paused) stop "a print is running (it is '$STATE')" ;;
+    *) [ "$UNCHECKED" = 1 ] \
+         || stop "Moonraker does not say whether a print runs. If none does, use --unchecked" ;;
+  esac
+}
+
+# Stop or start Klipper, by Moonraker, or with sudo if that does not answer
+klipper_service() {
+  api -X POST "$MOONRAKER/machine/services/$1?service=klipper" > /dev/null 2>&1 \
+    || sudo systemctl "$1" klipper
+}
+
 # (in a function, which bash reads to its end before it runs it: the
 # checkout below can replace this very file)
 main() {
@@ -75,29 +108,7 @@ cd "$KLIPPER"
 [ -z "$(git log --oneline -n 1 HEAD --branches --not --remotes --tags)" ] \
   || stop "there are commits in $KLIPPER that are nowhere else: they would be lost"
 
-api() { curl -fsS -m 10 "$@"; }
-if [ "$IMAGE" = 0 ]; then
-  # (000: no answer, as for some seconds after a restart of Moonraker.
-  # 503: Klipper is not running, and so is no print)
-  for _ in 1 2 3 4 5 6 7 8 9 10; do
-    ANSWER="$(curl -s -m 10 -w '\n%{http_code}' "$MOONRAKER/printer/objects/query?print_stats" || true)"
-    CODE="${ANSWER##*$'\n'}"
-    [ "$CODE" = 000 ] && [ "$UNCHECKED" = 0 ] || break
-    sleep 2
-  done
-  STATE="$(printf '%s' "${ANSWER%$'\n'*}" | python3 -c '
-import json, sys
-try:
-    print(json.load(sys.stdin)["result"]["status"]["print_stats"]["state"])
-except Exception:
-    print("")')"
-  case "$CODE:$STATE" in
-    503:*|200:standby|200:complete|200:cancelled|200:error) ;;
-    200:printing|200:paused) stop "a print is running (it is '$STATE')" ;;
-    *) [ "$UNCHECKED" = 1 ] \
-         || stop "Moonraker does not say whether a print runs. If none does, use --unchecked" ;;
-  esac
-fi
+[ "$IMAGE" = 1 ] || check_no_print
 
 # --- What is fetched, next to what runs -----------------------------------
 
@@ -108,7 +119,7 @@ finish() {
   local RES=$?
   rm -rf "$TMP"
   if [ "$STOPPED" = 1 ]; then
-    api -X POST "$MOONRAKER/machine/services/start?service=klipper" > /dev/null \
+    klipper_service start \
       || echo "Klipper was not started: do it in Mainsail, or restart the Raspberry Pi" >&2
   fi
   [ "$RES" = 0 ] || echo "The installation ended before it was done. It can be run again." >&2
@@ -161,9 +172,11 @@ if ! cmp -s "$TMP/coreone/host/99-coreone-indx.rules" "$RULE"; then
 fi
 
 if [ "$IMAGE" = 0 ]; then
+  # (a print can have been started since)
+  check_no_print
   STOPPED=1
-  api -X POST "$MOONRAKER/machine/services/stop?service=klipper" > /dev/null \
-    || { STOPPED=0; [ "$UNCHECKED" = 1 ] || stop "Moonraker could not stop Klipper"; }
+  klipper_service stop || stop "Klipper could not be stopped"
+  ! systemctl is-active -q klipper || stop "Klipper was told to stop and still runs"
 fi
 
 say "Klipper $VERSION"
@@ -241,7 +254,7 @@ PYEOF
     cat "$TMP/moonraker.conf" > "$MOON_CFG"
     if [ "$IMAGE" = 0 ]; then
       if [ "$STOPPED" = 1 ]; then
-        api -X POST "$MOONRAKER/machine/services/start?service=klipper" > /dev/null && STOPPED=0
+        klipper_service start && STOPPED=0
       fi
       api -X POST "$MOONRAKER/server/restart" > /dev/null || true
       # (it answers for a moment yet, and then not for some seconds)
