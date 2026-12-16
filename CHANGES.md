@@ -1841,6 +1841,11 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `printer_config_test.py` checks that, and loads the configuration in klippy's batch mode with the
   data dictionary of the xBuddy's firmware. The printer that the values come from runs them from a
   file of its own; this form of them has not run on a printer. — 2026-12-16
+- **`coreone/image`, `.github/workflows/coreone-image.yaml`: the SD card image of a release (tooling,
+  no reflash).** GitHub runs `install.sh` in the image of MainsailOS 3.0.2 (fixed by its checksum),
+  looks at the result as after its first start with an account of another name, and adds a file
+  that opens Raspberry Pi Imager with the image, so that Imager asks for Wi-Fi, name and account.
+  No image has been started on a Raspberry Pi yet. — 2026-12-16
 - **`coreone/install.sh`: the Raspberry Pi of a Core One with INDX (tooling, no reflash).** On a
   MainsailOS it puts the Klipper of this repository in the place of the official one (a release, or
   `main`), installs NumPy and SciPy in the versions that the first printer runs, places the

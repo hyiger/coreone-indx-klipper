@@ -1,11 +1,12 @@
-# The firmware file of a release: the xBuddy of a Core One with INDX, as a
-# .bbf for the USB stick.
+# The files of a release: the firmware of the xBuddy of a Core One with
+# INDX, as a .bbf for the USB stick, and the SD card image for its Raspberry
+# Pi (coreone-image.yaml).
 #
-# A tag such as v0.13.0-indx.1 makes a draft of a release with the file in
+# A tag such as v0.13.0-indx.1 makes a draft of a release with the files in
 # it.  Nobody but the maintainers sees a draft: publishing it is done by
-# hand, after its text was written and its file was tried on a printer.
-# A pull request that changes what the file is made with builds it too, and
-# keeps it with the run for a few days.
+# hand, after its text was written and its files were tried on a printer.
+# A pull request that changes what the firmware file is made with builds it
+# too, and keeps it with the run for a few days.
 name: Core One release
 on:
   push:
@@ -57,9 +58,14 @@ jobs:
         if-no-files-found: error
         retention-days: 7
 
+  image:
+    name: image
+    if: github.ref_type == 'tag'
+    uses: ./.github/workflows/coreone-image.yaml
+
   draft:
     name: draft of the release
-    needs: firmware
+    needs: [firmware, image]
     if: github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -68,8 +74,8 @@ jobs:
     steps:
     - uses: actions/download-artifact@v4
       with:
-        name: firmware
         path: dist
+        merge-multiple: true
 
     - name: Draft
       env:
