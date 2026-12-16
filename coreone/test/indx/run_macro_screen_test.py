@@ -15,7 +15,7 @@ import run_toolchanger_test
 
 MIDDLE = (125., 105.)
 NAMES = ("_SCREEN_CHECK", "SCREEN_HOME", "_SCREEN_ASIDE", "_SCREEN_HOME_XY",
-         "SCREEN_PICK", "SCREEN_PARK", "SCREEN_MOVE")
+         "SCREEN_PICK", "SCREEN_PARK", "SCREEN_MOVE", "_SCREEN_MOVE_BY")
 START = 'G28 X Y\nT0 S1\nG28 Z\nG1 Z10 F600\nG1 X120 Y100 F9000\n'
 # Every one of them, as the screen sends it
 ALL = ("SCREEN_HOME", "SCREEN_HOME AXES=XY", "SCREEN_PICK TOOL=1",
@@ -174,7 +174,8 @@ class Tests(cancel.Tests):
         time.sleep(1.)
         self.seen()
         self.refused(ALL, "while a print is running", "in a print")
-        self.session.api.gcode_ok("PAUSE", 60.)
+        # (and the head where a pause parks it)
+        self.ok("PAUSE", 60.)
         time.sleep(1.)
         self.refused(ALL, "while a print is paused", "in a pause")
         # A head without a tool gets one, and nothing else is done
