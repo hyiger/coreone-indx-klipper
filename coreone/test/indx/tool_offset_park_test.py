@@ -20,6 +20,9 @@ class CommandError(Exception):
 AXIS_MIN, AXIS_MAX = (-1., -34.5, -5.), (262., 206.5, 270.)
 # The purge bin of the Core One: nothing goes through it
 BIN = ((253., 57.), (262., 187.))
+# The way out of it, as the cleaner has it: back past the end of its
+# wall, to the left, and to the front
+WAY_OUT = ((None, 192.), (248., None), (None, 50.))
 
 class FakeKinematics:
     def get_status(self, eventtime):
@@ -68,8 +71,17 @@ class FakeChanger:
     def __init__(self, toolhead):
         self.toolhead = toolhead
         self.docks = [(2.3, -29.2), (37., -28.5), None, (250.6, -28.9)]
+        self.cleared = []
     def _homed_axes(self):
         return self.toolhead.homed
+    # (what the changer and the cleaner do for a nozzle in the bin; the
+    # lane in it is further right than its wall)
+    def _clear_bin(self, target_x):
+        self.cleared.append((target_x, len(self.toolhead.moves)))
+        x, y = self.toolhead.pos[:2]
+        if x > BIN[0][0] and BIN[0][1] <= y <= BIN[1][1]:
+            for coord in WAY_OUT:
+                self.toolhead.manual_move(coord, None)
 
 def make(pos, end_position=None, homed="xyz"):
     obj = object.__new__(to.IndxToolOffset)
@@ -135,6 +147,29 @@ def test_places():
     obj._park_head()
     check(obj.toolhead.pos[2] == 40. and len(obj.toolhead.moves) == 2,
           "a head at Z40: %s" % (obj.toolhead.moves,))
+
+def test_from_the_bin():
+    # A cleaning that failed leaves the nozzle in the lane of the bin: up,
+    # by the way out, and only then along X
+    for end in (None, (20., 180.)):
+        obj = make((260.35, 150., 3.), end)
+        obj._park_head()
+        th = obj.toolhead
+        want = list(end) if end is not None else [130.5, 86.]
+        check(th.pos[:2] == want, "from the bin the head ends at %s"
+              % (th.pos,))
+        check(obj.changer.cleared == [(want[0], 1)],
+              "the way out was not taken before the head went sideways: %s,"
+              " %s" % (obj.changer.cleared, th.moves))
+        crossed = [m for m in th.moves if m[0][0] != m[1][0]
+                   and through_bin(m[0], m[1])]
+        check(not crossed, "sideways through the bin: %s" % (crossed,))
+    # A way out that fails: nothing is moved sideways after it
+    obj = make((260.35, 150., 20.))
+    obj.toolhead.fail_moves = True
+    obj._park_head_after_error()
+    check(not obj.toolhead.moves, "moved after the way out failed: %s"
+          % (obj.toolhead.moves,))
 
 def test_not_moved():
     # In a dock (a tool change that failed there): no move, and a word
