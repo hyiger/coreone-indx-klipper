@@ -397,7 +397,9 @@ fans: fan_generic filtration_fan
   A filament that is loaded without a print is filtered as long as its nozzle is hot, and the
   ten minutes after.
 - `M147` filters for the rest of a print whatever the filament is, `M148` does not filter for
-  the rest of it. Without the section both do nothing.
+  the rest of it: the fan stops at once, unless the ten minutes after an earlier print still
+  run. (In Prusa's firmware it goes on for ten minutes after an `M148` as well.) Without the
+  section both do nothing.
 - While it filters, the fan is this section's: what is set by hand is overwritten within a
   second. When it does not, the fan is left alone.
 - The hours that the filter has run are counted and kept with `[save_variables]`: all that
@@ -2516,9 +2518,10 @@ nozzles for plain ones.
 3. `SAVE_CONFIG`. Without it the next restart has the offsets of before, and the tool counts
    as not measured again: what was measured is kept beside the nozzle, and compared.
 
-Offsets that are set by hand (`SET_INDX_TOOL_OFFSET`) count as measured. X and Y on the one
-hand and Z on the other are kept track of apart: a calibration with `Z=0` or `XY=0` leaves
-the tool not measured in what it left out.
+Offsets that are set by hand (`SET_INDX_TOOL_OFFSET`) count as measured: the axes that the
+command names, and X and Y only when both were set since the nozzle was changed. X and Y on
+the one hand and Z on the other are kept track of apart: a calibration with `Z=0` or `XY=0`
+leaves the tool not measured in what it left out.
 
 ### What to keep in mind
 
@@ -2619,7 +2622,9 @@ prints that go about as fast as the calibration did (1 to 8 mm/s of filament).
 
 A calibration that has no result says why ("force does not follow the flow", "measurements
 disagree", "out of range", ...) and is no error: a print goes on with the pressure advance of
-its slicer. The results are forgotten when a file is loaded for a print.
+its slicer. That goes for a pattern that the extruder is not allowed to make as well
+(`max_extrude_cross_section`); `INDX_PA_CALIBRATE` and `M574 I` end with an error then, which
+says what to set. The results are forgotten when a file is loaded for a print.
 
 ### Where it differs from the firmware
 

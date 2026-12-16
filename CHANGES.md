@@ -1826,6 +1826,14 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   nothing in this port looked at the thermistor of the chamber. Test: `test_chamber_protection`
   of `run_stock_extension_test.py`, with the thermistor and the fans of the simulated
   extension board. ⚠ SIMULATED ONLY. — 2026-12-14
+- **INDX: three commands that did more than they were asked for (host-side, no reflash).**
+  `SET_INDX_TOOL_OFFSET` with one axis made all offsets of a tool count as measured with its
+  new nozzle: only the axes that are named do now, X and Y when both were. A pressure advance
+  calibration that a print asks for (`M574`) and whose pattern the extruder is not allowed to
+  make stopped the print: it goes on with the slicer's value, as after any other calibration
+  without a result. And `M148` left the filtration fan on for the ten minutes that follow a
+  print: it stops at once. New `pa_refused_test.py`. (Issues 74, 77 and 78.)
+  ⚠ SIMULATED ONLY. — 2026-12-15
 - **INDX: a purge of the cleaner goes with the nozzle (host-side, no reflash).** The purges
   of the cleaner's sequences are 25 mm at 4 mm/s, 9.6 mm³/s: right for the high flow nozzles
   of 0.4 mm that a printer comes with, far too much for a nozzle of 0.25 mm (before a first

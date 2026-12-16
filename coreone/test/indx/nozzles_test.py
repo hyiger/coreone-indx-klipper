@@ -276,6 +276,48 @@ def test_stale():
           in run(printer, "QUERY_NOZZLES"), "Z alone was measured")
     printer.send_event("indx_toolchanger:offset_set", 4)
     check(not nozzles.is_stale(4), "offsets set by hand vouch for all")
+    # ... of the axes that were set, and for no others: X and Y are one
+    # thing, up to date when both were set
+    run(printer, "SET_NOZZLE", TOOL=4)
+    for axes, left in (("X", "its offsets were measured"),
+                       ("", "its offsets were measured"),
+                       ("Z", "its X and Y offsets were measured"),
+                       ("X", "its X and Y offsets were measured"),
+                       ("Y", None)):
+        printer.send_event("indx_toolchanger:offset_set", 4, axes)
+        out = run(printer, "QUERY_NOZZLES")
+        check(nozzles.is_stale(4) == (left is not None)
+              and (left is None or "changed since " + left in out),
+              "after '%s' was set by hand: %s" % (axes, out))
+    # (what was set for the nozzle before does not count for the next)
+    run(printer, "SET_NOZZLE", TOOL=4)
+    printer.send_event("indx_toolchanger:offset_set", 4, "Y")
+    check(nozzles.changed_xy[4] and nozzles.changed_z[4],
+          "Y alone, with another nozzle")
+    # ... and is remembered over the restart that it takes to save it
+    for first, second, value in (("X", "Y", 2), ("Y", "X", 3)):
+        run(printer, "SET_NOZZLE", TOOL=4)
+        printer.send_event("indx_toolchanger:offset_set", 4, first)
+        kept = dict(printer.objects['save_variables'].allVariables)
+        check(kept['nozzle_tool4'][3:5] == [value, 1], "%s was set, kept: %s"
+              % (first, kept['nozzle_tool4']))
+        other = make(kept=kept)
+        check(other[1].is_stale(4), "%s alone, after a restart" % (first,))
+        other[0].send_event("indx_toolchanger:offset_set", 4, second + "Z")
+        check(not other[1].is_stale(4) and other[0].objects[
+            'save_variables'].allVariables['nozzle_tool4'][3:5] == [0, 0],
+              "%s, a restart, and the others" % (first,))
+    # One axis of a nozzle that is the same: that one is what is kept
+    changer.offsets[6] = (0.1, 0.2, 0.3)
+    printer.send_event("indx_tool_offset:calibrated", [6])
+    changer.offsets[6] = (0.15, 0.2, 0.3)
+    printer.send_event("indx_toolchanger:offset_set", 6, "X")
+    check(not nozzles.is_stale(6), "X alone, with the same nozzle")
+    changer.offsets[6] = (0.1, 0.2, 0.35)
+    printer.send_event("indx_toolchanger:offset_set", 6, "Z")
+    check(nozzles.is_stale(6) and nozzles.measured[6] == (0.15, 0.2, 0.35),
+          "Z alone, with an X that is not the one that was set: %s"
+          % (nozzles.measured[6],))
     # A tool that a restart left with other offsets than were measured
     # is not made good by a measurement of its Z alone ...
     changer.offsets[5] = (0.3, 0.3, 0.3)
