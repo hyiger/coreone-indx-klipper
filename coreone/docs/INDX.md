@@ -1990,7 +1990,8 @@ sent `P0` without `G12 S91` between them, and the nozzle was dragged part of the
 the head by the wall. A slicer's g-code leaves the cleaner before it parks; what is typed, or
 written into a macro, may not. ⚠ Simulated only.
 
-`printer.indx_nozzle_cleaner` has `origin`, `running` and `sequence_counts`.
+`printer.indx_nozzle_cleaner` has `origin`, `running`, `sequence_counts` and `in_cleaner` (the
+nozzle is in the waste bin or at the brush: `G12 S91` is its way out).
 
 ### Where the cleaner is
 

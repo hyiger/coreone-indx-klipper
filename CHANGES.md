@@ -1825,7 +1825,10 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   after a cancelled print and while a paused one waits, and the moves that a touchscreen may
   send. `[include ../../klipper/coreone/macros/indx.cfg]` after Mainsail's `mainsail.cfg`; its
   README says what they need and which of them have run on a printer. New in them:
-  `M600 TOOL=<n>` is refused when that tool is not in the head, and `screen.cfg`. They run in
+  `M600 TOOL=<n>` is refused when that tool is not in the head, `screen.cfg`, and the way of a
+  pause out of the waste bin: a print that was paused while its nozzle purged took it through
+  the wall of the bin to the place of the pause, and back (in the simulated machine; Mainsail's
+  macros know nothing of the bin). For that `printer.indx_nozzle_cleaner` has `in_cleaner`. They run in
   the simulated machine: `run_macro_filament_test.py`, `run_macro_autoload_test.py`,
   `run_macro_cancel_test.py`, `run_macro_screen_test.py`, and `macros_test.py` for the set
   (suites `macro_filament` and `macros` of `run_tests.sh`, two more jobs of the CI). For the

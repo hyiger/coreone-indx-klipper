@@ -107,6 +107,52 @@ class Tests(filament.Tests):
         time.sleep(1.)
         self.cancel("cancelled in the waste bin")
         self.closed("cancelled in the waste bin")
+    # A print that is paused while its nozzle purges goes out of the bin
+    # by the cleaner's way and back in by it, also with a filament change
+    # in between
+    def test_pause_in_bin(self):
+        api, machine = self.session.api, self.machine
+        purge = "G1 X-0.2 E0.1 F60\nG4 P200\nG1 X0.2 E0.1 F60\nG4 P200\n"
+        self.start("purge.gcode", START.replace("CHAMBER_VENT", ";") % ("",)
+                   + "M109 S215\nM83\nG12 S90\nG12 S30\nG91\n" + purge * 60
+                   + "G90\nG12 S91\nG1 X120 Y100 F9000\nM400\nP0\n")
+        def in_bin():
+            x, y = machine.position()
+            return x > 255. and 135. < y < 160.
+        wait_for(in_bin, 180., "the nozzle to purge")
+        time.sleep(2.)
+        for change in (False, True):
+            what = "a pause in the bin"
+            check(in_bin() and self.print_state() == "printing",
+                  "the print is not purging")
+            if change:
+                what = "a filament change in the bin"
+                api.gcode_ok("M600", 400.)
+                check(self.m600()['step'] == "unloaded" and in_bin(),
+                      "%s: %s" % (what, self.m600()))
+                self.check_clean()
+                self.push_filament(0)
+                api.gcode_ok("_PRINT_CHANGE_LOAD", 400.)
+                api.gcode_ok("_PRINT_CHANGE_RESUME", 120.)
+            else:
+                api.gcode_ok("PAUSE\nM400", 60.)
+                self.check_head_at((125., 190.), what, 0.3)
+                check(self.print_state() == "paused", what)
+                self.check_clean()
+                api.gcode_ok("RESUME", 120.)
+            self.check_clean()
+            time.sleep(1.5)
+            x, y = machine.position()
+            check(in_bin() and abs(x - 260.35) < 1.,
+                  "%s: the print goes on at %.2f, %.2f" % (what, x, y))
+        wait_for(lambda: self.print_state() != "printing", 120.,
+                 "the print to end")
+        out = self.output()
+        check(self.print_state() == "complete" and "!!" not in out
+              and "Unknown command" not in out, "the print ended as '%s':\n%s"
+              % (self.print_state(), out[-1500:]))
+        self.check_clean()
+        self.seen()
     # With the vent closed no tool is changed: as before
     def test_cancel_closed(self):
         self.start("asa.gcode", START % ("ASA",) + "G1 X120 Y100 F9000\n"
@@ -170,7 +216,8 @@ class Tests(filament.Tests):
                 self.machine.events = []
             return events
     def get_tests(self):
-        return [self.test_startup, self.test_cancel, self.test_cancel_in_bin,
+        return [self.test_startup, self.test_pause_in_bin, self.test_cancel,
+                self.test_cancel_in_bin,
                 self.test_cancel_closed, self.test_error]
 
 if __name__ == "__main__":

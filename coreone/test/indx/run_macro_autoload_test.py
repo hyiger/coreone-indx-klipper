@@ -48,7 +48,9 @@ def build_config(cfg):
     extra = "\n[indx_auto_retract]\n\n"
     extra += sections(MAINSAIL_CFG, MAINSAIL)
     extra += sections(os.path.join(MACRO_DIR, "client.cfg"),
-                      ("gcode_macro _CLIENT_VARIABLE",))
+                      ("gcode_macro _CLIENT_VARIABLE",
+                       "gcode_macro _PAUSE_AT_BIN",
+                       "gcode_macro _RESUME_AT_BIN"))
     for name in MACROS + ("idle_timeout.cfg",):
         with open(os.path.join(MACRO_DIR, name)) as f:
             extra += f.read().rstrip() + "\n\n"
@@ -195,10 +197,18 @@ class Tests(run_filament_sensor_test.Tests):
               "WASTEBIN: %s" % (api.output_since(pos),))
         err = api.gcode("WASTEBIN CAPACITY=0")
         check(err is not None and "CAPACITY" in err, "CAPACITY=0: %s" % (err,))
-        # A bin that is full: said once
-        pos = api.output_pos()
-        api.gcode_ok("WASTEBIN CAPACITY=5")
+        # A bin that is full, while something else waits for an answer:
+        # not said yet, that prompt would be gone
         full = "action:prompt_begin The waste bin is full"
+        var = "SET_GCODE_VARIABLE MACRO=LOAD_FILAMENT VARIABLE=check VALUE="
+        pos = api.output_pos()
+        api.gcode_ok(var + "True")
+        api.gcode_ok("WASTEBIN CAPACITY=5")
+        time.sleep(6.)
+        check(full not in api.output_since(pos), "the prompt of a full bin"
+              " took the place of another one")
+        # ... and then once
+        api.gcode_ok(var + "False")
         wait_for(lambda: api.output_since(pos).count(full) == 1, 8.,
                  "the prompt of a full bin")
         time.sleep(5.)
@@ -253,6 +263,18 @@ class Tests(run_filament_sensor_test.Tests):
                   and not api.query("gcode_macro PRINT_AFTER")['file'],
                   "%s of %s: the delayed print is '%s'"
                   % (name, macro, self.print_state()))
+        # ... nor if a load begins to ask while the print has its turn
+        # coming (its time is over during the load)
+        pos = api.output_pos()
+        api.gcode_ok("PRINT_AFTER FILE=%s SECONDS=1\nG4 P3000\nM400\n"
+                     "SET_GCODE_VARIABLE MACRO=LOAD_FILAMENT VARIABLE=waiting"
+                     " VALUE=True" % (PRINT_FILE,), 30.)
+        wait_for(lambda: "waits for an answer" in api.output_since(pos), 8.,
+                 "the word that a print did not start beside a load")
+        check(self.print_state() != "printing", "a delayed print started"
+              " beside a load")
+        api.gcode_ok("SET_GCODE_VARIABLE MACRO=LOAD_FILAMENT"
+                     " VARIABLE=waiting VALUE=False")
         # ... and one that starts
         pos = api.output_pos()
         start = time.monotonic()

@@ -828,7 +828,13 @@ class IndxNozzleCleaner:
                 'nozzle_radius': radius, 'wall_middle': middle,
                 'spread': max(outer_spread, inner_spread, back_spread)}
     def get_status(self, eventtime):
-        return {'origin': list(self.get_origin()),
+        # Whether the nozzle is in the cleaner, which it leaves by G12 S91
+        # only (as far as it is known where the head is)
+        homed_axes = self._toolhead().get_status(eventtime)['homed_axes']
+        in_cleaner = ('x' in homed_axes and 'y' in homed_axes
+                      and self.is_in_cleaner())
+        return {'in_cleaner': in_cleaner,
+                'origin': list(self.get_origin()),
                 'origin_offset': list(self.origin_offset),
                 'running': self.running,
                 'sequence_counts': dict(self.sequence_counts),
