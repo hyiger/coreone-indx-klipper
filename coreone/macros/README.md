@@ -58,8 +58,9 @@ They need the INDX sections of [INDX.md](../docs/INDX.md) - `[indx_toolchanger]`
 | `wastebin.cfg` | `WASTEBIN`: how full the waste bin is, by count. `WASTEBIN EMPTIED=1` after it was emptied | yes |
 | `idle_timeout.cfg` | A print that is paused for long keeps the bed and the motors on, and only the nozzle goes off | simulated only |
 | `cancel.cfg` | After a cancelled print the bed goes down and the vent of the chamber is closed | simulated only |
-| `print_delay.cfg` | `PRINT_AFTER FILE=<name> HOURS=<h>`: a print that starts later | simulated only |
-| `screen.cfg` | `SCREEN_HOME`, `SCREEN_PICK`, `SCREEN_PARK`, `SCREEN_MOVE`: what a touchscreen may send without knowing where the head is | simulated only |
+| `print_delay.cfg` | `PRINT_AFTER FILE=<name> HOURS=<h>`: a print that starts later. If another print ran since, it asks whether the plate is clear | simulated only |
+| `screen.cfg` | `SCREEN_HOME`, `SCREEN_PICK`, `SCREEN_PARK`, `SCREEN_MOVE`: what a touchscreen may send without knowing where the head is. `SCREEN_FEED`: a few mm of filament by hand | simulated only |
+| | `INDX_RELEASE_NOZZLE`: "Release stuck nozzle" of Prusa's menu, with prompts | simulated only |
 | `client.cfg` | The settings of Mainsail's macros: where a pause parks, what a cancelled print runs. A print that is paused while its nozzle purges in the waste bin leaves the bin by the cleaner's way, and goes back in by it | the settings; the way out of the bin simulated only |
 
 Each file says at its top what its commands do, and with which moves.

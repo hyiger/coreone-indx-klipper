@@ -1833,6 +1833,15 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `run_macro_cancel_test.py`, `run_macro_screen_test.py`, and `macros_test.py` for the set
   (suites `macro_filament` and `macros` of `run_tests.sh`, two more jobs of the CI). For the
   tests Mainsail's `mainsail.cfg` is here unchanged (GPLv3). — 2026-12-15
+- **Macros: filament by hand, a stuck nozzle, a delayed print and the plate (configuration, no
+  reflash).** `SCREEN_FEED TOOL=<n> LENGTH=<mm>` pushes or pulls 10 mm at the most, for the tool in
+  the head and not below the temperature that its filament needs. `INDX_RELEASE_NOZZLE` is
+  "Release stuck nozzle" of Prusa's menu (`M1984`, here `INDX_PARK_NOZZLE`) with prompts that ask
+  for the dock where the nozzle is not known. And `PRINT_AFTER` does not start onto a plate that
+  another print used since it was set: it asks whether the plate is clear. For the touchscreen
+  ([Dockside](https://github.com/hyiger/dockside)), and to be typed. `run_macro_screen_test.py`:
+  `test_feed`, `test_release`; `run_macro_autoload_test.py`: `test_plate`.
+  ⚠ SIMULATED ONLY. — 2026-12-15
 - **A chamber that gets too hot: `[chamber_protection]` (host-side, no reflash).** New
   `klippy/extras/chamber_protection.py`, the protective part of what Prusa's firmware does
   with the chamber of a Core One (`fan_cooling.hpp`, `overheating_alarm.cpp`): from 60 °C
