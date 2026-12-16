@@ -68,14 +68,17 @@ jobs:
         coreone/build.sh katapult
         ls -l coreone/out
 
+    # ("! check ..." would not do: the shell goes on after a command with
+    # a "!" whatever comes of it)
     - name: Each F427 image is accepted at its own address only
       run: |
         check() { python3 coreone/swd-image-check.py f427 "coreone/out/$1" "$2" 0; }
+        refused() { if check "$@"; then echo "ERROR: $* was accepted"; exit 1; fi; }
         check klipper-0x08000000.bin 0x08000000
         check klipper-katapult-0x08008000.bin 0x08008000
-        ! check klipper-katapult-0x08008000.bin 0x08000000
-        ! check klipper-0x08000000.bin 0x08008000
-        ! check klipper.bin 0x08000000
+        refused klipper-katapult-0x08008000.bin 0x08000000
+        refused klipper-0x08000000.bin 0x08008000
+        refused klipper.bin 0x08000000
 
     - name: H503 (no bootloader, puppy)
       run: |
@@ -84,6 +87,17 @@ jobs:
         coreone/h5/build-h5.sh boot
         git status --porcelain
         test -z "$(git status --porcelain)"
+
+    # (with what the build says of an image, and by the image alone)
+    - name: The H503 image with its vectors at 0x08002000 is refused at 0x08000000
+      run: |
+        check() { python3 coreone/swd-image-check.py h503 "coreone/h5/$1" 0x08000000 0; }
+        refused() { if check "$@"; then echo "ERROR: $* was accepted"; exit 1; fi; }
+        check klipper-h503-noboot.bin
+        refused klipper-h503-puppy.bin
+        rm coreone/h5/*.layout
+        check klipper-h503-noboot.bin
+        refused klipper-h503-puppy.bin
 
   # The suites of the simulated machine take 100 minutes one after the
   # other: three jobs side by side, about 35 minutes each

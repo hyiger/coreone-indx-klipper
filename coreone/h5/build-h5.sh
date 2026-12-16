@@ -62,6 +62,11 @@ make olddefconfig >/dev/null
 make -j"$(nproc)"
 echo "=== size ==="; arm-none-eabi-size out/klipper.elf
 BASE="$(arm-none-eabi-objdump -h out/klipper.elf | awk '/\.text/{print $4; exit}')"
+# For swd-flash.sh (swd-image-check.py), as build.sh does it for the F427:
+# where this image was linked, and which image that is said of
+write_layout() {
+    printf 'vectors=0x%s sha256=%s\n' "$BASE" "$(sha256sum "$1" | cut -d' ' -f1)" > "$1.layout"
+}
 if [ "$VARIANT" = boot ]; then
     echo "built STM32H503 (puppy): .vector_table base = 0x$BASE (expect 08002000)"
     # Post-link pad: the Prusa-Bootloader-Puppy fingerprints a FIXED 122,880 B range
@@ -104,6 +109,7 @@ PYEOF
     # Copy to a stable path under the overlay (out/ gets wiped by the next build).
     STABLE="$HERE/klipper-h503-puppy.bin"
     cp "$PUPPY_BIN" "$STABLE"
+    write_layout "$STABLE"
     echo "puppy binary: $STABLE"
     echo "  -> hand this path to the Buddy build: -DXBUDDY_EXTENSION_BINARY_PATH=$STABLE"
 else
@@ -126,6 +132,7 @@ PYEOF
     # Copy to a stable path under the overlay (out/ gets wiped by the next build).
     STABLE="$HERE/klipper-h503-noboot.bin"
     cp "$NOBOOT_BIN" "$STABLE"
+    write_layout "$STABLE"
     echo "noboot binary: $STABLE"
     echo "NOT yet flashed — SWD to the H503 (J9/TP2-4) + RDP check + backup first."
 fi
