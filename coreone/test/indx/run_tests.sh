@@ -106,6 +106,9 @@ echo "=== auto retract heat wait unit test"
 echo "=== chamber protection unit test"
 "$PYTHON" "$TEST_DIR/chamber_protection_test.py"
 
+echo "=== refused pressure advance pattern unit test"
+"$PYTHON" "$TEST_DIR/pa_refused_test.py"
+
 echo "=== chamber filtration unit test"
 "$PYTHON" "$TEST_DIR/chamber_filtration_test.py"
 

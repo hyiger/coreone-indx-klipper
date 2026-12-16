@@ -70,6 +70,7 @@ WEAK_FORCE = "force does not follow the flow"
 INCONSISTENT_FORCE = "inconsistent force"
 NOISY = "measurements disagree"
 OUT_OF_RANGE = "out of range"
+NOT_ALLOWED = "more filament than the extruder is allowed"
 
 STEP_RESPONSE_ERRORS = {
     pa_estimator.INCOMPLETE:
@@ -97,6 +98,11 @@ class CalibrationFailure(Exception):
         Exception.__init__(self, failure)
         self.failure = failure
         self.detail = detail or failure
+
+# ... because of the printer's configuration: who asks for a calibration
+# right away gets that as an error
+class ConfigurationFailure(CalibrationFailure):
+    pass
 
 # What to calibrate the pressure advance for
 class Request:
@@ -390,13 +396,12 @@ class IndxPressureAdvance:
                      pattern.slow_length / self.wiggle])
         if ratio > max_ratio:
             area = extruder.filament_area
-            raise self.printer.command_error(
-                "%s: the pattern extrudes %.1fmm^2 of filament for a"
-                " millimeter of the head, and the extruder is allowed"
-                " %.1fmm^2. Set max_extrude_cross_section of the extruder"
-                " to %.0f or more."
-                % (self.name, ratio * area, max_ratio * area,
-                   math.ceil(ratio * area)))
+            raise ConfigurationFailure(
+                NOT_ALLOWED,
+                "the pattern extrudes %.1fmm^2 of filament for a millimeter"
+                " of the head, and the extruder is allowed %.1fmm^2. Set"
+                " max_extrude_cross_section of the extruder to %.0f or more."
+                % (ratio * area, max_ratio * area, math.ceil(ratio * area)))
     # Calibrate the pressure advance of the tool in the head, with its
     # nozzle at the purge position of the cleaner
     def _calibrate(self, tool, request):
@@ -496,8 +501,9 @@ class IndxPressureAdvance:
             failure, detail = SEARCH_ERRORS[e.reason]
             raise CalibrationFailure(failure, detail)
     # ... and keep what came out.  Returns the pressure advance, or
-    # None after a failure (which is told, and is not an error).
-    def _calibrate_and_store(self, tool, request):
+    # None after a failure (which is told, and is not an error - unless
+    # it is the configuration, and no print that asks).
+    def _calibrate_and_store(self, tool, request, in_print=False):
         if self.running:
             raise self.printer.command_error(
                 "%s: a calibration is running" % (self.name,))
@@ -509,6 +515,9 @@ class IndxPressureAdvance:
             self.failures[tool] = e.failure
             if self.last is not None:
                 self.last['failure'] = e.failure
+            if isinstance(e, ConfigurationFailure) and not in_print:
+                raise self.printer.command_error(
+                    "%s: %s" % (self.name, e.detail))
             self.gcode.respond_info(
                 "Pressure advance of tool %d was not calibrated: %s"
                 % (tool, e.detail))
@@ -534,7 +543,7 @@ class IndxPressureAdvance:
             return
         # A failure is not worth stopping a print for: it goes on with
         # the pressure advance of the slicer
-        self._calibrate_and_store(tool, request)
+        self._calibrate_and_store(tool, request, in_print=True)
     # Calibrate the pressure advance of the tool in the head right
     # away.  Takes the nozzle to the cleaner and leaves it outside,
     # purged and cleaned.

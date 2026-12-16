@@ -261,12 +261,13 @@ def test_override():
     m.run(2)
     check(m.fan.speed == 0.4, "M147 with PLA: %s" % (m.fan.speed,))
     m.command('M148')
-    m.run(602)
+    m.run(2)
     check(m.fan.speed == 0. and m.rule.get_status(0.)['override'] == "off",
           "M148: %s" % (m.fan.speed,))
     m.stats.state = "complete"
     m.run(2)
-    check(m.rule.override is None, "M148 after its print")
+    check(m.rule.override is None and m.fan.speed == 0.,
+          "M148 after its print")
     # One of a print that starts and ends between two checks
     m.start_print()
     m.command('M147')
@@ -299,6 +300,53 @@ def test_override():
     check(m.rule.override is False and m.fan.speed == 0.,
           "M148 at the start of the next print: %s, %s"
           % (m.rule.override, m.fan.speed))
+
+# M148 in a print that is filtered, with the ten minutes after a print
+# as they are: off at once, unless they are those of the print before
+def test_override_after():
+    m = Machine()
+    m.filaments.tool = 1
+    m.nozzle(260.)
+    m.start_print()
+    m.run(100)
+    m.command('M148')
+    m.run(2)
+    check(m.fan.speed == 0. and m.rule.rule.state == "off",
+          "M148 in a print of ASA: %s" % (m.fan.speed,))
+    m.stats.state = "complete"
+    m.nozzle(30.)
+    m.run(2)
+    check(m.fan.speed == 0., "after that print: %s" % (m.fan.speed,))
+    # A print of ASA, two minutes, and the next one with M148 after it
+    # was filtered for a minute: what is left of the ten minutes
+    m.nozzle(260.)
+    m.start_print()
+    m.run(100)
+    m.stats.state = "complete"
+    m.nozzle(30.)
+    m.run(120)
+    m.nozzle(260.)
+    m.start_print()
+    m.run(60)
+    m.command('M148')
+    m.run(415)
+    check(m.fan.speed == 0.4 and m.rule.rule.state == "after",
+          "what is left after the print before: %s" % (m.fan.speed,))
+    m.run(10)
+    check(m.fan.speed == 0., "ten minutes after the print before: %s"
+          % (m.fan.speed,))
+    # A nozzle that was hot before the print: that is not this print's
+    m = Machine()
+    m.filaments.tool = 1
+    m.nozzle(260.)
+    m.run(30)
+    m.start_print()
+    m.command('M148')
+    m.run(300)
+    check(m.fan.speed == 0.4, "a load before the print: %s" % (m.fan.speed,))
+    m.run(305)
+    check(m.fan.speed == 0., "ten minutes after the load: %s"
+          % (m.fan.speed,))
 
 # The fan of a filter that also cools (chamber_cooling.py)
 def test_shared():
@@ -370,8 +418,8 @@ def test_filter():
     check(Machine(used="much").rule.used == 0., "hours that are no number")
 
 def main():
-    for test in (test_need, test_print, test_jobs, test_override, test_shared,
-                 test_filter):
+    for test in (test_need, test_print, test_jobs, test_override,
+                 test_override_after, test_shared, test_filter):
         test()
         print("ok   %s" % (test.__name__,))
     print("PASSED")

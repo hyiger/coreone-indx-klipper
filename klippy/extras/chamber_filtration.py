@@ -14,6 +14,8 @@
 #   - from then on until the print ends, also while no nozzle is hot for
 #     a moment (a tool change, a pause);
 #   - for 10 minutes after that.
+# M148 ends what this print was filtered for at once (in Prusa's
+# firmware the fan goes on for the 10 minutes).
 # Both at 40%, whether the filament is printed or only loaded.  This is
 # that.  It also counts the hours that the filter has run (Prusa rates
 # its filter for 600) and says when it is due: all the time that a fan of
@@ -78,16 +80,26 @@ class FiltrationRule:
         # The print that needed the filter, and when it was needed last
         self.job = None
         self.last_need = None
+        # ... in which print that was (None: in none), and when it was
+        # needed last before that print
+        self.need_job = None
+        self.need_before = None
         self.state = "off"
     # job: what tells one print from another, None without a print
     def step(self, now, job, needed, override):
         if job is None or override is False:
             self.job = None
+            if job is not None and self.need_job == job:
+                # (the time after a print before this one goes on)
+                self.last_need, self.need_before = self.need_before, None
+                self.need_job = None
         elif needed:
             self.job = job
         elif self.job != job:
             self.job = None
         if needed or self.job is not None:
+            if job != self.need_job:
+                self.need_job, self.need_before = job, self.last_need
             self.last_need = now
             self.state = "filtering"
             return self.print_speed
@@ -95,7 +107,7 @@ class FiltrationRule:
             and now - self.last_need <= self.after_time):
             self.state = "after"
             return self.after_speed
-        self.last_need = None
+        self.last_need = self.need_job = self.need_before = None
         self.state = "off"
         return 0.
 
