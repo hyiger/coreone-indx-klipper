@@ -463,8 +463,10 @@ moves by the same rule (`Chamber::manage_ventilation_state`):
   works with all three, and `CHAMBER_VENT CONTROL=` changes it until the next start.
 
 `printer.indx_chamber_vent` has `state` (`open`, `closed`, `unknown`), `control` and `tool`.
-Without the section `M870` and `CHAMBER_VENT` do nothing. ⚠ Simulated only, with a lever that
-was guessed from the moves: **watch the first `M870` with a hand at the power switch**.
+Without the section `M870` and `CHAMBER_VENT` do nothing. On the first printer (2026-12-15)
+`M870 O` opened the vent all the way (11.5 s with an empty head) and `M870 C` closed it (6.5 s),
+with Prusa's places and no `lever_offset`; a print has only moved it in the simulation. **Watch
+the first `M870` with a hand at the power switch**: it is a contact beside the docks.
 
 While klippy connects, the section does what Prusa's firmware does at its start: it asks the
 board's bootloader (bus address `0x11`) to start the firmware that is on the board, waits for
@@ -1088,7 +1090,7 @@ On the first printer (2026-12-13, bed down, X and Y only):
   (most closely 3 mm behind the purge position), nothing within 1.1 mm to the right, and the
   wall 3.45 mm to the left in front of it. A guarded move back along the wall, 1 mm off it -
   the way of the home as it was then - ran into that part. The head going back to where the
-  step began has run in the simulation only.
+  step began has run in the simulation only, as has the rest before a touch is made again.
 - **The feeling, with an empty head**: six homes, from where the last print had left the head,
   the middle of the bed, the left edge, the front, the back right and X260 Y163. Each stalled
   where the frame is (to half a millimetre; none early over up to 201 mm), and each home that
@@ -1212,7 +1214,13 @@ gcode:
     {% elif printer.toolhead.position.z < 3 %}
     G1 Z3 F600
     {% endif %}
+    {% set pos = printer.toolhead.position %}
+    {% set xy_stay = 'Z' in params and 'X' not in params and 'Y' not in params
+                     and 'x' in printer.toolhead.homed_axes and 'y' in printer.toolhead.homed_axes
+                     and pos.y > -1 and (pos.x < 240 or pos.y < 30) %}
+    {% if not xy_stay %}
     COREXY_HOME
+    {% endif %}
     {% if z_asked %}
     {% if printer.indx_toolchanger.tool < 0 and printer.indx_head.nozzle_present != 'present' %}
     {% if not z_homed %}
@@ -1222,6 +1230,9 @@ gcode:
     SET_KINEMATIC_POSITION Z=3 SET_HOMED=z
     {% endif %}
     G1 X10 Y10 F12000
+    {% if xy_stay %}
+    G4 P5000
+    {% endif %}
     G28 Z
     G1 Z3 F600
     {% elif not z_homed %}
@@ -1238,6 +1249,13 @@ gcode:
   `[force_move]` with `enable_force_move`.)
 - **`axes: xyz`**, so that a `G28 Z` alone goes this way as well, and not straight down from
   wherever the head is.
+- **A `G28 Z` leaves X and Y as they are if they are homed.** The start g-code of a print homes
+  X and Y, picks the first tool and homes Z. To home all three again there is a second home
+  right in front of dock 0: with `safe_start` its step to the side ended at the left stop, a
+  knock at the start of every print, and on 2026-12-15 the load cell, which drifts after a
+  pickup, ended a print there before it began. So the head goes on to where Z homes, and rests
+  for five seconds before the probe. Not from where that way is not free, in a dock or beside
+  and in the waste bin: there all is homed.
 - **An empty head picks tool 0 for the home of Z**, once X and Y are homed, as Prusa's firmware
   picks a tool before it homes Z. A print ends with its tool parked, so this is how "Home all"
   finds the printer afterwards. The made-up Z is taken back before the tool change, which then
@@ -1305,8 +1323,7 @@ to find.
 along Y, slowly, until the nozzle meets something sideways. Prusa's firmware finds the wall of
 the nozzle cleaner that way (`indx_nozzle_cleaner_calibration.cpp`); here it is the move alone,
 for what will build on it (where the cleaner is, and a home that is safe wherever the head
-starts). **Host-side, no reflash. On the first printer one touch was made by hand before this
-was written; the command itself is simulated only.**
+starts). **Host-side, no reflash. In use on the first printer since 2026-12-12.**
 
 ```ini
 [load_cell_touch]
@@ -1316,6 +1333,9 @@ was written; the command itself is simulated only.**
 #retreat_speed: 10
 #accel: 500             # mm/s^2 at most during a touch
 #settle_time: 0.5       # seconds at rest before the load cell is zeroed
+#retries: 3             # times that a touch is made again that triggered before the head
+                        # had moved (the load cell was not at rest), and
+#retry_rest: 4          # seconds at rest before that
 #samples: 5             # touches of a measurement
 #max_spread: 0.4        # mm that they may be apart (the lowest and the highest left out)
 #force_limit: 500       # grams from the zero of a touch that end it whatever the trigger
@@ -1344,8 +1364,11 @@ What to know:
   (`TriggerAnalogEndstop` in `trigger_analog.py`). The probe of the bed keeps its own, with the
   motors of Z: a homing move wants every motor of its endstop to have moved.
 - It needs X and Y homed and a nozzle in the head, and it is not a home: what is met is not
-  taken for anything. A touch that ends before the head has moved is an error ("Probe triggered
-  prior to movement") - the head was not at rest, or `trigger_force` is too low.
+  taken for anything. A touch that ends before the head has moved is not a contact: the load
+  cell was not at rest (it drifts after a nozzle was picked, on the first printer by 200 g in
+  the first seconds; on 2026-12-15 that ended a home there, and with it the print). It is made
+  again after `retry_rest` seconds, `retries` times, and then it is an error ("Probe triggered
+  prior to movement") - the load cell does not come to rest, or `trigger_force` is too low.
 - Where the nozzle meets a wall is its centre, half its width short of the face. Touching a
   wall from both sides gives the middle of the wall whatever that width is, and the width
   with it (Prusa's trick for the cleaner).
@@ -1523,7 +1546,8 @@ tool `has_filament`, `no_filament`, `not_calibrated`, `uninitialized`, `disconne
   and taken out. Here one command takes what is there for filament (or for none).
 - A runout in the firmware starts its filament change (`M600`: unload, ask, load, purge). Here
   the print is paused, and what happens then is the `PAUSE` and `RESUME` of the printer
-  configuration.
+  configuration - or, with `runout_gcode: M600` and [coreone/macros](../macros/README.md), that
+  filament change.
 - The sensor is where the filament enters the printer. The print stops (or joins) when the end
   of the filament passes it; what is still in the tube to the nozzle is not printed.
 - Not ported: the check for filament before a print starts, autoload, the remapping of sensors

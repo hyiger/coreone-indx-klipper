@@ -15,8 +15,9 @@
 #   --suites   as --sim, but only the named suites of it (a list with
 #              commas: head, extension, toolchanger, homing, tool_offset,
 #              touch, stock_sensor, bed, filament, auto_retract, print,
-#              filament_sensor), so that they can run side by side on
-#              several machines. Each takes 2 to 35 minutes.
+#              filament_sensor, macro_filament, macros), so that they can
+#              run side by side on several machines. Each takes 2 to 35
+#              minutes.
 #   --sim      test the screen (status screen and menu), build a
 #              Linux-process micro-controller and run klippy and that
 #              micro-controller against a simulated head, against a
@@ -59,6 +60,7 @@ done
 # The suites of --sim, in the order in which they run
 ALL_SUITES="head extension toolchanger homing tool_offset touch stock_sensor"
 ALL_SUITES="$ALL_SUITES bed filament auto_retract print filament_sensor"
+ALL_SUITES="$ALL_SUITES macro_filament macros"
 for NAME in $(echo "$SUITES" | tr ',' ' '); do
     case " $ALL_SUITES " in
         *" $NAME "*) ;;
@@ -111,6 +113,7 @@ echo "=== SWD image check unit test"
 
 echo "=== safe start of a home unit test"
 "$PYTHON" "$TEST_DIR/safe_start_test.py"
+"$PYTHON" "$TEST_DIR/touch_rest_test.py"
 
 echo "=== chamber protection unit test"
 "$PYTHON" "$TEST_DIR/chamber_protection_test.py"
@@ -426,6 +429,37 @@ CFG
         echo "=== simulated machine with the filament sensors of the tools"
         LOG_DIR="$(mktemp -d -t indx_fsensor_logs.XXXXXX)"
         "$PYTHON" "$TEST_DIR/run_filament_sensor_test.py" \
+            --mcu "$SIM_DIR/out/klipper.elf" --gpio-sim "$SIM_DIR/gpio_sim.so" \
+            --python "$PYTHON" --workdir "$LOG_DIR"
+        rm -rf "$LOG_DIR"
+    fi
+    # (the macros of coreone/macros)
+    if want macro_filament; then
+        echo "=== macros: filament, and its change in a print"
+        LOG_DIR="$(mktemp -d -t indx_macro_filament_logs.XXXXXX)"
+        "$PYTHON" "$TEST_DIR/run_macro_filament_test.py" \
+            --mcu "$SIM_DIR/out/klipper.elf" --gpio-sim "$SIM_DIR/gpio_sim.so" \
+            --python "$PYTHON" --workdir "$LOG_DIR"
+        rm -rf "$LOG_DIR"
+    fi
+    if want macros; then
+        echo "=== macros as a set"
+        "$PYTHON" "$TEST_DIR/macros_test.py"
+        echo "=== macros: autoload, waste bin, a print that starts later"
+        LOG_DIR="$(mktemp -d -t indx_macro_autoload_logs.XXXXXX)"
+        "$PYTHON" "$TEST_DIR/run_macro_autoload_test.py" \
+            --mcu "$SIM_DIR/out/klipper.elf" --gpio-sim "$SIM_DIR/gpio_sim.so" \
+            --python "$PYTHON" --workdir "$LOG_DIR"
+        rm -rf "$LOG_DIR"
+        echo "=== macros: a cancelled print"
+        LOG_DIR="$(mktemp -d -t indx_macro_cancel_logs.XXXXXX)"
+        "$PYTHON" "$TEST_DIR/run_macro_cancel_test.py" \
+            --mcu "$SIM_DIR/out/klipper.elf" --gpio-sim "$SIM_DIR/gpio_sim.so" \
+            --python "$PYTHON" --workdir "$LOG_DIR"
+        rm -rf "$LOG_DIR"
+        echo "=== macros: what a touchscreen moves"
+        LOG_DIR="$(mktemp -d -t indx_macro_screen_logs.XXXXXX)"
+        "$PYTHON" "$TEST_DIR/run_macro_screen_test.py" \
             --mcu "$SIM_DIR/out/klipper.elf" --gpio-sim "$SIM_DIR/gpio_sim.so" \
             --python "$PYTHON" --workdir "$LOG_DIR"
         rm -rf "$LOG_DIR"

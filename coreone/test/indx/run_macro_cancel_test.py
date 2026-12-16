@@ -1,0 +1,178 @@
+#!/usr/bin/env python3
+# Cancel a print in the simulated machine: cancel.cfg of coreone/macros
+# with Mainsail's CANCEL_PRINT, and the vent of the chamber
+#
+#   run_macro_cancel_test.py --mcu out/klipper.elf --gpio-sim gpio_sim.so
+#
+# This file may be distributed under the terms of the GNU GPLv3 license.
+import os, sys, time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import run_macro_filament_test as filament
+from run_macro_filament_test import sections, MACRO_DIR, MAINSAIL_CFG
+from run_sim_test import Session, check, wait_for
+import run_toolchanger_test
+
+MAINSAIL = ("gcode_macro CANCEL_PRINT", "gcode_macro SET_PAUSE_NEXT_LAYER",
+            "gcode_macro SET_PAUSE_AT_LAYER",
+            "gcode_macro SET_PRINT_STATS_INFO")
+PARKED = (242., 205.)
+START = 'G28 X Y\nCHAMBER_VENT PRINT="%s"\nT0 S1\nG28 Z\nG1 Z10 F600\n'
+WAIT = "G4 P200\n" * 600
+
+def build_config(cfg):
+    cfg = filament.build_config(cfg)
+    extra = sections(MAINSAIL_CFG, MAINSAIL)
+    extra += sections(os.path.join(MACRO_DIR, "cancel.cfg"))
+    for name in MAINSAIL + ("gcode_macro _BED_DOWN_AFTER_CANCEL",
+                            "delayed_gcode _VENT_AFTER_CANCEL"):
+        check("[%s]" % (name,) in extra, "%s is missing" % (name,))
+    old = 'variable_user_cancel_macro: ""'
+    check(cfg.count(old) == 1, "client.cfg changed")
+    return cfg.replace(old, filament.USER_CANCEL) + "\n" + extra
+
+class CancelSession(Session):
+    def read_config(self):
+        return build_config(Session.read_config(self))
+
+class Tests(filament.Tests):
+    def __init__(self, args, workdir):
+        orig, filament.M600Session = filament.M600Session, CancelSession
+        filament.Tests.__init__(self, args, workdir)
+        filament.M600Session = orig
+    def vent(self):
+        return self.session.api.query("indx_chamber_vent")['state']
+    def test_startup(self):
+        filament.Tests.test_startup(self)
+        self.machine.set_vent("closed")
+        self.take_events()
+    def start(self, name, text):
+        with open(os.path.join(self.gcode_dir, name), "w") as f:
+            f.write(text)
+        self.pos = self.session.api.output_pos()
+        self.take_events()
+        self.session.api.gcode_ok("SDCARD_PRINT_FILE FILENAME=%s" % (name,),
+                                  30.)
+    def idle(self):
+        # (what is queued behind g-code that runs comes after it)
+        self.session.api.gcode_ok("M400", 120.)
+    def seen(self):
+        return [e for e in self.take_events() if e != "lock tight"]
+    def output(self):
+        return self.session.api.output_since(self.pos)
+    def cancel(self, what):
+        self.session.api.gcode_ok("CANCEL_PRINT", 120.)
+        check(self.print_state() == "cancelled", "%s: the print is '%s'"
+              % (what, self.print_state()))
+        check(self.session.api.query("virtual_sdcard")['file_path'] is None,
+              "%s: the file is still loaded" % (what,))
+        time.sleep(2.)
+        self.idle()
+        out = self.output()
+        check("!!" not in out and "Unknown command" not in out,
+              "%s: %s" % (what, out[-1500:]))
+        check(self.sim.target == 0, "%s: the nozzle is heated" % (what,))
+        self.check_clean()
+    def closed(self, what, bed=100.):
+        events = self.seen()
+        check(events[-4:] == ["parked in 0", "picked 3", "vent closed",
+                              "parked in 3"], "%s: %s" % (what, events))
+        check(self.vent() == "closed" and self.changer()['tool'] == -1,
+              "%s: vent %s, tool %s" % (what, self.vent(),
+                                        self.changer()['tool']))
+        self.check_head_at(PARKED, what, 0.3)
+        z = self.session.api.query("gcode_move")['gcode_position'][2]
+        check(abs(z - bed) < 0.1, "%s: the bed is at %.2f" % (what, z))
+    # A print over the bed, and one that is paused
+    def test_cancel(self):
+        for paused in (False, True):
+            what = "cancelled while %s" % ("paused" if paused else "printing",)
+            self.start("pla.gcode", START % ("PLA",)
+                       + "M104 S200\nG1 X120 Y100 F9000\n" + WAIT)
+            wait_for(lambda: self.changer()['tool'] == 0
+                     and self.vent() == "open"
+                     and abs(self.machine.position()[1] - 100.) < 0.2
+                     and abs(self.machine.position()[0] - 120.) < 0.2,
+                     180., "the print to get to its place")
+            if paused:
+                self.session.api.gcode_ok("PAUSE", 60.)
+            self.cancel(what)
+            self.closed(what)
+    # A nozzle that purges in the waste bin, with relative moves
+    def test_cancel_in_bin(self):
+        self.start("bin.gcode", START % ("PLA",) + "G12 S90\nG91\n" + WAIT)
+        wait_for(lambda: self.machine.position()[0] > 255.
+                 and self.machine.position()[1] > 120., 180.,
+                 "the nozzle to be in the waste bin")
+        time.sleep(1.)
+        self.cancel("cancelled in the waste bin")
+        self.closed("cancelled in the waste bin")
+    # With the vent closed no tool is changed: as before
+    def test_cancel_closed(self):
+        self.start("asa.gcode", START % ("ASA",) + "G1 X120 Y100 F9000\n"
+                   + WAIT)
+        wait_for(lambda: self.changer()['tool'] == 0
+                 and abs(self.machine.position()[1] - 100.) < 0.2, 180.,
+                 "the print to get to its place")
+        self.seen()
+        self.cancel("cancelled with a closed vent")
+        check(self.seen() == [] and self.changer()['tool'] == 0,
+              "a tool change with a closed vent")
+        self.session.api.gcode_ok("P0", 60.)
+        self.seen()
+    # An error in the print, and a tool change that failed
+    def test_error(self):
+        machine = self.machine
+        self.start("error.gcode", START % ("PLA",) + "G4 P500\nG1 X999\n"
+                   + WAIT)
+        wait_for(lambda: self.print_state() not in ("printing", "standby"),
+                 180., "the print to stop")
+        time.sleep(3.)
+        self.idle()
+        out = self.output()
+        check("stays open: the print stopped with an error" in out
+              and self.vent() == "open" and self.changer()['tool'] == 0,
+              "after an error: vent %s, %s" % (self.vent(), out[-1500:]))
+        check(self.seen() == ["picked 3", "vent open", "parked in 3",
+                              "picked 0"], "tool changes after an error")
+        self.check_clean()
+        # (and the next cancel is a cancel again)
+        failed = self.session.api.query("gcode_macro _AFTER_CANCEL")['failed']
+        check(not failed, "the error is remembered")
+        self.start("again.gcode", "G4 P200\n" * 600)
+        wait_for(lambda: self.print_state() == "printing", 10., "the print")
+        time.sleep(0.5)
+        self.cancel("cancelled after a print that failed")
+        # (the bed was at 100 from the first one: 50 further down)
+        self.closed("cancelled after a print that failed", 150.)
+        # A print that has the vent open and a pick that fails twice
+        self.start("pick.gcode", START % ("PLA",) + "P0\nG4 P3000\nT1\n"
+                   + WAIT)
+        wait_for(lambda: self.changer()['tool'] == -1 and "parked in 0"
+                 in self.events_so_far(), 180., "tool 0 to be parked")
+        machine.fail_pickups = 10
+        wait_for(lambda: self.print_state() not in ("printing", "standby"),
+                 180., "the print to stop")
+        time.sleep(3.)
+        self.idle()
+        machine.fail_pickups = 0
+        check(self.vent() == "open" and "picked 3" not in self.seen(),
+              "a tool was picked after a pick that failed")
+        check("stays open" in self.output(), "no word of the vent: %s"
+              % (self.output()[-1500:],))
+        self.session.api.gcode_ok("M870 C", 120.)
+        check(self.vent() == "closed", "M870 C after it")
+        self.machine.take_violations()
+    def events_so_far(self):
+        with self.machine.lock:
+            events = list(self.machine.events)
+            if "parked in 0" in events:
+                self.machine.events = []
+            return events
+    def get_tests(self):
+        return [self.test_startup, self.test_cancel, self.test_cancel_in_bin,
+                self.test_cancel_closed, self.test_error]
+
+if __name__ == "__main__":
+    sys.setswitchinterval(0.0005)
+    run_toolchanger_test.main(Tests, "indx_macro_cancel_")

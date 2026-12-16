@@ -1796,8 +1796,9 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   has the vent open unless one of its filaments wants a chamber warmer than 45 °C, and it is
   closed after. `coreone/slicer`: the start g-code names the filaments of the print, the end
   g-code says that it is over; without the section both do nothing. The simulated machine has
-  a lever (`MachineSim.set_vent`), and `run_toolchanger_test.py` a `test_vent`.
-  ⚠ SIMULATED ONLY. — 2026-12-15
+  a lever (`MachineSim.set_vent`), and `run_toolchanger_test.py` a `test_vent`. Opened and
+  closed by `M870` on the first printer on 2026-12-15; from a print SIMULATED ONLY.
+  — 2026-12-15
 - **The filter of the chamber: `[chamber_filtration]`, `M147` and `M148` (host-side, no
   reflash).** New `klippy/extras/chamber_filtration.py`, the rule of Prusa's firmware
   (`src/feature/chamber_filtration`): the fan of the filter at 40 % from when a nozzle is hot
@@ -1817,6 +1818,18 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   and the print is stopped, until there is a reading again. And an output of the board is
   refused as the pin of a heater: the board keeps it on when klippy is gone. (Issues 70 and
   76.) ⚠ SIMULATED ONLY. — 2026-12-15
+- **The macros of the first printer: `coreone/macros` (configuration, no reflash).** Load,
+  unload and change of a tool's filament or of several, `M600` in a print (also after a runout
+  and for a colour change), a purge, a guided cold pull, filament that is offered to be loaded
+  when it is pushed in, the count of the waste bin, a print that starts later, what happens
+  after a cancelled print and while a paused one waits, and the moves that a touchscreen may
+  send. `[include ../../klipper/coreone/macros/indx.cfg]` after Mainsail's `mainsail.cfg`; its
+  README says what they need and which of them have run on a printer. New in them:
+  `M600 TOOL=<n>` is refused when that tool is not in the head, and `screen.cfg`. They run in
+  the simulated machine: `run_macro_filament_test.py`, `run_macro_autoload_test.py`,
+  `run_macro_cancel_test.py`, `run_macro_screen_test.py`, and `macros_test.py` for the set
+  (suites `macro_filament` and `macros` of `run_tests.sh`, two more jobs of the CI). For the
+  tests Mainsail's `mainsail.cfg` is here unchanged (GPLv3). — 2026-12-15
 - **A chamber that gets too hot: `[chamber_protection]` (host-side, no reflash).** New
   `klippy/extras/chamber_protection.py`, the protective part of what Prusa's firmware does
   with the chamber of a Core One (`fan_cooling.hpp`, `overheating_alarm.cpp`): from 60 °C
@@ -1931,6 +1944,16 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   the buttons and the gaps between the rows (`NOZZLE_STATUS_ROWS` in `ili9488_ui.py`);
   without the section nothing changes. `screen_ui_test.py`, `test_nozzles`. INDX.md also
   says what of `[indx_nozzles]` has run on that printer. — 2026-12-14
+- **A touch waits for a load cell that is not at rest (host-side, no reflash).** The load cell
+  drifts after a nozzle was picked. A touch that triggered before the head had moved was an
+  error, and the step to the side of a safe home is a touch: on the first printer (2026-12-15)
+  a print ended that way before it began. Such a touch is made again after a rest
+  (`[load_cell_touch]`: `retries` 3, `retry_rest` 4 s). One that the limit of the force ended
+  before the head had moved counted as a contact, and the home went on without its step: that
+  is the same case now. And the `[homing_override]` of INDX.md leaves X and Y as they are for a
+  `G28 Z` when they are homed: the second home in front of dock 0 knocked on the left stop at
+  the start of every print (four prints on that printer since, none did). New
+  `touch_rest_test.py`. The rest SIMULATED ONLY. — 2026-12-15
 - **Two ways into the wall of the waste bin (host-side, no reflash).** `COREXY_HOME
   SAFE_START=1` and `safe_start: True` homed without their step to the side, and without a
   word, where there is no `[load_cell_touch]` (or `safe_start_touch` is 0): the command moves

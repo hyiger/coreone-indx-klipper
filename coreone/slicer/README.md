@@ -45,9 +45,9 @@ print has and the g-code of a layer change which one is printed
 its `SET_PAUSE_AT_LAYER LAYER=<n>` and `SET_PAUSE_NEXT_LAYER` (mainsail.cfg) pause the print
 there - before the first move of that layer. PrusaSlicer's "Add pause print" at a layer
 writes `PAUSE`, and its "Add colour change" writes `M600`. In this port `M600` is a pause as
-well. A printer whose configuration has a macro of that name gets what the macro does: on the
-first printer it unloads the tool that prints at the waste bin, asks for the new filament,
-loads, purges and goes on. There is nothing that pauses at a height: a layer is what the
+well. A printer whose configuration has a macro of that name gets what the macro does: the one
+of [coreone/macros](../macros/README.md) unloads the tool that prints at the waste bin, asks for
+the new filament, loads, purges and goes on. There is nothing that pauses at a height: a layer is what the
 print status knows.
 
 ## A print that shows the tool offsets
@@ -109,24 +109,9 @@ They are Prusa's, step for step, with these differences:
   the last tool and the mesh are added to where the g-code says, and a move past the end of an
   axis is an error.
 - **A print that is cancelled** does not get to its end g-code. With Mainsail's macros
-  (`mainsail.cfg`) the bed can go down then as well: its `CANCEL_PRINT` runs the macro that
-  `variable_user_cancel_macro` of `[gcode_macro _CLIENT_VARIABLE]` names, for example
-
-  ```ini
-  [gcode_macro _BED_DOWN_AFTER_CANCEL]
-  gcode:
-      {% if 'z' in printer.toolhead.homed_axes %}
-      {% set z = [[printer.gcode_move.gcode_position.z + 50, 100]|max, printer.toolhead.axis_maximum.z - 1]|min %}
-      {% if z > printer.gcode_move.gcode_position.z %}
-      G90
-      G1 Z{z} F300
-      {% endif %}
-      {% endif %}
-  ```
-
-  The same `_CLIENT_VARIABLE` should set a place for `PAUSE` to park at (`use_custom_pos`,
-  `custom_park_x`, `custom_park_y`): Mainsail's default, 5 mm from the ends of X and Y, is
-  behind the waste bin on this printer.
+  (`mainsail.cfg`) and the ones of [coreone/macros](../macros/README.md) the bed goes down then as
+  well and the vent of the chamber is closed, and a pause parks over the back of the bed:
+  Mainsail's default, 5 mm from the ends of X and Y, is behind the waste bin on this printer.
 - **`INDX_RETRACT_FOR_PROBING` before the mesh and `INDX_AUTO_RETRACT` at the end**: Prusa's
   firmware empties a nozzle before it probes and pulls the filament back after a print by
   itself; here the g-code asks `[indx_auto_retract]` for it.

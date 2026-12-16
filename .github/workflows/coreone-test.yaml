@@ -99,8 +99,8 @@ jobs:
         check klipper-h503-noboot.bin
         refused klipper-h503-puppy.bin
 
-  # The suites of the simulated machine take 100 minutes one after the
-  # other: three jobs side by side, about 35 minutes each
+  # The suites of the simulated machine take 150 minutes one after the
+  # other: five jobs side by side, about 35 minutes each at most
   sim:
     name: simulated machine (${{ matrix.name }})
     runs-on: ubuntu-22.04
@@ -115,6 +115,10 @@ jobs:
           suites: toolchanger,bed,filament,auto_retract
         - name: head, homing, sensors, print
           suites: head,extension,homing,touch,stock_sensor,print,filament_sensor
+        - name: macros for filament
+          suites: macro_filament
+        - name: other macros
+          suites: macros
     steps:
     - uses: actions/checkout@v5
 
