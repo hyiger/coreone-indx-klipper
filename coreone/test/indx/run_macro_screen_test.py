@@ -5,7 +5,7 @@
 #   run_macro_screen_test.py --mcu out/klipper.elf --gpio-sim gpio_sim.so
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import os, sys, time
+import os, re, sys, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import run_macro_cancel_test as cancel
@@ -15,11 +15,15 @@ import run_toolchanger_test
 
 MIDDLE = (125., 105.)
 NAMES = ("_SCREEN_CHECK", "SCREEN_HOME", "_SCREEN_ASIDE", "_SCREEN_HOME_XY",
-         "SCREEN_PICK", "SCREEN_PARK", "SCREEN_MOVE", "_SCREEN_MOVE_BY")
+         "SCREEN_PICK", "SCREEN_PARK", "SCREEN_MOVE", "_SCREEN_MOVE_BY",
+         "SCREEN_FEED", "_SCREEN_FEED_RUN", "INDX_RELEASE_NOZZLE",
+         "_RELEASE_NOZZLE_ASK", "_RELEASE_NOZZLE_RUN")
 START = 'G28 X Y\nT0 S1\nG28 Z\nG1 Z10 F600\nG1 X120 Y100 F9000\n'
 # Every one of them, as the screen sends it
 ALL = ("SCREEN_HOME", "SCREEN_HOME AXES=XY", "SCREEN_PICK TOOL=1",
-       "SCREEN_PARK", "SCREEN_MOVE X=1", "SCREEN_MOVE Z=1")
+       "SCREEN_PARK", "SCREEN_MOVE X=1", "SCREEN_MOVE Z=1",
+       "SCREEN_FEED TOOL=0 LENGTH=1", "INDX_RELEASE_NOZZLE",
+       "_RELEASE_NOZZLE_RUN DOCK=0")
 
 def build_config(cfg):
     extra = sections(os.path.join(MACRO_DIR, "screen.cfg"))
@@ -165,6 +169,87 @@ class Tests(cancel.Tests):
         self.ok("SET_GCODE_VARIABLE MACRO=COLD_PULL VARIABLE=step"
                 " VALUE='\"none\"'")
         self.check_clean()
+    # A little filament by hand: here into the waste bin
+    def test_feed(self):
+        api, machine = self.session.api, self.machine
+        self.ok("SCREEN_PARK")
+        self.seen()
+        self.refused(["SCREEN_FEED TOOL=0 LENGTH=5"], "no tool in the head",
+                     "a feed without a tool")
+        self.ok("SCREEN_PICK TOOL=0")
+        self.in_bin()
+        self.ok("G750 X0 Y87 F100")
+        self.seen()
+        self.refused(["SCREEN_FEED TOOL=0 LENGTH=5"], "heat it first",
+                     "a cold feed")
+        self.ok("M109 S215")
+        self.refused(["SCREEN_FEED TOOL=1 LENGTH=5"], "not in the head",
+                     "a feed of another tool")
+        self.refused(["SCREEN_FEED TOOL=0" + a for a in
+                      ("", " LENGTH=0", " LENGTH=11", " LENGTH=-10.5",
+                       " LENGTH=A")], "10 mm at the most", "a length")
+        # (what the printer has pulled back by itself comes forth first)
+        self.ok("SCREEN_FEED TOOL=0 LENGTH=10")
+        fill = machine.bin_fill
+        self.ok("G91")
+        start = time.monotonic()
+        self.ok("SCREEN_FEED TOOL=0 LENGTH=6")
+        took = time.monotonic() - start
+        move = api.query("gcode_move")
+        check(abs(machine.bin_fill - fill - 6.) < 0.1 and 1.8 < took < 6.
+              and not move['absolute_coordinates'],
+              "a feed of 6mm: %.2fmm in %.1fs, %s"
+              % (machine.bin_fill - fill, took, move))
+        self.ok("G90")
+        back = machine.get_filament(0).retracted
+        self.ok("SCREEN_FEED TOOL=0 LENGTH=-4")
+        check(abs(machine.get_filament(0).retracted - back - 4.) < 0.1
+              and api.query("gcode_move")['absolute_coordinates'],
+              "4mm back: %.2fmm" % (machine.get_filament(0).retracted - back,))
+        self.ok("SCREEN_FEED TOOL=0 LENGTH=4")
+        self.ok("M104 S0")
+        self.ok("SCREEN_HOME")
+        self.seen()
+        self.check_clean()
+    # A nozzle that the head is to let go of: one that is known, and one
+    # that is not
+    def test_release(self):
+        machine = self.machine
+        def prompt():
+            pos = self.session.api.output_pos()
+            self.ok("INDX_RELEASE_NOZZLE")
+            out = self.session.api.output_since(pos)
+            check("action:prompt_show" in out, "no prompt: %s" % (out,))
+            return [int(d) for d in
+                    re.findall(r"\|_RELEASE_NOZZLE_RUN DOCK=(\d+)\|", out)]
+        self.ok("SCREEN_PICK TOOL=1")
+        self.in_bin()
+        self.seen()
+        check(prompt() == [1], "the dock of a tool that is known")
+        self.ok("_RELEASE_NOZZLE_RUN DOCK=1")
+        check(self.seen() == ["parked in 1"] and self.tool() == -1,
+              "tool 1 was not released")
+        self.check_clean()
+        self.refused(["INDX_RELEASE_NOZZLE"], "no nozzle in the head",
+                     "a release without a nozzle")
+        self.ok("SCREEN_PICK TOOL=1")
+        self.seen()
+        status = self.restart_klippy({'tool': None, 'changing': True})
+        check(status['state'] == "unknown_nozzle", "state %s" % (status,))
+        docks = [i for i, d in enumerate(status['docks']) if d]
+        check(prompt() == docks and 0 in docks and 1 in docks,
+              "the docks to choose from: %s" % (docks,))
+        # The wrong one: there is a nozzle in it, and the head stops
+        self.gcode_error("_RELEASE_NOZZLE_RUN DOCK=0", "Dock 0 is not free",
+                         120.)
+        check(machine.head_nozzle == 1, "the nozzle after the wrong dock")
+        self.check_clean()
+        self.take_events()
+        self.ok("_RELEASE_NOZZLE_RUN DOCK=1")
+        check(self.seen() == ["parked in 1"] and machine.head_nozzle is None
+              and self.changer()['state'] == "ready",
+              "the nozzle was not released: %s" % (self.changer(),))
+        self.check_clean()
     def test_print(self):
         self.start("screen.gcode", START + cancel.WAIT)
         wait_for(lambda: self.tool() == 0 and "xyz" == self.homed()
@@ -203,7 +288,8 @@ class Tests(cancel.Tests):
         self.check_clean()
     def get_tests(self):
         return [self.test_startup, self.test_home, self.test_move,
-                self.test_bin, self.test_load, self.test_print]
+                self.test_bin, self.test_load, self.test_feed,
+                self.test_print, self.test_release]
 
 if __name__ == "__main__":
     sys.setswitchinterval(0.0005)

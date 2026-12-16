@@ -296,6 +296,42 @@ class Tests(run_filament_sensor_test.Tests):
         self.check_clean()
         print("     %d offers of autoload; a delayed print started after %.1fs"
               % (self.offers, delay))
+    # Another print while one waits: what it made may be on the plate
+    def test_plate(self):
+        api = self.session.api
+        pa = lambda: api.query("gcode_macro PRINT_AFTER")
+        name = "other.gcode"
+        with open(os.path.join(self.gcode_dir, name), "w") as f:
+            f.write("G4 P500\n" * 24)
+        ask = "action:prompt_begin Is the plate clear?"
+        self.gcode_error("_PRINT_AFTER_CLEAR", "No delayed print waits")
+        for answer in ("PRINT_AFTER CANCEL=1", "_PRINT_AFTER_CLEAR"):
+            pos = api.output_pos()
+            api.gcode_ok("PRINT_AFTER FILE=%s SECONDS=25" % (PRINT_FILE,))
+            api.gcode_ok("SDCARD_PRINT_FILE FILENAME=%s" % (name,), 30.)
+            wait_for(lambda: self.print_state() == "complete"
+                     and pa()['ran'], 30., "the other print to end")
+            wait_for(lambda: ask in api.output_since(pos), 30.,
+                     "the question for the plate")
+            time.sleep(3.)
+            check(self.print_state() != "printing" and pa()['asking']
+                  and pa()['file'] == PRINT_FILE
+                  and api.output_since(pos).count(ask) == 1,
+                  "a delayed print after another one: '%s', %s"
+                  % (self.print_state(), pa()))
+            api.gcode_ok(answer, 30.)
+            time.sleep(2.)
+            started = answer == "_PRINT_AFTER_CLEAR"
+            check((self.print_state() == "printing") == started
+                  and not pa()['asking'] and not pa()['file'],
+                  "%s: '%s', %s" % (answer, self.print_state(), pa()))
+            out = api.output_since(pos)
+            check("!!" not in out and "Unknown command" not in out
+                  and "action:prompt_end" in out.split(ask)[1],
+                  "%s: %s" % (answer, out[-1200:]))
+        wait_for(lambda: self.print_state() == "complete", PRINT_TIME + 30.,
+                 "the delayed print to end")
+        self.check_clean()
     # A filament that runs out in a print: the change of the print starts
     # by itself (runout_gcode: M600), and the print goes on after it
     def test_runout(self):
@@ -402,7 +438,8 @@ class Tests(run_filament_sensor_test.Tests):
               % (took, had, self.loaded()[0]))
     def get_tests(self):
         return [self.test_startup, self.test_calibrate, self.test_autoload,
-                self.test_wastebin, self.test_print_after, self.test_runout]
+                self.test_wastebin, self.test_print_after, self.test_plate,
+                self.test_runout]
 
 if __name__ == "__main__":
     sys.setswitchinterval(0.0005)
