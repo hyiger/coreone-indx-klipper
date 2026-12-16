@@ -18,6 +18,7 @@ coreone/test/indx/run_tests.sh --sim --emu --prusa ~/src/Prusa-Firmware-Buddy
 | `telemetry_test.py` | Unit test of the collector `coreone/telemetry/klipper_telemetry.py`: the line protocol, what of a status becomes a field, tool changes as events, the framing for Prusa's metric handler (with `--prusa DIR` compared with the strings in the handler's source), HTTP writes to a server that is away for a while, a Klipper that restarts |
 | `checker_model_test.py` | The models of `coreone/slicer/make_multicolor_3mf.py --checker`: how much of a model is in each cell, and tools that would have empty ones only |
 | `safe_start_test.py` | Unit test of what a safe start of a home needs (`klippy/extras/corexy_home_refine.py`): without it the option is refused at the start of klippy, and the command before anything moves |
+| `touch_rest_test.py` | Unit test of a touch (`klippy/extras/load_cell_touch.py`) whose load cell is not at rest: it triggers before the head has moved, and the touch is made again after a rest |
 | `chamber_protection_test.py` | Unit test of the fans of `klippy/extras/chamber_protection.py`: a command for a fan that was made before the chamber got hot and reaches the fan after, requests for fans that are held, and heaters in a critical chamber |
 | `pa_refused_test.py` | A pressure advance pattern that the extruder is not allowed to make: no result in a print, an error for a command |
 | `swd_image_check_test.py` | Which images `coreone/swd-image-check.py` lets `swd-flash.sh` write where, of both boards, with images that are made up |

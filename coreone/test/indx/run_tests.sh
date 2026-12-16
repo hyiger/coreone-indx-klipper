@@ -113,6 +113,7 @@ echo "=== SWD image check unit test"
 
 echo "=== safe start of a home unit test"
 "$PYTHON" "$TEST_DIR/safe_start_test.py"
+"$PYTHON" "$TEST_DIR/touch_rest_test.py"
 
 echo "=== chamber protection unit test"
 "$PYTHON" "$TEST_DIR/chamber_protection_test.py"

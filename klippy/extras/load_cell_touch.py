@@ -25,12 +25,18 @@
 # zero and without the filter: where the reading gets that far the head
 # stops as well, and the touch is one whose place is not exact ("slow").
 #
+# A trigger before the head has moved is no contact: the load cell was
+# not at rest (it drifts for some seconds after a nozzle was picked, by
+# 200 g on the first printer).  The touch is made again after a rest, a
+# few times.
+#
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import logging
 from . import trigger_analog
 
 AXES = ("x", "y")
 NO_TRIGGER = "No trigger on"
+NO_MOVEMENT = "prior to movement"
 # (what the trigger says when the reading leaves the range of the limit)
 FORCE_LIMIT = "RAW_RANGE"
 
@@ -55,6 +61,8 @@ class LoadCellTouch:
         self.retreat_speed = config.getfloat('retreat_speed', 10., above=0.)
         self.accel = config.getfloat('accel', 500., above=0.)
         self.settle_time = config.getfloat('settle_time', 0.5, minval=0.)
+        self.retries = config.getint('retries', 3, minval=0)
+        self.retry_rest = config.getfloat('retry_rest', 4., minval=0.)
         self.samples = config.getint('samples', 5, minval=1)
         self.max_spread = config.getfloat('max_spread', 0.4, above=0.)
         # An endstop for each axis, with the steppers that move along it
@@ -124,25 +132,37 @@ class LoadCellTouch:
         contact = None
         self.slow = False
         try:
-            # (the head at rest, then the zero of the load cell)
-            toolhead.dwell(self.settle_time)
-            try:
-                epos = self.probe.touch_move(gcmd, pos, speed,
-                                             self.endstops[axis])
-                contact = epos[idx]
-            except self.printer.command_error as e:
-                if self.printer.is_shutdown():
-                    raise
-                if FORCE_LIMIT in str(e):
-                    # The head is where the limit stopped it
-                    contact = toolhead.get_position()[idx]
-                    self.slow = True
-                    logging.info(
-                        "%s: along %s from %.3f: %.0fg without a trigger,"
-                        " stopped at %.3f", self.name, axis.upper(),
-                        start[idx], force_limit, contact)
-                elif NO_TRIGGER not in str(e):
-                    raise
+            for retries_left in range(self.retries, -1, -1):
+                # (the head at rest, then the zero of the load cell)
+                toolhead.dwell(self.settle_time)
+                try:
+                    epos = self.probe.touch_move(gcmd, pos, speed,
+                                                 self.endstops[axis])
+                    contact = epos[idx]
+                    break
+                except self.printer.command_error as e:
+                    if self.printer.is_shutdown():
+                        raise
+                    stop = toolhead.get_position()[idx]
+                    if FORCE_LIMIT in str(e) and abs(stop - start[idx]) > .001:
+                        # The head is where the limit stopped it
+                        contact = stop
+                        self.slow = True
+                        logging.info(
+                            "%s: along %s from %.3f: %.0fg without a trigger,"
+                            " stopped at %.3f", self.name, axis.upper(),
+                            start[idx], force_limit, contact)
+                        break
+                    if NO_TRIGGER in str(e):
+                        break
+                    if ((FORCE_LIMIT not in str(e)
+                         and NO_MOVEMENT not in str(e)) or not retries_left):
+                        raise
+                    # The head has not moved: the load cell was not at rest
+                    logging.info("%s: along %s from %.3f: %s - once more"
+                                 " after %.1fs", self.name, axis.upper(),
+                                 start[idx], str(e), self.retry_rest)
+                    toolhead.dwell(self.retry_rest)
             if retreat:
                 toolhead.manual_move(start[:3], self.retreat_speed)
                 toolhead.wait_moves()
