@@ -22,6 +22,8 @@
 #   #overheating_temp: 60
 #   #critical_temp: 65
 #   #recovery_temp: 55
+#   #max_reading_age: 60
+#   #critical_reading_age: 300
 #   #overheating_gcode:
 #   #critical_gcode:
 #
@@ -44,6 +46,15 @@
 # fan that is set while it is held at full power stays there, and gets
 # what it was set to last when it is released.  A sensor that has not
 # read anything yet does nothing.
+#
+# A sensor that stops reading (the extension board does not answer) says
+# nothing of the chamber, and its last temperature is not taken for the
+# one that there is: after max_reading_age seconds without a reading the
+# chamber counts as overheating, and after critical_reading_age as
+# critical - the fans hang on the same board and may not get to hear of
+# it, the heaters do not.  The next reading decides again.  (This is for
+# sensors that know when they read: that of [stock_extension].  One of a
+# micro-controller stops klippy by itself when it is gone.)
 import logging
 
 CHECK_INTERVAL = 1.
@@ -66,6 +77,10 @@ class ChamberProtection:
                                              minval=self.overheating_temp)
         self.recovery_temp = config.getfloat('recovery_temp', 55.,
                                              below=self.overheating_temp)
+        self.max_reading_age = config.getfloat('max_reading_age', 60.,
+                                               above=0.)
+        self.critical_reading_age = config.getfloat(
+            'critical_reading_age', 300., minval=self.max_reading_age)
         gcode_macro = self.printer.load_object(config, 'gcode_macro')
         self.overheating_gcode = gcode_macro.load_template(
             config, 'overheating_gcode', '')
@@ -76,6 +91,13 @@ class ChamberProtection:
         # "ok", "overheating" or "critical"
         self.state = "ok"
         self.temperature = None
+        # How old the last reading is (None: not known, or none yet), and
+        # whether the state is there for the want of one
+        self.reading_age = None
+        self.reading_lost = False
+        self.reading_limits = (self.max_reading_age,
+                               self.critical_reading_age)
+        self.last_temperature = None
         # What each fan was set to when it was taken over, or has been
         # set to since
         self.wanted = {}
@@ -98,6 +120,12 @@ class ChamberProtection:
         if self.sensor is None or not hasattr(self.sensor, 'get_temp'):
             raise self.printer.config_error(
                 "%s: there is no sensor '%s'" % (self.name, self.sensor_name))
+        # (a sensor that is asked seldom: one answer may be missed)
+        get_delta = getattr(getattr(self.sensor, 'sensor', None),
+                            'get_report_time_delta', None)
+        if get_delta is not None:
+            self.reading_limits = tuple([
+                max(limit, 2.5 * get_delta()) for limit in self.reading_limits])
         for name in self.fan_names:
             obj = self.printer.lookup_object(name, None)
             fan = getattr(obj, 'fan', None)
@@ -135,6 +163,15 @@ class ChamberProtection:
         if getattr(self.sensor, 'measured_min', 0.) > 1e6:
             return None
         return self.sensor.get_temp(eventtime)[0]
+    def _get_reading_age(self, eventtime):
+        get_read_time = getattr(getattr(self.sensor, 'sensor', None),
+                                'get_read_time', None)
+        if get_read_time is None:
+            return None
+        read_time = get_read_time()
+        if read_time is None:
+            return None
+        return max(0., eventtime - read_time)
     def _is_printing(self, eventtime):
         print_stats = self.printer.lookup_object('print_stats', None)
         if print_stats is None:
@@ -151,17 +188,38 @@ class ChamberProtection:
             logging.exception("%s: check", self.name)
         return eventtime + CHECK_INTERVAL
     def _step(self, eventtime):
-        temp = self.temperature = self._read(eventtime)
+        temp = self._read(eventtime)
+        age = self.reading_age = self._get_reading_age(eventtime)
+        lost = (temp is not None and age is not None
+                and age > self.reading_limits[0])
+        self.temperature = None if lost else temp
         if temp is None:
             return
+        self.last_temperature = temp
         was = self.state
-        if temp >= self.critical_temp:
-            self.state = "critical"
-        elif temp >= self.overheating_temp:
-            if was == "ok":
+        if lost:
+            if age > self.reading_limits[1]:
+                self.state = "critical"
+            elif was == "ok":
                 self.state = "overheating"
-        elif temp < self.recovery_temp:
-            self.state = "ok"
+        else:
+            if self.reading_lost:
+                # (what it was while there was no reading does not count)
+                self.state = "ok"
+            if temp >= self.critical_temp:
+                self.state = "critical"
+            elif temp >= self.overheating_temp:
+                if self.state == "ok":
+                    self.state = "overheating"
+            elif temp < self.recovery_temp:
+                self.state = "ok"
+        self.reading_lost = lost
+        what = "The chamber is at %.0fC" % (temp,)
+        until = "until it is below %.0fC" % (self.recovery_temp,)
+        if lost:
+            what = ("The temperature of the chamber was not read for %.0f"
+                    " seconds" % (age,))
+            until = "until it is read again"
         if self.state == "ok":
             if was != "ok":
                 self._release_fans()
@@ -170,9 +228,7 @@ class ChamberProtection:
             return
         self._hold_fans(eventtime)
         if self.state == "overheating" and was == "ok":
-            self._say("The chamber is at %.0fC: its fans run at full power"
-                      " until it is below %.0fC"
-                      % (temp, self.recovery_temp))
+            self._say("%s: its fans run at full power %s" % (what, until))
             self._run(self.overheating_gcode, False)
         elif self.state == "critical":
             entering = was != "critical"
@@ -182,17 +238,16 @@ class ChamberProtection:
             if entering or self._heaters_on(eventtime):
                 self._heaters_off()
                 if not entering and not printing:
-                    self._say("The chamber is still critical (%.0fC): a"
+                    self._say("The chamber is still critical (%s): a"
                               " heater that was set is turned off again"
-                              % (temp,))
+                              % ("no reading" if lost
+                                 else "%.0fC" % (temp,),))
             if not self.acting and (entering or printing):
                 self.acting = True
-                self._say("The chamber is at %.0fC, which is critical: the"
-                          " heaters are turned off%s, and the fans run at"
-                          " full power until it is below %.0fC"
-                          % (temp, (" and the print is stopped"
-                                    if printing else ""),
-                             self.recovery_temp))
+                self._say("%s, which is critical: the heaters are turned"
+                          " off%s, and the fans run at full power %s"
+                          % (what, (" and the print is stopped"
+                                    if printing else ""), until))
                 self._run(self.critical_gcode, True)
     def _say(self, msg):
         logging.info("%s: %s", self.name, msg)
@@ -262,7 +317,8 @@ class ChamberProtection:
                         logging.exception("%s: TURN_OFF_HEATERS", self.name)
                 try:
                     context = template.create_template_context()
-                    context['temperature'] = self.temperature
+                    # (the last one that was read)
+                    context['temperature'] = self.last_temperature
                     script = template.render(context)
                     if script.strip():
                         self.gcode.run_script_from_command(script)
@@ -310,11 +366,15 @@ class ChamberProtection:
             "chamber: %s, %s (fans at full power from %.0fC, the print"
             " stopped and the heaters off from %.0fC, back to normal below"
             " %.0fC)"
-            % ("no reading yet" if temp is None else "%.1fC" % (temp,),
+            % (("no reading yet" if self.reading_age is None
+                or self.reading_age <= self.reading_limits[0]
+                else "no reading for %.0fs" % (self.reading_age,))
+               if temp is None else "%.1fC" % (temp,),
                self.state, self.overheating_temp, self.critical_temp,
                self.recovery_temp))
     def get_status(self, eventtime):
         return {'state': self.state, 'temperature': self.temperature,
+                'reading_age': self.reading_age,
                 'overheating_temp': self.overheating_temp,
                 'critical_temp': self.critical_temp,
                 'recovery_temp': self.recovery_temp,
