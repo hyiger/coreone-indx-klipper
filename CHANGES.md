@@ -1789,6 +1789,15 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   millimetre long or short, inside the limit of the spread. A probe is now moved along the
   line only, a point that would leave the travel of the machine is kept on the line too, and
   the comparison goes by the distance along it. New `tool_offset_line_test.py`. — 2026-12-12
+- **The vent of the chamber: `[indx_chamber_vent]`, `M870` and `CHAMBER_VENT` (host-side, no
+  reflash).** New `klippy/extras/indx_chamber_vent.py`, the moves and the rule of Prusa's
+  firmware (`automatic_chamber_vents.cpp`, `Chamber::manage_ventilation_state`): the head
+  picks tool 3 and passes the lever beside its empty dock, then puts everything back. A print
+  has the vent open unless one of its filaments wants a chamber warmer than 45 °C, and it is
+  closed after. `coreone/slicer`: the start g-code names the filaments of the print, the end
+  g-code says that it is over; without the section both do nothing. The simulated machine has
+  a lever (`MachineSim.set_vent`), and `run_toolchanger_test.py` a `test_vent`.
+  ⚠ SIMULATED ONLY. — 2026-12-15
 - **The filter of the chamber: `[chamber_filtration]`, `M147` and `M148` (host-side, no
   reflash).** New `klippy/extras/chamber_filtration.py`, the rule of Prusa's firmware
   (`src/feature/chamber_filtration`): the fan of the filter at 40 % from when a nozzle is hot

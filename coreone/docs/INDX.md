@@ -46,6 +46,7 @@ All of it runs in simulation. "On the printer" is the first printer, as of 2026-
 | Chamber protection | `[chamber_protection]`: the fans of the chamber at full power from 60 °C, the print stopped and the heaters off from 65 °C, as Prusa's firmware does it — see [Head power](#head-power) | no |
 | Chamber temperature | `[chamber_cooling]`: `M141` and `M191`, and the fans of the chamber run towards the target as Prusa's firmware runs them — see [Head power](#head-power) | no |
 | Chamber filtration | `[chamber_filtration]`: the fan of the filter for filaments that need it, in a print and for a while after it, `M147`, `M148`, and the hours of the filter — see [Head power](#head-power) | no |
+| Chamber vent | `[indx_chamber_vent]`: the lever of the vent, moved with tool 3 (`M870`), open or closed by the filaments of a print as in Prusa's firmware — see [Head power](#head-power) | no |
 | Fans and lights of the printer | `[stock_extension]`: the cooling fans of the chamber, the filtration fan, the white lights and the RGBW strip as pins of other sections, on an extension board with its stock firmware — see [Head power](#head-power) | yes |
 | Head LEDs | `SET_INDX_HEAD_LED` | yes |
 | Faults | Thermal faults shut Klipper down and lock the heater out until acknowledged | none has come up |
@@ -362,8 +363,8 @@ fans: fan_generic chamber_fans
 `printer.chamber_cooling` has `target`, `temperature`, `thermistor`, `speed` and `held`;
 `CHAMBER_COOLING_STATUS` and `SET_CHAMBER_TEMPERATURE [TARGET=<temperature>]` print them.
 Without the section `M141` and `M191` do nothing, as before. Not there yet: the ramp that
-newer profiles ask for with `M106` (`N`, `G`), the vent, and a bed that is kept hot to warm
-the chamber. On the first printer (2026-12-15) `M141 S20` in a chamber of 22 °C started both
+newer profiles ask for with `M106` (`N`, `G`), and a bed that is kept hot to warm the
+chamber. On the first printer (2026-12-15) `M141 S20` in a chamber of 22 °C started both
 fans at 1870 rpm, at 16 % and rising, and `M141 S0` stopped them; no print has shown it yet.
 
 **The filter of the chamber.** ASA, ABS, PC, HIPS, PP and TPU give off fumes (`filtration`
@@ -412,7 +413,48 @@ max_auto_speed: 0.7
 ```
 
 next to the section above. The fan then gets the more of what the two want, and a
-`[chamber_protection]` that names all three fans comes before both. ⚠ Simulated only.
+`[chamber_protection]` that names all three fans comes before both. On the first printer
+(2026-12-15) `M141 S15` in a chamber of 21 °C started the fan of the filter alone, up to
+2009 rpm at 55 %; the filtration itself has only run in the simulator.
+
+**The vent of the chamber.** The vent grille of a Core One has a lever, and on an INDX it is
+the tube of tool 3 that moves it: Prusa's firmware picks that tool and makes a few moves
+between its dock, which has to be empty for them, and the next one
+(`src/marlin_stubs/feature/automatic_chamber_vents`). `[indx_chamber_vent]` makes the same
+moves by the same rule (`Chamber::manage_ventilation_state`):
+
+```
+[indx_chamber_vent]
+#control: automatic           # or manual, off
+#tool: 3
+#lever_offset: 0, 0           # mm, X and Y: moves all of the way past the lever
+#max_open_temp: 45            # the warmest chamber that is had with an open vent
+#close_after_print: True
+#speed: 60
+#accel: 1000
+#approach_speed: 130
+#open_path:                   # the ways of the head past the lever, a place (x, y) a
+#close_path:                  #   line, from and to the front of the docks
+```
+
+- `M870 O` opens the vent and `M870 C` closes it: the tool in the head is parked, tool 3 is
+  picked and passes the lever, and all is put back - the tool, the head to where it was (not
+  into the waste bin), Z and the acceleration. (Prusa's firmware leaves the head at the
+  docks.) That takes two tool changes, and nothing is retracted for it. X and Y are homed
+  first if they are not.
+- `CHAMBER_VENT PRINT="PLA,PETG"` sets it for a print of these filaments: closed if the
+  chamber that one of them wants (`chamber_target` of `[filaments]`) is warmer than 45 °C -
+  ASA, ABS, PC, HIPS, PA, PP - and open if not. Nothing moves if it is there already, or if
+  nothing is known of the filaments. `CHAMBER_VENT PRINT_END=1` closes a vent that is open.
+  The start and the end g-code of [coreone/slicer](../slicer/README.md) have both.
+- Where the vent is has no sensor, and is not known after a start of klippy: the first print
+  sets it. `CHAMBER_VENT STATE=<open|closed>` tells that it was moved by hand.
+- `control: manual` asks for it with a message instead, `off` leaves prints alone; `M870`
+  works with all three, and `CHAMBER_VENT CONTROL=` changes it until the next start.
+
+`printer.indx_chamber_vent` has `state` (`open`, `closed`, `unknown`), `control` and `tool`.
+Without the section `M870` and `CHAMBER_VENT` do nothing. ⚠ Simulated only, with a lever that
+was guessed from the moves: **watch the first `M870` with a hand at the power switch**.
 
 While klippy connects, the section does what Prusa's firmware does at its start: it asks the
 board's bootloader (bus address `0x11`) to start the firmware that is on the board, waits for
@@ -2103,7 +2145,8 @@ something else. There are two things for that:
 | `M862.1` | Nothing, unless the configuration has `[indx_nozzles]`: see [The nozzle of each tool](#the-nozzle-of-each-tool) |
 | `M141`, `M191` | The target of the chamber with `[chamber_cooling]`; nothing without it |
 | `M147`, `M148` | Filter the chamber for this print, or do not, with `[chamber_filtration]`; nothing without it |
-| `M862.2`–`M862.6`, `M569`, `M591`, `M142`, `M870`, `M75`–`M77`, `M17`, `M900`, `M203`, `M205`, `M302`, `M486` | Nothing (`printer.indx_gcode.ignored` counts them) |
+| `M870 O`, `M870 C` | Open or close the vent of the chamber with `[indx_chamber_vent]`; nothing without it |
+| `M862.2`–`M862.6`, `M569`, `M591`, `M142`, `M75`–`M77`, `M17`, `M900`, `M203`, `M205`, `M302`, `M486` | Nothing (`printer.indx_gcode.ignored` counts them) |
 
 A command that another section of the configuration already has is left to it; `M84`, `M18`,
 `M190`, `M106` and `M107` are wrapped, and do what they did before for anything but the cases

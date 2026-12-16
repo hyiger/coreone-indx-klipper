@@ -83,6 +83,11 @@ They are Prusa's, step for step, with these differences:
   extruder (`M569`) and `G29 G`. (PrusaSlicer writes an `M141` with the chamber temperature
   of the filament profile into every file by itself: `[chamber_cooling]` of the printer
   configuration acts on it, and without that section it does nothing.)
+- **The vent of the chamber** is moved by Prusa's firmware itself at the start and at the end of
+  a print. Here the start g-code names the filaments of the print (`CHAMBER_VENT
+  PRINT="PLA,ASA,"`, after the first home), the end g-code says that it is over, and
+  `[indx_chamber_vent]` of the printer configuration does the rest. Without that section both
+  lines do nothing.
 - **`M862.1`, the check of the nozzles, is Prusa's and is kept**: with `[indx_nozzles]` in the
   printer configuration a file that was sliced for another nozzle than a tool has (diameter,
   high flow, an abrasive filament in a nozzle that is not hardened) is stopped before anything

@@ -96,8 +96,8 @@ PLA.
 - **The chamber in a print**: `[chamber_protection]` (fans at full power in a chamber that is
   too hot), `[chamber_cooling]` (the temperature that a file asks for) and
   `[chamber_filtration]` (the fan of the filter) follow Prusa's firmware and have run in the
-  simulator; on the printer the fans were started once, without a print. There is nothing
-  for the vent.
+  simulator; on the printer the fans were started once, without a print. The vent
+  (`[indx_chamber_vent]`, `M870`) has only run in the simulator.
 - **Phase stepping**, inherited from the original, is not enabled on this printer and has
   never been tried with INDX. The same goes for the other features of the original that the
   list above does not name.
