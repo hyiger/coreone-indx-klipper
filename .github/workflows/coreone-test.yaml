@@ -146,9 +146,12 @@ jobs:
         sudo apt-get install -y libffi-dev gcc-arm-none-eabi libnewlib-arm-none-eabi binutils-arm-none-eabi
         pip install -r scripts/klippy-requirements.txt numpy scipy unicorn pyelftools
 
+    # (pipefail: the shell of a step takes what "tee" returns for the
+    # result of the tests without it)
     - name: Both boards' firmware against models of their peripherals
       run: |
+        set -o pipefail
         PYTHON=python coreone/test/indx/run_tests.sh --emu 2>&1 | tee emu.log
         # (the runner skips the emulator when something is missing: here
         # that is a failure)
-        ! grep -q "^SKIPPED" emu.log
+        if grep "^SKIPPED" emu.log; then exit 1; fi

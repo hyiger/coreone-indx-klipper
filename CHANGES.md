@@ -2077,6 +2077,13 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   nothing said so. It now looks for a layout in which every tool has a cell and no two cells
   that touch share one (the chess board wherever that does it: files made before come out the
   same), refuses if there is none, and prints the tools of each band along Z. — 2026-12-12
+- **INDX: a long answer of the extension board leaves room for the load cell (MCU; a reflash of
+  the xBuddy brings it, nothing needs it).** A piece of such an answer could go into the
+  transmit buffer of a serial console right before samples of the load cell, which then had no
+  room and were dropped. `src/indx_head.c` sends the pieces only while nothing is asked of the
+  head, one between two requests at most. The emulator found it, and nobody knew: the job in CI
+  passed whatever the tests said (no `pipefail`). Both are put right. (Issues 75 and 80.)
+  ⚠ EMULATOR ONLY. — 2026-12-15
 - **The telemetry test runs on macOS; the inherited documentation workflow is off (tests and
   CI only).** Two findings of a review of the repository. (1) `telemetry_test.py` stopped at
   the first stop of its made up Klipper with "Socket is not connected" on macOS: the
