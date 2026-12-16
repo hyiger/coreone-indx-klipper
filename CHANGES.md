@@ -2308,6 +2308,13 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `head` closing the pipe gave `grep` SIGPIPE and, under `pipefail`+`set -e`, killed the script **141 before
   it verified FP ordering** (the guard's entire purpose) — now `sed -n '1p'`, which never closes the pipe
   early. Firmware-inert (build-script only); the published `v0.13.0-core-one.1` assets are the 14.2.1 build. — 2026-10-11
+- `coreone/build-release.sh`, `coreone/build.sh indx`, `.github/workflows/coreone-release.yaml` — **the firmware
+  file of a release.** `build.sh indx` is the coexist image with the pins that INDX needs from power-on (`!PE9`: the
+  head is held in reset, `!PE11`: the fan of the docks is off), which had to be added to the config by hand until now;
+  the build checks them in the image. `pack-bbf.sh` packs that image for the printer version of INDX (10), and
+  `verify-bbf.py` checks the printer version that was asked for. `build-release.sh` does both and names the `.bbf`
+  after `git describe`; a tag `v*-indx.*` makes GitHub build it and put it into a draft of a release. Build tooling
+  only: the other images are unchanged. — 2026-12-16
 - `coreone/h5/build-h5.sh` — **pin the H503 compiler, matching `build.sh`.** It had the same silent-fallback bug
   `build.sh` once did (`TOOLCHAIN=.dependencies/gcc-arm-none-eabi-13.3.1` exists only in the overlay, PATH'd in by a
   bare `[ -d ] &&`), so a fork H503 build quietly used the system gcc. Now pins `WANT_GCC=14.2.1`, verifies it, and

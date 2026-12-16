@@ -182,12 +182,19 @@ Also needed:
   all other sections have connected, so the power is on by then.
 - Configure `reset_pin`. Without it the only thing that stops the heater when the xBuddy itself
   crashes is the head's own watchdog (above), which has not been confirmed on hardware.
-  `reset_pin` should hold the head in reset from power-on. Add `!PE9` to `INITIAL_PINS` in the
-  xBuddy build config (on BOM < 37 boards the polarity is the opposite).
+  The head should be held in reset from power-on as well: `coreone/build.sh indx` builds the
+  xBuddy firmware that does it (`INITIAL_PINS="PG2,!PE9,!PE11"`; `!PE11` is the fan of the
+  docks, off).
+- All of this is for an xBuddy with a BOM id of 37 or above. Prusa's firmware also supports
+  early boards with the ids 12 and 14, and inverts both outputs on them
+  (`has_inverted_fans()`). There that image would leave the head out of reset and the dock fan
+  on: build `coexist` with `PG2,PE9,PE11` instead, and write `reset_pin: PE9` and the pin of
+  the dock fan inverted. Not tried on such a board.
 - Remove the config sections that used the tool head pins of the Nextruder (heater, thermistor,
   fans, HX717 load cell).
 - A firmware file for the USB stick has to be packed for the printer it goes to: the bootloader
-  of a Core One with INDX refuses a file for a Core One with error #36611. Pack with
+  of a Core One with INDX refuses a file for a Core One with error #36611.
+  `coreone/build-release.sh` builds and packs the file for INDX; for another image pack with
   `PRINTER_VERSION=10` (see `OWNERS_GUIDE.md`).
 
 ### Head power

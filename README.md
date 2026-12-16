@@ -173,13 +173,15 @@ a `klippy.log`. In outline:
 1. **Break the appendix** of the xBuddy, once
    ([Prusa's guide](https://help.prusa3d.com/article/zoiw36imrs-flashing-custom-firmware)).
    It is permanent; Prusa's firmware still runs afterwards.
-2. **Build the xBuddy firmware** with `coreone/build.sh coexist` and pack it with
-   `PRINTER_VERSION=10 coreone/pack-bbf.sh`: the bootloader of a Core One with INDX refuses a
-   file made for a Core One (see [OWNERS_GUIDE.md](coreone/docs/OWNERS_GUIDE.md)). For INDX,
-   `CONFIG_INITIAL_PINS` of `coreone/.config` also takes `!PE9` (the head is held in reset
-   until Klipper starts it) and `!PE11` (the fan of the docks is off from the start).
-   **Do not flash the extension board**: the setup described here needs Prusa's firmware on
-   it.
+2. **Build the xBuddy firmware** with `coreone/build-release.sh`. It needs the compiler of
+   Debian 13 (MainsailOS on the Pi has it: `sudo apt install gcc-arm-none-eabi
+   libnewlib-arm-none-eabi python3-ecdsa`) and leaves a `.bbf` in `coreone/out/release`. The
+   image is that of `coreone/build.sh indx`: the head is held in reset until Klipper starts
+   it, and the fan of the docks is off from the start. The file is packed for a Core One with
+   INDX, whose bootloader refuses one made for a Core One. It is for an xBuddy with a BOM id
+   of 37 or above ([INDX.md](coreone/docs/INDX.md) has what is different on an early
+   revision of the board). **Do not flash the extension board**: the setup described here
+   needs Prusa's firmware on it.
 3. **Flash the `.bbf`** from a USB stick in the printer's own menu.
 4. **Set up the Raspberry Pi**: a MainsailOS, and on it `coreone/install.sh`, which brings the
    Klipper of this repository, the Python modules that it needs and the configuration of the
