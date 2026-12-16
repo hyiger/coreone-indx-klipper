@@ -36,7 +36,8 @@ import logging
 # timer, and the calibration of the pressure advance that it has
 IGNORED = [
     'M862.1', 'M862.2', 'M862.3', 'M862.4', 'M862.5', 'M862.6',
-    'M573', 'M574', 'M569', 'M591', 'M141', 'M191', 'M142', 'M870',
+    'M573', 'M574', 'M569', 'M591', 'M141', 'M191', 'M142', 'M147', 'M148',
+    'M870',
     'M75', 'M76', 'M77', 'M17', 'M900', 'M203', 'M205', 'M302', 'M486',
 ]
 # G29 of the firmware's mesh leveling: all but P1 are steps of what

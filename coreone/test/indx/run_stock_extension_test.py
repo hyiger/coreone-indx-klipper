@@ -131,6 +131,50 @@ path: @GCODES@
 [pause_resume]
 """
 
+# A filter whose fan cools as well, as with Prusa's advanced filtration:
+# a filament that needs it, hot at a temperature that the nozzle of the
+# test gets to soon, and seconds for the minutes after a print
+FILTRATION_SECTIONS = """
+[fan_generic chamber_fans]
+pin: stock_extension:fan2
+kick_start_time: 0
+
+[fan_generic filtration_fan]
+pin: stock_extension:fan3
+kick_start_time: 0
+
+[chamber_protection]
+fans: fan_generic chamber_fans, fan_generic filtration_fan
+
+[chamber_cooling]
+fans: fan_generic filtration_fan
+max_auto_speed: 0.7
+
+[chamber_filtration]
+fans: fan_generic filtration_fan
+heater: nozzle
+after_print_time: 6
+
+[filaments]
+
+[filaments SMELLY]
+nozzle: 100
+preheat: 70
+filtration: True
+
+[filaments MILD]
+nozzle: 100
+preheat: 70
+
+[save_variables]
+filename: @GCODES@/variables.cfg
+
+[virtual_sdcard]
+path: @GCODES@
+
+[pause_resume]
+"""
+
 class Tests:
     def __init__(self, args, workdir):
         self.args = args
@@ -964,12 +1008,110 @@ class Tests:
               and "!!" not in out, "the status: %s" % (out,))
         ext.temperature = 22.4
         check(self.head()["state"] == "ready", "head is ready")
+    # The fan of the filter (chamber_filtration.py): for a filament that
+    # needs it while the nozzle is hot, to the end of the print and a
+    # while after it, and shared with what cools the chamber
+    def test_chamber_filtration(self):
+        ext = self.ext
+        self.session.stop()
+        ext.power_on()
+        ext.temperature = 22.
+        gcodes = os.path.join(self.workdir, "filtration_gcodes")
+        os.makedirs(gcodes, exist_ok=True)
+        with open(os.path.join(gcodes, "long.gcode"), "w") as f:
+            f.write("G4 P200\n" * 900)
+        self.session = s = self.new_session(
+            "filtration", "usb_power: True",
+            HEAD_SECTIONS + FILTRATION_SECTIONS.replace("@GCODES@", gcodes))
+        s.start()
+        s.wait_state("ready")
+        api = s.api
+        def fans():
+            return ext.config[1:3]
+        def state():
+            return api.query("chamber_filtration")
+        def print_state():
+            return api.query("print_stats")['state']
+        def nozzle():
+            return api.query("heater_generic nozzle")['temperature']
+        def wait_fans(want, what, timeout=8.):
+            wait_for(lambda: fans() == want, timeout, "%s: fans %s (the board"
+                     " has %s, %s)" % (what, want, fans(), state()))
+        def heat(target, reached):
+            api.gcode_ok("SET_HEATER_TEMPERATURE HEATER=nozzle TARGET=%d"
+                         % (target,))
+            wait_for(reached, 240., "the nozzle to get to its temperature"
+                     " (%.0fC)" % (nozzle(),))
+        # A filament that needs no filter, hot: the fan is left alone
+        api.gcode_ok("SET_FILAMENT TYPE=MILD")
+        api.gcode_ok("SET_FAN_SPEED FAN=filtration_fan SPEED=0.2")
+        wait_fans([0, 51], "a fan that is set")
+        heat(90, lambda: nozzle() > 85.)
+        time.sleep(2.5)
+        check(fans() == [0, 51] and state()['state'] == "off",
+              "a filament that needs no filter: fans %s, %s" % (fans(), state()))
+        # One that needs it
+        api.gcode_ok("SET_FILAMENT TYPE=SMELLY")
+        wait_fans([0, 102], "a filament that needs the filter")
+        api.gcode_ok("SDCARD_PRINT_FILE FILENAME=long.gcode", 30.)
+        wait_for(lambda: print_state() == "printing", 5., "the print to"
+                 " start")
+        # ... in a print also while the nozzle is cold
+        heat(0, lambda: nozzle() < 65.)
+        time.sleep(8.)
+        check(fans() == [0, 102] and state()['state'] == "filtering",
+              "a cold nozzle in the print: fans %s, %s" % (fans(), state()))
+        # The fan cools as well: the more of the two, and the protection
+        # before both
+        ext.temperature = 35.
+        api.gcode_ok("M141 S20")
+        wait_fans([0, 178], "a chamber that is too warm", 15.)
+        ext.temperature = 61.
+        wait_fans([255, 255], "a hot chamber")
+        ext.temperature = 15.
+        wait_fans([0, 102], "a chamber that is cool", 40.)
+        # M148 and M147
+        api.gcode_ok("M141 S0")
+        api.gcode_ok("M148")
+        wait_fans([0, 0], "M148", 12.)
+        api.gcode_ok("SET_FILAMENT TYPE=MILD")
+        heat(90, lambda: nozzle() > 85.)
+        time.sleep(2.5)
+        check(fans() == [0, 0], "another filament after M148: fans %s" % (fans(),))
+        api.gcode_ok("M147")
+        wait_fans([0, 102], "M147")
+        # The end of the print: a while more, and off
+        api.gcode_ok("SET_HEATER_TEMPERATURE HEATER=nozzle TARGET=0")
+        wait_for(lambda: nozzle() < 65., 240., "the nozzle to cool")
+        pos = api.output_pos()
+        api.gcode_ok("CANCEL_PRINT", 30.)
+        time.sleep(3.)
+        check(fans() == [0, 102] and state()['state'] == "after"
+              and state()['override'] is None,
+              "right after the print: fans %s, %s" % (fans(), state()))
+        wait_fans([0, 0], "a while after the print")
+        check(state()['state'] == "off", "the state: %s" % (state(),))
+        # The hours of the filter were kept
+        hours = state()['filter_hours']
+        saved = api.query("save_variables")['variables'].get(
+            'chamber_filter_seconds', 0.)
+        check(saved > 30. and abs(saved / 3600. - hours) < 0.02,
+              "the filter ran for %s hours, saved %s s" % (hours, saved))
+        api.gcode_ok("CHAMBER_FILTRATION")
+        api.gcode_ok("CHAMBER_FILTER_CHANGED")
+        out = api.output_since(pos)
+        check("filtration: off (0%), for filaments that need it" in out
+              and "A new filter" in out and "!!" not in out
+              and state()['filter_hours'] == 0., "the reports: %s" % (out,))
+        ext.temperature = 22.4
+        check(self.head()["state"] == "ready", "head is ready")
     def run(self):
         tests = [
             self.test_startup, self.test_status, self.test_host_restart,
             self.test_firmware_restart, self.test_slow_fingerprint,
             self.test_sensor_digest, self.test_output_pins,
             self.test_chamber_protection, self.test_chamber_cooling,
+            self.test_chamber_filtration,
             self.test_no_board, self.test_wrong_board,
             self.test_settings_refused, self.test_outputs]
         failed = 0

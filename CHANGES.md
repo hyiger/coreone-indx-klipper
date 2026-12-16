@@ -1789,6 +1789,17 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   millimetre long or short, inside the limit of the spread. A probe is now moved along the
   line only, a point that would leave the travel of the machine is kept on the line too, and
   the comparison goes by the distance along it. New `tool_offset_line_test.py`. — 2026-12-12
+- **The filter of the chamber: `[chamber_filtration]`, `M147` and `M148` (host-side, no
+  reflash).** New `klippy/extras/chamber_filtration.py`, the rule of Prusa's firmware
+  (`src/feature/chamber_filtration`): the fan of the filter at 40 % from when a nozzle is hot
+  that has a filament which needs it (`filtration` of `[filaments]`) until the print ends,
+  and for ten minutes after. `M147` and `M148` decide it for one print. The hours of the
+  filter are counted, also those in which its fan only cools. `chamber_cooling.py` shares a
+  fan with it, for a printer whose filter fan cools the chamber as well (Prusa's advanced
+  filtration): it gets the more of the two.
+  Without the section `M147` and `M148` do nothing. Tests: `chamber_filtration_test.py` (with a
+  clock of its own) and `test_chamber_filtration` of `run_stock_extension_test.py`.
+  ⚠ SIMULATED ONLY. — 2026-12-15
 - **A chamber that gets too hot: `[chamber_protection]` (host-side, no reflash).** New
   `klippy/extras/chamber_protection.py`, the protective part of what Prusa's firmware does
   with the chamber of a Core One (`fan_cooling.hpp`, `overheating_alarm.cpp`): from 60 °C

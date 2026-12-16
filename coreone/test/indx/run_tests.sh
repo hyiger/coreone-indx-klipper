@@ -106,6 +106,9 @@ echo "=== auto retract heat wait unit test"
 echo "=== chamber protection unit test"
 "$PYTHON" "$TEST_DIR/chamber_protection_test.py"
 
+echo "=== chamber filtration unit test"
+"$PYTHON" "$TEST_DIR/chamber_filtration_test.py"
+
 echo "=== tool offset Z probing line unit test"
 "$PYTHON" "$TEST_DIR/tool_offset_line_test.py"
 

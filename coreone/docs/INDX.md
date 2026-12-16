@@ -45,6 +45,7 @@ All of it runs in simulation. "On the printer" is the first printer, as of 2026-
 | Telemetry | Bus statistics and tool change times in the status, and a collector with a Grafana dashboard that runs next to Klipper — see [Telemetry](#telemetry) | no |
 | Chamber protection | `[chamber_protection]`: the fans of the chamber at full power from 60 °C, the print stopped and the heaters off from 65 °C, as Prusa's firmware does it — see [Head power](#head-power) | no |
 | Chamber temperature | `[chamber_cooling]`: `M141` and `M191`, and the fans of the chamber run towards the target as Prusa's firmware runs them — see [Head power](#head-power) | no |
+| Chamber filtration | `[chamber_filtration]`: the fan of the filter for filaments that need it, in a print and for a while after it, `M147`, `M148`, and the hours of the filter — see [Head power](#head-power) | no |
 | Fans and lights of the printer | `[stock_extension]`: the cooling fans of the chamber, the filtration fan, the white lights and the RGBW strip as pins of other sections, on an extension board with its stock firmware — see [Head power](#head-power) | yes |
 | Head LEDs | `SET_INDX_HEAD_LED` | yes |
 | Faults | Thermal faults shut Klipper down and lock the heater out until acknowledged | none has come up |
@@ -361,8 +362,57 @@ fans: fan_generic chamber_fans
 `printer.chamber_cooling` has `target`, `temperature`, `thermistor`, `speed` and `held`;
 `CHAMBER_COOLING_STATUS` and `SET_CHAMBER_TEMPERATURE [TARGET=<temperature>]` print them.
 Without the section `M141` and `M191` do nothing, as before. Not there yet: the ramp that
-newer profiles ask for with `M106` (`N`, `G`), the filtration fan's own rule, the vent, and
-a bed that is kept hot to warm the chamber. ⚠ Simulated only.
+newer profiles ask for with `M106` (`N`, `G`), the vent, and a bed that is kept hot to warm
+the chamber. On the first printer (2026-12-15) `M141 S20` in a chamber of 22 °C started both
+fans at 1870 rpm, at 16 % and rising, and `M141 S0` stopped them; no print has shown it yet.
+
+**The filter of the chamber.** ASA, ABS, PC, HIPS, PP and TPU give off fumes (`filtration`
+of `[filaments]`). Prusa's firmware runs the fan of the filter for them, and
+`[chamber_filtration]` does it the same way (`src/feature/chamber_filtration`):
+
+```
+[chamber_filtration]
+fans: fan_generic filtration_fan
+#print_speed: 0.4
+#after_print_speed: 0.4
+#after_print_time: 600        # seconds, 90 minutes at most
+#always: False                # filter for every filament
+#heater: extruder
+#filter_life: 600             # hours; 0: do not count
+#filter_warning: 100          # say it so many hours before
+```
+
+- From when a nozzle with such a filament is hot (5 °C above its preheat temperature, or
+  within 5 °C of its nozzle temperature, and above 70 °C) until the print ends - also while
+  no nozzle is hot for a while, in a tool change or a pause - and for ten minutes after that.
+  A filament that is loaded without a print is filtered as long as its nozzle is hot, and the
+  ten minutes after.
+- `M147` filters for the rest of a print whatever the filament is, `M148` does not filter for
+  the rest of it. Without the section both do nothing.
+- While it filters, the fan is this section's: what is set by hand is overwritten within a
+  second. When it does not, the fan is left alone.
+- The hours that the filter has run are counted and kept with `[save_variables]`: all that
+  its fan runs, also to cool the chamber (below) or set by hand, as the air goes through the
+  filter then too. (Prusa's firmware counts the filtration alone.) When it is due (Prusa
+  rates its filter for 600 hours), or soon will be, the start and the end of a print say so.
+  `CHAMBER_FILTER_CHANGED` starts a new count.
+
+`printer.chamber_filtration` has `state` (`off`, `filtering`, `after`), `speed`, `override`,
+`always`, `filter_hours`, `filter_life` and `filter_state`; `CHAMBER_FILTRATION [ALWAYS=<0|1>]`
+prints them.
+
+**A printer with Prusa's advanced filtration** has one fan for two things: the firmware
+cools the chamber with the fan of the filter as well, at 70 % at most, and leaves the other
+two off. That is
+
+```
+[chamber_cooling]
+fans: fan_generic filtration_fan
+max_auto_speed: 0.7
+```
+
+next to the section above. The fan then gets the more of what the two want, and a
+`[chamber_protection]` that names all three fans comes before both. ⚠ Simulated only.
 
 While klippy connects, the section does what Prusa's firmware does at its start: it asks the
 board's bootloader (bus address `0x11`) to start the firmware that is on the board, waits for
@@ -2052,6 +2102,7 @@ something else. There are two things for that:
 | `M573`, `M574` | Nothing, unless the configuration has `[indx_pressure_advance]`: see [Pressure advance calibration](#pressure-advance-calibration) |
 | `M862.1` | Nothing, unless the configuration has `[indx_nozzles]`: see [The nozzle of each tool](#the-nozzle-of-each-tool) |
 | `M141`, `M191` | The target of the chamber with `[chamber_cooling]`; nothing without it |
+| `M147`, `M148` | Filter the chamber for this print, or do not, with `[chamber_filtration]`; nothing without it |
 | `M862.2`–`M862.6`, `M569`, `M591`, `M142`, `M870`, `M75`–`M77`, `M17`, `M900`, `M203`, `M205`, `M302`, `M486` | Nothing (`printer.indx_gcode.ignored` counts them) |
 
 A command that another section of the configuration already has is left to it; `M84`, `M18`,
