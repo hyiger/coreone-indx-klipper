@@ -181,6 +181,11 @@ class Tests(run_print_test.Tests):
               % (purged, back, self.changer()['tool'], sim.target,
                  machine.spilled))
         self.check_clean()
+        # (25mm are 8.6 of what the count of the waste bin goes by)
+        count = lambda: api.query("save_variables")['variables'].get(
+            'wastebin_fill', 0.)
+        wait_for(lambda: abs(count() - 30. / 25. * 8.6) < 0.11, 10.,
+                 "the purge to be counted (%s)" % (count(),))
         # All tools that have filament are unloaded
         api.gcode_ok("UNLOAD_ALL", 900.)
         head = api.query("gcode_move")['gcode_position'][:2]
@@ -629,6 +634,14 @@ class Tests(run_print_test.Tests):
               "after the pick: %s, tool %s, head %s"
               % (cp(), self.changer()['tool'], head))
         self.check_clean()
+        # Another tool in the head meanwhile: nothing is done with it
+        api.gcode_ok("INDX_PICK_TOOL TOOL=0", 120.)
+        self.gcode_error("_COLD_PULL_FILAMENT", "tool 1 is not in the head")
+        check(cp()['step'] == "filament", "the step after it: %s" % (cp(),))
+        api.gcode_ok("INDX_PICK_TOOL TOOL=1", 120.)
+        self.check_clean()
+        # (what follows is looked at from here: that error was wanted)
+        pos = api.output_pos()
         api.gcode_ok("_COLD_PULL_FILAMENT", 60.)
         self.push_filament(tool)
         api.gcode_ok("_COLD_PULL_FLUSH", 900.)

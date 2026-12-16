@@ -326,6 +326,19 @@ class Tests(run_filament_sensor_test.Tests):
             f.write("G4 P500\n" * 24)
         ask = "action:prompt_begin Is the plate clear?"
         self.gcode_error("_PRINT_AFTER_CLEAR", "No delayed print waits")
+        # One that is over before anybody looks
+        short = "short.gcode"
+        with open(os.path.join(self.gcode_dir, short), "w") as f:
+            f.write("G4 P100\n" * 3)
+        pos = api.output_pos()
+        api.gcode_ok("PRINT_AFTER FILE=%s SECONDS=4" % (PRINT_FILE,))
+        api.gcode_ok("SDCARD_PRINT_FILE FILENAME=%s" % (short,), 30.)
+        wait_for(lambda: ask in api.output_since(pos), 10.,
+                 "the question for the plate after a short print")
+        check(not pa()['ran'] and self.print_state() != "printing",
+              "a delayed print after a short one: '%s', %s"
+              % (self.print_state(), pa()))
+        api.gcode_ok("PRINT_AFTER CANCEL=1")
         for answer in ("PRINT_AFTER CANCEL=1", "_PRINT_AFTER_CLEAR"):
             pos = api.output_pos()
             api.gcode_ok("PRINT_AFTER FILE=%s SECONDS=25" % (PRINT_FILE,))
