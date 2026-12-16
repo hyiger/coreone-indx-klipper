@@ -130,6 +130,9 @@ echo "=== tool offset Z probing line unit test"
 echo "=== tool offset end position unit test"
 "$PYTHON" "$TEST_DIR/tool_offset_park_test.py"
 
+echo "=== printer configuration test"
+"$PYTHON" "$TEST_DIR/printer_config_test.py"
+
 echo "=== aux answer unit test"
 "$PYTHON" "$TEST_DIR/aux_answer_test.py"
 
@@ -493,6 +496,9 @@ if [ "$RUN_EMU" = 1 ]; then
                 > "$EMU_DIR/$BOARD/build.log" 2>&1 \
                 || { tail -n 30 "$EMU_DIR/$BOARD/build.log"; exit 1; }
         done
+        echo "=== printer configuration with the pins of the xBuddy"
+        "$PYTHON" "$TEST_DIR/printer_config_test.py" \
+            --dict "$EMU_DIR/f427/out/klipper.dict"
         "$PYTHON" "$TEST_DIR/run_emu_test.py" \
             --f427 "$EMU_DIR/f427/out/klipper.elf" \
             --h503 "$EMU_DIR/h503/out/klipper.elf"
