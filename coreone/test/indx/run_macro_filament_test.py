@@ -586,6 +586,20 @@ class Tests(run_print_test.Tests):
         check(not self.waiting()['waiting'] and not self.waiting()['check']
               and self.sim.target == 0,
               "after the abort of a load that asks: %s" % (self.waiting(),))
+        # The nozzle is in the bin still: a cold pull of that tool, and a
+        # change of another one that has nothing to unload, go out of it
+        api.gcode_ok("COLD_PULL TOOL=1", 60.)
+        api.gcode_ok("_COLD_PULL_PICK", 400.)
+        self.check_head_at((125., 105.), "a cold pull after a load", 0.3)
+        self.check_clean()
+        api.gcode_ok("_COLD_PULL_ABORT", 60.)
+        api.gcode_ok("G12 S90", 60.)
+        loaded = self.loaded()
+        check(not loaded[5], "tool 5 has filament: %s" % (loaded,))
+        api.gcode_ok("CHANGE_FILAMENT TOOL=5 FILAMENT=PLA", 400.)
+        self.check_head_at((125., 190.), "a change after a load", 0.3)
+        self.check_clean()
+        api.gcode_ok("_CHANGE_FILAMENT_ABORT", 60.)
         api.gcode_ok("P0", 120.)
         self.check_clean()
         api.gcode_ok("CLEAR_FILAMENT TOOL=1")
