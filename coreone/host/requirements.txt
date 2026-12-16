@@ -1,0 +1,7 @@
+# What klippy needs for a Core One with INDX beyond
+# scripts/klippy-requirements.txt: the filters of the load cell probe, the
+# tool offset sensor, resonance tests
+numpy==2.5.5 ; python_version >= '3.12'
+numpy ; python_version < '3.12'
+scipy==1.18.1 ; python_version >= '3.12'
+scipy ; python_version < '3.12'

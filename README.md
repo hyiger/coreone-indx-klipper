@@ -181,12 +181,13 @@ a `klippy.log`. In outline:
    **Do not flash the extension board**: the setup described here needs Prusa's firmware on
    it.
 3. **Flash the `.bbf`** from a USB stick in the printer's own menu.
-4. **Run Klipper from this repository on the host** as well: host and firmware have to
-   match.
-5. **Copy the `printer.cfg`** from [coreone/config](coreone/config/README.md) and write the
-   serial of the xBuddy into it. The machine itself is in a file next to it that is included
-   from the repository; `coreone/docs/INDX.md` describes every section. The tool offset sensor
-   also needs its firmware file, taken out of Prusa's `.bbf` with `coreone/bbf-puppies.py`.
+4. **Set up the Raspberry Pi**: a MainsailOS, and on it `coreone/install.sh`, which brings the
+   Klipper of this repository, the Python modules that it needs and the configuration of the
+   printer (see [coreone/config](coreone/config/README.md)). Host and firmware have to be of the
+   same version.
+5. **Look through the `printer.cfg`**: the parts that not every printer has are turned on there.
+   The tool offset sensor needs its firmware file, which `install.sh --prusa-bbf` takes out of
+   Prusa's `.bbf`. `coreone/docs/INDX.md` describes every section.
 6. **Calibrate**: precise homing, the docks, the tool offsets — in that order, each described
    in `INDX.md`.
 

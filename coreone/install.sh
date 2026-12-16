@@ -1,0 +1,268 @@
+#!/usr/bin/env bash
+# Set up the Raspberry Pi of a Core One with INDX: a MainsailOS that has
+# its own Klipper gets the one of this repository, the Python modules that
+# it needs, the configuration of the printer and a fixed name for the
+# xBuddy.  Run it again for another version.
+#
+#   curl -fLO https://raw.githubusercontent.com/hyiger/coreone-indx-klipper/main/coreone/install.sh
+#   bash install.sh [options]
+#
+#   --version REF      a release (its tag), or "main" for what is newer than
+#                      the last one.  Default: the last release; "main" as
+#                      long as there is none
+#   --prusa-bbf FILE   the .bbf of the Prusa firmware that the printer ran
+#                      last: the file of the tool offset sensor is taken out
+#                      of it, and the sensor turned on
+#   --new-config       replace a printer.cfg that is one for INDX already
+#   --unchecked        go on when Moonraker does not say whether a print runs
+#   --image            for the build of an SD card image: nothing runs yet
+#
+# It is run by the user that Klipper runs as, and asks for the password of
+# sudo for one thing, the rule with the name of the xBuddy.  It does not
+# touch the printer: its firmware is flashed from a USB stick (README.md,
+# "Installation").
+set -euo pipefail
+umask 022
+
+REPO_URL="${COREONE_REPO_URL:-https://github.com/hyiger/coreone-indx-klipper.git}"
+MOONRAKER="${COREONE_MOONRAKER:-http://127.0.0.1:7125}"
+KLIPPER="$HOME/klipper"
+ENV_DIR="$HOME/klippy-env"
+DATA="$HOME/printer_data"
+CONFIG="$DATA/config"
+RULE=/etc/udev/rules.d/99-coreone-indx.rules
+VERSION="" BBF="" NEW_CONFIG=0 UNCHECKED=0 IMAGE=0
+
+say()  { echo "==> $*"; }
+stop() { echo "ERROR: $*" >&2; exit 1; }
+usage() { sed -n '2,/^set -euo/{/^set -euo/d;s/^# \{0,1\}//;p;}' "${BASH_SOURCE[0]}"; }
+
+# (in a function, which bash reads to its end before it runs it: the
+# checkout below can replace this very file)
+main() {
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --version|--prusa-bbf)
+      [ $# -ge 2 ] && [ -n "$2" ] || stop "$1 needs a value"
+      case "$1" in --version) VERSION="$2" ;; *) BBF="$2" ;; esac
+      shift ;;
+    --new-config) NEW_CONFIG=1 ;;
+    --unchecked)  UNCHECKED=1 ;;
+    --image)      IMAGE=1 ;;
+    -h|--help)    usage; exit 0 ;;
+    *) stop "there is no option '$1' (--help lists them)" ;;
+  esac
+  shift
+done
+
+# --- What has to be there, before anything is changed ---------------------
+
+[ "$(id -u)" != 0 ] || stop "run this as the user that Klipper runs as, not as root"
+for CMD in git curl python3 sudo; do
+  command -v "$CMD" > /dev/null || stop "there is no '$CMD' on this machine"
+done
+[ -e "$KLIPPER/.git" ] && [ -x "$ENV_DIR/bin/python" ] && [ -d "$CONFIG" ] \
+  || stop "this is for a MainsailOS: ~/klipper, ~/klippy-env and ~/printer_data/config have to be there"
+if [ -n "$BBF" ]; then
+  [ -f "$BBF" ] || stop "there is no file $BBF"
+  BBF="$(realpath "$BBF")"
+fi
+
+cd "$KLIPPER"
+[ -z "$(git status --porcelain --untracked-files=no)" ] \
+  || stop "files in $KLIPPER were changed by hand ('git status' there lists them): they would be lost"
+[ -z "$(git log --oneline -n 1 HEAD --branches --not --remotes --tags)" ] \
+  || stop "there are commits in $KLIPPER that are nowhere else: they would be lost"
+
+api() { curl -fsS -m 10 "$@"; }
+if [ "$IMAGE" = 0 ]; then
+  # (000: no answer, as for some seconds after a restart of Moonraker.
+  # 503: Klipper is not running, and so is no print)
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    ANSWER="$(curl -s -m 10 -w '\n%{http_code}' "$MOONRAKER/printer/objects/query?print_stats" || true)"
+    CODE="${ANSWER##*$'\n'}"
+    [ "$CODE" = 000 ] && [ "$UNCHECKED" = 0 ] || break
+    sleep 2
+  done
+  STATE="$(printf '%s' "${ANSWER%$'\n'*}" | python3 -c '
+import json, sys
+try:
+    print(json.load(sys.stdin)["result"]["status"]["print_stats"]["state"])
+except Exception:
+    print("")')"
+  case "$CODE:$STATE" in
+    503:*|200:standby|200:complete|200:cancelled|200:error) ;;
+    200:printing|200:paused) stop "a print is running (it is '$STATE')" ;;
+    *) [ "$UNCHECKED" = 1 ] \
+         || stop "Moonraker does not say whether a print runs. If none does, use --unchecked" ;;
+  esac
+fi
+
+# --- What is fetched, next to what runs -----------------------------------
+
+TMP="$(mktemp -d)"
+STOPPED=0
+# shellcheck disable=SC2329  # (the trap below)
+finish() {
+  local RES=$?
+  rm -rf "$TMP"
+  if [ "$STOPPED" = 1 ]; then
+    api -X POST "$MOONRAKER/machine/services/start?service=klipper" > /dev/null \
+      || echo "Klipper was not started: do it in Mainsail, or restart the Raspberry Pi" >&2
+  fi
+  [ "$RES" = 0 ] || echo "The installation ended before it was done. It can be run again." >&2
+}
+trap finish EXIT
+
+say "Fetching the Klipper of $REPO_URL"
+git fetch -q --no-tags --prune "$REPO_URL" "+refs/heads/main:refs/coreone/main" \
+    "+refs/tags/*:refs/coreone/tags/*"
+if [ -z "$VERSION" ]; then
+  VERSION="$(git for-each-ref --sort=-version:refname --format='%(refname:lstrip=3)' \
+      'refs/coreone/tags/v*-indx.*' | sed -n 1p)"
+  VERSION="${VERSION:-main}"
+fi
+case "$VERSION" in
+  main)      WANTED="$(git rev-parse --verify refs/coreone/main)" ;;
+  v*-indx.*) WANTED="$(git rev-parse -q --verify "refs/coreone/tags/$VERSION^{commit}")" \
+               || stop "there is no release $VERSION" ;;
+  *) stop "--version is the tag of a release (v...-indx.<number>) or 'main'" ;;
+esac
+for FILE in coreone/config/printer.cfg coreone/host/requirements.txt \
+            coreone/host/99-coreone-indx.rules; do
+  mkdir -p "$TMP/$(dirname "$FILE")"
+  git show "$WANTED:$FILE" > "$TMP/$FILE" 2> /dev/null \
+    || stop "$VERSION is older than this script: it has no $FILE"
+done
+git show "$WANTED:scripts/klippy-requirements.txt" > "$TMP/klippy-requirements.txt"
+
+if [ -n "$BBF" ]; then
+  git show "$WANTED:coreone/bbf-puppies.py" > "$TMP/bbf-puppies.py"
+  mkdir "$TMP/puppies"
+  python3 "$TMP/bbf-puppies.py" "$BBF" -x "$TMP/puppies" > /dev/null 2>&1 \
+    && [ -s "$TMP/puppies/fw-tool_offset_sensor.bin" ] \
+    || stop "$BBF is not a firmware of Prusa's for a Core One with INDX"
+fi
+
+say "Python modules"
+"$ENV_DIR/bin/pip" install -q --disable-pip-version-check \
+    -r "$TMP/klippy-requirements.txt" -r "$TMP/coreone/host/requirements.txt"
+
+# --- The change -----------------------------------------------------------
+
+if ! cmp -s "$TMP/coreone/host/99-coreone-indx.rules" "$RULE"; then
+  say "A fixed name for the xBuddy, /dev/coreone-xbuddy (sudo)"
+  sudo install -m 644 "$TMP/coreone/host/99-coreone-indx.rules" "$RULE"
+  if [ "$IMAGE" = 0 ]; then
+    sudo udevadm control --reload
+    sudo udevadm trigger --subsystem-match=tty
+  fi
+fi
+
+if [ "$IMAGE" = 0 ]; then
+  STOPPED=1
+  api -X POST "$MOONRAKER/machine/services/stop?service=klipper" > /dev/null \
+    || { STOPPED=0; [ "$UNCHECKED" = 1 ] || stop "Moonraker could not stop Klipper"; }
+fi
+
+say "Klipper $VERSION"
+# (the branch is on the commit of the release.  The one of the official
+# Klipper goes: "Soft recovery" in Mainsail would return to it.)
+[ "$VERSION" = main ] || git update-ref "refs/tags/$VERSION" "refs/coreone/tags/$VERSION"
+git checkout -q -B main "$WANTED"
+git remote remove origin 2> /dev/null || true
+git remote add -t main origin "$REPO_URL"
+git update-ref refs/remotes/origin/main refs/coreone/main
+git branch -q --set-upstream-to=origin/main main
+git branch -q -D master 2> /dev/null || true
+
+# --- Configuration --------------------------------------------------------
+
+CFG="$CONFIG/printer.cfg"
+OURS=0 FRESH=0
+if [ -f "$CFG" ] && grep -Eq '^\[(include .*coreone/config/machine\.cfg|indx_head)\]' "$CFG"; then
+  OURS=1
+fi
+if [ "$OURS" = 1 ] && [ "$NEW_CONFIG" = 0 ]; then
+  say "printer.cfg stays as it is"
+else
+  if [ -e "$CFG" ]; then
+    KEPT="$CONFIG/printer-before-indx-$(date +%Y%m%d_%H%M%S).cfg"
+    cp -p "$CFG" "$KEPT"
+    say "The printer.cfg that was there is now $(basename "$KEPT")"
+  fi
+  sed 's|^serial: .*|serial: /dev/coreone-xbuddy|' "$TMP/coreone/config/printer.cfg" > "$CFG.new"
+  mv "$CFG.new" "$CFG"
+  FRESH=1
+  say "printer.cfg is new"
+fi
+
+SENSOR="$DATA/indx/fw-tool_offset_sensor.bin"
+if [ -n "$BBF" ]; then
+  mkdir -p "$DATA/indx"
+  cp "$TMP/puppies/fw-tool_offset_sensor.bin" "$SENSOR"
+fi
+# (a new printer.cfg gets the sensor that an earlier run has set up)
+if [ -n "$BBF" ] || { [ "$FRESH" = 1 ] && [ -s "$SENSOR" ]; }; then
+  if grep -q '^#\[include .*coreone/config/tool_offset_sensor\.cfg\]' "$CFG"; then
+    sed -i 's|^#\(\[include .*coreone/config/tool_offset_sensor\.cfg\]\)|\1|' "$CFG"
+  fi
+  if grep -q '^\[include .*coreone/config/tool_offset_sensor\.cfg\]' "$CFG"; then
+    say "The tool offset sensor is on"
+  else
+    say "The file of the tool offset sensor is $SENSOR (printer.cfg does not include tool_offset_sensor.cfg)"
+  fi
+fi
+
+# Mainsail offers no other Klipper than the one that the printer's firmware
+# belongs to: an update is this script and, with it, a new firmware file
+MOON_CFG="$CONFIG/moonraker.conf"
+if [ -f "$MOON_CFG" ]; then
+  python3 - "$MOON_CFG" "$WANTED" > "$TMP/moonraker.conf" <<'PYEOF'
+import re, sys
+BEGIN = "# >>> coreone/install.sh"
+END = "# <<< coreone/install.sh"
+with open(sys.argv[1]) as f:
+    data = f.read()
+data = re.sub(r"\n*" + BEGIN + r".*?" + END + r"\n?", "\n", data, flags=re.S)
+if re.search(r"(?m)^\[update_manager klipper\]", data) is None:
+    data = (data.rstrip("\n") + "\n\n" + BEGIN + "\n"
+            "# Klipper has to match the firmware of the printer: it is updated by\n"
+            "# that script, and not from Mainsail\n"
+            "[update_manager klipper]\npinned_commit: " + sys.argv[2] + "\n"
+            "report_anomalies: False\n" + END + "\n")
+else:
+    sys.stderr.write("moonraker.conf has an [update_manager klipper] of its own:"
+                     " it stays as it is\n")
+sys.stdout.write(data)
+PYEOF
+  if ! cmp -s "$TMP/moonraker.conf" "$MOON_CFG"; then
+    cat "$TMP/moonraker.conf" > "$MOON_CFG"
+    if [ "$IMAGE" = 0 ]; then
+      if [ "$STOPPED" = 1 ]; then
+        api -X POST "$MOONRAKER/machine/services/start?service=klipper" > /dev/null && STOPPED=0
+      fi
+      api -X POST "$MOONRAKER/server/restart" > /dev/null || true
+      # (it answers for a moment yet, and then not for some seconds)
+      sleep 2
+      for _ in 1 2 3 4 5 6 7 8 9 10; do
+        curl -fs -m 10 -o /dev/null "$MOONRAKER/server/info" && break
+        sleep 2
+      done
+    fi
+  fi
+fi
+
+say "Done: Klipper $VERSION ($(git describe --always --tags))"
+cat <<EOF
+
+The firmware of the printer has to be of the same version:
+  https://github.com/hyiger/coreone-indx-klipper/releases
+How it gets on the printer, and what to calibrate in which order:
+  ~/klipper/README.md, "Installation", and ~/klipper/coreone/config/README.md
+EOF
+}
+
+main "$@"
+exit 0
