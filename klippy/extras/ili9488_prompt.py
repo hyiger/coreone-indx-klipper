@@ -141,13 +141,15 @@ class PromptManager:
         self.reactor.register_callback(
             lambda e: self._run(prompt, button))
     def _run(self, prompt, button):
-        if self.prompt is not prompt:
-            # Answered somewhere else meanwhile
-            return
-        logging.info("ili9488: '%s' of the prompt '%s': %s", button.label,
-                     prompt.title, button.gcode)
         try:
-            self.gcode.run_script(button.gcode)
+            # (a command that runs may end the prompt - an answer in the
+            # web interface: what counts is what is there after it)
+            with self.gcode.get_mutex():
+                if self.prompt is not prompt:
+                    return
+                logging.info("ili9488: '%s' of the prompt '%s': %s",
+                             button.label, prompt.title, button.gcode)
+                self.gcode.run_script_from_command(button.gcode)
         except Exception:
             # (the g-code has said what was wrong: it is on the screen)
             logging.exception("ili9488: '%s' of the prompt '%s'",

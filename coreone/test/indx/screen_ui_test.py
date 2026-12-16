@@ -1364,14 +1364,24 @@ class PromptPrinter:
         self.printer = p = FakePrinter(**kwargs)
         self.ran = []
         self.callbacks = []
-        self.during = None
+        self.during = self.before = None
+        self.locked = False
         def run_script(script):
+            check(self.locked, "the g-code has its turn")
             self.ran.append(script)
             if self.during is not None:
                 self.during()
-        p.gcode.run_script = run_script
+        p.gcode.run_script_from_command = run_script
+        p.gcode.get_mutex = lambda: self
         p.reactor.register_callback = self.callbacks.append
         p.ui._handle_ready()
+    # The mutex of the g-code: what another command does before it is free
+    def __enter__(self):
+        if self.before is not None:
+            self.before()
+        self.locked = True
+    def __exit__(self, *args):
+        self.locked = False
     def key(self, key, wait=2.):
         self.printer.reactor.now += wait
         self.printer.menu.key_event(key, self.printer.reactor.now)
@@ -1519,6 +1529,17 @@ def test_prompt_safety(options):
     # Answered in the web interface before the g-code got its turn
     say(printer, "end")
     check(pp.run() == [], "the g-code of a prompt that is gone")
+    # ... or while another command ran that the button had to wait for:
+    # an answer in the web interface, and a macro that asks something else
+    for other in (("end",), ("end",) + AUTOLOAD):
+        say(printer, *LOAD)
+        pp.key('click')
+        pp.before = lambda: say(printer, *other)
+        check(pp.run() == [], "an answer that came too late")
+        pp.before = None
+        check(pp.layout() == ('status' if len(other) == 1 else 'prompt'),
+              "what is there after it")
+        say(printer, "end")
     # (an error from before a prompt is not shown in it)
     say(printer, *LOAD)
     pp.layout()
