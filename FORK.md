@@ -52,7 +52,9 @@ Each release is an **immutable tag** (`v0.13.0-core-one.1`, `.2`, …) at its ow
 ## Build & flash
 The `coreone/` directory holds the reproducible build/flash tooling:
 - F427: `coreone/.config` → `make`; pack with `coreone/pack-bbf.sh` (needs a venv — see
-  `coreone/requirements.txt`).
+  `coreone/requirements.txt`). For a Core One with INDX `coreone/build-release.sh` does both
+  (`build.sh indx`, then `pack-bbf.sh`). A tag `v<Klipper version>-indx.<number>` makes GitHub
+  build that file and put it into a draft of a release (`.github/workflows/coreone-release.yaml`).
 - H503: `coreone/h5/build-h5.sh` (everything it builds from is in the tree) /
   `coreone/h5/build-autoboot.sh` (needs the Prusa puppy bootloader source). Not needed for a
   Core One with INDX as this repository runs it: there the H503 keeps Prusa's firmware.

@@ -1,0 +1,82 @@
+# The firmware file of a release: the xBuddy of a Core One with INDX, as a
+# .bbf for the USB stick.
+#
+# A tag such as v0.13.0-indx.1 makes a draft of a release with the file in
+# it.  Nobody but the maintainers sees a draft: publishing it is done by
+# hand, after its text was written and its file was tried on a printer.
+# A pull request that changes what the file is made with builds it too, and
+# keeps it with the run for a few days.
+name: Core One release
+on:
+  push:
+    tags: ['v*-indx.*']
+  pull_request:
+    paths:
+    - '.github/workflows/coreone-release.yaml'
+    - 'coreone/.config'
+    - 'coreone/build.sh'
+    - 'coreone/build-release.sh'
+    - 'coreone/pack-bbf.sh'
+    - 'coreone/verify-bbf.py'
+    - 'utils/pack_fw.py'
+
+permissions:
+  contents: read
+
+jobs:
+  firmware:
+    name: firmware file
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    # (Debian 13 has the compiler that build.sh pins.  MainsailOS is the
+    # same Debian: the Pi of a printer makes the same file.)
+    container: debian:trixie
+    steps:
+    - name: Compiler
+      run: |
+        apt-get update
+        apt-get install -y --no-install-recommends ca-certificates git make \
+            gcc libc6-dev python3 python3-ecdsa gcc-arm-none-eabi \
+            binutils-arm-none-eabi libnewlib-arm-none-eabi
+
+    - uses: actions/checkout@v5
+
+    # (the checkout belongs to another user than the one of the container)
+    - name: Build
+      run: |
+        git config --global --add safe.directory "$GITHUB_WORKSPACE"
+        coreone/build-release.sh dist
+
+    - name: The file is named after the tag
+      if: github.ref_type == 'tag'
+      run: test -f "dist/coreone-indx-klipper-$GITHUB_REF_NAME.bbf"
+
+    - uses: actions/upload-artifact@v4
+      with:
+        name: firmware
+        path: dist/
+        if-no-files-found: error
+        retention-days: 7
+
+  draft:
+    name: draft of the release
+    needs: firmware
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+    - uses: actions/download-artifact@v4
+      with:
+        name: firmware
+        path: dist
+
+    - name: Draft
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+      run: |
+        gh release create "$GITHUB_REF_NAME" dist/* --draft --prerelease \
+            --verify-tag --title "$GITHUB_REF_NAME" \
+            --notes "To be written before this is published."
