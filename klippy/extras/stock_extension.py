@@ -101,7 +101,9 @@ OUTPUT_RETRY_TIME = 1.
 OUTPUT_HOLD_TIME = 0.100
 
 # The thermistor of the board as a temperature sensor: asks the board
-# every report_time, unless somebody else did in that time
+# every report_time, unless somebody else did in that time.  A reading is
+# passed on once, with the time at which the board was asked for it: one
+# that is not to be had is not made up from the one before.
 class ExtensionTemperature:
     def __init__(self, config, extension):
         self.printer = config.get_printer()
@@ -110,6 +112,7 @@ class ExtensionTemperature:
         self.report_time = config.getfloat('report_time', 5., minval=1.,
                                            maxval=60.)
         self.temp = self.min_temp = self.max_temp = 0.
+        self.read_time = None
         self._callback = None
         if self.printer.get_start_args().get('debugoutput') is not None:
             return
@@ -125,20 +128,26 @@ class ExtensionTemperature:
         self._callback = cb
     def get_report_time_delta(self):
         return self.report_time
+    # When the board last told its temperature (None: not yet), for what
+    # has to know whether there still is one (chamber_protection.py)
+    def get_read_time(self):
+        return self.extension.status_time
     def _sample(self, eventtime):
         status = self.extension.poll_status(self.report_time)
-        measured_time = self.reactor.monotonic()
-        if status is None:
-            # (not read yet)
-            return measured_time + self.report_time
+        now = self.reactor.monotonic()
+        read_time = self.extension.status_time
+        if status is None or read_time == self.read_time:
+            # (not read yet, or no answer since)
+            return now + self.report_time
+        self.read_time = read_time
         self.temp = status['temperature']
         if self.temp < self.min_temp or self.temp > self.max_temp:
             self.printer.invoke_shutdown(
                 "Extension board temperature %0.1f outside of %0.1f to %0.1f"
                 % (self.temp, self.min_temp, self.max_temp))
         mcu = self.extension.bus.mcu
-        self._callback(mcu.estimated_print_time(measured_time), self.temp)
-        return measured_time + self.report_time
+        self._callback(mcu.estimated_print_time(read_time), self.temp)
+        return now + self.report_time
 
 # An output of the board as a pwm pin of another config section (a fan,
 # a led).  What is set here reaches the board when its time has come,
@@ -150,8 +159,17 @@ class ExtensionPin:
         self.invert = invert
     def get_mcu(self):
         return self.extension.bus.mcu
+    # The board keeps its outputs as they are when klippy or the
+    # micro-controller is gone: nothing that has to be turned off then (a
+    # heater asks for that with this) may hang on one
     def setup_max_duration(self, max_duration):
-        pass
+        if max_duration:
+            raise self.extension.printer.config_error(
+                "%s: the output '%s' is not suitable for a heater (the"
+                " extension board leaves it on when the host goes away)"
+                % (self.extension.name,
+                   [name for name, index in OUTPUT_PINS.items()
+                    if index == self.index][0]))
     def setup_cycle_time(self, cycle_time, hardware_pwm=False):
         pass
     def _pwm(self, value):

@@ -1809,6 +1809,14 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   Without the section `M147` and `M148` do nothing. Tests: `chamber_filtration_test.py` (with a
   clock of its own) and `test_chamber_filtration` of `run_stock_extension_test.py`.
   ⚠ SIMULATED ONLY. — 2026-12-15
+- **The extension board with its stock firmware: no old temperature, no heater (host-side, no
+  reflash).** When the board stopped answering, its last temperature was passed on as a new
+  one for ever, and `[chamber_protection]` saw a chamber that was well. A reading is passed on
+  once now, with its own time, and a chamber without one counts as overheating after a minute
+  (`max_reading_age`) and as critical after five (`critical_reading_age`): the heaters go off
+  and the print is stopped, until there is a reading again. And an output of the board is
+  refused as the pin of a heater: the board keeps it on when klippy is gone. (Issues 70 and
+  76.) ⚠ SIMULATED ONLY. — 2026-12-15
 - **A chamber that gets too hot: `[chamber_protection]` (host-side, no reflash).** New
   `klippy/extras/chamber_protection.py`, the protective part of what Prusa's firmware does
   with the chamber of a Core One (`fan_cooling.hpp`, `overheating_alarm.cpp`): from 60 °C

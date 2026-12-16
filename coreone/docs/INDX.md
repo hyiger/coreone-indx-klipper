@@ -296,6 +296,8 @@ fans: fan_generic chamber_fans, fan_generic filtration_fan
 #overheating_temp: 60
 #critical_temp: 65
 #recovery_temp: 55
+#max_reading_age: 60         # seconds
+#critical_reading_age: 300
 #overheating_gcode:
 #critical_gcode:
 ```
@@ -310,13 +312,19 @@ fans: fan_generic chamber_fans, fan_generic filtration_fan
   heater that is set while it is critical is turned off again.
 - **Below 55 °C** the fans are what they were set to again. A chamber that was critical stays
   that until then, however it cools down.
+- **Without a reading for `max_reading_age` seconds** (the board does not answer) the chamber
+  counts as overheating, and **after `critical_reading_age`** as critical: the last
+  temperature is not taken for the one that there is. The fans hang on the same board and may
+  not get to hear of it; the heaters do not. The next reading decides again. A board that
+  misses an answer now and then, or is not asked during a homing move, is no matter.
 
 It regulates nothing: below those temperatures the fans do what they are told
 (`SET_FAN_SPEED`). The two g-code templates run once when a state begins, after what the
 section does by itself, with `temperature` as a variable; one that fails is said and
 changes nothing of the rest. A fan with a `max_power` is given that, and gets back what it
 was asked for. `printer.chamber_protection` has
-`state` (`ok`, `overheating`, `critical`), `temperature` and `held_fans`;
+`state` (`ok`, `overheating`, `critical`), `temperature` (none without a reading),
+`reading_age` and `held_fans`;
 `CHAMBER_PROTECTION_STATUS` prints them. A sensor that has not read anything yet does
 nothing, and so does a klippy that is shut down: it can not run a fan. ⚠ Simulated only.
 
