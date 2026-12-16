@@ -24,7 +24,7 @@ SAVED = {
     'indx_nozzle_cleaner': r'origin_offset',
     'heater_bed': r'control|pid_k[pid]',
     'input_shaper': r'shaper_(type|freq)_[xyz]',
-    'load_cell_probe': r'counts_per_gram|reference_tare_counts',
+    'load_cell_probe': r'counts_per_gram|reference_tare_counts|z_offset',
 }
 # ... as it looks at the end of printer.cfg
 CALIBRATED = """
@@ -59,6 +59,9 @@ calibrated_sensor_position = 256.700, 9.700
 
 [indx_nozzle_cleaner]
 origin_offset = 0.500, 0.500
+
+[load_cell_probe]
+z_offset = -0.030
 """
 AUTOSAVE_HEADER = """
 #*# <---------------------- SAVE_CONFIG ---------------------->
@@ -155,14 +158,14 @@ def check_klippy(dictionary):
               in every, "%s is still off" % (name,))
     # (as SAVE_CONFIG does it: what it saves is turned into a comment)
     saved = []
+    calibrated = options(CALIBRATED)
     section = None
     for line in every.split('\n'):
         m = re.match(r'\[([^\]]+)\]', line)
         if m is not None:
             section = m.group(1)
         m = re.match(r'(\w+)\s*:', line)
-        if (m is not None and section != 'load_cell_probe'
-            and re.fullmatch(SAVED.get(section, '-'), m.group(1))):
+        if m is not None and m.group(1) in calibrated.get(section, []):
             line = '#' + line
         saved.append(line)
     saved = "\n".join(saved) + AUTOSAVE_HEADER + "\n".join(
