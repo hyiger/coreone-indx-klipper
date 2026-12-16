@@ -2038,6 +2038,14 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   resume also lost the `ZFADE` of `BED_MESH_OFFSET` (0.25 mm read 0 after the resume): it
   now comes back with its mesh, and is dropped with a mesh that was replaced. New
   `bed_mesh_pause_test.py`, with a case for each of the three. — 2026-12-12
+- **Flashing over SWD: the H503's app is not written over its bootloader (tools, no reflash).**
+  `swd-image-check.py` looked at no more than the stack pointer of an H503 image, so
+  `klipper-h503-puppy.bin`, which belongs at `0x08002000`, passed for a write at `0x08000000`.
+  It is told by where it was linked now, as an F427 image is: `h5/build-h5.sh` writes a
+  `.layout` file too, and the combined image of `h5/build-autoboot.sh` is known by its two
+  parts and its descriptor. In CI two of the three images that have to be refused could be
+  accepted without a failure (`!` before a command keeps the shell from stopping). New
+  `swd_image_check_test.py`. (Issues 73 and 81.) — 2026-12-15
 - **Flashing over SWD: an image goes only where it was linked for, and the H503 is written
   only in the Open state, whoever calls the script (tooling, no reflash).** Two findings of a
   review of the repository. (1) `swd-flash.sh` only looked whether the first word of an image

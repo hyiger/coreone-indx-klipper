@@ -217,7 +217,10 @@ Our `G28` jogs Y+15 before homing X, which clears the X *sweep* — but that jog
   an image without one, the image's own vector base is looked for in it. Vectors that point
   outside the image at the address of the write, or an image whose layout cannot be told,
   stop the script before the probe is used. `SWD_ALLOW_UNVERIFIED=1` is for an image that
-  is not a Klipper build and that you know belongs there.
+  is not a Klipper build and that you know belongs there. The same holds for the H503:
+  `klipper-h503-noboot.bin` and the combined image of `h5/build-autoboot.sh` go to
+  `0x08000000`, and `klipper-h503-puppy.bin` - the app behind the puppy bootloader, for
+  RS-485 - is refused there: it would overwrite the bootloader.
 - The H503 is powered only by the F427's PG2 rail — don't reset the F427 mid-H503-flash.
 
 ---
