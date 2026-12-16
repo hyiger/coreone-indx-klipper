@@ -61,9 +61,10 @@ python3 make_multicolor_3mf.py block.3mf --block 40,40,4.8 --tools 1,2 --checker
 python3 make_multicolor_3mf.py benchy.3mf --stl 3DBenchy.stl --tools 1,2 --checker 2,2,4
 ```
 
-Two cells that touch never have the same tool, and every tool gets a cell - where that can not
-be done (more tools than cells, for one) the script says so and writes nothing. It prints which
-tools each band of cells along Z has: a band of `NX` by `NY` cells has room for that many at
+Two cells that touch never have the same tool, and every tool gets a cell with some of the model
+in it - where that can not be done (more tools than cells, for one, or a model that leaves the
+cells of a tool empty) the script says so and writes nothing. It prints which tools each band
+of cells along Z has something to print for: a band of `NX` by `NY` cells has room for that many at
 most, so with two tools every layer has both, and with more a layer has some of them. A nozzle
 that is not where its offset says shows where two cells meet: a seam across X has a step along Y on the walls that it crosses (and a gap
 or a ridge along X in the seam itself), a seam across Y the other way round, a seam between two

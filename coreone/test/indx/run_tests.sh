@@ -99,6 +99,9 @@ echo "=== bed mesh pause unit test"
 echo "=== heater self-test unit test"
 "$PYTHON" "$TEST_DIR/heater_selftest_test.py"
 
+echo "=== checker model unit test"
+"$PYTHON" "$TEST_DIR/checker_model_test.py"
+
 echo "=== auto retract heat wait unit test"
 "$PYTHON" "$TEST_DIR/auto_retract_heat_test.py"
 "$PYTHON" "$TEST_DIR/sd_error_cancel_test.py"
