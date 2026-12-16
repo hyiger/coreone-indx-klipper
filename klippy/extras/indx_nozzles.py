@@ -44,6 +44,10 @@ class Nozzle:
         return {'diameter': self.diameter, 'high_flow': self.high_flow,
                 'hardened': self.hardened}
 
+# How one axis of X and Y that was set by hand since the nozzle was
+# changed is kept (see _var)
+VOUCHED_XY = {2: 'X', 3: 'Y'}
+
 class IndxNozzles:
     def __init__(self, config):
         self.printer = printer = config.get_printer()
@@ -87,8 +91,8 @@ class IndxNozzles:
                                     desc=self.cmd_M862_1_help)
     # What is kept of a tool: a list without a space in it (it goes
     # through a g-code command), [diameter, high flow, hardened, changed
-    # since X and Y were measured, changed since Z was, the measured
-    # offsets or None]
+    # since X and Y were measured (2: X was set by hand since, 3: Y was),
+    # changed since Z was, the measured offsets or None]
     def _var(self, tool):
         return 'nozzle_tool%d' % (tool,)
     def _handle_connect(self):
@@ -117,6 +121,7 @@ class IndxNozzles:
                 continue
             self.nozzles[tool] = nozzle
             self.changed_xy[tool] = bool(changed_xy)
+            self.vouched[tool] = set(VOUCHED_XY.get(changed_xy, ""))
             self.changed_z[tool] = bool(changed_z)
             self.measured[tool] = measured
             self.told[tool] = True
@@ -127,10 +132,15 @@ class IndxNozzles:
         measured = self.measured[tool]
         if measured is not None:
             measured = "[%s]" % (",".join(["%.4f" % (v,) for v in measured]),)
+        changed_xy = int(self.changed_xy[tool])
+        if changed_xy:
+            for value, axis in VOUCHED_XY.items():
+                if axis in self.vouched[tool]:
+                    changed_xy = value
         self.gcode.run_script_from_command(
             "SAVE_VARIABLE VARIABLE=%s VALUE=[%.3f,%d,%d,%d,%d,%s]" % (
                 self._var(tool), nozzle.diameter, nozzle.high_flow,
-                nozzle.hardened, self.changed_xy[tool], self.changed_z[tool],
+                nozzle.hardened, changed_xy, self.changed_z[tool],
                 measured))
     def get_nozzle(self, tool):
         return self.nozzles[tool]

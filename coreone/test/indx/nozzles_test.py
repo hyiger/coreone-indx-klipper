@@ -294,6 +294,19 @@ def test_stale():
     printer.send_event("indx_toolchanger:offset_set", 4, "Y")
     check(nozzles.changed_xy[4] and nozzles.changed_z[4],
           "Y alone, with another nozzle")
+    # ... and is remembered over the restart that it takes to save it
+    for first, second, value in (("X", "Y", 2), ("Y", "X", 3)):
+        run(printer, "SET_NOZZLE", TOOL=4)
+        printer.send_event("indx_toolchanger:offset_set", 4, first)
+        kept = dict(printer.objects['save_variables'].allVariables)
+        check(kept['nozzle_tool4'][3:5] == [value, 1], "%s was set, kept: %s"
+              % (first, kept['nozzle_tool4']))
+        other = make(kept=kept)
+        check(other[1].is_stale(4), "%s alone, after a restart" % (first,))
+        other[0].send_event("indx_toolchanger:offset_set", 4, second + "Z")
+        check(not other[1].is_stale(4) and other[0].objects[
+            'save_variables'].allVariables['nozzle_tool4'][3:5] == [0, 0],
+              "%s, a restart, and the others" % (first,))
     # One axis of a nozzle that is the same: that one is what is kept
     changer.offsets[6] = (0.1, 0.2, 0.3)
     printer.send_event("indx_tool_offset:calibrated", [6])
