@@ -276,6 +276,7 @@ class MachineSim:
         self.max_wall_push = 0.
         self.wall_pushed = False
         self.bin_stops = False
+        self.blocks = None
         self.bin_part = False
         self.seat_handled = False
         self.last_depth = None
@@ -634,6 +635,8 @@ class MachineSim:
             self._set_position(x, y)
             if not self.fixed_phase:
                 self._set_in_step()
+            # (it is put there: no wall is in between)
+            self.cleaner_sides = None
     # The place nearest to a given one where the motors are in step, on
     # the phases that their drivers have
     def nearest_in_step(self, x, y):
@@ -739,6 +742,13 @@ class MachineSim:
             for x0, x1, y0, y1 in self.bin_walls():
                 blocks.append((x0 - grow - ox, x1 + grow - ox,
                                y0 - grow - oy, y1 + grow - oy))
+        # Only what is new is written: this is called a thousand times a
+        # second, and while the list is written there is no wall.  A head
+        # that stood at one then would get into it, and from in there it is
+        # let through.
+        if blocks == self.blocks:
+            return
+        self.blocks = blocks
         mem[BLOCK_COUNT] = 0
         for i, block in enumerate(blocks[:MAX_BLOCKS]):
             for j, mm in enumerate(block):
