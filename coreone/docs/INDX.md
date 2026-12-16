@@ -296,6 +296,8 @@ fans: fan_generic chamber_fans, fan_generic filtration_fan
 #overheating_temp: 60
 #critical_temp: 65
 #recovery_temp: 55
+#max_reading_age: 60         # seconds
+#critical_reading_age: 300
 #overheating_gcode:
 #critical_gcode:
 ```
@@ -310,13 +312,19 @@ fans: fan_generic chamber_fans, fan_generic filtration_fan
   heater that is set while it is critical is turned off again.
 - **Below 55 °C** the fans are what they were set to again. A chamber that was critical stays
   that until then, however it cools down.
+- **Without a reading for `max_reading_age` seconds** (the board does not answer) the chamber
+  counts as overheating, and **after `critical_reading_age`** as critical: the last
+  temperature is not taken for the one that there is. The fans hang on the same board and may
+  not get to hear of it; the heaters do not. The next reading decides again. A board that
+  misses an answer now and then, or is not asked during a homing move, is no matter.
 
 It regulates nothing: below those temperatures the fans do what they are told
 (`SET_FAN_SPEED`). The two g-code templates run once when a state begins, after what the
 section does by itself, with `temperature` as a variable; one that fails is said and
 changes nothing of the rest. A fan with a `max_power` is given that, and gets back what it
 was asked for. `printer.chamber_protection` has
-`state` (`ok`, `overheating`, `critical`), `temperature` and `held_fans`;
+`state` (`ok`, `overheating`, `critical`), `temperature` (none without a reading),
+`reading_age` and `held_fans`;
 `CHAMBER_PROTECTION_STATUS` prints them. A sensor that has not read anything yet does
 nothing, and so does a klippy that is shut down: it can not run a fan. ⚠ Simulated only.
 
@@ -389,7 +397,9 @@ fans: fan_generic filtration_fan
   A filament that is loaded without a print is filtered as long as its nozzle is hot, and the
   ten minutes after.
 - `M147` filters for the rest of a print whatever the filament is, `M148` does not filter for
-  the rest of it. Without the section both do nothing.
+  the rest of it: the fan stops at once, unless the ten minutes after an earlier print still
+  run. (In Prusa's firmware it goes on for ten minutes after an `M148` as well.) Without the
+  section both do nothing.
 - While it filters, the fan is this section's: what is set by hand is overwritten within a
   second. When it does not, the fan is left alone.
 - The hours that the filter has run are counted and kept with `[save_variables]`: all that
@@ -1015,7 +1025,9 @@ something stops the head at about a tenth of a kilogram.
   back as it always did.
 - `COREXY_HOME SAFE_START=0` leaves the step out, `SAFE_START=1` makes it where the config does
   not. The homes that a failed measurement repeats start from the origin point and do without.
-- Without a `[load_cell_touch]` there is no step: see the next point for what there is then.
+- **Without a `[load_cell_touch]` (or with `safe_start_touch: 0`) there is no step, and no home
+  that claims to have made it**: `safe_start: True` is refused when klippy starts, and
+  `COREXY_HOME SAFE_START=1` moves nothing - unless the motors feel the way, see below.
 - **A step that can not be made ends the home** (a load cell that is not calibrated, a sensor
   that reports an error): X and Y stay unhomed, and the message says that `SAFE_START=0` homes
   without it. Only a head that says it has no nozzle goes without the step.
@@ -2506,9 +2518,10 @@ nozzles for plain ones.
 3. `SAVE_CONFIG`. Without it the next restart has the offsets of before, and the tool counts
    as not measured again: what was measured is kept beside the nozzle, and compared.
 
-Offsets that are set by hand (`SET_INDX_TOOL_OFFSET`) count as measured. X and Y on the one
-hand and Z on the other are kept track of apart: a calibration with `Z=0` or `XY=0` leaves
-the tool not measured in what it left out.
+Offsets that are set by hand (`SET_INDX_TOOL_OFFSET`) count as measured: the axes that the
+command names, and X and Y only when both were set since the nozzle was changed. X and Y on
+the one hand and Z on the other are kept track of apart: a calibration with `Z=0` or `XY=0`
+leaves the tool not measured in what it left out.
 
 ### What to keep in mind
 
@@ -2609,7 +2622,9 @@ prints that go about as fast as the calibration did (1 to 8 mm/s of filament).
 
 A calibration that has no result says why ("force does not follow the flow", "measurements
 disagree", "out of range", ...) and is no error: a print goes on with the pressure advance of
-its slicer. The results are forgotten when a file is loaded for a print.
+its slicer. That goes for a pattern that the extruder is not allowed to make as well
+(`max_extrude_cross_section`); `INDX_PA_CALIBRATE` and `M574 I` end with an error then, which
+says what to set. The results are forgotten when a file is loaded for a print.
 
 ### Where it differs from the firmware
 

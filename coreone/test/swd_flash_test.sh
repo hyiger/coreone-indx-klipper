@@ -86,11 +86,20 @@ printf 'not an image' > "$T/short.bin"
 check "a file that is no image"                    refused "$HERE/swd-flash.sh" f427 "$T/short.bin"
 
 # #25: the H503 is written only in the Open product state, whoever calls
-python3 - "$T/h503.bin" <<'PY'
+# (its image is told by where it was linked as well: the app behind the puppy
+# bootloader does not get as far as that state, see swd_image_check_test.py)
+h503_image() {  # h503_image <file> <linked at>
+  python3 - "$@" <<'PY'
 import struct, sys
-body = bytearray(0x2000); struct.pack_into('<II', body, 0, 0x20008000, 0x08000201)
+linked = int(sys.argv[2], 0)
+body = bytearray(0x4000); struct.pack_into('<II', body, 0, 0x20008000, linked | 0x201)
+struct.pack_into('<I', body, 0x400, linked)
 open(sys.argv[1], 'wb').write(bytes(body))
 PY
+}
+h503_image "$T/h503.bin"  0x08000000
+h503_image "$T/puppy.bin" 0x08002000
+check "the H503's app at the place of its bootloader" refused env FAKE_OPTSR=0000ed00 "$HERE/swd-flash.sh" h503 "$T/puppy.bin"
 check "the H503, product state unreadable"         refused env FAKE_OPTSR= "$HERE/swd-flash.sh" h503 "$T/h503.bin"
 check "the H503, product state not Open"           refused env FAKE_OPTSR=0000b400 "$HERE/swd-flash.sh" h503 "$T/h503.bin"
 check "the H503, product state Open"               flashed env FAKE_OPTSR=0000ed00 "$HERE/swd-flash.sh" h503 "$T/h503.bin"

@@ -76,7 +76,9 @@ enum { IE_COMMS };
 // time: this long after what the last answer of the head had to be
 // reported, and this far apart.  (A console drops a message that its
 // transmit buffer has no room for, and that of a serial port holds
-// less than two of these.)
+// less than two of these.)  And only while nothing is asked of the head:
+// its next answer may have load cell samples in it, and they have to
+// find room as well.
 #define AUX_REPORT_DELAY_US 500
 #define AUX_REPORT_US 1500
 // How often the final request is tried
@@ -555,10 +557,8 @@ indx_head_poll(struct indx_head *ih, uint8_t oid)
         // Wait out the response window on a bad frame, as the head may
         // still be transmitting.
         if (ret != INDX_RESP_OK && ret != INDX_RESP_EXCEPTION
-            && timer_is_before(now, ih->deadline)) {
-            indx_head_aux_report(ih, oid, now);
+            && timer_is_before(now, ih->deadline))
             return;
-        }
         ih->state = IS_IDLE;
         indx_head_handle_response(ih, oid, now, ret, rx, len);
         puppybus_xfer_end();
@@ -569,6 +569,13 @@ indx_head_poll(struct indx_head *ih, uint8_t oid)
         indx_head_aux_report(ih, oid, now);
     }
     if (timer_is_before(now, ih->next_poll))
+        return;
+    if (ih->aux_state == AS_REPORT && ih->report
+        && !timer_is_before(now, ih->aux_report_time)
+        && timer_is_before(now, ih->bus_free
+                           + timer_from_us(AUX_REPORT_DELAY_US)))
+        // A piece of an answer goes out first (with requests that follow
+        // each other at once there may be no other time for it)
         return;
     indx_head_send_request(ih, now);
 }
