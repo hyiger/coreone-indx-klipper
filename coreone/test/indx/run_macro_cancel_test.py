@@ -216,9 +216,10 @@ class Tests(filament.Tests):
                 self.machine.events = []
             return events
     def get_tests(self):
-        return [self.test_startup, self.test_pause_in_bin, self.test_cancel,
-                self.test_cancel_in_bin,
-                self.test_cancel_closed, self.test_error]
+        # (the pause last: tool 0 has filament that is followed after it)
+        return [self.test_startup, self.test_cancel, self.test_cancel_in_bin,
+                self.test_cancel_closed, self.test_error,
+                self.test_pause_in_bin]
 
 if __name__ == "__main__":
     sys.setswitchinterval(0.0005)

@@ -183,6 +183,27 @@ class Tests(run_filament_sensor_test.Tests):
               "errors:\n%s" % ("\n".join([l for l in out.split("\n")
                                          if "!!" in l or "Unknown" in l]),))
         self.offers = self.prompts(pos, offer)
+    # The load that the offer names is typed: its prompt stays
+    def test_direct_load(self):
+        api = self.session.api
+        pos = api.output_pos()
+        self.pull(4)
+        self.insert(4)
+        wait_for(lambda: self.prompts(
+            pos, "action:prompt_begin Filament in tool 4") == 1, 8.,
+            "the offer for tool 4")
+        api.gcode_ok("LOAD_FILAMENT TOOL=4 FILAMENT=PLA", 400.)
+        wait_for(lambda: self.autoload()['asking'] == -1, 8.,
+                 "the offer to be over")
+        time.sleep(3.)
+        out = api.output_since(pos)
+        check(out.rfind("action:prompt_begin Load PLA into tool 4")
+              > out.rfind("action:prompt_end")
+              and api.query("gcode_macro LOAD_FILAMENT")['waiting'],
+              "the prompt of a load that was typed: %s" % (out[-900:],))
+        api.gcode_ok("_LOAD_FILAMENT_ABORT", 60.)
+        api.gcode_ok("P0", 120.)
+        self.check_clean()
     def test_wastebin(self):
         api = self.session.api
         def fill():
@@ -438,8 +459,8 @@ class Tests(run_filament_sensor_test.Tests):
               % (took, had, self.loaded()[0]))
     def get_tests(self):
         return [self.test_startup, self.test_calibrate, self.test_autoload,
-                self.test_wastebin, self.test_print_after, self.test_plate,
-                self.test_runout]
+                self.test_direct_load, self.test_wastebin,
+                self.test_print_after, self.test_plate, self.test_runout]
 
 if __name__ == "__main__":
     sys.setswitchinterval(0.0005)
