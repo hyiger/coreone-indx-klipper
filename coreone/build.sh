@@ -2,11 +2,14 @@
 # Reproducibly build a Klipper variant for the xBuddy (STM32F427) from this
 # self-contained fork (in-tree). Verifies the vector base afterwards.
 #
-# Usage: ./build.sh [noboot|coexist|katapult]
+# Usage: ./build.sh [noboot|coexist|indx|katapult]
 #   noboot  (default) -> vectors @ 0x08000000, self-contained (no Prusa bootloader)
 #                        -> out artifact: out/klipper-0x08000000.bin
 #   coexist           -> vectors @ 0x08020200, needs Prusa bootloader at 0x08000000
 #                        -> out artifact: out/klipper.bin   (+ pack-bbf.sh for BBF)
+#   indx              -> "coexist" for a Core One with INDX: the same config, and two more pins
+#                        have their level from power-on (INDX_PINS below)
+#                        -> out artifact: out/klipper-indx.bin   (+ pack-bbf.sh for BBF)
 #   katapult          -> vectors @ 0x08008000, needs a Katapult bootloader at 0x08000000
 #                        (dev machines flashed with Katapult; flash the .bin via flashtool.py)
 #                        -> out artifact: out/klipper-katapult-0x08008000.bin
@@ -24,11 +27,20 @@ KLIPPER_DIR="${KLIPPER_DIR:-$BUDDY}"     # build in-tree (override to build else
 # v0.13.0-core-one.1 assets are built with 14.2.1; pin+verify that and REFUSE to guess.
 WANT_GCC="${WANT_GCC:-14.2.1}"
 
+# What a Core One with INDX needs on the xBuddy from power-on, next to the PG2 of .config:
+#   !PE9   the INDX head is held in reset until Klipper starts it
+#   !PE11  the fan of the docks is off until Klipper drives it
+# The levels are those of an xBuddy with a BOM id of 37 or above.  Both outputs are inverted on
+# an older one (has_inverted_fans() of Prusa's firmware), and this image is not for it.
+INDX_PINS="PG2,!PE9,!PE11"
+
+PINS=""                                  # "" = the INITIAL_PINS of the config
 case "$VARIANT" in
   noboot)   CFG="$HERE/.config-noboot";   WANT_BASE="08000000"; ART="klipper-0x08000000.bin" ;;
   coexist)  CFG="$HERE/.config";          WANT_BASE="08020200"; ART="klipper.bin" ;;
+  indx)     CFG="$HERE/.config";          WANT_BASE="08020200"; ART="klipper-indx.bin"; PINS="$INDX_PINS" ;;
   katapult) CFG="$HERE/.config-katapult"; WANT_BASE="08008000"; ART="klipper-katapult-0x08008000.bin" ;;
-  *) echo "unknown variant '$VARIANT' (use: noboot | coexist | katapult)"; exit 1 ;;
+  *) echo "unknown variant '$VARIANT' (use: noboot | coexist | indx | katapult)"; exit 1 ;;
 esac
 [ -f "$CFG" ] || { echo "missing config $CFG"; exit 1; }
 # KLIPPER_DIR has to be the root of a git checkout (the version in the image
@@ -54,6 +66,7 @@ echo "toolchain: arm-none-eabi-gcc $GOT_GCC  ($CC_BIN)"
 
 cd "$KLIPPER_DIR"
 cp "$CFG" .config
+[ -z "$PINS" ] || sed -i "s/^CONFIG_INITIAL_PINS=.*/CONFIG_INITIAL_PINS=\"$PINS\"/" .config
 make olddefconfig >/dev/null
 make clean >/dev/null 2>&1 || true
 make -j"$(nproc)"
@@ -62,6 +75,14 @@ make -j"$(nproc)"
 BASE="$(arm-none-eabi-objdump -h out/klipper.elf | awk '/\.text/{print $4; exit}')"
 echo "built $VARIANT: .text base = 0x$BASE (want 0x$WANT_BASE)"
 [ "$BASE" = "$WANT_BASE" ] || { echo "VECTOR BASE MISMATCH"; exit 1; }
+
+# The pins that the image itself says it sets (the host reads the same from the running board)
+if [ -n "$PINS" ]; then
+  GOT_PINS="$(python3 -c 'import json, sys
+print(json.load(open(sys.argv[1]))["config"].get("INITIAL_PINS", ""))' out/klipper.dict)"
+  echo "pins set at power-on: $GOT_PINS (want $PINS)"
+  [ "$GOT_PINS" = "$PINS" ] || { echo "INITIAL_PINS MISMATCH"; exit 1; }
+fi
 
 # HARD-FLOAT / CPACR ORDERING GUARD (F427 is built hard-float; see hardfloat rationale in
 # src/generic/armcm_boot.c + src/stm32/Makefile). The invariant that matters is not "a CPACR

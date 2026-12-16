@@ -60,11 +60,12 @@ jobs:
     # scripts' own checks (vector base, FPU ordering, the H503's image
     # layout), not that the images are those of a release: it accepts the
     # compiler of the runner.
-    - name: F427 (no bootloader, behind Prusa's bootloader, behind Katapult)
+    - name: F427 (no bootloader, behind Prusa's bootloader, for INDX, behind Katapult)
       run: |
         export WANT_GCC="$(arm-none-eabi-gcc -dumpfullversion)"
         coreone/build.sh noboot
         coreone/build.sh coexist
+        coreone/build.sh indx
         coreone/build.sh katapult
         ls -l coreone/out
 

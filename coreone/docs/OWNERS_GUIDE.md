@@ -4,7 +4,7 @@
 > [README](../../README.md)): this guide comes from the original port,
 > [coreone-firmware](https://github.com/packerlschupfer/coreone-firmware), and is written
 > for a Core One without INDX. Of it, the **F427** parts apply: the `coexist` image from a
-> USB stick, packed with `PRINTER_VERSION=10` (section 3), and the return to stock
+> USB stick, in its INDX form from `coreone/build-release.sh` (section 3), and the return to stock
 > (section 4). **Leave the H503 extension board on Prusa's firmware.** The INDX setup that
 > has run on a printer reaches the board over RS-485 with its stock firmware
 > (`[stock_extension]` in [INDX.md](INDX.md)); the `usb` and `autoboot` images below
@@ -100,9 +100,10 @@ expected). No tools.
 
 On a **Core One with INDX** the bootloader expects another printer version in the BBF (10, as
 Prusa's `COREONE_INDX` firmware has it) and refuses the default with error **#36611**
-("Firmware/printer versions do not match"). Build and pack for it with
-`PRINTER_VERSION=10 flash.sh f427-coexist-bbf` (or `PRINTER_VERSION=10 pack-bbf.sh` for an image
-that is already built). The firmware in the file is the same.
+("Firmware/printer versions do not match"). `coreone/build-release.sh` builds and packs the file
+for it, `coreone/out/release/coreone-indx-klipper-<version>.bbf`. The firmware in it is the
+coexist one, with two more pins set from power-on (`build.sh indx`: the head in reset, the dock
+fan off). An image that is already built is packed with `PRINTER_VERSION=10 pack-bbf.sh <image>`.
 
 After the flash the screen goes on showing the bootloader's last picture: the firmware draws
 nothing by itself, the display is driven from the Klipper host once it connects. Whether the
