@@ -2448,6 +2448,26 @@ well.
 The text screen is laid out by the printer configuration (`[display_data]`); the fields above
 (`printer.indx_toolchanger`, `printer.filaments`) are what it would show.
 
+### Prompts
+
+A macro can ask something, with `RESPOND TYPE=command MSG="action:prompt_..."`: a web interface
+then shows a dialog with a button for each answer (a filament load asks for the filament, and
+whether it came out). With `ui: graphic` the screen of the printer shows the same dialog
+(`klippy/extras/ili9488_prompt.py`), with or without a tool changer:
+
+- **Turn the knob** to choose a button, **press it** to send the g-code of that button.
+- **Hold the knob** to hide the dialog: the status screen and the menu are there again, and the
+  line under the position says that a question waits. Hold it once more to see the dialog.
+- It does not matter who answers, here or in the web interface: the macro ends the prompt and it
+  is gone in both places.
+- If the g-code of a button ends with an error the dialog stays, with the reason above its text.
+
+A button may move the printer, so a press counts only for what somebody can have read: not in the
+first second after a dialog came up, not when it turned on the light of a dark screen
+(`backlight_timeout`), and not again while the g-code of a button runs. Up to four rows of buttons
+are shown, the ones around the chosen button if there are more. The text screen (`ui: text`)
+shows no prompts. ⚠ Not seen on a panel yet.
+
 ### What to keep in mind
 
 - **The menu does what the commands do, with the same checks and no others.** `Pick` during a

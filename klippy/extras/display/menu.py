@@ -702,6 +702,8 @@ class MenuManager:
         self.cols, self.rows = self.display.get_dimensions()
         self.timeout = config.getint('menu_timeout', 0)
         self.timer = 0
+        # Something in front of the menu that takes the keys (a prompt)
+        self.key_filter = None
         # reverse container navigation
         self._reverse_navigation = config.getboolean(
             'menu_reverse_navigation', False)
@@ -1028,7 +1030,9 @@ class MenuManager:
             self.begin(eventtime)
 
     def key_event(self, key, eventtime):
-        if key == 'click':
+        if self.key_filter is not None and self.key_filter(key, eventtime):
+            pass
+        elif key == 'click':
             self._click_callback(eventtime, key)
         elif key == 'long_click':
             self._click_callback(eventtime, key)

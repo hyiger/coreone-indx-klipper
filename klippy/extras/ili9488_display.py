@@ -206,6 +206,7 @@ class ILI9488:
         self.idle_brightness = config.getint('idle_brightness', 0,
                                              minval=0, maxval=255)
         self._bl_dimmed = False
+        self._woken_at = None
         self._last_activity = 0.
         self._bl_timer = None
         # --- PANEL HEALTH (2026-11-10, redesigned after review) --------------
@@ -1184,6 +1185,8 @@ class ILI9488:
         self._last_activity = eventtime
         if self._bl_dimmed:                      # wake immediately on a click/turn
             self._bl_dimmed = False
+            # (a press on a dark screen is no answer to what is on it)
+            self._woken_at = eventtime
             self._force_repaint()                # self-heal any stale cells on wake
             self._apply_backlight(self.backlight, self.brightness)
 

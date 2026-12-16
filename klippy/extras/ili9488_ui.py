@@ -12,6 +12,7 @@
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import base64, collections, logging
 from .display import font_aa
+from . import ili9488_prompt
 
 BACKGROUND_PRIORITY_CLOCK = 0x7fffffff00000000
 AA_DATA_MAX = 48     # bytes of run-length data per display_dma_aa_data
@@ -53,6 +54,13 @@ NOZZLE_STATUS_ROWS = [('tiles', 48, 95), ('strip', 147, 60),
 DRAIN_TIME = 0.050   # seconds between queue drains while a budget applies
 ERROR_SHOW_TIME = 30.     # seconds an error stays on the status screen
 MENU_ERROR_TIME = 8.      # seconds an error replaces the menu title
+# The prompt of a macro: the rows of buttons, and what is left to its text
+PROMPT_ROW_H, PROMPT_GAP, PROMPT_HINT_H = 44, 6, 24
+PROMPT_TEXT_PAD = 8
+PROMPT_MAX_ROWS = 4
+PROMPT_FONTS = [('normal', 28), ('small', 22)]
+PROMPT_COLORS = {'primary': BLUE, 'secondary': GREY, 'info': BLUE,
+                 'warning': AMBER, 'error': RED}
 
 def status_gaps(rows):
     # Background between the status screen widgets: x, y, w, h
@@ -113,6 +121,18 @@ def get_font(name):
     if name not in _fonts:
         _fonts[name] = Font(*font_aa.FONTS[name])
     return _fonts[name]
+
+def wrap_text(font, text, width):
+    # The lines of a text that is as wide as width at the most
+    lines = []
+    line = ""
+    for word in text.split():
+        longer = line + " " + word if line else word
+        if line and font.width(longer) > width:
+            lines.append(line)
+            longer = word
+        line = longer
+    return lines + [line]
 
 def render_coverage(font, text, width, height, align='left', pad=0):
     # Coverage levels (0-15) of a width x height band holding the text
@@ -253,6 +273,11 @@ class GraphicUI:
         self.last_error = None
         gcode = self.printer.lookup_object('gcode')
         gcode.register_output_handler(self._handle_response)
+        # The prompts of macros, which take the knob while they are there
+        self.prompts = ili9488_prompt.PromptManager(self.printer,
+                                                    self._wake)
+        self.printer.register_event_handler("klippy:ready",
+                                            self._handle_ready)
         self.width, self.height = lcd.width, lcd.height
         self.shown = {}                            # key -> drawn signature
         self.pending = collections.OrderedDict()   # key -> [ops]
@@ -264,6 +289,18 @@ class GraphicUI:
     def build(self, mcu):
         self.enabled = self.painter.build(mcu)
         return self.enabled
+    def _handle_ready(self):
+        menu = self._lookup('menu')
+        if menu is not None and self.enabled:
+            menu.key_filter = self._filter_key
+    def _filter_key(self, key, eventtime):
+        menu = self._lookup('menu')
+        return self.prompts.key_event(
+            key, eventtime, menu.is_running(),
+            reverse=menu._reverse_navigation,
+            woken=getattr(self.lcd, '_woken_at', None) == eventtime)
+    def _wake(self, eventtime):
+        self.lcd._note_activity(eventtime)
     def invalidate(self):
         # Repaint everything on the next flush
         self.shown = {}
@@ -346,6 +383,8 @@ class GraphicUI:
             if eventtime < err[2] + ERROR_SHOW_TIME:
                 return err[0], RED
             self.last_error = None
+        if self.prompts.is_waiting():
+            return "A question waits for an answer: hold the knob", AMBER
         if ts is None:
             return None
         if ts['notice']:
@@ -602,8 +641,96 @@ class GraphicUI:
                    ">" if sub else "", 'bold', fg if bg != BG else DIM, bg,
                    'center')
             w.fill(k + '.sep', 0, y + MENU_ROW_H - 2, self.width, 2, PANEL)
+    def _prompt_rows(self, prompt):
+        # The buttons, row by row: (index, button).  Those of the text go
+        # side by side, the footer has a row of its own.
+        body = [(i, b) for i, b in enumerate(prompt.buttons) if not b.footer]
+        foot = [(i, b) for i, b in enumerate(prompt.buttons) if b.footer]
+        rows = []
+        for part in (body, foot):
+            cols = 3 if len(part) <= 6 else 4
+            rows += [part[i:i + cols] for i in range(0, len(part), cols)]
+        # More than there is room for: the ones around the chosen one
+        sel = [n for n, row in enumerate(rows)
+               if prompt.selected in [i for i, b in row]]
+        first = 0
+        if len(rows) > PROMPT_MAX_ROWS:
+            first = min(max(sel[0] - 1, 0), len(rows) - PROMPT_MAX_ROWS)
+        return rows[first:first + PROMPT_MAX_ROWS]
+    def _prompt_frame(self, w, prompt, eventtime):
+        width = self.width
+        parts = [(text, TEXT) for text in prompt.texts]
+        header = HEADER
+        err = self.last_error
+        if (err is not None and err[1] >= prompt.opened_at
+            and eventtime < err[1] + ERROR_SHOW_TIME):
+            # What a button ran did not work: why not, before the text
+            parts.insert(0, (err[0], AMBER))
+            header = RED
+        w.text('prompt.title', 0, 0, width, HEADER_H, prompt.title, 'bold',
+               TEXT, header, 'left', 14)
+        rows = self._prompt_rows(prompt)
+        buttons_y = (self.height - PROMPT_HINT_H
+                     - len(rows) * (PROMPT_ROW_H + PROMPT_GAP))
+        # The text, in the larger font if it has room
+        space = buttons_y - HEADER_H - 2 * PROMPT_TEXT_PAD
+        for font, line_h in PROMPT_FONTS:
+            lines = []
+            for text, col in parts:
+                lines += [(line, col) for line
+                          in wrap_text(get_font(font), text, width - 28)]
+            if len(lines) * line_h <= space:
+                break
+        room = max(space // line_h, 1)
+        if len(lines) > room:
+            # (the rest goes into the last line, which is cut with "..")
+            rest = lines[room - 1:]
+            lines[room - 1:] = [(" ".join([line for line, col in rest]),
+                                 rest[0][1])]
+        y = HEADER_H
+        w.fill('prompt.top', 0, y, width, PROMPT_TEXT_PAD, BG)
+        y += PROMPT_TEXT_PAD
+        for i, (line, col) in enumerate(lines):
+            w.text('prompt.text%d' % (i,), 0, y, width, line_h, line, font,
+                   col, BG, 'left', 14)
+            y += line_h
+        if buttons_y > y:
+            w.fill('prompt.space', 0, y, width, buttons_y - y, BG)
+        # The buttons: the chosen one is filled with its colour
+        y = buttons_y
+        for n, row in enumerate(rows):
+            k = 'prompt.row%d.' % (n,)
+            bw = (width - 2 * MARGIN - (len(row) - 1) * PROMPT_GAP) // len(row)
+            w.fill(k + 'left', 0, y, MARGIN, PROMPT_ROW_H, BG)
+            x = MARGIN
+            for c, (i, button) in enumerate(row):
+                last = c == len(row) - 1
+                if last:
+                    bw = width - MARGIN - x
+                col = PROMPT_COLORS[button.style]
+                fg, bg, label = DIM, PANEL, button.label
+                if i == prompt.selected:
+                    fg, bg = TEXT, col
+                    if prompt.sent is not None:
+                        bg, label = TRACK, "Please wait"
+                w.text(k + 'b%d' % (c,), x, y, bw, PROMPT_ROW_H, label,
+                       'bold', fg, bg, 'center', 6)
+                x += bw
+                w.fill(k + 'gap%d' % (c,), x, y,
+                       MARGIN if last else PROMPT_GAP, PROMPT_ROW_H, BG)
+                x += PROMPT_GAP
+            y += PROMPT_ROW_H
+            w.fill(k + 'below', 0, y, width, PROMPT_GAP, BG)
+            y += PROMPT_GAP
+        hint = "Turn and press the knob  \xb7  hold it to hide this"
+        if not rows:
+            hint = "Press the knob to close this"
+        w.text('prompt.hint', 0, y, width, self.height - y, hint, 'small',
+               DIM, BG, 'center')
     # Touch
     def touch_target(self, x, y):
+        if self.layout == 'prompt':
+            return None
         if self.layout == 'menu':
             if y < HEADER_H:
                 return ('back', None)
@@ -617,9 +744,14 @@ class GraphicUI:
     # Flushing
     def flush(self, budget, menu_running, eventtime):
         layout = 'menu' if menu_running else 'status'
+        prompt = self.prompts.get_visible()
+        if prompt is not None and not self.printer.is_shutdown():
+            layout = 'prompt'
         w = Widgets(self.painter)
         try:
-            if layout == 'menu':
+            if layout == 'prompt':
+                self._prompt_frame(w, prompt, eventtime)
+            elif layout == 'menu':
                 self._menu_frame(w, eventtime)
             else:
                 self._status_frame(w, eventtime)
