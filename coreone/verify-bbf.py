@@ -13,7 +13,7 @@ import sys, hashlib, struct
 SIG, SHA, HDR = 64, 32, 480
 HDR_OFF, FW_OFF = SIG + SHA, SIG + SHA + HDR
 
-def main(path):
+def main(path, want_pver=None):
     bbf = open(path, 'rb').read()
     if len(bbf) < FW_OFF + 8:
         print("BBF too small"); return 1
@@ -34,6 +34,8 @@ def main(path):
         ("firmware vectors @ 0x08020200",       0x08020200 <= (rst & ~1) < 0x08040000
                                                 and 0x20000000 <= msp < 0x20030000),
     ]
+    if want_pver is not None:
+        checks.append(("printer_version == %d" % want_pver, pver == want_pver))
     bad = [n for n, ok in checks if not ok]
     for n, ok in checks:
         print(f"  [{'PASS' if ok else 'FAIL'}] {n}")
@@ -46,6 +48,6 @@ def main(path):
     return 0
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        print("usage: verify-bbf.py <file.bbf>"); sys.exit(2)
-    sys.exit(main(sys.argv[1]))
+    if len(sys.argv) not in (2, 3):
+        print("usage: verify-bbf.py <file.bbf> [printer version]"); sys.exit(2)
+    sys.exit(main(sys.argv[1], *[int(v) for v in sys.argv[2:]]))
