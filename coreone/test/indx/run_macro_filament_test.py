@@ -535,6 +535,18 @@ class Tests(run_print_test.Tests):
         # (the tool is in the waste bin: a park leaves it by the way out)
         api.gcode_ok("P0", 120.)
         self.check_clean()
+        # (and at the question whether it came out)
+        api.gcode_ok("LOAD_FILAMENT TOOL=1", 400.)
+        self.push_filament(1)
+        api.gcode_ok("_LOAD_FILAMENT_RUN", 500.)
+        check(self.waiting()['check'], "the load does not ask: %s"
+              % (self.waiting(),))
+        api.gcode_ok("_LOAD_FILAMENT_ABORT", 60.)
+        check(not self.waiting()['waiting'] and not self.waiting()['check']
+              and self.sim.target == 0,
+              "after the abort of a load that asks: %s" % (self.waiting(),))
+        api.gcode_ok("P0", 120.)
+        self.check_clean()
         api.gcode_ok("CLEAR_FILAMENT TOOL=1")
         api.gcode_ok("CHANGE_ALL TOOLS=0", 600.)
         check(self.queue()['waiting'] and not self.loaded()[0],

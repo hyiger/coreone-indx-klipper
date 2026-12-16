@@ -174,6 +174,16 @@ class Tests(cancel.Tests):
         time.sleep(1.)
         self.seen()
         self.refused(ALL, "while a print is running", "in a print")
+        # A load that waited when the print was started does not go on
+        for name, scripts in (("waiting", ["_LOAD_FILAMENT_RUN"]),
+                              ("check", ["_LOAD_FILAMENT_AGAIN",
+                                         "_LOAD_FILAMENT_DONE"])):
+            var = ("SET_GCODE_VARIABLE MACRO=LOAD_FILAMENT VARIABLE=%s VALUE="
+                   % (name,))
+            self.session.api.gcode_ok(var + "True")
+            self.refused(scripts, "while a print is running",
+                         "a load in a print")
+            self.session.api.gcode_ok(var + "False")
         # (and the head where a pause parks it)
         self.ok("PAUSE", 60.)
         time.sleep(1.)

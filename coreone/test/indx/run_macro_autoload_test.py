@@ -233,7 +233,28 @@ class Tests(run_filament_sensor_test.Tests):
         time.sleep(8.)
         check(self.print_state() != "printing", "a cancelled delayed print"
               " started")
+        # One whose time comes while somebody has a hand at the tools: it
+        # does not start, then or later
+        for macro, name in (("LOAD_FILAMENT", "waiting"),
+                            ("LOAD_FILAMENT", "check"),
+                            ("CHANGE_FILAMENT", "waiting"),
+                            ("_FILAMENT_QUEUE", "waiting")):
+            var = "SET_GCODE_VARIABLE MACRO=%s VARIABLE=%s VALUE=" % (
+                macro, name)
+            api.gcode_ok(var + "True")
+            pos = api.output_pos()
+            api.gcode_ok("PRINT_AFTER FILE=%s SECONDS=1" % (PRINT_FILE,))
+            wait_for(lambda: "waits for an answer" in api.output_since(pos),
+                     8., "the word that a print did not start (%s of %s)"
+                     % (name, macro))
+            api.gcode_ok(var + "False")
+            time.sleep(2.)
+            check(self.print_state() != "printing"
+                  and not api.query("gcode_macro PRINT_AFTER")['file'],
+                  "%s of %s: the delayed print is '%s'"
+                  % (name, macro, self.print_state()))
         # ... and one that starts
+        pos = api.output_pos()
         start = time.monotonic()
         api.gcode_ok("PRINT_AFTER FILE=%s MINUTES=0.1" % (PRINT_FILE,))
         time.sleep(3.)
