@@ -9,8 +9,10 @@
 # The version that the firmware reports, and the name of the file, are what
 # "git describe" says of the commit: the name of the tag for a release.  GitHub
 # runs this for a tag (.github/workflows/coreone-release.yaml) in a container
-# with the compiler that build.sh pins; on any machine with that compiler it
-# makes the same file.
+# with the compiler that build.sh pins.  Another machine with that compiler
+# makes the same program.  Its file can differ in the text that names the
+# compiler and the binutils (Debian numbers their packages for each
+# architecture), and so in the checksum: coreone/tools/fwdict.py shows it.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

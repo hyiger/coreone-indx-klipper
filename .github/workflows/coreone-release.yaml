@@ -28,8 +28,7 @@ jobs:
     name: firmware file
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    # (Debian 13 has the compiler that build.sh pins.  MainsailOS is the
-    # same Debian: the Pi of a printer makes the same file.)
+    # (Debian 13 has the compiler that build.sh pins)
     container: debian:trixie
     steps:
     - name: Compiler
