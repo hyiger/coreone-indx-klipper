@@ -357,6 +357,17 @@ class Tests(screen.Tests):
         self.middle()
         self.press_ok("It is in the middle")
         check(not self.saved("calibrate_aside"), "still to be pushed aside")
+        # ... and neither are the screws of the docks
+        self.asks("Loosen the screws", "All are loosened", "Stop")
+        self.gcode_error("_CAL_TOOLS_FIRST", "screws of the docks are tight")
+        self.press_ok("Stop")
+        api.gcode_ok("CALIBRATE_PRINTER STEP=docks")
+        self.asks("2 of 9: Docks", "Leave out")
+        self.press_ok("Leave out")
+        self.asks("Loosen the screws", "All are loosened", "Stop")
+        self.press_ok("Stop")
+        api.gcode_ok("CALIBRATE_PRINTER STEP=tools")
+        self.press_ok("All are loosened")
         self.asks("3 of 9: Tool change", "Start", "Leave out", "Stop")
         self.check_clean()
         # Left out after a dock that could not be measured: the screws are
