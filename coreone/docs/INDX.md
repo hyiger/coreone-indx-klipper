@@ -128,7 +128,8 @@ and `PID_CALIBRATE` is refused for this heater.
 
 ## Configuration
 
-Printer configuration lives outside of this repository (see `FORK.md`). The sections involved:
+[coreone/config](../config/README.md) has the configuration of the whole printer, ready to be
+copied and included. What is below explains its sections. Those of the head:
 
 ```ini
 [puppybus]

@@ -185,11 +185,10 @@ a `klippy.log`. In outline:
 3. **Flash the `.bbf`** from a USB stick in the printer's own menu.
 4. **Run Klipper from this repository on the host** as well: host and firmware have to
    match.
-5. **Write the `printer.cfg`.** It is not in this repository. `coreone/docs/INDX.md` has every
-   section with its options, the values that were measured on the first printer, and what the
-   machine needs beyond them (the travel limits with the docks and the waste bin, the homing
-   directions). The tool offset sensor also needs its firmware file, taken out of Prusa's
-   `.bbf` with `coreone/bbf-puppies.py`.
+5. **Copy the `printer.cfg`** from [coreone/config](coreone/config/README.md) and write the
+   serial of the xBuddy into it. The machine itself is in a file next to it that is included
+   from the repository; `coreone/docs/INDX.md` describes every section. The tool offset sensor
+   also needs its firmware file, taken out of Prusa's `.bbf` with `coreone/bbf-puppies.py`.
 6. **Calibrate**: precise homing, the docks, the tool offsets — in that order, each described
    in `INDX.md`.
 
@@ -224,6 +223,7 @@ goes through the same tests — see [coreone/test/indx/README.md](coreone/test/i
 |---|---|
 | [coreone/docs/INDX.md](coreone/docs/INDX.md) | The INDX support: every function, its configuration and commands |
 | [coreone/slicer/README.md](coreone/slicer/README.md) | The PrusaSlicer profile and the test models |
+| [coreone/config/README.md](coreone/config/README.md) | The configuration of a printer: the file to copy, and what it includes |
 | [coreone/macros/README.md](coreone/macros/README.md) | The macros: setting them up, what they do, what has run on a printer |
 | [coreone/test/indx/README.md](coreone/test/indx/README.md) | The simulator, the emulator and the cross-checks |
 | [coreone/telemetry/README.md](coreone/telemetry/README.md) | The telemetry collector and its Grafana dashboard |

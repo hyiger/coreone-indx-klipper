@@ -34,6 +34,9 @@ xBuddy-extension). It is the single source of record for the port — the host (
 - **Deliberately NOT in the fork:** printer *configuration* (`printer.cfg`, `boards/xbuddy.cfg`,
   `h5/extension.cfg`). Those carry the real serials and live host-side — for the original in
   **`coreone-host`** (ansible), which knows nothing of INDX — so this fork stays secret-free.
+  What every Core One with INDX has in common is in the repository: the machine in
+  `coreone/config` and the macros in `coreone/macros`, to be included from the `printer.cfg` of a
+  printer.
 
 ## History model
 

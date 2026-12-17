@@ -10,8 +10,10 @@ overview is in **[README.md](README.md)**.
 - **Never commit secrets.** Printer *configuration* (`printer.cfg`, `boards/xbuddy.cfg`,
   `h5/extension.cfg`) carries real MCU serials and lives host-side in
   **[coreone-host](https://github.com/packerlschupfer/coreone-host)**, **not** here. This fork
-  stays secret-free. The one exception are the g-code macros in `coreone/macros/`, which every
-  printer includes as they are: nothing that belongs to a single printer goes in there.
+  stays secret-free. The exceptions are the g-code macros in `coreone/macros/` and the
+  machine in `coreone/config/`, which every printer includes as they are, and the
+  `coreone/config/printer.cfg` that an owner copies: nothing that belongs to a single printer
+  goes in there.
 - **Do not commit build artifacts.** Prebuilt H503 images embed a version string and would
   drift from source — build them with the `coreone/` tooling instead. `.venv/` and build
   output are ignored.

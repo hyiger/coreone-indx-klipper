@@ -1833,6 +1833,14 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `run_macro_cancel_test.py`, `run_macro_screen_test.py`, and `macros_test.py` for the set
   (suites `macro_filament` and `macros` of `run_tests.sh`, two more jobs of the CI). For the
   tests Mainsail's `mainsail.cfg` is here unchanged (GPLv3). — 2026-12-15
+- **The configuration of a printer: `coreone/config` (configuration, no reflash).** The machine
+  that every Core One with INDX has in common (`machine.cfg`, from the first printer), included
+  from the checkout as the macros are, optional parts (tool offset sensor, filtration, GPIO board),
+  and a `printer.cfg` to copy that has neither a serial nor the calibration of a printer. What a
+  calibration saves is in none of the included files, as `SAVE_CONFIG` refuses to save it then.
+  `printer_config_test.py` checks that, and loads the configuration in klippy's batch mode with the
+  data dictionary of the xBuddy's firmware. The printer that the values come from runs them from a
+  file of its own; this form of them has not run on a printer. — 2026-12-16
 - **Macros: filament by hand, a stuck nozzle, a delayed print and the plate (configuration, no
   reflash).** `SCREEN_FEED TOOL=<n> LENGTH=<mm>` pushes or pulls 10 mm at the most, for the tool in
   the head and not below the temperature that its filament needs. `INDX_RELEASE_NOZZLE` is
@@ -2355,3 +2363,4 @@ copyright notices and per-file license headers are **retained unchanged**; the l
 ## Deliberately NOT included
 Printer *configuration* (`printer.cfg`, `boards/xbuddy.cfg`, `h5/extension.cfg`) — it carries real
 device serials and lives host-side (`coreone-host`), so this repository stays secret-free.
+(What every Core One with INDX has in common is in `coreone/config` and `coreone/macros`.)
