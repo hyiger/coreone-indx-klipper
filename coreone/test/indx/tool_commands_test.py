@@ -153,7 +153,8 @@ def test_g427():
 
 ORDER = ['eject_blob', 'purge_clean', 'deep_clean']
 def make_clean():
-    def clean(before, fails=None, off=None, at=None, filament=None):
+    def clean(before, fails=None, off=None, at=None, filament=None,
+              limit=170.):
         heater = FakeHeater(25., before)
         obj = object.__new__(indx_nozzle_cleaner.IndxNozzleCleaner)
         class Changer:
@@ -161,7 +162,8 @@ def make_clean():
         changer = obj.changer = Changer()
         changer.heater = heater
         obj.printer, obj.reactor = FakePrinter(), FakeReactor(heater)
-        obj.probing_temp_limit, obj.default_cleaning_temp = 170., 220.
+        obj.probing_temp_limit, obj.default_cleaning_temp = limit, 220.
+        obj.soft_temp_min = 170.
         obj.purge_position_callback = None
         obj._check_homed = obj._approach = lambda: None
         obj._filament_params = lambda tool: filament
@@ -246,28 +248,67 @@ def test_clean_for_probing_end():
         heater.target = 0.
     # (wiped hotter than it is probed)
     hot = {'nozzle': 260., 'preheat': 220.}
+    LAST = ORDER + ['quick_clean']
     for before in (0., 150.):
-        for what, params, error, target in (
+        for what, params, error, target, order in (
                 ("the way out fails", {'fails': 'leave'}, "leave failed",
-                 before),
-                ("the wait fails", {'at': fail}, "wait failed", before),
+                 before, LAST),
+                ("the last wipe fails", {'fails': 'quick_clean'},
+                 "quick_clean failed", before, LAST),
+                ("the wait fails", {'at': fail}, "wait failed", before,
+                 ORDER),
                 ("turned off, and the way out fails",
-                 {'fails': 'leave', 'off': 'leave'}, "leave failed", 0.),
-                ("a shutdown", {'at': shut_down}, "wait failed", 170.),
+                 {'fails': 'leave', 'off': 'leave'}, "leave failed", 0.,
+                 LAST),
+                ("a shutdown", {'at': shut_down}, "wait failed", 170.,
+                 ORDER),
                 ("a soft abort", {'at': abort},
-                 "Soft abort during heat wait", 0.)):
+                 "Soft abort during heat wait", 0., ORDER)):
             got, ran, heater, fan, left = clean(before, filament=hot,
                                                 **params)
-            check(got == error and ran == ORDER and heater.target == target
-                  and fan == 0.3 and not left,
-                  "%s: %s, target %s (was %s), fan %s"
-                  % (what, got, heater.target, before, fan))
+            # (after a shutdown nothing is set any more, the fan neither)
+            check(got == error and ran == order and heater.target == target
+                  and fan == (1. if what == "a shutdown" else 0.3)
+                  and not left,
+                  "%s: %s, ran %s, target %s (was %s), fan %s"
+                  % (what, got, ran, heater.target, before, fan))
         # Nothing turns a heater on again that something else turned off
         got, ran, heater, fan, left = clean(before, at=turn_off,
                                             filament=hot)
-        check(got is None and heater.target == 0. and left,
+        check(got is None and heater.target == 0. and left and ran == LAST,
               "turned off while it cools down: %s, target %s"
               % (got, heater.target))
+
+# The temperatures, and the wipes: a filament is wiped where it is soft,
+# and once more when the nozzle has cooled down for probing since
+def test_clean_for_probing_temperatures():
+    clean = make_clean()
+    for what, filament, limit, targets, last_wipe in (
+            ("PLA", {'nozzle': 215., 'preheat': 150.}, 150.,
+             [215., 170., 150.], True),
+            ("ASA", {'nozzle': 260., 'preheat': 170.}, 150.,
+             [260., 170., 150.], True),
+            ("a filament that prints at 160C",
+             {'nozzle': 160., 'preheat': 150.}, 150., [160., 160., 150.],
+             True),
+            ("PC, probed as hot as it is wiped",
+             {'nozzle': 275., 'preheat': 170.}, 170., [275., 170., 170.],
+             False),
+            ("a filament that is not known", None, 150.,
+             [220., 150., 150.], False)):
+        got, ran, heater, fan, left = clean(0., filament=filament,
+                                            limit=limit)
+        check(got is None and heater.targets == targets and left
+              and ran == ORDER + (['quick_clean'] if last_wipe else [])
+              and heater.temp <= targets[-1] + 3. and fan == 0.3,
+              "%s: %s, targets %s, ran %s, at %.0fC, fan %s"
+              % (what, got, heater.targets, ran, heater.temp, fan))
+    temps = indx_nozzle_cleaner.cleaner_temperatures
+    check(temps(215., 150., 150.) == (150., 150.)
+          and temps(215., 150., 150., 170.) == (170., 150.)
+          and temps(260., 170., 150., 170.) == (170., 150.)
+          and temps(160., 150., 150., 170.) == (160., 150.),
+          "the temperatures of a cleaning")
 
 def main():
     for name, func in sorted(globals().items()):
