@@ -94,8 +94,10 @@ PLA.
 
 **Not there yet**
 
-- **A home is not safe from every head position**: not with an empty head in front of the
-  waste bin, and not from inside a dock. The head has to be moved by hand first then.
+- **A home from two places.** An empty head passes over the waste bin, and a head with a nozzle
+  starts its home with a step away from it. Not covered is a nozzle that was pushed by hand
+  between the lane of the nozzle cleaner and the wall of the bin, and a home from inside a dock
+  has not been tried on the printer: move the head by hand first then.
 - **The chamber in a print**: `[chamber_protection]` (fans at full power in a chamber that is
   too hot), `[chamber_cooling]` (the temperature that a file asks for) and
   `[chamber_filtration]` (the fan of the filter) follow Prusa's firmware and have run in the
