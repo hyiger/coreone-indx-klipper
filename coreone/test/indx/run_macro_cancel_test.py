@@ -197,13 +197,15 @@ class Tests(filament.Tests):
                 < 0.001 and self.session.api.query("gcode_move")[
                     'position'][2] > z - 1., 180., "the print to get to Z%.0f"
                 % (z,))
-            self.cancel("cancelled after G92")
             api = self.session.api
+            before = self.settled(self.machine.z_position)
+            self.cancel("cancelled after G92")
             at = api.query("gcode_move")['position'][2]
-            check(abs(at - down) < 0.2 and abs(self.z_position() - at) < 0.5
+            moved = self.settled(self.machine.z_position) - before
+            check(abs(at - down) < 0.2 and abs(moved - (down - z)) < 0.2
                   and api.query("gcode_move")['absolute_coordinates'],
                   "cancelled at Z%.0f after G92: the bed is at %.2f, and not"
-                  " at %.0f" % (z, at, down))
+                  " at %.0f, and went %.2fmm down" % (z, at, down, moved))
             api.gcode_ok("P0", 60.)
             self.seen()
             self.check_clean()
