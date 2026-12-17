@@ -1134,6 +1134,11 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   while other commands ran. A `[delayed_gcode]` whose time is set anew while it waits for other commands
   counts from then, and not from when its old time was over (`delayed_gcode.py`). The tool changer counts the tools that prints pick (`stats.print_picks`), so
   that `WASTEBIN` misses none at the end of a print and counts a change of tool once. Found by a review. — 2026-12-16
+- **Homing: an old `G92` counts for nothing in it (host-side, NO reflash).** A home of Z with a probe did not
+  end what a `G92 Z` before had called the heights, as a home with an endstop does: the next print went on
+  by that. And the script of a `[homing_override]` moved by such names before it had homed anything: `G28`
+  ended with "Move out of range", or moved the bed by more than it was to (`homing.py`, `gcode_move.py`,
+  `homing_override.py`). An axis that is not homed keeps its name. Found by a test of the calibration. — 2026-12-17
 - **INDX: a nozzle lost while it is heated no longer blocks g-code (host-side, NO reflash).** A lost
   nozzle turns the heater off at once and does the rest when the running g-code lets it. A running
   `M109` never did: with a target of zero the heater of the head counted as busy until the nozzle

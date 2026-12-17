@@ -55,6 +55,8 @@ class GCodeMove:
                                        self._handle_activate_extruder)
         printer.register_event_handler("homing:home_rails_end",
                                        self._handle_home_rails_end)
+        printer.register_event_handler("homing:home_via_probe_end",
+                                       self._handle_home_rails_end)
     def _handle_ready(self):
         self.is_printer_ready = True
         if self.move_transform is None:
@@ -80,6 +82,17 @@ class GCodeMove:
         self.reset_last_position()
         for axis in homing_state.get_axes():
             self.base_position[axis] = self.homing_position[axis]
+    # What G92 has called the places of the machine, for something that has
+    # to move by the machine (homing_override.py): without it until
+    # restore_names, which gives it back to the axes it is told
+    def suspend_names(self):
+        names = [b - h for b, h in zip(self.base_position[:3],
+                                       self.homing_position[:3])]
+        self.base_position[:3] = self.homing_position[:3]
+        return names
+    def restore_names(self, names, axes):
+        for axis in axes:
+            self.base_position[axis] += names[axis]
     def set_move_transform(self, transform, force=False):
         if self.move_transform is not None and not force:
             raise self.printer.config_error(

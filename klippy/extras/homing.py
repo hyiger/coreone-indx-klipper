@@ -283,6 +283,9 @@ class Homing:
             self._probing_home(probe_session, 2,
                                homing_info.second_homing_speed)
         probe_session.end_probe_session()
+        # (no "home_rails_end": there is no trigger position of a stepper
+        # for those who look at that)
+        self.printer.send_event("homing:home_via_probe_end", self, rails)
     def home_rails(self, rails, forcepos, movepos):
         # Check if this is actually a Z home via probe request
         endstops = [es for rail in rails for es in rail.get_endstops()]
