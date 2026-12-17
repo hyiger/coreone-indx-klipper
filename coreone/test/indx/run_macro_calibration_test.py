@@ -359,6 +359,29 @@ class Tests(screen.Tests):
         check(not self.saved("calibrate_aside"), "still to be pushed aside")
         self.asks("3 of 9: Tool change", "Start", "Leave out", "Stop")
         self.check_clean()
+        # Left out after a dock that could not be measured: the screws are
+        # tight, and no tool is fetched before they are loosened
+        self.press_ok("Stop")
+        api.gcode_ok("CALIBRATE_PRINTER STEP=docks")
+        self.press_ok("Only the missing ones")
+        self.asks("Push the head into dock 3", "Measure")
+        self.gcode_error("_CAL_SKIP", "answer that question first")
+        err = self.press("Measure")
+        check(err is not None and "did not come to a stop" in err,
+              "an empty dock: %s" % (err,))
+        self.check_clean()
+        wait_for(lambda: "did not work" in (self.prompt()[0] or ""), 10.,
+                 "the question after the error")
+        self.press_ok("Leave out")
+        self.asks("Push the head to the middle", "It is in the middle")
+        self.middle()
+        self.press_ok("It is in the middle")
+        for i in range(2):
+            self.asks("Loosen the screws", "All are loosened")
+            api.gcode_ok("CALIBRATE_PRINTER")
+        self.press_ok("All are loosened")
+        self.asks("3 of 9: Tool change", "Start", "Leave out", "Stop")
+        self.check_clean()
     def test_tools(self):
         self.take_events()
         self.press_ok("Start")
