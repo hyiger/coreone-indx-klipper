@@ -286,6 +286,8 @@ class Tests(filament.Tests):
         self.gcode_error("_PRINT_CHANGE_RESUME", "earlier pause")
         self.gcode_error("PAUSE", "paused already")
         self.check_head_at(place, "a button of an earlier pause", 0.05)
+        # (these were errors that had to come: cancel() wants none)
+        self.pos = api.output_pos()
         api.gcode_ok("RESUME", 120.)
         wait_for(lambda: self.print_state() == "printing", 10., "the print")
         # ... and one that is cancelled takes its filament change with it
