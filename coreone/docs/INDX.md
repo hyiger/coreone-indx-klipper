@@ -2050,8 +2050,14 @@ line of the wall stop at 80 g, the moves along the lanes do not.
 
 - The calibration of the cleaner has the two touches of the firmware's, and nothing of its
   wizard: no step for the height of the cleaner (a screw), no placing of the head by hand
-  where the load cell finds nothing, and it does not tell which of the two bins a printer has.
-- The fill level of the waste bin is not tracked, and nothing asks for it to be emptied.
+  where the load cell finds nothing, and it does not tell which of the two bins a printer has
+  (the firmware sees that from where the head was placed by hand, 40 mm apart for the two;
+  here `CALIBRATE_PRINTER` asks).
+- The fill level of the waste bin is counted by a macro (`WASTEBIN` of
+  [coreone/macros](../macros/README.md)), with the numbers of the firmware for the standard and
+  for the extended bin. Not taken over: the pause of a print when the bin is full (a prompt says
+  so), the check before a print whether it will fit, and the filament that the automatic
+  retraction rams out over the bin (2.8 pellets each time), which is not counted.
 - The automatic retraction after a purge (the firmware's `M1705`) is
   [`[indx_auto_retract]`](#automatic-retraction)'s: without that section `purge_clean` leaves
   the filament where the purge ended.

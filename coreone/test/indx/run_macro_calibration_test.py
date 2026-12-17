@@ -62,7 +62,8 @@ def build_config(cfg):
     check(cfg.count(old) == 1, "sim_toolchanger.cfg changed")
     cfg = cfg.replace(old, run_filament_sensor_test.NEW_FILAMENTS)
     return cfg + SHAPER + "\n" + sections(
-        os.path.join(MACRO_DIR, "calibration.cfg"))
+        os.path.join(MACRO_DIR, "calibration.cfg")) + "\n" + sections(
+        os.path.join(MACRO_DIR, "wastebin.cfg"))
 
 class CalibrationSession(Session):
     def read_config(self):
@@ -448,12 +449,15 @@ class Tests(screen.Tests):
         self.press_saves("No tool has filament")
         wait_for(lambda: self.session.api.query("indx_filament_sensors")[
             'filament_detected'] == [False] * 8, 5., "sensors that see none")
-        self.asks("6 of 9: Waste bin", "Start")
+        self.asks("6 of 9: Waste bin", "Start, standard bin",
+                  "Start, extended bin", "Leave out", "Stop")
     def test_bin(self):
         self.machine.max_wall_push = 0.
         # A nozzle that is still warm is left to cool
         self.sim.temp = 80.
-        self.press_saves("Start", 900.)
+        self.press_saves("Start, extended bin", 900.)
+        check(self.saved("wastebin_capacity") == 150000., "the extended bin"
+              " holds %s pellets" % (self.saved("wastebin_capacity"),))
         cleaner = self.session.api.query("indx_nozzle_cleaner")
         check(near(cleaner['origin_offset'], BIN_SHIFT, 0.15)
               and self.machine.max_wall_push < 0.3,

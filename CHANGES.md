@@ -1126,6 +1126,12 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   the loaded mesh (`ZMesh.set_mesh_offsets()`, what `BED_MESH_OFFSET` sets), on a tool change, on a
   changed offset and when a mesh is loaded (it wraps `set_mesh()` of the `bed_mesh` object;
   `bed_mesh.py` is not changed). — 2026-12-07
+- **The waste bin: standard or extended (macros, no reflash).** The count of `coreone/macros`
+  took every bin as full after 3000 pellets. Prusa's firmware counts alike for both bins and
+  has 3000 for the standard and 150000 for the extended one (`Configuration_COREONE_adv.h`).
+  New `WASTEBIN BIN=STANDARD|EXTENDED`, kept as `wastebin_capacity` as before; `CALIBRATE_PRINTER`
+  asks which bin there is, and so does the prompt of a full bin on a printer that was never
+  told. Without an answer it stays 3000, as in the firmware. — 2026-12-17
 - **The last line of a file, and what is known of earlier prints (host-side, NO reflash).** The virtual SD
   card runs the last line of a file that does not end with a newline: it was left out, and the print was
   reported as complete (`virtual_sdcard.py`). `print_stats` has `job_count`, the prints that have begun

@@ -55,7 +55,7 @@ They need the INDX sections of [INDX.md](../docs/INDX.md) - `[indx_toolchanger]`
 | | `PURGE_FILAMENT`; `LOAD_ALL`, `UNLOAD_ALL`, `CHANGE_ALL` `[TOOLS=<n,n,...>]` | simulated only |
 | `cold_pull.cfg` | `COLD_PULL TOOL=<n>`: a guided cold pull | yes |
 | `autoload.cfg` | Filament that is pushed into an empty tool is offered to be loaded. `AUTOLOAD ENABLE=0` turns it off | yes |
-| `wastebin.cfg` | `WASTEBIN`: how full the waste bin is, by count. `WASTEBIN EMPTIED=1` after it was emptied | yes |
+| `wastebin.cfg` | `WASTEBIN`: how full the waste bin is, by count. `WASTEBIN BIN=EXTENDED` once on a printer with the extended bin (150000 pellets and not 3000, as in Prusa's firmware), `WASTEBIN EMPTIED=1` after it was emptied | yes |
 | `idle_timeout.cfg` | A print that is paused for long keeps the bed and the motors on, and only the nozzle goes off | simulated only |
 | `cancel.cfg` | After a cancelled print the bed goes down and the vent of the chamber is closed | simulated only |
 | `print_delay.cfg` | `PRINT_AFTER FILE=<name> HOURS=<h>`: a print that starts later. If another print ran since, it asks whether the plate is clear | simulated only |
