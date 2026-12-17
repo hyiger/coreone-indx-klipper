@@ -268,6 +268,8 @@ class Tests(filament.Tests):
         for script in ("_COLD_PULL_ABORT", "_COLD_PULL_ABORT",
                        "_LOAD_FILAMENT_ABORT", "_CHANGE_FILAMENT_ABORT"):
             api.gcode_ok(script, 60.)
+            # (a target takes a moment to the head)
+            time.sleep(1.)
             check(self.sim.target == 215 and self.print_state() == "printing"
                   and api.query("gcode_macro COLD_PULL")['step'] == "none",
                   "%s in a print: target %s" % (script, self.sim.target))
