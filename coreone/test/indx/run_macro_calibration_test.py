@@ -227,6 +227,8 @@ class Tests(screen.Tests):
         api.gcode_ok("CALIBRATE_PRINTER")
         self.asks("1 of 9: Homing", "Start")
         self.press_ok("Start")
+        # (with the mesh of a print before, which wants to move Z along)
+        api.gcode_ok("BED_MESH_PROFILE LOAD=slope")
         self.press_saves("Yes, measure")
         refine = self.session.api.query("corexy_home_refine")
         check(refine['calibrated'], "status %s" % (refine,))
