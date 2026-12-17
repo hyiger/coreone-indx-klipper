@@ -2219,6 +2219,14 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   this repository its nightly run failed (no Python 3.8 on the runner) and its push trigger
   names a branch that is not here. It now runs for `Klipper3d/klipper` only, as the other
   inherited workflows do. — 2026-12-12
+- **Virtual SD: `M24` after `PAUSE`, a file that can not be read, and the bed after a cancel (host-side,
+  no reflash).** `M24` went on with a print that `PAUSE` had paused, without the way back to where it was
+  and also while the filament of an `M600` was in somebody's hands: it is refused now, `RESUME` is the way
+  (`virtual_sdcard.py`, `pause_resume.py`; after `M25` and `M23` it is as before). A print whose file can
+  not be read to its end stops with an error and runs `on_error_gcode`: it was only paused, with its
+  heaters on and no word. And the bed goes down after `CANCEL_PRINT` has ended, by how far it is from the
+  nozzle on the machine: after a `G92 Z` that move could fail, and the print went on with cold heaters
+  (`cancel.cfg`). Found by a review; `sd_error_cancel_test.py`, `run_macro_cancel_test.py`. — 2026-12-16
 - **Virtual SD: `CANCEL_PRINT` clears a print that stopped with an error (host-side, no
   reflash).** A finding of a review of the repository. After an SD print stops with a command
   error, loading another file is refused with "Use SDCARD_RESET_FILE (or CANCEL_PRINT)
