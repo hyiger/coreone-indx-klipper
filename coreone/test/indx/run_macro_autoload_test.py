@@ -218,10 +218,23 @@ class Tests(run_filament_sensor_test.Tests):
                  "the purge of a load to be counted (%s)" % (fill(),))
         pos = api.output_pos()
         api.gcode_ok("WASTEBIN")
-        check("0 % full by count (9 of 3000 pellets)" in api.output_since(pos),
-              "WASTEBIN: %s" % (api.output_since(pos),))
-        err = api.gcode("WASTEBIN CAPACITY=0")
-        check(err is not None and "CAPACITY" in err, "CAPACITY=0: %s" % (err,))
+        out = api.output_since(pos)
+        check("(standard): about 0 % full by count (9 of 3000 pellets)" in out
+              and "WASTEBIN BIN=EXTENDED if it is" in out, "WASTEBIN: %s"
+              % (out,))
+        for wrong in ("CAPACITY=0", "BIN=BIG", "BIN=EXTENDED CAPACITY=5"):
+            err = api.gcode("WASTEBIN " + wrong)
+            check(err is not None and "CAPACITY=<pellets>" in err, "%s: %s"
+                  % (wrong, err))
+        # The two bins that there are: what is in the bin stays
+        for name, size in (("extended", 150000), ("standard", 3000)):
+            pos = api.output_pos()
+            api.gcode_ok("WASTEBIN BIN=" + name.upper())
+            api.gcode_ok("WASTEBIN")
+            out = api.output_since(pos)
+            check(out.count("(%s): about 0 %% full by count (9 of %d pellets)"
+                            % (name, size)) == 2 and "Taken as" not in out,
+                  "BIN=%s: %s" % (name, out))
         # What prints pick is counted, whenever the look at the counters
         # comes: one pellet for each change of tool (and none for the park
         # that the slicer sends before it), and nothing for what somebody
@@ -263,9 +276,25 @@ class Tests(run_filament_sensor_test.Tests):
         time.sleep(5.)
         check(api.output_since(pos).count(full) == 1, "the prompt of a full"
               " bin came again")
+        # (the printer was told which bin it has: that is not asked)
+        check("_WASTEBIN_EXTENDED" not in api.output_since(pos),
+              "the prompt asks for the bin")
         api.gcode_ok("_WASTEBIN_EMPTIED")
         check(fill() == 0., "after Emptied: %s" % (fill(),))
-        api.gcode_ok("WASTEBIN CAPACITY=3000")
+        # One that is full as a standard bin is not as an extended one,
+        # and is told about again if it was the standard one after all
+        warned = lambda: api.query("gcode_macro WASTEBIN")['warned']
+        api.gcode_ok("SAVE_VARIABLE VARIABLE=wastebin_fill VALUE=3001")
+        api.gcode_ok("WASTEBIN BIN=STANDARD")
+        wait_for(warned, 8., "a standard bin to be full")
+        api.gcode_ok("_WASTEBIN_EXTENDED")
+        time.sleep(5.)
+        check(not warned() and fill() == 3001., "an extended bin with 3001"
+              " pellets is full")
+        api.gcode_ok("WASTEBIN BIN=STANDARD EMPTIED=1")
+        check(fill() == 0. and api.output_since(pos).count(full) == 2,
+              "full standard bins: %s" % (api.output_since(pos)[-1500:],))
+        pos = api.output_pos()
         # What went into it since the last look at the counters was emptied
         # with the rest: neither the picks nor a purge come back
         var = "SET_GCODE_VARIABLE MACRO=WASTEBIN VARIABLE=%s VALUE=%s"
@@ -293,7 +322,7 @@ class Tests(run_filament_sensor_test.Tests):
         api.gcode_ok("SDCARD_RESET_FILE")
         out = api.output_since(pos)
         check("!!" not in out and "Unknown command" not in out
-              and out.count(full) == 1, "errors:\n%s" % (out[-1500:],))
+              and full not in out, "errors:\n%s" % (out[-1500:],))
     def test_print_after(self):
         api = self.session.api
         with open(os.path.join(self.gcode_dir, PRINT_FILE), "w") as f:
