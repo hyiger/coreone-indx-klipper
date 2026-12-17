@@ -14,6 +14,7 @@
 # The procedure and its numbers follow Prusa's firmware
 # (heaters_selftest.cpp, selftest_nextruder.ipp, heater_watch.cpp).
 import logging
+from . import soft_cancel
 
 PASSED, FAILED, SKIPPED = "passed", "failed", "skipped"
 
@@ -543,6 +544,7 @@ class IndxHeaterSelftest:
         while any([test.running() for test in tests]):
             if self.printer.is_shutdown():
                 raise gcmd.error("The heater self-test was stopped")
+            soft_cancel.check_abort(self.printer)
             now = self.reactor.monotonic()
             for test in tests:
                 test.step(now)

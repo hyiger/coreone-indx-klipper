@@ -36,6 +36,7 @@
 # what its own g-code pulled back (the "G27 ... R8" of a tool change),
 # but only within the print that did it.
 import json, logging, os
+from . import soft_cancel
 
 # The retraction that counts as "retracted" (AutoRetract::
 # full_retract_distance of an INDX head)
@@ -248,6 +249,7 @@ class IndxAutoRetract:
         near_since = None
         endtime = self.reactor.monotonic() + TEMP_TIMEOUT
         while not self.printer.is_shutdown():
+            soft_cancel.check_abort(self.printer)
             now = self.reactor.monotonic()
             temp, heater_target = heater.get_temp(now)
             if cooling:

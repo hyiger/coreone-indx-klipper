@@ -13,7 +13,7 @@
 # The sequences and their numbers follow Prusa's firmware
 # (toolchanger_indx.cpp, indx_dock_calibration.cpp).
 import os, json, logging, math
-from . import homing
+from . import homing, soft_cancel
 
 # Position of the docks of a Core One (indx_dock_position_defaults.hpp)
 DEFAULT_DOCK_X = (2., 37., 72., 107., 154., 189., 224., 259.)
@@ -548,13 +548,16 @@ class IndxToolchanger:
         if self.printer.get_start_args().get('debugoutput') is not None:
             return
         while not self.printer.is_shutdown():
+            soft_cancel.check_abort(self.printer)
             now = self.reactor.monotonic()
             cur, target = self.heater.get_temp(now)
             if cur >= temp - WAIT_TEMP_TOLERANCE and (
                     not both_ways or cur <= temp + WAIT_TEMP_TOLERANCE):
                 return
-            if cur < temp and target < temp - WAIT_TEMP_TOLERANCE:
-                # It is not being heated to there: nothing to wait for
+            if not target or (cur < temp
+                              and target < temp - WAIT_TEMP_TOLERANCE):
+                # It is not being heated to there, or was turned off
+                # while it cooled down: nothing to wait for
                 return
             self.reactor.pause(now + WAIT_TEMP_INTERVAL)
         raise self.printer.command_error("Printer is shutdown")

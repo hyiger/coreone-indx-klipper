@@ -62,6 +62,7 @@
 # message: the chamber of a Core One is warmed by the bed alone, which
 # takes long and may not get there at all.
 import logging, math
+from . import soft_cancel
 
 CHECK_INTERVAL = 1.
 # The regulator of Prusa's firmware, in the units of its pwm (0 to 255)
@@ -275,6 +276,7 @@ class ChamberCooling:
         reactor = self.reactor
         eventtime = start = last_report = reactor.monotonic()
         while not self.printer.is_shutdown():
+            soft_cancel.check_abort(self.printer)
             temp = self._read(eventtime)
             if temp is not None and not (
                     (heating and temp < target - self.wait_tolerance)

@@ -873,9 +873,8 @@ max_temp: 80
     # no target after a print, and M191 waits
     def test_chamber_cooling(self):
         import threading
-        sys.path.insert(0, os.path.join(TEST_DIR, "..", "..", "..", "klippy",
-                                        "extras"))
-        import chamber_cooling
+        sys.path.insert(0, os.path.join(TEST_DIR, "..", "..", "..", "klippy"))
+        from extras import chamber_cooling
         # The temperature that counts, and the regulator, as numbers
         corrected = chamber_cooling.corrected_temperature
         check(abs(corrected(35., 60.) - 35.919) < 0.001
