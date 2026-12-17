@@ -166,32 +166,34 @@ or to recover one that does not start; the original's README has the shopping li
 
 ## Installation
 
-There is no guided installation yet. It is planned, once all of the hardware is tested and
-running at full speed. Until then this is for people who are at home with Klipper and can read
-a `klippy.log`. In outline:
+There is no guided calibration yet, and **what is described here has run on one printer**: it is
+for people who are at home with Klipper and can read a `klippy.log`. In outline:
 
 1. **Break the appendix** of the xBuddy, once
    ([Prusa's guide](https://help.prusa3d.com/article/zoiw36imrs-flashing-custom-firmware)).
    It is permanent; Prusa's firmware still runs afterwards.
-2. **Build the xBuddy firmware** with `coreone/build-release.sh`. It needs the compiler of
-   Debian 13 (MainsailOS on the Pi has it: `sudo apt install gcc-arm-none-eabi
-   libnewlib-arm-none-eabi python3-ecdsa`) and leaves a `.bbf` in `coreone/out/release`. The
-   image is that of `coreone/build.sh indx`: the head is held in reset until Klipper starts
-   it, and the fan of the docks is off from the start. The file is packed for a Core One with
-   INDX, whose bootloader refuses one made for a Core One. It is for an xBuddy with a BOM id
-   of 37 or above ([INDX.md](coreone/docs/INDX.md) has what is different on an early
-   revision of the board). **Do not flash the extension board**: the setup described here
-   needs Prusa's firmware on it.
-3. **Flash the `.bbf`** from a USB stick in the printer's own menu.
-4. **Set up the Raspberry Pi**: a MainsailOS, and on it `coreone/install.sh`, which brings the
-   Klipper of this repository, the Python modules that it needs and the configuration of the
-   printer (see [coreone/config](coreone/config/README.md)). Host and firmware have to be of the
-   same version.
-5. **Look through the `printer.cfg`**: the parts that not every printer has are turned on there.
-   The tool offset sensor needs its firmware file, which `install.sh --prusa-bbf` takes out of
-   Prusa's `.bbf`. `coreone/docs/INDX.md` describes every section.
-6. **Calibrate**: precise homing, the docks, the tool offsets — in that order, each described
-   in `INDX.md`.
+2. **Make the SD card** for the Raspberry Pi. A
+   [release](https://github.com/hyiger/coreone-indx-klipper/releases) has a file
+   `....rpi-imager-manifest`: with [Raspberry Pi Imager](https://www.raspberrypi.com/software/) 2
+   installed, a double click on it opens Imager with the system for this printer, and it asks for
+   the Wi-Fi, a name for the Raspberry Pi and your account. (Or choose the file in Imager: App
+   Options, Content Repository, Use custom file.) The system is
+   [MainsailOS](https://docs.mainsail.xyz/mainsailos) with the Klipper of this repository in it.
+   An existing MainsailOS is turned into the same by `coreone/install.sh`, see
+   [coreone/config](coreone/config/README.md).
+3. **Flash the xBuddy**: the `.bbf` of the *same* release on a USB stick, and then in the printer's
+   own menu. It is packed for a Core One with INDX, whose bootloader refuses a file made for a
+   Core One, and is for an xBuddy with a BOM id of 37 or above ([INDX.md](coreone/docs/INDX.md)
+   has what is different on an early revision of the board). `coreone/build-release.sh` builds it
+   on the Raspberry Pi as well (it needs `python3-ecdsa` there). **Do not flash the extension
+   board**: the setup described here needs Prusa's firmware on it.
+4. **Connect both** with the USB cable, and open `http://<name>.local` in a browser: Mainsail.
+5. **Look through the `printer.cfg`** there: the parts that not every printer has are turned on in
+   it. The tool offset sensor needs its firmware file, which
+   `~/klipper/coreone/install.sh --prusa-bbf` takes out of Prusa's `.bbf`.
+   `coreone/docs/INDX.md` describes every section.
+6. **Calibrate**, in the order of [coreone/config](coreone/config/README.md), with a hand at the
+   power switch the first time.
 
 To return to Prusa's firmware, flash Prusa's `.bbf` from the stick.
 
