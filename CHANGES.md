@@ -1111,6 +1111,15 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   the same with a known tool, and checks that a nozzle told to be another one is still reported as
   pushed into a nozzle; `screen_ui_test.py` covers the menu line. Unlike Prusa's firmware it needs a
   calibrated dock. — 2026-12-07
+- **Three ways into something: a failed home, a second PAUSE, the way back from the last dock (host-side,
+  NO reflash).** (1) A `[homing_override]` whose script fails no longer leaves an axis homed that the script
+  only took for homed (`SET_KINEMATIC_POSITION`): a print that was cancelled for a home that failed moved
+  the bed down from a height that nobody knew (`homing_override.py`, `force_move.py`). (2) `PAUSE` while
+  the print is paused is refused: it forgot that the nozzle had been in the waste bin, and `RESUME` went
+  back there through the wall (`client.cfg`; `pause_resume` has a `pause_count`). (3) `T7` with a return in X
+  and Y goes around the corner of the waste bin, and to behind the cleaner around its wall
+  (`indx_toolchanger.py`, `indx_nozzle_cleaner.py`). A print of `coreone/slicer` has no such return. Found
+  by a review, in the simulated machine only. — 2026-12-16
 - **INDX: the bed mesh is looked up at the nozzle, not at the tool head (host-side, NO reflash).**
   The tool offset is a move transform above `[bed_mesh]`, which therefore got the position of the
   head. `indx_toolchanger.py` now keeps the X/Y offset of the tool in the head as the lookup offset of

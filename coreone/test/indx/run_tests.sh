@@ -115,6 +115,9 @@ echo "=== safe start of a home unit test"
 "$PYTHON" "$TEST_DIR/safe_start_test.py"
 "$PYTHON" "$TEST_DIR/touch_rest_test.py"
 
+echo "=== failed home unit test"
+"$PYTHON" "$TEST_DIR/homing_override_test.py"
+
 echo "=== chamber protection unit test"
 "$PYTHON" "$TEST_DIR/chamber_protection_test.py"
 

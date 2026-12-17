@@ -844,6 +844,31 @@ class Tests:
               " the cleaner's exit put the nozzle %.2fmm into a wall"
               % (machine.max_wall_push,))
         self.check_clean()
+        # ... and back from that dock to where the change began: to the
+        # cleaner's exit, to the bed beside the bin, and to behind the
+        # cleaner (from another dock too)
+        def goes_back(tool, new_tool, x, y):
+            api.gcode_ok("T%d S1" % (tool,), 90.)
+            api.gcode_ok("G1 X200 Y100 F18000")
+            api.gcode_ok("G1 X%.2f F18000" % (
+                min(x, self.cleaner_pos(-12., 0.)[0]),))
+            api.gcode_ok("G1 Y%.2f F18000\nG1 X%.2f F18000\nM400" % (y, x))
+            self.check_clean()
+            machine.max_wall_push = 0.
+            api.gcode_ok("T%d" % (new_tool,), 90.)
+            what = "T%d with a return to %.1f, %.1f" % (new_tool, x, y)
+            check(machine.max_wall_push <= 0., "%s put the nozzle %.2fmm into"
+                  " a wall" % (what, machine.max_wall_push))
+            pos = api.query("gcode_move")['gcode_position']
+            check(near(pos[:2], (x, y), 0.01), "%s: the nozzle is at %.2f,"
+                  " %.2f" % (what, pos[0], pos[1]))
+            self.check_clean()
+        x, y = self.cleaner_pos(-12., 99.5)
+        goes_back(0, 7, x, y)
+        goes_back(0, 7, 240., 195.)
+        goes_back(0, 7, 100., 100.)
+        goes_back(0, 7, 255., 200.)
+        goes_back(0, 1, 255., 200.)
         # ... and with the G27 of a print's tool change
         api.gcode_ok("T7 S1", 90.)
         api.gcode_ok("G12 S90", 60.)

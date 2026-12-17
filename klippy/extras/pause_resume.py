@@ -11,6 +11,8 @@ class PauseResume:
         self.recover_velocity = config.getfloat('recover_velocity', 50.)
         self.v_sd = None
         self.is_paused = False
+        # (tells a pause from the next one, for macros)
+        self.pause_count = 0
         self.sd_paused = False
         self.pause_command_sent = False
         self.printer.register_event_handler("klippy:connect",
@@ -40,7 +42,8 @@ class PauseResume:
         self.gcode.run_script("RESUME")
     def get_status(self, eventtime):
         return {
-            'is_paused': self.is_paused
+            'is_paused': self.is_paused,
+            'pause_count': self.pause_count
         }
     def is_sd_active(self):
         return self.v_sd is not None and self.v_sd.is_active()
@@ -65,6 +68,7 @@ class PauseResume:
         self.send_pause_command()
         self.gcode.run_script_from_command("SAVE_GCODE_STATE NAME=PAUSE_STATE")
         self.is_paused = True
+        self.pause_count += 1
     def send_resume_command(self):
         if self.sd_paused:
             # Printing from virtual sd, run pause command

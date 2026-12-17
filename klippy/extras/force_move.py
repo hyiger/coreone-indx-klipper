@@ -133,6 +133,9 @@ class ForceMove:
         logging.info("SET_KINEMATIC_POSITION pos=%.3f,%.3f,%.3f"
                      " set_homed=%s clear_homed=%s",
                      x, y, z, set_homed_axes, clear_homed_axes)
+        # (for a [homing_override] whose script fails after this)
+        self.printer.send_event("force_move:set_homed", set_homed_axes,
+                                clear_homed_axes)
         toolhead.set_position([x, y, z], homing_axes=set_homed_axes)
         toolhead.get_kinematics().clear_homing_state(clear_homed_axes)
 

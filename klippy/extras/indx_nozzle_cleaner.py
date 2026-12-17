@@ -558,6 +558,26 @@ class IndxNozzleCleaner:
             toolhead.manual_move([x, y], self.speed)
         toolhead.wait_moves()
         self.printer.lookup_object('gcode_move').reset_last_position()
+    # The way of the head from the front of a dock back to x, y, where the
+    # nozzle of the last tool was (a tool change that returns): the
+    # places that it goes by.  The straight line from the last dock to
+    # anywhere further back passes the corner of the bin, and one to
+    # behind the cleaner its wall.  (Into the cleaner a tool change does
+    # not go back: it ends in front of the corner.)
+    def get_way_back(self, x, y):
+        pos = self._toolhead().get_position()
+        safe_x, safe_y = self.head_position(*WASTEBIN_SAFE_POINT)
+        back_y = self.head_position(y=CLEANER_BACK_Y)[1]
+        if y <= safe_y + EPSILON:
+            return [(x, y)]
+        if x > safe_x + EPSILON and y < back_y:
+            return [(safe_x, safe_y)]
+        way = [(x, y)]
+        if x > safe_x + EPSILON:
+            way.insert(0, (safe_x, y))
+        if pos[0] > safe_x + EPSILON:
+            way.insert(0, (safe_x, safe_y))
+        return way
     def _set_fan(self, speed):
         fan = self.printer.lookup_object('fan', None)
         if fan is None:

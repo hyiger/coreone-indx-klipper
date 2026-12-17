@@ -91,7 +91,7 @@ NEW_HOME = """    {%% set z_homed = 'z' in printer.toolhead.homed_axes %%}
     {%% if z_asked %%}
     {%% if printer.indx_toolchanger.tool < 0 and printer.indx_head.nozzle_present != 'present' %%}
     {%% if not z_homed %%}
-    SET_KINEMATIC_POSITION CLEAR_HOMED=z
+    SET_KINEMATIC_POSITION SET_HOMED=z CLEAR_HOMED=z
     {%% endif %%}
     INDX_PICK_TOOL TOOL=0 S=1 L=0 D=0
     SET_KINEMATIC_POSITION Z=%(hop).0f SET_HOMED=z
@@ -100,7 +100,7 @@ NEW_HOME = """    {%% set z_homed = 'z' in printer.toolhead.homed_axes %%}
     G28 Z
     G1 Z%(hop).0f F600
     {%% elif not z_homed %%}
-    SET_KINEMATIC_POSITION CLEAR_HOMED=z
+    SET_KINEMATIC_POSITION SET_HOMED=z CLEAR_HOMED=z
     {%% endif %%}
 """ % {'hop': Z_HOP, 'x': HOME_POINT[0], 'y': HOME_POINT[1]}
 

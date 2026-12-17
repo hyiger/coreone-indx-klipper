@@ -50,6 +50,8 @@ def build_config(cfg):
     extra += sections(os.path.join(MACRO_DIR, "client.cfg"),
                       ("gcode_macro _CLIENT_VARIABLE",
                        "gcode_macro _PAUSE_AT_BIN",
+                       "gcode_macro _PAUSE_AT_BIN_FIRST",
+                       "gcode_macro _PAUSED_ALREADY",
                        "gcode_macro _RESUME_AT_BIN"))
     for name in MACROS + ("idle_timeout.cfg",):
         with open(os.path.join(MACRO_DIR, name)) as f:
