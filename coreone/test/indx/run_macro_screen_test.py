@@ -18,6 +18,8 @@ NAMES = ("_SCREEN_CHECK", "SCREEN_HOME", "_SCREEN_ASIDE", "_SCREEN_HOME_XY",
          "SCREEN_PICK", "SCREEN_PARK", "SCREEN_MOVE", "_SCREEN_MOVE_BY",
          "SCREEN_FEED", "_SCREEN_FEED_RUN", "INDX_RELEASE_NOZZLE",
          "_RELEASE_NOZZLE_ASK", "_RELEASE_NOZZLE_RUN")
+# Other names for a place of the machine
+RENAMED = ("G92 X100 Y100", "SET_GCODE_OFFSET X=150 Y=50")
 START = 'G28 X Y\nT0 S1\nG28 Z\nG1 Z10 F600\nG1 X120 Y100 F9000\n'
 # Every one of them, as the screen sends it
 ALL = ("SCREEN_HOME", "SCREEN_HOME AXES=XY", "SCREEN_PICK TOOL=1",
@@ -94,6 +96,16 @@ class Tests(cancel.Tests):
                       "SCREEN_MOVE Y=51", "SCREEN_MOVE Y=-141",
                       "SCREEN_MOVE Z=-54", "SCREEN_MOVE Z=211",
                       "SCREEN_MOVE X=A"], "is free", "out of the area")
+        # What counts is the place on the machine, not its name
+        for name in RENAMED:
+            self.ok("SAVE_GCODE_STATE NAME=names\n" + name)
+            self.refused(["SCREEN_MOVE X=141", "SCREEN_MOVE Y=51"],
+                         "is free", "out of the area after " + name)
+            self.ok("SCREEN_MOVE X=-10 Y=10")
+            self.check_head_at((90., 160.), "a move after " + name, 0.3)
+            self.ok("SCREEN_MOVE X=10\nSCREEN_MOVE Y=-10")
+            self.check_head_at((100., 150.), "and back after " + name, 0.3)
+            self.ok("RESTORE_GCODE_STATE NAME=names")
         # In front of the last dock, with the bin behind it
         self.ok("G1 X258 Y0.7 F6000")
         self.refused(["SCREEN_MOVE Y=50", "SCREEN_MOVE X=-2 Y=150"],
@@ -111,6 +123,12 @@ class Tests(cancel.Tests):
         self.in_bin()
         self.refused(["SCREEN_MOVE X=-30", "SCREEN_MOVE Y=-50",
                       "SCREEN_MOVE X=-30 Y=-50"], "", "in the bin")
+        # ... also where the place in there has another name
+        for name in RENAMED:
+            self.ok("SAVE_GCODE_STATE NAME=names\n" + name)
+            self.refused(["SCREEN_MOVE X=-10", "SCREEN_MOVE Y=-10"],
+                         "in the waste bin", "in the bin after " + name)
+            self.ok("RESTORE_GCODE_STATE NAME=names")
         self.ok("SCREEN_HOME")
         self.check_head_at(MIDDLE, "home from the bin", 0.3)
         self.check_clean()

@@ -50,6 +50,12 @@ def make(start, end, limits, seed):
         obj.probed.append(tuple(toolhead.pos[:2]))
         return bed(*toolhead.pos[:2])
     obj._move, obj._probe = move, probe
+    # (the way out of the waste bin, before the head goes sideways)
+    obj.cleared = []
+    class Changer:
+        def _clear_bin(self, target_x):
+            obj.cleared.append((target_x, tuple(toolhead.pos)))
+    obj.changer = Changer()
     obj._reach_probing_temp = obj._settle_picked = lambda: None
     return obj
 
@@ -123,6 +129,31 @@ def test_line():
     z = measure(obj, [0, 1], 5.)
     check(abs(z[1] + 0.1) < 1e-9, "a nozzle that is 0.1mm longer: %s" % (z,))
 
+# No probe is gone to sideways without a look at the waste bin first, and
+# not at all when the way out of it fails
+def test_bin():
+    wide = ((-1., -34.5, -5.), (262., 206.5, 270.))
+    obj = make((25., 5.), (65., 5.), wide, 0)
+    obj.toolhead.pos[:3] = [260.35, 150.5, 1.]
+    measure(obj, [0], 0.)
+    check(obj.cleared[0] == (25., (260.35, 150.5, 3., 0.)),
+          "from the bin: %s" % (obj.cleared,))
+    check(len(obj.cleared) == len(obj.probed), "%d looks, %d probes"
+          % (len(obj.cleared), len(obj.probed)))
+    obj = make((25., 5.), (65., 5.), wide, 0)
+    obj.toolhead.pos[:3] = [260.35, 150.5, 1.]
+    def fail(target_x):
+        raise CommandError("Move out of range")
+    obj.changer._clear_bin = fail
+    try:
+        measure(obj, [0], 0.)
+        check(False, "a way out that failed is not reported")
+    except CommandError:
+        pass
+    check(obj.toolhead.pos[:2] == [260.35, 150.5] and not obj.probed,
+          "moved after that: %s" % (obj.toolhead.pos,))
+
 if __name__ == "__main__":
     test_line()
+    test_bin()
     print("PASSED")

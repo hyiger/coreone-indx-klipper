@@ -512,6 +512,9 @@ class IndxToolOffset:
         pos, along = self._line_point(step, steps, jitter)
         if self.toolhead.get_position()[2] < self.z_probe_height:
             self._move(z=self.z_probe_height)
+        # (a tool that was in the head already, and is not cleaned, may
+        # come from inside the waste bin: not through its wall)
+        self.changer._clear_bin(pos[0])
         self._move(x=pos[0], y=pos[1])
         self._move(z=self.z_probe_height)
         try:
