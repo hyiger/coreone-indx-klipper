@@ -578,6 +578,31 @@ class IndxNozzleCleaner:
         if pos[0] > safe_x + EPSILON:
             way.insert(0, (safe_x, safe_y))
         return way
+    # Back to a place where the nozzle was before it went somewhere else
+    # (a spool join): where that is, for return_to_place, and the way to
+    # it from wherever the nozzle is then - with another tool, whose
+    # nozzle goes to the same place.  Into the cleaner by its way in.
+    def get_place(self):
+        pos = self._toolhead().get_position()
+        offset = self.changer.applied_offset
+        return (pos[0] + offset[0], pos[1] + offset[1],
+                self.is_in_cleaner())
+    def return_to_place(self, place):
+        toolhead = self._toolhead()
+        offset = self.changer.applied_offset
+        x, y = place[0] - offset[0], place[1] - offset[1]
+        if place[2]:
+            if self._zone() == 'behind':
+                self.clear_way(self.head_position(WASTEBIN_SAFE_POINT[0])[0])
+            self.run_sequence('enter_cleaner')
+            way = [(x, y)]
+        else:
+            self.clear_way(x)
+            way = self.get_way_back(x, y)
+        for x, y in way:
+            toolhead.manual_move([x, y], self.speed)
+        toolhead.wait_moves()
+        self.printer.lookup_object('gcode_move').reset_last_position()
     def _set_fan(self, speed):
         fan = self.printer.lookup_object('fan', None)
         if fan is None:

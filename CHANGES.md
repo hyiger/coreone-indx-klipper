@@ -1966,6 +1966,13 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   single one. `load_cell_probe.py`: for a touch the safety range is counted from the tare of
   the move whatever `force_safety_limit_from_tare` says. `run_touch_test.py`, `test_touch`:
   a touch that the limit ends. ⚠ SIMULATED ONLY. — 2026-12-14
+- **Three more ways into the wall of the waste bin (host-side, no reflash).** A measurement of Z without
+  cleaning (`INDX_TOOL_OFFSET_CALIBRATE CLEAN=0`) whose first tool was in the head already went from the
+  purge position straight to the bed. A spool join in a print that purges came back to the purge position
+  through the wall: it goes in by the cleaner's way now (`get_place()`, `return_to_place()` of
+  `indx_nozzle_cleaner.py`), also after a `purge_gcode` that ends in the bin. `SCREEN_MOVE` took the name
+  of a place for the place: after a `G92` or with a `SET_GCODE_OFFSET` it did not see the bin. Found by a
+  review, in the simulated machine only. — 2026-12-16
 - **INDX: the nozzle cleaner is found with the load cell (host-side, no reflash).** The sequences of the cleaner went to where a cleaner is meant to be, with an
   `origin_offset` for a printer to set by hand; Prusa's firmware finds the cleaner
   (`indx_nozzle_cleaner_calibration.cpp`), and owners report that it is what keeps blobs out
