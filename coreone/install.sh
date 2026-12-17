@@ -8,8 +8,9 @@
 #   bash install.sh [options]
 #
 #   --version REF      a release (its tag), or "main" for what is newer than
-#                      the last one.  Default: the last release; "main" as
-#                      long as there is none
+#                      the last one.  Default: the last release that is
+#                      published with its firmware file; "main" as long as
+#                      there is none
 #   --prusa-bbf FILE   the .bbf of the Prusa firmware that the printer ran
 #                      last: the file of the tool offset sensor is taken out
 #                      of it, and the sensor turned on
@@ -25,6 +26,7 @@ set -euo pipefail
 umask 022
 
 REPO_URL="${COREONE_REPO_URL:-https://github.com/hyiger/coreone-indx-klipper.git}"
+RELEASES_URL="${COREONE_RELEASES_URL:-https://api.github.com/repos/hyiger/coreone-indx-klipper/releases?per_page=100}"
 MOONRAKER="${COREONE_MOONRAKER:-http://127.0.0.1:7125}"
 KLIPPER="$HOME/klipper"
 ENV_DIR="$HOME/klippy-env"
@@ -62,6 +64,25 @@ except Exception:
     *) [ "$UNCHECKED" = 1 ] \
          || stop "Moonraker does not say whether a print runs. If none does, use --unchecked" ;;
   esac
+}
+
+# The last release that somebody can install: published (GitHub shows no
+# others here), and with the firmware file that belongs to it.  A tag alone
+# is not enough: the files are built after it, and tried before they are
+# published.  Nothing if there is none; an error if GitHub does not say.
+last_release() {
+  curl -fsSL --retry 2 -m 30 "$RELEASES_URL" | python3 -c '
+import json, re, sys
+found = []
+for release in json.load(sys.stdin):
+    tag = release["tag_name"]
+    m = re.match(r"v(\d+)\.(\d+)\.(\d+)-indx\.(\d+)$", tag)
+    files = [a["name"] for a in release["assets"] if a["state"] == "uploaded"]
+    if (m is not None and not release["draft"]
+        and "coreone-indx-klipper-%s.bbf" % (tag,) in files):
+        found.append(([int(v) for v in m.groups()], tag))
+if found:
+    print(max(found)[1])' 2> /dev/null
 }
 
 # Stop or start Klipper, by Moonraker, or with sudo if that does not answer
@@ -130,8 +151,8 @@ say "Fetching the Klipper of $REPO_URL"
 git fetch -q --no-tags --prune "$REPO_URL" "+refs/heads/main:refs/coreone/main" \
     "+refs/tags/*:refs/coreone/tags/*"
 if [ -z "$VERSION" ]; then
-  VERSION="$(git for-each-ref --sort=-version:refname --format='%(refname:lstrip=3)' \
-      'refs/coreone/tags/v*-indx.*' | sed -n 1p)"
+  VERSION="$(last_release)" \
+    || stop "GitHub does not say which releases there are. Try again later, or name one with --version"
   VERSION="${VERSION:-main}"
 fi
 case "$VERSION" in
@@ -267,11 +288,14 @@ PYEOF
   fi
 fi
 
+FIRMWARE="https://github.com/hyiger/coreone-indx-klipper/releases/tag/$VERSION"
+[ "$VERSION" != main ] \
+  || FIRMWARE="there is no file of this version: ~/klipper/coreone/build-release.sh makes one"
 say "Done: Klipper $VERSION ($(git describe --always --tags))"
 cat <<EOF
 
 The firmware of the printer has to be of the same version:
-  https://github.com/hyiger/coreone-indx-klipper/releases
+  $FIRMWARE
 How it gets on the printer, and what to calibrate in which order:
   ~/klipper/README.md, "Installation", and ~/klipper/coreone/config/README.md
 EOF
