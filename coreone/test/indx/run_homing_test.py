@@ -273,6 +273,55 @@ class Tests(run_toolchanger_test.Tests):
               "status %s" % (status,))
         self.check_reference("after a measurement that failed")
         self.check_clean()
+    # A home that is close to the middle between two grid points is made
+    # again.  Both stops are further out here, by more than half a cycle
+    # (which is 0.32mm of the way to a stop): the calibration was made
+    # with stalls that are noted 4 steps late on average, or 0.08mm, and
+    # these are noted at once.
+    def test_unstable(self):
+        api, machine = self.session.api, self.machine
+        machine.set_stall_jitter(0)
+        again, note = "homing again", "If this goes on, calibrate again"
+        def stops_between(enable):
+            machine.set_single_motor_stops(*(2 * [.38 if enable else 0.]))
+        try:
+            # ... once: the next one is a good one
+            self.move_away()
+            api.gcode_ok("M400")
+            stops_between(True)
+            homes, pos = self.refine()['homes'], api.output_pos()
+            msg_id = api.send("gcode/script", {"script": "G28 X Y"})
+            wait_for(lambda: again in api.output_since(pos), 120.,
+                     "the home to be made again")
+            stops_between(False)
+            res = api.wait(msg_id, 180.)
+            check("error" not in res, "the home failed: %s" % (res,))
+            out, status = api.output_since(pos), self.refine()
+            check(out.count(again) == 1 and note not in out
+                  and status['refined'] and not status['unstable']
+                  and status['homes'] == homes + 1,
+                  "status %s, '%s'" % (status, out))
+            self.check_reference("a home that was made again (grid point %s)"
+                                 % (status['grid'],))
+            # ... each time: the last one counts, and it says so
+            self.move_away()
+            api.gcode_ok("M400")
+            stops_between(True)
+            out, status = self.run_output("G28 X Y"), self.refine()
+            check(out.count(again) == 2 and out.count(note) == 1
+                  and status['refined'] and status['unstable'],
+                  "status %s, '%s'" % (status, out))
+            # Without a coarse home there is none to make again
+            out, status = self.run_output("COREXY_HOME COARSE=0"), self.refine()
+            check(again not in out and out.count(note) == 1
+                  and status['refined'] and status['unstable'],
+                  "status %s, '%s'" % (status, out))
+        finally:
+            stops_between(False)
+            machine.set_stall_jitter(STALL_JITTER)
+        self.home()
+        self.check_reference("after homes between two grid points")
+        self.check_clean()
     # The tool changer counts the steps from a dock that it measures to
     # where the head is known.  A home in between loses steps on a
     # printer (the head that the home of X moves along its stop, above:
@@ -604,7 +653,8 @@ class Tests(run_toolchanger_test.Tests):
     def get_tests(self):
         return [self.test_startup, self.test_measure, self.test_calibrate,
                 self.test_precision, self.test_skipped_cycles,
-                self.test_failures, self.test_home_slide, self.test_dock,
+                self.test_failures, self.test_unstable,
+                self.test_home_slide, self.test_dock,
                 self.test_single_motor_stops, self.test_safe_start,
                 self.test_stuck_stops, self.test_home_accel]
     def get_setup_tests(self):

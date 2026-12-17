@@ -896,7 +896,9 @@ head is on.
    of its places each motor is on.
 5. **Check.** The same is measured at a second point, one cycle of one motor and three of the
    other away. If the two points do not give the same numbers, the axes are homed again
-   (`retries`).
+   (`retries`). They are also homed again if both points are close to the middle between two
+   places (`unstable_retries`): the wrong one of them may have been taken, which is a cycle of
+   the motor off (0.16 mm in X and in Y on the Core One).
 6. **Position.** X and Y are set from the result, to the microstep. The position counts from
    where the one motor stalls, which is not quite where two motors stall in a coarse home: X and
    Y differ by a constant from what `G28` alone gives. Measure the docks (and anything else that
@@ -961,6 +963,8 @@ micro-controller.
 #                           # a stop (looked for by the calibration)
 #measure_retries: 10
 #retries: 6
+#unstable_retries: 2        # homes that are made again because they are close to
+#                           # the middle between two places (0: only report it)
 #check_stops: True          # refuse a home while a stop reads as met with the
 #                           # head at rest (see "A start from anywhere")
 #measure_start_gcode:       # run before and after the measurements, for
@@ -1132,8 +1136,9 @@ whole numbers of the last home, relative to the calibration), `homes` and `failu
 - The position is set from the distances to the stops. Prusa's firmware takes the place that the
   coarse home of the calibration had for the origin point.
 - Prusa's firmware keeps a history of homes that were close to the middle between two places
-  and calibrates again by itself when most of them were. Here such a home is reported
-  (`unstable`), and the calibration is a command.
+  and calibrates again by itself when most of them were. Here such a home is made again
+  (`unstable_retries`) and reported if it stays that way (`unstable`), and the calibration is a
+  command.
 - Prusa's firmware calibrates the stall sensitivity of the measuring moves per printer and
   raises the motor current when that fails. Here both are what the config sets.
 - A new calibration is not compared with the one before it.

@@ -2087,6 +2087,14 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `tca6408a_pins_test.py` (in `run_tests.sh`), and klippy in batch mode with the dictionary of
   the xBuddy firmware. On the first printer the board answers and an LED strip on its first
   pin is switched with `SET_PIN`. See `coreone/docs/GPIO_HACKERBOARD.md`. — 2026-12-13
+- **Precise homing: a home that is in doubt is made again (host-side, no reflash).** A home
+  that is close to the middle between two places of the motors may be taken for the wrong one,
+  which is a cycle off: 0.16mm in X and in Y on the Core One. It was only reported. Now
+  `corexy_home_refine.py` homes again, up to `unstable_retries` times (new option, default 2; 0
+  is what it did before), and reports it if it stays that way. `COREXY_HOME COARSE=0`, which
+  makes no home, still only reports it. `run_homing_test.py`, `test_unstable` (new): such a home
+  once, and each time. Seen on the first printer in one home of 102, the first one after two
+  days with the motors off; the four after it were not. — 2026-12-17
 - **Precise homing: an acceleration of its own (host-side, no reflash).** `COREXY_HOME`, its
   calibration and its measurements ran at whatever acceleration the printer had: `max_accel`,
   or what a print's last `M204` left. A printer that was calibrated at a bring-up limit and then
