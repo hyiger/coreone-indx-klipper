@@ -226,7 +226,9 @@ class IndxNozzles:
                 raise gcmd.error("%s: which tool? (%s=)"
                                  % (gcmd.get_command(), name))
             return tool
-        if mapped:
+        # (a file may ask for a tool that is not there: no error of the
+        # mapping, which has none for it)
+        if mapped and tool < len(self.nozzles):
             tool = self.changer._map_tool(tool)
         if tool is None or not 0 <= tool < len(self.nozzles):
             raise gcmd.error("%s: there is no tool %s"

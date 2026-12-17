@@ -10,7 +10,7 @@ import ast, os, sys
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
 sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
-from extras import indx_nozzles, indx_tool_offset
+from extras import indx_nozzles, indx_tool_mapping, indx_tool_offset
 
 def check(cond, what):
     if not cond:
@@ -385,6 +385,29 @@ def test_file_check():
     changer.mapping.table = {0: 1}
     check(run(printer, "M862.1", T=0, P=0.4, F=1) == "", "a mapped tool")
     changer.mapping.table = {}
+    # A tool that the printer does not have is an error of the file, with
+    # the mapping itself behind it, on and off.  (Any other error than that
+    # of a command would stop klippy.)
+    fake, mapping = changer.mapping, object.__new__(
+        indx_tool_mapping.IndxToolMapping)
+    mapping.printer = printer
+    mapping.mapper = indx_tool_mapping.ToolMapper(8)
+    changer.mapping = mapping
+    for enable in (False, True):
+        mapping.mapper.set_enable(enable)
+        for tool in (8, 9, 100):
+            fails(printer, "M862.1", "there is no tool %d" % (tool,), T=tool,
+                  P=0.4)
+            try:
+                mapping.map_tool(tool)
+                check(False, "tool %d was mapped" % (tool,))
+            except CommandError as e:
+                check("no tool %d" % (tool,) in str(e), str(e))
+        check(run(printer, "M862.1", T=1, P=0.4, F=1) == "", "tool 1")
+    mapping.mapper.set_mapping(0, 1)
+    check(run(printer, "M862.1", T=0, P=0.4, F=1) == "", "tool 0 is tool 1")
+    fails(printer, "M862.1", "Tool 1 is not mapped", T=1, P=0.4)
+    changer.mapping = fake
     # A tool with stale offsets: a warning, an error, or nothing
     run(printer, "SET_NOZZLE", TOOL=1)
     out = run(printer, "M862.1", T=1, P=0.4, F=1)

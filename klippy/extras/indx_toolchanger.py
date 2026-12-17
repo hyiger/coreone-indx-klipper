@@ -539,7 +539,8 @@ class IndxToolchanger:
             self.cmd_M104(gcmd, wait=True)
         elif cool is not None:
             self._set_target(gcmd, tool, cool, False)
-            if in_head:
+            # (R0 turns the heater off, and there is nothing to wait for)
+            if in_head and cool > 0.:
                 self._wait_nozzle(cool, both_ways=True)
         elif in_head:
             self._wait_nozzle(reach, both_ways=False)

@@ -92,6 +92,9 @@ echo "=== TCA6408A pins unit test"
 echo "=== pressure advance estimator unit test"
 "$PYTHON" "$TEST_DIR/pa_estimator_test.py"
 
+echo "=== tool commands unit test"
+"$PYTHON" "$TEST_DIR/tool_commands_test.py"
+
 echo "=== nozzles unit test"
 "$PYTHON" "$TEST_DIR/nozzles_test.py"
 
