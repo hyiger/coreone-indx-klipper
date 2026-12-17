@@ -1835,6 +1835,14 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   and the print is stopped, until there is a reading again. And an output of the board is
   refused as the pin of a heater: the board keeps it on when klippy is gone. (Issues 70 and
   76.) ⚠ SIMULATED ONLY. — 2026-12-15
+- **Macros: old buttons, no tool, an old filament change, a bin that was emptied (configuration, no
+  reflash).** `Abort` of a load, a change or a cold pull that is over - on another screen, in a later
+  print - turns nothing off any more: each turns off its own nozzle, and nothing while there is a print.
+  `TOOL=T3`, `TOOL=1.5` and the like are refused, where they were tool 0 or 1. `M600` knows its pause by
+  its number (`pause_resume.pause_count`) and not by the place in the file, and a cancelled print takes
+  its filament change with it: the same file once more, paused at the same place, went on with the load
+  of before. `WASTEBIN EMPTIED=1` counts from then, and not again what went into the bin shortly before.
+  Found by a review. — 2026-12-16
 - **The macros of the first printer: `coreone/macros` (configuration, no reflash).** Load,
   unload and change of a tool's filament or of several, `M600` in a print (also after a runout
   and for a colour change), a purge, a guided cold pull, filament that is offered to be loaded

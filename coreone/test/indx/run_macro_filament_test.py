@@ -443,15 +443,15 @@ class Tests(run_print_test.Tests):
             again = api.output_pos()
             api.gcode_ok("M600", 400.)
             check(api.output_since(again).count("action:prompt_show") == 1
-                  and self.m600() == m or self.m600()['filepos'] > 0,
+                  and self.m600() == m,
                   "M600 again: %s, before %s" % (self.m600(), m))
             self.check_head_at(place, "M600 again", 0.1)
             time.sleep(0.5)
         check(self.m600()['step'] == "unloaded"
               and self.m600()['back'] == m['back']
               and abs(machine.get_filament(tool).retracted - back) < 0.01
-              and self.m600()['filepos'] == api.query("virtual_sdcard")[
-                  'file_position'], "M600 again: %s" % (self.m600(),))
+              and self.m600()['pause'] == api.query("pause_resume")[
+                  'pause_count'], "M600 again: %s" % (self.m600(),))
         self.check_clean()
         # The buttons of the web interface: neither a pause nor a resume
         # takes the nozzle out of the bin
@@ -564,8 +564,21 @@ class Tests(run_print_test.Tests):
               "errors:\n%s" % (out[-1500:],))
         print("     CHANGE_FILAMENT NOZZLE=0.25: a purge at %.2fmm/s through"
               " it, at %.2fmm/s through 0.4mm" % (small, normal))
+    # What is no tool is not taken for another one, and moves nothing
+    def test_no_tool(self):
+        before = self.settled(self.machine.position)
+        had = self.loaded()
+        for command in ("UNLOAD_FILAMENT", "LOAD_FILAMENT", "CHANGE_FILAMENT",
+                        "PURGE_FILAMENT", "COLD_PULL"):
+            for tool in ("T1", "1.5", "8", "-1", "x", "1e0"):
+                self.gcode_error("%s TOOL=%s" % (command, tool), "0 to 7")
+        self.check_head_at(before, "commands for no tool", 0.05)
+        check(self.loaded() == had and not self.waiting()['waiting'],
+              "something was done: %s" % (self.loaded(),))
+        self.check_clean()
     # Prompts that are answered with Abort
     def test_aborts(self):
+        self.test_no_tool()
         api, machine = self.session.api, self.machine
         pos = api.output_pos()
         api.gcode_ok("UNLOAD_FILAMENT TOOL=1", 600.)
@@ -605,6 +618,15 @@ class Tests(run_print_test.Tests):
         self.check_head_at((125., 190.), "a change after a load", 0.3)
         self.check_clean()
         api.gcode_ok("_CHANGE_FILAMENT_ABORT", 60.)
+        # The button once more, with another tool hot in the head: it is not
+        # about that one
+        api.gcode_ok("M104 S180")
+        for script in ("_CHANGE_FILAMENT_ABORT", "_LOAD_FILAMENT_ABORT",
+                       "_COLD_PULL_ABORT"):
+            api.gcode_ok(script, 60.)
+            check(self.sim.target == 180, "%s turned off a nozzle that is not"
+                  " its own" % (script,))
+        api.gcode_ok("M104 S0")
         api.gcode_ok("P0", 120.)
         self.check_clean()
         api.gcode_ok("CLEAR_FILAMENT TOOL=1")
