@@ -198,6 +198,8 @@ class Tests(filament.Tests):
                     'position'][2] > z - 1., 180., "the print to get to Z%.0f"
                 % (z,))
             api = self.session.api
+            # (the g-code is ahead of the bed)
+            api.gcode_ok("M400", 60.)
             before = self.settled(self.machine.z_position)
             self.cancel("cancelled after G92")
             at = api.query("gcode_move")['position'][2]
