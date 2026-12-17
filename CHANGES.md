@@ -1126,6 +1126,14 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   the loaded mesh (`ZMesh.set_mesh_offsets()`, what `BED_MESH_OFFSET` sets), on a tool change, on a
   changed offset and when a mesh is loaded (it wraps `set_mesh()` of the `bed_mesh` object;
   `bed_mesh.py` is not changed). — 2026-12-07
+- **The last line of a file, and what is known of earlier prints (host-side, NO reflash).** The virtual SD
+  card runs the last line of a file that does not end with a newline: it was left out, and the print was
+  reported as complete (`virtual_sdcard.py`). `print_stats` has `job_count`, the prints that have begun
+  since klippy started, which unloading a file does not reset: `PRINT_AFTER` asks whether the plate is
+  clear by that, and it starts only the print whose time has come, and not one that was set in its place
+  while other commands ran. A `[delayed_gcode]` whose time is set anew while it waits for other commands
+  counts from then, and not from when its old time was over (`delayed_gcode.py`). The tool changer counts the tools that prints pick (`stats.print_picks`), so
+  that `WASTEBIN` misses none at the end of a print and counts a change of tool once. Found by a review. — 2026-12-16
 - **INDX: a nozzle lost while it is heated no longer blocks g-code (host-side, NO reflash).** A lost
   nozzle turns the heater off at once and does the rest when the running g-code lets it. A running
   `M109` never did: with a target of zero the heater of the head counted as busy until the nozzle

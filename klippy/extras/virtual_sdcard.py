@@ -272,6 +272,7 @@ class VirtualSD:
         gcode_mutex = self.gcode.get_mutex()
         partial_input = ""
         lines = []
+        newline = 1
         error_message = None
         while not self.must_pause_work:
             if not lines:
@@ -281,6 +282,13 @@ class VirtualSD:
                 except:
                     logging.exception("virtual_sdcard read")
                     break
+                if not data and partial_input:
+                    # The last line of a file that does not end with a
+                    # newline
+                    lines = [partial_input]
+                    partial_input = ""
+                    newline = 0
+                    continue
                 if not data:
                     # End of file
                     self.current_file.close()
@@ -302,9 +310,10 @@ class VirtualSD:
             self.cmd_from_sd = True
             line = lines.pop()
             if sys.version_info.major >= 3:
-                next_file_position = self.file_position + len(line.encode()) + 1
+                line_size = len(line.encode())
             else:
-                next_file_position = self.file_position + len(line) + 1
+                line_size = len(line)
+            next_file_position = self.file_position + line_size + newline
             self.next_file_position = next_file_position
             try:
                 self.gcode.run_script(line)
@@ -330,6 +339,7 @@ class VirtualSD:
                     return self.reactor.NEVER
                 lines = []
                 partial_input = ""
+                newline = 1
         logging.info("Exiting SD card print (position %d)", self.file_position)
         self.work_timer = None
         self.cmd_from_sd = False

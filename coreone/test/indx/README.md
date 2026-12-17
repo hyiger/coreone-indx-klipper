@@ -21,6 +21,7 @@ coreone/test/indx/run_tests.sh --sim --emu --prusa ~/src/Prusa-Firmware-Buddy
 | `homing_override_test.py` | The `[homing_override]` of `coreone/config/machine.cfg` with each of its commands failing: an axis that its script only took for homed is not homed after that, and what was homed before stays it |
 | `touch_rest_test.py` | Unit test of a touch (`klippy/extras/load_cell_touch.py`) whose load cell is not at rest: it triggers before the head has moved, and the touch is made again after a rest |
 | `chamber_protection_test.py` | Unit test of the fans of `klippy/extras/chamber_protection.py`: a command for a fan that was made before the chamber got hot and reaches the fan after, requests for fans that are held, and heaters in a critical chamber |
+| `delayed_gcode_test.py` | When a `[delayed_gcode]` runs that is set anew: by its own script, and by commands that it has to wait for |
 | `pa_refused_test.py` | A pressure advance pattern that the extruder is not allowed to make: no result in a print, an error for a command |
 | `swd_image_check_test.py` | Which images `coreone/swd-image-check.py` lets `swd-flash.sh` write where, of both boards, with images that are made up |
 | `printer_config_test.py` | The configuration in `coreone/config`: nothing in the included files that a calibration saves, and (with `--dict`, part of `--emu`) klippy takes it in batch mode with the pins of the xBuddy's firmware: as it is copied, with every optional part, and calibrated |

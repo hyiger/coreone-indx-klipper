@@ -17,6 +17,11 @@ class DelayedGcode:
         self.duration = config.getfloat('initial_duration', 0., minval=0.)
         self.timer_handler = None
         self.inside_timer = self.repeat = False
+        # Whether the script of a timer runs (and does not wait for the
+        # commands before it), and the time that one of those commands
+        # has set meanwhile
+        self.started = False
+        self.set_time = None
         self.printer.register_event_handler("klippy:ready", self._handle_ready)
         self.gcode.register_mux_command(
             "UPDATE_DELAYED_GCODE", "ID", self.name,
@@ -30,13 +35,22 @@ class DelayedGcode:
             self._gcode_timer_event, waketime)
     def _gcode_timer_event(self, eventtime):
         self.inside_timer = True
+        self.started = False
+        self.set_time = None
         try:
-            self.gcode.run_script(self.timer_gcode.render())
+            script = self.timer_gcode.render()
+            with self.gcode.get_mutex():
+                self.started = True
+                self.gcode.run_script_from_command(script)
         except Exception:
             logging.exception("Script running error")
         nextwake = self.reactor.NEVER
         if self.repeat:
+            # (a script that starts itself again keeps its period; what
+            # others set counts from when they did)
             nextwake = eventtime + self.duration
+            if self.set_time is not None:
+                nextwake = self.set_time + self.duration
         self.inside_timer = self.repeat = False
         return nextwake
     cmd_UPDATE_DELAYED_GCODE_help = "Update the duration of a delayed_gcode"
@@ -44,6 +58,9 @@ class DelayedGcode:
         self.duration = gcmd.get_float('DURATION', minval=0.)
         if self.inside_timer:
             self.repeat = (self.duration != 0.)
+            self.set_time = None
+            if not self.started:
+                self.set_time = self.reactor.monotonic()
         else:
             waketime = self.reactor.NEVER
             if self.duration:
