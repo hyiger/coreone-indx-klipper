@@ -635,9 +635,12 @@ class Tests(run_print_test.Tests):
         # The button once more, with another tool hot in the head: it is not
         # about that one
         api.gcode_ok("M104 S180")
+        wait_for(lambda: self.sim.target == 180, 5., "the target of the head")
         for script in ("_CHANGE_FILAMENT_ABORT", "_LOAD_FILAMENT_ABORT",
                        "_COLD_PULL_ABORT"):
             api.gcode_ok(script, 60.)
+            # (a target takes a moment to the head)
+            time.sleep(1.)
             check(self.sim.target == 180, "%s turned off a nozzle that is not"
                   " its own" % (script,))
         api.gcode_ok("M104 S0")
