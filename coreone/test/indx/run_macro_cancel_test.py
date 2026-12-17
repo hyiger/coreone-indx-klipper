@@ -163,7 +163,9 @@ class Tests(filament.Tests):
                   "%s: the print goes on at %.2f, %.2f" % (what, x, y))
         wait_for(lambda: self.print_state() != "printing", 120.,
                  "the print to end")
-        out = self.output()
+        # (but for the PAUSE that was refused)
+        out = "\n".join([l for l in self.output().split("\n")
+                         if "paused already" not in l])
         check(self.print_state() == "complete" and "!!" not in out
               and "Unknown command" not in out, "the print ended as '%s':\n%s"
               % (self.print_state(), out[-1500:]))
