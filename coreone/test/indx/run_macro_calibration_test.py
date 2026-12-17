@@ -213,7 +213,9 @@ class Tests(screen.Tests):
         self.asks("1 of 9: Homing", "Lower the bed 20 mm", "Start")
         self.gcode_error("CALIBRATE_PRINTER STEP=bed", "at 'Homing' already")
         # The bed goes down, and is not taken for homed after that
+        # (with the names of places that an old print has left)
         z = machine.z_position()
+        api.gcode_ok("G92 X50 Y50 Z32")
         self.press_ok("Lower the bed 20 mm")
         self.asks("1 of 9: Homing", "Start")
         check(abs(machine.z_position() - z - 20.) < 0.05
