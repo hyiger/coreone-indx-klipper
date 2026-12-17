@@ -276,6 +276,11 @@ class VirtualSD:
     def work_handler(self, eventtime):
         logging.info("Starting SD card print (position %d)", self.file_position)
         self.reactor.unregister_timer(self.work_timer)
+        if self.current_file is None:
+            # (M24 without a file: no print, and so none that fails)
+            logging.info("No SD file is loaded")
+            self.work_timer = None
+            return self.reactor.NEVER
         read_error = None
         try:
             self.current_file.seek(self.file_position)
