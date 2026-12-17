@@ -261,8 +261,11 @@ class Tests(filament.Tests):
         api = self.session.api
         m600 = lambda: api.query("gcode_macro M600")
         api.gcode_ok("COLD_PULL TOOL=1", 60.)
-        self.start("old.gcode", START % ("ASA",) + "M109 S215\nG12 S90\n"
-                   "G12 S20\nG12 S91\nG1 X120 Y100 F9000\n" + WAIT)
+        # (a little filament into the waste bin first: the lock is tight and
+        # the nozzle full before it is paused)
+        self.start("old.gcode", START % ("ASA",) + "M109 S215\nM83\n"
+                   "G12 S90\nG12 S30\nG1 E15 F180\nM400\nG12 S91\n"
+                   "G1 X120 Y100 F9000\n" + WAIT)
         wait_for(lambda: self.changer()['tool'] == 0
                  and abs(self.machine.position()[1] - 100.) < 0.2
                  and api.query("gcode_macro COLD_PULL")['step'] == "pick",
