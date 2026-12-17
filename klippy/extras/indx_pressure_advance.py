@@ -571,7 +571,8 @@ class IndxPressureAdvance:
             cleaner.run_sequence('purge_clean')
             cleaner._leave()
         finally:
-            if not self.printer.is_shutdown():
+            # (a heater that was turned off meanwhile stays off)
+            if not self.printer.is_shutdown() and cleaner._get_target():
                 cleaner._set_temp(original_target)
         return result
 

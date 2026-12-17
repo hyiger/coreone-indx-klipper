@@ -12,6 +12,7 @@
 # The sequences, their numbers and the positions follow Prusa's firmware
 # (nozzle_cleaner.cpp, tool_nozzle_cleaning.cpp, G750.cpp, G12.cpp).
 import logging
+from . import soft_cancel
 
 # The origin of the cleaner of a Core One (Configuration_COREONE.h)
 DEFAULT_ORIGIN = (260.35, 63.5)
@@ -455,6 +456,7 @@ class IndxNozzleCleaner:
         heater = self.changer.heater
         near_since = None
         while not self.printer.is_shutdown():
+            soft_cancel.check_abort(self.printer)
             now = self.reactor.monotonic()
             temp, heater_target = heater.get_temp(now)
             if cooling:
@@ -652,6 +654,11 @@ class IndxNozzleCleaner:
             self._wait_temp(wipe, cooling=True)
             self.run_sequence('deep_clean')
             self._check_heated()
+            self._set_temp(probing)
+            if fan_speed is not None:
+                self._set_fan(fan_speed)
+            self._wait_temp(probing, cooling=True)
+            self._leave()
         except:
             if not self.printer.is_shutdown():
                 if self._get_target():
@@ -659,11 +666,6 @@ class IndxNozzleCleaner:
                 if fan_speed is not None:
                     self._set_fan(fan_speed)
             raise
-        self._set_temp(probing)
-        if fan_speed is not None:
-            self._set_fan(fan_speed)
-        self._wait_temp(probing, cooling=True)
-        self._leave()
     # Wipe the nozzles of tools, one after the other, hot and without
     # moving filament.  The last one ends up in its dock with the heater
     # off.

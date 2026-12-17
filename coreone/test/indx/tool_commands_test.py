@@ -151,9 +151,9 @@ def test_g427():
     except CommandError as e:
         check("only Z to measure" in str(e), "one tool: %s" % (e,))
 
-def test_clean_for_probing():
-    ORDER = ['eject_blob', 'purge_clean', 'deep_clean']
-    def clean(before, fails=None, off=None):
+ORDER = ['eject_blob', 'purge_clean', 'deep_clean']
+def make_clean():
+    def clean(before, fails=None, off=None, at=None, filament=None):
         heater = FakeHeater(25., before)
         obj = object.__new__(indx_nozzle_cleaner.IndxNozzleCleaner)
         class Changer:
@@ -164,9 +164,23 @@ def test_clean_for_probing():
         obj.probing_temp_limit, obj.default_cleaning_temp = 170., 220.
         obj.purge_position_callback = None
         obj._check_homed = obj._approach = lambda: None
-        obj._filament_params = lambda tool: None
+        obj._filament_params = lambda tool: filament
         ran, fan, left = [], [0.3], []
-        obj._leave = lambda: left.append(1)
+        def leave():
+            if off == 'leave':
+                heater.target = 0.
+            if fails == 'leave':
+                raise CommandError("leave failed")
+            left.append(1)
+        obj._leave = leave
+        # (what happens while the nozzle cools down for probing)
+        if at is not None:
+            pause = obj.reactor.pause
+            def pause_at(waketime):
+                if ran[-1:] == ['deep_clean']:
+                    at(obj, heater)
+                return pause(waketime)
+            obj.reactor.pause = pause_at
         def set_fan(speed):
             previous, fan[0] = fan[0], speed
             return previous
@@ -184,6 +198,10 @@ def test_clean_for_probing():
         except CommandError as e:
             error = str(e)
         return error, ran, heater, fan[0], left
+    return clean
+
+def test_clean_for_probing():
+    clean = make_clean()
     for before in (0., 150.):
         error, ran, heater, fan, left = clean(before)
         check(error is None and ran == ORDER and heater.target == 170.
@@ -208,6 +226,48 @@ def test_clean_for_probing():
                       and ran[-1] == off and fan == 0.3 and not left,
                       "turned off in %s: %s, target %s, fan %s"
                       % (off, error, heater.target, fan))
+
+# ... and the last part of it: down to the temperature for probing, and
+# out of the cleaner
+def test_clean_for_probing_end():
+    clean = make_clean()
+    def fail(obj, heater):
+        raise CommandError("wait failed")
+    def turn_off(obj, heater):
+        heater.target = 0.
+    def shut_down(obj, heater):
+        obj.printer.shutdown = True
+        raise CommandError("wait failed")
+    def abort(obj, heater):
+        # (as SoftCancel does it)
+        class SoftCancel:
+            aborting = True
+        obj.printer.objects['soft_cancel'] = SoftCancel()
+        heater.target = 0.
+    # (wiped hotter than it is probed)
+    hot = {'nozzle': 260., 'preheat': 220.}
+    for before in (0., 150.):
+        for what, params, error, target in (
+                ("the way out fails", {'fails': 'leave'}, "leave failed",
+                 before),
+                ("the wait fails", {'at': fail}, "wait failed", before),
+                ("turned off, and the way out fails",
+                 {'fails': 'leave', 'off': 'leave'}, "leave failed", 0.),
+                ("a shutdown", {'at': shut_down}, "wait failed", 170.),
+                ("a soft abort", {'at': abort},
+                 "Soft abort during heat wait", 0.)):
+            got, ran, heater, fan, left = clean(before, filament=hot,
+                                                **params)
+            check(got == error and ran == ORDER and heater.target == target
+                  and fan == 0.3 and not left,
+                  "%s: %s, target %s (was %s), fan %s"
+                  % (what, got, heater.target, before, fan))
+        # Nothing turns a heater on again that something else turned off
+        got, ran, heater, fan, left = clean(before, at=turn_off,
+                                            filament=hot)
+        check(got is None and heater.target == 0. and left,
+              "turned off while it cools down: %s, target %s"
+              % (got, heater.target))
 
 def main():
     for name, func in sorted(globals().items()):

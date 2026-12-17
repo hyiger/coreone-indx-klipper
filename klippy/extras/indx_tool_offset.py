@@ -4,7 +4,7 @@
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import logging, math, os, random, time
-from . import probe, tool_offset_sweep
+from . import probe, soft_cancel, tool_offset_sweep
 
 # Every nozzle sits a little differently in the head. This measures
 # where, as Prusa's firmware does (tool_offset_calibration.cpp and
@@ -204,6 +204,7 @@ class IndxToolOffset:
             now = self.reactor.monotonic()
             if self.printer.is_shutdown():
                 raise self._error("Printer is shutdown")
+            soft_cancel.check_abort(self.printer)
             temp, target = heater.get_temp(now)
             if reached(temp):
                 return True
@@ -476,8 +477,9 @@ class IndxToolOffset:
         finally:
             if not self.printer.is_shutdown():
                 self.sensor.stop()
-                for h, target in zip(heaters, targets):
-                    pheaters.set_temperature(h, target)
+                if not soft_cancel.is_aborting(self.printer):
+                    for h, target in zip(heaters, targets):
+                        pheaters.set_temperature(h, target)
                 self._move(z=safe_z)
         return x - delta[0], y - delta[1]
 
@@ -570,12 +572,16 @@ class IndxToolOffset:
                     return measure()
                 except self.printer.command_error as e:
                     if (attempt >= self.tool_retries
-                        or self.printer.is_shutdown()):
+                        or self.printer.is_shutdown()
+                        or soft_cancel.is_aborting(self.printer)):
                         raise self._error("Tool %d: %s" % (tool, str(e)))
                     self.gcode.respond_info(
                         "Tool %d: %s\nMeasuring it again." % (tool, str(e)))
         finally:
-            if not self.printer.is_shutdown():
+            # (a heater that was turned off meanwhile stays off)
+            now = self.reactor.monotonic()
+            if (not self.printer.is_shutdown()
+                and changer.heater.get_temp(now)[1]):
                 self.printer.lookup_object('heaters').set_temperature(
                     changer.heater, target)
     # One pass over all tools. Returns the offsets {tool: (x, y, z)}

@@ -26,6 +26,17 @@
 import logging
 
 
+# For the loops of other modules that wait for a temperature by themselves:
+# ends the command when a soft abort is under way.  (A heater that is turned
+# off does not end a wait for something to cool down.)
+def is_aborting(printer):
+    return getattr(printer.lookup_object('soft_cancel', None), 'aborting',
+                   False)
+def check_abort(printer):
+    if is_aborting(printer):
+        raise printer.command_error("Soft abort during heat wait")
+
+
 class SoftCancel:
     def __init__(self, config):
         self.printer = config.get_printer()

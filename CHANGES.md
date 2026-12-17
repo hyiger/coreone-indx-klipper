@@ -1910,6 +1910,15 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   ([Dockside](https://github.com/hyiger/dockside)), and to be typed. `run_macro_screen_test.py`:
   `test_feed`, `test_release`; `run_macro_autoload_test.py`: `test_plate`.
   ⚠ SIMULATED ONLY. — 2026-12-15
+- **A soft abort ends every wait for a temperature, and a cleaning that fails at its end turns the nozzle
+  off (host-side, no reflash).** The waits that modules of the port make themselves did not look at
+  `soft_cancel`: `M109 R` and `C`, `M191`, the nozzle cleaner, the tool offset calibration, the auto
+  retraction and the heater self-test. One for something to cool down went on to its end, or forever, and
+  `CANCEL_PRINT` with it. All of them ask `check_abort` (`soft_cancel.py`) now; a tool that is measured is
+  not measured again after an abort, and no heater gets its old target back. `M109 R` also ends when
+  something else turns the heater off. And `INDX_CLEAN_NOZZLE FOR_PROBING=1` left the nozzle at 170 °C when
+  it failed while it cooled down or on its way out of the cleaner (`indx_nozzle_cleaner.py`). Found by a
+  review; `abort_wait_test.py`, `tool_commands_test.py`. — 2026-12-17
 - **A chamber that was too hot, and a bed that is turned off for it (host-side, no reflash).** A chamber
   that had been critical counted as merely too hot, and let a heater be set, once the extension board had
   not been read for a minute; and a board that was read again for the filament sensors gave its new time to

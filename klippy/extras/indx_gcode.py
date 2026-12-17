@@ -30,6 +30,7 @@
 #
 # coreone/slicer has a profile that needs less of this.
 import logging
+from . import soft_cancel
 
 # Of Prusa's firmware, with nothing to do here: checks of the printer
 # and of its firmware, its chamber, drivers and limits, its print
@@ -204,11 +205,9 @@ class IndxGcode:
         heater = self.printer.lookup_object('heater_bed').heater
         pheaters = self.printer.lookup_object('heaters')
         toolhead = self.printer.lookup_object('toolhead')
-        soft_cancel = self.printer.lookup_object('soft_cancel', None)
         eventtime = self.reactor.monotonic()
         while not self.printer.is_shutdown():
-            if getattr(soft_cancel, 'aborting', False):
-                raise gcmd.error("Soft abort during heat wait")
+            soft_cancel.check_abort(self.printer)
             cur, target = heater.get_temp(eventtime)
             if abs(cur - temp) <= BED_TEMP_TOLERANCE or not target:
                 return
