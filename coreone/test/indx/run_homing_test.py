@@ -274,14 +274,16 @@ class Tests(run_toolchanger_test.Tests):
         self.check_reference("after a measurement that failed")
         self.check_clean()
     # A home that is close to the middle between two grid points is made
-    # again.  Both stops are further out by not quite half a cycle here
-    # (a cycle is 0.64mm of the way to a stop).
+    # again.  Both stops are further out here, by more than half a cycle
+    # (which is 0.32mm of the way to a stop): the calibration was made
+    # with stalls that are noted 4 steps late on average, or 0.08mm, and
+    # these are noted at once.
     def test_unstable(self):
         api, machine = self.session.api, self.machine
         machine.set_stall_jitter(0)
         again, note = "homing again", "If this goes on, calibrate again"
         def stops_between(enable):
-            machine.set_single_motor_stops(*(2 * [.28 if enable else 0.]))
+            machine.set_single_motor_stops(*(2 * [.38 if enable else 0.]))
         try:
             # ... once: the next one is a good one
             self.move_away()
