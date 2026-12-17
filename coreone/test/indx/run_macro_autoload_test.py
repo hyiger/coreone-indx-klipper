@@ -390,7 +390,7 @@ class Tests(run_filament_sensor_test.Tests):
                   % (again, pa()))
             wait_for(lambda: self.print_state() == "printing", 15.,
                      "%s to start" % (again,))
-            check(time.monotonic() - start > 7.
+            check(7. < time.monotonic() - start < 11.
                   and api.query("print_stats")['filename'] == again
                   and api.output_since(pos).count(
                       "Starting the delayed print") == 1,
