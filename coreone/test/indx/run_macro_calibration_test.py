@@ -275,6 +275,16 @@ class Tests(screen.Tests):
         self.press_ok("Not this dock")
         self.asks("Push the head to the middle", "It is in the middle", "Stop")
         check(not machine.motors_enabled(), "the motors hold the head")
+        # Called up again it is the same question, and a button of an older
+        # one, on another screen, does not home from in there
+        self.session.api.gcode_ok("CALIBRATE_PRINTER")
+        self.asks("Push the head to the middle", "It is in the middle", "Stop")
+        self.gcode_error("_CAL_DOCKS_START MISSING=0", "may stand in a dock")
+        self.asks("Push the head to the middle", "It is in the middle", "Stop")
+        check(not machine.motors_enabled()
+              and self.session.api.query("toolhead")['homed_axes'] == ""
+              and not self.cal()['running'],
+              "something moved: %s" % (self.cal(),))
         self.middle()
         # (the last one is next: in front of the waste bin)
         self.session.api.gcode_ok("SET_GCODE_VARIABLE MACRO=CALIBRATE_PRINTER"
@@ -292,6 +302,9 @@ class Tests(screen.Tests):
         # ... and on again: only those that are missing
         self.session.api.gcode_ok("CALIBRATE_PRINTER")
         self.press_ok("Go on with: Docks")
+        self.asks("Push the head to the middle", "It is in the middle")
+        self.press_ok("It is in the middle")
+        check(not self.saved("calibrate_aside"), "still to be pushed aside")
         self.asks("2 of 9: Docks", "Only the missing ones", "Start")
         self.press_ok("Only the missing ones")
         self.asks("Push the head into dock 3", "Not this dock")
@@ -311,6 +324,40 @@ class Tests(screen.Tests):
                                                  for i in range(8)],
               "docks after the restart: %s" % (docks,))
         self.asks("3 of 9: Tool change", "Start")
+    # Klipper starts anew while the head is in a dock: that it is there is
+    # not forgotten, whatever step is chosen after that
+    def test_dock_restart(self):
+        self.press_ok("Stop")
+        self.session.api.gcode_ok("CALIBRATE_PRINTER STEP=docks")
+        self.press_ok("Only the missing ones")
+        self.asks("Push the head into dock 3", "Measure")
+        self.push(3)
+        old = self.session.api
+        old.send("gcode/script", {"script": "RESTART"})
+        with old.cond:
+            check(old.cond.wait_for(lambda: old.closed, 30.), "no restart")
+        self.session.reconnect()
+        self.session.wait_state("ready")
+        self.wait_checked()
+        self.pos = 0
+        api = self.session.api
+        for i in range(2):
+            api.gcode_ok("CALIBRATE_PRINTER STEP=tools")
+            self.asks("Push the head to the middle", "It is in the middle")
+            self.gcode_error("_CAL_TOOLS_FIRST", "may stand in a dock")
+            if not i:
+                # Stopped right there: told again, and asked again after it
+                self.press_ok("Stop")
+                text = self.asks("is stopped", "Close")[1]
+                check("middle of the bed" in text, "the text: %s" % (text,))
+        check(not self.machine.motors_enabled()
+              and api.query("toolhead")['homed_axes'] == "",
+              "something moved: %s" % (api.query("toolhead"),))
+        self.middle()
+        self.press_ok("It is in the middle")
+        check(not self.saved("calibrate_aside"), "still to be pushed aside")
+        self.asks("3 of 9: Tool change", "Start", "Leave out", "Stop")
+        self.check_clean()
     def test_tools(self):
         self.take_events()
         self.press_ok("Start")
@@ -451,8 +498,9 @@ class Tests(screen.Tests):
         self.check_clean()
     def get_tests(self):
         return [self.test_startup, self.test_home, self.test_docks,
-                self.test_tools, self.test_height, self.test_others,
-                self.test_sensors, self.test_bin, self.test_bed,
+                self.test_dock_restart, self.test_tools, self.test_height,
+                self.test_others, self.test_sensors, self.test_bin,
+                self.test_bed,
                 self.test_offsets, self.test_shaper, self.test_one,
                 self.test_unknown_nozzle]
     def get_setup_tests(self):
