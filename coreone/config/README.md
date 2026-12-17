@@ -10,16 +10,31 @@
 
 ## Setting it up
 
-On a MainsailOS installation whose `~/klipper` is this repository:
+`coreone/install.sh` does it on a MainsailOS installation, together with Klipper itself:
 
 ```
-cp ~/klipper/coreone/config/printer.cfg ~/printer_data/config/printer.cfg
+curl -fLO https://raw.githubusercontent.com/hyiger/coreone-indx-klipper/main/coreone/install.sh
+bash install.sh
 ```
 
-(This replaces the `printer.cfg` that is there.) Then, in the copy:
+- It puts the Klipper of this repository in the place of the one that is there (the last release,
+  or `--version main`), installs the Python modules that it needs, and gives the xBuddy a fixed
+  name, `/dev/coreone-xbuddy`.
+- A `printer.cfg` that is not one for INDX is kept under another name, and the one from here takes
+  its place. One that is for INDX stays as it is, so the script can be run again for an update.
+- With `--prusa-bbf <file>`, the `.bbf` of the Prusa firmware that the printer ran last, it sets
+  up the tool offset sensor too.
+- It refuses while a print runs, and when something in `~/klipper` was changed by hand.
 
-1. the `serial` of `[mcu]`, with the name that `ls /dev/serial/by-id` shows,
-2. the `#` away in front of the parts that the printer has.
+Then take the `#` away in front of the other parts that the printer has.
+
+**Update Klipper with this script, not from Mainsail**, and flash the firmware of the same version
+with it. Mainsail shows Klipper as up to date: it is pinned to the version that was installed.
+"Hard recovery" in Mainsail would put the official Klipper there, which knows no INDX.
+
+By hand it is `cp ~/klipper/coreone/config/printer.cfg ~/printer_data/config/`, the `serial` of
+`[mcu]` with the name that `ls /dev/serial/by-id` shows, and
+`~/klippy-env/bin/pip install -r ~/klipper/coreone/host/requirements.txt`.
 
 The xBuddy needs the firmware for INDX (see [INDX.md](../docs/INDX.md)). With the pins as they are
 here it has to be an xBuddy with a BOM id of 37 or above.

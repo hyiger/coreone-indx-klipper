@@ -1841,6 +1841,14 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `printer_config_test.py` checks that, and loads the configuration in klippy's batch mode with the
   data dictionary of the xBuddy's firmware. The printer that the values come from runs them from a
   file of its own; this form of them has not run on a printer. — 2026-12-16
+- **`coreone/install.sh`: the Raspberry Pi of a Core One with INDX (tooling, no reflash).** On a
+  MainsailOS it puts the Klipper of this repository in the place of the official one (a release, or
+  `main`), installs NumPy and SciPy in the versions that the first printer runs, places the
+  configuration of `coreone/config`, gives the xBuddy a fixed device name by a udev rule, takes the
+  firmware file of the tool offset sensor out of a `.bbf` of Prusa's, and pins Klipper in
+  Moonraker, whose update would otherwise part it from the printer's firmware. It refuses during a
+  print and when changes made by hand would be lost. Tried in a container that was set up as
+  MainsailOS 3.0.2 sets itself up, with Moonraker running; not on a Raspberry Pi yet. — 2026-12-16
 - **Macros: filament by hand, a stuck nozzle, a delayed print and the plate (configuration, no
   reflash).** `SCREEN_FEED TOOL=<n> LENGTH=<mm>` pushes or pulls 10 mm at the most, for the tool in
   the head and not below the temperature that its filament needs. `INDX_RELEASE_NOZZLE` is

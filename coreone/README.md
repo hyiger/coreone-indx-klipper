@@ -57,6 +57,7 @@ enclosure subsystem and is re-flashable without an ST-Link (USB-DFU or over RS-4
 | `build.sh [noboot\|coexist\|indx\|katapult]`, `flash-noboot.sh` | F427 in-tree build + SWD flash @ `0x08000000` |
 | `build-release.sh` | the `.bbf` for the USB stick of a Core One with INDX |
 | `boards/xbuddy.cfg` | **F427 hardware config** (motion, TMC, heaters, loadcell probe, homing) |
+| `install.sh` | Core One with INDX: sets up a Raspberry Pi with MainsailOS (see [config](config/README.md)) |
 | `printer.cfg` | **consolidated F427 config** = include board cfg + bed_mesh + macros |
 | `test/*.cfg` | focused F427 bring-up configs (homing, motion, tmc, …) + `dump_tmc.py` |
 | `h5/build-h5.sh`, `h5/.config-h503`, `h5/.config-h503-boot` | **H503 port**: build script and configs (its sources are in the tree: `src/stm32/stm32h5.c`, `lib/stm32h5/`) |
