@@ -6,7 +6,7 @@
 #   serial_bridge_test.py
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import hashlib, os, select, socket, struct, subprocess, sys, tempfile
+import contextlib, hashlib, io, os, select, socket, struct, subprocess, sys, tempfile
 import threading, time, tty
 
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -61,13 +61,17 @@ class Pumped:
             self.b.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
         for sock in (self.a_inner, self.b_inner):
             sock.setblocking(False)
-        self.result = []
+        self.result, self.error = [], None
         self.thread = threading.Thread(target=self._run, daemon=True)
         self.thread.start()
     def _run(self):
-        failed = serial_bridge.pump(self.a_inner.fileno(),
-                                    self.b_inner.fileno())
-        self.result.append("a" if failed == self.a_inner.fileno() else "b")
+        try:
+            failed = serial_bridge.pump(self.a_inner.fileno(),
+                                        self.b_inner.fileno())
+            self.result.append("a" if failed == self.a_inner.fileno()
+                               else "b")
+        except BaseException as e:
+            self.error = e
     def fill(self, sock):
         # Send until nothing more is taken for a while; what was sent
         sock.setblocking(False)
@@ -86,11 +90,19 @@ class Pumped:
                   " other end does not take")
         sock.setblocking(True)
         return sent, digest.hexdigest()
+    # Which end pump() ended for (None: it runs)
     def ended(self, timeout):
         self.thread.join(timeout)
+        check(self.error is None, "pump() failed: %r" % (self.error,))
         return self.result[0] if self.result else None
+    # The ends that pump() does not have first: that ends it, and only then
+    # its own may go
     def close(self):
-        for sock in (self.a, self.a_inner, self.b, self.b_inner):
+        for sock in (self.a, self.b):
+            sock.close()
+        check(self.ended(5.) is not None and not self.thread.is_alive(),
+              "pump() goes on after both ends have closed")
+        for sock in (self.a_inner, self.b_inner):
             sock.close()
 
 
@@ -178,7 +190,10 @@ def test_pump():
         sent, digest = p.fill(p.a)
         got = b""
         while len(got) < sent:
-            got += recv_exactly(p.b, min(8192, sent - len(got)))
+            more = recv_exactly(p.b, min(8192, sent - len(got)))
+            check(more, "a slow end got %d of %d bytes and then nothing"
+                  % (len(got), sent))
+            got += more
             time.sleep(0.02 if len(got) < 200000 else 0.)
         check(hashlib.sha256(got).hexdigest() == digest, "a slow end")
         check(p.ended(1.5) is None, "a slow end was given up")
@@ -188,7 +203,30 @@ def test_pump():
     print("ok   serial bridge: an end that takes nothing")
 
 
+# An error of pump() is one of the test, and not only a word of a thread
+def test_error():
+    real_pump = serial_bridge.pump
+    def broken_pump(fd_a, fd_b):
+        raise OSError("made up")
+    serial_bridge.pump = broken_pump
+    try:
+        p = Pumped()
+        for ask in (lambda: p.ended(2.), p.close):
+            try:
+                # (its "FAIL" is none of this test)
+                with contextlib.redirect_stdout(io.StringIO()):
+                    ask()
+            except SystemExit as e:
+                check(e.code == 1, "the exit status is %s" % (e.code,))
+            else:
+                check(False, "an error of pump() went unnoticed")
+    finally:
+        serial_bridge.pump = real_pump
+    print("ok   serial bridge: an error of the copying is noticed")
+
+
 def main():
+    test_error()
     test_pump()
     workdir = tempfile.mkdtemp(prefix="serial_bridge_test_")
     device = os.path.join(workdir, "port")

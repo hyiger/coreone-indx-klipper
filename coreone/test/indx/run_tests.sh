@@ -139,6 +139,9 @@ echo "=== tool offset end position unit test"
 echo "=== printer configuration test"
 "$PYTHON" "$TEST_DIR/printer_config_test.py"
 
+echo "=== mesh of the slicer's start g-code"
+"$PYTHON" "$TEST_DIR/start_mesh_test.py"
+
 echo "=== aux answer unit test"
 "$PYTHON" "$TEST_DIR/aux_answer_test.py"
 
