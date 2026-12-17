@@ -33,6 +33,9 @@ jobs:
     - name: INDX unit tests
       run: coreone/test/indx/run_tests.sh
 
+    - name: Which release the installer takes
+      run: coreone/test/install_version_test.sh
+
     - name: Flashing checks (mocked probe)
       run: coreone/test/swd_flash_test.sh
 
