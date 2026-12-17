@@ -378,16 +378,19 @@ class Tests(run_filament_sensor_test.Tests):
         for again in (name, PRINT_FILE):
             pos = api.output_pos()
             start = time.monotonic()
-            api.gcode_ok("PRINT_AFTER FILE=%s SECONDS=1\nG4 P3000\nM400\n"
+            api.gcode_ok("PRINT_AFTER FILE=%s SECONDS=1\nG4 P5000\nM400\n"
                          "PRINT_AFTER FILE=%s SECONDS=8"
                          % (PRINT_FILE, again), 30.)
+            check(time.monotonic() - start > 1.5, "the first print had its"
+                  " turn before the second was set")
+            start = time.monotonic()
             time.sleep(3.)
             check(self.print_state() != "printing" and pa()['file'] == again,
                   "%s for later was started for the one before it: %s"
                   % (again, pa()))
             wait_for(lambda: self.print_state() == "printing", 15.,
                      "%s to start" % (again,))
-            check(time.monotonic() - start > 10.5
+            check(time.monotonic() - start > 7.
                   and api.query("print_stats")['filename'] == again
                   and api.output_since(pos).count(
                       "Starting the delayed print") == 1,
