@@ -1927,6 +1927,10 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   nothing in this port looked at the thermistor of the chamber. Test: `test_chamber_protection`
   of `run_stock_extension_test.py`, with the thermistor and the fans of the simulated
   extension board. ⚠ SIMULATED ONLY. — 2026-12-14
+- **`G29` with a phase that is none (host-side, no reflash).** `G29 P` without a number stopped klippy,
+  and `G29 P1.5` measured the bed as `G29 P1` does. Both are errors of that line now, as with every other
+  command; the other phases of Prusa's firmware (`P0`, `P2`, `P3.2`, ...) still do nothing
+  (`indx_gcode.py`). Found by a review; `g29_phase_test.py`. — 2026-12-17
 - **INDX: four commands at their edges (host-side, no reflash).** `M109 R0` turns the nozzle off and goes
   on: it waited for the nozzle to get to 3 °C (`indx_toolchanger.py`). `M862.1` for a tool that the printer
   does not have is an error of the file, also with the tool mapping on, where it stopped klippy
