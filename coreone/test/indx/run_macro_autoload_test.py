@@ -266,7 +266,31 @@ class Tests(run_filament_sensor_test.Tests):
         api.gcode_ok("_WASTEBIN_EMPTIED")
         check(fill() == 0., "after Emptied: %s" % (fill(),))
         api.gcode_ok("WASTEBIN CAPACITY=3000")
+        # What went into it since the last look at the counters was emptied
+        # with the rest: neither the picks nor a purge come back
+        var = "SET_GCODE_VARIABLE MACRO=WASTEBIN VARIABLE=%s VALUE=%s"
+        def print_file(text):
+            with open(os.path.join(self.gcode_dir, "picks.gcode"), "w") as f:
+                f.write(text)
+            api.gcode_ok("SDCARD_PRINT_FILE FILENAME=picks.gcode", 30.)
+            wait_for(lambda: self.print_state() == "complete", 300.,
+                     "the print to end")
+        api.gcode_ok(var % ("interval", 1000))
+        time.sleep(4.)
+        purged = api.query("gcode_macro WASTEBIN")['purged']
+        print_file("T0 S1\nT1 S1\nP0 S1\n")
+        api.gcode_ok(var % ("purged", purged + 50.))
+        api.gcode_ok("WASTEBIN EMPTIED=1")
+        api.gcode_ok(var % ("interval", 2))
+        api.gcode_ok("UPDATE_DELAYED_GCODE ID=_WASTEBIN_WATCH DURATION=0.1")
+        time.sleep(5.)
+        check(fill() == 0., "counted after it was emptied: %s" % (fill(),))
+        print_file("T0 S1\nP0 S1\n")
+        wait_for(lambda: abs(fill() - 1.) < 0.01, 10., "one pick to be"
+                 " counted (%s)" % (fill(),))
         time.sleep(3.)
+        check(abs(fill() - 1.) < 0.01, "one pick: %s" % (fill(),))
+        api.gcode_ok("SDCARD_RESET_FILE")
         out = api.output_since(pos)
         check("!!" not in out and "Unknown command" not in out
               and out.count(full) == 1, "errors:\n%s" % (out[-1500:],))

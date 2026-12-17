@@ -250,6 +250,47 @@ class Tests(filament.Tests):
         self.session.api.gcode_ok("M870 C", 120.)
         check(self.vent() == "closed", "M870 C after it")
         self.machine.take_violations()
+    # Buttons of prompts that are over, pressed in a later print: they
+    # leave its heater alone, and a filament change of an earlier pause is
+    # not one of this
+    def test_old_buttons(self):
+        api = self.session.api
+        m600 = lambda: api.query("gcode_macro M600")
+        api.gcode_ok("COLD_PULL TOOL=1", 60.)
+        self.start("old.gcode", START % ("ASA",) + "M109 S215\nG12 S90\n"
+                   "G12 S20\nG12 S91\nG1 X120 Y100 F9000\n" + WAIT)
+        wait_for(lambda: self.changer()['tool'] == 0
+                 and abs(self.machine.position()[1] - 100.) < 0.2
+                 and api.query("gcode_macro COLD_PULL")['step'] == "pick",
+                 240., "the print to get to its place")
+        for script in ("_COLD_PULL_ABORT", "_COLD_PULL_ABORT",
+                       "_LOAD_FILAMENT_ABORT", "_CHANGE_FILAMENT_ABORT"):
+            api.gcode_ok(script, 60.)
+            check(self.sim.target == 215 and self.print_state() == "printing"
+                  and api.query("gcode_macro COLD_PULL")['step'] == "none",
+                  "%s in a print: target %s" % (script, self.sim.target))
+        api.gcode_ok("PAUSE", 60.)
+        count = api.query("pause_resume")['pause_count']
+        def set_m600(**values):
+            for name, value in values.items():
+                api.gcode_ok("SET_GCODE_VARIABLE MACRO=M600 VARIABLE=%s"
+                             " VALUE=%s" % (name, value))
+        set_m600(step="'\"loaded\"'", pause=count - 1, tool=0)
+        place = self.settled(self.machine.position)
+        self.gcode_error("_PRINT_CHANGE_RESUME", "earlier pause")
+        self.gcode_error("PAUSE", "paused already")
+        self.check_head_at(place, "a button of an earlier pause", 0.05)
+        api.gcode_ok("RESUME", 120.)
+        wait_for(lambda: self.print_state() == "printing", 10., "the print")
+        # ... and one that is cancelled takes its filament change with it
+        api.gcode_ok("PAUSE", 60.)
+        set_m600(pause=count + 1)
+        self.cancel("cancelled in a filament change")
+        check(m600()['step'] == "", "a change is left: %s" % (m600(),))
+        self.gcode_error("_PRINT_CHANGE_RESUME", "No filament change waits")
+        api.gcode_ok("P0", 60.)
+        self.seen()
+        self.check_clean()
     def events_so_far(self):
         with self.machine.lock:
             events = list(self.machine.events)
@@ -261,7 +302,7 @@ class Tests(filament.Tests):
         return [self.test_startup, self.test_cancel, self.test_cancel_in_bin,
                 self.test_cancel_closed, self.test_cancel_renamed,
                 self.test_error,
-                self.test_pause_in_bin]
+                self.test_pause_in_bin, self.test_old_buttons]
 
 if __name__ == "__main__":
     sys.setswitchinterval(0.0005)
