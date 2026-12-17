@@ -150,6 +150,9 @@ class IndxToolMapping:
                                     desc=self.cmd_INDX_SPOOL_JOIN_help)
     # For the tool changer: the tool that a g-code means
     def map_tool(self, gcode_tool):
+        if gcode_tool not in range(self.mapper.count):
+            raise self.printer.command_error("There is no tool %d"
+                                             % (gcode_tool,))
         tool = self.mapper.to_tool(gcode_tool)
         if tool is None:
             raise self.printer.command_error(

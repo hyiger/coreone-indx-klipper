@@ -1908,6 +1908,13 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   nothing in this port looked at the thermistor of the chamber. Test: `test_chamber_protection`
   of `run_stock_extension_test.py`, with the thermistor and the fans of the simulated
   extension board. ⚠ SIMULATED ONLY. — 2026-12-14
+- **INDX: four commands at their edges (host-side, no reflash).** `M109 R0` turns the nozzle off and goes
+  on: it waited for the nozzle to get to 3 °C (`indx_toolchanger.py`). `M862.1` for a tool that the printer
+  does not have is an error of the file, also with the tool mapping on, where it stopped klippy
+  (`indx_nozzles.py`, `indx_tool_mapping.py`). `G427` without a tool offset sensor measures Z alone, as
+  `INDX_TOOL_OFFSET_CALIBRATE` does (`indx_tool_offset.py`). `INDX_CLEAN_NOZZLE FOR_PROBING=1` that fails
+  leaves the heater and the fan as they were before, and never turns on a heater again that something else
+  has turned off (`indx_nozzle_cleaner.py`). Found by a review; `tool_commands_test.py`, `nozzles_test.py`. — 2026-12-16
 - **INDX: three commands that did more than they were asked for (host-side, no reflash).**
   `SET_INDX_TOOL_OFFSET` with one axis made all offsets of a tool count as measured with its
   new nozzle: only the axes that are named do now, X and Y when both were. A pressure advance

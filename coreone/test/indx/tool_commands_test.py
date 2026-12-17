@@ -1,0 +1,220 @@
+#!/usr/bin/env python3
+# Commands of the INDX modules that a file or a button sends, where they
+# have nothing to do, nothing to do it with, or fail half way: M109 R0,
+# G427 without a tool offset sensor, INDX_CLEAN_NOZZLE FOR_PROBING=1
+# (klippy/extras/indx_toolchanger.py, indx_tool_offset.py,
+# indx_nozzle_cleaner.py)
+#
+# This file may be distributed under the terms of the GNU GPLv3 license.
+import os, sys
+
+TEST_DIR = os.path.dirname(os.path.abspath(__file__))
+REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
+sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
+from extras import indx_toolchanger, indx_tool_offset, indx_nozzle_cleaner
+
+def check(cond, what):
+    if not cond:
+        raise SystemExit("FAIL %s" % (what,))
+
+class CommandError(Exception):
+    pass
+
+class StillWaiting(Exception):
+    pass
+
+# A nozzle that follows its target by 5C a second, in a room of 25C
+class FakeHeater:
+    min_temp = 0.
+    def __init__(self, temp=25., target=0.):
+        self.temp, self.target = temp, target
+        self.targets = []
+    def get_temp(self, eventtime):
+        return self.temp, self.target
+    def step(self):
+        goal = max(25., self.target)
+        self.temp += max(-5., min(5., goal - self.temp))
+
+class FakeReactor:
+    def __init__(self, heater):
+        self.now, self.heater = 0., heater
+    def monotonic(self):
+        return self.now
+    def pause(self, waketime):
+        self.now = max(waketime, self.now + 1.)
+        self.heater.step()
+        if self.now > 3600.:
+            raise StillWaiting()
+        return self.now
+
+class FakeHeaters:
+    def set_temperature(self, heater, temp, wait=False):
+        heater.target = temp
+        heater.targets.append(temp)
+
+class FakePrinter:
+    command_error = CommandError
+    def __init__(self):
+        self.objects = {'heaters': FakeHeaters()}
+        self.shutdown = False
+    def lookup_object(self, name, default=None):
+        return self.objects.get(name, default)
+    def get_start_args(self):
+        return {}
+    def is_shutdown(self):
+        return self.shutdown
+
+class FakeGcmd:
+    error = CommandError
+    def __init__(self, **params):
+        self.params = params
+    def get(self, name, default=None):
+        return self.params.get(name, default)
+    def get_float(self, name, default=None, **limits):
+        value = self.params.get(name, default)
+        return None if value is None else float(value)
+    def get_int(self, name, default=None, **limits):
+        value = self.params.get(name, default)
+        return None if value is None else int(value)
+
+def test_m109():
+    def wait(heater, **params):
+        obj = object.__new__(indx_toolchanger.IndxToolchanger)
+        obj.printer, obj.reactor = FakePrinter(), FakeReactor(heater)
+        obj.heater, obj.tool, obj.tool_count = heater, 2, 8
+        obj.tool_mapping, obj.targets = None, [0.] * 8
+        class Head:
+            def get_max_target_temp(self):
+                return 290.
+        obj.head = Head()
+        try:
+            obj.cmd_M109(FakeGcmd(**params))
+        except StillWaiting:
+            return None, obj.targets
+        return obj.reactor.now, obj.targets
+    # R0: off, and on with it - cold or hot
+    for temp in (25., 215.):
+        heater = FakeHeater(temp, 215.)
+        took, targets = wait(heater, R=0)
+        check(took == 0. and heater.target == 0. and targets[2] == 0.,
+              "M109 R0 at %.0fC took %s, target %s" % (temp, took,
+                                                       heater.target))
+    # Down to a temperature, and up to it
+    for temp in (215., 25.):
+        heater = FakeHeater(temp, 215.)
+        took, targets = wait(heater, R=150)
+        check(took and abs(heater.temp - 150.) <= 5. and targets[2] == 150.,
+              "M109 R150 from %.0fC took %s, at %.0fC" % (temp, took,
+                                                          heater.temp))
+    # A tool in its dock: its target, and no wait
+    for target in (0., 150.):
+        heater = FakeHeater(215., 215.)
+        took, targets = wait(heater, R=target, T=1)
+        check(took == 0. and heater.target == 215. and targets[1] == target,
+              "M109 R%.0f for a tool in its dock: %s, %s"
+              % (target, took, targets))
+
+def test_g427():
+    def axes(sensor, command, **params):
+        obj = object.__new__(indx_tool_offset.IndxToolOffset)
+        class Changer:
+            tool_count = 8
+            docks = [(0., 0.)] * 3 + [None] * 5
+        obj.printer, obj.changer, obj.sensor = FakePrinter(), Changer(), sensor
+        obj.name = "indx_tool_offset"
+        obj.measure_z, obj.probe_jitter, obj.probe_samples = True, 0., 1
+        obj.closing_check, obj.running = True, False
+        got = {}
+        real = obj._calibrate
+        def calibrate(tools, measure_z, jitter, samples, clean=None,
+                      measure_xy=True, closing=False, reference=None):
+            got.update(tools=tools, z=measure_z, xy=measure_xy,
+                       jitter=jitter, samples=samples, closing=closing)
+            if len(tools) < 2 and not measure_xy:
+                real(tools, measure_z, jitter, samples, clean, measure_xy,
+                     closing, reference)
+        obj._calibrate = calibrate
+        getattr(obj, "cmd_" + command)(FakeGcmd(**params))
+        return got
+    for command in ("G427", "INDX_TOOL_OFFSET_CALIBRATE"):
+        for sensor in (None, object()):
+            got = axes(sensor, command)
+            check(got['xy'] == (sensor is not None) and got['z']
+                  and got['tools'] == [0, 1, 2], "%s %s a sensor: %s"
+                  % (command, "with" if sensor else "without", got))
+    got = axes(None, "G427", R=2., P=3)
+    check(got['jitter'] == 2. and got['samples'] == 3 and not got['closing'],
+          "the parameters of G427: %s" % (got,))
+    try:
+        axes(None, "G427", TOOLS="1")
+        check(False, "one tool and no sensor")
+    except CommandError as e:
+        check("only Z to measure" in str(e), "one tool: %s" % (e,))
+
+def test_clean_for_probing():
+    ORDER = ['eject_blob', 'purge_clean', 'deep_clean']
+    def clean(before, fails=None, off=None):
+        heater = FakeHeater(25., before)
+        obj = object.__new__(indx_nozzle_cleaner.IndxNozzleCleaner)
+        class Changer:
+            tool = 1
+        changer = obj.changer = Changer()
+        changer.heater = heater
+        obj.printer, obj.reactor = FakePrinter(), FakeReactor(heater)
+        obj.probing_temp_limit, obj.default_cleaning_temp = 170., 220.
+        obj.purge_position_callback = None
+        obj._check_homed = obj._approach = lambda: None
+        obj._filament_params = lambda tool: None
+        ran, fan, left = [], [0.3], []
+        obj._leave = lambda: left.append(1)
+        def set_fan(speed):
+            previous, fan[0] = fan[0], speed
+            return previous
+        obj._set_fan = set_fan
+        def run_sequence(name):
+            ran.append(name)
+            if name == off:
+                heater.target = 0.
+            if name == fails:
+                raise CommandError("%s failed" % (name,))
+        obj.run_sequence = run_sequence
+        error = None
+        try:
+            obj.prepare_for_probing(1)
+        except CommandError as e:
+            error = str(e)
+        return error, ran, heater, fan[0], left
+    for before in (0., 150.):
+        error, ran, heater, fan, left = clean(before)
+        check(error is None and ran == ORDER and heater.target == 170.
+              and max(heater.targets) == 220. and heater.temp <= 173.
+              and fan == 0.3 and left,
+              "a cleaning: %s, ran %s, targets %s, fan %s"
+              % (error, ran, heater.targets, fan))
+        # One that fails leaves no temperature of its own behind
+        for fails in ORDER:
+            error, ran, heater, fan, left = clean(before, fails=fails)
+            check(error == fails + " failed" and ran[-1] == fails
+                  and heater.target == before and fan == 0.3 and not left,
+                  "%s failed: %s, target %s (was %s), fan %s"
+                  % (fails, error, heater.target, before, fan))
+        # A heater that something else has turned off is not turned on
+        for fails in (None, 'purge_clean', 'deep_clean'):
+            for off in ('purge_clean', 'deep_clean'):
+                if fails is not None and fails != off:
+                    continue
+                error, ran, heater, fan, left = clean(before, fails, off)
+                check(error is not None and heater.target == 0.
+                      and ran[-1] == off and fan == 0.3 and not left,
+                      "turned off in %s: %s, target %s, fan %s"
+                      % (off, error, heater.target, fan))
+
+def main():
+    for name, func in sorted(globals().items()):
+        if name.startswith("test_"):
+            func()
+            print("ok   %s" % (name,))
+    print("PASSED")
+
+if __name__ == "__main__":
+    main()

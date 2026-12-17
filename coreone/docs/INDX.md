@@ -1839,7 +1839,7 @@ be able to go a little below zero for the probe on the sensor (`position_min` of
   `SAVE_CONFIG` keeps the result. `DUMP=1` writes the samples of every sweep to
   `/tmp/tool_offset_sweep_*.csv`.
 - `G427 [R<mm>] [P<n>]` — the same under the name of Prusa's firmware (`R`: jitter, `P`: probes
-  per point).
+  per point; without a tool offset sensor it measures Z alone, too).
 - `INDX_TOOL_OFFSET_MEASURE [REPEAT=<n>] [REPICK=0|1] [DUMP=1]` — steps 3 to 5 for the nozzle in
   the head, as it is: reports where the nozzle is relative to the tool head and changes nothing
   (but for the lock of a nozzle that was just picked, which is made tight first, as a print
