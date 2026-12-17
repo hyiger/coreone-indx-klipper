@@ -104,7 +104,9 @@ class Tests(run_filament_sensor_test.Tests):
         # Pushed into an empty tool: offered, once
         self.pull(2)
         self.insert(2)
-        wait_for(lambda: self.prompts(pos, offer + " 2") == 1, 8.,
+        # (all of its lines: the last one shows it)
+        wait_for(lambda: self.prompts(pos, offer + " 2") == 1
+                 and self.prompts(pos, "action:prompt_show") == 1, 8.,
                  "the offer for tool 2")
         out = api.output_since(pos)
         check(self.autoload()['asking'] == 2
