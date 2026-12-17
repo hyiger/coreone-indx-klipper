@@ -146,6 +146,8 @@ class Tests(filament.Tests):
                 check(want['temp'] == 215., "the pause noted %s" % (want,))
                 api.gcode_ok("M104 S0")
                 self.gcode_error("PAUSE", "paused already")
+                # ... nor does M24 go on without the way back
+                self.gcode_error("M24", "RESUME goes on with it")
                 api.gcode_ok("M109 S215", 120.)
                 got = api.query("gcode_macro RESUME")['last_extruder_temp']
                 check(got == want and self.e_position() == e_pos,
@@ -163,9 +165,10 @@ class Tests(filament.Tests):
                   "%s: the print goes on at %.2f, %.2f" % (what, x, y))
         wait_for(lambda: self.print_state() != "printing", 120.,
                  "the print to end")
-        # (but for the PAUSE that was refused)
+        # (but for the PAUSE and the M24 that were refused)
         out = "\n".join([l for l in self.output().split("\n")
-                         if "paused already" not in l])
+                         if "paused already" not in l
+                         and "RESUME goes on" not in l])
         check(self.print_state() == "complete" and "!!" not in out
               and "Unknown command" not in out, "the print ended as '%s':\n%s"
               % (self.print_state(), out[-1500:]))
@@ -184,6 +187,26 @@ class Tests(filament.Tests):
               "a tool change with a closed vent")
         self.session.api.gcode_ok("P0", 60.)
         self.seen()
+    # How far the bed goes down is by the machine: after G92, and at its end
+    def test_cancel_renamed(self):
+        for z, down in ((90., 140.), (240., 269.)):
+            self.start("renamed.gcode", START % ("ASA",)
+                       + "G1 Z%.0f F1800\nG92 Z0\n" % (z,) + WAIT)
+            wait_for(lambda: self.changer()['tool'] == 0 and abs(
+                self.session.api.query("gcode_move")['gcode_position'][2])
+                < 0.001 and self.session.api.query("gcode_move")[
+                    'position'][2] > z - 1., 180., "the print to get to Z%.0f"
+                % (z,))
+            self.cancel("cancelled after G92")
+            api = self.session.api
+            at = api.query("gcode_move")['position'][2]
+            check(abs(at - down) < 0.2 and abs(self.z_position() - at) < 0.5
+                  and api.query("gcode_move")['absolute_coordinates'],
+                  "cancelled at Z%.0f after G92: the bed is at %.2f, and not"
+                  " at %.0f" % (z, at, down))
+            api.gcode_ok("P0", 60.)
+            self.seen()
+            self.check_clean()
     # An error in the print, and a tool change that failed
     def test_error(self):
         machine = self.machine
@@ -236,7 +259,8 @@ class Tests(filament.Tests):
     def get_tests(self):
         # (the pause last: tool 0 has filament that is followed after it)
         return [self.test_startup, self.test_cancel, self.test_cancel_in_bin,
-                self.test_cancel_closed, self.test_error,
+                self.test_cancel_closed, self.test_cancel_renamed,
+                self.test_error,
                 self.test_pause_in_bin]
 
 if __name__ == "__main__":
