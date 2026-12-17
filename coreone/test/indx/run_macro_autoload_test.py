@@ -222,6 +222,30 @@ class Tests(run_filament_sensor_test.Tests):
               "WASTEBIN: %s" % (api.output_since(pos),))
         err = api.gcode("WASTEBIN CAPACITY=0")
         check(err is not None and "CAPACITY" in err, "CAPACITY=0: %s" % (err,))
+        # What prints pick is counted, whenever the look at the counters
+        # comes: one pellet for each change of tool (and none for the park
+        # that the slicer sends before it), and nothing for what somebody
+        # picks by hand
+        before = fill()
+        api.gcode_ok("SET_GCODE_VARIABLE MACRO=WASTEBIN VARIABLE=interval"
+                     " VALUE=1000")
+        time.sleep(4.)
+        api.gcode_ok("T0 S1\nT1 S1\nP0 S1", 300.)
+        with open(os.path.join(self.gcode_dir, "picks.gcode"), "w") as f:
+            f.write("P0 S1\nT0 S1\nP0 S1\nT1 S1\nP0 S1\n")
+        api.gcode_ok("SDCARD_PRINT_FILE FILENAME=picks.gcode", 30.)
+        wait_for(lambda: self.print_state() == "complete", 300.,
+                 "the print with two picks to end")
+        check(fill() == before, "the bin was looked at too early")
+        api.gcode_ok("T0 S1\nP0 S1", 300.)
+        api.gcode_ok("SET_GCODE_VARIABLE MACRO=WASTEBIN VARIABLE=interval"
+                     " VALUE=2")
+        api.gcode_ok("UPDATE_DELAYED_GCODE ID=_WASTEBIN_WATCH DURATION=0.1")
+        wait_for(lambda: fill() != before, 10., "the picks to be counted")
+        time.sleep(5.)
+        check(abs(fill() - before - 2.) < 0.01, "two picks of a print and"
+              " three by hand: %.1f pellets" % (fill() - before,))
+        api.gcode_ok("SDCARD_RESET_FILE")
         # A bin that is full, while something else waits for an answer:
         # not said yet, that prompt would be gone
         full = "action:prompt_begin The waste bin is full"
@@ -334,21 +358,53 @@ class Tests(run_filament_sensor_test.Tests):
         short = "short.gcode"
         with open(os.path.join(self.gcode_dir, short), "w") as f:
             f.write("G4 P100\n" * 3)
-        pos = api.output_pos()
-        api.gcode_ok("PRINT_AFTER FILE=%s SECONDS=4" % (PRINT_FILE,))
-        api.gcode_ok("SDCARD_PRINT_FILE FILENAME=%s" % (short,), 30.)
-        wait_for(lambda: ask in api.output_since(pos), 10.,
-                 "the question for the plate after a short print")
-        check(not pa()['ran'] and self.print_state() != "printing",
-              "a delayed print after a short one: '%s', %s"
-              % (self.print_state(), pa()))
-        api.gcode_ok("PRINT_AFTER CANCEL=1")
+        # ... also if its file is unloaded by then
+        for reset in (False, True):
+            pos = api.output_pos()
+            api.gcode_ok("PRINT_AFTER FILE=%s SECONDS=4" % (PRINT_FILE,))
+            api.gcode_ok("SDCARD_PRINT_FILE FILENAME=%s" % (short,), 30.)
+            if reset:
+                wait_for(lambda: self.print_state() == "complete", 5.,
+                         "the short print to end")
+                api.gcode_ok("SDCARD_RESET_FILE")
+            wait_for(lambda: ask in api.output_since(pos), 10.,
+                     "the question for the plate after a short print"
+                     " (reset: %s)" % (reset,))
+            check(self.print_state() != "printing",
+                  "a delayed print after a short one: '%s', %s"
+                  % (self.print_state(), pa()))
+            api.gcode_ok("PRINT_AFTER CANCEL=1")
+        # The time of one print is over while other commands run, and they
+        # set another one, or the same file for later: that one waits for
+        # its own time
+        for again in (name, PRINT_FILE):
+            pos = api.output_pos()
+            start = time.monotonic()
+            api.gcode_ok("PRINT_AFTER FILE=%s SECONDS=1\nG4 P5000\nM400\n"
+                         "PRINT_AFTER FILE=%s SECONDS=8"
+                         % (PRINT_FILE, again), 30.)
+            check(time.monotonic() - start > 1.5, "the first print had its"
+                  " turn before the second was set")
+            start = time.monotonic()
+            time.sleep(3.)
+            check(self.print_state() != "printing" and pa()['file'] == again,
+                  "%s for later was started for the one before it: %s"
+                  % (again, pa()))
+            wait_for(lambda: self.print_state() == "printing", 15.,
+                     "%s to start" % (again,))
+            check(7. < time.monotonic() - start < 11.
+                  and api.query("print_stats")['filename'] == again
+                  and api.output_since(pos).count(
+                      "Starting the delayed print") == 1,
+                  "%s started after %.1fs" % (again, time.monotonic() - start))
+            api.gcode_ok("CANCEL_PRINT", 60.)
+            api.gcode_ok("M400", 60.)
         for answer in ("PRINT_AFTER CANCEL=1", "_PRINT_AFTER_CLEAR"):
             pos = api.output_pos()
             api.gcode_ok("PRINT_AFTER FILE=%s SECONDS=25" % (PRINT_FILE,))
             api.gcode_ok("SDCARD_PRINT_FILE FILENAME=%s" % (name,), 30.)
-            wait_for(lambda: self.print_state() == "complete"
-                     and pa()['ran'], 30., "the other print to end")
+            wait_for(lambda: self.print_state() == "complete", 30.,
+                     "the other print to end")
             wait_for(lambda: ask in api.output_since(pos), 30.,
                      "the question for the plate")
             time.sleep(3.)

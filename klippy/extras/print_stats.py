@@ -9,6 +9,9 @@ class PrintStats:
         printer = config.get_printer()
         self.gcode_move = printer.load_object(config, 'gcode_move')
         self.reactor = printer.get_reactor()
+        # How many prints have begun since klippy started.  Unlike all of
+        # the rest this is kept when a file is unloaded (reset).
+        self.job_count = 0
         self.reset()
         # Register commands
         self.gcode = printer.lookup_object('gcode')
@@ -33,6 +36,7 @@ class PrintStats:
         curtime = self.reactor.monotonic()
         if self.print_start_time is None:
             self.print_start_time = curtime
+            self.job_count += 1
         elif self.last_pause_time is not None:
             # Update pause time duration
             pause_duration = curtime - self.last_pause_time
@@ -117,6 +121,7 @@ class PrintStats:
             'filament_used': self.filament_used,
             'state': self.state,
             'message': self.error_message,
+            'job_count': self.job_count,
             'info': {'total_layer': self.info_total_layer,
                      'current_layer': self.info_current_layer}
         }

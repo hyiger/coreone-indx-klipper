@@ -124,6 +124,9 @@ echo "=== chamber protection unit test"
 echo "=== refused pressure advance pattern unit test"
 "$PYTHON" "$TEST_DIR/pa_refused_test.py"
 
+echo "=== delayed g-code unit test"
+"$PYTHON" "$TEST_DIR/delayed_gcode_test.py"
+
 echo "=== chamber filtration unit test"
 "$PYTHON" "$TEST_DIR/chamber_filtration_test.py"
 

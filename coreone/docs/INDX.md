@@ -779,8 +779,9 @@ a shorter `unlock_y_offset`; they are marked as provisional there and are not de
 `head_open`, `busy` (a tool change is under way), `notice` (a lost nozzle, until the head holds a
 tool again), `targets`, `docks`, `offsets`, `calibrating`, and for a record of how it does:
 
-- `stats` — since Klipper started: `changes`, `failed_changes` (a tool change that did not end
-  with the tool that was asked for), `park_retries`, `pickup_retries`, `lost_nozzles`.
+- `stats` — since Klipper started: `changes`, `print_picks` (the changes of them that fetched a
+  tool for a print), `failed_changes` (a tool change that did not end with the tool that was
+  asked for), `park_retries`, `pickup_retries`, `lost_nozzles`.
 - `last_change` — `id` (counts up, 0: none yet), `from_tool`, `to_tool`, `completed`, and in
   seconds `duration`, `park_time` and `pickup_time`. A change that fails half way keeps the
   times of the parts that it did.
