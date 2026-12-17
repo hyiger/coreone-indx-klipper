@@ -118,6 +118,7 @@ class Machine:
         pr.printer, pr.gcode, pr.v_sd = self.printer, self.gcode, sd
         pr.recover_velocity = 50.
         pr.is_paused = pr.sd_paused = pr.pause_command_sent = False
+        pr.pause_count = 0
         self.pr = pr
     def gcmd(self, raw="", **params):
         return FakeGcmd(self.gcode, raw, **params)
