@@ -13,14 +13,31 @@ class HomingOverride:
         gcode_macro = self.printer.load_object(config, 'gcode_macro')
         self.template = gcode_macro.load_template(config, 'gcode')
         self.in_script = False
+        # The axes that the script took for homed without a home of them
+        # (SET_KINEMATIC_POSITION, to get Z out of the way before X and Y
+        # home)
+        self.made_up = set()
+        self.printer.register_event_handler("force_move:set_homed",
+                                            self._handle_set_homed)
         self.printer.load_object(config, 'homing')
         self.gcode = self.printer.lookup_object('gcode')
         self.prev_G28 = self.gcode.register_command("G28", None)
         self.gcode.register_command("G28", self.cmd_G28)
+    def _get_kin_homed(self):
+        kin = self.printer.lookup_object('toolhead').get_kinematics()
+        eventtime = self.printer.get_reactor().monotonic()
+        return kin, kin.get_status(eventtime)['homed_axes']
+    def _handle_set_homed(self, set_homed, clear_homed):
+        if self.in_script:
+            homed = self._get_kin_homed()[1]
+            self.made_up.update([a for a in set_homed if a not in homed])
+            self.made_up.difference_update(clear_homed)
     def cmd_G28(self, gcmd):
         if self.in_script:
             # Was called recursively - invoke the real G28 command
             self.prev_G28(gcmd)
+            axes = [a for a in 'xyz' if gcmd.get(a.upper(), None) is not None]
+            self.made_up.difference_update(axes or 'xyz')
             return
 
         # if no axis is given as parameter we assume the override
@@ -56,9 +73,18 @@ class HomingOverride:
         context = self.template.create_template_context()
         context['params'] = gcmd.get_command_parameters()
         context['rawparams'] = gcmd.get_raw_command_parameters()
+        self.made_up.clear()
         try:
             self.in_script = True
             self.template.run_gcode_from_command(context)
+        except self.printer.command_error:
+            # The script did not get to where it takes back what it made
+            # up.  What comes next (a print that is cancelled, and moves
+            # the bed down) is not to go by it.
+            kin, homed = self._get_kin_homed()
+            kin.clear_homing_state("".join([a for a in homed
+                                            if a in self.made_up]))
+            raise
         finally:
             self.in_script = False
 

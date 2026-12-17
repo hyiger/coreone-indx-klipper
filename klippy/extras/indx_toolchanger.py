@@ -845,8 +845,11 @@ class IndxToolchanger:
                 self._timed(change, 'pickup_time', self._pickup, new_tool)
                 at_dock = new_tool
                 if xy_return and old_tool is not None:
-                    self._move(x=end_pos[0], y=end_pos[1],
-                               speed=self.travel_speed)
+                    way = [(end_pos[0], end_pos[1])]
+                    if cleaner is not None:
+                        way = cleaner.get_way_back(*way[0])
+                    for x, y in way:
+                        self._move(x=x, y=y, speed=self.travel_speed)
                     at_dock = None
             if at_dock == LAST_DOCK:
                 self._leave_last_dock()

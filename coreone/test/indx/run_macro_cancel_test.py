@@ -139,6 +139,22 @@ class Tests(filament.Tests):
                 self.check_head_at((125., 190.), what, 0.3)
                 check(self.print_state() == "paused", what)
                 self.check_clean()
+                # PAUSE once more, also with a nozzle that went cold
+                # meanwhile: nothing moves, and the way back is the same
+                e_pos = self.e_position()
+                want = api.query("gcode_macro RESUME")['last_extruder_temp']
+                check(want['temp'] == 215., "the pause noted %s" % (want,))
+                api.gcode_ok("M104 S0")
+                self.gcode_error("PAUSE", "paused already")
+                api.gcode_ok("M109 S215", 120.)
+                got = api.query("gcode_macro RESUME")['last_extruder_temp']
+                check(got == want and self.e_position() == e_pos,
+                      "after the second PAUSE: %s, was %s, the filament"
+                      " moved by %.2fmm" % (got, want,
+                                            self.e_position() - e_pos))
+                self.check_head_at((125., 190.), "the second PAUSE", 0.3)
+                check(api.query("gcode_macro _PAUSE_AT_BIN")['inside'],
+                      "the second PAUSE forgot the bin")
                 api.gcode_ok("RESUME", 120.)
             self.check_clean()
             time.sleep(1.5)
@@ -147,7 +163,9 @@ class Tests(filament.Tests):
                   "%s: the print goes on at %.2f, %.2f" % (what, x, y))
         wait_for(lambda: self.print_state() != "printing", 120.,
                  "the print to end")
-        out = self.output()
+        # (but for the PAUSE that was refused)
+        out = "\n".join([l for l in self.output().split("\n")
+                         if "paused already" not in l])
         check(self.print_state() == "complete" and "!!" not in out
               and "Unknown command" not in out, "the print ended as '%s':\n%s"
               % (self.print_state(), out[-1500:]))
