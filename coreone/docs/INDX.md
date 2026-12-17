@@ -323,7 +323,8 @@ fans: fan_generic chamber_fans, fan_generic filtration_fan
 - **Without a reading for `max_reading_age` seconds** (the board does not answer) the chamber
   counts as overheating, and **after `critical_reading_age`** as critical: the last
   temperature is not taken for the one that there is. The fans hang on the same board and may
-  not get to hear of it; the heaters do not. The next reading decides again. A board that
+  not get to hear of it; the heaters do not. The next reading decides again, and a chamber that was
+  too hot before that still has to cool below 55 °C. A board that
   misses an answer now and then, or is not asked during a homing move, is no matter.
 
 It regulates nothing: below those temperatures the fans do what they are told
@@ -2179,7 +2180,7 @@ something else. There are two things for that:
 | `M572 S<K> [W<s>]` | Pressure advance (`SET_PRESSURE_ADVANCE ADVANCE= SMOOTH_TIME=`) |
 | `M906 P<0\|1\|2>` | The current of the extruder motor: as configured, raised for a purge, lowered for a flexible filament. Without `P` nothing: currents are the driver's section |
 | `M84` / `M18` with `X`, `Y`, `Z`, `E` | Only the motors that are named are turned off (X or Y: both motors of the CoreXY). An axis whose motor is off is not homed any more. Without an axis: Klipper's own, all motors |
-| `M190 R<temperature>` | Set the bed and wait until it is there, also from above (`S`: Klipper's own) |
+| `M190 R<temperature>` | Set the bed and wait until it is there, also from above (`S`: Klipper's own). Both end when the bed is turned off meanwhile |
 | `M106 P6 S<0–255>`, `M107 P6` | The fan of the docks, if the configuration has it (below). Not the print fan, which Klipper's own `M106` would take it for |
 | `M106 P<n>`, `M107 P<n>` | Another fan that is not the print fan (the chamber, the filtration): nothing |
 | `M555 X Y W H` | Remembers the part of the bed that is printed on |

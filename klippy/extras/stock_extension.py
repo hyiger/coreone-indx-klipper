@@ -128,10 +128,12 @@ class ExtensionTemperature:
         self._callback = cb
     def get_report_time_delta(self):
         return self.report_time
-    # When the board last told its temperature (None: not yet), for what
-    # has to know whether there still is one (chamber_protection.py)
+    # When the board told the temperature that was passed on last (None:
+    # none yet), for what has to know whether there still is one
+    # (chamber_protection.py).  Not when the board was last read: others
+    # do that as well, and that temperature is passed on later.
     def get_read_time(self):
-        return self.extension.status_time
+        return self.read_time
     def _sample(self, eventtime):
         status = self.extension.poll_status(self.report_time)
         now = self.reactor.monotonic()

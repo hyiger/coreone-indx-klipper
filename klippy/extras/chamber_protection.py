@@ -52,7 +52,8 @@
 # one that there is: after max_reading_age seconds without a reading the
 # chamber counts as overheating, and after critical_reading_age as
 # critical - the fans hang on the same board and may not get to hear of
-# it, the heaters do not.  The next reading decides again.  (This is for
+# it, the heaters do not.  The next reading decides again - a chamber
+# that was too hot before has to be below recovery_temp.  (This is for
 # sensors that know when they read: that of [stock_extension].  One of a
 # micro-controller stops klippy by itself when it is gone.)
 import logging
@@ -90,11 +91,12 @@ class ChamberProtection:
         self.fans = []
         # "ok", "overheating" or "critical"
         self.state = "ok"
+        # ... by the temperatures that were read alone: a chamber that was
+        # critical has to cool down also when it was not read meanwhile
+        self.heat_state = "ok"
         self.temperature = None
-        # How old the last reading is (None: not known, or none yet), and
-        # whether the state is there for the want of one
+        # How old the last reading is (None: not known, or none yet)
         self.reading_age = None
-        self.reading_lost = False
         self.reading_limits = (self.max_reading_age,
                                self.critical_reading_age)
         self.last_temperature = None
@@ -203,17 +205,15 @@ class ChamberProtection:
             elif was == "ok":
                 self.state = "overheating"
         else:
-            if self.reading_lost:
-                # (what it was while there was no reading does not count)
-                self.state = "ok"
             if temp >= self.critical_temp:
-                self.state = "critical"
+                self.heat_state = "critical"
             elif temp >= self.overheating_temp:
-                if self.state == "ok":
-                    self.state = "overheating"
+                if self.heat_state == "ok":
+                    self.heat_state = "overheating"
             elif temp < self.recovery_temp:
-                self.state = "ok"
-        self.reading_lost = lost
+                self.heat_state = "ok"
+            # (what it was for the want of a reading does not count)
+            self.state = self.heat_state
         what = "The chamber is at %.0fC" % (temp,)
         until = "until it is below %.0fC" % (self.recovery_temp,)
         if lost:
