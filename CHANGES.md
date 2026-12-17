@@ -1850,6 +1850,13 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `printer_config_test.py` checks that, and loads the configuration in klippy's batch mode with the
   data dictionary of the xBuddy's firmware. The printer that the values come from runs them from a
   file of its own; this form of them has not run on a printer. — 2026-12-16
+- **Macros: the guided calibration, ⚠ SIMULATED ONLY (configuration, no reflash).**
+  `CALIBRATE_PRINTER` (`coreone/macros/calibration.cfg`) asks its way through the calibrations of a
+  new printer, in the order in which each has what it needs, and saves after each: precise homing,
+  the docks (the head pushed in by hand), every tool fetched once, the home of Z, the filament
+  sensors, the waste bin, the bed's heater, the nozzle offsets, the input shaper. A step that ends
+  with an error asks what to do; a dock that is left out has the head pushed to the middle of the bed
+  before anything homes. The other macros leave a calibration that waits alone. — 2026-12-16
 - **`coreone/image`, `.github/workflows/coreone-image.yaml`: the SD card image of a release (tooling,
   no reflash).** GitHub runs `install.sh` in the image of MainsailOS 3.0.2 (fixed by its checksum),
   looks at the result as after its first start with an account of another name, and adds a file

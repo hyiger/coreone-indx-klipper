@@ -15,7 +15,7 @@
 #   --suites   as --sim, but only the named suites of it (a list with
 #              commas: head, extension, toolchanger, homing, tool_offset,
 #              touch, stock_sensor, bed, filament, auto_retract, print,
-#              filament_sensor, macro_filament, macros), so that they can
+#              filament_sensor, macro_filament, macros, calibration), so that they can
 #              run side by side on several machines. Each takes 2 to 35
 #              minutes.
 #   --sim      test the screen (status screen and menu), build a
@@ -60,7 +60,7 @@ done
 # The suites of --sim, in the order in which they run
 ALL_SUITES="head extension toolchanger homing tool_offset touch stock_sensor"
 ALL_SUITES="$ALL_SUITES bed filament auto_retract print filament_sensor"
-ALL_SUITES="$ALL_SUITES macro_filament macros"
+ALL_SUITES="$ALL_SUITES macro_filament macros calibration"
 for NAME in $(echo "$SUITES" | tr ',' ' '); do
     case " $ALL_SUITES " in
         *" $NAME "*) ;;
@@ -466,6 +466,14 @@ CFG
         echo "=== macros: what a touchscreen moves"
         LOG_DIR="$(mktemp -d -t indx_macro_screen_logs.XXXXXX)"
         "$PYTHON" "$TEST_DIR/run_macro_screen_test.py" \
+            --mcu "$SIM_DIR/out/klipper.elf" --gpio-sim "$SIM_DIR/gpio_sim.so" \
+            --python "$PYTHON" --workdir "$LOG_DIR"
+        rm -rf "$LOG_DIR"
+    fi
+    if want calibration; then
+        echo "=== macros: the guided calibration"
+        LOG_DIR="$(mktemp -d -t indx_calibration_logs.XXXXXX)"
+        "$PYTHON" "$TEST_DIR/run_macro_calibration_test.py" \
             --mcu "$SIM_DIR/out/klipper.elf" --gpio-sim "$SIM_DIR/gpio_sim.so" \
             --python "$PYTHON" --workdir "$LOG_DIR"
         rm -rf "$LOG_DIR"

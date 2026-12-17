@@ -55,6 +55,7 @@ coreone/test/indx/run_tests.sh --sim --emu --prusa ~/src/Prusa-Firmware-Buddy
 | `run_macro_autoload_test.py` | The macros that watch the printer: filament that is pushed into an empty tool, the count of the waste bin, a print that starts later, a runout |
 | `run_macro_cancel_test.py` | A print that is cancelled: while it prints, paused, with the nozzle in the waste bin, after an error; the bed and the vent of the chamber after it |
 | `run_macro_screen_test.py` | What a touchscreen moves the printer with: from anywhere, also from inside the waste bin, and what is refused |
+| `run_macro_calibration_test.py` | The guided calibration on a machine that nobody has calibrated: the test reads the questions, presses their buttons and pushes the head into the docks; every step with its restart, docks that are left out, a step that fails, a stop and going on, a nozzle that nobody knows, and what other macros do meanwhile |
 | `macros_test.py` | The macros as a set: every file is in `indx.cfg`, every template can be read, and what one macro calls is there |
 | `mainsail.cfg` | Mainsail's macros, unchanged, for the tests above (Alex Zellner, GPLv3: [mainsail-config](https://github.com/mainsail-crew/mainsail-config), commit `ff3869a`) |
 | `cortexm_emu.py` | A Cortex-M machine for the firmware as it is built for the boards (the `unicorn` CPU emulator runs the code): virtual time counted in CPU cycles, the interrupt controller, the system timer, and a list of "problems" — things the hardware would not forgive |

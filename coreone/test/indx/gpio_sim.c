@@ -330,6 +330,16 @@ motor_step(int motor, int32_t dir)
     int32_t cycle = s->cycle_steps > 0 ? s->cycle_steps : DEFAULT_CYCLE_STEPS;
     int32_t need = s->stall_load > 0 ? s->stall_load : DEFAULT_STALL_LOAD;
     int32_t *hist = load_hist[motor], i;
+    if (!s->out_level[motor ? LINE_B_ENABLE : LINE_A_ENABLE]) {
+        // The driver counts it, but the motor has no current.  (The first
+        // step of a move may come a moment before the motor is switched
+        // on.)
+        if (motor)
+            s->steps_b += dir;
+        else
+            s->steps_a += dir;
+        return;
+    }
     if (dir != load_dir[motor] || !motor_turns(motor)) {
         // It sets off
         for (i = 0; i < STALL_WINDOW; i++)

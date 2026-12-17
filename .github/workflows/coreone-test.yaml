@@ -122,7 +122,7 @@ jobs:
         - name: macros for filament
           suites: macro_filament
         - name: other macros
-          suites: macros
+          suites: macros,calibration
     steps:
     - uses: actions/checkout@v5
 
