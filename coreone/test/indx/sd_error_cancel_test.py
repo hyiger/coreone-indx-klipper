@@ -257,6 +257,24 @@ def test_m24(m):
     check(refused(m.sd.cmd_M24, m.gcmd()) is None, "M24 after CLEAR_PAUSE")
     m.reactor.run()
     check(m.stats.state == 'complete', "the end: %s" % (m.stats.state,))
+    # ... and without a file there is nothing to go on with, and no print
+    # that fails
+    m.sd.cmd_SDCARD_RESET_FILE(m.gcmd())
+    for i in range(2):
+        del m.gcode.ran[:]
+        count = m.stats.job_count
+        check(refused(m.sd.cmd_M24, m.gcmd()) is None, "M24 without a file")
+        m.reactor.run()
+        check(m.stats.state in ('standby', 'cancelled')
+              and m.stats.job_count == count and not m.gcode.ran
+              and not m.sd.is_active(), "M24 without a file: %s, %d jobs"
+              " (were %d), ran %s" % (m.stats.state, m.stats.job_count, count,
+                                      m.gcode.ran))
+        # (after a cancel as well)
+        m.gcode.on_line = pause
+        m.start("good.gcode")
+        m.gcode.on_line = None
+        m.cancel()
     # M25 and M24 belong together
     m.gcode.on_line = lambda script: (
         script == "G1 X2" and setattr(m.sd, 'must_pause_work', True))
