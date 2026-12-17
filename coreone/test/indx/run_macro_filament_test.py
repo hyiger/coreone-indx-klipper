@@ -600,7 +600,21 @@ class Tests(run_print_test.Tests):
         api.gcode_ok("_LOAD_FILAMENT_RUN", 500.)
         check(self.waiting()['check'], "the load does not ask: %s"
               % (self.waiting(),))
+        # (after a step that failed there is no question, and the nozzle is
+        # hot: the abort is for that as well)
+        api.gcode_ok("SET_GCODE_VARIABLE MACRO=_FILAMENT_QUEUE VARIABLE=loads"
+                     " VALUE=\"['TOOL=3 FILAMENT=PLA']\"")
+        api.gcode_ok("G12 S91", 60.)
+        self.gcode_error("_LOAD_FILAMENT_AGAIN", "not in the waste bin")
+        pos = api.output_pos()
+        check(self.waiting()['active'] and not self.waiting()['check']
+              and self.sim.target > 0, "after a step that failed: %s"
+              % (self.waiting(),))
         api.gcode_ok("_LOAD_FILAMENT_ABORT", 60.)
+        check(not self.waiting()['active'] and not self.queue()['loads'],
+              "after the abort: %s, queue %s" % (self.waiting(),
+                                                 self.queue()))
+        api.gcode_ok("G12 S90", 60.)
         check(not self.waiting()['waiting'] and not self.waiting()['check']
               and self.sim.target == 0,
               "after the abort of a load that asks: %s" % (self.waiting(),))
