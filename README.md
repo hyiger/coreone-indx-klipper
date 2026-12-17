@@ -171,12 +171,13 @@ or to recover one that does not start; the original's README has the shopping li
 
 ## Installation
 
-There is no guided calibration yet, and **what is described here has run on one printer**: it is
-for people who are at home with Klipper and can read a `klippy.log`. In outline:
+**What is described here has run on one printer**: it is for people who are at home with Klipper
+and can read a `klippy.log`. In outline:
 
 1. **Break the appendix** of the xBuddy, once
    ([Prusa's guide](https://help.prusa3d.com/article/zoiw36imrs-flashing-custom-firmware)).
-   It is permanent; Prusa's firmware still runs afterwards.
+   It is permanent; Prusa's firmware still runs afterwards. And have Prusa's firmware put the tool
+   away: the calibration begins with an empty head and every nozzle in its dock.
 2. **Make the SD card** for the Raspberry Pi. (As long as there is no release: the image of
    MainsailOS itself, and then `coreone/install.sh` on it.) A
    [release](https://github.com/hyiger/coreone-indx-klipper/releases) has a file
@@ -200,8 +201,9 @@ for people who are at home with Klipper and can read a `klippy.log`. In outline:
    `~/klipper/coreone/install.sh --prusa-bbf <file>` does that, and takes the firmware file that
    it needs out of Prusa's `.bbf`.
    `coreone/docs/INDX.md` describes every section.
-6. **Calibrate**, in the order of [coreone/config](coreone/config/README.md), with a hand at the
-   power switch the first time.
+6. **Calibrate**: `CALIBRATE_PRINTER` asks its way through homing, docks, tools, filament
+   sensors, waste bin, bed, nozzle offsets and vibrations. Stay beside the printer, with a hand
+   at the power switch ([coreone/config](coreone/config/README.md) has the steps by hand).
 
 To return to Prusa's firmware, flash Prusa's `.bbf` from the stick.
 

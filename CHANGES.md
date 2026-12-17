@@ -1134,6 +1134,11 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   while other commands ran. A `[delayed_gcode]` whose time is set anew while it waits for other commands
   counts from then, and not from when its old time was over (`delayed_gcode.py`). The tool changer counts the tools that prints pick (`stats.print_picks`), so
   that `WASTEBIN` misses none at the end of a print and counts a change of tool once. Found by a review. — 2026-12-16
+- **Homing: an old `G92` counts for nothing in it (host-side, NO reflash).** A home of Z with a probe did not
+  end what a `G92 Z` before had called the heights, as a home with an endstop does: the next print went on
+  by that. And the script of a `[homing_override]` moved by such names before it had homed anything: `G28`
+  ended with "Move out of range", or moved the bed by more than it was to (`homing.py`, `gcode_move.py`,
+  `homing_override.py`). An axis that is not homed keeps its name. Found by a test of the calibration. — 2026-12-17
 - **INDX: a nozzle lost while it is heated no longer blocks g-code (host-side, NO reflash).** A lost
   nozzle turns the heater off at once and does the rest when the running g-code lets it. A running
   `M109` never did: with a target of zero the heater of the head counted as busy until the nozzle
@@ -1835,6 +1840,14 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   and the print is stopped, until there is a reading again. And an output of the board is
   refused as the pin of a heater: the board keeps it on when klippy is gone. (Issues 70 and
   76.) ⚠ SIMULATED ONLY. — 2026-12-15
+- **Macros: old buttons, no tool, an old filament change, a bin that was emptied (configuration, no
+  reflash).** `Abort` of a load, a change or a cold pull that is over - on another screen, in a later
+  print - turns nothing off any more: each turns off its own nozzle, and nothing while there is a print.
+  `TOOL=T3`, `TOOL=1.5` and the like are refused, where they were tool 0 or 1. `M600` knows its pause by
+  its number (`pause_resume.pause_count`) and not by the place in the file, and a cancelled print takes
+  its filament change with it: the same file once more, paused at the same place, went on with the load
+  of before. `WASTEBIN EMPTIED=1` counts from then, and not again what went into the bin shortly before.
+  Found by a review. — 2026-12-16
 - **The macros of the first printer: `coreone/macros` (configuration, no reflash).** Load,
   unload and change of a tool's filament or of several, `M600` in a print (also after a runout
   and for a colour change), a purge, a guided cold pull, filament that is offered to be loaded
@@ -1858,6 +1871,13 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `printer_config_test.py` checks that, and loads the configuration in klippy's batch mode with the
   data dictionary of the xBuddy's firmware. The printer that the values come from runs them from a
   file of its own; this form of them has not run on a printer. — 2026-12-16
+- **Macros: the guided calibration, ⚠ SIMULATED ONLY (configuration, no reflash).**
+  `CALIBRATE_PRINTER` (`coreone/macros/calibration.cfg`) asks its way through the calibrations of a
+  new printer, in the order in which each has what it needs, and saves after each: precise homing,
+  the docks (the head pushed in by hand), every tool fetched once, the home of Z, the filament
+  sensors, the waste bin, the bed's heater, the nozzle offsets, the input shaper. A step that ends
+  with an error asks what to do; a dock that is left out has the head pushed to the middle of the bed
+  before anything homes. The other macros leave a calibration that waits alone. — 2026-12-16
 - **`coreone/image`, `.github/workflows/coreone-image.yaml`: the SD card image of a release (tooling,
   no reflash).** GitHub runs `install.sh` in the image of MainsailOS 3.0.2 (fixed by its checksum),
   looks at the result as after its first start with an account of another name, and adds a file
@@ -1884,6 +1904,14 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   ([Dockside](https://github.com/hyiger/dockside)), and to be typed. `run_macro_screen_test.py`:
   `test_feed`, `test_release`; `run_macro_autoload_test.py`: `test_plate`.
   ⚠ SIMULATED ONLY. — 2026-12-15
+- **A chamber that was too hot, and a bed that is turned off for it (host-side, no reflash).** A chamber
+  that had been critical counted as merely too hot, and let a heater be set, once the extension board had
+  not been read for a minute; and a board that was read again for the filament sensors gave its new time to
+  the old temperature (`chamber_protection.py`, `stock_extension.py`). A wait for a temperature (`M190` with
+  `S` or `R`, `SET_HEATER_TEMPERATURE` of other modules) ends when the heater is turned off meanwhile: it
+  went on for a bed that nothing heated, and the print could not be cancelled until it had cooled down, or
+  ever (`heaters.py`, `indx_gcode.py`). Found by a review; `chamber_protection_test.py`,
+  `bed_wait_test.py`. — 2026-12-16
 - **A chamber that gets too hot: `[chamber_protection]` (host-side, no reflash).** New
   `klippy/extras/chamber_protection.py`, the protective part of what Prusa's firmware does
   with the chamber of a Core One (`fan_cooling.hpp`, `overheating_alarm.cpp`): from 60 °C
@@ -1893,6 +1921,13 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   nothing in this port looked at the thermistor of the chamber. Test: `test_chamber_protection`
   of `run_stock_extension_test.py`, with the thermistor and the fans of the simulated
   extension board. ⚠ SIMULATED ONLY. — 2026-12-14
+- **INDX: four commands at their edges (host-side, no reflash).** `M109 R0` turns the nozzle off and goes
+  on: it waited for the nozzle to get to 3 °C (`indx_toolchanger.py`). `M862.1` for a tool that the printer
+  does not have is an error of the file, also with the tool mapping on, where it stopped klippy
+  (`indx_nozzles.py`, `indx_tool_mapping.py`). `G427` without a tool offset sensor measures Z alone, as
+  `INDX_TOOL_OFFSET_CALIBRATE` does (`indx_tool_offset.py`). `INDX_CLEAN_NOZZLE FOR_PROBING=1` that fails
+  leaves the heater and the fan as they were before, and never turns on a heater again that something else
+  has turned off (`indx_nozzle_cleaner.py`). Found by a review; `tool_commands_test.py`, `nozzles_test.py`. — 2026-12-16
 - **INDX: three commands that did more than they were asked for (host-side, no reflash).**
   `SET_INDX_TOOL_OFFSET` with one axis made all offsets of a tool count as measured with its
   new nozzle: only the axes that are named do now, X and Y when both were. A pressure advance
@@ -1966,6 +2001,13 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   single one. `load_cell_probe.py`: for a touch the safety range is counted from the tare of
   the move whatever `force_safety_limit_from_tare` says. `run_touch_test.py`, `test_touch`:
   a touch that the limit ends. ⚠ SIMULATED ONLY. — 2026-12-14
+- **Three more ways into the wall of the waste bin (host-side, no reflash).** A measurement of Z without
+  cleaning (`INDX_TOOL_OFFSET_CALIBRATE CLEAN=0`) whose first tool was in the head already went from the
+  purge position straight to the bed. A spool join in a print that purges came back to the purge position
+  through the wall: it goes in by the cleaner's way now (`get_place()`, `return_to_place()` of
+  `indx_nozzle_cleaner.py`), also after a `purge_gcode` that ends in the bin. `SCREEN_MOVE` took the name
+  of a place for the place: after a `G92` or with a `SET_GCODE_OFFSET` it did not see the bin. Found by a
+  review, in the simulated machine only. — 2026-12-16
 - **INDX: the nozzle cleaner is found with the load cell (host-side, no reflash).** The sequences of the cleaner went to where a cleaner is meant to be, with an
   `origin_offset` for a printer to set by hand; Prusa's firmware finds the cleaner
   (`indx_nozzle_cleaner_calibration.cpp`), and owners report that it is what keeps blobs out
@@ -2090,6 +2132,12 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   may fall by 2 s per s of pressure advance (1.5 there) - on the first printer it falls by 1.4
   to 1.6. On that printer (2026-12-13): tool 0 three times 0.025 to 0.026, four tools between
   0.028 and 0.046 from recordings; no print with it yet. — 2026-12-13
+- **INDX slicer profile: the mesh of a small part at the back or at the right.** The start g-code asked
+  for a mesh of 2.5 mm there, which `BED_MESH_CALIBRATE` refuses - after the bed was heated and the nozzle
+  cleaned: it is 30 mm each way at least now, wherever the part is. `start_mesh_test.py` works out the
+  mesh for parts all over the bed. A profile that was imported before has the old line. The notes on files
+  for Prusa's firmware in `INDX.md` say what the commands do now; `serial_bridge_test.py` fails when the
+  copying fails. Found by a review. — 2026-12-16
 - **INDX slicer profile: the nozzle is cleaned before it probes the mesh.** The start g-code
   left Prusa's `G427` out and with it the cleaning of the nozzles before the bed is probed:
   the first tool probed the mesh at 170 °C as it came out of its dock, and left a dot of
@@ -2219,6 +2267,14 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   this repository its nightly run failed (no Python 3.8 on the runner) and its push trigger
   names a branch that is not here. It now runs for `Klipper3d/klipper` only, as the other
   inherited workflows do. — 2026-12-12
+- **Virtual SD: `M24` after `PAUSE`, a file that can not be read, and the bed after a cancel (host-side,
+  no reflash).** `M24` went on with a print that `PAUSE` had paused, without the way back to where it was
+  and also while the filament of an `M600` was in somebody's hands: it is refused now, `RESUME` is the way
+  (`virtual_sdcard.py`, `pause_resume.py`; after `M25` and `M23` it is as before). A print whose file can
+  not be read to its end stops with an error and runs `on_error_gcode`: it was only paused, with its
+  heaters on and no word. And the bed goes down after `CANCEL_PRINT` has ended, by how far it is from the
+  nozzle on the machine: after a `G92 Z` that move could fail, and the print went on with cold heaters
+  (`cancel.cfg`). Found by a review; `sd_error_cancel_test.py`, `run_macro_cancel_test.py`. — 2026-12-16
 - **Virtual SD: `CANCEL_PRINT` clears a print that stopped with an error (host-side, no
   reflash).** A finding of a review of the repository. After an SD print stops with a command
   error, loading another file is refused with "Use SDCARD_RESET_FILE (or CANCEL_PRINT)

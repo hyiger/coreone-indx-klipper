@@ -196,10 +196,25 @@ class IndxGcode:
             self.prev['M190'](gcmd)
             return
         self._run("M140 S%.1f" % (temp,))
-        if temp and self.printer.get_start_args().get('debugoutput') is None:
-            self._run("TEMPERATURE_WAIT SENSOR=heater_bed MINIMUM=%.1f"
-                      " MAXIMUM=%.1f" % (temp - BED_TEMP_TOLERANCE,
-                                         temp + BED_TEMP_TOLERANCE))
+        if not temp or self.printer.get_start_args().get('debugoutput'):
+            return
+        # (no TEMPERATURE_WAIT: that knows nothing of a bed that is turned
+        # off meanwhile, as in a chamber that is too hot - and the print
+        # can only be stopped once this is over)
+        heater = self.printer.lookup_object('heater_bed').heater
+        pheaters = self.printer.lookup_object('heaters')
+        toolhead = self.printer.lookup_object('toolhead')
+        soft_cancel = self.printer.lookup_object('soft_cancel', None)
+        eventtime = self.reactor.monotonic()
+        while not self.printer.is_shutdown():
+            if getattr(soft_cancel, 'aborting', False):
+                raise gcmd.error("Soft abort during heat wait")
+            cur, target = heater.get_temp(eventtime)
+            if abs(cur - temp) <= BED_TEMP_TOLERANCE or not target:
+                return
+            toolhead.get_last_move_time()
+            gcmd.respond_raw(pheaters._get_temp(eventtime))
+            eventtime = self.reactor.pause(eventtime + 1.)
     # M106 P<n> is another fan than the print fan in Prusa's firmware.
     # 6 is the fan of the docks; the others are not in reach here.
     def _in_print(self, eventtime):

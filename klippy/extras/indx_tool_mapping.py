@@ -150,6 +150,9 @@ class IndxToolMapping:
                                     desc=self.cmd_INDX_SPOOL_JOIN_help)
     # For the tool changer: the tool that a g-code means
     def map_tool(self, gcode_tool):
+        if gcode_tool not in range(self.mapper.count):
+            raise self.printer.command_error("There is no tool %d"
+                                             % (gcode_tool,))
         tool = self.mapper.to_tool(gcode_tool)
         if tool is None:
             raise self.printer.command_error(
@@ -234,6 +237,10 @@ class IndxToolMapping:
         gcode_move = self.printer.lookup_object('gcode_move')
         # Where the nozzle is, as the g-code sees it
         return_pos = gcode_move.get_status()['gcode_position']
+        cleaner = self.printer.lookup_object('indx_nozzle_cleaner', None)
+        place = None
+        if cleaner is not None:
+            place = cleaner.get_place()
         # The next "T" of the g-code means the new tool
         if not self.mapper.set_mapping(gcode_tool, new_tool):
             return False
@@ -259,7 +266,6 @@ class IndxToolMapping:
         changer.targets[old_tool] = 0.
         changer._change_tool(new_tool, xy_return=False, lift=False,
                             z_return=False)
-        cleaner = self.printer.lookup_object('indx_nozzle_cleaner', None)
         if self.purge_gcode.render(self._context(context)).strip():
             self._wait_for_temperature(temp)
             self._run_template(self.purge_gcode, context)
@@ -271,7 +277,11 @@ class IndxToolMapping:
             cleaner.run_sequence("exit_cleaner")
         else:
             self._wait_for_temperature(temp)
-        # Back to the print: over it first, then down
+        # Back to the print: over it first, then down.  (A print that
+        # purges is in the waste bin, and so may be a purge_gcode: not
+        # through its wall)
+        if cleaner is not None:
+            cleaner.return_to_place(place)
         self.gcode.run_script_from_command(
             "G90\nG0 X%.3f Y%.3f F%d" % (return_pos[0], return_pos[1],
                                         self.travel_speed * 60.))

@@ -512,6 +512,9 @@ class IndxToolOffset:
         pos, along = self._line_point(step, steps, jitter)
         if self.toolhead.get_position()[2] < self.z_probe_height:
             self._move(z=self.z_probe_height)
+        # (a tool that was in the head already, and is not cleaned, may
+        # come from inside the waste bin: not through its wall)
+        self.changer._clear_bin(pos[0])
         self._move(x=pos[0], y=pos[1])
         self._move(z=self.z_probe_height)
         try:
@@ -931,12 +934,13 @@ class IndxToolOffset:
     cmd_G427_help = "Measure the nozzle offsets of the INDX tools"
     def cmd_G427(self, gcmd):
         # As in Prusa's firmware: R - move each Z probe by up to this
-        # many mm at random, P - number of probes per point
+        # many mm at random, P - number of probes per point.  Without a
+        # sensor it measures Z alone, as INDX_TOOL_OFFSET_CALIBRATE does
         jitter = gcmd.get_float('R', self.probe_jitter, minval=0., maxval=5.)
         samples = gcmd.get_int('P', self.probe_samples, minval=1)
         self.dump_dir = None
         self._calibrate(self._parse_tools(gcmd), self.measure_z, jitter,
-                        samples)
+                        samples, measure_xy=self.sensor is not None)
     cmd_INDX_TOOL_OFFSET_MEASURE_help = (
         "Report where the nozzle in the INDX head is (changes no offset)")
     def cmd_INDX_TOOL_OFFSET_MEASURE(self, gcmd):

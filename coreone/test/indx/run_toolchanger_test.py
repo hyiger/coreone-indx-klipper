@@ -1331,7 +1331,14 @@ class Tests:
         # The g-code still asks for T0
         api.gcode_ok("T0", 90.)
         check(machine.head_nozzle == 1, "T0 is the joined tool")
+        # ... which runs out while the print purges in the waste bin: the
+        # new nozzle goes on where the old one was, in and out by the
+        # cleaner's way
+        api.gcode_ok("G12 S90\nG12 S30\nM400", 60.)
+        x, y = self.settled(machine.position)
+        check(x > 255. and y > 145., "not at the purge: %.2f, %.2f" % (x, y))
         api.gcode_ok("INDX_SPOOL_JOIN", 120.)
+        self.check_head_at((x + 0.5, y - 0.3), "after a join in the bin")
         check(machine.head_nozzle == 7
               and api.query("indx_tool_mapping")['gcode_to_tool'][0] == 7,
               "the second join")

@@ -15,7 +15,7 @@
 #   --suites   as --sim, but only the named suites of it (a list with
 #              commas: head, extension, toolchanger, homing, tool_offset,
 #              touch, stock_sensor, bed, filament, auto_retract, print,
-#              filament_sensor, macro_filament, macros), so that they can
+#              filament_sensor, macro_filament, macros, calibration), so that they can
 #              run side by side on several machines. Each takes 2 to 35
 #              minutes.
 #   --sim      test the screen (status screen and menu), build a
@@ -60,7 +60,7 @@ done
 # The suites of --sim, in the order in which they run
 ALL_SUITES="head extension toolchanger homing tool_offset touch stock_sensor"
 ALL_SUITES="$ALL_SUITES bed filament auto_retract print filament_sensor"
-ALL_SUITES="$ALL_SUITES macro_filament macros"
+ALL_SUITES="$ALL_SUITES macro_filament macros calibration"
 for NAME in $(echo "$SUITES" | tr ',' ' '); do
     case " $ALL_SUITES " in
         *" $NAME "*) ;;
@@ -92,6 +92,9 @@ echo "=== TCA6408A pins unit test"
 echo "=== pressure advance estimator unit test"
 "$PYTHON" "$TEST_DIR/pa_estimator_test.py"
 
+echo "=== tool commands unit test"
+"$PYTHON" "$TEST_DIR/tool_commands_test.py"
+
 echo "=== nozzles unit test"
 "$PYTHON" "$TEST_DIR/nozzles_test.py"
 
@@ -120,6 +123,7 @@ echo "=== failed home unit test"
 
 echo "=== chamber protection unit test"
 "$PYTHON" "$TEST_DIR/chamber_protection_test.py"
+"$PYTHON" "$TEST_DIR/bed_wait_test.py"
 
 echo "=== refused pressure advance pattern unit test"
 "$PYTHON" "$TEST_DIR/pa_refused_test.py"
@@ -138,6 +142,9 @@ echo "=== tool offset end position unit test"
 
 echo "=== printer configuration test"
 "$PYTHON" "$TEST_DIR/printer_config_test.py"
+
+echo "=== mesh of the slicer's start g-code"
+"$PYTHON" "$TEST_DIR/start_mesh_test.py"
 
 echo "=== aux answer unit test"
 "$PYTHON" "$TEST_DIR/aux_answer_test.py"
@@ -469,6 +476,14 @@ CFG
         echo "=== macros: what a touchscreen moves"
         LOG_DIR="$(mktemp -d -t indx_macro_screen_logs.XXXXXX)"
         "$PYTHON" "$TEST_DIR/run_macro_screen_test.py" \
+            --mcu "$SIM_DIR/out/klipper.elf" --gpio-sim "$SIM_DIR/gpio_sim.so" \
+            --python "$PYTHON" --workdir "$LOG_DIR"
+        rm -rf "$LOG_DIR"
+    fi
+    if want calibration; then
+        echo "=== macros: the guided calibration"
+        LOG_DIR="$(mktemp -d -t indx_calibration_logs.XXXXXX)"
+        "$PYTHON" "$TEST_DIR/run_macro_calibration_test.py" \
             --mcu "$SIM_DIR/out/klipper.elf" --gpio-sim "$SIM_DIR/gpio_sim.so" \
             --python "$PYTHON" --workdir "$LOG_DIR"
         rm -rf "$LOG_DIR"

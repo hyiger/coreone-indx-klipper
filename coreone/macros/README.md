@@ -61,6 +61,7 @@ They need the INDX sections of [INDX.md](../docs/INDX.md) - `[indx_toolchanger]`
 | `print_delay.cfg` | `PRINT_AFTER FILE=<name> HOURS=<h>`: a print that starts later. If another print ran since, it asks whether the plate is clear | simulated only |
 | `screen.cfg` | `SCREEN_HOME`, `SCREEN_PICK`, `SCREEN_PARK`, `SCREEN_MOVE`: what a touchscreen may send without knowing where the head is. `SCREEN_FEED`: a few mm of filament by hand | simulated only |
 | | `INDX_RELEASE_NOZZLE`: "Release stuck nozzle" of Prusa's menu, with prompts | simulated only |
+| `calibration.cfg` | `CALIBRATE_PRINTER [STEP=<name>]`: every calibration of a new printer, one after the other, with questions: homing, docks, tools, height of the bed, filament sensors, waste bin, heater of the bed, nozzle offsets, vibrations. It saves after each step, and goes on by itself after the restart | simulated only; the commands that it sends have run |
 | `client.cfg` | The settings of Mainsail's macros: where a pause parks, what a cancelled print runs. A print that is paused while its nozzle purges in the waste bin leaves the bin by the cleaner's way, and goes back in by it | the settings; the way out of the bin simulated only |
 
 Each file says at its top what its commands do, and with which moves.

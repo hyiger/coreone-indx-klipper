@@ -79,6 +79,9 @@ class SoftCancel:
         while not self.printer.is_shutdown() and heater.check_busy(eventtime):
             if self.aborting:
                 raise self.printer.command_error("Soft abort during heat wait")
+            if not heater.get_temp(eventtime)[1]:
+                # (turned off meanwhile, as in heaters.py)
+                return
             toolhead.get_last_move_time()
             if i % 4 == 0:
                 self.gcode.respond_raw(self.pheaters._get_temp(eventtime))

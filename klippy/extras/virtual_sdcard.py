@@ -235,6 +235,12 @@ class VirtualSD:
         self.print_stats.set_current_file(filename)
     def cmd_M24(self, gcmd):
         # Start/resume SD print
+        pause_resume = self.printer.lookup_object('pause_resume', None)
+        if pause_resume is not None and pause_resume.is_sd_paused():
+            # (the head is somewhere else, and may be in somebody's hands)
+            raise gcmd.error(
+                "The print was paused with PAUSE: RESUME goes on with it, from"
+                " where it was")
         self.do_resume()
     def cmd_M25(self, gcmd):
         # Pause SD print
@@ -258,16 +264,29 @@ class VirtualSD:
         self.next_file_position = pos
     def is_cmd_from_sd(self):
         return self.cmd_from_sd
+    # What a print that stops with an error runs.  (cmd_from_sd: a
+    # CANCEL_PRINT in it does not wait for this print to pause)
+    def _run_on_error(self):
+        self.cmd_from_sd = True
+        try:
+            self.gcode.run_script(self.on_error_gcode.render())
+        except:
+            logging.exception("virtual_sdcard on_error")
     # Background work timer
     def work_handler(self, eventtime):
         logging.info("Starting SD card print (position %d)", self.file_position)
         self.reactor.unregister_timer(self.work_timer)
-        try:
-            self.current_file.seek(self.file_position)
-        except:
-            logging.exception("virtual_sdcard seek")
+        if self.current_file is None:
+            # (M24 without a file: no print, and so none that fails)
+            logging.info("No SD file is loaded")
             self.work_timer = None
             return self.reactor.NEVER
+        read_error = None
+        try:
+            self.current_file.seek(self.file_position)
+        except Exception as e:
+            logging.exception("virtual_sdcard seek")
+            read_error = e
         self.print_stats.note_start()
         gcode_mutex = self.gcode.get_mutex()
         partial_input = ""
@@ -275,13 +294,27 @@ class VirtualSD:
         newline = 1
         error_message = None
         while not self.must_pause_work:
+            if read_error is not None:
+                # The rest of the file is not to be had: an error of the
+                # print as one of its commands would be.  (Not while other
+                # g-code runs: that may wait for this print to pause, and
+                # the file is read again when it goes on.)
+                if gcode_mutex.test():
+                    self.reactor.pause(self.reactor.monotonic() + 0.050)
+                    continue
+                error_message = ("Unable to read the print file after byte %d:"
+                                 " %s" % (self.file_position, read_error))
+                self.gcode.respond_raw("!! %s" % (error_message,))
+                self._run_on_error()
+                break
             if not lines:
                 # Read more data
                 try:
                     data = self.current_file.read(8192)
-                except:
+                except Exception as e:
                     logging.exception("virtual_sdcard read")
-                    break
+                    read_error = e
+                    continue
                 if not data and partial_input:
                     # The last line of a file that does not end with a
                     # newline
@@ -319,10 +352,7 @@ class VirtualSD:
                 self.gcode.run_script(line)
             except self.gcode.error as e:
                 error_message = str(e)
-                try:
-                    self.gcode.run_script(self.on_error_gcode.render())
-                except:
-                    logging.exception("virtual_sdcard on_error")
+                self._run_on_error()
                 break
             except:
                 logging.exception("virtual_sdcard dispatch")
@@ -333,10 +363,9 @@ class VirtualSD:
             if self.next_file_position != next_file_position:
                 try:
                     self.current_file.seek(self.file_position)
-                except:
+                except Exception as e:
                     logging.exception("virtual_sdcard seek")
-                    self.work_timer = None
-                    return self.reactor.NEVER
+                    read_error = e
                 lines = []
                 partial_input = ""
                 newline = 1

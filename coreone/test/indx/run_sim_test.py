@@ -202,7 +202,10 @@ class Session:
         with old.cond:
             check(old.cond.wait_for(lambda: old.closed, 10.),
                   "klippy did not restart")
-        old.close()
+        self.reconnect()
+    # (to a klippy that started over)
+    def reconnect(self):
+        self.api.close()
         def connect():
             try:
                 return ApiClient(self.api_path)

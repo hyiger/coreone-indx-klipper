@@ -856,12 +856,22 @@ class Tests(run_toolchanger_test.Tests):
                          "two or more tools")
         self.gcode_error("INDX_TOOL_OFFSET_CALIBRATE TOOLS=0,1 XY=0 Z=0",
                          "only Z to measure")
+        # (with the first tool in the head already, and its nozzle in the
+        # waste bin)
+        tool = self.changer()['tool']
+        def calibrate():
+            api.gcode_ok("T0\nG12 S90\nG12 S30\nM400", 120.)
+            x, y = self.settled(self.machine.position)
+            check(x > 255. and y > 120., "not in the waste bin: %.1f, %.1f"
+                  % (x, y))
+            return self.run_script(
+                "INDX_TOOL_OFFSET_CALIBRATE TOOLS=0,1,2 XY=0 CLEAN=0", 600.)
         sensor.silent = True
         try:
-            err, out = self.run_probing(lambda: self.run_script(
-                "INDX_TOOL_OFFSET_CALIBRATE TOOLS=0,1,2 XY=0 CLEAN=0", 600.))
+            err, out = self.run_probing(calibrate)
         finally:
             sensor.silent = False
+        api.gcode_ok("T%d" % (tool,) if tool >= 0 else "P0", 90.)
         check(err is None, "calibration of Z alone failed: %s\n%s"
               % (err, out))
         check("Tool 1: z=" in out and "x=" not in out.split("Tool offsets:")[0],

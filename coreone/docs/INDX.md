@@ -323,7 +323,8 @@ fans: fan_generic chamber_fans, fan_generic filtration_fan
 - **Without a reading for `max_reading_age` seconds** (the board does not answer) the chamber
   counts as overheating, and **after `critical_reading_age`** as critical: the last
   temperature is not taken for the one that there is. The fans hang on the same board and may
-  not get to hear of it; the heaters do not. The next reading decides again. A board that
+  not get to hear of it; the heaters do not. The next reading decides again, and a chamber that was
+  too hot before that still has to cool below 55 °C. A board that
   misses an answer now and then, or is not asked during a homing move, is no matter.
 
 It regulates nothing: below those temperatures the fans do what they are told
@@ -1838,7 +1839,7 @@ be able to go a little below zero for the probe on the sensor (`position_min` of
   `SAVE_CONFIG` keeps the result. `DUMP=1` writes the samples of every sweep to
   `/tmp/tool_offset_sweep_*.csv`.
 - `G427 [R<mm>] [P<n>]` — the same under the name of Prusa's firmware (`R`: jitter, `P`: probes
-  per point).
+  per point; without a tool offset sensor it measures Z alone, too).
 - `INDX_TOOL_OFFSET_MEASURE [REPEAT=<n>] [REPICK=0|1] [DUMP=1]` — steps 3 to 5 for the nozzle in
   the head, as it is: reports where the nozzle is relative to the tool head and changes nothing
   (but for the lock of a nozzle that was just picked, which is made tight first, as a print
@@ -2179,7 +2180,7 @@ something else. There are two things for that:
 | `M572 S<K> [W<s>]` | Pressure advance (`SET_PRESSURE_ADVANCE ADVANCE= SMOOTH_TIME=`) |
 | `M906 P<0\|1\|2>` | The current of the extruder motor: as configured, raised for a purge, lowered for a flexible filament. Without `P` nothing: currents are the driver's section |
 | `M84` / `M18` with `X`, `Y`, `Z`, `E` | Only the motors that are named are turned off (X or Y: both motors of the CoreXY). An axis whose motor is off is not homed any more. Without an axis: Klipper's own, all motors |
-| `M190 R<temperature>` | Set the bed and wait until it is there, also from above (`S`: Klipper's own) |
+| `M190 R<temperature>` | Set the bed and wait until it is there, also from above (`S`: Klipper's own). Both end when the bed is turned off meanwhile |
 | `M106 P6 S<0–255>`, `M107 P6` | The fan of the docks, if the configuration has it (below). Not the print fan, which Klipper's own `M106` would take it for |
 | `M106 P<n>`, `M107 P<n>` | Another fan that is not the print fan (the chamber, the filtration): nothing |
 | `M555 X Y W H` | Remembers the part of the bed that is printed on |
@@ -2233,11 +2234,15 @@ a purge is a lot of filament on a short way.
 ### What to keep in mind
 
 - **A file sliced for Prusa's firmware is not a file for this printer**, with or without
-  `[indx_gcode]`. Its start g-code measures the tool offsets (`G427`), which is an error while
-  the extension board runs Prusa's firmware, and its tool change tightens the lock with an
-  extrusion at a temperature that Klipper refuses. Slice with the profile of `coreone/slicer`.
+  `[indx_gcode]`. Its tool change tightens the lock with an extrusion at a temperature that
+  Klipper refuses, and its start g-code measures the offsets of the tools before every print
+  (`G427`): that takes `[indx_tool_offset]`, and for X and Y the tool offset sensor, which works with
+  Prusa's firmware on the extension board as well (`tool_offset_sensor.cfg`). Slice with the profile
+  of `coreone/slicer`.
 - `M84 X` (or `Y`) takes the homing of X and Y away. Prusa's firmware keeps its position.
-- The chamber, the filtration, the checks of printer model and nozzle diameter, and stuck
+- What a file asks of the chamber (`M141`, `M191`) and of its nozzles (`M862.1`) is done where the
+  configuration has the section for it, as that of `coreone/config` does; the filtration (`M147`,
+  `M148`) is an optional part of it (`filtration.cfg`). The check of the printer model and stuck
   filament detection are ignored, not done.
 - **The fan of the docks knows nothing of temperatures.** It runs when the file says so, as with
   Prusa's firmware. A fan that does not turn is not noticed (Prusa's firmware warns).

@@ -440,6 +440,13 @@ class IndxNozzleCleaner:
         return self.printer.lookup_object('heaters')
     def _set_temp(self, temp, wait=False):
         self._heaters().set_temperature(self.changer.heater, temp, wait)
+    def _get_target(self):
+        return self.changer.heater.get_temp(self.reactor.monotonic())[1]
+    def _check_heated(self):
+        if (not self._get_target() and self.printer.get_start_args().get(
+                'debugoutput') is None):
+            raise self._error("The heater of the INDX head was turned off"
+                              " while the nozzle was cleaned")
     # Heating ends when the temperature gets to the target (or stays
     # just below it), without a wait for it to settle
     def _wait_temp(self, target, cooling=False):
@@ -578,6 +585,31 @@ class IndxNozzleCleaner:
         if pos[0] > safe_x + EPSILON:
             way.insert(0, (safe_x, safe_y))
         return way
+    # Back to a place where the nozzle was before it went somewhere else
+    # (a spool join): where that is, for return_to_place, and the way to
+    # it from wherever the nozzle is then - with another tool, whose
+    # nozzle goes to the same place.  Into the cleaner by its way in.
+    def get_place(self):
+        pos = self._toolhead().get_position()
+        offset = self.changer.applied_offset
+        return (pos[0] + offset[0], pos[1] + offset[1],
+                self.is_in_cleaner())
+    def return_to_place(self, place):
+        toolhead = self._toolhead()
+        offset = self.changer.applied_offset
+        x, y = place[0] - offset[0], place[1] - offset[1]
+        if place[2]:
+            if self._zone() == 'behind':
+                self.clear_way(self.head_position(WASTEBIN_SAFE_POINT[0])[0])
+            self.run_sequence('enter_cleaner')
+            way = [(x, y)]
+        else:
+            self.clear_way(x)
+            way = self.get_way_back(x, y)
+        for x, y in way:
+            toolhead.manual_move([x, y], self.speed)
+        toolhead.wait_moves()
+        self.printer.lookup_object('gcode_move').reset_last_position()
     def _set_fan(self, speed):
         fan = self.printer.lookup_object('fan', None)
         if fan is None:
@@ -588,7 +620,9 @@ class IndxNozzleCleaner:
     # Before a nozzle is measured (tool offset calibration): purge,
     # then wipe it while what the purge left on it is still soft.
     # Leaves the nozzle outside the cleaner at the temperature for
-    # probing.
+    # probing.  If something fails on the way the heater and the fan are
+    # what they were before - but a heater that was turned off meanwhile
+    # (a lost nozzle, a chamber that is too hot) stays off.
     def prepare_for_probing(self, tool):
         if self.changer.tool != tool:
             raise self._error("Tool %d is not in the INDX head, it can not"
@@ -606,21 +640,28 @@ class IndxNozzleCleaner:
         self._approach()
         self.run_sequence('eject_blob')
         self._at_purge_position()
-        self._set_temp(cleaning)
-        self._wait_temp(cleaning)
-        self.run_sequence('purge_clean')
-        self._set_temp(wipe)
-        fan_speed = self._set_fan(1.)
+        before = self._get_target()
+        fan_speed = None
         try:
+            self._set_temp(cleaning)
+            self._wait_temp(cleaning)
+            self.run_sequence('purge_clean')
+            self._check_heated()
+            self._set_temp(wipe)
+            fan_speed = self._set_fan(1.)
             self._wait_temp(wipe, cooling=True)
             self.run_sequence('deep_clean')
-            # Also after a wipe that failed: the nozzle is not to wait
-            # at the temperature of the wipe
-        finally:
+            self._check_heated()
+        except:
             if not self.printer.is_shutdown():
-                self._set_temp(probing)
+                if self._get_target():
+                    self._set_temp(before)
                 if fan_speed is not None:
                     self._set_fan(fan_speed)
+            raise
+        self._set_temp(probing)
+        if fan_speed is not None:
+            self._set_fan(fan_speed)
         self._wait_temp(probing, cooling=True)
         self._leave()
     # Wipe the nozzles of tools, one after the other, hot and without

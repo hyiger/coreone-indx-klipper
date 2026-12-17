@@ -45,7 +45,12 @@ hand at the power switch for the first home and for the calibrations.
 
 ## Calibrating
 
-In this order, each described in [INDX.md](../docs/INDX.md), with `SAVE_CONFIG` after each:
+`CALIBRATE_PRINTER` in Mainsail's console (or its button among the macros) goes through all of it
+with questions, in an order in which each step has what it needs, and saves after each step. It can
+be stopped and goes on later where it was. **Stay beside the printer with a hand at the power
+switch**: see [the macros](../macros/README.md).
+
+By hand, each described in [INDX.md](../docs/INDX.md), with `SAVE_CONFIG` after each:
 
 1. `COREXY_HOME_MEASURE`, then `COREXY_HOME_CALIBRATE`: precise homing
 2. `INDX_DOCK_CALIBRATE DOCK=<n>` for each dock

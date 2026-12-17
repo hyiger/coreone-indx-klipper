@@ -18,9 +18,12 @@ def check(cond, what):
 class CommandError(Exception):
     pass
 
+# (how often g-code is still busy when a print asks)
 class FakeMutex:
+    busy = 0
     def test(self):
-        return False
+        self.busy = max(0, self.busy - 1)
+        return self.busy > 0
 
 class FakeGcode:
     error = CommandError
@@ -28,8 +31,9 @@ class FakeGcode:
         self.ran = []
         self.responses = []
         self.on_line = None
+        self.mutex = FakeMutex()
     def get_mutex(self):
-        return FakeMutex()
+        return self.mutex
     def run_script(self, script):
         self.ran.append(script)
         if self.on_line is not None:
@@ -90,6 +94,9 @@ class FakeTemplate:
 class FakePrinter:
     def __init__(self):
         self.events = []
+        self.objects = {}
+    def lookup_object(self, name, default=None):
+        return self.objects.get(name, default)
     def send_event(self, event, *params):
         self.events.append(event)
 
@@ -119,7 +126,7 @@ class Machine:
         pr.recover_velocity = 50.
         pr.is_paused = pr.sd_paused = pr.pause_command_sent = False
         pr.pause_count = 0
-        self.pr = pr
+        self.pr = self.printer.objects['pause_resume'] = pr
     def gcmd(self, raw="", **params):
         return FakeGcmd(self.gcode, raw, **params)
     def start(self, filename):
@@ -216,6 +223,157 @@ def test_paused_by_m25(m):
           "CANCEL_PRINT after M25: %s" % (m.stats.state,))
     m.start("good.gcode")
     check(m.stats.state == 'complete', "the next print")
+
+def test_m24(m):
+    # What PAUSE has paused only RESUME goes on with: the head is somewhere
+    # else, and M24 would not bring it back
+    pause = lambda script: script == "G1 X2" and m.pr.cmd_PAUSE(m.gcmd())
+    m.gcode.on_line = pause
+    m.start("good.gcode")
+    m.gcode.on_line = None
+    msg = refused(m.sd.cmd_M24, m.gcmd())
+    m.reactor.run()
+    check(msg is not None and "RESUME" in msg and m.stats.state == 'paused'
+          and "G1 X3" not in m.gcode.ran, "M24 after PAUSE: %s, %s"
+          % (msg, m.gcode.ran))
+    m.pr.cmd_RESUME(m.gcmd())
+    m.reactor.run()
+    check(m.stats.state == 'complete' and m.gcode.ran[-1] == "G1 X3",
+          "RESUME after that: %s" % (m.gcode.ran,))
+    # ... also before the PAUSE has run that a sensor asked for
+    m.gcode.on_line = lambda script: (
+        script == "G1 X2" and m.pr.send_pause_command())
+    m.start("good.gcode")
+    m.gcode.on_line = None
+    check(refused(m.sd.cmd_M24, m.gcmd()) is not None, "M24 before the PAUSE")
+    # After a cancel, and after CLEAR_PAUSE, nothing is paused
+    m.cancel()
+    m.sd.cmd_M23(m.gcmd(raw="good.gcode"))
+    check(refused(m.sd.cmd_M24, m.gcmd()) is None, "M24 after a cancel")
+    m.gcode.on_line = pause
+    m.reactor.run()
+    m.gcode.on_line = None
+    m.pr.cmd_CLEAR_PAUSE(m.gcmd())
+    check(refused(m.sd.cmd_M24, m.gcmd()) is None, "M24 after CLEAR_PAUSE")
+    m.reactor.run()
+    check(m.stats.state == 'complete', "the end: %s" % (m.stats.state,))
+    # ... and without a file there is nothing to go on with, and no print
+    # that fails
+    m.sd.cmd_SDCARD_RESET_FILE(m.gcmd())
+    for i in range(2):
+        del m.gcode.ran[:]
+        count = m.stats.job_count
+        check(refused(m.sd.cmd_M24, m.gcmd()) is None, "M24 without a file")
+        m.reactor.run()
+        check(m.stats.state in ('standby', 'cancelled')
+              and m.stats.job_count == count and not m.gcode.ran
+              and not m.sd.is_active(), "M24 without a file: %s, %d jobs"
+              " (were %d), ran %s" % (m.stats.state, m.stats.job_count, count,
+                                      m.gcode.ran))
+        # (after a cancel as well)
+        m.gcode.on_line = pause
+        m.start("good.gcode")
+        m.gcode.on_line = None
+        m.cancel()
+    # M25 and M24 belong together
+    m.gcode.on_line = lambda script: (
+        script == "G1 X2" and setattr(m.sd, 'must_pause_work', True))
+    m.start("good.gcode")
+    m.gcode.on_line = None
+    check(m.stats.state == 'paused'
+          and refused(m.sd.cmd_M24, m.gcmd()) is None, "M24 after M25")
+    m.reactor.run()
+    check(m.stats.state == 'complete', "after M25: %s" % (m.stats.state,))
+
+def test_unreadable(m):
+    # A file that can not be read to its end: an error of the print, which
+    # runs what an error runs, once
+    name = os.path.join(m.sd.sdcard_dirname, "broken.gcode")
+    with open(name, "wb") as f:
+        f.write(b'M104 S210\n' + b';' + b' ' * 8180 + b'\n'
+                + b'\xff\nM104 S0\n')
+    def ended(what, ran):
+        check(m.stats.state == 'error' and m.gcode.ran.count("ON_ERROR") == 1
+              and "Unable to read the print file" in m.stats.error_message
+              and any([r.startswith("!! Unable") for r in m.gcode.responses])
+              and [r for r in m.gcode.ran if r[:1] != ";"]
+              == ran + ["ON_ERROR"] and not m.sd.is_active(),
+              "%s: %s '%s', ran %s" % (what, m.stats.state,
+                                       m.stats.error_message,
+                                       [r[:20] for r in m.gcode.ran]))
+        del m.gcode.ran[:], m.gcode.responses[:]
+        m.cancel()
+        check(m.stats.state == 'standby', "a cancel after it")
+        del m.gcode.ran[:], m.gcode.responses[:]
+    open_real = m.sd._load_file
+    def load(gcmd, filename, check_subdirs=False):
+        open_real(gcmd, filename, check_subdirs)
+        # (whatever the locale of the host is)
+        m.sd.current_file.reconfigure(encoding="utf-8")
+    m.sd._load_file = load
+    m.start("broken.gcode")
+    ended("bytes that are no text", ["M104 S210"])
+    m.sd._load_file = open_real
+    # The drive is gone: at the first read, at a later one, at a seek
+    class Gone:
+        name = "good.gcode"
+        def __init__(self, reads, seeks=99):
+            self.reads, self.seeks = reads, seeks
+        def seek(self, pos):
+            self.seeks -= 1
+            if self.seeks < 0:
+                raise IOError("Input/output error")
+        def read(self, size):
+            if not self.reads:
+                raise IOError("Input/output error")
+            return self.reads.pop(0)
+        def close(self):
+            pass
+    def start(*args):
+        m.sd.cmd_M23(m.gcmd(raw="good.gcode"))
+        m.sd.current_file = Gone(*args)
+        m.sd.cmd_M24(m.gcmd())
+        m.reactor.run()
+    start([])
+    ended("no read", [])
+    start(["G1 X2\nG1 X3\nG1"])
+    ended("the second read", ["G1 X2", "G1 X3"])
+    start(["G1 X2\n"], 0)
+    ended("the first seek", [])
+    m.gcode.on_line = lambda script: (
+        script == "G1 X2" and m.sd.set_file_position(0))
+    start(["G1 X2\n"], 1)
+    m.gcode.on_line = None
+    ended("a seek of the print", ["G1 X2"])
+    # A CANCEL_PRINT of that error does not wait for the print that runs it
+    m.gcode.on_line = lambda script: (
+        script == "ON_ERROR" and m.pr.cmd_CANCEL_PRINT(m.gcmd()))
+    start([])
+    m.gcode.on_line = None
+    check(m.stats.state == 'cancelled' or m.stats.state == 'error',
+          "cancelled by its error: %s" % (m.stats.state,))
+    check(m.sd.current_file is None and not m.sd.is_active(), "still loaded")
+    m.cancel()
+    # Other g-code runs when the file fails: the print waits for that, and
+    # when that pauses it, it is paused, and fails when it goes on
+    del m.gcode.ran[:]
+    m.gcode.mutex.busy = 5
+    start([])
+    ended("after other g-code", [])
+    real_pause = m.reactor.pause
+    def pause(waketime):
+        m.sd.must_pause_work = True
+        return real_pause(waketime)
+    m.gcode.mutex.busy = 5
+    m.reactor.pause = pause
+    start([])
+    m.reactor.pause = real_pause
+    check(m.stats.state == 'paused' and not m.gcode.ran,
+          "paused by other g-code: %s, %s" % (m.stats.state, m.gcode.ran))
+    m.gcode.mutex.busy = 0
+    m.sd.cmd_M24(m.gcmd())
+    m.reactor.run()
+    ended("after a pause", [])
 
 def test_untouched(m):
     # CANCEL_PRINT leaves a file alone that is loaded and not started, and

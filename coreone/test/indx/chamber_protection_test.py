@@ -15,7 +15,7 @@ import os, sys
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
 sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
-from extras import chamber_protection
+from extras import chamber_protection, stock_extension
 
 def check(cond, what):
     if not cond:
@@ -329,6 +329,67 @@ def main():
           "a chamber that was and is hot: %s" % (guard.state,))
     sensor.temp, sensor.sensor.read_time = 50., 1520.
     check(at(1521.)[:2] == ("ok", 0.25), "cool at last: %s" % (at(1521.),))
+    # A chamber that was critical has to cool down, whether it was read all
+    # the time or not
+    for gap in (61., 301.):
+        now = 2000. + gap
+        sensor.temp, sensor.sensor.read_time = 66., now
+        check(at(now)[0] == "critical", "66C: %s" % (guard.state,))
+        check(at(now + gap)[0] == "critical", "%.0fs without a reading: %s"
+              % (gap, guard.state))
+        for temp, want in ((62., "critical"), (58., "critical"), (54., "ok")):
+            heaters['heater_bed'].set_temp(100.)
+            now += gap
+            sensor.temp, sensor.sensor.read_time = temp, now
+            state, fan, bed = at(now)
+            check(state == want and bed == (100. if want == "ok" else 0.)
+                  and fan == (0.25 if want == "ok" else 1.),
+                  "%.0fC after %.0fs without a reading: %s, fan %s, bed %s"
+                  % (temp, gap, state, fan, bed))
+    # ... and one that was overheating as well
+    sensor.temp, sensor.sensor.read_time = 61., 3000.
+    at(3000.)
+    check(at(3301.)[0] == "critical", "lost while it was too hot")
+    sensor.temp, sensor.sensor.read_time = 58., 3310.
+    check(at(3310.)[0] == "overheating", "58C after 61C and a gap: %s"
+          % (guard.state,))
+    sensor.temp, sensor.sensor.read_time = 50., 3320.
+    check(at(3320.)[0] == "ok", "cool again: %s" % (guard.state,))
+    # The sensor of the board itself: somebody else reads the board (the
+    # filament sensors do), and the temperature of that is passed on later.
+    # Until then there is the old one, and no new time with it
+    board = object.__new__(stock_extension.ExtensionTemperature)
+    class Extension:
+        status_time, status = 4000., {'temperature': 38.}
+        def poll_status(self, max_age):
+            return self.status
+    class Bus:
+        class mcu:
+            estimated_print_time = staticmethod(lambda eventtime: eventtime)
+    extension = board.extension = Extension()
+    extension.bus = Bus
+    board.printer, board.reactor = printer, FakeReactor()
+    board.report_time, board.read_time = 5., None
+    board.min_temp, board.max_temp = 0., 100.
+    board.setup_callback(lambda t, temp: setattr(sensor, 'temp', temp))
+    sensor.sensor = board
+    check(at(4000.)[0] == "ok" and guard.reading_age is None,
+          "before the first reading")
+    board._sample(4000.)
+    check(at(4001.)[0] == "ok" and guard.temperature == 38., "38C")
+    heaters['heater_bed'].set_temp(100.)
+    check(at(4301.) == ("critical", 1., 0.), "the board is gone: %s"
+          % (guard.state,))
+    extension.status_time, extension.status = 4302., {'temperature': 68.}
+    heaters['heater_bed'].set_temp(100.)
+    check(at(4302.) == ("critical", 1., 0.) and guard.temperature is None,
+          "a new time with an old temperature: %s" % (guard.state,))
+    board._sample(4305.)
+    check(at(4305.)[0] == "critical" and guard.temperature == 68.,
+          "68C: %s" % (guard.state,))
+    extension.status_time, extension.status = 4310., {'temperature': 50.}
+    board._sample(4310.)
+    check(at(4310.)[0] == "ok", "50C: %s" % (guard.state,))
     # A sensor that does not know when it read is as it was
     sensor.sensor = object()
     check(at(99999.)[0] == "ok" and guard.reading_age is None,

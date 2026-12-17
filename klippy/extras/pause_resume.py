@@ -47,6 +47,10 @@ class PauseResume:
         }
     def is_sd_active(self):
         return self.v_sd is not None and self.v_sd.is_active()
+    # Whether a print from the virtual sdcard waits for RESUME (or will,
+    # once the PAUSE that was asked for has run)
+    def is_sd_paused(self):
+        return self.sd_paused and (self.is_paused or self.pause_command_sent)
     def send_pause_command(self):
         # This sends the appropriate pause command from an event.  Note
         # the difference between pause_command_sent and is_paused, the
