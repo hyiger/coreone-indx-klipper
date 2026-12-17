@@ -1854,6 +1854,10 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   looks at the result as after its first start with an account of another name, and adds a file
   that opens Raspberry Pi Imager with the image, so that Imager asks for Wi-Fi, name and account.
   No image has been started on a Raspberry Pi yet. — 2026-12-16
+- **`coreone/install.sh` takes a release only when it can be installed (tooling, no reflash).** Without
+  `--version` it goes by GitHub's list of releases - published, and with the firmware file that belongs to
+  it - and not by the tags, which are there before the files are. Without an answer from GitHub it stops.
+  — 2026-12-16
 - **`coreone/install.sh`: the Raspberry Pi of a Core One with INDX (tooling, no reflash).** On a
   MainsailOS it puts the Klipper of this repository in the place of the official one (a release, or
   `main`), installs NumPy and SciPy in the versions that the first printer runs, places the
