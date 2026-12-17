@@ -48,6 +48,8 @@ class FakeGcmd:
         self.gcode, self.raw, self.params = gcode, raw, params
     def get(self, name, default=None):
         return self.params.get(name, default)
+    def get_float(self, name, default=None):
+        return float(self.params.get(name, default))
     def get_raw_command_parameters(self):
         return self.raw
     def respond_raw(self, msg):
@@ -99,6 +101,7 @@ class Machine:
         stats = print_stats.PrintStats.__new__(print_stats.PrintStats)
         stats.gcode_move = FakeGcodeMove()
         stats.reactor = self.reactor
+        stats.job_count = 0
         stats.reset()
         self.stats = stats
         sd = virtual_sdcard.VirtualSD.__new__(virtual_sdcard.VirtualSD)
@@ -225,6 +228,74 @@ def test_untouched(m):
     m.cancel()
     check(m.stats.state == 'complete' and m.stats.filename == "good.gcode",
           "a finished print stays finished: %s" % (m.stats.state,))
+
+def test_last_line(m):
+    # A file whose last line does not end with a newline: that line runs
+    # too, once, and the print is at the end of the file after it
+    def write(data):
+        with open(os.path.join(m.sd.sdcard_dirname, "end.gcode"), "wb") as f:
+            f.write(data)
+        del m.gcode.ran[:]
+    long = b"; filler\n" * 1000
+    umlaut = "; H\u00f6he\nM117 H\u00f6he".encode()
+    for data, ran, state in (
+            (b"G4 P100\nM104 S0\n", ["G4 P100", "M104 S0"], 'complete'),
+            (b"G4 P100\nM104 S0", ["G4 P100", "M104 S0"], 'complete'),
+            (b"M104 S0", ["M104 S0"], 'complete'),
+            (b"", [], 'complete'),
+            (b"G4 P100\nFAIL", ["G4 P100", "FAIL", "ON_ERROR"], 'error'),
+            (umlaut, umlaut.decode().split("\n"), 'complete'),
+            # (the file is read 8192 bytes at a time: one that ends right
+            # there, and a last line that goes on behind it)
+            (long[:8192 - 8] + b"\nM104 S0", None, 'complete'),
+            (long[:8192 - 4] + b"\nM104 S0", None, 'complete')):
+        write(data)
+        m.start("end.gcode")
+        if ran is None:
+            ran = data.decode().split("\n")
+        check(m.gcode.ran == ran and m.stats.state == state,
+              "%d bytes, the end %r: the last lines were %s, %s"
+              % (len(data), data[-20:], m.gcode.ran[-3:], m.stats.state))
+        if state == 'complete':
+            check(m.sd.file_position == len(data), "position %d of %d after"
+                  " %r" % (m.sd.file_position, len(data), data[-20:]))
+        m.cancel()
+    # ... and a pause in front of it
+    write(b"G4 P100\nM104 S0")
+    def pause(script):
+        if script == "G4 P100":
+            m.pr.cmd_PAUSE(m.gcmd())
+    m.gcode.on_line = pause
+    m.start("end.gcode")
+    m.gcode.on_line = None
+    check(m.stats.state == 'paused', "a pause before the last line")
+    m.pr.cmd_RESUME(m.gcmd())
+    m.reactor.run()
+    ran = [r for r in m.gcode.ran if "STATE" not in r]
+    check(ran == ["G4 P100", "M104 S0"] and m.stats.state == 'complete',
+          "after the pause: %s, %s" % (ran, m.stats.state))
+
+def test_job_count(m):
+    # Every print counts once: not a pause, not what becomes of the print
+    # or of its file
+    count = lambda: m.stats.get_status(0.)['job_count']
+    check(count() == 0, "jobs at the start: %d" % (count(),))
+    m.start("good.gcode")
+    check(count() == 1, "jobs after a print: %d" % (count(),))
+    m.sd.cmd_SDCARD_RESET_FILE(m.gcmd())
+    check(count() == 1 and m.stats.filename == "", "jobs after a reset: %d"
+          % (count(),))
+    m.gcode.on_line = lambda script: (
+        script == "G1 X2" and m.pr.cmd_PAUSE(m.gcmd()))
+    m.start("good.gcode")
+    m.gcode.on_line = None
+    m.pr.cmd_RESUME(m.gcmd())
+    m.reactor.run()
+    check(m.stats.state == 'complete' and count() == 2,
+          "jobs after a print that was paused: %d" % (count(),))
+    m.start("bad.gcode")
+    m.cancel()
+    check(count() == 3, "jobs after a failed one: %d" % (count(),))
 
 def main():
     with tempfile.TemporaryDirectory() as sd_dir:

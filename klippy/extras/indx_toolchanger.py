@@ -146,7 +146,8 @@ class IndxToolchanger:
         self.streamed = False
         # What a record of the printer wants to know (see get_status;
         # not "stats", which klippy calls for its log)
-        self.counts = {'changes': 0, 'failed_changes': 0, 'park_retries': 0,
+        self.counts = {'changes': 0, 'print_picks': 0,
+                       'failed_changes': 0, 'park_retries': 0,
                       'pickup_retries': 0, 'lost_nozzles': 0}
         self.last_change = {'id': 0, 'from_tool': -1, 'to_tool': -1,
                             'completed': False, 'duration': 0.,
@@ -860,6 +861,10 @@ class IndxToolchanger:
             self.last_change = change
             self.counts['changes' if change['completed']
                        else 'failed_changes'] += 1
+            if (change['completed'] and new_tool is not None
+                and self._is_printing(False)):
+                # (a print parks the last tool with a change of its own)
+                self.counts['print_picks'] += 1
             self._reset_gcode_position()
     # How long a part of a tool change took, with the way to the dock and
     # the check of the nozzle (also noted when that part failed)
