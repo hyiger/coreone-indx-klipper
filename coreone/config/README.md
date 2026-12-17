@@ -17,8 +17,9 @@ curl -fLO https://raw.githubusercontent.com/hyiger/coreone-indx-klipper/main/cor
 bash install.sh
 ```
 
-- It puts the Klipper of this repository in the place of the one that is there (the last release,
-  or `--version main`), installs the Python modules that it needs, and gives the xBuddy a fixed
+- It puts the Klipper of this repository in the place of the one that is there (the last release
+  that is published with its firmware file, `main` as long as there is none, or what `--version`
+  names), installs the Python modules that it needs, and gives the xBuddy a fixed
   name, `/dev/coreone-xbuddy`.
 - A `printer.cfg` that is not one for INDX is kept under another name, and the one from here takes
   its place. One that is for INDX stays as it is, so the script can be run again for an update.

@@ -79,31 +79,36 @@ PLA.
 - Homing of X and Y against the frame with a precise landing, Z homing and the bed mesh with
   the nozzle as the probe.
 - Dock calibration of all eight docks; every tool picked and parked repeatedly.
-- Tool offset calibration (X, Y and Z) of four tools (`T0` to `T3`), repeating to about
-  0.01 mm.
+- Tool offset calibration (X, Y and Z) of all eight tools.
 - Prints sliced with PrusaSlicer and the profile in `coreone/slicer`. The longest: a
-  four-colour Benchy on 2026-12-13 with **886 tool changes and none failed**, in 5 h 41 min.
+  four-colour Benchy on 2026-12-13 with **886 tool changes and none failed**, in 5 h 41 min,
+  still at 50 mm/s. Test prints with all eight tools and 97 changes since then ran with the
+  limits of the profile, 350 mm/s and 7000 mm/s², in about 35 minutes each.
+- Input shaping, measured with the accelerometer in the head, and pressure advance, measured
+  with the load cell.
+- A home from in front of the waste bin and from inside it, with a nozzle in the head; the
+  nozzle cleaner found with the load cell; the vent of the chamber opened and closed by hand
+  (`M870`).
+- Load, unload, the filament change of a print (`M600`) and the guided cold pull of
+  `coreone/macros`.
 
 **Not there yet**
 
-- **Speed.** The printer runs at 50 mm/s and 500 mm/s² with lowered motor currents. Input
-  shaping and pressure advance are not tuned, so a print takes more than twice the slicer's
-  estimate.
-- **Tools `T4` to `T7`** are picked and parked but have no measured offsets and have not
-  printed.
-- **A home is not safe from every head position**: with the head in front of or inside the
-  waste bin, or in front of the docks, it has to be moved by hand first.
+- **A home is not safe from every head position**: not with an empty head in front of the
+  waste bin, and not from inside a dock. The head has to be moved by hand first then.
 - **The chamber in a print**: `[chamber_protection]` (fans at full power in a chamber that is
   too hot), `[chamber_cooling]` (the temperature that a file asks for) and
   `[chamber_filtration]` (the fan of the filter) follow Prusa's firmware and have run in the
-  simulator; on the printer the fans were started once, without a print. The vent
-  (`[indx_chamber_vent]`, `M870`) has only run in the simulator.
+  simulator; on the printer the fans were started once, without a print. The same goes for a
+  print that moves the vent by itself.
 - **Phase stepping**, inherited from the original, is not enabled on this printer and has
   never been tried with INDX. The same goes for the other features of the original that the
   list above does not name.
 - **Materials other than PLA.**
-- **An installer.** There are no releases, no prebuilt images and no ready-made
-  `printer.cfg`; see [Installation](#installation).
+- **A release.** The repository has an installer for the Raspberry Pi, a `printer.cfg` to
+  copy, and GitHub builds a firmware file and an SD card image of them. None of these has been
+  used on a printer yet, and nothing is published: until then the installer takes `main`, and
+  the firmware is built on the Raspberry Pi. See [Installation](#installation).
 
 One print was lost to a USB link that dropped (a 3 m cable); the same print then ran through
 on another cable. Use a short, good USB cable between the host and the xBuddy.
@@ -172,7 +177,8 @@ for people who are at home with Klipper and can read a `klippy.log`. In outline:
 1. **Break the appendix** of the xBuddy, once
    ([Prusa's guide](https://help.prusa3d.com/article/zoiw36imrs-flashing-custom-firmware)).
    It is permanent; Prusa's firmware still runs afterwards.
-2. **Make the SD card** for the Raspberry Pi. A
+2. **Make the SD card** for the Raspberry Pi. (As long as there is no release: the image of
+   MainsailOS itself, and then `coreone/install.sh` on it.) A
    [release](https://github.com/hyiger/coreone-indx-klipper/releases) has a file
    `....rpi-imager-manifest`: with [Raspberry Pi Imager](https://www.raspberrypi.com/software/) 2
    installed, a double click on it opens Imager with the system for this printer, and it asks for
@@ -188,9 +194,11 @@ for people who are at home with Klipper and can read a `klippy.log`. In outline:
    on the Raspberry Pi as well (it needs `python3-ecdsa` there). **Do not flash the extension
    board**: the setup described here needs Prusa's firmware on it.
 4. **Connect both** with the USB cable, and open `http://<name>.local` in a browser: Mainsail.
-5. **Look through the `printer.cfg`** there: the parts that not every printer has are turned on in
-   it. The tool offset sensor needs its firmware file, which
-   `~/klipper/coreone/install.sh --prusa-bbf` takes out of Prusa's `.bbf`.
+5. **Look through the `printer.cfg`** there. The parts that not every printer has - the tool
+   offset sensor, the advanced filtration, the GPIO board - are switched off in it: take away the
+   `#` in front of those that yours has. For the tool offset sensor
+   `~/klipper/coreone/install.sh --prusa-bbf <file>` does that, and takes the firmware file that
+   it needs out of Prusa's `.bbf`.
    `coreone/docs/INDX.md` describes every section.
 6. **Calibrate**, in the order of [coreone/config](coreone/config/README.md), with a hand at the
    power switch the first time.
