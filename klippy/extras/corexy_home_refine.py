@@ -141,6 +141,7 @@ class CoreXYHomeRefine:
                                                above=0.)
         self.measure_retries = config.getint('measure_retries', 10, minval=0)
         self.retries = config.getint('retries', 6, minval=1)
+        self.unstable_retries = config.getint('unstable_retries', 2, minval=0)
         gcode_macro = self.printer.load_object(config, 'gcode_macro')
         self.start_gcode = gcode_macro.load_template(
             config, 'measure_start_gcode', '')
@@ -831,6 +832,20 @@ class CoreXYHomeRefine:
                          % (error, "homed coarsely" if rehome
                             else "as they were"))
 
+    # A home that is close to the middle between two grid points may have
+    # been taken for the wrong one of them, which is a cycle off: it is
+    # made again.  (On a first printer that was one home of 102, and the
+    # four after it were not.)  If it stays that way the last one counts.
+    def _home_unstable_again(self, gcmd):
+        for i in range(self.unstable_retries):
+            if not self.unstable:
+                return
+            gcmd.respond_info(
+                "The home is close to the middle between two grid points:"
+                " homing again (%d of %d)" % (i + 1, self.unstable_retries))
+            self._home_coarse()
+            self._with_retries(gcmd, self._measure_home)
+
     cmd_COREXY_HOME_help = "Home X and Y, to the microstep"
     def cmd_COREXY_HOME(self, gcmd):
         self._at_home_accel(self._home, gcmd)
@@ -866,6 +881,8 @@ class CoreXYHomeRefine:
             self._goto_origin()
         self._with_retries(gcmd, self._measure_home,
                            None if coarse else 1)
+        if coarse:
+            self._home_unstable_again(gcmd)
         self.refined = True
         if self.unstable:
             gcmd.respond_info(
