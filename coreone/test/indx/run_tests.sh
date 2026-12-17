@@ -94,6 +94,7 @@ echo "=== pressure advance estimator unit test"
 
 echo "=== tool commands unit test"
 "$PYTHON" "$TEST_DIR/tool_commands_test.py"
+"$PYTHON" "$TEST_DIR/g29_phase_test.py"
 
 echo "=== nozzles unit test"
 "$PYTHON" "$TEST_DIR/nozzles_test.py"

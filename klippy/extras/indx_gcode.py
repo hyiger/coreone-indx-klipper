@@ -302,7 +302,12 @@ class IndxGcode:
             return
         self.print_area = (x, y, x + w, y + h)
     def cmd_G29(self, gcmd):
-        if gcmd.get('P', None) is None or int(float(gcmd.get('P'))) != 1:
+        phase = gcmd.get_float('P', None, minval=0.)
+        if phase is not None and 1. < phase < 2.:
+            # (there are P3.2 and P3.13, but P1 has no parts)
+            raise gcmd.error("G29 P%s: there is no such phase"
+                             % (gcmd.get('P'),))
+        if phase != 1.:
             # (waiting for the frame, filling in and switching on)
             return
         script = "BED_MESH_CALIBRATE"
