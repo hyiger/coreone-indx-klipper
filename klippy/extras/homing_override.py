@@ -17,6 +17,10 @@ class HomingOverride:
         # (SET_KINEMATIC_POSITION, to get Z out of the way before X and Y
         # home)
         self.made_up = set()
+        # The axes that were homed while the script ran (0 to 2)
+        self.homed = set()
+        for event in ("homing:home_rails_end", "homing:home_via_probe_end"):
+            self.printer.register_event_handler(event, self._handle_home_end)
         self.printer.register_event_handler("force_move:set_homed",
                                             self._handle_set_homed)
         self.printer.load_object(config, 'homing')
@@ -32,6 +36,8 @@ class HomingOverride:
             homed = self._get_kin_homed()[1]
             self.made_up.update([a for a in set_homed if a not in homed])
             self.made_up.difference_update(clear_homed)
+    def _handle_home_end(self, homing_state, rails):
+        self.homed.update(homing_state.get_axes())
     def cmd_G28(self, gcmd):
         if self.in_script:
             # Was called recursively - invoke the real G28 command
@@ -74,6 +80,14 @@ class HomingOverride:
         context['params'] = gcmd.get_command_parameters()
         context['rawparams'] = gcmd.get_raw_command_parameters()
         self.made_up.clear()
+        self.homed.clear()
+        # The script moves by the machine, whatever an old G92 has called
+        # its places (an axis that is homed loses that name, as it does
+        # without an override; the others have it back after the script)
+        gcode_move = self.printer.lookup_object('gcode_move')
+        names = gcode_move.suspend_names()
+        asked = [i for i, a in enumerate('XYZ')
+                 if no_axis or gcmd.get(a, None) is not None]
         try:
             self.in_script = True
             self.template.run_gcode_from_command(context)
@@ -87,6 +101,8 @@ class HomingOverride:
             raise
         finally:
             self.in_script = False
+            gcode_move.restore_names(names, [
+                i for i in range(3) if i not in asked and i not in self.homed])
 
 def load_config(config):
     return HomingOverride(config)

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # What [homing_override] leaves when its script fails: an axis that the
 # script took for homed (SET_KINEMATIC_POSITION, to get Z out of the way)
-# is not homed after that, and one that was homed before stays it.
+# is not homed after that, and one that was homed before stays it.  And
+# its moves are by the machine, whatever a G92 has called the places of it.
 #
 # The script is the one of coreone/config/machine.cfg, with the commands
 # that it sends made up here.
@@ -13,7 +14,8 @@ TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
 sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
 import configfile, gcode
-from extras import force_move, gcode_macro, homing_override
+from extras import force_move, gcode_macro, gcode_move, homing
+from extras import homing_override
 
 def check(cond, what):
     if not cond:
@@ -35,12 +37,16 @@ class Reactor:
 class Toolhead:
     def __init__(self):
         self.homed, self.pos = set(), [100., 100., 0., 0.]
+        self.moved = []
     def get_kinematics(self):
         return self
     def get_last_move_time(self):
         return 0.
     def get_position(self):
         return list(self.pos)
+    def move(self, newpos, speed):
+        self.pos[:len(newpos)] = newpos
+        self.moved.append(tuple(newpos[:3]))
     def set_position(self, pos, homing_axes=""):
         self.pos[:len(pos)] = pos
         self.homed.update(homing_axes)
@@ -88,9 +94,10 @@ def read_script():
         data = f.read()
     return data.split("[homing_override]\n")[1].split("\n[")[0]
 
-# G28 with one of its commands failing.  Returns the axes that are homed
-# after that, and whether it failed.
-def home(params, homed="", fails=None):
+# G28 with one of its commands failing, after a script of g-code.  Returns
+# the axes that are homed after that, whether it failed, what it ran, where
+# it moved to and what the places of the machine are called then.
+def home(params, homed="", fails=None, before=""):
     printer = Printer()
     toolhead = printer.toolhead
     toolhead.homed.update(homed)
@@ -109,8 +116,15 @@ def home(params, homed="", fails=None):
                 raise gcmd.error("%s failed" % (name,))
             toolhead.homed.update(axes)
         return func
-    gc.register_command("G1", command("G1"))
-    gc.register_command("G90", command("G90"))
+    parser = configfile.ConfigFileReader().build_fileconfig(
+        "[gcode_move]\n", "test.cfg")
+    gm = gcode_move.GCodeMove(
+        configfile.ConfigWrapper(printer, parser, {}, "gcode_move"))
+    printer.objects['gcode_move'] = gm
+    gm._handle_ready()
+    if fails == "G1":
+        gc.register_command("G1", None)
+        gc.register_command("G1", command("G1"))
     gc.register_command("G4", command("G4"))
     gc.register_command("COREXY_HOME", command("COREXY_HOME", "xy"))
     gc.register_command("INDX_PICK_TOOL", command("INDX_PICK_TOOL"))
@@ -133,13 +147,74 @@ def home(params, homed="", fails=None):
             printer.objects[name] = module.load_config(config)
     gc.is_printer_ready = True
     gc.gcode_handlers = gc.ready_gcode_handlers
+    gc.run_script_from_command(before)
+    del toolhead.moved[:]
     failed = False
     try:
         gc.run_script_from_command("G28" + params)
     except gcode.CommandError as e:
         check(fails is not None and fails in str(e), "G28%s: %s" % (params, e))
         failed = True
-    return toolhead.get_status(0.)['homed_axes'], failed, ran
+    return (toolhead.get_status(0.)['homed_axes'], failed, ran,
+            toolhead.moved, gm.base_position[:3])
+
+# A home of Z with a probe tells that it is over
+def test_probe_home():
+    class Rail:
+        def get_endstops(self):
+            class Endstop:
+                get_position_endstop = None
+            return [(Endstop(), "z")]
+        def get_homing_info(self):
+            class Info:
+                speed, retract_dist = 5., 0.
+            return Info()
+    class Probe:
+        def start_probe_session(self, gcmd):
+            return self
+        def end_probe_session(self):
+            pass
+    printer, told = Printer(), []
+    printer.objects.update({'toolhead': printer.toolhead, 'probe': Probe()})
+    printer.register_event_handler("homing:home_via_probe_end",
+                                   lambda h, rails: told.append(h.get_axes()))
+    state = homing.Homing(printer)
+    state.set_axes([2])
+    state._create_probe_gcmd = state._probing_home = lambda *args: None
+    state._set_start_position = lambda pos: None
+    state.home_rails([Rail()], [None, None, 10., None], [None, None, 0., None])
+    check(told == [[2]], "a home with a probe told %s" % (told,))
+    print("ok   the end of a home with a probe")
+
+# What a G92 or a SET_GCODE_OFFSET before has called the places of the
+# machine does not move the script anywhere else
+def test_names():
+    for params, homed, fails in (
+            (" X Y", "", None), ("", "", None), (" X Y", "z", None),
+            ("", "xyz", None), (" Z", "xyz", None),
+            (" X Y", "", "COREXY_HOME"), ("", "xyz", "INDX_PICK_TOOL")):
+        want = home(params, homed, fails)[3]
+        for before, names in (("G92 X50 Y50 Z32", True),
+                              ("G92 X50 Y50 Z-32", True),
+                              ("G92 X50 Z32\nG91", True),
+                              ("SET_GCODE_OFFSET Z=0.1", False)):
+            got = home(params, homed, fails, before)
+            moved, base = got[3:]
+            if not names:
+                # (that one is meant to count, for the moves of Z)
+                check(len(moved) == len(want) and all(
+                    [m[:2] == w[:2] and round(m[2] - w[2], 6) in (0., 0.1)
+                     for m, w in zip(moved, want)])
+                      and base == [0., 0., 0.1], "G28%s after %s: %s, %s"
+                      % (params, before, moved, base))
+                continue
+            check(moved == want, "G28%s with '%s' homed after '%s' moves to"
+                  " %s, and not to %s" % (params, homed, before, moved, want))
+            for i, axis in enumerate("XYZ"):
+                asked = axis in params or not params
+                check((base[i] == 0.) == (asked or axis not in before),
+                      "G28%s after '%s' leaves %s" % (params, before, base))
+    print("ok   the names that G92 gives")
 
 def main():
     for params, homed, fails, want in (
@@ -157,12 +232,14 @@ def main():
             ("", "", "INDX_PICK_TOOL", "xy"),
             # Z is not found
             ("", "", "G28", "xy")):
-        got, failed, ran = home(params, homed, fails)
+        got, failed, ran = home(params, homed, fails)[:3]
         check(got == want and failed == (fails is not None),
               "G28%s with '%s' homed and %s failing: '%s' homed, not '%s'\n%s"
               % (params, homed, fails, got, want, "\n".join(ran)))
         print("ok   G28%s, '%s' homed, %s" % (
             params, homed, "%s fails" % (fails,) if fails else "as it goes"))
+    test_names()
+    test_probe_home()
     print("PASSED")
 
 if __name__ == "__main__":
