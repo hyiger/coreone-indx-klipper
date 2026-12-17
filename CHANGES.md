@@ -2127,6 +2127,12 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   may fall by 2 s per s of pressure advance (1.5 there) - on the first printer it falls by 1.4
   to 1.6. On that printer (2026-12-13): tool 0 three times 0.025 to 0.026, four tools between
   0.028 and 0.046 from recordings; no print with it yet. — 2026-12-13
+- **INDX slicer profile: the mesh of a small part at the back or at the right.** The start g-code asked
+  for a mesh of 2.5 mm there, which `BED_MESH_CALIBRATE` refuses - after the bed was heated and the nozzle
+  cleaned: it is 30 mm each way at least now, wherever the part is. `start_mesh_test.py` works out the
+  mesh for parts all over the bed. A profile that was imported before has the old line. The notes on files
+  for Prusa's firmware in `INDX.md` say what the commands do now; `serial_bridge_test.py` fails when the
+  copying fails. Found by a review. — 2026-12-16
 - **INDX slicer profile: the nozzle is cleaned before it probes the mesh.** The start g-code
   left Prusa's `G427` out and with it the cleaning of the nozzles before the bed is probed:
   the first tool probed the mesh at 170 °C as it came out of its dock, and left a dot of

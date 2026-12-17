@@ -2234,11 +2234,15 @@ a purge is a lot of filament on a short way.
 ### What to keep in mind
 
 - **A file sliced for Prusa's firmware is not a file for this printer**, with or without
-  `[indx_gcode]`. Its start g-code measures the tool offsets (`G427`), which is an error while
-  the extension board runs Prusa's firmware, and its tool change tightens the lock with an
-  extrusion at a temperature that Klipper refuses. Slice with the profile of `coreone/slicer`.
+  `[indx_gcode]`. Its tool change tightens the lock with an extrusion at a temperature that
+  Klipper refuses, and its start g-code measures the offsets of the tools before every print
+  (`G427`): that takes `[indx_tool_offset]`, and for X and Y the tool offset sensor, which works with
+  Prusa's firmware on the extension board as well (`tool_offset_sensor.cfg`). Slice with the profile
+  of `coreone/slicer`.
 - `M84 X` (or `Y`) takes the homing of X and Y away. Prusa's firmware keeps its position.
-- The chamber, the filtration, the checks of printer model and nozzle diameter, and stuck
+- What a file asks of the chamber (`M141`, `M191`) and of its nozzles (`M862.1`) is done where the
+  configuration has the section for it, as that of `coreone/config` does; the filtration (`M147`,
+  `M148`) is an optional part of it (`filtration.cfg`). The check of the printer model and stuck
   filament detection are ignored, not done.
 - **The fan of the docks knows nothing of temperatures.** It runs when the file says so, as with
   Prusa's firmware. A fan that does not turn is not noticed (Prusa's firmware warns).

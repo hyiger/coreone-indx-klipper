@@ -18,9 +18,10 @@ global low_temp_types = "PLA|PVA|BVOH|FLEX|TPU|TPE|PVB";
 {local probe_temp = "" + ((filament_notes[initial_tool]=~/.*MBL160.*/) ? 160 : (filament_notes[initial_tool]=~/.*HT_MBL10.*/) ? (first_layer_temperature[initial_tool] - 10) : (filament_type[initial_tool] == "PC" or filament_type[initial_tool] == "PA") ? (first_layer_temperature[initial_tool] - 55) : (filament_type[initial_tool] == "FLEX") ? 170 : (filament_type[initial_tool]=~/.*PET.*/) ? 170 : 170) + "";}
 
 ; The part of the bed that the first layer is on, for the mesh (the
-; bed_mesh section of the printer configuration has the whole of it)
-{local mesh_x0 = max(10, first_layer_print_min[0] - 10)}
-{local mesh_y0 = max(10, first_layer_print_min[1] - 10)}
+; bed_mesh section of the printer configuration has the whole of it).
+; 30 mm each way at least, also for a part at the right or at the back
+{local mesh_x0 = max(10, min(240 - 30, first_layer_print_min[0] - 10))}
+{local mesh_y0 = max(10, min(195 - 30, first_layer_print_min[1] - 10))}
 {local mesh_x1 = min(240, max(mesh_x0 + 30, first_layer_print_max[0] + 10))}
 {local mesh_y1 = min(195, max(mesh_y0 + 30, first_layer_print_max[1] + 10))}
 {local mesh_nx = min(7, max(4, int((mesh_x1 - mesh_x0) / 35) + 2))}
