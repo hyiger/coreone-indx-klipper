@@ -1891,6 +1891,14 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   ([Dockside](https://github.com/hyiger/dockside)), and to be typed. `run_macro_screen_test.py`:
   `test_feed`, `test_release`; `run_macro_autoload_test.py`: `test_plate`.
   ⚠ SIMULATED ONLY. — 2026-12-15
+- **A chamber that was too hot, and a bed that is turned off for it (host-side, no reflash).** A chamber
+  that had been critical counted as merely too hot, and let a heater be set, once the extension board had
+  not been read for a minute; and a board that was read again for the filament sensors gave its new time to
+  the old temperature (`chamber_protection.py`, `stock_extension.py`). A wait for a temperature (`M190` with
+  `S` or `R`, `SET_HEATER_TEMPERATURE` of other modules) ends when the heater is turned off meanwhile: it
+  went on for a bed that nothing heated, and the print could not be cancelled until it had cooled down, or
+  ever (`heaters.py`, `indx_gcode.py`). Found by a review; `chamber_protection_test.py`,
+  `bed_wait_test.py`. — 2026-12-16
 - **A chamber that gets too hot: `[chamber_protection]` (host-side, no reflash).** New
   `klippy/extras/chamber_protection.py`, the protective part of what Prusa's firmware does
   with the chamber of a Core One (`fan_cooling.hpp`, `overheating_alarm.cpp`): from 60 °C

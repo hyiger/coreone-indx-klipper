@@ -359,6 +359,10 @@ class PrinterHeaters:
         reactor = self.printer.get_reactor()
         eventtime = reactor.monotonic()
         while not self.printer.is_shutdown() and heater.check_busy(eventtime):
+            if not heater.get_temp(eventtime)[1]:
+                # Turned off meanwhile, by something that does not wait for
+                # g-code: what it does next may have to wait for this
+                return
             print_time = toolhead.get_last_move_time()
             gcode.respond_raw(self._get_temp(eventtime))
             eventtime = reactor.pause(eventtime + 1.)
