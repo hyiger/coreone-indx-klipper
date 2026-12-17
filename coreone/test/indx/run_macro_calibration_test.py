@@ -172,7 +172,8 @@ class Tests(screen.Tests):
                              ("_CAL_HOME_MEASURE", "not due"),
                              ("_CAL_DOCK_MEASURE", "not due"),
                              ("_CAL_DOCK_SKIP", "No dock waits"),
-                             ("_CAL_SKIP", "No calibration waits")):
+                             ("_CAL_SKIP", "No calibration waits"),
+                             ("_CAL_STOP", "No calibration waits")):
             self.gcode_error(script, text)
         check(self.step() == "none", "step %s" % (self.step(),))
         self.check_clean()
