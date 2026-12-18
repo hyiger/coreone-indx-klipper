@@ -177,6 +177,9 @@ class IndxPressureAdvance:
         self.failures = [None] * tool_count
         self.last = None
         self.running = False
+        # The filament that the patterns have pushed into the waste bin,
+        # in mm (for its count)
+        self.bin_extruded = 0.
         printer.register_event_handler("klippy:connect",
                                        self._handle_connect)
         # A print starts without the results of the one before (a file
@@ -301,6 +304,8 @@ class IndxPressureAdvance:
                 cleaner.move(y=y, e=length,
                              speed=pattern.leg_feedrate(leg) * distance
                              / length, wait=False, purge_current=False)
+                # (WastebinWatcher::account_extruded_filament)
+                self.bin_extruded += max(0., length)
             end_time = toolhead.get_last_move_time()
             toolhead.wait_moves()
             # (the samples of the end of the pattern are on their way)
@@ -657,7 +662,8 @@ class IndxPressureAdvance:
                 'results': list(self.results),
                 'failures': list(self.failures),
                 'requested': [r is not None for r in self.requests],
-                'last': self.last}
+                'last': self.last,
+                'bin_extruded': round(self.bin_extruded, 2)}
 
 def load_config(config):
     return IndxPressureAdvance(config)

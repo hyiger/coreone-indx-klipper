@@ -1978,6 +1978,11 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   something else turns the heater off. And `INDX_CLEAN_NOZZLE FOR_PROBING=1` left the nozzle at 170 °C when
   it failed while it cooled down or on its way out of the cleaner (`indx_nozzle_cleaner.py`). Found by a
   review; `abort_wait_test.py`, `tool_commands_test.py`. — 2026-12-17
+- **The waste bin's count has the patterns of the pressure advance calibration (host and macro,
+  no reflash).** `[indx_pressure_advance]` adds up what its patterns extrude into the bin
+  (`printer.indx_pressure_advance.bin_extruded`, mm), and `WASTEBIN` counts a pellet for every 10 mm
+  of it, as `WastebinWatcher::account_extruded_filament` of Prusa's firmware does. The purge that
+  ends a calibration was counted before. `run_filament_test.py` looks at the sum. — 2026-12-18
 - **Three small things of the filament handling (host and macros, no reflash).**
   **A print that starts later keeps its tools:** `PRINT_AFTER` notes the tool mapping and the spool
   joins as they are when it is sent (new `INDX_TOOL_MAPPING KEEP=1` of `[indx_tool_mapping]`) and

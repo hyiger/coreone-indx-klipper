@@ -2063,8 +2063,10 @@ line of the wall stop at 80 g, the moves along the lanes do not.
 - The fill level of the waste bin is counted by a macro (`WASTEBIN` of
   [coreone/macros](../macros/README.md)), with the numbers of the firmware for the standard and
   for the extended bin. What the automatic retraction rams out with the nozzle in the bin is
-  counted as there (2.8 pellets each time; `printer.indx_auto_retract.bin_rams`), and the ram
-  of an unload by its 19 mm. Not taken over: the pause of a print when the bin is full (a
+  counted as there (2.8 pellets each time; `printer.indx_auto_retract.bin_rams`), and so are
+  the patterns of the pressure advance calibration (a pellet for 10 mm;
+  `printer.indx_pressure_advance.bin_extruded`); the ram of an unload counts by its 19 mm. Not
+  taken over: the pause of a print when the bin is full (a
   prompt says so), and the check before a print whether it will fit.
 - The automatic retraction after a purge (the firmware's `M1705`) is
   [`[indx_auto_retract]`](#automatic-retraction)'s: without that section `purge_clean` leaves
