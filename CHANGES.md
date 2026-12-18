@@ -1978,6 +1978,17 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   something else turns the heater off. And `INDX_CLEAN_NOZZLE FOR_PROBING=1` left the nozzle at 170 °C when
   it failed while it cooled down or on its way out of the cleaner (`indx_nozzle_cleaner.py`). Found by a
   review; `abort_wait_test.py`, `tool_commands_test.py`. — 2026-12-17
+- **The SD card image shows Dockside on a display of the Raspberry Pi (tooling, no reflash).**
+  `coreone/image/build.sh` runs Dockside's own `pi/install.sh --image` in the image: the browser and
+  what shows it (`cage`, `chromium`, `wlr-randr`, about 380 MB; the root partition grows by 1.5 GB
+  now), and the service `dockside`, which is skipped as long as no display is connected. The screen
+  may act on the printer (`--control`), as `/dockside/` in a browser may; `sudo
+  ~/dockside/pi/install.sh --look-only` takes that away. Dockside's service
+  names its user by number and its files from that user's home, as MainsailOS corrects only its
+  own services when it renames the account at the first start; `coreone/image/check.sh` renames
+  the account and then looks at the service, its user, the groups, the programs, and runs what the
+  service starts. `dockside-web.sh` names the version of Dockside that has this. Tried in a
+  container with systemd and a pretend display; **not on a display yet**. — 2026-12-18
 - **The waste bin's count has the patterns of the pressure advance calibration (host and macro,
   no reflash).** `[indx_pressure_advance]` adds up what its patterns extrude into the bin
   (`printer.indx_pressure_advance.bin_extruded`, mm), and `WASTEBIN` counts a pellet for every 10 mm
