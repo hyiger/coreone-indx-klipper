@@ -214,9 +214,15 @@ tool changes in one print. Other materials have not been tried.
 
 ## Updating
 
-A new release is installed the same way as the first: the `.bbf` of the new release on the stick,
-and on the Raspberry Pi `~/klipper/coreone/install.sh`, which fetches the Klipper of the same
-release. The two always have to be of the same release.
+A new release is two things, which always have to be of the same release:
+
+1. On the Raspberry Pi, with the name of the release that you downloaded the `.bbf` of:
+
+       ~/klipper/coreone/install.sh --version <version>
+
+   Name the version. Without it the script takes the newest release that there is, which may be
+   another one than your `.bbf`.
+2. The `.bbf` of that release on the stick, flashed as in step 3.
 
 **Do not update Klipper from Mainsail's update page.** It shows Klipper as up to date on purpose.
 "Hard recovery" there would install the official Klipper, which does not know the INDX.
