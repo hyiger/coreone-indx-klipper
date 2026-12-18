@@ -2401,6 +2401,42 @@ The axes, the docks and the tools are not part of it: `CALIBRATE_PRINTER` goes t
 
 ⚠ Simulated only: neither has run on a printer.
 
+## The parts that not every printer has
+
+The tool offset sensor, the fan of the advanced filtration and the GPIO board are lines in
+`printer.cfg` that are switched off (`#[include ...coreone/config/filtration.cfg]`). `[indx_setup]`,
+which `coreone/config/machine.cfg` has, looks for them and switches them on, so that nobody needs an
+editor for it:
+
+- `INDX_SETUP_DETECT` looks for the tool offset sensor among the devices that the extension board
+  has found on its bus, and for the fan of the filter by running the third fan output of the board
+  for some seconds (`filter_fan_time`, 4) and reading its speed (`filter_fan_min_rpm`, 500). A fan
+  that a section uses already is not run. Nothing looks for the GPIO board.
+- `INDX_SETUP_PART PART=<tool_offset_sensor|filtration|gpio_board> ENABLE=<1|0>` takes the `#` of
+  that line away, or puts it there, and changes nothing else. The file that was there is kept, with
+  the time in its name, as `SAVE_CONFIG` does it. `RESTART` takes the change into use. It refuses
+  while a print runs, while a calibration is not saved yet, for a `printer.cfg` that has no such
+  line, and for the sensor as long as its firmware file is not there (klippy would not start).
+- `INDX_SETUP_SENSOR_FIRMWARE [FILE=<.bbf>] [UNCHECKED=1]` takes that file out of a `.bbf` of
+  Prusa's firmware: one that was uploaded to the configuration files (Mainsail, Machine) or lies
+  among the prints (`prusa_firmware_directories`), and writes it to
+  `~/printer_data/indx/fw-tool_offset_sensor.bin` (`tool_offset_sensor_firmware`). It has to be the
+  `.bbf` that the printer ran last. That is checked: the head and the extension board show a
+  fingerprint of their firmware when klippy starts them, and only a `.bbf` whose files give the
+  same one is taken. If klippy has started neither since it runs (they were running already),
+  switch the printer off and on; `UNCHECKED=1` takes the file without the check.
+
+`printer.indx_setup` has `sensor` (`absent`, `unknown`, or what the board says of it: `verify`,
+`flash`, `ready`), `sensor_firmware` (`there`, `missing`), `filter_fan` (`found`, `not found`, `on`,
+`unknown`) with `filter_fan_rpm`, `parts` (`on`, `off` or `no line` for each), `restart_needed`,
+`prusa_files` and the last `message`.
+
+`SETUP_PRINTER` (`coreone/macros/setup.cfg`) asks for all of it between the self-test and the
+calibration: what was found, a button for each part that can be switched on, and a restart after
+which it goes on to the calibration.
+
+⚠ Simulated only.
+
 ## Heater self-test
 
 `INDX_HEATER_SELFTEST` heats the nozzle in the head and the bed and judges how they do it, as

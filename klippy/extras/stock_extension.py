@@ -276,6 +276,8 @@ class StockExtension:
         self.state = "startup"
         self.status_error = self.read_time = None
         self.boot_info = {}
+        # (salt, fingerprint) of the firmware that was started from here
+        self.firmware_fingerprint = None
         # What the board reported last (all keys from the start: a
         # subscription only sees the keys of the first status)
         self.status = decode_status([0] * STATUS_REGS)
@@ -486,6 +488,7 @@ class StockExtension:
         # SHA-256 of the salt and the firmware)
         logging.info("%s: fingerprint of the firmware of the board %s for"
                      " salt %s", self.name, fingerprint.hex(), salt.hex())
+        self.firmware_fingerprint = (salt, fingerprint)
         body = self._bl_command(puppybus.BL_START_APPLICATION,
                                 salt + fingerprint, read_timeout=100000)
         if not body or body[0] != 1:

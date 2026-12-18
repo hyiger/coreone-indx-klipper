@@ -197,15 +197,18 @@ and can read a `klippy.log`. In outline:
    on the Raspberry Pi as well (it needs `python3-ecdsa` there). **Do not flash the extension
    board**: the setup described here needs Prusa's firmware on it.
 4. **Connect both** with the USB cable, and open `http://<name>.local` in a browser: Mainsail.
-5. **Look through the `printer.cfg`** there. The parts that not every printer has - the tool
-   offset sensor, the advanced filtration, the GPIO board - are switched off in it: take away the
-   `#` in front of those that yours has. For the tool offset sensor
-   `~/klipper/coreone/install.sh --prusa-bbf <file>` does that, and takes the firmware file that
-   it needs out of Prusa's `.bbf`.
-   `coreone/docs/INDX.md` describes every section.
-6. **Calibrate**: `CALIBRATE_PRINTER` asks its way through homing, docks, tools, filament
-   sensors, waste bin, bed, nozzle offsets and vibrations. Stay beside the printer, with a hand
-   at the power switch ([coreone/config](coreone/config/README.md) has the steps by hand).
+5. **Set it up**: a printer that is not calibrated asks "Set up this printer" some seconds after
+   its start (`SETUP_PRINTER` brings the question up again). It runs a self-test in which nothing
+   moves, and then looks for the parts that not every printer has - the tool offset sensor, the
+   fan of the advanced filtration - and switches on what it finds; nobody has to edit the
+   `printer.cfg` for that. The tool offset sensor needs a file out of Prusa's firmware: upload
+   the `.bbf` that the printer ran last to the configuration files (Mainsail, Machine), and the
+   setup takes it from there. `coreone/docs/INDX.md` describes every section of the
+   configuration.
+6. **Calibrate**: the setup goes on to `CALIBRATE_PRINTER`, which asks its way through homing,
+   docks, tools, filament sensors, waste bin, bed, nozzle offsets and vibrations. Stay beside the
+   printer, with a hand at the power switch ([coreone/config](coreone/config/README.md) has the
+   steps by hand).
 
 To return to Prusa's firmware, flash Prusa's `.bbf` from the stick.
 
