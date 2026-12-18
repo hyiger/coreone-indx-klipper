@@ -66,7 +66,18 @@ def test_offer():
             ("a print is paused", lambda p: p.status['print_stats'].update(
                 state="paused")),
             ("the self-test runs", lambda p: p.status.update(
-                indx_selftest=selftest.selftest(running=True)))):
+                indx_selftest=selftest.selftest(running=True))),
+            # (their question would be gone, and they would still wait)
+            ("a cold pull waits", lambda p: p.status.update({
+                "gcode_macro COLD_PULL": runner.Status(step="pick")})),
+            ("a load waits", lambda p: p.status.update({
+                "gcode_macro LOAD_FILAMENT": runner.Status(
+                    waiting=True, check=False)})),
+            ("a filament change waits", lambda p: p.status.update({
+                "gcode_macro CHANGE_FILAMENT": runner.Status(waiting=True)})),
+            ("several loads wait", lambda p: p.status.update({
+                "gcode_macro _FILAMENT_QUEUE": runner.Status(
+                    waiting=False, loads=[2, 3])}))):
         printer = make()
         change(printer)
         check(offer(printer) is None and not printer.ran,
@@ -120,6 +131,39 @@ def test_flow():
     title, text, buttons = selftest.prompt(printer)
     check(title == "Self-test: 1 of 5 failed" and "Go on" not in buttons
           and "Again" in buttons, "a failure: %s" % ((title, buttons),))
+    # Who closes the self-test has left the setup: a self-test later on
+    # does not lead on to the calibration
+    for leave in ("Close", "heaters"):
+        printer = make()
+        printer.run("SETUP_PRINTER")
+        selftest.press(printer, "Start")
+        check(printer.status["gcode_macro SELFTEST_PRINTER"].next
+              == "_SETUP_CALIBRATE", "in the setup")
+        if leave == "heaters":
+            # (to the heaters and back: still in it)
+            selftest.press(printer, "Test the heaters")
+            selftest.press(printer, "Back")
+            check("Go on" in selftest.prompt(printer)[2], "back from the"
+                  " heaters: %s" % (selftest.prompt(printer)[2],))
+            selftest.press(printer, "Again")
+            check("Go on" in selftest.prompt(printer)[2], "after 'Again'")
+        selftest.press(printer, "Close")
+        check(printer.status["gcode_macro SELFTEST_PRINTER"].next == "",
+              "closed: next is '%s'" % (printer.status[
+                  "gcode_macro SELFTEST_PRINTER"].next,))
+        printer.ran = []
+        printer.run("SELFTEST_PRINTER")
+        selftest.press(printer, "Start")
+        check("Go on" not in selftest.prompt(printer)[2],
+              "a self-test after a setup that was closed")
+    # ... nor one that is asked for by its name while the setup's is up
+    printer = make()
+    printer.run("SETUP_PRINTER")
+    selftest.press(printer, "Start")
+    printer.ran = []
+    printer.run("SELFTEST_PRINTER")
+    selftest.press(printer, "Start")
+    check("Go on" not in selftest.prompt(printer)[2], "a self-test by name")
     # A printer that is calibrated: once more, by hand
     printer = make(docks=[(2., -29.)] * 8)
     printer.run("SETUP_PRINTER")
@@ -142,6 +186,13 @@ def test_refused():
         check(False, "with a question of the calibration up")
     except runner.Refused as e:
         check("CALIBRATE_PRINTER shows it" in str(e), str(e))
+    printer = make()
+    printer.status["gcode_macro COLD_PULL"] = runner.Status(step="pull")
+    try:
+        printer.run("SETUP_PRINTER")
+        check(False, "with a cold pull that waits")
+    except runner.Refused as e:
+        check("waits for an answer" in str(e) and not printer.ran, str(e))
 
 def main():
     for name, func in sorted(globals().items()):
