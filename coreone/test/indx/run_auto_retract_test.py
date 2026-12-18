@@ -92,7 +92,13 @@ class Tests(run_filament_test.Tests):
                          " back")
         self.take_cleaner()
         fill = machine.bin_fill
+        rams = api.query("indx_auto_retract")['bin_rams']
         moved = self.moved("G12 S20", 120.)
+        # (for the count of the waste bin: the ram of the retraction ended
+        # in the bin)
+        check(api.query("indx_auto_retract")['bin_rams'] == rams + 1,
+              "the rams in the bin after a purge: %s, %s before"
+              % (api.query("indx_auto_retract")['bin_rams'], rams))
         # (The first of those retractions came to a lock that had not
         # been tightened: the tool changer pushed the filament forth
         # and back for it, which left it that far back)
@@ -127,6 +133,21 @@ class Tests(run_filament_test.Tests):
               " back, %.2fmm came out" % (moved, FULL_RETRACT,
                                           machine.bin_fill - fill))
         self.check_state(0., False, "after an extrusion")
+        # A print that is paused before its first extrusion after a purge:
+        # the 1mm that the pause pulls back is the one that the resume
+        # pushes forth, and nothing leaves the nozzle
+        api.gcode_ok("INDX_AUTO_RETRACT PARK=0", 120.)
+        self.check_state(FULL_RETRACT, True, "after INDX_AUTO_RETRACT")
+        fill = machine.bin_fill
+        moved = self.moved("G1 E-1 F2100")
+        self.check_state(FULL_RETRACT + 1., True, "after the 1mm of a pause")
+        moved += self.moved("G1 E1 F2100")
+        check(abs(moved - FULL_RETRACT) < 0.05
+              and abs(machine.bin_fill - fill) < 0.1,
+              "the extruder went %.2fmm for a pause and a resume with the"
+              " filament %.0fmm back, %.2fmm came out"
+              % (moved, FULL_RETRACT, machine.bin_fill - fill))
+        self.check_state(0., False, "after the 1mm of a resume")
         # A retraction of the g-code, and its way back
         moved = self.moved("G1 E-0.8 F1800")
         self.check_state(0.8, False, "after G1 E-0.8")

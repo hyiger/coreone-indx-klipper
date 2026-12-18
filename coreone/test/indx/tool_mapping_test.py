@@ -90,8 +90,76 @@ def test_joins():
     check(joins.remove_join_chain_containing(5) and joins.joins == [],
           "the last chain")
 
+# INDX_TOOL_MAPPING KEEP=1 / RESTORE=1: what a print that starts later was
+# set with comes back, whatever was mapped in between
+class Refused(Exception):
+    pass
+
+class FakeCommand:
+    error = Refused
+    def __init__(self, **params):
+        self.params = params
+    def get_int(self, name, default=None, minval=None, maxval=None):
+        return self.params.get(name, default)
+
+def test_kept():
+    mapping = tm.IndxToolMapping.__new__(tm.IndxToolMapping)
+    mapping.mapper = tm.ToolMapper(8)
+    mapping.joins = tm.SpoolJoin(8)
+    mapping.join_count = 0
+    mapping.kept = None
+    run = lambda **params: mapping.cmd_INDX_TOOL_MAPPING(FakeCommand(**params))
+    state = lambda: mapping.get_status(0.)
+    for params in ({}, {'RESTORE': 1}):
+        try:
+            run(**params)
+        except Refused:
+            pass
+        else:
+            check(False, "%s without anything noted is refused" % (params,))
+    # A table that M863 could not say again: g-code tool 1 has no tool,
+    # and nobody else has tool 1
+    mapper = mapping.mapper
+    check(mapper.set_mapping(0, 1) and mapper.set_mapping(0, 2), "mappings")
+    mapper.set_enable(True)
+    check(mapping.joins.add_join(3, 4), "a join")
+    table = [2, -1, -1, 3, 4, 5, 6, 7]
+    check(state()['gcode_to_tool'] == table and not state()['kept'],
+          "before: %s" % (state(),))
+    run(KEEP=1)
+    check(state()['kept'], "noted")
+    # Somebody maps for another print meanwhile
+    mapper.reset()
+    mapping.joins.reset()
+    check(mapper.set_mapping(5, 0) and mapping.joins.add_join(6, 7),
+          "other mappings")
+    run(RESTORE=1)
+    now = state()
+    check(now['enabled'] and now['gcode_to_tool'] == table
+          and now['joins'] == [[3, 4]] and not now['kept'],
+          "put back: %s" % (now,))
+    # ... and what is put back is not tied to what was noted
+    check(mapper.set_mapping(1, 1), "a mapping after it")
+    try:
+        run(RESTORE=1)
+    except Refused:
+        pass
+    else:
+        check(False, "it is put back once")
+    # A printer that maps nothing: noted and put back as that
+    mapper.reset()
+    mapping.joins.reset()
+    run(KEEP=1)
+    check(mapper.set_mapping(0, 7), "a mapping")
+    mapper.set_enable(True)
+    run(RESTORE=1)
+    check(not state()['enabled']
+          and state()['gcode_to_tool'] == list(range(8)), "nothing mapped")
+
 if __name__ == "__main__":
     test_mapper()
     print("ok   tool mapping")
     test_joins()
     print("ok   spool joins")
+    test_kept()
+    print("ok   the mapping of a print that starts later")

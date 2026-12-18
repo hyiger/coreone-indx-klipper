@@ -213,13 +213,14 @@ class Tests(run_filament_sensor_test.Tests):
         def fill():
             return api.query("save_variables")['variables'].get(
                 'wastebin_fill', 0.)
-        # The purge of the load of test_autoload was counted
-        wait_for(lambda: abs(fill() - 8.6) < 0.01, 8.,
+        # The purge of the load of test_autoload was counted, and the ram
+        # of the retraction that the printer makes after it
+        wait_for(lambda: abs(fill() - 11.4) < 0.01, 8.,
                  "the purge of a load to be counted (%s)" % (fill(),))
         pos = api.output_pos()
         api.gcode_ok("WASTEBIN")
         out = api.output_since(pos)
-        check("(standard): about 0 % full by count (9 of 3000 pellets)" in out
+        check("(standard): about 0 % full by count (11 of 3000 pellets)" in out
               and "WASTEBIN BIN=EXTENDED if it is" in out, "WASTEBIN: %s"
               % (out,))
         for wrong in ("CAPACITY=0", "BIN=BIG", "BIN=EXTENDED CAPACITY=5"):
@@ -232,7 +233,7 @@ class Tests(run_filament_sensor_test.Tests):
             api.gcode_ok("WASTEBIN BIN=" + name.upper())
             api.gcode_ok("WASTEBIN")
             out = api.output_since(pos)
-            check(out.count("(%s): about 0 %% full by count (9 of %d pellets)"
+            check(out.count("(%s): about 0 %% full by count (11 of %d pellets)"
                             % (name, size)) == 2 and "Taken as" not in out,
                   "BIN=%s: %s" % (name, out))
         # What prints pick is counted, whenever the look at the counters
@@ -377,16 +378,33 @@ class Tests(run_filament_sensor_test.Tests):
               " beside a load")
         api.gcode_ok("SET_GCODE_VARIABLE MACRO=LOAD_FILAMENT"
                      " VARIABLE=waiting VALUE=False")
-        # ... and one that starts
+        # ... and one that starts, with the tools as they were mapped and
+        # joined when it was set: what somebody maps while it waits is not
+        # for it.  (A mapping that is not turned on: the print is as sliced.)
+        mapping = lambda: api.query("indx_tool_mapping")
+        api.gcode_ok("M863 M P1 L0\nM863 M P2 L0\nM864 J A3 B4")
+        want = mapping()
+        check(want['gcode_to_tool'][:3] == [2, -1, -1]
+              and want['joins'] == [[3, 4]] and not want['enabled'],
+              "the mapping of the test: %s" % (want,))
         pos = api.output_pos()
         start = time.monotonic()
         api.gcode_ok("PRINT_AFTER FILE=%s MINUTES=0.1" % (PRINT_FILE,))
+        api.gcode_ok("M863 R\nM864 R\nM863 M P7 L5\nM864 J A6 B5")
+        check(mapping()['kept'] and mapping()['gcode_to_tool'][5] == 7,
+              "the mapping while the print waits: %s" % (mapping(),))
         time.sleep(3.)
         check(self.print_state() != "printing", "the delayed print started at"
               " once")
         wait_for(lambda: self.print_state() == "printing", 12.,
                  "the delayed print to start")
         delay = time.monotonic() - start
+        got = mapping()
+        check(got['gcode_to_tool'] == want['gcode_to_tool']
+              and got['joins'] == want['joins'] and not got['enabled']
+              and not got['kept'],
+              "the delayed print started with the mapping %s, it was set"
+              " with %s" % (got, want))
         wait_for(lambda: self.print_state() == "complete", PRINT_TIME + 30.,
                  "the delayed print to end")
         out = api.output_since(pos)
@@ -395,6 +413,7 @@ class Tests(run_filament_sensor_test.Tests):
               and "Starting the delayed print" in out,
               "the delayed print started after %.1fs:\n%s"
               % (delay, out[-1200:]))
+        api.gcode_ok("M863 R\nM864 R")
         self.check_clean()
         print("     %d offers of autoload; a delayed print started after %.1fs"
               % (self.offers, delay))

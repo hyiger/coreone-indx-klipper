@@ -84,12 +84,19 @@ class IndxAutoRetract:
         # with an unknown distance has extruded since
         self.retracted = [None] * self.tool_count
         self.auto = [False] * self.tool_count
+        # How much of that g-code pulled back after the printer had: it
+        # pushes that forth again itself (the 1mm of a pause and of the
+        # resume that follows it)
+        self.by_gcode = [0.] * self.tool_count
         # (where its filament is from where it was when that became
         # unknown, and the furthest it has been forth since)
         self.unknown_net = [0.] * self.tool_count
         self.unknown_peak = [0.] * self.tool_count
         # Tools whose distance changed since it was written
         self.dirty = set()
+        # How often the sequence ran with the nozzle in the waste bin:
+        # what it pushes forth is in the bin then (for its count)
+        self.bin_rams = 0
         self._read_state()
         self.changer.set_auto_retract(self)
         printer.register_event_handler("klippy:ready", self._new_job)
@@ -154,9 +161,10 @@ class IndxAutoRetract:
             self._write_state()
     def _handle_idle(self, print_time):
         self.save()
-    def _set(self, tool, dist, auto, save=True):
+    def _set(self, tool, dist, auto, save=True, by_gcode=0.):
         self.retracted[tool] = dist
         self.auto[tool] = bool(auto and dist)
+        self.by_gcode[tool] = by_gcode if self.auto[tool] else 0.
         self.unknown_net[tool] = self.unknown_peak[tool] = 0.
         if save:
             self.dirty.discard(tool)
@@ -170,21 +178,27 @@ class IndxAutoRetract:
         for tool, dist in enumerate(self.retracted):
             if dist:
                 self.auto[tool] = True
+        self.by_gcode = [0.] * self.tool_count
         self.dirty.clear()
         self._write_state()
 
     # Called by the tool changer for every move of the extruder that
     # g-code makes.  Before the move: what the printer pulled back is
-    # pushed forth first.
+    # pushed forth first.  What g-code pulled back after that is left to
+    # it: the move that comes is the one that pushes it forth (a print
+    # that is paused before its first extrusion after a purge, and goes
+    # on: without this the 1mm of the resume would leave the nozzle).
     def prepare_move(self, delta_e):
         tool = self.changer.tool
         if tool is None or delta_e <= 0.:
             return
         if self.retracted[tool] and self.auto[tool]:
-            self._deretract(tool)
+            self._deretract(tool, keep=self.by_gcode[tool])
     # ... and once the move is made (one that is refused moves nothing):
-    # the filament is followed
-    def note_move(self, delta_e):
+    # the filament is followed.  own: a move that the printer made by
+    # itself (the lock of a nozzle that is tightened, forth and back): it
+    # is not g-code's to undo.
+    def note_move(self, delta_e, own=False):
         tool = self.changer.tool
         if tool is None or not delta_e:
             return
@@ -199,10 +213,15 @@ class IndxAutoRetract:
             if peak >= KNOWN_AFTER:
                 self._set(tool, peak - net, False, save=False)
         elif delta_e < 0.:
-            self._set(tool, dist - delta_e, self.auto[tool], save=False)
+            by_gcode = self.by_gcode[tool]
+            if not own:
+                by_gcode -= delta_e
+            self._set(tool, dist - delta_e, self.auto[tool], save=False,
+                      by_gcode=by_gcode)
         elif dist:
-            self._set(tool, max(0., dist - delta_e), self.auto[tool],
-                      save=False)
+            dist = max(0., dist - delta_e)
+            self._set(tool, dist, self.auto[tool], save=False,
+                      by_gcode=min(self.by_gcode[tool], dist))
     def _max_speed(self):
         return self.changer.extruder.max_e_velocity
     # A move of the motor alone.  The lock of a nozzle that was just
@@ -222,13 +241,16 @@ class IndxAutoRetract:
         changer._lock_move(dist, min(speed, self._max_speed()))
         if dist > 0.:
             changer.note_extruded(dist)
-    def _deretract(self, tool):
+    # keep: mm that stay pulled back, for g-code to push forth
+    def _deretract(self, tool, keep=0.):
         if not self.changer.heater.can_extrude:
             # (the move that follows is refused, or is not one of
             # filament)
             return
-        self._move(self.retracted[tool], DERETRACT_SPEED)
-        self._set(tool, 0., False, save=False)
+        keep = min(keep, self.retracted[tool])
+        if self.retracted[tool] > keep:
+            self._move(self.retracted[tool] - keep, DERETRACT_SPEED)
+        self._set(tool, keep, False, save=False)
 
     # Temperatures
     def _filament(self, tool):
@@ -307,7 +329,7 @@ class IndxAutoRetract:
             return
         dist = self.retracted[tool]
         if dist is not None and dist >= FULL_RETRACT:
-            self._set(tool, dist, True)
+            self._set(tool, dist, True, by_gcode=self.by_gcode[tool])
             return
         filament = self._filament(tool)
         if filament is not None and filament['is_flexible']:
@@ -332,6 +354,9 @@ class IndxAutoRetract:
             for step, speed in RETRACT_SEQUENCE:
                 self._move(step, speed)
             self._set(tool, FULL_RETRACT, True)
+            # (WastebinWatcher::account_ramming)
+            if cleaner is not None and cleaner.is_inside_bin():
+                self.bin_rams += 1
         finally:
             self._restore_temp(target)
         if parked:
@@ -416,7 +441,9 @@ class IndxAutoRetract:
                     if self.auto[tool] else ""))
         gcmd.respond_info("\n".join(lines))
     def get_status(self, eventtime):
-        return {'retracted': list(self.retracted), 'auto': list(self.auto)}
+        return {'retracted': list(self.retracted), 'auto': list(self.auto),
+                'by_gcode': list(self.by_gcode),
+                'bin_rams': self.bin_rams}
 
 def load_config(config):
     return IndxAutoRetract(config)
