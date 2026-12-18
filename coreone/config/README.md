@@ -27,7 +27,10 @@ bash install.sh
   up the tool offset sensor too.
 - It refuses while a print runs, and when something in `~/klipper` was changed by hand.
 
-Then take the `#` away in front of the other parts that the printer has.
+The parts that not every printer has are switched off in the `printer.cfg`. `SETUP_PRINTER` looks
+for the tool offset sensor and the fan of the filter and switches them on, with questions and
+without an editor ([INDX.md](../docs/INDX.md), "The parts that not every printer has"). The GPIO
+board is `INDX_SETUP_PART PART=gpio_board ENABLE=1`, or the `#` in front of its line taken away.
 
 **Update Klipper with this script, not from Mainsail**, and flash the firmware of the same version
 with it. Mainsail shows Klipper as up to date: it is pinned to the version that was installed.

@@ -474,6 +474,8 @@ class IndxHead:
         self.fault_lockout = False
         self.heater_inhibit = None
         self.boot_info = {}
+        # (salt, fingerprint) of the firmware that was started from here
+        self.firmware_fingerprint = None
         self.bus_stats = dict(NO_BUS_STATS)
         self.stats_count = self.stats_skip = 0
         self.temp_sensors = []
@@ -727,6 +729,7 @@ class IndxHead:
         fingerprint = puppybus.read_fingerprint(self.printer, bus, addr, salt)
         logging.info("%s: fingerprint of the firmware of the head %s for"
                      " salt %s", self.name, fingerprint.hex(), salt.hex())
+        self.firmware_fingerprint = (salt, fingerprint)
         body = self._bl_command(puppybus.BL_START_APPLICATION,
                                 salt + fingerprint, read_timeout=100000)
         if not body or body[0] != 1:

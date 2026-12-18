@@ -1,0 +1,430 @@
+#!/usr/bin/env python3
+# Setting up without an editor (klippy/extras/indx_setup.py): what the
+# printer has, the lines of printer.cfg, the firmware file of the tool
+# offset sensor out of a .bbf.  Against a printer that is made up here.
+#
+# This file may be distributed under the terms of the GNU GPLv3 license.
+import hashlib, io, os, struct, sys, tarfile, tempfile
+
+TEST_DIR = os.path.dirname(os.path.abspath(__file__))
+REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
+sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
+from extras import indx_setup as setup
+
+def check(cond, what):
+    if not cond:
+        raise SystemExit("FAIL %s" % (what,))
+
+class CommandError(Exception):
+    pass
+
+class FakeReactor:
+    def __init__(self):
+        self.now = 0.
+        self.steps = []
+    def monotonic(self):
+        return self.now
+    def pause(self, waketime):
+        dt = max(waketime - self.now, 0.05)
+        self.now += dt
+        for step in self.steps:
+            step(dt)
+        return self.now
+
+class FakeMcu:
+    def __init__(self):
+        self.fileoutput = False
+    def is_fileoutput(self):
+        return self.fileoutput
+    def estimated_print_time(self, eventtime):
+        return eventtime
+
+# The extension board: the devices on its bus, and a fan on its third
+# output that comes up to its speed in two seconds (or none)
+class FakeExtension:
+    def __init__(self, reactor):
+        class Bus:
+            mcu = FakeMcu()
+        self.bus = Bus()
+        self.nodes = [(3, "tool_offset_sensor", "ready")]
+        self.fan_top_rpm = 3400
+        self.rpm = 0.
+        self.outputs = [0] * 8
+        self.requests = []
+        self.firmware_fingerprint = None
+        reactor.steps.append(self.step)
+    def read_nodes(self):
+        return self.nodes
+    # (as the board's: the number of a register, 0 to 255)
+    def set_output(self, index, print_time, pwm):
+        check(type(pwm) is int and 0 <= pwm <= 255,
+              "an output of the board is set to %r" % (pwm,))
+        self.outputs[index] = pwm
+        self.requests.append((index, pwm))
+    def step(self, dt):
+        goal = self.outputs[2] / 255. * self.fan_top_rpm
+        change = max(self.fan_top_rpm, 1) * dt / 2.
+        self.rpm += max(-change, min(change, goal - self.rpm))
+    def poll_status(self, max_age):
+        return {'fan_rpm': [0, 0, int(self.rpm)]}
+
+class FakeGcode:
+    def __init__(self):
+        self.commands = {}
+    def register_command(self, name, func, desc=None):
+        self.commands[name] = func
+
+class FakeGcmd:
+    error = CommandError
+    def __init__(self, params):
+        self.params = params
+        self.said = []
+    def get(self, name, default=CommandError):
+        if name in self.params:
+            return str(self.params[name])
+        if default is CommandError:
+            raise CommandError("missing %s" % (name,))
+        return default
+    def get_int(self, name, default=None, minval=None, maxval=None):
+        return int(self.params.get(name, default))
+    def respond_info(self, text):
+        self.said.append(text)
+
+class FakePrinter:
+    def __init__(self, config_file):
+        self.reactor = FakeReactor()
+        self.gcode = FakeGcode()
+        self.state = "standby"
+        self.pending = False
+        self.handlers = {}
+        printer = self
+        class PrintStats:
+            def get_status(self, eventtime):
+                return {'state': printer.state}
+        class ConfigFile:
+            def get_status(self, eventtime):
+                return {'save_config_pending': printer.pending}
+        class Head:
+            firmware_fingerprint = None
+        self.objects = {'gcode': self.gcode, 'print_stats': PrintStats(),
+                        'configfile': ConfigFile(), 'indx_head': Head(),
+                        'stock_extension': FakeExtension(self.reactor)}
+        self.config_file = config_file
+    def get_reactor(self):
+        return self.reactor
+    def get_start_args(self):
+        return {'config_file': self.config_file}
+    def lookup_object(self, name, default=CommandError):
+        if name in self.objects:
+            return self.objects[name]
+        if default is CommandError:
+            raise CommandError("no %s" % (name,))
+        return default
+    def register_event_handler(self, event, callback):
+        self.handlers[event] = callback
+
+class FakeConfig:
+    error = CommandError
+    def __init__(self, printer, options):
+        self.printer, self.options = printer, options
+    def get_printer(self):
+        return self.printer
+    def get_name(self):
+        return "indx_setup"
+    def get(self, name, default=None):
+        return self.options.get(name, default)
+    def getfloat(self, name, default=None, minval=None, maxval=None):
+        return float(self.options.get(name, default))
+    def getint(self, name, default=None, minval=None):
+        return int(self.options.get(name, default))
+
+PRINTER_CFG = """# A printer
+[include mainsail.cfg]
+[include ../../klipper/coreone/config/machine.cfg]
+
+# What not every printer has
+#[include ../../klipper/coreone/config/tool_offset_sensor.cfg]
+#[include ../../klipper/coreone/config/filtration.cfg]
+#[include ../../klipper/coreone/config/gpio_board.cfg]
+
+[mcu]
+serial: /dev/coreone-xbuddy
+
+#*# <---------------------- SAVE_CONFIG ---------------------->
+#*# DO NOT EDIT THIS BLOCK OR BELOW. The contents are auto-generated.
+#*#
+#*# [input_shaper]
+#*# shaper_freq_x = 60.0
+"""
+
+class Machine:
+    def __init__(self, tmp, text=PRINTER_CFG):
+        self.tmp = tmp
+        self.config_dir = os.path.join(tmp, "config")
+        os.makedirs(self.config_dir, exist_ok=True)
+        self.cfg = os.path.join(self.config_dir, "printer.cfg")
+        with open(self.cfg, "w") as f:
+            f.write(text)
+        self.firmware = os.path.join(tmp, "indx", "fw-tool_offset_sensor.bin")
+        self.printer = FakePrinter(self.cfg)
+        self.extension = self.printer.objects['stock_extension']
+        self.setup = setup.IndxSetup(FakeConfig(self.printer, {
+            'tool_offset_sensor_firmware': self.firmware,
+            'prusa_firmware_directories': "%s, %s" % (
+                self.config_dir, os.path.join(tmp, "nothing"))}))
+        self.printer.handlers["klippy:ready"]()
+    def run(self, name, **params):
+        gcmd = FakeGcmd(params)
+        self.printer.gcode.commands[name](gcmd)
+        return " ".join(gcmd.said)
+    def fails(self, name, **params):
+        try:
+            self.run(name, **params)
+        except CommandError as e:
+            return str(e)
+        return None
+    def status(self):
+        return self.setup.get_status(self.printer.reactor.monotonic())
+    def text(self):
+        with open(self.cfg) as f:
+            return f.read()
+
+def test_lines():
+    parts = setup.read_parts(PRINTER_CFG)
+    check(parts == {'tool_offset_sensor': 'off', 'filtration': 'off',
+                    'gpio_board': 'off'}, "the lines: %s" % (parts,))
+    text = setup.switch_part(PRINTER_CFG, 'filtration', True)
+    check(setup.read_parts(text)['filtration'] == 'on'
+          and "\n[include ../../klipper/coreone/config/filtration.cfg]\n"
+          in text and text.count("\n") == PRINTER_CFG.count("\n")
+          and text.replace("\n[include ../../klipper/coreone/config/filt",
+                           "\n#[include ../../klipper/coreone/config/filt")
+          == PRINTER_CFG, "one line and nothing else changes")
+    check(setup.switch_part(text, 'filtration', False) == PRINTER_CFG,
+          "and back")
+    # However the owner wrote it; and a file that has no such line
+    other = "  [include /home/pi/klipper/coreone/config/gpio_board.cfg]  \n"
+    check(setup.read_parts(other) == {'gpio_board': 'on'}
+          and setup.switch_part(other, 'gpio_board', False)
+          == "#[include /home/pi/klipper/coreone/config/gpio_board.cfg]\n"
+          and setup.switch_part(other, 'filtration', True) is None,
+          "another way to write it")
+    check(setup.read_parts("[include my_filtration.cfg]\n"
+                           "# see coreone/config/filtration.cfg\n") == {},
+          "what only looks like it")
+
+def test_detect():
+    with tempfile.TemporaryDirectory() as tmp:
+        m = Machine(tmp)
+        check(not m.status()['detected']
+              and m.status()['parts']['filtration'] == 'off'
+              and not m.status()['restart_needed'], "before: %s"
+              % (m.status(),))
+        said = m.run('INDX_SETUP_DETECT')
+        status = m.status()
+        check(status['detected'] and status['sensor'] == "ready"
+              and status['filter_fan'] == "found"
+              and status['filter_fan_rpm'] > 3000
+              and status['sensor_firmware'] == "missing"
+              and "tool offset sensor ready" in said, "found: %s" % (status,))
+        # The fan was run, and is off again
+        check(m.extension.requests == [(2, 255), (2, 0)]
+              and m.extension.outputs[2] == 0, "the fan: %s"
+              % (m.extension.requests,))
+        # An output that [stock_extension] has set is as it was after it
+        m.extension.outputs[2] = 77
+        m.extension.requests = []
+        m.run('INDX_SETUP_DETECT')
+        check(m.extension.requests == [(2, 255), (2, 77)], "set before: %s"
+              % (m.extension.requests,))
+        m.extension.outputs[2] = 0
+        # A printer with neither
+        m.extension.nodes = []
+        m.extension.fan_top_rpm = 0
+        m.extension.rpm = 0.
+        m.run('INDX_SETUP_DETECT')
+        status = m.status()
+        check(status['sensor'] == "absent"
+              and status['filter_fan'] == "not found", "none: %s" % (status,))
+        # A board that does not answer; a fan that is in use already is
+        # not run
+        m.extension.nodes = None
+        m.printer.objects['fan_generic filtration_fan'] = object()
+        m.extension.requests = []
+        m.run('INDX_SETUP_DETECT')
+        status = m.status()
+        check(status['sensor'] == "unknown" and status['filter_fan'] == "on"
+              and not m.extension.requests, "in use: %s" % (status,))
+        # (printer.cfg says off and klippy runs it: a restart is due)
+        check(status['restart_needed'], "an edited file: %s" % (status,))
+        # The fan is switched off when reading the board fails
+        del m.printer.objects['fan_generic filtration_fan']
+        m.extension.requests = []
+        def broken(max_age):
+            raise CommandError("the bus")
+        m.extension.poll_status = broken
+        check(m.fails('INDX_SETUP_DETECT') == "the bus"
+              and m.extension.requests == [(2, 255), (2, 0)]
+              and not m.status()['running'], "a failure: %s"
+              % (m.extension.requests,))
+        m.printer.state = "printing"
+        check("printing" in m.fails('INDX_SETUP_DETECT'), "while printing")
+
+def test_part():
+    with tempfile.TemporaryDirectory() as tmp:
+        m = Machine(tmp)
+        said = m.run('INDX_SETUP_PART', PART="filtration", ENABLE=1)
+        backups = [n for n in os.listdir(m.config_dir)
+                   if n.startswith("printer-")]
+        check(setup.read_parts(m.text())['filtration'] == 'on'
+              and len(backups) == 1 and "RESTART" in said
+              and m.status()['restart_needed']
+              and m.status()['parts']['filtration'] == 'on',
+              "switched on: %s" % (said,))
+        with open(os.path.join(m.config_dir, backups[0])) as f:
+            check(f.read() == PRINTER_CFG, "the file that was there is kept")
+        check("#*# shaper_freq_x = 60.0" in m.text(),
+              "the saved calibrations stay")
+        # Once more: nothing to do, no second copy
+        said = m.run('INDX_SETUP_PART', PART="FILTRATION", ENABLE=1)
+        check("already" in said and len(
+            [n for n in os.listdir(m.config_dir)
+             if n.startswith("printer-")]) == 1, "twice: %s" % (said,))
+        m.run('INDX_SETUP_PART', PART="filtration", ENABLE=0)
+        check(m.text() == PRINTER_CFG, "and off again")
+        # The sensor only with its firmware file: klippy would not start
+        failed = m.fails('INDX_SETUP_PART', PART="tool_offset_sensor")
+        check(failed and "firmware file first" in failed
+              and m.text() == PRINTER_CFG, "no firmware: %s" % (failed,))
+        os.makedirs(os.path.dirname(m.firmware))
+        with open(m.firmware, "wb") as f:
+            f.write(b"firmware")
+        m.run('INDX_SETUP_PART', PART="tool_offset_sensor")
+        check(setup.read_parts(m.text())['tool_offset_sensor'] == 'on',
+              "with the file")
+        # What is refused
+        check("one of" in m.fails('INDX_SETUP_PART', PART="lights"),
+              "another part")
+        m.printer.pending = True
+        failed = m.fails('INDX_SETUP_PART', PART="gpio_board")
+        check(failed and "SAVE_CONFIG" in failed, "unsaved: %s" % (failed,))
+        m.printer.pending = False
+        m.printer.state = "paused"
+        check("printing" in m.fails('INDX_SETUP_PART', PART="gpio_board"),
+              "while printing")
+    with tempfile.TemporaryDirectory() as tmp:
+        m = Machine(tmp, "[include mainsail.cfg]\n[mcu]\nserial: x\n")
+        failed = m.fails('INDX_SETUP_PART', PART="filtration")
+        check(failed and "has no line" in failed
+              and m.status()['parts']['filtration'] == "no line"
+              and not m.status()['restart_needed'],
+              "a printer.cfg of another make: %s" % (failed,))
+
+# A .bbf as Prusa packs it: header, firmware, and a tar archive of
+# resources (TLV 9) with /puppies
+def make_bbf(path, puppies):
+    archive = io.BytesIO()
+    with tarfile.open(fileobj=archive, mode="w") as tar:
+        for name, data in puppies.items():
+            info = tarfile.TarInfo("res/puppies/" + name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    resources = archive.getvalue()
+    firmware = b"\x55" * 100
+    header = bytearray(64 + 512)
+    struct.pack_into("<I", header, 64 + 32, len(firmware))
+    with open(path, "wb") as f:
+        f.write(bytes(header) + firmware + bytes([1]) + struct.pack("<I", 3)
+                + b"abc" + bytes([9]) + struct.pack("<I", len(resources))
+                + resources)
+
+def fingerprint(salt, firmware):
+    return (salt, hashlib.sha256(salt[::-1] + firmware).digest())
+
+def test_firmware():
+    last = {"fw-indx_head.bin": b"head 9.1", "fw-xbuddy-extension.bin":
+            b"board 9.1", "fw-tool_offset_sensor.bin": b"sensor 9.1"}
+    older = {"fw-indx_head.bin": b"head 8.0", "fw-xbuddy-extension.bin":
+             b"board 8.0", "fw-tool_offset_sensor.bin": b"sensor 8.0"}
+    with tempfile.TemporaryDirectory() as tmp:
+        m = Machine(tmp)
+        said = m.run('INDX_SETUP_SENSOR_FIRMWARE')
+        check("no .bbf" in said and not os.path.exists(m.firmware)
+              and m.status()['prusa_files'] == [], "nothing uploaded: %s"
+              % (said,))
+        make_bbf(os.path.join(m.config_dir, "a_older.bbf"), older)
+        make_bbf(os.path.join(m.config_dir, "b_last.BBF"), last)
+        make_bbf(os.path.join(m.config_dir, "c_core_one.bbf"),
+                 {"fw-xbuddy-extension.bin": b"board 9.1"})
+        with open(os.path.join(m.config_dir, "d_broken.bbf"), "wb") as f:
+            f.write(b"not a firmware")
+        # Nothing to check against: no file is taken ...
+        said = m.run('INDX_SETUP_SENSOR_FIRMWARE')
+        check("can not be checked" in said and "Switch the printer off"
+              in said and not os.path.exists(m.firmware)
+              and len(m.status()['prusa_files']) == 4, "unchecked: %s"
+              % (said,))
+        # ... the one of the firmware that the head runs is
+        m.printer.objects['indx_head'].firmware_fingerprint = fingerprint(
+            b"\x01\x02\x03\x04", last["fw-indx_head.bin"])
+        said = m.run('INDX_SETUP_SENSOR_FIRMWARE')
+        with open(m.firmware, "rb") as f:
+            check(f.read() == b"sensor 9.1" and "b_last.BBF" in said
+                  and "ran last" in said
+                  and hashlib.sha256(b"sensor 9.1").hexdigest() in said
+                  and m.status()['sensor_firmware'] == "there",
+                  "the right one: %s" % (said,))
+        # Head and board must both be of it
+        os.remove(m.firmware)
+        m.extension.firmware_fingerprint = fingerprint(
+            b"\x09\x08\x07\x06", older["fw-xbuddy-extension.bin"])
+        said = m.run('INDX_SETUP_SENSOR_FIRMWARE')
+        check("another version" in said and not os.path.exists(m.firmware),
+              "head and board of two versions: %s" % (said,))
+        m.extension.firmware_fingerprint = fingerprint(
+            b"\x09\x08\x07\x06", last["fw-xbuddy-extension.bin"])
+        # A file that is named, and one of another printer
+        said = m.run('INDX_SETUP_SENSOR_FIRMWARE',
+                     FILE=os.path.join(m.config_dir, "a_older.bbf"))
+        check("another version" in said and not os.path.exists(m.firmware),
+              "the older one: %s" % (said,))
+        said = m.run('INDX_SETUP_SENSOR_FIRMWARE',
+                     FILE=os.path.join(m.config_dir, "c_core_one.bbf"))
+        check("not one for a Core One with INDX" in said, "no INDX: %s"
+              % (said,))
+        said = m.run('INDX_SETUP_SENSOR_FIRMWARE',
+                     FILE=os.path.join(m.config_dir, "d_broken.bbf"))
+        check("can not be read" in said, "no firmware: %s" % (said,))
+    with tempfile.TemporaryDirectory() as tmp:
+        m = Machine(tmp)
+        make_bbf(os.path.join(m.config_dir, "last.bbf"), last)
+        said = m.run('INDX_SETUP_SENSOR_FIRMWARE', UNCHECKED=1)
+        check("NOT checked" in said and os.path.exists(m.firmware),
+              "on the owner's word: %s" % (said,))
+
+def test_status():
+    with tempfile.TemporaryDirectory() as tmp:
+        m = Machine(tmp)
+        # Moonraker asks many times a second: no file is read for it
+        opened = []
+        real_open = setup.open if hasattr(setup, "open") else open
+        def counting_open(*args, **kwargs):
+            opened.append(args[0])
+            return real_open(*args, **kwargs)
+        setup.open = counting_open
+        try:
+            for _ in range(5):
+                m.status()
+        finally:
+            del setup.open
+        check(not opened, "the status reads files: %s" % (opened,))
+
+def main():
+    for name, func in sorted(globals().items()):
+        if name.startswith("test_"):
+            func()
+            print("ok   %s" % (name,))
+    print("PASSED")
+
+if __name__ == "__main__":
+    main()
