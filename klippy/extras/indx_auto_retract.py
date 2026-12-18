@@ -195,8 +195,10 @@ class IndxAutoRetract:
         if self.retracted[tool] and self.auto[tool]:
             self._deretract(tool, keep=self.by_gcode[tool])
     # ... and once the move is made (one that is refused moves nothing):
-    # the filament is followed
-    def note_move(self, delta_e):
+    # the filament is followed.  own: a move that the printer made by
+    # itself (the lock of a nozzle that is tightened, forth and back): it
+    # is not g-code's to undo.
+    def note_move(self, delta_e, own=False):
         tool = self.changer.tool
         if tool is None or not delta_e:
             return
@@ -211,11 +213,15 @@ class IndxAutoRetract:
             if peak >= KNOWN_AFTER:
                 self._set(tool, peak - net, False, save=False)
         elif delta_e < 0.:
+            by_gcode = self.by_gcode[tool]
+            if not own:
+                by_gcode -= delta_e
             self._set(tool, dist - delta_e, self.auto[tool], save=False,
-                      by_gcode=self.by_gcode[tool] - delta_e)
+                      by_gcode=by_gcode)
         elif dist:
-            self._set(tool, max(0., dist - delta_e), self.auto[tool],
-                      save=False)
+            dist = max(0., dist - delta_e)
+            self._set(tool, dist, self.auto[tool], save=False,
+                      by_gcode=min(self.by_gcode[tool], dist))
     def _max_speed(self):
         return self.changer.extruder.max_e_velocity
     # A move of the motor alone.  The lock of a nozzle that was just

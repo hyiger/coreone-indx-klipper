@@ -298,9 +298,10 @@ class IndxToolchanger:
     def prepare_e_move(self, delta_e):
         if self.auto_retract is not None and delta_e:
             self.auto_retract.prepare_move(delta_e)
-    def note_e_move(self, delta_e):
+    # (own: not one of g-code, but what the printer does by itself)
+    def note_e_move(self, delta_e, own=False):
         if self.auto_retract is not None and delta_e:
-            self.auto_retract.note_move(delta_e)
+            self.auto_retract.note_move(delta_e, own)
     def move(self, newpos, speed):
         delta_e = newpos[3] - self.toolhead.get_position()[3]
         self.prepare_e_move(delta_e)
@@ -332,8 +333,8 @@ class IndxToolchanger:
         self._lock_move(dist, self.lock_speed)
         self._lock_move(-dist, self.lock_speed)
         # (filament went forth and back with that)
-        self.note_e_move(dist)
-        self.note_e_move(-dist)
+        self.note_e_move(dist, own=True)
+        self.note_e_move(-dist, own=True)
         return 0.
 
     # Stored state
@@ -1038,7 +1039,7 @@ class IndxToolchanger:
             self._set_currents(currents)
         # (filament went forth with that; what the printer has pulled
         # back stays its own to push forth)
-        self.note_e_move(dist)
+        self.note_e_move(dist, own=True)
         return True
     cmd_INDX_SET_TOOL_help = "Tell which tool is in the INDX head"
     def cmd_INDX_SET_TOOL(self, gcmd):

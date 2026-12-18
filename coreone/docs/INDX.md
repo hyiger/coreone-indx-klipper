@@ -2138,7 +2138,9 @@ that made it: what a print leaves pulled back is the printer's to push forth in 
 (a new file on the virtual SD card, or a restart of Klipper). What g-code pulls back on top of
 a retraction of the printer (`by_gcode`) stays the g-code's as well: a print that is paused
 before its first extrusion after a purge has the 1 mm of the pause pushed forth by the resume,
-and the printer pushes only its own 8 mm before that. A tool is "not known" until it
+and the printer pushes only its own 8 mm before that. (The lock of a nozzle that is tightened
+ahead of a first retraction moves the filament forth and back too; that is the printer's own
+move and counts for neither.) A tool is "not known" until it
 is told, or until its filament has got 25 mm further forth than it was (retractions and their
 ways back do not add up to that). A move that is refused - below the lowest temperature for
 extruding, for one - counts for nothing.

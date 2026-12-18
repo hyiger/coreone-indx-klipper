@@ -10,6 +10,7 @@ TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
 sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
 from extras import indx_auto_retract as ar
+from extras import indx_toolchanger
 
 def check(cond, what):
     if not cond:
@@ -158,6 +159,60 @@ def test_pause_after_a_purge():
     check(state(obj) == (8.5, True, 0.), "a long retraction of a print: %s"
           % (state(obj),))
 
+# The lock of a nozzle that was just picked is tightened before the first
+# retraction: forth and back by the printer itself.  That is not a
+# retraction of g-code, and the pause of 1mm stays one of 1mm.
+class FakeLockToolhead:
+    def get_position(self):
+        return [0., 0., 0., 10.]
+
+def test_lock():
+    # What the tool changer tells of it
+    notes = []
+    class Notes:
+        def note_move(self, delta_e, own=False):
+            notes.append((delta_e, own))
+    changer = object.__new__(indx_toolchanger.IndxToolchanger)
+    changer.auto_retract = Notes()
+    changer.toolhead = FakeLockToolhead()
+    changer.finish_lock = 1.2
+    changer.lock_speed = 5.
+    changer._enable_lock_motor = lambda: None
+    changer._lock_move = lambda dist, speed: None
+    check(changer._track_extrusion(9.) == 0.
+          and notes == [(1.2, True), (-1.2, True)] and not changer.finish_lock,
+          "the tool changer tells of the lock: %s" % (notes,))
+    changer.note_e_move(-1.)
+    check(notes[-1] == (-1., False), "and of g-code: %s" % (notes[-1],))
+    # ... and what becomes of it
+    obj = make()
+    obj._set(0, 8., True)
+    obj.note_move(1.2, own=True)
+    check(state(obj) == (6.8, True, 0.), "the lock, forth: %s" % (state(obj),))
+    obj.note_move(-1.2, own=True)
+    check(state(obj) == (8., True, 0.), "the lock, back: %s" % (state(obj),))
+    check(gcode_move(obj, -1.) == 0. and state(obj) == (9., True, 1.),
+          "the pause after it: %s" % (state(obj),))
+    check(gcode_move(obj, 1.) == 8. and state(obj) == (0., False, 0.),
+          "the resume after it: %s" % (state(obj),))
+    # A lock that is tightened after the pause pulled back: the 1mm of the
+    # pause stays the pause's
+    obj._set(0, 8., True)
+    gcode_move(obj, -1.)
+    obj.note_move(1.2, own=True)
+    check(state(obj) == (7.8, True, 1.), "the lock after a pause: %s"
+          % (state(obj),))
+    obj.note_move(-1.2, own=True)
+    check(state(obj) == (9., True, 1.) and gcode_move(obj, 1.) == 8.
+          and state(obj) == (0., False, 0.),
+          "the resume after the lock: %s" % (state(obj),))
+    # ... and no more is g-code's than is pulled back
+    obj._set(0, 8., True)
+    gcode_move(obj, -1.)
+    obj.note_move(8.5, own=True)
+    check(state(obj) == (0.5, True, 0.5), "little is left: %s"
+          % (state(obj),))
+
 def test_bin_rams():
     # In the bin already (the purge of the cleaner, PURGE_FILAMENT)
     cleaner = FakeCleaner(inside=True)
@@ -189,6 +244,8 @@ def test_bin_rams():
 if __name__ == "__main__":
     test_pause_after_a_purge()
     print("ok   a pause before the first extrusion after a purge")
+    test_lock()
+    print("ok   a lock that is tightened is not a retraction of g-code")
     test_bin_rams()
     print("ok   the rams that end in the waste bin")
     print("PASSED")
