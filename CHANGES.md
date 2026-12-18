@@ -1978,6 +1978,19 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   something else turns the heater off. And `INDX_CLEAN_NOZZLE FOR_PROBING=1` left the nozzle at 170 °C when
   it failed while it cooled down or on its way out of the cleaner (`indx_nozzle_cleaner.py`). Found by a
   review; `abort_wait_test.py`, `tool_commands_test.py`. — 2026-12-17
+- **The questions of macros come up faster on the printer's own screen (host, no reflash).** Three
+  things made a prompt slow on the ILI9488: it was only noticed at the next turn of the screen, up
+  to half a second later; while a command ran it was drawn with the small budget that protects the
+  load cell during a probe (6 cells, 20 kB) and not with that of a menu (16 cells, 55 kB); and a
+  budget followed the one before after a fixed 50 ms, however long it took on the wire. Now a
+  prompt that comes or goes asks for a redraw at once (`PromptManager(changed=...)`), it gets the
+  budget of a menu (`ILI9488._prompt_showing`; during a probe it stays the small one), and the
+  next budget goes out when the last one has left for the panel (`GraphicUI._drain_delay`, 10 to
+  50 ms, counted with half of `spi_speed`, which is the least that the board makes of it). By the
+  model of `screen_ui_test.py` a whole prompt takes about 0.4 s instead of about 1.1 s plus the
+  wait for the turn. **Not looked at on a screen yet.** Not changed: `spi_speed`. The board makes
+  10.5 MHz of the default of 20 MHz, where Prusa's firmware drives the same panel at 42 MHz
+  (`spi_speed: 42000000` in `[display]`; untried here). — 2026-12-18
 - **Three small things of the filament handling (host and macros, no reflash).**
   **A print that starts later keeps its tools:** `PRINT_AFTER` notes the tool mapping and the spool
   joins as they are when it is sent (new `INDX_TOOL_MAPPING KEEP=1` of `[indx_tool_mapping]`) and

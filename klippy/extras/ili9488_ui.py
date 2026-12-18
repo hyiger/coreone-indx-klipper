@@ -51,7 +51,10 @@ TOOL_STATUS_ROWS = [('tiles', 50, 98), ('strip', 154, 40),
 # nozzle, its filament
 NOZZLE_STATUS_ROWS = [('tiles', 48, 95), ('strip', 147, 60),
                       ('panel', 211, 62), ('buttons', 277, 37)]
-DRAIN_TIME = 0.050   # seconds between queue drains while a budget applies
+# Seconds between queue drains while a budget applies: until what the last
+# one sent is on the wire, and no less and no more than these
+DRAIN_TIME = 0.050
+DRAIN_MIN_TIME = 0.010
 ERROR_SHOW_TIME = 30.     # seconds an error stays on the status screen
 MENU_ERROR_TIME = 8.      # seconds an error replaces the menu title
 # The prompt of a macro: the rows of buttons, and what is left to its text
@@ -274,8 +277,8 @@ class GraphicUI:
         gcode = self.printer.lookup_object('gcode')
         gcode.register_output_handler(self._handle_response)
         # The prompts of macros, which take the knob while they are there
-        self.prompts = ili9488_prompt.PromptManager(self.printer,
-                                                    self._wake)
+        self.prompts = ili9488_prompt.PromptManager(
+            self.printer, self._wake, self._prompt_changed)
         self.printer.register_event_handler("klippy:ready",
                                             self._handle_ready)
         self.width, self.height = lcd.width, lcd.height
@@ -301,6 +304,13 @@ class GraphicUI:
             woken=getattr(self.lcd, '_woken_at', None) == eventtime)
     def _wake(self, eventtime):
         self.lcd._note_activity(eventtime)
+    # A prompt has come or gone: the screen is drawn now, and not at its
+    # next turn, which can be half a second away.  (Not before the panel
+    # is set up: the display does that when Klipper is ready.)
+    def _prompt_changed(self):
+        display = self._lookup('display')
+        if display is not None and getattr(self.lcd, '_init_pt', 1.):
+            display.request_redraw()
     def invalidate(self):
         # Repaint everything on the next flush
         self.shown = {}
@@ -770,21 +780,33 @@ class GraphicUI:
                 self.shown[key] = sig
                 self.pending[key] = build()
         self.budget = budget
-        self._drain(budget)
+        spent = self._drain(budget)
         if self.pending and budget is not None:
             # Keep drawing between display updates, a budget at a time
             if self.drain_timer is None:
                 self.drain_timer = self.reactor.register_timer(
                     self._drain_event)
             self.reactor.update_timer(self.drain_timer,
-                                      eventtime + DRAIN_TIME)
+                                      eventtime + self._drain_delay(spent))
     def _drain_event(self, eventtime):
         if self.lcd._probing or not self.pending:
             return self.reactor.NEVER
-        self._drain(self.budget)
+        spent = self._drain(self.budget)
         if not self.pending:
             return self.reactor.NEVER
-        return eventtime + DRAIN_TIME
+        return eventtime + self._drain_delay(spent)
+    # The next budget goes out when the last one has left for the panel:
+    # the ring of the micro-controller is empty again then, and more would
+    # only wait in it.  The clock of the panel is the speed that is asked
+    # for or the next one below that the board can make, which is more
+    # than half of it: half is what this counts with.
+    def _drain_delay(self, spent):
+        speed = getattr(self.lcd, 'spi_speed', 0)
+        if not speed:
+            return DRAIN_TIME
+        on_the_wire = spent * 8. / (.5 * speed)
+        return min(DRAIN_TIME, max(DRAIN_MIN_TIME, 1.25 * on_the_wire))
+    # Returns the bytes that it sent to the panel
     def _drain(self, budget):
         spent = 0
         while self.pending:
@@ -792,8 +814,9 @@ class GraphicUI:
             while ops:
                 cost, (fn, args) = ops[0]
                 if budget is not None and spent and spent + cost > budget:
-                    return
+                    return spent
                 fn(*args)
                 spent += cost
                 ops.pop(0)
             del self.pending[key]
+        return spent
