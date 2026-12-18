@@ -181,13 +181,20 @@ class Tests(run_print_test.Tests):
               % (purged, back, self.changer()['tool'], sim.target,
                  machine.spilled))
         self.check_clean()
-        # (25mm are 8.6 of what the count of the waste bin goes by)
+        # (25mm are 8.6 of what the count of the waste bin goes by, and
+        # the ram of the printer's retraction after the purge is 2.8)
         count = lambda: api.query("save_variables")['variables'].get(
             'wastebin_fill', 0.)
-        wait_for(lambda: abs(count() - 30. / 25. * 8.6) < 0.11, 10.,
-                 "the purge to be counted (%s)" % (count(),))
+        purge = 30. / 25. * 8.6 + 2.8
+        wait_for(lambda: abs(count() - purge) < 0.11, 10.,
+                 "the purge and its ram to be counted (%s)" % (count(),))
         # All tools that have filament are unloaded
         api.gcode_ok("UNLOAD_ALL", 900.)
+        # (the ram of an unload pushes 19mm into the bin)
+        rams = len(tools) * 19. / 25. * 8.6
+        wait_for(lambda: abs(count() - purge - rams) < 0.11 * len(tools),
+                 10., "the rams of %d unloads to be counted (%s, %s before)"
+                 % (len(tools), count(), purge))
         head = api.query("gcode_move")['gcode_position'][:2]
         check(not any(self.loaded()) and self.changer()['tool'] == -1
               and all([machine.get_filament(t).retracted > 50. for t in tools])

@@ -1447,6 +1447,11 @@ only waits for the temperature.
 - `INDX_SPOOL_JOIN` — the filament of the tool in the head ran out: go on with the tool that is
   joined to it. If there is none, `no_join_gcode` runs (a `PAUSE`, for example); without one it
   is an error.
+- `INDX_TOOL_MAPPING KEEP=1` notes the mapping and the joins as they are, `RESTORE=1` puts back
+  what was noted, once. For a print that starts later (`PRINT_AFTER` of
+  [coreone/macros](../macros/README.md)): it prints with the tools that were chosen for it,
+  whatever somebody mapped while it waited. `printer.indx_tool_mapping.kept` says whether
+  something is noted.
 
 `printer.indx_tool_mapping` has `enabled`, `gcode_to_tool` (-1: none), `joins` and `join_count`.
 
@@ -2057,9 +2062,10 @@ line of the wall stop at 80 g, the moves along the lanes do not.
   here `CALIBRATE_PRINTER` asks).
 - The fill level of the waste bin is counted by a macro (`WASTEBIN` of
   [coreone/macros](../macros/README.md)), with the numbers of the firmware for the standard and
-  for the extended bin. Not taken over: the pause of a print when the bin is full (a prompt says
-  so), the check before a print whether it will fit, and the filament that the automatic
-  retraction rams out over the bin (2.8 pellets each time), which is not counted.
+  for the extended bin. What the automatic retraction rams out with the nozzle in the bin is
+  counted as there (2.8 pellets each time; `printer.indx_auto_retract.bin_rams`), and the ram
+  of an unload by its 19 mm. Not taken over: the pause of a print when the bin is full (a
+  prompt says so), and the check before a print whether it will fit.
 - The automatic retraction after a purge (the firmware's `M1705`) is
   [`[indx_auto_retract]`](#automatic-retraction)'s: without that section `purge_clean` leaves
   the filament where the purge ended.
@@ -2119,7 +2125,8 @@ it forth again before the next extrusion. `[indx_auto_retract]` is that.
 - `SET_INDX_RETRACTED TOOL=<n> DISTANCE=<mm> [AUTO=0]`, or `UNKNOWN=1` — tell it, after filament
   was loaded or moved by hand.
 - `INDX_AUTO_RETRACT_STATUS` — what is known of each tool. `printer.indx_auto_retract` has
-  `retracted` (mm, or null) and `auto` for the eight tools.
+  `retracted` (mm, or null), `auto` and `by_gcode` (mm) for the eight tools, and `bin_rams`:
+  how often the sequence ran with the nozzle in the waste bin since Klipper started.
 
 What is known of a tool is how far its filament is back from the tip of the nozzle, and whether
 the printer is to push that forth: every move of the extruder that g-code makes is followed
@@ -2128,7 +2135,10 @@ before the next extrusion, at 15 mm/s, without the g-code noticing. A retraction
 is the g-code's to undo — the tool change of the slicer profile pulls 8 mm back on the way to
 the dock (`G27 ... R8`) and pushes them forth when the tool is back — but only within the print
 that made it: what a print leaves pulled back is the printer's to push forth in the next one
-(a new file on the virtual SD card, or a restart of Klipper). A tool is "not known" until it
+(a new file on the virtual SD card, or a restart of Klipper). What g-code pulls back on top of
+a retraction of the printer (`by_gcode`) stays the g-code's as well: a print that is paused
+before its first extrusion after a purge has the 1 mm of the pause pushed forth by the resume,
+and the printer pushes only its own 8 mm before that. A tool is "not known" until it
 is told, or until its filament has got 25 mm further forth than it was (retractions and their
 ways back do not add up to that). A move that is refused - below the lowest temperature for
 extruding, for one - counts for nothing.

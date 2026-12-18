@@ -116,6 +116,7 @@ echo "=== checker model unit test"
 
 echo "=== auto retract heat wait unit test"
 "$PYTHON" "$TEST_DIR/auto_retract_heat_test.py"
+"$PYTHON" "$TEST_DIR/auto_retract_gcode_test.py"
 "$PYTHON" "$TEST_DIR/sd_error_cancel_test.py"
 
 echo "=== release files privacy check unit test"
