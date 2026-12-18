@@ -1959,6 +1959,16 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   wipes PLA), the fan stays on until the nozzle is at the temperature for probing, and a short wipe
   (`quick_clean`) follows there. `tool_commands_test.py`, `run_toolchanger_test.py`.
   ⚠ SIMULATED ONLY. — 2026-12-17
+- **Setup without an editor: the parts that not every printer has (host-side and configuration, no
+  reflash).** New `klippy/extras/indx_setup.py`, with `[indx_setup]` in `coreone/config/machine.cfg`:
+  `INDX_SETUP_DETECT` looks for the tool offset sensor among the devices of the extension board and for the
+  fan of the advanced filtration by running the third fan output for some seconds; `INDX_SETUP_PART`
+  switches the line of a part in `printer.cfg` on or off and keeps the file that was there;
+  `INDX_SETUP_SENSOR_FIRMWARE` takes the firmware file of the sensor out of an uploaded `.bbf` of Prusa's
+  firmware, and only out of the one that the head and the extension board run (`indx_head` and
+  `stock_extension` keep the fingerprint that they have logged so far). `SETUP_PRINTER` asks for it between
+  the self-test and the calibration and goes on after the restart (`setup_resume`). `setup_parts_test.py`,
+  `setup_macros_test.py`, `test_setup` of `run_macro_calibration_test.py`. ⚠ SIMULATED ONLY. — 2026-12-17
 - **A soft abort ends every wait for a temperature, and a cleaning that fails at its end turns the nozzle
   off (host-side, no reflash).** The waits that modules of the port make themselves did not look at
   `soft_cancel`: `M109 R` and `C`, `M191`, the nozzle cleaner, the tool offset calibration, the auto

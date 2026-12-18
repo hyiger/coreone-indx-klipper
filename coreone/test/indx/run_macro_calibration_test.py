@@ -61,7 +61,7 @@ def build_config(cfg):
     old = run_filament_sensor_test.OLD_FILAMENTS
     check(cfg.count(old) == 1, "sim_toolchanger.cfg changed")
     cfg = cfg.replace(old, run_filament_sensor_test.NEW_FILAMENTS)
-    return cfg + SHAPER + "\n[indx_selftest]\n\n" + sections(
+    return cfg + SHAPER + "\n[indx_selftest]\n\n[indx_setup]\n\n" + sections(
         os.path.join(MACRO_DIR, "calibration.cfg")) + "\n" + sections(
         os.path.join(MACRO_DIR, "wastebin.cfg")) + "\n" + sections(
         os.path.join(MACRO_DIR, "selftest.cfg")) + "\n" + sections(
@@ -247,6 +247,19 @@ class Tests(screen.Tests):
         self.asks("Set up this printer", "Start", "Not now")
         self.press_ok("Start", 120.)
         self.asks("Self-test: nothing found", "Go on", "Again", "Close")
+        # The parts that not every printer has.  This printer.cfg is not
+        # the one of coreone/config: it has no line to switch on, so no
+        # restart is asked for
+        self.press_ok("Go on", 60.)
+        title, text, buttons = self.asks("Parts of this printer", "Go on",
+                                         "Close")
+        setup = api.query("indx_setup")
+        check(setup['detected'] and setup['sensor'] in ("absent", "ready")
+              and setup['filter_fan'] in ("found", "not found")
+              and setup['parts']['filtration'] == "no line"
+              and not setup['restart_needed']
+              and "Tool offset sensor" in text and "Fan of the filter"
+              in text, "the parts: %s, %s" % (setup, text))
         self.press_ok("Go on")
         self.asks("Calibrate the printer", "Start", "One step only", "Close")
         self.press_ok("Close")
