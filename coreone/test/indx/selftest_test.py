@@ -1,0 +1,479 @@
+#!/usr/bin/env python3
+# The self-test of the printer (klippy/extras/indx_selftest.py): each of
+# its checks against a printer that is made up here, sound and with one
+# thing wrong at a time
+#
+# This file may be distributed under the terms of the GNU GPLv3 license.
+import os, sys
+
+TEST_DIR = os.path.dirname(os.path.abspath(__file__))
+REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
+sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
+from extras import indx_selftest as st
+
+def check(cond, what):
+    if not cond:
+        raise SystemExit("FAIL %s" % (what,))
+
+class CommandError(Exception):
+    pass
+
+class FakeReactor:
+    def __init__(self):
+        self.now = 0.
+        self.steps = []
+    def monotonic(self):
+        return self.now
+    def pause(self, waketime):
+        # (in pieces: samples come some at a time)
+        left = max(waketime - self.now, 0.05)
+        while left > 1e-9:
+            dt = min(left, 0.25)
+            left -= dt
+            self.now += dt
+            for step in self.steps:
+                step(dt)
+        return self.now
+
+# A fan with a tachometer: it comes up to its speed in two seconds
+class FakeFan:
+    def __init__(self, top_rpm, tachometers=1):
+        self.speed = 0.
+        self.top_rpm, self.rpm = top_rpm, [0.] * tachometers
+        self.stuck = [False] * tachometers
+        self.requests = []
+        self.fan = self
+    def set_speed_from_command(self, value):
+        self.speed = value
+        self.requests.append(value)
+    def step(self, dt):
+        for i in range(len(self.rpm)):
+            if self.rpm[i] is None:
+                # (no tachometer)
+                continue
+            goal = 0. if self.stuck[i] else self.speed * self.top_rpm
+            change = self.top_rpm * dt / 2.
+            self.rpm[i] += max(-change, min(change, goal - self.rpm[i]))
+    def get_status(self, eventtime):
+        return {'speed': self.speed, 'rpm': self.rpm[0]}
+
+class FakeMcu:
+    def __init__(self):
+        self.fileoutput = False
+    def is_fileoutput(self):
+        return self.fileoutput
+
+class FakeHead:
+    def __init__(self, machine):
+        self.machine = machine
+        self.mcu = FakeMcu()
+        self.state = "ready"
+        self.latched_faults = []
+        self.voltage = 23.
+        self.timeouts, self.reports = 1, 190000
+        self.selftest_mode = False
+        self.modes = []
+        self.heatbreak_stalled = False
+        class Heater:
+            max_temp = 300.
+        self.heater = Heater()
+        self.temps = {'nozzle_temp': 24., 'board_temp': 27.}
+    @property
+    def status(self):
+        fan = self.machine.fans['fan']
+        hb = 0 if (self.heatbreak_stalled or not self.selftest_mode) else 7000
+        return {'print_fan_rpm': fan.rpm[0], 'heatbreak_fan_rpm': hb,
+                'heatbreak_fan_speed': 1. if self.selftest_mode else 0.,
+                'heatbreak_fan_ok': not self.heatbreak_stalled,
+                'voltage': self.voltage}
+    def set_selftest_mode(self, enable):
+        self.selftest_mode = enable
+        self.modes.append(enable)
+    def get_status(self, eventtime):
+        res = {'state': self.state, 'latched_faults': self.latched_faults,
+               'voltage': self.voltage, 'bus_timeouts': self.timeouts,
+               'status_reports': self.reports}
+        res.update(self.temps)
+        return res
+
+class FakeObject:
+    def __init__(self, **status):
+        self.status = status
+    def get_status(self, eventtime):
+        return dict(self.status)
+
+class FakeBed(FakeObject):
+    class Heater:
+        max_temp = 120.
+    heater = Heater()
+
+# A load cell: it hands its samples to who listens, as time goes by.  What
+# it tells of its force is an average, as of the real one.
+class FakeLoadCell(FakeObject):
+    def __init__(self, machine):
+        FakeObject.__init__(self, is_calibrated=True, errors=0, overflows=0,
+                            sample_rate=366., measured_sample_rate=366.2,
+                            force_g=-1100.)
+        self.noise, self.rate, self.count = 20., 366., 0
+        self.time, self.stop_at = 0., None
+        self.spike_at = None
+        self.losing = False
+        self.clients = []
+        self.owed = 0.
+        self._load_cell = self
+    def add_client(self, callback):
+        self.clients.append(callback)
+    def step(self, dt):
+        rate = self.rate
+        if self.stop_at is not None and self.time >= self.stop_at:
+            rate = 0.
+        self.owed += rate * dt
+        rows = []
+        while self.owed >= 1.:
+            self.owed -= 1.
+            self.count += 1
+            self.time += 1. / rate
+            force = -1100. + self.noise * (self.count % 2)
+            if self.count == self.spike_at:
+                force += 2000.
+            rows.append((self.time, force, 0, 0))
+        if self.losing:
+            self.status['errors'] += 1
+        if rows:
+            self.clients = [c for c in self.clients if c({'data': rows})]
+
+class FakePrinter:
+    command_error = CommandError
+    def __init__(self, reactor):
+        self.reactor, self.objects, self.shutdown = reactor, {}, False
+    def get_reactor(self):
+        return self.reactor
+    def lookup_object(self, name, default=CommandError):
+        if name in self.objects:
+            return self.objects[name]
+        if default is CommandError:
+            raise CommandError("no %s" % (name,))
+        return default
+    def load_object(self, config, name):
+        return self.objects[name]
+    def is_shutdown(self):
+        return self.shutdown
+
+class FakeConfig:
+    def __init__(self, printer, **values):
+        self.printer, self.values = printer, values
+    def get_printer(self):
+        return self.printer
+    def get_name(self):
+        return "indx_selftest"
+    def getfloat(self, name, default=None, **limits):
+        return float(self.values.get(name, default))
+
+class FakeGcode:
+    def __init__(self):
+        self.commands = {}
+    def register_command(self, name, func, desc=None):
+        self.commands[name] = func
+
+class FakeGcmd:
+    error = CommandError
+    def __init__(self, **params):
+        self.params, self.lines = params, []
+    def get(self, name, default=None):
+        return self.params.get(name, default)
+    def respond_info(self, msg):
+        self.lines.append(msg)
+
+# A printer as the first one: all fans, the advanced filtration, the tool
+# offset sensor
+class Machine:
+    def __init__(self, **config):
+        self.reactor = FakeReactor()
+        self.printer = printer = FakePrinter(self.reactor)
+        self.fans = {'fan': FakeFan(5900.),
+                     'fan_generic chamber_fans': FakeFan(8500., 2),
+                     'fan_generic filtration_fan': FakeFan(3400.),
+                     'fan_generic dock_fan': FakeFan(5800.)}
+        self.reactor.steps = [fan.step for fan in self.fans.values()]
+        self.load_cell = FakeLoadCell(self)
+        self.reactor.steps.append(self.load_cell.step)
+        self.head = FakeHead(self)
+        self.extension = FakeObject(state="ready", head_power=True,
+                                    fan_power_fault=False)
+        extension_status = self.extension.get_status
+        def get_status(eventtime):
+            res = extension_status(eventtime)
+            res['fan_rpm'] = (self.fans['fan_generic chamber_fans'].rpm
+                              + self.fans['fan_generic filtration_fan'].rpm)
+            return res
+        self.extension.get_status = get_status
+        self.print_stats = FakeObject(state="standby")
+        self.sensors = FakeObject(
+            state="ok", sensors=["has_filament", "no_filament"] * 4,
+            filament_detected=[True, False] * 4)
+        printer.objects.update(self.fans)
+        printer.objects.update({
+            'gcode': FakeGcode(), 'indx_head': self.head,
+            'stock_extension': self.extension,
+            'stock_tool_offset_sensor': FakeObject(state="ready"),
+            'heater_bed': FakeBed(temperature=23.),
+            'temperature_sensor chamber': FakeObject(temperature=24.),
+            'load_cell_probe': self.load_cell,
+            'indx_filament_sensors': self.sensors,
+            'print_stats': self.print_stats})
+        self.obj = st.IndxSelftest(FakeConfig(printer, **config))
+    def run(self, **params):
+        gcmd = FakeGcmd(**params)
+        self.printer.objects['gcode'].commands['INDX_SELFTEST'](gcmd)
+        return self.obj.get_status(0.), gcmd.lines
+
+def one(name, change=None, **config):
+    m = Machine(**config)
+    if change is not None:
+        change(m)
+    status, lines = m.run(CHECKS=name)
+    return m, status['results'][name], status['messages'][name]
+
+def test_sound():
+    m = Machine()
+    status, lines = m.run()
+    check(status['results'] == {name: "passed" for name in st.CHECKS}
+          and status['failed'] == [] and not status['running']
+          and lines[-1] == "Self-test: nothing found"
+          and len(lines) == len(st.CHECKS) + 1,
+          "a sound printer: %s\n%s" % (status, lines))
+    msgs = status['messages']
+    check("23.0 V" in msgs['boards'] and "extension board" in msgs['boards']
+          and "tool offset sensor" in msgs['boards'], msgs['boards'])
+    check("nozzle 24C" in msgs['temperatures']
+          and "bed 23C" in msgs['temperatures']
+          and "chamber 24C" in msgs['temperatures'], msgs['temperatures'])
+    check("366 samples" in msgs['load_cell'], msgs['load_cell'])
+    check(msgs['filament_sensors'] == "filament in tool 0, 2, 4, 6",
+          msgs['filament_sensors'])
+    check("print fan 5900 rpm" in msgs['fans']
+          and "chamber fans 8500/8500 rpm" in msgs['fans']
+          and "filter fan 3400 rpm" in msgs['fans']
+          and "dock fan 5800 rpm" in msgs['fans']
+          and "heat break fan 7000 rpm" in msgs['fans'], msgs['fans'])
+    # Every fan was run and is what it was before, and the head is out of
+    # its test mode
+    for name, fan in m.fans.items():
+        check(fan.requests == [1., 0.] and fan.speed == 0.,
+              "%s was set to %s" % (name, fan.requests))
+    check(m.head.modes == [True, False], "the head: %s" % (m.head.modes,))
+    # No text has what would end the g-code command that shows it
+    for msg in list(msgs.values()) + lines:
+        check(';' not in msg and '"' not in msg, "the text '%s'" % (msg,))
+
+def test_boards():
+    for what, change, text in (
+            ("a head that starts", lambda m: setattr(m.head, 'state',
+                                                     "startup"), "not ready"),
+            ("a fault", lambda m: setattr(m.head, 'latched_faults',
+                                          ["heater overcurrent"]),
+             "heater overcurrent"),
+            ("19 V", lambda m: setattr(m.head, 'voltage', 19.), "19.0 V"),
+            ("28 V", lambda m: setattr(m.head, 'voltage', 28.), "28.0 V"),
+            ("a bus that loses", lambda m: setattr(m.head, 'timeouts', 900),
+             "900 of 190000"),
+            ("no extension board", lambda m: m.extension.status.update(
+                state="startup"), "extension board is not ready"),
+            ("a head without power", lambda m: m.extension.status.update(
+                head_power=False), "does not power"),
+            ("the power of the fans", lambda m: m.extension.status.update(
+                fan_power_fault=True), "power of its fans"),
+            ("no tool offset sensor", lambda m: m.printer.objects[
+                'stock_tool_offset_sensor'].status.update(state="absent"),
+             "tool offset sensor is not ready (absent)")):
+        m, result, msg = one("boards", change)
+        check(result == "failed" and text in msg and ';' not in msg,
+              "%s: %s, %s" % (what, result, msg))
+    # A printer that has neither of the two boards behind the head
+    def bare(m):
+        del m.printer.objects['stock_extension']
+        del m.printer.objects['stock_tool_offset_sensor']
+    m, result, msg = one("boards", bare)
+    check(result == "passed" and msg == "the head at 23.0 V",
+          "the head alone: %s, %s" % (result, msg))
+    # Some timeouts since the start are nothing
+    m, result, msg = one("boards", lambda m: setattr(m.head, 'timeouts', 5))
+    check(result == "passed", "5 timeouts: %s, %s" % (result, msg))
+
+def test_temperatures():
+    for what, change, text in (
+            ("no bed reading", lambda m: m.printer.objects[
+                'heater_bed'].status.update(temperature=None),
+             "bed has no reading"),
+            ("a bed at -40", lambda m: m.printer.objects[
+                'heater_bed'].status.update(temperature=-40.),
+             "bed reads -40C"),
+            ("a bed at 300", lambda m: m.printer.objects[
+                'heater_bed'].status.update(temperature=300.),
+             "bed reads 300C"),
+            ("a nozzle at 2", lambda m: m.head.temps.update(nozzle_temp=2.),
+             "nozzle reads 2C"),
+            ("a chamber at 95", lambda m: m.printer.objects[
+                'temperature_sensor chamber'].status.update(temperature=95.),
+             "chamber reads 95C")):
+        m, result, msg = one("temperatures", change)
+        check(result == "failed" and text in msg, "%s: %s, %s"
+              % (what, result, msg))
+    # A bed and a nozzle that are still warm from a print are fine
+    def warm(m):
+        m.printer.objects['heater_bed'].status.update(temperature=58.)
+        m.head.temps.update(nozzle_temp=140.)
+    m, result, msg = one("temperatures", warm)
+    check(result == "passed" and "bed 58C" in msg, "warm: %s, %s"
+          % (result, msg))
+
+def test_load_cell():
+    for what, change, text in (
+            ("a loud one", lambda m: setattr(m.load_cell, 'noise', 400.),
+             "moves by 400 g"),
+            ("a slow one", lambda m: setattr(m.load_cell, 'rate', 250.),
+             "250 samples a second"),
+            # (in the average that the load cell tells, a spike is gone)
+            ("one spike", lambda m: setattr(m.load_cell, 'spike_at', 500),
+             "moves by 20"),
+            # (what it told last is still there, and its rate too)
+            ("a stream that has stopped", lambda m: setattr(
+                m.load_cell, 'rate', 0.), "samples for 0.0 of 3 seconds"),
+            ("a stream that stops", lambda m: setattr(
+                m.load_cell, 'stop_at', 1.), "samples for 1.0 of 3 seconds"),
+            ("not calibrated", lambda m: m.load_cell.status.update(
+                is_calibrated=False), "not calibrated"),
+            ("lost samples", lambda m: setattr(m.load_cell, 'losing', True),
+             "lost samples")):
+        m, result, msg = one("load_cell", change)
+        check(result == "failed" and text in msg, "%s: %s, %s"
+              % (what, result, msg))
+    m, result, msg = one("load_cell")
+    check(result == "passed" and 2.9 <= m.reactor.now <= 3.6
+          and "366 samples a second, quiet within 20 g" in msg,
+          "listened for %.1fs: %s" % (m.reactor.now, msg))
+    # ... and nobody listens any more once it is over
+    m.reactor.pause(m.reactor.now + 1.)
+    check(not m.load_cell.clients, "still listening")
+    m, result, msg = one("load_cell", lambda m: m.printer.objects.pop(
+        'load_cell_probe'))
+    check(result == "skipped", "no load cell: %s, %s" % (result, msg))
+
+def test_filament_sensors():
+    m, result, msg = one("filament_sensors", lambda m: m.sensors.status.update(
+        state="extension board not ready"))
+    check(result == "failed" and "extension board not ready" in msg,
+          "%s, %s" % (result, msg))
+    m, result, msg = one("filament_sensors", lambda m: m.sensors.status.update(
+        sensors=["has_filament", "disconnected"] + ["no_filament"] * 6))
+    check(result == "failed" and "tool 1 disconnected" in msg,
+          "%s, %s" % (result, msg))
+    # A new printer: its sensors are calibrated by the calibration
+    m, result, msg = one("filament_sensors", lambda m: m.sensors.status.update(
+        sensors=["not_calibrated"] * 8, filament_detected=[False] * 8))
+    check(result == "passed" and msg == "they answer, and are not calibrated"
+          " yet", "a new printer: %s, %s" % (result, msg))
+    m, result, msg = one("filament_sensors", lambda m: m.sensors.status.update(
+        sensors=["has_filament", "not_calibrated"] + ["no_filament"] * 6))
+    check(result == "passed" and msg == "filament in tool 0, tool 1 not"
+          " calibrated yet", "one of them: %s, %s" % (result, msg))
+    m, result, msg = one("filament_sensors", lambda m: m.sensors.status.update(
+        sensors=["no_filament"] * 8, filament_detected=[False] * 8))
+    check(result == "passed" and msg == "no tool has filament",
+          "%s, %s" % (result, msg))
+    m, result, msg = one("filament_sensors", lambda m: m.printer.objects.pop(
+        'indx_filament_sensors'))
+    check(result == "skipped", "%s, %s" % (result, msg))
+
+def test_fans():
+    for name, text in (('fan', "the print fan: 0 rpm"),
+                       ('fan_generic filtration_fan', "the filter fan: 0 rpm"),
+                       ('fan_generic dock_fan', "the dock fan: 0 rpm")):
+        m, result, msg = one("fans", lambda m: m.fans[name].stuck.__setitem__(
+            0, True))
+        check(result == "failed" and text in msg and "at least" in msg,
+              "%s stuck: %s, %s" % (name, result, msg))
+        check(m.fans[name].requests == [1., 0.], "left at %s"
+              % (m.fans[name].requests,))
+    # One of the two chamber fans
+    m, result, msg = one("fans", lambda m: m.fans[
+        'fan_generic chamber_fans'].stuck.__setitem__(1, True))
+    check(result == "failed" and "the chamber fans: 8500/0 rpm" in msg,
+          "one chamber fan: %s, %s" % (result, msg))
+    # A fan that is too slow, and what the configuration asks of it
+    m, result, msg = one("fans", lambda m: setattr(m.fans['fan'], 'top_rpm',
+                                                   2000.))
+    check(result == "failed" and "2000 rpm" in msg, "%s, %s" % (result, msg))
+    m, result, msg = one("fans", lambda m: setattr(m.fans['fan'], 'top_rpm',
+                                                   2000.),
+                         print_fan_min_rpm=1500.)
+    check(result == "passed", "%s, %s" % (result, msg))
+    # The fan of the heat break
+    m, result, msg = one("fans", lambda m: setattr(m.head,
+                                                   'heatbreak_stalled', True))
+    check(result == "failed" and "heat break does not turn" in msg
+          and m.head.modes == [True, False], "%s, %s" % (result, msg))
+    # A fan that ran is what it was
+    def running(m):
+        m.fans['fan_generic chamber_fans'].speed = 0.4
+    m, result, msg = one("fans", running)
+    check(result == "passed" and m.fans['fan_generic chamber_fans'].requests
+          == [1., 0.4], "a fan that ran: %s" % (
+              m.fans['fan_generic chamber_fans'].requests,))
+    # A printer without the filtration, and a fan without a tachometer
+    def fewer(m):
+        del m.printer.objects['fan_generic filtration_fan']
+        m.fans['fan_generic dock_fan'].rpm[0] = None
+    m, result, msg = one("fans", fewer)
+    check(result == "passed" and "filter" not in msg
+          and "dock fan (its speed can not be read)" in msg
+          and m.fans['fan_generic dock_fan'].requests == [],
+          "fewer fans: %s, %s" % (result, msg))
+    # Without a printer (klippy's batch mode) nothing is waited for
+    m, result, msg = one("fans", lambda m: setattr(m.head.mcu, 'fileoutput',
+                                                   True))
+    check(result == "skipped" and m.reactor.now == 0., "%s, %s"
+          % (result, msg))
+
+def test_command():
+    m = Machine()
+    m.print_stats.status['state'] = "printing"
+    for state in ("printing", "paused"):
+        m.print_stats.status['state'] = state
+        try:
+            m.run()
+            check(False, "ran while %s" % (state,))
+        except CommandError as e:
+            check("print" in str(e), str(e))
+    check(all(fan.requests == [] for fan in m.fans.values()),
+          "a fan ran in a print")
+    m.print_stats.status['state'] = "complete"
+    for names in ("", "fans,motors", ","):
+        try:
+            m.run(CHECKS=names)
+            check(False, "CHECKS=%s" % (names,))
+        except CommandError as e:
+            check("CHECKS is a list of" in str(e), str(e))
+    # Some of the checks: the others keep what they had
+    status, lines = m.run(CHECKS="Boards, fans")
+    check(status['results']['boards'] == "passed"
+          and status['results']['fans'] == "passed"
+          and status['results']['load_cell'] == "untested"
+          and len(lines) == 3, "two checks: %s" % (status['results'],))
+    m.head.voltage = 12.
+    m.sensors.status['state'] = "no answer"
+    status, lines = m.run()
+    check(status['failed'] == ["boards", "filament_sensors"]
+          and lines[-1] == "Self-test: 2 of 5 checks failed"
+          and status['results']['fans'] == "passed",
+          "two failures: %s\n%s" % (status, lines))
+
+def main():
+    for name, func in sorted(globals().items()):
+        if name.startswith("test_"):
+            func()
+            print("ok   %s" % (name,))
+    print("PASSED")
+
+if __name__ == "__main__":
+    main()

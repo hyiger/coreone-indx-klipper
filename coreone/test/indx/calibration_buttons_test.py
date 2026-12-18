@@ -32,21 +32,28 @@ class Status(dict):
             raise AttributeError(name)
 
 class Printer:
+    # configs: the files whose macros there are.  on: what a command
+    # that is no macro does to the printer here {name: function(printer)}
     def __init__(self, print_state="standby", pending=False, variables={},
-                 homed="xyz", calibrating=None, **cal):
-        parser = macros_test.read(CONFIG)
+                 homed="xyz", calibrating=None, configs=(CONFIG,), on={},
+                 **cal):
         self.env = jinja2.Environment('{%', '%}', '{', '}',
                                       extensions=['jinja2.ext.do'])
-        self.macros, self.status = {}, Status()
-        for section in parser.sections():
-            if not section.startswith("gcode_macro "):
-                continue
-            items = dict(parser.items(section))
-            self.macros[section.split()[1].upper()] = items['gcode']
-            self.status[section] = Status(
-                {name[len("variable_"):]: ast.literal_eval(value)
-                 for name, value in items.items()
-                 if name.startswith("variable_")})
+        self.macros, self.status, self.on = {}, Status(), on
+        for config in configs:
+            parser = macros_test.read(config)
+            for section in parser.sections():
+                if section.startswith("delayed_gcode "):
+                    self.macros["DELAYED " + section.split()[1]] = dict(
+                        parser.items(section))['gcode']
+                if not section.startswith("gcode_macro "):
+                    continue
+                items = dict(parser.items(section))
+                self.macros[section.split()[1].upper()] = items['gcode']
+                self.status[section] = Status(
+                    {name[len("variable_"):]: ast.literal_eval(value)
+                     for name, value in items.items()
+                     if name.startswith("variable_")})
         self.status[CAL].update(cal)
         self.variables = dict(variables)
         self.status.update({
@@ -86,6 +93,8 @@ class Printer:
                 rawparams="", action_raise_error=self._refuse))
             return
         self.ran.append(line)
+        if name in self.on:
+            self.on[name](self)
         if name == "SET_GCODE_VARIABLE":
             self.status["gcode_macro " + params['MACRO']][
                 params['VARIABLE']] = ast.literal_eval(params['VALUE'])
@@ -99,8 +108,8 @@ class Printer:
 # All buttons of the file, with a value for what a template fills in
 def get_buttons():
     with open(CONFIG) as f:
-        found = re.findall(r'action:prompt_(?:footer_)?button [^|\n]*\|([^|"]+)',
-                           f.read())
+        found = re.findall(
+            r'action:prompt_(?:footer_)?button [^|\n]*\|([^|"]+)', f.read())
     buttons = set()
     for command in found:
         command = re.sub(r'\{[^}]*\}', "bed", command.strip())

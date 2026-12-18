@@ -61,9 +61,10 @@ def build_config(cfg):
     old = run_filament_sensor_test.OLD_FILAMENTS
     check(cfg.count(old) == 1, "sim_toolchanger.cfg changed")
     cfg = cfg.replace(old, run_filament_sensor_test.NEW_FILAMENTS)
-    return cfg + SHAPER + "\n" + sections(
+    return cfg + SHAPER + "\n[indx_selftest]\n\n" + sections(
         os.path.join(MACRO_DIR, "calibration.cfg")) + "\n" + sections(
-        os.path.join(MACRO_DIR, "wastebin.cfg"))
+        os.path.join(MACRO_DIR, "wastebin.cfg")) + "\n" + sections(
+        os.path.join(MACRO_DIR, "selftest.cfg"))
 
 class CalibrationSession(Session):
     def read_config(self):
@@ -177,6 +178,61 @@ class Tests(screen.Tests):
                              ("_CAL_STOP", "No calibration waits")):
             self.gcode_error(script, text)
         check(self.step() == "none", "step %s" % (self.step(),))
+        self.check_clean()
+    # The self-test, before anything is calibrated: nothing moves in it
+    def test_selftest(self):
+        api, machine, sim = self.session.api, self.machine, self.sim
+        before = self.settled(machine.position)
+        api.gcode_ok("SELFTEST_PRINTER")
+        title, text, buttons = self.asks("Self-test", "Start", "Close")
+        check("Nothing moves" in text, "the text: %s" % (text,))
+        self.press_ok("Start", 120.)
+        status = api.query("indx_selftest")
+        title, text, buttons = self.asks("Self-test: nothing found", "Again",
+                                         "Test the heaters", "Close")
+        check(status['failed'] == [] and not status['running']
+              and status['results']['boards'] == "passed"
+              and status['results']['fans'] == "passed"
+              and "print fan" in status['messages']['fans']
+              and "heat break fan" in status['messages']['fans']
+              and "extension board" in status['messages']['boards'],
+              "the self-test: %s" % (status,))
+        check("Fans: good" in text and "Boards: good" in text,
+              "the result: %s" % (text,))
+        check(api.query("fan")['speed'] == 0.
+              and api.query("extruder")['target'] == 0.
+              and api.query("toolhead")['homed_axes'] == "",
+              "after the self-test: fan %s, target %s" % (
+                  api.query("fan"), api.query("extruder")['target']))
+        self.check_head_at(before, "the self-test", 0.05)
+        # A fan that does not turn, and a board that is gone
+        sim.heatbreak_fan_stalled = True
+        self.press_ok("Again", 120.)
+        sim.heatbreak_fan_stalled = False
+        title, text, buttons = self.asks("Self-test: 1 of 5 failed", "Again")
+        check("Fans: FAILED" in text and "heat break does not turn" in text
+              and "before you print" in text, "a stalled fan: %s" % (text,))
+        # The heaters are asked for by themselves; without a tool in the
+        # head the nozzle is left out
+        self.press_ok("Test the heaters")
+        title, text, buttons = self.asks("Test the heaters", "Bed only",
+                                         "Back")
+        check("Bed and nozzle" not in buttons and "No tool is in the head"
+              in text, "the heater question: %s" % ((text, buttons),))
+        self.press_ok("Back")
+        self.asks("Self-test: 1 of 5 failed", "Close")
+        self.press_ok("Close")
+        check(self.prompt()[0] is None, "closed: %s" % (self.prompt(),))
+        # Not in a print
+        with open(os.path.join(self.gcode_dir, "st.gcode"), "w") as f:
+            f.write("G4 P500\n" * 8)
+        api.gcode_ok("SDCARD_PRINT_FILE FILENAME=st.gcode")
+        wait_for(lambda: self.print_state() == "printing", 5., "the print")
+        for script in ("SELFTEST_PRINTER", "_ST_RUN", "INDX_SELFTEST"):
+            self.gcode_error(script, "print")
+        wait_for(lambda: self.print_state() == "complete", 30.,
+                 "the end of the print")
+        api.gcode_ok("SDCARD_RESET_FILE")
         self.check_clean()
     # Beginning, with a look at everything that can be pressed instead
     def test_home(self):
@@ -557,7 +613,8 @@ class Tests(screen.Tests):
         self.press_ok("Stop")
         self.check_clean()
     def get_tests(self):
-        return [self.test_startup, self.test_home, self.test_docks,
+        return [self.test_startup, self.test_selftest, self.test_home,
+                self.test_docks,
                 self.test_dock_restart, self.test_tools, self.test_height,
                 self.test_others, self.test_sensors, self.test_bin,
                 self.test_bed,

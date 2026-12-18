@@ -1917,6 +1917,17 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   ([Dockside](https://github.com/hyiger/dockside)), and to be typed. `run_macro_screen_test.py`:
   `test_feed`, `test_release`; `run_macro_autoload_test.py`: `test_plate`.
   ⚠ SIMULATED ONLY. — 2026-12-15
+- **A self-test of the printer, with questions (host-side and configuration, no reflash).** New
+  `klippy/extras/indx_selftest.py`: `INDX_SELFTEST` checks what the printer can tell of itself without
+  moving or heating - the head, the extension board and the tool offset sensor are there and report no
+  fault, the temperature sensors read something that can be true, the load cell is quiet, the filament
+  sensors answer, and every fan gets to its speed (print fan, the two chamber fans, filtration, docks,
+  heat break; the limits are well below what the first printer's fans run at). `SELFTEST_PRINTER`
+  (`coreone/macros/selftest.cfg`) asks, runs it and shows what each check found, as prompts for the
+  printer's screen, a touchscreen and Mainsail; from there the heaters can be tested
+  (`INDX_HEATER_SELFTEST`, which `coreone/config/machine.cfg` has a section for now, as for the new one).
+  For the first start of a new printer. `selftest_test.py`, `selftest_macros_test.py`, `test_selftest` of
+  `run_macro_calibration_test.py`. ⚠ SIMULATED ONLY. — 2026-12-17
 - **The files of a release are looked through for what belongs to a person or a printer (tooling, no
   reflash).** New `coreone/image/privacy-check.py`, run by GitHub when it builds the SD card image and the
   firmware file: the image has no account but the one that Raspberry Pi Imager renames, no keys, no Wi-Fi,
