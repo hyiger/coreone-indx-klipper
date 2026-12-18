@@ -80,6 +80,28 @@ grep -q "^ *alias /home/$NEW/mainsail/../dockside/app/;" "$MOUNT_DIR/etc/nginx/s
 chroot "$MOUNT_DIR" nginx -t -q || fail "the web server does not take its configuration"
 ok "Dockside is $DOCKSIDE, and the web server serves it"
 
+# Dockside on a display of the Raspberry Pi: its service is on, and finds
+# its user and its files after the account got the new name
+UNIT="$MOUNT_DIR/etc/systemd/system/dockside.service"
+[ -f "$UNIT" ] || fail "the service of the display is not in the image"
+[ -L "$MOUNT_DIR/etc/systemd/system/multi-user.target.wants/dockside.service" ] \
+  || fail "the service of the display is not switched on"
+grep -qx "User=$(chroot "$MOUNT_DIR" id -u "$NEW")" "$UNIT" \
+  || fail "the service of the display does not run as $NEW"
+for P in cage chromium wlr-randr; do
+  chroot "$MOUNT_DIR" sh -c "command -v $P" > /dev/null || fail "$P is not in the image"
+done
+for G in video render; do
+  [[ " $(chroot "$MOUNT_DIR" id -nG "$NEW") " == *" $G "* ]] \
+    || fail "$NEW is not in the group $G"
+done
+# (what the service starts, run as systemd does: as that user, with its home)
+START="$(sed -n "s/^ExecStart=\/bin\/sh -c 'exec \(.*\)'\$/\1/p" "$UNIT" | sed 's/\$\$/$/g')"
+[ -n "$START" ] || fail "the service of the display starts in a way that this does not know"
+[ "$(in_image "$NEW" sh -c "$START --show")" = "127.0.0.1:7125 yes 90" ] \
+  || fail "the program of the display does not start for $NEW: $START"
+ok "Dockside comes up on a display of the Raspberry Pi, and may act on the printer"
+
 # The compiler for the printer's firmware is in MainsailOS
 in_image "$NEW" bash -c "cd ~/klipper && coreone/build.sh indx" > "$WORK/build.log" 2>&1 \
   || { tail -n 20 "$WORK/build.log"; fail "the firmware can not be built"; }
