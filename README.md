@@ -174,7 +174,8 @@ or to recover one that does not start; the original's README has the shopping li
 ## Installation
 
 **What is described here has run on one printer**: it is for people who are at home with Klipper
-and can read a `klippy.log`. In outline:
+and can read a `klippy.log`. [coreone/docs/INSTALL.md](coreone/docs/INSTALL.md) is the draft of a
+guide in plain steps, from Prusa's firmware to the first print. In outline:
 
 1. **Break the appendix** of the xBuddy, once
    ([Prusa's guide](https://help.prusa3d.com/article/zoiw36imrs-flashing-custom-firmware)).

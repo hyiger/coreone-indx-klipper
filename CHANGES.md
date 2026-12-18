@@ -1976,6 +1976,10 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   went on for a bed that nothing heated, and the print could not be cancelled until it had cooled down, or
   ever (`heaters.py`, `indx_gcode.py`). Found by a review; `chamber_protection_test.py`,
   `bed_wait_test.py`. — 2026-12-16
+- **A guide to the installation, as a draft (documentation).** New `coreone/docs/INSTALL.md`: from Prusa's
+  firmware to the first print in plain steps - what is needed, the card for the Raspberry Pi, the firmware,
+  the setup with its self-test, parts and calibration, the slicer, updating, going back - with a list at its
+  end of what a practice installation has to confirm before it is final. — 2026-12-17
 - **A chamber that gets too hot: `[chamber_protection]` (host-side, no reflash).** New
   `klippy/extras/chamber_protection.py`, the protective part of what Prusa's firmware does
   with the chamber of a Core One (`fan_cooling.hpp`, `overheating_alarm.cpp`): from 60 °C
