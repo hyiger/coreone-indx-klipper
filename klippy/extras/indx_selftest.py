@@ -179,8 +179,26 @@ class IndxSelftest:
         if problems:
             raise CheckFailed(". ".join(problems))
         return ", ".join(found)
+    # (the samples themselves, as they arrive: what the load cell tells of
+    # its force is an average over half a second, in which a spike is
+    # gone, and it is still there when no sample comes any more)
+    def _listen(self, load_cell, duration):
+        samples, listening = [], [True]
+        def on_samples(msg):
+            if not listening[0]:
+                return False
+            samples.extend([(row[0], row[1]) for row in msg['data']])
+            return True
+        load_cell.add_client(on_samples)
+        try:
+            self._pause(duration)
+        finally:
+            listening[0] = False
+        return samples
     def check_load_cell(self):
-        if self.printer.lookup_object('load_cell_probe', None) is None:
+        probe = self.printer.lookup_object('load_cell_probe', None)
+        load_cell = getattr(probe, '_load_cell', probe)
+        if load_cell is None or not hasattr(load_cell, 'add_client'):
             raise CheckSkipped("this printer has no [load_cell_probe]")
         if self._is_fileoutput():
             raise CheckSkipped("no printer")
@@ -188,37 +206,36 @@ class IndxSelftest:
         if not status.get('is_calibrated', True):
             raise CheckFailed("the load cell is not calibrated")
         errors = (status.get('errors', 0), status.get('overflows', 0))
-        forces = []
-        end = self.reactor.monotonic() + self.load_cell_time
-        while self.reactor.monotonic() < end:
-            if self.printer.is_shutdown():
-                raise CheckFailed("the printer is shut down")
-            force = self._status('load_cell_probe').get('force_g')
-            if force is not None:
-                forces.append(force)
-            self._pause(POLL_TIME)
+        samples = self._listen(load_cell, self.load_cell_time)
+        forces = [force for time, force in samples]
+        # (by the times of the samples: they come some at a time)
+        span = samples[-1][0] - samples[0][0] if samples else 0.
+        if self.printer.is_shutdown():
+            raise CheckFailed("the printer is shut down")
         status = self._status('load_cell_probe')
         problems = []
         if (status.get('errors', 0), status.get('overflows', 0)) != errors:
             problems.append("the load cell lost samples while it was"
                             " listened to")
-        rate, measured = (status.get('sample_rate'),
-                          status.get('measured_sample_rate'))
-        if rate and measured is not None and abs(
-                measured - rate) > self.sample_rate_tolerance * rate:
-            problems.append("the load cell delivers %.0f samples a second"
-                            " and not %.0f" % (measured, rate))
-        if not forces:
-            problems.append("the load cell reads nothing")
-        elif max(forces) - min(forces) > self.load_cell_noise:
-            problems.append("the load cell moves by %.0f g with nothing"
-                            " at the nozzle (at most %.0f g)"
-                            % (max(forces) - min(forces),
-                               self.load_cell_noise))
+        rate = status.get('sample_rate')
+        measured = (len(samples) - 1) / span if span > 0. else 0.
+        if span < .5 * self.load_cell_time:
+            problems.append("the load cell delivered samples for %.1f of"
+                            " %.0f seconds" % (span, self.load_cell_time))
+        else:
+            if rate and abs(measured - rate) > (self.sample_rate_tolerance
+                                                * rate):
+                problems.append("the load cell delivers %.0f samples a"
+                                " second and not %.0f" % (measured, rate))
+            if max(forces) - min(forces) > self.load_cell_noise:
+                problems.append("the load cell moves by %.0f g with nothing"
+                                " at the nozzle (at most %.0f g)"
+                                % (max(forces) - min(forces),
+                                   self.load_cell_noise))
         if problems:
             raise CheckFailed(". ".join(problems))
         return ("%.0f samples a second, quiet within %.0f g"
-                % (measured or rate or 0., max(forces) - min(forces)))
+                % (measured, max(forces) - min(forces)))
     def check_filament_sensors(self):
         status = self._status('indx_filament_sensors')
         if status is None:

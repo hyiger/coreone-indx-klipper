@@ -25,10 +25,14 @@ class FakeReactor:
     def monotonic(self):
         return self.now
     def pause(self, waketime):
-        dt = max(waketime - self.now, 0.05)
-        self.now += dt
-        for step in self.steps:
-            step(dt)
+        # (in pieces: samples come some at a time)
+        left = max(waketime - self.now, 0.05)
+        while left > 1e-9:
+            dt = min(left, 0.25)
+            left -= dt
+            self.now += dt
+            for step in self.steps:
+                step(dt)
         return self.now
 
 # A fan with a tachometer: it comes up to its speed in two seconds
@@ -103,20 +107,40 @@ class FakeBed(FakeObject):
         max_temp = 120.
     heater = Heater()
 
+# A load cell: it hands its samples to who listens, as time goes by.  What
+# it tells of its force is an average, as of the real one.
 class FakeLoadCell(FakeObject):
     def __init__(self, machine):
         FakeObject.__init__(self, is_calibrated=True, errors=0, overflows=0,
                             sample_rate=366., measured_sample_rate=366.2,
                             force_g=-1100.)
-        self.noise, self.count = 20., 0
+        self.noise, self.rate, self.count = 20., 366., 0
+        self.time, self.stop_at = 0., None
+        self.spike_at = None
         self.losing = False
-    def get_status(self, eventtime):
-        self.count += 1
-        res = dict(self.status)
-        res['force_g'] += self.noise * (self.count % 2)
+        self.clients = []
+        self.owed = 0.
+        self._load_cell = self
+    def add_client(self, callback):
+        self.clients.append(callback)
+    def step(self, dt):
+        rate = self.rate
+        if self.stop_at is not None and self.time >= self.stop_at:
+            rate = 0.
+        self.owed += rate * dt
+        rows = []
+        while self.owed >= 1.:
+            self.owed -= 1.
+            self.count += 1
+            self.time += 1. / rate
+            force = -1100. + self.noise * (self.count % 2)
+            if self.count == self.spike_at:
+                force += 2000.
+            rows.append((self.time, force, 0, 0))
         if self.losing:
-            res['errors'] = self.count
-        return res
+            self.status['errors'] += 1
+        if rows:
+            self.clients = [c for c in self.clients if c({'data': rows})]
 
 class FakePrinter:
     command_error = CommandError
@@ -171,6 +195,8 @@ class Machine:
                      'fan_generic filtration_fan': FakeFan(3400.),
                      'fan_generic dock_fan': FakeFan(5800.)}
         self.reactor.steps = [fan.step for fan in self.fans.values()]
+        self.load_cell = FakeLoadCell(self)
+        self.reactor.steps.append(self.load_cell.step)
         self.head = FakeHead(self)
         self.extension = FakeObject(state="ready", head_power=True,
                                     fan_power_fault=False)
@@ -182,7 +208,6 @@ class Machine:
             return res
         self.extension.get_status = get_status
         self.print_stats = FakeObject(state="standby")
-        self.load_cell = FakeLoadCell(self)
         self.sensors = FakeObject(
             state="ok", sensors=["has_filament", "no_filament"] * 4,
             filament_detected=[True, False] * 4)
@@ -306,22 +331,30 @@ def test_load_cell():
     for what, change, text in (
             ("a loud one", lambda m: setattr(m.load_cell, 'noise', 400.),
              "moves by 400 g"),
-            ("a slow one", lambda m: m.load_cell.status.update(
-                measured_sample_rate=250.), "250 samples a second"),
+            ("a slow one", lambda m: setattr(m.load_cell, 'rate', 250.),
+             "250 samples a second"),
+            # (in the average that the load cell tells, a spike is gone)
+            ("one spike", lambda m: setattr(m.load_cell, 'spike_at', 500),
+             "moves by 20"),
+            # (what it told last is still there, and its rate too)
+            ("a stream that has stopped", lambda m: setattr(
+                m.load_cell, 'rate', 0.), "samples for 0.0 of 3 seconds"),
+            ("a stream that stops", lambda m: setattr(
+                m.load_cell, 'stop_at', 1.), "samples for 1.0 of 3 seconds"),
             ("not calibrated", lambda m: m.load_cell.status.update(
                 is_calibrated=False), "not calibrated"),
             ("lost samples", lambda m: setattr(m.load_cell, 'losing', True),
-             "lost samples"),
-            ("no reading", lambda m: m.load_cell.status.update(force_g=None)
-             or setattr(m.load_cell, 'get_status',
-                        lambda eventtime: dict(m.load_cell.status)),
-             "reads nothing")):
+             "lost samples")):
         m, result, msg = one("load_cell", change)
         check(result == "failed" and text in msg, "%s: %s, %s"
               % (what, result, msg))
     m, result, msg = one("load_cell")
-    check(result == "passed" and 2.9 <= m.reactor.now <= 3.6,
+    check(result == "passed" and 2.9 <= m.reactor.now <= 3.6
+          and "366 samples a second, quiet within 20 g" in msg,
           "listened for %.1fs: %s" % (m.reactor.now, msg))
+    # ... and nobody listens any more once it is over
+    m.reactor.pause(m.reactor.now + 1.)
+    check(not m.load_cell.clients, "still listening")
     m, result, msg = one("load_cell", lambda m: m.printer.objects.pop(
         'load_cell_probe'))
     check(result == "skipped", "no load cell: %s, %s" % (result, msg))
