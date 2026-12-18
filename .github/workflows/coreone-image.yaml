@@ -52,9 +52,9 @@ jobs:
         VERSION: ${{ github.ref_type == 'tag' && github.ref_name || 'main' }}
       run: sudo coreone/image/build.sh dist/image.img "$VERSION"
 
-    # (PRIVACY_WORDS: words that must not be in the image, a secret of the
-    # repository - coreone/image/privacy-check.py.  Without it the image is
-    # looked through for everything else)
+    # (coreone/image/privacy-check.py searches the image for the name and
+    # the addresses of this machine by itself.  PRIVACY_WORDS: more words
+    # that must not be in it, for a repository that has such a secret)
     - name: Check, as with an account of one's own
       env:
         PRIVACY_WORDS: ${{ secrets.PRIVACY_WORDS }}
