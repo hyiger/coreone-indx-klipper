@@ -289,7 +289,38 @@ def test_bed():
     check(heater.target == 0. and heater.log
           == ["full power 1", "full power 0"], "teardown: %s" % (heater.log,))
 
+# The target of the nozzle stays below the highest temperature that the
+# nozzle may have: at that limit itself the first tenth of a degree above
+# the target shuts the printer down (the first printer, 2026-12-18)
+class FakeHead:
+    def __init__(self, max_target):
+        self.max_target = max_target
+    def get_max_target_temp(self):
+        return self.max_target
+
+def test_target_below_limit():
+    obj = object.__new__(hs.IndxHeaterSelftest)
+    obj.running = False
+    obj.results = {"nozzle": None, "bed": None}
+    obj.messages = {"nozzle": "", "bed": ""}
+    for target, margin, limit, want in (
+            (290., 10., 290., 280.), (290., 10., 320., 290.),
+            (250., 10., 290., 250.), (290., 0., 290., 290.),
+            (290., 10., 285., 275.)):
+        obj.nozzle_params = dict(NOZZLE_PARAMS, target_temp=target,
+                                 max_temp_margin=margin)
+        obj.head = FakeHead(limit)
+        got = obj._get_nozzle_params()['target_temp']
+        check(got == want, "a target of %.0fC with a limit of %.0fC and a"
+              " margin of %.0fC is %.0fC, not %.0fC"
+              % (target, limit, margin, got, want))
+        check(obj.get_status(0.)['nozzle_target'] == want, "the status")
+        check(obj.nozzle_params['target_temp'] == target,
+              "the configured target is changed")
+
 if __name__ == "__main__":
+    test_target_below_limit()
+    print("ok   the nozzle's target stays below its limit")
     test_watch()
     print("ok   heating watch")
     test_nozzle()
