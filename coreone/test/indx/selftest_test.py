@@ -332,9 +332,18 @@ def test_filament_sensors():
     check(result == "failed" and "extension board not ready" in msg,
           "%s, %s" % (result, msg))
     m, result, msg = one("filament_sensors", lambda m: m.sensors.status.update(
-        sensors=["has_filament", "not_calibrated"] + ["no_filament"] * 6))
-    check(result == "failed" and "tool 1 not calibrated" in msg,
+        sensors=["has_filament", "disconnected"] + ["no_filament"] * 6))
+    check(result == "failed" and "tool 1 disconnected" in msg,
           "%s, %s" % (result, msg))
+    # A new printer: its sensors are calibrated by the calibration
+    m, result, msg = one("filament_sensors", lambda m: m.sensors.status.update(
+        sensors=["not_calibrated"] * 8, filament_detected=[False] * 8))
+    check(result == "passed" and msg == "they answer, and are not calibrated"
+          " yet", "a new printer: %s, %s" % (result, msg))
+    m, result, msg = one("filament_sensors", lambda m: m.sensors.status.update(
+        sensors=["has_filament", "not_calibrated"] + ["no_filament"] * 6))
+    check(result == "passed" and msg == "filament in tool 0, tool 1 not"
+          " calibrated yet", "one of them: %s, %s" % (result, msg))
     m, result, msg = one("filament_sensors", lambda m: m.sensors.status.update(
         sensors=["no_filament"] * 8, filament_detected=[False] * 8))
     check(result == "passed" and msg == "no tool has filament",
