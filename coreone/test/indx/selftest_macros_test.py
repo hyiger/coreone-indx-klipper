@@ -147,18 +147,28 @@ def test_heaters():
         press(printer, "Back")
         check(prompt(printer)[0] == "Self-test: nothing found", "back")
     # What the test found, shown by the delayed g-code
-    for bed, nozzle, bad in (("passed", "skipped", False),
-                             ("failed", "passed", True),
-                             ("passed", "failed", True)):
+    # (skipped: asked for and not done, as with a fan of the heat break
+    # that does not turn - nothing that a screen may call good)
+    for bed, nozzle, found in (("passed", "passed", "nothing found"),
+                               ("passed", "untested", "nothing found"),
+                               ("passed", "skipped", "NOT TESTED"),
+                               ("skipped", "passed", "NOT TESTED"),
+                               ("failed", "skipped", "FAILED"),
+                               ("failed", "passed", "FAILED"),
+                               ("passed", "failed", "FAILED")):
         printer = make(tool=2)
         printer.status['indx_heater_selftest'] = heaters(bed, nozzle)
         printer.run(printer.macros["DELAYED _ST_HEAT_SHOW"])
         title, text, buttons = prompt(printer)
-        check(title == "Heaters: %s" % ("FAILED" if bad else "nothing found",)
+        bed_word = {"failed": "FAILED", "skipped": "NOT TESTED"}.get(
+            bed, "good")
+        check(title == "Heaters: %s" % (found,)
               and text[0].startswith("Bed: %s. ended at 62C, fine"
-                                     % ("FAILED" if bed == "failed"
-                                        else "good",))
-              and ("Do not print" in text[-1]) == bad
+                                     % (bed_word,))
+              and ("Do not print" in text[-1]) == (found == "FAILED")
+              and ("not known to be good" in text[-1])
+              == (found == "NOT TESTED")
+              and len(text) == (2 if found == "nothing found" else 3)
               and sorted(buttons) == ["Back", "Close"],
               "heaters %s/%s: %s" % (bed, nozzle, (title, text, buttons)))
         check_lines(printer, "the heaters' result")

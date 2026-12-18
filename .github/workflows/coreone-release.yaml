@@ -19,6 +19,7 @@ on:
     - 'coreone/build-release.sh'
     - 'coreone/pack-bbf.sh'
     - 'coreone/verify-bbf.py'
+    - 'coreone/image/privacy-check.py'
     - 'utils/pack_fw.py'
 
 permissions:
@@ -47,6 +48,13 @@ jobs:
         git config --global --add safe.directory "$GITHUB_WORKSPACE"
         coreone/build-release.sh dist
 
+    # (nothing of the machine that built it, and none of the words of
+    # the secret PRIVACY_WORDS)
+    - name: Nothing of a person or a printer in the file
+      env:
+        PRIVACY_WORDS: ${{ secrets.PRIVACY_WORDS }}
+      run: python3 coreone/image/privacy-check.py --firmware dist/*.bbf
+
     - name: The file is named after the tag
       if: github.ref_type == 'tag'
       run: test -f "dist/coreone-indx-klipper-$GITHUB_REF_NAME.bbf"
@@ -62,6 +70,7 @@ jobs:
     name: image
     if: github.ref_type == 'tag'
     uses: ./.github/workflows/coreone-image.yaml
+    secrets: inherit
 
   draft:
     name: draft of the release
