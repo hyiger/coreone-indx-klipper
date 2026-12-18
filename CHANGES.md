@@ -2033,6 +2033,22 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   firmware to the first print in plain steps - what is needed, the card for the Raspberry Pi, the firmware,
   the setup with its self-test, parts and calibration, the slicer, updating, going back - with a list at its
   end of what a practice installation has to confirm before it is final. — 2026-12-17
+- **The questions on the screens, in plainer English (macros, no reflash).** The owner of the
+  first printer, in front of it for the first guided calibration: the texts read as if they were
+  not written by a native speaker. All texts of the prompts of `calibration.cfg`, `setup.cfg`,
+  `selftest.cfg`, `filament.cfg`, `autoload.cfg`, `print_delay.cfg`, `screen.cfg` and
+  `wastebin.cfg` are written anew: what will happen, what to check, what to press. Some buttons
+  and titles too: "Skip" (was "Leave out"), "Continue" ("Go on"), "Try again" / "Run again"
+  ("Again"), "Start over", "Skip this dock", "All tools are empty" / "All tools are loaded",
+  "Enable sensor", "Enable filter", "Find file", "Optional parts", "Step complete",
+  "Calibration stopped", "... no problems found" (also the line of `INDX_SELFTEST`); the steps
+  "Bed height" and "Bed heater". The commands behind the buttons are the same. **"Power switch"
+  is "reset button" everywhere**, also in the guides: the button beside the knob stops the
+  printer at once. And one text that was wrong: a filter that a printer.cfg has written into it
+  was told as "not looked for"; it is "already in use by this configuration" now
+  (`_SETUP_PARTS_SHOW`). The question before the heater test was longer than the printer's
+  own screen has room for, also before, and its end was cut off there: it is shorter now. The
+  unit tests and `run_macro_calibration_test.py` quote the new texts. — 2026-12-18
 - **A chamber that gets too hot: `[chamber_protection]` (host-side, no reflash).** New
   `klippy/extras/chamber_protection.py`, the protective part of what Prusa's firmware does
   with the chamber of a Core One (`fan_cooling.hpp`, `overheating_alarm.cpp`): from 60 °C

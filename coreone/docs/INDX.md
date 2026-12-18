@@ -475,7 +475,7 @@ moves by the same rule (`Chamber::manage_ventilation_state`):
 Without the section `M870` and `CHAMBER_VENT` do nothing. On the first printer (2026-12-15)
 `M870 O` opened the vent all the way (11.5 s with an empty head) and `M870 C` closed it (6.5 s),
 with Prusa's places and no `lever_offset`; a print has only moved it in the simulation. **Watch
-the first `M870` with a hand at the power switch**: it is a contact beside the docks.
+the first `M870` with a hand on the reset button**: it is a contact beside the docks.
 
 While klippy connects, the section does what Prusa's firmware does at its start: it asks the
 board's bootloader (bus address `0x11`) to start the firmware that is on the board, waits for
@@ -593,7 +593,7 @@ running head can fill are `None` until then.
 > on that printer). That says little about the next one: a wrong dock position, a lock that turns
 > the other way or a missed step puts the head into the docks at speed. Read
 > [Not yet verified on hardware](#not-yet-verified-on-hardware), and make the first tries slowly,
-> with the docks empty and a hand on the power switch.
+> with the docks empty and a hand on the reset button.
 
 ### How it works
 
@@ -1154,7 +1154,7 @@ whole numbers of the last home, relative to the calibration), `homes` and `failu
   that the motor needs to get to speed. Where the stops have yet to be found (the first
   measurement of a calibration, and `COREXY_HOME_MEASURE` without one) that is
   `max_stop_offset` in place of `max_error`; at the other points of a calibration it is the
-  one and a half cycles alone. Run `COREXY_HOME_MEASURE` with a hand on the power switch
+  one and a half cycles alone. Run `COREXY_HOME_MEASURE` with a hand on the reset button
   before anything else, and look at how far apart its numbers are: they have to stay within
   half a cycle.
 - A driver looks for a stall once per full step, so the numbers of one direction come in
@@ -1308,7 +1308,7 @@ to find.
 - **+Z moves the bed down** on a Core One: a home of Z moves it up, towards the nozzle, and the
   only thing that stops it is the load cell. Try `LOAD_CELL_DIAGNOSTIC` and `LOAD_CELL_TEST_TAP`
   with a nozzle in the head first, then a `PROBE` from a few millimeters with a hand on the
-  power switch, before the first `G28 Z`.
+  reset button, before the first `G28 Z`.
 - A probe is as good as the nozzle is clean. Prusa's firmware heats the nozzle and wipes it
   before it probes; here `[indx_nozzle_cleaner]` does that for the tool offset calibration
   (`clean_before_measuring`) and nothing does it for a home or a mesh.
@@ -3389,7 +3389,7 @@ bin, the brush and a hot purge ran at 20 mm/s, and prints use them at 50 mm/s. B
 
 - **Where the cleaner is.** `origin` is the constant of the firmware for a Core One in Prusa's
   coordinates, and the firmware adds an offset that it measures on every printer. The first
-  moves into the bin belong to a slow printer and a hand on the power switch.
+  moves into the bin belong to a slow printer and a hand on the reset button.
 - **The speeds.** The sequences ask for 18000 and 21000mm/s, that is: for all the printer
   gives. The firmware limits them by its own maximum feedrates and accelerations; here it is
   `max_velocity` and `max_accel` of the printer configuration, which may be more.
@@ -3483,7 +3483,7 @@ Of the screen:
 
 Suggested order on a printer: bus only (`INDX_HEAD_STATUS` with the heater section left out),
 temperatures, fan, load cell readings (`LOAD_CELL_DIAGNOSTIC`), `LOAD_CELL_TEST_TAP`, then heating
-with a hand on the power switch. For the tool changer: `INDX_HEAD_QUERY_NOZZLE` with and without
+with a hand on the reset button. For the tool changer: `INDX_HEAD_QUERY_NOZZLE` with and without
 a nozzle, the lock moves on their own (`FORCE_MOVE STEPPER=extruder`) with the head held into an
 empty dock, dock calibration, `P0` and `T<n>` at reduced `travel_speed` / `dock_speed`. For the temperature
 model: first with `runaway_check: False`, and a look at `INDX_HOTEND_MODEL_STATUS` cold, hot,

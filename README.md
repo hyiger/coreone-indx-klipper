@@ -208,7 +208,7 @@ guide in plain steps, from Prusa's firmware to the first print. In outline:
    configuration.
 6. **Calibrate**: the setup goes on to `CALIBRATE_PRINTER`, which asks its way through homing,
    docks, tools, filament sensors, waste bin, bed, nozzle offsets and vibrations. Stay beside the
-   printer, with a hand at the power switch ([coreone/config](coreone/config/README.md) has the
+   printer, with a hand on the reset button ([coreone/config](coreone/config/README.md) has the
    steps by hand).
 
 To return to Prusa's firmware, flash Prusa's `.bbf` from the stick.
