@@ -135,6 +135,9 @@ echo "=== refused pressure advance pattern unit test"
 echo "=== delayed g-code unit test"
 "$PYTHON" "$TEST_DIR/delayed_gcode_test.py"
 
+echo "=== old buttons of the calibration unit test"
+"$PYTHON" "$TEST_DIR/calibration_buttons_test.py"
+
 echo "=== chamber filtration unit test"
 "$PYTHON" "$TEST_DIR/chamber_filtration_test.py"
 

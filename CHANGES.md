@@ -1877,6 +1877,13 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `printer_config_test.py` checks that, and loads the configuration in klippy's batch mode with the
   data dictionary of the xBuddy's firmware. The printer that the values come from runs them from a
   file of its own; this form of them has not run on a printer. — 2026-12-16
+- **Macros: an old question of the calibration leaves a print alone (configuration, no reflash).** A
+  question of `CALIBRATE_PRINTER` stays on the screen when a print is started in the meantime. Its `Leave
+  out` saved what had been measured, and `SAVE_CONFIG` starts Klipper anew in the middle of the print; so
+  did `Save` after `Stop`. Every answer that changes, saves or moves something is refused now while a print
+  runs or is paused, and the question stays there for later; `Stop` still works and leaves the print's
+  heaters alone (`coreone/macros/calibration.cfg`). Found by a review; `calibration_buttons_test.py`, which
+  presses all buttons, and `run_macro_calibration_test.py`. — 2026-12-17
 - **Macros: the guided calibration, ⚠ SIMULATED ONLY (configuration, no reflash).**
   `CALIBRATE_PRINTER` (`coreone/macros/calibration.cfg`) asks its way through the calibrations of a
   new printer, in the order in which each has what it needs, and saves after each: precise homing,
