@@ -62,12 +62,12 @@ built.
 ### An SSD instead of a card
 
 A Raspberry Pi 5 has a connector for PCIe, and with an M.2 adapter on it ("M.2 HAT") it runs from
-an NVMe SSD. That is faster than a card and wears far less. The first printer runs this way, from
-a Samsung 970 EVO. A Raspberry Pi 4 has no such connector.
+an NVMe SSD. That is faster than a card and wears far less. The first printer runs this way: a
+Samsung 970 EVO (1 TB, 2280) on a Geekworm X1001 adapter. A Raspberry Pi 4 has no such connector.
 
 **What you need more:** an M.2 adapter for the Raspberry Pi 5 with its flat cable, an NVMe SSD
-(M.2, "M key"; a size that fits the adapter, 2230 or 2242 on Raspberry Pi's own, up to 2280 on
-others), and a power supply that is made for the Raspberry Pi 5. Raspberry Pi's own 27 W supply is
+(M.2, "M key"; a length that fits the adapter: Raspberry Pi's own takes the short ones, the
+Geekworm X1001 of the first printer takes a 2280), and a power supply that is made for the Raspberry Pi 5. Raspberry Pi's own 27 W supply is
 the safe choice.
 
 **Getting the system onto the SSD.** Either way the SSD ends up as the card does in step 2: same
@@ -86,7 +86,8 @@ PCIe connector of the Raspberry Pi and into the adapter, both latches closed, th
 down on the adapter.
 
 **Starting from it.** Take the card out. A Raspberry Pi 5 without a card starts from the SSD by
-itself. Nothing has to be changed for it on the first printer:
+itself. On the first printer nothing had to be changed for it: no line in `config.txt`, the order
+of starting as the Raspberry Pi came with, and its start-up program of June 2025.
 
 - An adapter that follows Raspberry Pi's "HAT+" standard is found by itself. One that does not
   may need a line in `config.txt` on the SSD's first partition: its maker's instructions say
@@ -254,7 +255,8 @@ page. Each point is either confirmed and its line removed, or the step is correc
 - Imager 2 with the manifest of a real release: the double click, on Windows and on a Mac.
 - The SSD: writing it through a USB adapter, and writing it from Imager on the Raspberry Pi
   itself with the manifest (neither was tried with an image of this project; the first printer's
-  SSD was set up before there was one). Which adapters need a line in `config.txt`, and which.
+  SSD was set up before there was one). Which adapters need a line in `config.txt`, and which;
+  the lengths of SSD that Raspberry Pi's own adapter takes.
 - How long the first start of the Raspberry Pi takes until `http://<name>.local` answers.
 - That "Set up this printer" comes up by itself on a new printer, on the printer's own screen, in
   Mainsail and in Dockside.
