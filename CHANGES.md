@@ -1978,13 +1978,17 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   something else turns the heater off. And `INDX_CLEAN_NOZZLE FOR_PROBING=1` left the nozzle at 170 °C when
   it failed while it cooled down or on its way out of the cleaner (`indx_nozzle_cleaner.py`). Found by a
   review; `abort_wait_test.py`, `tool_commands_test.py`. — 2026-12-17
-- **The heater self-test does not shut the printer down any more (host, no reflash).** The first
-  run on a printer (2026-12-18): the nozzle was heated to 290 C, which is the `max_temp` of the
-  extruder in the standard configuration, got from 21 to 285 C in 13 s and was at 290.1 C a second
-  later; Klipper shut down for a temperature out of range (the head's heater went off as it
-  should). The target now stays `nozzle_max_temp_margin` (10 C) below that limit: 280 C. The
-  question before the test names the temperature that it really heats to
-  (`printer.indx_heater_selftest.nozzle_target`). `heater_selftest_test.py`. — 2026-12-18
+- **The SD card image shows Dockside on a display of the Raspberry Pi (tooling, no reflash).**
+  `coreone/image/build.sh` runs Dockside's own `pi/install.sh --image` in the image: the browser and
+  what shows it (`cage`, `chromium`, `wlr-randr`, about 380 MB; the root partition grows by 1.5 GB
+  now), and the service `dockside`, which is skipped as long as no display is connected. The screen
+  may act on the printer (`--control`), as `/dockside/` in a browser may; `sudo
+  ~/dockside/pi/install.sh --look-only` takes that away. Dockside's service
+  names its user by number and its files from that user's home, as MainsailOS corrects only its
+  own services when it renames the account at the first start; `coreone/image/check.sh` renames
+  the account and then looks at the service, its user, the groups, the programs, and runs what the
+  service starts. `dockside-web.sh` names the version of Dockside that has this. Tried in a
+  container with systemd and a pretend display; **not on a display yet**. — 2026-12-18
 - **Three small things of the filament handling (host and macros, no reflash).**
   **A print that starts later keeps its tools:** `PRINT_AFTER` notes the tool mapping and the spool
   joins as they are when it is sent (new `INDX_TOOL_MAPPING KEEP=1` of `[indx_tool_mapping]`) and
@@ -2010,6 +2014,13 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   lines out of the web server again. `coreone/image/build.sh` runs it, `check.sh` looks for the page, its
   version and the web server's configuration after the account was renamed. Tried in a container with
   nginx; not on a Raspberry Pi. — 2026-12-17
+- **The heater self-test does not shut the printer down any more (host, no reflash).** The first
+  run on a printer (2026-12-18): the nozzle was heated to 290 C, which is the `max_temp` of the
+  extruder in the standard configuration, got from 21 to 285 C in 13 s and was at 290.1 C a second
+  later; Klipper shut down for a temperature out of range (the head's heater went off as it
+  should). The target now stays `nozzle_max_temp_margin` (10 C) below that limit: 280 C. The
+  question before the test names the temperature that it really heats to
+  (`printer.indx_heater_selftest.nozzle_target`). `heater_selftest_test.py`. — 2026-12-18
 - **A chamber that was too hot, and a bed that is turned off for it (host-side, no reflash).** A chamber
   that had been critical counted as merely too hot, and let a heater be set, once the extension board had
   not been read for a minute; and a board that was read again for the filament sensors gave its new time to
