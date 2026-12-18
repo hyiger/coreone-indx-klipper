@@ -27,7 +27,7 @@ ok "sudo asks for a password"
 [ -z "$(find "$MOUNT_DIR/etc/ssh" -name 'ssh_host_*_key')" ] \
   || fail "the image has the ssh host keys of every printer"
 ok "no ssh host keys"
-# Nothing of a person or of a printer (PRIVACY_WORDS: see the script)
+# Nothing of a person, of a printer or of the machine that built it
 python3 "$HERE/privacy-check.py" --image-root "$MOUNT_DIR" \
   || fail "the image has what belongs to a person or to a printer"
 

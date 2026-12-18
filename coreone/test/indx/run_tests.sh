@@ -114,6 +114,8 @@ echo "=== auto retract heat wait unit test"
 
 echo "=== release files privacy check unit test"
 "$PYTHON" "$TEST_DIR/privacy_check_test.py"
+echo "=== nothing of a printer or a home network in the repository"
+"$PYTHON" "$REPO_DIR/coreone/image/privacy-check.py" --repo "$REPO_DIR"
 
 echo "=== SWD image check unit test"
 "$PYTHON" "$TEST_DIR/swd_image_check_test.py"

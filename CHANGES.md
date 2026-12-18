@@ -1926,6 +1926,15 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   A list of words that must be nowhere in the files - names, addresses - can be given as the secret
   `PRIVACY_WORDS` of the repository; what is found of it is told by its number, not by the word.
   `privacy_check_test.py`. — 2026-12-17
+- **The check for personal data needs no list of names (tooling, no reflash).**
+  `coreone/image/privacy-check.py` finds by itself what the machine that builds an image could leave in it
+  - its addresses, its name and the name of who builds as `name@machine` and as a home directory - and
+  searches the image and the firmware for them; `PRIVACY_WORDS` is for more words and no longer needed.
+  `coreone/image/build.sh` removes the logs of the Klipper checkout, where git had written the account at
+  the name of the building machine. New `--repo`: the files of the port name no serial number of a board,
+  no address of a home network or of a network card and nobody's home directory, run with the unit tests.
+  The test of the script had the address of a computer in a home network as its example: replaced.
+  `privacy_check_test.py`. — 2026-12-17
 - **INDX: a nozzle is wiped while its filament is soft, and once more before it is probed (host-side, no
   reflash).** `INDX_CLEAN_NOZZLE FOR_PROBING=1` (the start of a print, the tool offset calibration) wiped
   a nozzle with PLA at 150 °C, the temperature that it is probed at: the strand that it had drawn while it
