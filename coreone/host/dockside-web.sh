@@ -46,12 +46,13 @@ HOME_DIR="$(getent passwd "$NAME" | cut -d: -f6)"
 [ -n "$HOME_DIR" ] && [ -d "$HOME_DIR" ] || stop "the user '$NAME' has no home"
 DIR="$HOME_DIR/dockside"
 [ -f "$SITE" ] || stop "$SITE is not there: this is for the web server of MainsailOS"
+[ -d "$HOME_DIR/mainsail" ] || stop "$HOME_DIR/mainsail is not there: this is for MainsailOS"
 as_user() { sudo -u "$NAME" -H "$@"; }
 
 # The lines for the web server, in the server of Mainsail, before its
 # "location /".  Run again, they take the place of the ones that are there.
 edit_site() {
-  python3 - "$SITE" "$1" "$DIR" <<'PYEOF'
+  python3 - "$SITE" "$1" "$HOME_DIR/mainsail/../dockside" <<'PYEOF'
 import re, sys
 site, what, directory = sys.argv[1:4]
 BEGIN = "    # >>> coreone/host/dockside-web.sh"
@@ -69,6 +70,8 @@ BLOCK = BEGIN + """
     location = /dockside/look {
         return 302 /dockside/app/?printer=$http_host;
     }
+    # (by way of Mainsail's directory: MainsailOS gives the account of the
+    # image the owner's name at the first start, and corrects that path)
     location /dockside/app/ {
         alias %s/app/;
         add_header Cache-Control "no-cache";

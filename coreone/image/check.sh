@@ -75,7 +75,7 @@ DOCKSIDE="$(sed -n 's/^DOCKSIDE_COMMIT="\(.*\)"$/\1/p' "$HERE/../host/dockside-w
   || fail "Dockside is another version than $DOCKSIDE"
 [ -z "$(in_image "$NEW" git -C "/home/$NEW/dockside" status --porcelain)" ] \
   || fail "the checkout of Dockside is not clean"
-grep -q "^ *alias /home/$NEW/dockside/app/;" "$MOUNT_DIR/etc/nginx/sites-available/mainsail" \
+grep -q "^ *alias /home/$NEW/mainsail/../dockside/app/;" "$MOUNT_DIR/etc/nginx/sites-available/mainsail" \
   || fail "the web server does not serve Dockside from /home/$NEW"
 chroot "$MOUNT_DIR" nginx -t -q || fail "the web server does not take its configuration"
 ok "Dockside is $DOCKSIDE, and the web server serves it"
