@@ -27,8 +27,8 @@ VERSION="$2"
 # (the checkout belongs to another user than root)
 export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="*"
 
-echo "=== a GB more for the root partition"
-truncate -s +1G "$IMAGE"
+echo "=== a GB and a half more for the root partition"
+truncate -s +1536M "$IMAGE"
 echo ", +" | sfdisk -q --no-reread -N 2 "$IMAGE"
 LOOP="$(losetup --find --show --partscan "$IMAGE")"
 udevadm settle
@@ -72,6 +72,12 @@ in_image pi git -C /home/pi/klipper remote set-url origin "$REPO_URL"
 echo "=== Dockside, for a browser in the home network"
 cp "$REPO/coreone/host/dockside-web.sh" "$MOUNT_DIR/tmp/coreone/"
 chroot "$MOUNT_DIR" env LC_ALL=C.UTF-8 bash /tmp/coreone/dockside-web.sh --user pi --image
+echo "=== Dockside on a display of the Raspberry Pi itself"
+# (Dockside's own installer: a browser and what shows it, and a service that
+# is skipped as long as no display is connected.  Looking only, until the
+# owner lets it act)
+chroot "$MOUNT_DIR" env LC_ALL=C.UTF-8 bash /home/pi/dockside/pi/install.sh --user pi --image
+df -h "$MOUNT_DIR"
 # (git wrote who made the checkouts into their logs: the account at the
 # name of this machine)
 in_image pi bash -c 'rm -rf ~/klipper/.git/logs ~/dockside/.git/logs'

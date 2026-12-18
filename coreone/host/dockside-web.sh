@@ -17,12 +17,13 @@
 #   --image         in the build of an SD card image: nothing runs there
 #
 # The display on the Raspberry Pi itself is another thing: pi/install.sh of
-# Dockside, see its README.
+# Dockside, see its README.  The SD card image has that run too
+# (coreone/image/build.sh).
 set -euo pipefail
 
 DOCKSIDE_URL="https://github.com/hyiger/dockside.git"
 # (the page sends the commands of the macros as they are at this version)
-DOCKSIDE_COMMIT="09cd3a76554c3016940e5c029d0dc0b1a909e716"
+DOCKSIDE_COMMIT="b5d23810e2b28a9caeac3f127af8b87b3f7d6455"
 SITE="${DOCKSIDE_SITE:-/etc/nginx/sites-available/mainsail}"
 
 stop() { echo "ERROR: $*" >&2; exit 1; }

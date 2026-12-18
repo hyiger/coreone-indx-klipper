@@ -140,6 +140,27 @@ printer's own screen.
 
 <!-- picture: Mainsail and Dockside side by side -->
 
+### A touchscreen on the Raspberry Pi
+
+The image shows Dockside on a display that is connected to the Raspberry Pi itself, with nothing
+to install. It is made for the Raspberry Pi Touch Display 2 (7 inch).
+
+1. Switch the Raspberry Pi off and take its power away.
+2. Connect the display as its leaflet shows: the flat cable to a `DISP` socket of the Raspberry
+   Pi, the two power wires to 5V and GND.
+3. Power the Raspberry Pi. Dockside comes up on the display when the system has started.
+
+At first the screen **only looks**: no button on it moves or heats anything, and **its STOP does
+nothing either**. When the picture is the right way up and a touch lands where the finger is, let
+it act on the printer. Over SSH:
+
+    sudo ~/dockside/pi/install.sh --control
+
+`--turn 270` turns a picture that is upside down, and the touch with it. Without a display the
+Raspberry Pi starts as before.
+
+<!-- picture: Dockside on the display, beside the printer -->
+
 ## 5. Set it up
 
 Some seconds after its start, a printer that is not calibrated asks **"Set up this printer"**. If
@@ -270,6 +291,8 @@ page. Each point is either confirmed and its line removed, or the step is correc
 - The parts: the fan of the filter found by its speed, the upload of Prusa's `.bbf`, the restart
   and the return of the setup (simulated only so far).
 - All nine steps of the calibration from the printer's own screen, and how long they take.
+- The display on the Raspberry Pi: that Dockside comes up on it by itself, which way up the
+  picture is, that a touch lands, the light (tried with a pretend display only so far).
 - Whether a ready profile for PrusaSlicer should be part of a release, so that step 6 is a file to
   import instead of a script to run.
 - The pictures.
