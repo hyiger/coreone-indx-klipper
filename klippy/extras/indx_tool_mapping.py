@@ -140,6 +140,9 @@ class IndxToolMapping:
         self.no_join_gcode = gcode_macro.load_template(
             config, 'no_join_gcode', '')
         self.join_count = 0
+        # The mapping and the joins that a print which starts later was
+        # set with (PRINT_AFTER): mapping on, its table, the joins
+        self.kept = None
         self.changer.set_tool_mapping(self)
         self.gcode.register_command("M863", self.cmd_M863,
                                     desc=self.cmd_M863_help)
@@ -148,6 +151,9 @@ class IndxToolMapping:
         self.gcode.register_command("INDX_SPOOL_JOIN",
                                     self.cmd_INDX_SPOOL_JOIN,
                                     desc=self.cmd_INDX_SPOOL_JOIN_help)
+        self.gcode.register_command("INDX_TOOL_MAPPING",
+                                    self.cmd_INDX_TOOL_MAPPING,
+                                    desc=self.cmd_INDX_TOOL_MAPPING_help)
     # For the tool changer: the tool that a g-code means
     def map_tool(self, gcode_tool):
         if gcode_tool not in range(self.mapper.count):
@@ -323,12 +329,37 @@ class IndxToolMapping:
             self.gcode.run_script_from_command(script)
             return
         raise gcmd.error("No spool is joined to tool %d (M864)" % (tool,))
+    # A print that starts later is to print with the tools that were
+    # chosen for it, whatever was mapped or joined in between: KEEP=1
+    # notes what there is, RESTORE=1 puts that back, once.  (M863 can not
+    # say all of it: a g-code tool without a tool, whose own tool nobody
+    # else has.)
+    cmd_INDX_TOOL_MAPPING_help = (
+        "Note the tool mapping and the spool joins as they are (KEEP=1),"
+        " or put back what was noted (RESTORE=1)")
+    def cmd_INDX_TOOL_MAPPING(self, gcmd):
+        if gcmd.get_int('KEEP', 0, minval=0, maxval=1):
+            self.kept = (self.mapper.enabled,
+                         list(self.mapper.gcode_to_tool),
+                         list(self.joins.joins))
+        elif gcmd.get_int('RESTORE', 0, minval=0, maxval=1):
+            if self.kept is None:
+                raise gcmd.error("No tool mapping was noted:"
+                                 " INDX_TOOL_MAPPING KEEP=1 does that")
+            enabled, table, joins = self.kept
+            self.kept = None
+            self.mapper.enabled = enabled
+            self.mapper.gcode_to_tool = table
+            self.joins.joins = joins
+        else:
+            raise gcmd.error("INDX_TOOL_MAPPING KEEP=1 or RESTORE=1")
     def get_status(self, eventtime):
         return {'enabled': self.mapper.is_enabled(),
                 'gcode_to_tool': [-1 if t is None else t
                                   for t in self.mapper.gcode_to_tool],
                 'joins': [list(j) for j in self.joins.joins],
-                'join_count': self.join_count}
+                'join_count': self.join_count,
+                'kept': self.kept is not None}
 
 def load_config(config):
     return IndxToolMapping(config)

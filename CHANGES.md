@@ -1989,6 +1989,23 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   the account and then looks at the service, its user, the groups, the programs, and runs what the
   service starts. `dockside-web.sh` names the version of Dockside that has this. Tried in a
   container with systemd and a pretend display; **not on a display yet**. — 2026-12-18
+- **Three small things of the filament handling (host and macros, no reflash).**
+  **A print that starts later keeps its tools:** `PRINT_AFTER` notes the tool mapping and the spool
+  joins as they are when it is sent (new `INDX_TOOL_MAPPING KEEP=1` of `[indx_tool_mapping]`) and
+  puts them back right before it starts the file (`RESTORE=1`); a mapping that somebody made while
+  it waited was used for it before, and it printed with the wrong tools.
+  **The waste bin's count has the rams:** each run of the printer's own retraction with the nozzle
+  in the bin (`printer.indx_auto_retract.bin_rams`; after every purge, as `M1705 N` of
+  `purge_clean`) counts 2.8 pellets, as `WastebinWatcher::account_ramming` of Prusa's firmware
+  does, and the ram of an unload (`UNLOAD_FILAMENT`, `M600`) by the 19 mm that it pushes out; a
+  load counted 8.6 pellets and is 11.4 now.
+  **No 1 mm of filament at the place of a pause after a purge:** a print that was paused between
+  the printer's retraction after a purge and its first extrusion had 9 mm pushed forth before
+  the 1 mm of the resume, which then left the nozzle. `[indx_auto_retract]` now keeps apart what
+  g-code pulled back on top of its own retraction (`by_gcode`) and leaves that to the g-code.
+  Tests: `auto_retract_gcode_test.py` (new), `tool_mapping_test.py`, and the simulator suites
+  `run_auto_retract_test.py`, `run_macro_autoload_test.py`, `run_macro_filament_test.py`.
+  **Not on a printer yet.** — 2026-12-18
 - **The SD card image has Dockside, for a browser in the home network (tooling, no reflash).** New
   `coreone/host/dockside-web.sh`: it gets [Dockside](https://github.com/hyiger/dockside), the touchscreen
   page of this printer, into `~/dockside` at the version that belongs to this Klipper, and has the web

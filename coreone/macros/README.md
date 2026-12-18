@@ -58,7 +58,7 @@ They need the INDX sections of [INDX.md](../docs/INDX.md) - `[indx_toolchanger]`
 | `wastebin.cfg` | `WASTEBIN`: how full the waste bin is, by count. `WASTEBIN BIN=EXTENDED` once on a printer with the extended bin (150000 pellets and not 3000, as in Prusa's firmware), `WASTEBIN EMPTIED=1` after it was emptied | yes |
 | `idle_timeout.cfg` | A print that is paused for long keeps the bed and the motors on, and only the nozzle goes off | simulated only |
 | `cancel.cfg` | After a cancelled print the bed goes down and the vent of the chamber is closed | simulated only |
-| `print_delay.cfg` | `PRINT_AFTER FILE=<name> HOURS=<h>`: a print that starts later. If another print ran since, it asks whether the plate is clear | simulated only |
+| `print_delay.cfg` | `PRINT_AFTER FILE=<name> HOURS=<h>`: a print that starts later, with the tool mapping and the spool joins that it was set with. If another print ran since, it asks whether the plate is clear | simulated only |
 | `screen.cfg` | `SCREEN_HOME`, `SCREEN_PICK`, `SCREEN_PARK`, `SCREEN_MOVE`: what a touchscreen may send without knowing where the head is. `SCREEN_FEED`: a few mm of filament by hand | simulated only |
 | | `INDX_RELEASE_NOZZLE`: "Release stuck nozzle" of Prusa's menu, with prompts | simulated only |
 | `calibration.cfg` | `CALIBRATE_PRINTER [STEP=<name>]`: every calibration of a new printer, one after the other, with questions: homing, docks, tools, height of the bed, filament sensors, waste bin, heater of the bed, nozzle offsets, vibrations. It saves after each step, and goes on by itself after the restart | simulated only; the commands that it sends have run |
