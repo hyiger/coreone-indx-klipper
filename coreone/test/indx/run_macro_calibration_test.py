@@ -431,6 +431,23 @@ class Tests(screen.Tests):
               and "was not started" in api.output_since(self.pos),
               "a delayed print in the calibration: %s" % (self.print_state(),))
         self.asks("5 of 9: Filament sensors")
+        # A print that somebody starts all the same: the question stays,
+        # and no answer to it does anything to the print
+        with open(os.path.join(self.gcode_dir, "now.gcode"), "w") as f:
+            f.write("G4 P500\n" * 12)
+        api.gcode_ok("SDCARD_PRINT_FILE FILENAME=now.gcode")
+        wait_for(lambda: self.print_state() == "printing", 5., "the print")
+        for button in ("Leave out", "No tool has filament"):
+            err = self.press(button)
+            check(err is not None and "print is running" in err
+                  and self.print_state() == "printing"
+                  and self.step() == "sensors",
+                  "'%s' in a print: %s, %s at '%s'"
+                  % (button, err, self.print_state(), self.step()))
+            self.asks("5 of 9: Filament sensors", "Leave out", "Stop")
+        wait_for(lambda: self.print_state() == "complete", 30.,
+                 "the end of the print")
+        self.asks("5 of 9: Filament sensors")
         # A load that waits, and a button of the calibration
         api.gcode_ok("LOAD_FILAMENT TOOL=1 FILAMENT=PLA", 300.)
         self.gcode_error("_CAL_SENSORS_RUN FILAMENT=0", "waits for an answer")
