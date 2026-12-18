@@ -144,13 +144,16 @@ class IndxSetup:
         mcu = extension.bus.mcu
         if mcu.is_fileoutput():
             return "unknown", 0
+        # (an output of the board is a number of its register, not a part
+        # of one: what a pin of the board makes of "full")
+        full = stock_extension.ExtensionPin(extension, index, False)._pwm(1.)
         def output(pwm):
             extension.set_output(index, mcu.estimated_print_time(
                 self.reactor.monotonic()), pwm)
         # (what a fan3_speed of [stock_extension] has set comes back)
         before = extension.outputs[index]
         rpm = 0
-        output(1.)
+        output(full)
         try:
             endtime = self.reactor.monotonic() + self.fan_time
             while self.reactor.monotonic() < endtime:

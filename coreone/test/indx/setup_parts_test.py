@@ -49,17 +49,20 @@ class FakeExtension:
         self.nodes = [(3, "tool_offset_sensor", "ready")]
         self.fan_top_rpm = 3400
         self.rpm = 0.
-        self.outputs = [0.] * 8
+        self.outputs = [0] * 8
         self.requests = []
         self.firmware_fingerprint = None
         reactor.steps.append(self.step)
     def read_nodes(self):
         return self.nodes
+    # (as the board's: the number of a register, 0 to 255)
     def set_output(self, index, print_time, pwm):
+        check(type(pwm) is int and 0 <= pwm <= 255,
+              "an output of the board is set to %r" % (pwm,))
         self.outputs[index] = pwm
         self.requests.append((index, pwm))
     def step(self, dt):
-        goal = self.outputs[2] * self.fan_top_rpm
+        goal = self.outputs[2] / 255. * self.fan_top_rpm
         change = max(self.fan_top_rpm, 1) * dt / 2.
         self.rpm += max(-change, min(change, goal - self.rpm))
     def poll_status(self, max_age):
@@ -225,16 +228,16 @@ def test_detect():
               and status['sensor_firmware'] == "missing"
               and "tool offset sensor ready" in said, "found: %s" % (status,))
         # The fan was run, and is off again
-        check(m.extension.requests == [(2, 1.), (2, 0.)]
-              and m.extension.outputs[2] == 0., "the fan: %s"
+        check(m.extension.requests == [(2, 255), (2, 0)]
+              and m.extension.outputs[2] == 0, "the fan: %s"
               % (m.extension.requests,))
         # An output that [stock_extension] has set is as it was after it
-        m.extension.outputs[2] = 0.3
+        m.extension.outputs[2] = 77
         m.extension.requests = []
         m.run('INDX_SETUP_DETECT')
-        check(m.extension.requests == [(2, 1.), (2, 0.3)], "set before: %s"
+        check(m.extension.requests == [(2, 255), (2, 77)], "set before: %s"
               % (m.extension.requests,))
-        m.extension.outputs[2] = 0.
+        m.extension.outputs[2] = 0
         # A printer with neither
         m.extension.nodes = []
         m.extension.fan_top_rpm = 0
@@ -261,7 +264,7 @@ def test_detect():
             raise CommandError("the bus")
         m.extension.poll_status = broken
         check(m.fails('INDX_SETUP_DETECT') == "the bus"
-              and m.extension.requests == [(2, 1.), (2, 0.)]
+              and m.extension.requests == [(2, 255), (2, 0)]
               and not m.status()['running'], "a failure: %s"
               % (m.extension.requests,))
         m.printer.state = "printing"
