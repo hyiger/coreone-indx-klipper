@@ -4,6 +4,7 @@
 #
 #   privacy-check.py --image-root <directory>   the SD card image, mounted
 #   privacy-check.py --firmware <file> ...      the firmware (.bin or .bbf)
+#   privacy-check.py --repo <directory>         the files of a checkout
 #
 # The files of a release are built on GitHub from this repository, so
 # nothing of a printer should get into them.  This is the check that
@@ -13,17 +14,24 @@
 # a clean checkout (one that was not carries the time and the name of the
 # machine that built it).
 #
-# PRIVACY_WORDS in the environment is a list of words that must not be
-# anywhere in the files, one per line: names, addresses, serial numbers.
-# It is not kept in this repository, which is public (on GitHub: a secret
-# of the repository).  What is found of it is told by its number in the
-# list and not by the word.
+# No list of names is needed for it.  What could get into an image is what
+# the machine that builds it knows: its own name, its addresses and the
+# name of who builds.  The script finds these by itself and searches the
+# image for them (git, for one, writes "name@machine" into the log of a
+# checkout).  The files of the repository are looked through for what a
+# printer or a home network would leave in them.
+#
+# PRIVACY_WORDS in the environment is a list of more words that must not
+# be anywhere in the files, one per line: for whoever wants to search for
+# names of their own.  It is not kept in this repository, which is public.
+# What is found of it is told by its number in the list and not by the
+# word.
 #
 # The script ends with an error if it found something.  Lines with "note"
 # are for a person to read, and no error.
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import json, os, re, subprocess, sys, zlib
+import json, os, re, socket, subprocess, sys, zlib
 
 USER = "pi"
 HOME = "home/" + USER
@@ -49,6 +57,25 @@ STAMPED = re.compile(r"dirty|-\d{8}_\d{6}-")
 BUILD_PATHS = (b"/home/", b"/Users/", b"/root/")
 ZLIB_CMF, ZLIB_FLG = 0x78, (0x01, 0x5e, 0x9c, 0xda)
 WORD_MIN = 4
+# Names that every machine has, and that say nothing of one
+COMMON_NAMES = ("localhost", "runner", "root", "ubuntu", "debian", "admin",
+                "user", "raspberrypi", USER)
+# Network cards that every machine with Docker or a VM has the same
+# addresses on
+COMMON_CARDS = ("lo", "docker", "br-", "veth", "virbr")
+ADDRESS = re.compile(r"[0-9A-Fa-f.:]*[.:][0-9A-Fa-f.:]*")
+# The directories of Klipper itself: its examples name boards and homes
+# of its authors
+UPSTREAM = ("docs/", "config/", "scripts/", "lib/", "src/", "test/")
+# The home directory of somebody (pi: the account of the image, anna: the
+# one that check.sh renames it to)
+HOME_OF = re.compile(r"/(Users|home)/([A-Za-z0-9_.-]+)")
+EXAMPLE_HOMES = ("pi", "anna")
+# (the example of coreone/telemetry)
+EXAMPLE_ADDRESSES = ("192.168.1.10",)
+# (the test of this script: made-up ones of all kinds)
+EXAMPLE_FILES = ("coreone/test/indx/privacy_check_test.py",)
+NO_SERIAL = re.compile(r"_0+(?:-if\d+)?$")
 
 # What is found goes to a log that others read: a word of PRIVACY_WORDS
 # in it - in the name of a file, in a version - is told by its number
@@ -83,6 +110,61 @@ class Report:
 def get_words(environ=os.environ):
     words = [w.strip() for w in environ.get("PRIVACY_WORDS", "").split("\n")]
     return [w for w in words if len(w) >= WORD_MIN]
+
+# The addresses of this machine, without the ones that every machine has
+def get_addresses():
+    try:
+        res = subprocess.run(["ip", "-o", "addr", "show", "scope", "global"],
+                             stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL)
+    except OSError:
+        return []
+    addresses = []
+    for line in res.stdout.decode("utf-8", "replace").split("\n"):
+        parts = line.split()
+        if (len(parts) >= 4 and parts[2] in ("inet", "inet6")
+            and not parts[1].startswith(COMMON_CARDS)):
+            addresses.append(parts[3].split("/")[0])
+    return addresses
+
+# A word as a pattern (of grep -E and of Python alike): an address not as
+# a part of a longer one or of a number (1.0.5.2 is not in 11.0.5.21)
+def word_pattern(word):
+    pattern = re.escape(word)
+    if ADDRESS.fullmatch(word):
+        pattern = ("(^|[^0-9A-Fa-f.:])%s"
+                   "($|[^0-9A-Fa-f.:]|[.:]($|[^0-9A-Fa-f]))" % (pattern,))
+    return pattern
+
+# What to search the files for: (what it is, its pattern).  The words of
+# PRIVACY_WORDS, and what the machine that builds could leave behind: its
+# addresses, and its name and the name of who builds where they stand
+# for the two - name@machine, the home directory.  (Not the bare names: a
+# machine that is called "klipper" is no find in the files of Klipper.)
+def get_terms(words, environ=os.environ, hostname=None, addresses=None):
+    if hostname is None:
+        hostname = socket.gethostname()
+    if addresses is None:
+        addresses = get_addresses()
+    terms = [("word %d of the list" % (number,), word_pattern(word))
+             for number, word in enumerate(words, 1)]
+    names = []
+    for name in (hostname, hostname.split(".")[0]):
+        name = name.strip()
+        if (len(name) >= WORD_MIN and name.lower() not in COMMON_NAMES
+            and name not in names):
+            names.append(name)
+            terms.append(("the name of the machine that builds",
+                          "@%s($|[^A-Za-z0-9-])" % (re.escape(name),)))
+    user = environ.get("SUDO_USER", "").strip()
+    if len(user) >= WORD_MIN and user.lower() not in COMMON_NAMES:
+        user = re.escape(user)
+        terms.append(("the name of who builds",
+                      "(/home|/Users)/%s($|[^A-Za-z0-9_.-])"
+                      "|(^|[^A-Za-z0-9_.-])%s@" % (user, user)))
+    terms += [("an address of the machine that builds", word_pattern(a))
+              for a in addresses if len(a) >= WORD_MIN]
+    return terms
 
 def read_text(path, limit=1 << 20):
     try:
@@ -214,18 +296,18 @@ def check_identity(root, report):
     if hostname:
         report.note("the name of the machine is '%s'" % (hostname,))
 
-# The words of PRIVACY_WORDS, anywhere in the files of the image
-def check_words(root, report, words, tops=("boot", "etc", "home", "opt",
+# The words, anywhere in the files of the image
+def check_words(root, report, terms, tops=("boot", "etc", "home", "opt",
                                             "root", "srv", "usr", "var")):
-    if not words:
-        report.note("no PRIVACY_WORDS: the files were not searched for the"
-                    " words of a person")
+    if not terms:
+        report.note("nothing to search the files for: this machine has no"
+                    " name of its own, and there is no PRIVACY_WORDS")
         return
     found = []
     tops = [os.path.join(root, t) for t in tops
             if os.path.isdir(os.path.join(root, t))]
     def grep(patterns, where, options):
-        command = ["grep", "-a", "-i", "-F"] + options
+        command = ["grep", "-a", "-i", "-E"] + options
         for pattern in patterns:
             command += ["-e", pattern]
         res = subprocess.run(command + ["--"] + where,
@@ -235,18 +317,22 @@ def check_words(root, report, words, tops=("boot", "etc", "home", "opt",
                 if n]
     # (once through all of the files, then through the ones that have
     # something for which word it is)
-    names = grep(words, tops, ["-r", "-l"])
+    names = grep([pattern for what, pattern in terms], tops, ["-r", "-l"])
     for name in names[:20]:
-        numbers = [str(number) for number, word in enumerate(words, 1)
-                   if grep([word], [name], ["-l"])]
-        found.append("word %s of the list in %s" % (" and ".join(numbers),
-                                                    rel(root, name)))
+        whats = []
+        for what, pattern in terms:
+            if what not in whats and grep([pattern], [name], ["-l"]):
+                whats.append(what)
+        found.append("%s in %s" % (" and ".join(whats), rel(root, name)))
     if len(names) > 20:
         found.append("and in %d more files" % (len(names) - 20,))
-    report.check("none of the %d words of PRIVACY_WORDS" % (len(words),),
-                 found)
+    own = len([1 for what, pattern in terms if what.startswith("word ")])
+    report.check("nothing of the machine that builds (searched for %d names"
+                 " and addresses of it)%s"
+                 % (len(terms) - own, " and none of the %d words of"
+                    " PRIVACY_WORDS" % (own,) if own else ""), found)
 
-def check_image(root, report, words):
+def check_image(root, report, terms):
     if not os.path.isfile(os.path.join(root, "etc/passwd")):
         report.fail("%s is no mounted image (no /etc/passwd)" % (root,))
         return
@@ -257,7 +343,7 @@ def check_image(root, report, words):
     check_printer_data(root, report)
     check_git(root, report)
     check_identity(root, report)
-    check_words(root, report, words)
+    check_words(root, report, terms)
 
 ######################################################################
 # The firmware
@@ -283,7 +369,7 @@ def find_dictionaries(blob):
                 pass
         start += 1
 
-def check_firmware(path, report, words):
+def check_firmware(path, report, terms):
     name = os.path.basename(path)
     try:
         with open(path, "rb") as f:
@@ -312,28 +398,92 @@ def check_firmware(path, report, words):
                          % (needle.decode(),))
     report.check("%s was built from a clean checkout, and names no"
                  " directory of a person" % (name,), found)
-    if not words:
-        report.note("no PRIVACY_WORDS: %s was not searched for the words of"
-                    " a person" % (name,))
+    if not terms:
         return
-    lowered = [text.lower() for text in texts]
-    report.check("%s has none of the %d words of PRIVACY_WORDS"
-                 % (name, len(words)),
-                 ["word %d of the list" % (number,)
-                  for number, word in enumerate(words, 1)
-                  if any(word.lower().encode() in text for text in lowered)])
+    patterns = [(what, re.compile(pattern.encode(), re.I))
+                for what, pattern in terms]
+    report.check("%s has nothing of the machine that builds, and no word of"
+                 " PRIVACY_WORDS (%d in all)" % (name, len(terms)),
+                 sorted(set([what for what, pattern in patterns
+                             if any(pattern.search(text)
+                                    for text in texts)])))
+
+######################################################################
+# The repository
+######################################################################
+
+# What a printer or a home network would leave in a file: the lines of
+# the text with it, as (number of the line, what it is)
+def find_personal(text):
+    found = []
+    for number, line in enumerate(text.split("\n"), 1):
+        for match in USB_SERIAL.finditer(line):
+            if not NO_SERIAL.search(match.group(0)):
+                found.append((number, "the serial number of a board"))
+        for match in PRIVATE_IP.finditer(line):
+            if match.group(0) not in EXAMPLE_ADDRESSES:
+                found.append((number, "an address in a home network"))
+        if MAC.search(line):
+            found.append((number, "the address of a network card"))
+        for match in HOME_OF.finditer(line):
+            if (match.group(1) == "Users"
+                or match.group(2) not in EXAMPLE_HOMES):
+                found.append((number, "the home directory of somebody"))
+    return found
+
+def check_repo(top, report, words):
+    try:
+        res = subprocess.run(["git", "-C", top, "ls-files", "-z"],
+                             stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL)
+        names = [n for n in res.stdout.decode("utf-8", "replace").split("\0")
+                 if n]
+    except OSError:
+        names = []
+    if not names:
+        report.fail("%s is no checkout of git" % (top,))
+        return
+    patterns = [(number, re.compile(word_pattern(word), re.I))
+                for number, word in enumerate(words, 1)]
+    found, found_words, count = [], [], 0
+    for name in names:
+        try:
+            with open(os.path.join(top, name), "rb") as f:
+                blob = f.read()
+        except OSError:
+            continue
+        text = blob.decode("utf-8", "replace")
+        for number, pattern in patterns:
+            if pattern.search(text) or pattern.search(name):
+                found_words.append("word %d of the list in %s"
+                                   % (number, name))
+        if (name.startswith(UPSTREAM) or name in EXAMPLE_FILES
+            or b"\0" in blob[:8192]):
+            continue
+        count += 1
+        found += ["%s:%d has %s" % (name, number, what)
+                  for number, what in find_personal(text)]
+    report.check("the %d files of the port name no board, no address of a"
+                 " home network and nobody's home directory" % (count,),
+                 found)
+    if words:
+        report.check("none of the %d words of PRIVACY_WORDS in the %d files"
+                     " of the repository" % (len(words), len(names)),
+                     found_words)
 
 def main(argv):
     words = get_words()
     report = Report(words)
     if len(argv) == 2 and argv[0] == "--image-root":
-        check_image(argv[1], report, words)
+        check_image(argv[1], report, get_terms(words))
     elif len(argv) >= 2 and argv[0] == "--firmware":
         for path in argv[1:]:
-            check_firmware(path, report, words)
+            check_firmware(path, report, get_terms(words))
+    elif len(argv) == 2 and argv[0] == "--repo":
+        check_repo(argv[1], report, words)
     else:
         sys.stderr.write("usage: privacy-check.py --image-root <directory>"
-                         " | --firmware <file> ...\n")
+                         " | --firmware <file> ... | --repo <directory>\n")
         return 2
     if report.problems:
         print("FAILED: %d of %d checks found something"

@@ -4,7 +4,8 @@
 # are made up here, clean and with one thing left in them at a time
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import contextlib, importlib.util, io, json, os, sys, tempfile, zlib
+import contextlib, importlib.util, io, json, os, subprocess, sys
+import tempfile, zlib
 
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.normpath(os.path.join(TEST_DIR, "..", "..", "image",
@@ -61,13 +62,18 @@ def make_image(root, files={}):
         with open(path, "w") as f:
             f.write(content)
 
-def run_image(files={}, words=()):
+# (the words of a list only, whatever the machine of the test is called)
+def terms_of(words):
+    return pc.get_terms(list(words), {}, "", [])
+
+def run_image(files={}, words=(), terms=None):
     with tempfile.TemporaryDirectory() as root:
         make_image(root, files)
         report = pc.Report(words)
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            pc.check_image(root, report, list(words))
+            pc.check_image(root, report,
+                           terms_of(words) if terms is None else terms)
         return report, out.getvalue()
 
 def test_image():
@@ -113,7 +119,7 @@ def test_image():
                          "stm32f427xx_3A0041000F51333031373532-if00\n"},
              "printer.cfg has the serial number of a board"),
             ("a home network", {"home/pi/printer_data/config/moonraker.conf":
-                                MOONRAKER + "    192.168.4.49\n"},
+                                MOONRAKER + "    192.168.1.10\n"},
              "moonraker.conf has an address in a home network"),
             ("a login in a checkout", {"home/pi/klipper/.git/config":
                                        GIT.replace("https://", "https://"
@@ -170,7 +176,7 @@ def test_words():
     # ... wherever they are: the name of a file, of an account, of the
     # machine, an address in a configuration file
     report, out = run_image({
-        "etc/passwd": PASSWD + "annaexample:x:1001:1001::/home/x:/bin/sh\n",
+        "etc/passwd": PASSWD + "annaexample:x:1001:1001::/home/pi:/bin/sh\n",
         "etc/hostname": "klipper-home-17\n",
         "home/pi/.ssh/Anna Example.pub": "ssh-ed25519 AAAA\n",
         "home/pi/printer_data/config/sonar.conf":
@@ -188,7 +194,7 @@ def firmware(version, extra=b""):
     return (b"\x00" * 64 + b"vectors" + zlib.compress(
         json.dumps(data).encode(), 9) + b"\xff" * 32 + extra)
 
-def run_firmware(blob, words=()):
+def run_firmware(blob, words=(), terms=None):
     with tempfile.TemporaryDirectory() as tmp:
         path = os.path.join(tmp, "klipper.bbf")
         with open(path, "wb") as f:
@@ -196,7 +202,8 @@ def run_firmware(blob, words=()):
         report = pc.Report(words)
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            pc.check_firmware(path, report, list(words))
+            pc.check_firmware(path, report,
+                              terms_of(words) if terms is None else terms)
         return report, out.getvalue()
 
 def test_firmware():
@@ -231,7 +238,129 @@ def test_firmware():
     check(len(report.problems) == 2 and "annas" not in out.lower(),
           "a word in a version with changes: %s" % (out,))
 
+# What the machine that builds an image knows of itself is searched for
+# without a list
+def test_builder():
+    terms = pc.get_terms([], {"SUDO_USER": "anna"}, "annas-laptop.lan",
+                         ["10.1.0.5", "fd00::5"])
+    check([what for what, pattern in terms] == [
+        "the name of the machine that builds",
+        "the name of the machine that builds", "the name of who builds",
+        "an address of the machine that builds",
+        "an address of the machine that builds"], "the terms: %s" % (terms,))
+    # Names that every machine has are none
+    check(pc.get_terms([], {"SUDO_USER": "runner"}, "localhost", []) == []
+          and pc.get_terms(["Anna"], {"SUDO_USER": "pi"}, "pi", [])
+          == [("word 1 of the list", "Anna")], "common names")
+    report, out = run_image(terms=terms)
+    check(not report.problems and report.checks == 8,
+          "a clean image: %s" % (report.problems,))
+    # git writes the machine into the log of a checkout
+    report, out = run_image({"home/pi/klipper/.git/logs/HEAD":
+                             "0000 1234 pi <pi@annas-laptop> 1 +0000\n"},
+                            terms=terms)
+    check(len(report.problems) == 1 and "the name of the machine that"
+          " builds in /home/pi/klipper/.git/logs/HEAD" in report.problems[0],
+          "the log of a checkout: %s" % (report.problems,))
+    report, out = run_image({"var/log/build.log": "in /home/anna/klipper\n",
+                             "root/.ssh/known": "\nanna@nas ssh-ed25519\n"},
+                            terms=terms)
+    check(len(report.problems) == 2 and report.problems[1].count(
+        "the name of who builds in") == 2,
+          "who builds: %s" % (report.problems,))
+    # The bare names are in many files, and say nothing
+    report, out = run_image({"usr/share/doc/a": "Savannah, annas-laptop\n",
+                             "usr/share/doc/b": "/home/annabel joanna@x\n"},
+                            terms=terms)
+    check(not report.problems, "bare names: %s" % (report.problems,))
+    report, out = run_image({"etc/resolv.conf": "nameserver 10.1.0.5\n",
+                             "var/lib/x": "at fd00::5.\n"}, terms=terms)
+    check(len(report.problems) == 1 and report.problems[0].count(
+        "an address of the machine that builds in") == 2,
+          "addresses: %s" % (report.problems,))
+    # An address is no part of a longer one, or of a version
+    report, out = run_image({"usr/share/doc/a": "110.1.0.52 10.1.0.51\n",
+                             "usr/share/doc/c": "10.1.0.5.3, 10.1.0.5:8\n",
+                             "usr/share/doc/b": "v10.1.0.5.3 fd00::51\n"},
+                            terms=terms)
+    check(not report.problems, "no addresses: %s" % (report.problems,))
+    report, out = run_firmware(firmware("v0.13.0-1", b"pi@annas-laptop\x00"),
+                               terms=terms)
+    check(len(report.problems) == 1 and "the name of the machine that builds"
+          in report.problems[0], "a firmware: %s" % (report.problems,))
+
+def run_repo(files, words=()):
+    with tempfile.TemporaryDirectory() as top:
+        subprocess.check_call(["git", "init", "-q", top])
+        for name, content in files.items():
+            path = os.path.join(top, name)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as f:
+                f.write(content)
+        subprocess.check_call(["git", "-C", top, "add", "-A"])
+        report = pc.Report(words)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            pc.check_repo(top, report, list(words))
+        return report, out.getvalue()
+
+# The files of the repository: nothing of a printer or of a home network
+def test_repo():
+    serial = "/dev/serial/by-id/usb-Klipper_stm32f427xx_"
+    clean = {
+        "coreone/config/printer.cfg": "[mcu]\nserial: %s%s-if00\n"
+        % (serial, "0" * 24),
+        "coreone/install.sh": "cd /home/pi/klipper  # or /home/anna\n",
+        "coreone/telemetry/x.env": "LISTEN=192.168.1.10\nNET=10.0.0.0/8\n",
+        # (Klipper's own examples are of its authors)
+        "config/sample.cfg": "serial: %s370025000247303034313331-if00\n"
+        % (serial,),
+        "docs/x.md": "/home/kevin/klipper at 192.168.7.23\n"}
+    report, out = run_repo(clean)
+    check(not report.problems and report.checks == 1 and "the 3 files" in out,
+          "a clean checkout: %s" % (out,))
+    for what, content, text in (
+            ("a board", "serial: %s1A2B3C4D5E6F708192A3B4C5-if00\n"
+             % (serial,), "x.cfg:1 has the serial number of a board"),
+            ("an address", "\nssh pi@192.168.7.23\n",
+             "x.cfg:2 has an address in a home network"),
+            ("a network card", "dc:a6:32:01:02:03\n",
+             "x.cfg:1 has the address of a network card"),
+            ("a home on a Mac", "/Users/anna/klipper\n",
+             "x.cfg:1 has the home directory of somebody"),
+            ("a home", "/home/bert/klipper\n",
+             "x.cfg:1 has the home directory of somebody")):
+        files = dict(clean)
+        files["coreone/x.cfg"] = content
+        report, out = run_repo(files)
+        check(len(report.problems) == 1 and "coreone/" + text
+              in report.problems[0], "%s: %s" % (what, report.problems))
+    # Words: in every file, Klipper's own too, and in the names
+    words = ["Anna Example", "10.1.0.5"]
+    report, out = run_repo(clean, words)
+    check(not report.problems and report.checks == 2,
+          "clean with words: %s" % (report.problems,))
+    files = dict(clean)
+    files["docs/anna example.md"] = "x\n"
+    files["config/x.cfg"] = "# at 10.1.0.5, not 10.1.0.55\n"
+    report, out = run_repo(files, words)
+    check(len(report.problems) == 1
+          and "word 1 of the list in docs/[word 1].md" in report.problems[0]
+          and "word 2 of the list in config/x.cfg"
+          in report.problems[0] and "anna" not in out.lower(),
+          "words: %s" % (out,))
+    with tempfile.TemporaryDirectory() as tmp:
+        report = pc.Report()
+        with contextlib.redirect_stdout(io.StringIO()):
+            pc.check_repo(tmp, report, [])
+        check(len(report.problems) == 1, "no checkout: %s"
+              % (report.problems,))
+
 def test_command():
+    # (whatever the machine of the test is called)
+    pc.socket.gethostname = lambda: "localhost"
+    pc.get_addresses = lambda: []
+    os.environ.pop("SUDO_USER", None)
     with tempfile.TemporaryDirectory() as tmp:
         make_image(tmp)
         with contextlib.redirect_stdout(io.StringIO()) as out:
