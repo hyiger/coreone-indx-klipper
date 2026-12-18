@@ -2356,6 +2356,49 @@ printer before trusting its check.
   power, the simulated nozzle is at about 210°C when the heater is stopped, and under 300°C if the
   reading gets stuck while it is hot.
 
+## Self-test
+
+`[indx_selftest]` (`klippy/extras/indx_selftest.py`) is what the printer can tell of itself without
+moving and without heating. `INDX_SELFTEST [CHECKS=<name>,<name>...]` runs the checks one after the
+other, says what each found, and keeps the results (`printer.indx_selftest`: `results`, `messages`,
+`failed`). A check that fails is no error of the command: the others still run. It is refused while
+a print runs or is paused.
+
+| Check | Passes when |
+|---|---|
+| `boards` | the head is ready, reports no fault and gets 21 to 26 V, and its bus loses next to nothing; the extension board is ready and powers the head; the tool offset sensor is ready (each of the last two only where the printer has it) |
+| `temperatures` | nozzle, head board, bed and chamber read something that can be true (5 C and up; warm from a print is fine) |
+| `load_cell` | it delivers its samples at its rate, and its readings stay within 150 g for 3 seconds with nothing at the nozzle |
+| `filament_sensors` | the sensors of the tools answer (which tools have filament is told, and is no fault) |
+| `fans` | every fan gets to its speed at full power within 10 seconds: the print fan (3000 rpm), each of the two chamber fans (4000), the fan of the advanced filtration (1500), the fan of the docks (3000), and the fan of the heat break. Each runs for some seconds and is then what it was. A fan whose speed can not be read is named and not judged |
+
+The speeds are well below what the first printer's fans run at (5900, 8500, 3400 and 5800 rpm).
+
+```
+[indx_selftest]
+#voltage_min: 21
+#voltage_max: 26
+#temp_min: 5
+#chamber_max_temp: 80
+#load_cell_time: 3
+#load_cell_noise: 150          # g
+#sample_rate_tolerance: 0.1
+#fan_time: 10
+#print_fan_min_rpm: 3000
+#chamber_fan_min_rpm: 4000
+#filtration_fan_min_rpm: 1500
+#dock_fan_min_rpm: 3000
+```
+
+`SELFTEST_PRINTER` (`coreone/macros/selftest.cfg`) asks, runs `INDX_SELFTEST`, and shows the result
+of each check as a prompt - on the printer's own screen, on a touchscreen and in Mainsail alike.
+From there it offers the [heater self-test](#heater-self-test): the bed alone, or the bed and the
+nozzle of the tool that is in the head.
+
+The axes, the docks and the tools are not part of it: `CALIBRATE_PRINTER` goes through them.
+
+⚠ Simulated only: neither has run on a printer.
+
 ## Heater self-test
 
 `INDX_HEATER_SELFTEST` heats the nozzle in the head and the bed and judges how they do it, as
