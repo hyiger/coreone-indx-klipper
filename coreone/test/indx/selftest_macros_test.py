@@ -88,9 +88,12 @@ def test_run():
     press(printer, "Start")
     check("INDX_SELFTEST" in printer.ran, "ran %s" % (printer.ran,))
     title, text, buttons = prompt(printer)
-    check(title == "Self-test: no problems found" and len(text) == len(CHECKS)
-          and text[0] == "Boards: good. the boards (1 to 2)"
-          and text[4].startswith("Fans: good.")
+    # (what each check found is in the console: the printer's own screen
+    # has no room for five of those lines)
+    check(title == "Self-test: no problems found"
+          and text == ["All good: boards, temperatures, load cell, filament"
+                       " sensors, fans.",
+                       "The console shows what each check found."]
           and sorted(buttons) == ["Close", "Run again", "Test the heaters"],
           "the result: %s" % ((title, text, buttons),))
     check_lines(printer, "the result")
@@ -106,10 +109,21 @@ def test_failed():
     printer.run("_ST_RUN")
     title, text, buttons = prompt(printer)
     check(title == "Self-test: 2 of 5 failed"
-          and text[2] == "Load cell: FAILED. the load cell is wrong"
+          and text[0] == "FAILED: load cell, fans."
+          and text[1] == "Good: boards, temperatures, filament sensors."
           and "before you print" in text[-1] and "Continue" not in buttons
           and "Run again" in buttons, "failures: %s" % ((title, text, buttons),))
     check_lines(printer, "failures")
+    # One check that failed is shown with what was wrong
+    printer = make(found=selftest(failed=("fans",)))
+    printer.run("_ST_RUN")
+    title, text, buttons = prompt(printer)
+    check(title == "Self-test: 1 of 5 failed"
+          and text[0] == "Fans: FAILED. the fans is wrong"
+          and text[1] == "Good: boards, temperatures, load cell, filament"
+                         " sensors."
+          and "before you print" in text[-1] and len(text) == 3,
+          "one failure: %s" % ((title, text),))
 
 def test_next():
     printer = make(next="CALIBRATE_PRINTER")

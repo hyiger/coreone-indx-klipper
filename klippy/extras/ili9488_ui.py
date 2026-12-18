@@ -59,6 +59,9 @@ PROMPT_ROW_H, PROMPT_GAP, PROMPT_HINT_H = 44, 6, 24
 PROMPT_TEXT_PAD = 8
 PROMPT_MAX_ROWS = 4
 PROMPT_FONTS = [('normal', 28), ('small', 22)]
+# The labels of the buttons: in the first of these in which all of them fit
+PROMPT_LABEL_FONTS = ['bold', 'small']
+PROMPT_LABEL_PAD = 6
 PROMPT_COLORS = {'primary': BLUE, 'secondary': GREY, 'info': BLUE,
                  'warning': AMBER, 'error': RED}
 
@@ -648,7 +651,9 @@ class GraphicUI:
         foot = [(i, b) for i, b in enumerate(prompt.buttons) if b.footer]
         rows = []
         for part in (body, foot):
-            cols = 3 if len(part) <= 6 else 4
+            # (four in a row are 98 pixels each: room for a number, not
+            # for a word.  Nine are the steps of the calibration.)
+            cols = 3 if len(part) <= 9 else 4
             rows += [part[i:i + cols] for i in range(0, len(part), cols)]
         # More than there is room for: the ones around the chosen one
         sel = [n for n, row in enumerate(rows)
@@ -657,6 +662,11 @@ class GraphicUI:
         if len(rows) > PROMPT_MAX_ROWS:
             first = min(max(sel[0] - 1, 0), len(rows) - PROMPT_MAX_ROWS)
         return rows[first:first + PROMPT_MAX_ROWS]
+    # (the last button of a row is some pixels wider: what the division
+    # leaves)
+    def _prompt_button_width(self, row):
+        return ((self.width - 2 * MARGIN - (len(row) - 1) * PROMPT_GAP)
+                // len(row))
     def _prompt_frame(self, w, prompt, eventtime):
         width = self.width
         parts = [(text, TEXT) for text in prompt.texts]
@@ -696,11 +706,21 @@ class GraphicUI:
             y += line_h
         if buttons_y > y:
             w.fill('prompt.space', 0, y, width, buttons_y - y, BG)
-        # The buttons: the chosen one is filled with its colour
+        # The buttons: the chosen one is filled with its colour.  If one
+        # of their labels is too wide for its button, all of them are in
+        # the small font: a label that is cut says nothing ("The nozzles
+        # are..", on the first printer).
+        label_font = PROMPT_LABEL_FONTS[-1]
+        for font in PROMPT_LABEL_FONTS:
+            if all([get_font(font).width(b.label)
+                    <= self._prompt_button_width(row) - 2 * PROMPT_LABEL_PAD
+                    for row in rows for i, b in row]):
+                label_font = font
+                break
         y = buttons_y
         for n, row in enumerate(rows):
             k = 'prompt.row%d.' % (n,)
-            bw = (width - 2 * MARGIN - (len(row) - 1) * PROMPT_GAP) // len(row)
+            bw = self._prompt_button_width(row)
             w.fill(k + 'left', 0, y, MARGIN, PROMPT_ROW_H, BG)
             x = MARGIN
             for c, (i, button) in enumerate(row):
@@ -714,7 +734,7 @@ class GraphicUI:
                     if prompt.sent is not None:
                         bg, label = TRACK, "Please wait"
                 w.text(k + 'b%d' % (c,), x, y, bw, PROMPT_ROW_H, label,
-                       'bold', fg, bg, 'center', 6)
+                       label_font, fg, bg, 'center', PROMPT_LABEL_PAD)
                 x += bw
                 w.fill(k + 'gap%d' % (c,), x, y,
                        MARGIN if last else PROMPT_GAP, PROMPT_ROW_H, BG)
