@@ -112,6 +112,9 @@ echo "=== auto retract heat wait unit test"
 "$PYTHON" "$TEST_DIR/auto_retract_heat_test.py"
 "$PYTHON" "$TEST_DIR/sd_error_cancel_test.py"
 
+echo "=== release files privacy check unit test"
+"$PYTHON" "$TEST_DIR/privacy_check_test.py"
+
 echo "=== SWD image check unit test"
 "$PYTHON" "$TEST_DIR/swd_image_check_test.py"
 

@@ -1917,6 +1917,15 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   ([Dockside](https://github.com/hyiger/dockside)), and to be typed. `run_macro_screen_test.py`:
   `test_feed`, `test_release`; `run_macro_autoload_test.py`: `test_plate`.
   ⚠ SIMULATED ONLY. — 2026-12-15
+- **The files of a release are looked through for what belongs to a person or a printer (tooling, no
+  reflash).** New `coreone/image/privacy-check.py`, run by GitHub when it builds the SD card image and the
+  firmware file: the image has no account but the one that Raspberry Pi Imager renames, no keys, no Wi-Fi,
+  no histories, no logs, prints or saved settings, no serial number of a board and no address of a home
+  network in its configuration, and no login in its checkouts; the firmware was built from a clean checkout
+  (one that was not carries the time and the name of the machine) and has no path of a home directory.
+  A list of words that must be nowhere in the files - names, addresses - can be given as the secret
+  `PRIVACY_WORDS` of the repository; what is found of it is told by its number, not by the word.
+  `privacy_check_test.py`. — 2026-12-17
 - **INDX: a nozzle is wiped while its filament is soft, and once more before it is probed (host-side, no
   reflash).** `INDX_CLEAN_NOZZLE FOR_PROBING=1` (the start of a print, the tool offset calibration) wiped
   a nozzle with PLA at 150 °C, the temperature that it is probed at: the strand that it had drawn while it
