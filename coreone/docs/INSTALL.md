@@ -150,13 +150,12 @@ to install. It is made for the Raspberry Pi Touch Display 2 (7 inch).
    Pi, the two power wires to 5V and GND.
 3. Power the Raspberry Pi. Dockside comes up on the display when the system has started.
 
-At first the screen **only looks**: no button on it moves or heats anything, and **its STOP does
-nothing either**. When the picture is the right way up and a touch lands where the finger is, let
-it act on the printer. Over SSH:
+The screen may act on the printer, as the page in a browser may: its buttons move and heat, and
+its STOP stops. If the picture is upside down, turn it, and the touch with it. Over SSH:
 
-    sudo ~/dockside/pi/install.sh --control
+    sudo ~/dockside/pi/install.sh --turn 270
 
-`--turn 270` turns a picture that is upside down, and the touch with it. Without a display the
+`--look-only` instead makes it a screen that only shows the printer. Without a display the
 Raspberry Pi starts as before.
 
 <!-- picture: Dockside on the display, beside the printer -->

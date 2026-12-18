@@ -98,9 +98,9 @@ done
 # (what the service starts, run as systemd does: as that user, with its home)
 START="$(sed -n "s/^ExecStart=\/bin\/sh -c 'exec \(.*\)'\$/\1/p" "$UNIT" | sed 's/\$\$/$/g')"
 [ -n "$START" ] || fail "the service of the display starts in a way that this does not know"
-[ "$(in_image "$NEW" sh -c "$START --show")" = "127.0.0.1:7125 no 90" ] \
+[ "$(in_image "$NEW" sh -c "$START --show")" = "127.0.0.1:7125 yes 90" ] \
   || fail "the program of the display does not start for $NEW: $START"
-ok "Dockside comes up on a display of the Raspberry Pi, looking only"
+ok "Dockside comes up on a display of the Raspberry Pi, and may act on the printer"
 
 # The compiler for the printer's firmware is in MainsailOS
 in_image "$NEW" bash -c "cd ~/klipper && coreone/build.sh indx" > "$WORK/build.log" 2>&1 \

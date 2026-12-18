@@ -1982,7 +1982,8 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `coreone/image/build.sh` runs Dockside's own `pi/install.sh --image` in the image: the browser and
   what shows it (`cage`, `chromium`, `wlr-randr`, about 380 MB; the root partition grows by 1.5 GB
   now), and the service `dockside`, which is skipped as long as no display is connected. The screen
-  only looks until the owner runs `sudo ~/dockside/pi/install.sh --control`. Dockside's service
+  may act on the printer (`--control`), as `/dockside/` in a browser may; `sudo
+  ~/dockside/pi/install.sh --look-only` takes that away. Dockside's service
   names its user by number and its files from that user's home, as MainsailOS corrects only its
   own services when it renames the account at the first start; `coreone/image/check.sh` renames
   the account and then looks at the service, its user, the groups, the programs, and runs what the

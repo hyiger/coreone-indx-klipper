@@ -219,8 +219,8 @@ in a browser (`/dockside/look` shows the printer and can not act on it). On a Ma
 `coreone/install.sh` has turned into this, `sudo ~/klipper/coreone/host/dockside-web.sh` adds it.
 
 With a Raspberry Pi Touch Display 2 connected to the Raspberry Pi, the image shows Dockside on
-it by itself after the start. There it only looks at first; `sudo ~/dockside/pi/install.sh
---control` lets it act on the printer (its
+it by itself after the start, and it may act on the printer there. `sudo
+~/dockside/pi/install.sh --look-only` makes it a screen that only shows the printer (its
 [README](https://github.com/hyiger/dockside/blob/main/pi/README.md) has the rest).
 
 ## Slicing

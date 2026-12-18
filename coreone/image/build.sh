@@ -74,9 +74,10 @@ cp "$REPO/coreone/host/dockside-web.sh" "$MOUNT_DIR/tmp/coreone/"
 chroot "$MOUNT_DIR" env LC_ALL=C.UTF-8 bash /tmp/coreone/dockside-web.sh --user pi --image
 echo "=== Dockside on a display of the Raspberry Pi itself"
 # (Dockside's own installer: a browser and what shows it, and a service that
-# is skipped as long as no display is connected.  Looking only, until the
-# owner lets it act)
-chroot "$MOUNT_DIR" env LC_ALL=C.UTF-8 bash /home/pi/dockside/pi/install.sh --user pi --image
+# is skipped as long as no display is connected.  It may act on the
+# printer, as the page in a browser may)
+chroot "$MOUNT_DIR" env LC_ALL=C.UTF-8 bash /home/pi/dockside/pi/install.sh \
+    --user pi --image --control
 df -h "$MOUNT_DIR"
 # (git wrote who made the checkouts into their logs: the account at the
 # name of this machine)
