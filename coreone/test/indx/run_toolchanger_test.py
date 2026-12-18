@@ -919,13 +919,17 @@ class Tests:
         self.take_events()
         self.take_cleaner()
         # Before a nozzle is measured: purged hot, wiped where the
-        # filament is soft, cooled down for probing
+        # filament is soft, cooled down for probing and wiped once more
         api.gcode_ok("SET_FILAMENT TYPE=ASA TOOL=1")
         self.take_cleaner()
+        quick = api.query("indx_nozzle_cleaner")['sequence_counts'][
+            'quick_clean']
         targets = self.watch_targets("INDX_CLEAN_NOZZLE FOR_PROBING=1", 240.)
         check(targets == [0, 260, 170, 150], "targets %s" % (targets,))
         purged, strokes = self.take_cleaner()
-        check(abs(purged - 25.) < 0.1 and strokes == 24,
+        check(abs(purged - 25.) < 0.1 and strokes == 24 + 2
+              and api.query("indx_nozzle_cleaner")['sequence_counts'][
+                  'quick_clean'] == quick + 1,
               "%.2fmm purged, %d strokes" % (purged, strokes))
         # (the temperature that the head reports and regulates on is not
         # the one of the nozzle: indx_hotend_model.py corrects it)

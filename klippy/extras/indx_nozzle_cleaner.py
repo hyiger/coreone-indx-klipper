@@ -171,10 +171,15 @@ G12_SEQUENCES = {0: 'clean', 1: 'quick_clean', 2: 'deep_clean',
 
 # The temperatures of a nozzle that is cleaned before it is measured
 # (nozzle_cleaner_temperatures.hpp): wiped where the filament is soft,
-# then cooled down for probing
-def cleaner_temperatures(nozzle_temp, preheat_temp, z_probing_limit):
+# then cooled down for probing.  soft_temp_min: no colder than this for
+# the wipe (Prusa's firmware has 170C as the preheat temperature of a
+# filament like PLA, and wipes there; here such a filament is probed at
+# 150C, and the strand that a nozzle draws while it cools down from a
+# purge is stiff by then: the brush bends it and leaves it on).
+def cleaner_temperatures(nozzle_temp, preheat_temp, z_probing_limit,
+                         soft_temp_min=0.):
     z_probing = min(preheat_temp, z_probing_limit)
-    soft_temp = max(preheat_temp, z_probing_limit)
+    soft_temp = max(preheat_temp, z_probing_limit, soft_temp_min)
     return max(z_probing, min(nozzle_temp, soft_temp)), z_probing
 
 def clean_script(script):
@@ -205,6 +210,7 @@ class IndxNozzleCleaner:
                                                      220., minval=0.)
         self.default_wipe_temp = config.getfloat('default_wipe_temp', 250.,
                                                  minval=0.)
+        self.soft_temp_min = config.getfloat('soft_temp_min', 170., minval=0.)
         self.probing_temp_limit = config.getfloat('probing_temp_limit', 150.,
                                                   minval=0.)
         self.clean_before_measuring = config.getboolean(
@@ -635,7 +641,7 @@ class IndxNozzleCleaner:
             cleaning = float(filament['nozzle'])
             wipe, probing = cleaner_temperatures(
                 cleaning, float(filament['preheat']),
-                self.probing_temp_limit)
+                self.probing_temp_limit, self.soft_temp_min)
         else:
             cleaning = self.default_cleaning_temp
             wipe = probing = self.probing_temp_limit
@@ -655,9 +661,16 @@ class IndxNozzleCleaner:
             self.run_sequence('deep_clean')
             self._check_heated()
             self._set_temp(probing)
+            # (the fan stays on until then: the sooner the nozzle is
+            # there, the less comes out of it on the way)
+            self._wait_temp(probing, cooling=True)
             if fan_speed is not None:
                 self._set_fan(fan_speed)
-            self._wait_temp(probing, cooling=True)
+                fan_speed = None
+            if probing < wipe:
+                # What came out while it cooled down after the wipe
+                # hangs on the nozzle, and would be probed with
+                self.run_sequence('quick_clean')
             self._leave()
         except:
             if not self.printer.is_shutdown():

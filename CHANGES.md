@@ -1917,6 +1917,14 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   ([Dockside](https://github.com/hyiger/dockside)), and to be typed. `run_macro_screen_test.py`:
   `test_feed`, `test_release`; `run_macro_autoload_test.py`: `test_plate`.
   ⚠ SIMULATED ONLY. — 2026-12-15
+- **INDX: a nozzle is wiped while its filament is soft, and once more before it is probed (host-side, no
+  reflash).** `INDX_CLEAN_NOZZLE FOR_PROBING=1` (the start of a print, the tool offset calibration) wiped
+  a nozzle with PLA at 150 °C, the temperature that it is probed at: the strand that it had drawn while it
+  cooled down from the purge was stiff by then, and stayed on (seen on the first printer on 2026-12-17).
+  The wipe is at 170 °C at least now (`soft_temp_min` of `[indx_nozzle_cleaner]`; where Prusa's firmware
+  wipes PLA), the fan stays on until the nozzle is at the temperature for probing, and a short wipe
+  (`quick_clean`) follows there. `tool_commands_test.py`, `run_toolchanger_test.py`.
+  ⚠ SIMULATED ONLY. — 2026-12-17
 - **A soft abort ends every wait for a temperature, and a cleaning that fails at its end turns the nozzle
   off (host-side, no reflash).** The waits that modules of the port make themselves did not look at
   `soft_cancel`: `M109 R` and `C`, `M191`, the nozzle cleaner, the tool offset calibration, the auto

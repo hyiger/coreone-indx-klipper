@@ -1931,6 +1931,7 @@ numbers.
 #default_cleaning_temp: 220  # to purge a nozzle whose filament is not known
 #default_wipe_temp: 250      # INDX_CLEAN_TOOLS for such a nozzle
 #probing_temp_limit: 150     # a nozzle is no hotter than this when it is probed
+#soft_temp_min: 170          # ... and no colder than this when it is wiped before
 #clean_before_measuring: True   # the tool offset calibration cleans each nozzle
 #clean_gcode:                # the sequences: Prusa's by default
 #quick_clean_gcode:
@@ -1959,9 +1960,10 @@ the printer configuration has to include the bin.
 - `INDX_CLEAN_NOZZLE [SEQUENCE=<name>]` — the same by name (default: `clean`).
 - `INDX_CLEAN_NOZZLE FOR_PROBING=1` — what the tool offset calibration does with each nozzle:
   shake off the blob, heat to the printing temperature of the filament, purge, cool down with
-  the fan to where the filament is still soft, wipe (`deep_clean`), cool down to the temperature
-  for probing, leave the bin. Without a known filament: purge at `default_cleaning_temp`, wipe
-  at `probing_temp_limit`.
+  the fan to where the filament is still soft (its preheat temperature, `soft_temp_min` at
+  least), wipe (`deep_clean`), cool down to the temperature for probing, wipe what came out
+  meanwhile (`quick_clean`), leave the bin. Without a known filament: purge at
+  `default_cleaning_temp`, wipe at `probing_temp_limit`.
 - `INDX_CLEANER_CALIBRATE [SAMPLES=<n>]` — find the cleaner with the nozzle in the head, cold
   (`SAMPLES`: touches each time, default: that of `[load_cell_touch]`, 5): see
   [Where the cleaner is](#where-the-cleaner-is).
