@@ -284,6 +284,12 @@ class Tests(run_bed_test.Tests):
               and self.nozzle()[0] < machine_sim.BIN_WALL_X,
               "%.1fmm went into the bin, and the nozzle is at %s"
               % (machine.bin_fill - fill, self.nozzle()))
+        # (for the count of the waste bin: what the patterns extruded,
+        # without the purge that follows them)
+        pattern = status()['bin_extruded']
+        check(1. < pattern < machine.bin_fill - fill,
+              "the patterns extruded %.1fmm by the count, %.1fmm went into"
+              " the bin with the purge" % (pattern, machine.bin_fill - fill))
         # A nozzle whose pressure follows the extruder late
         machine.set_nozzle_pressure(PRESSURE_TAU, PRESSURE_COUNTS)
         result = None
