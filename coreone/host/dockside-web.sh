@@ -23,7 +23,7 @@ set -euo pipefail
 
 DOCKSIDE_URL="https://github.com/hyiger/dockside.git"
 # (the page sends the commands of the macros as they are at this version)
-DOCKSIDE_COMMIT="b5d23810e2b28a9caeac3f127af8b87b3f7d6455"
+DOCKSIDE_COMMIT="96b258a3cb099cc5a3c8640a3d51cb15952c8156"
 SITE="${DOCKSIDE_SITE:-/etc/nginx/sites-available/mainsail}"
 
 stop() { echo "ERROR: $*" >&2; exit 1; }
