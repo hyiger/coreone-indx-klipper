@@ -66,6 +66,20 @@ chroot "$MOUNT_DIR" udevadm verify /etc/udev/rules.d/99-coreone-indx.rules > /de
   || fail "the udev rule"
 ok "Klipper is $COMMIT, and pinned"
 
+# Dockside for a browser: the page at the version that this Klipper names,
+# and the web server serves it from the home that was renamed
+DOCKSIDE="$(sed -n 's/^DOCKSIDE_COMMIT="\(.*\)"$/\1/p' "$HERE/../host/dockside-web.sh")"
+[ -n "$DOCKSIDE" ] || fail "dockside-web.sh names no version"
+[ -f "$MOUNT_DIR/home/$NEW/dockside/app/index.html" ] || fail "Dockside is not in the image"
+[ "$(in_image "$NEW" git -C "/home/$NEW/dockside" rev-parse HEAD)" = "$DOCKSIDE" ] \
+  || fail "Dockside is another version than $DOCKSIDE"
+[ -z "$(in_image "$NEW" git -C "/home/$NEW/dockside" status --porcelain)" ] \
+  || fail "the checkout of Dockside is not clean"
+grep -q "^ *alias /home/$NEW/dockside/app/;" "$MOUNT_DIR/etc/nginx/sites-available/mainsail" \
+  || fail "the web server does not serve Dockside from /home/$NEW"
+chroot "$MOUNT_DIR" nginx -t -q || fail "the web server does not take its configuration"
+ok "Dockside is $DOCKSIDE, and the web server serves it"
+
 # The compiler for the printer's firmware is in MainsailOS
 in_image "$NEW" bash -c "cd ~/klipper && coreone/build.sh indx" > "$WORK/build.log" 2>&1 \
   || { tail -n 20 "$WORK/build.log"; fail "the firmware can not be built"; }

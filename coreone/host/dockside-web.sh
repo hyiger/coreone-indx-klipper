@@ -1,0 +1,128 @@
+#!/usr/bin/env bash
+# Dockside, the touchscreen page of this printer
+# (https://github.com/hyiger/dockside), for a browser in the home network:
+#
+#   http://<name of the printer>.local/dockside/        may act on the printer
+#   http://<name of the printer>.local/dockside/look    only shows it
+#
+# It gets the page into ~/dockside, at the version that belongs to this
+# Klipper, and has the web server that serves Mainsail serve it too.  The
+# page talks to Moonraker through that web server, as Mainsail does.
+#
+#   sudo coreone/host/dockside-web.sh             for the user that calls it
+#   sudo coreone/host/dockside-web.sh --remove    the web server forgets it
+#                                                 (~/dockside stays)
+#
+#   --user <name>   another user's home
+#   --image         in the build of an SD card image: nothing runs there
+#
+# The display on the Raspberry Pi itself is another thing: pi/install.sh of
+# Dockside, see its README.
+set -euo pipefail
+
+DOCKSIDE_URL="https://github.com/hyiger/dockside.git"
+# (the page sends the commands of the macros as they are at this version)
+DOCKSIDE_COMMIT="09cd3a76554c3016940e5c029d0dc0b1a909e716"
+SITE="${DOCKSIDE_SITE:-/etc/nginx/sites-available/mainsail}"
+
+stop() { echo "ERROR: $*" >&2; exit 1; }
+say()  { echo "=== $*"; }
+
+NAME="${SUDO_USER:-}" IMAGE=0 REMOVE=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --user)   [ $# -ge 2 ] || stop "--user needs a name"; NAME="$2"; shift ;;
+    --image)  IMAGE=1 ;;
+    --remove) REMOVE=1 ;;
+    -h|--help) sed -n '2,20s/^# \{0,1\}//p' "$0"; exit 0 ;;
+    *) stop "unknown: $1 (see --help)" ;;
+  esac
+  shift
+done
+[ "$(id -u)" = 0 ] || stop "this needs root: sudo $0"
+[ -n "$NAME" ] && [ "$NAME" != root ] \
+  || stop "whose home? Run it with sudo as the user of Klipper, or with --user"
+HOME_DIR="$(getent passwd "$NAME" | cut -d: -f6)"
+[ -n "$HOME_DIR" ] && [ -d "$HOME_DIR" ] || stop "the user '$NAME' has no home"
+DIR="$HOME_DIR/dockside"
+[ -f "$SITE" ] || stop "$SITE is not there: this is for the web server of MainsailOS"
+as_user() { sudo -u "$NAME" -H "$@"; }
+
+# The lines for the web server, in the server of Mainsail, before its
+# "location /".  Run again, they take the place of the ones that are there.
+edit_site() {
+  python3 - "$SITE" "$1" "$DIR" <<'PYEOF'
+import re, sys
+site, what, directory = sys.argv[1:4]
+BEGIN = "    # >>> coreone/host/dockside-web.sh"
+END = "    # <<< coreone/host/dockside-web.sh"
+BLOCK = BEGIN + """
+    # Dockside, the touchscreen page of the printer: /dockside/ may act on
+    # it, /dockside/look only shows it.  The page is told to talk to
+    # Moonraker through this server.
+    location = /dockside {
+        return 302 /dockside/;
+    }
+    location = /dockside/ {
+        return 302 /dockside/app/?printer=$http_host&control=1;
+    }
+    location = /dockside/look {
+        return 302 /dockside/app/?printer=$http_host;
+    }
+    location /dockside/app/ {
+        alias %s/app/;
+        add_header Cache-Control "no-cache";
+    }
+""" % (directory,) + END + "\n\n"
+with open(site) as f:
+    data = f.read()
+data = re.sub(re.escape(BEGIN) + r".*?" + re.escape(END) + r"\n\n?", "",
+              data, flags=re.S)
+if what == "add":
+    match = re.search(r"(?m)^[ \t]*location[ \t]+/[ \t]*\{", data)
+    if match is None:
+        sys.exit("no 'location /' in %s" % (site,))
+    data = data[:match.start()] + BLOCK + data[match.start():]
+with open(site + ".dockside", "w") as f:
+    f.write(data)
+PYEOF
+}
+
+# The file as it was is put back if the web server does not take the new one
+install_site() {
+  cp -p "$SITE" "$SITE.before-dockside"
+  cat "$SITE.dockside" > "$SITE"
+  rm -f "$SITE.dockside"
+  if ! nginx -t -q; then
+    cat "$SITE.before-dockside" > "$SITE"
+    rm -f "$SITE.before-dockside"
+    stop "the web server does not take the change: $SITE is as it was"
+  fi
+  rm -f "$SITE.before-dockside"
+  [ "$IMAGE" = 1 ] || systemctl reload nginx
+}
+
+if [ "$REMOVE" = 1 ]; then
+  edit_site remove
+  install_site
+  say "The web server does not serve Dockside any more. $DIR stays"
+  exit 0
+fi
+
+if [ -e "$DIR" ]; then
+  [ -d "$DIR/.git" ] || stop "$DIR is there and is no checkout of Dockside"
+  [ -z "$(as_user git -C "$DIR" status --porcelain --untracked-files=no)" ] \
+    || stop "files in $DIR were changed by hand ('git status' there lists them)"
+  as_user git -C "$DIR" fetch -q "$DOCKSIDE_URL" main
+else
+  as_user git clone -q "$DOCKSIDE_URL" "$DIR"
+fi
+as_user git -C "$DIR" cat-file -e "$DOCKSIDE_COMMIT^{commit}" \
+  || stop "the version $DOCKSIDE_COMMIT of Dockside is not to be had from $DOCKSIDE_URL"
+as_user git -C "$DIR" checkout -q -B main "$DOCKSIDE_COMMIT"
+[ -f "$DIR/app/index.html" ] || stop "$DIR has no app/index.html"
+say "Dockside $(as_user git -C "$DIR" rev-parse --short HEAD) is in $DIR"
+
+edit_site add
+install_site
+say "Open http://<name of the printer>.local/dockside/ in a browser"

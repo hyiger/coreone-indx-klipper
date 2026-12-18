@@ -1952,6 +1952,14 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   something else turns the heater off. And `INDX_CLEAN_NOZZLE FOR_PROBING=1` left the nozzle at 170 °C when
   it failed while it cooled down or on its way out of the cleaner (`indx_nozzle_cleaner.py`). Found by a
   review; `abort_wait_test.py`, `tool_commands_test.py`. — 2026-12-17
+- **The SD card image has Dockside, for a browser in the home network (tooling, no reflash).** New
+  `coreone/host/dockside-web.sh`: it gets [Dockside](https://github.com/hyiger/dockside), the touchscreen
+  page of this printer, into `~/dockside` at the version that belongs to this Klipper, and has the web
+  server of Mainsail serve it: `http://<name>.local/dockside/` (may act on the printer) and
+  `/dockside/look` (only shows it); the page talks to Moonraker through that server. `--remove` takes the
+  lines out of the web server again. `coreone/image/build.sh` runs it, `check.sh` looks for the page, its
+  version and the web server's configuration after the account was renamed. Tried in a container with
+  nginx; not on a Raspberry Pi. — 2026-12-17
 - **A chamber that was too hot, and a bed that is turned off for it (host-side, no reflash).** A chamber
   that had been critical counted as merely too hot, and let a heater be set, once the extension board had
   not been read for a minute; and a board that was read again for the filament sensors gave its new time to

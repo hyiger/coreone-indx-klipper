@@ -69,9 +69,12 @@ fi
 in_image pi env COREONE_REPO_URL=/tmp/coreone/repo.bundle PIP_NO_CACHE_DIR=1 \
     bash /tmp/coreone/install.sh --image --version "$VERSION"
 in_image pi git -C /home/pi/klipper remote set-url origin "$REPO_URL"
-# (git wrote who made the checkout into its logs: the account at the name
-# of this machine)
-in_image pi bash -c 'rm -rf ~/klipper/.git/logs'
+echo "=== Dockside, for a browser in the home network"
+cp "$REPO/coreone/host/dockside-web.sh" "$MOUNT_DIR/tmp/coreone/"
+chroot "$MOUNT_DIR" env LC_ALL=C.UTF-8 bash /tmp/coreone/dockside-web.sh --user pi --image
+# (git wrote who made the checkouts into their logs: the account at the
+# name of this machine)
+in_image pi bash -c 'rm -rf ~/klipper/.git/logs ~/dockside/.git/logs'
 in_image pi bash -c 'rm -f ~/printer_data/config/printer-before-indx-*.cfg'
 echo "coreone-indx-klipper $VERSION $(git -C "$REPO" rev-parse HEAD)" \
     > "$MOUNT_DIR/etc/coreone-indx-release"
