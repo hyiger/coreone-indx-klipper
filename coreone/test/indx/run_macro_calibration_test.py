@@ -64,7 +64,8 @@ def build_config(cfg):
     return cfg + SHAPER + "\n[indx_selftest]\n\n" + sections(
         os.path.join(MACRO_DIR, "calibration.cfg")) + "\n" + sections(
         os.path.join(MACRO_DIR, "wastebin.cfg")) + "\n" + sections(
-        os.path.join(MACRO_DIR, "selftest.cfg"))
+        os.path.join(MACRO_DIR, "selftest.cfg")) + "\n" + sections(
+        os.path.join(MACRO_DIR, "setup.cfg"))
 
 class CalibrationSession(Session):
     def read_config(self):
@@ -166,10 +167,15 @@ class Tests(screen.Tests):
               "state %s" % (status,))
         self.bed_thread = threading.Thread(target=self._run_bed, daemon=True)
         self.bed_thread.start()
-        # Nothing comes up by itself on a printer where nothing was begun
-        time.sleep(7.)
-        check(self.prompt()[0] is None, "a question that nobody asked for: %s"
-              % (self.prompt(),))
+        # A printer that nobody has calibrated offers its setup by itself
+        wait_for(lambda: self.prompt()[0], 20., "the offer of the setup")
+        title, text, buttons = self.asks(
+            "Set up this printer", "Start", "Calibration only",
+            "Do not ask again", "Not now")
+        check("not calibrated yet" in text, "the offer: %s" % (text,))
+        self.press_ok("Not now")
+        check(self.prompt()[0] is None and not self.saved("setup_asked"),
+              "after 'Not now': %s" % (self.prompt(),))
         for script, text in (("CALIBRATE_PRINTER STEP=belts", "home, docks"),
                              ("_CAL_HOME_MEASURE", "not due"),
                              ("_CAL_DOCK_MEASURE", "not due"),
@@ -233,6 +239,20 @@ class Tests(screen.Tests):
         wait_for(lambda: self.print_state() == "complete", 30.,
                  "the end of the print")
         api.gcode_ok("SDCARD_RESET_FILE")
+        self.check_clean()
+    # The setup: the self-test, and from its result on to the calibration
+    def test_setup(self):
+        api = self.session.api
+        api.gcode_ok("SETUP_PRINTER")
+        self.asks("Set up this printer", "Start", "Not now")
+        self.press_ok("Start", 120.)
+        self.asks("Self-test: nothing found", "Go on", "Again", "Close")
+        self.press_ok("Go on")
+        self.asks("Calibrate the printer", "Start", "One step only", "Close")
+        self.press_ok("Close")
+        check(self.prompt()[0] is None and self.step() == "none"
+              and api.query("gcode_macro SELFTEST_PRINTER")['next'] == "",
+              "after the setup: %s" % (self.prompt(),))
         self.check_clean()
     # Beginning, with a look at everything that can be pressed instead
     def test_home(self):
@@ -590,7 +610,8 @@ class Tests(screen.Tests):
         # A printer that starts without that has no question
         self.restart_klippy()
         self.pos = 0
-        time.sleep(8.)
+        # (nor is the setup offered: the docks are calibrated)
+        time.sleep(13.)
         check(self.prompt()[0] is None and self.step() == "none",
               "a question after a restart: %s" % (self.prompt(),))
         self.check_clean()
@@ -613,7 +634,8 @@ class Tests(screen.Tests):
         self.press_ok("Stop")
         self.check_clean()
     def get_tests(self):
-        return [self.test_startup, self.test_selftest, self.test_home,
+        return [self.test_startup, self.test_selftest, self.test_setup,
+                self.test_home,
                 self.test_docks,
                 self.test_dock_restart, self.test_tools, self.test_height,
                 self.test_others, self.test_sensors, self.test_bin,

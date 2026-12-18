@@ -1917,6 +1917,11 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   ([Dockside](https://github.com/hyiger/dockside)), and to be typed. `run_macro_screen_test.py`:
   `test_feed`, `test_release`; `run_macro_autoload_test.py`: `test_plate`.
   ⚠ SIMULATED ONLY. — 2026-12-15
+- **Macros: a new printer offers its setup by itself (configuration, no reflash).** `SETUP_PRINTER`
+  (`coreone/macros/setup.cfg`) runs the self-test and leads on to the calibration from its result. A printer
+  without a calibrated dock, on which no calibration was begun, brings the question up some seconds after a
+  start: "Not now" until the next start, "Do not ask again" for good. `setup_macros_test.py`, `test_startup`
+  and `test_setup` of `run_macro_calibration_test.py`. ⚠ SIMULATED ONLY. — 2026-12-17
 - **A self-test of the printer, with questions (host-side and configuration, no reflash).** New
   `klippy/extras/indx_selftest.py`: `INDX_SELFTEST` checks what the printer can tell of itself without
   moving or heating - the head, the extension board and the tool offset sensor are there and report no
