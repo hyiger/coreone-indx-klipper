@@ -210,6 +210,11 @@ guide in plain steps, from Prusa's firmware to the first print. In outline:
 
 To return to Prusa's firmware, flash Prusa's `.bbf` from the stick.
 
+The image has [Dockside](https://github.com/hyiger/dockside) too, a page made for a touchscreen
+with the questions of the setup, the tools and the prints on it: `http://<name>.local/dockside/`
+in a browser (`/dockside/look` shows the printer and can not act on it). On a MainsailOS that
+`coreone/install.sh` has turned into this, `sudo ~/klipper/coreone/host/dockside-web.sh` adds it.
+
 ## Slicing
 
 Prusa's profile for the printer is written for Prusa's firmware. `coreone/slicer` has the
