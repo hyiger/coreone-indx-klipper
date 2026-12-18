@@ -15,6 +15,7 @@ on:
     - 'coreone/install.sh'
     - 'coreone/host/99-coreone-indx.rules'
     - 'coreone/host/requirements.txt'
+    - 'coreone/test/indx/privacy_check_test.py'
 
 permissions:
   contents: read
@@ -51,8 +52,13 @@ jobs:
         VERSION: ${{ github.ref_type == 'tag' && github.ref_name || 'main' }}
       run: sudo coreone/image/build.sh dist/image.img "$VERSION"
 
+    # (PRIVACY_WORDS: words that must not be in the image, a secret of the
+    # repository - coreone/image/privacy-check.py.  Without it the image is
+    # looked through for everything else)
     - name: Check, as with an account of one's own
-      run: sudo coreone/image/check.sh dist/image.img
+      env:
+        PRIVACY_WORDS: ${{ secrets.PRIVACY_WORDS }}
+      run: sudo --preserve-env=PRIVACY_WORDS coreone/image/check.sh dist/image.img
 
     # (GitHub takes files of less than 2 GiB for a release)
     - name: Pack
