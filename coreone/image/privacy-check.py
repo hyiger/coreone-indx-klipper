@@ -29,9 +29,11 @@ USER = "pi"
 HOME = "home/" + USER
 # Accounts of people (as Debian numbers them)
 UID_MIN, UID_MAX = 1000, 59999
+# (not .wget-hsts: MainsailOS comes with the one of its own build, which
+# names the servers that its packages are from)
 HISTORIES = (".bash_history", ".python_history", ".viminfo", ".lesshst",
-             ".wget-hsts", ".node_repl_history", ".mysql_history",
-             ".git-credentials", ".netrc")
+             ".node_repl_history", ".mysql_history", ".git-credentials",
+             ".netrc")
 # An address in a private network, but not a whole network (10.0.0.0/8 of
 # Moonraker's trusted_clients) and not this machine itself
 PRIVATE_IP = re.compile(
@@ -48,15 +50,25 @@ BUILD_PATHS = (b"/home/", b"/Users/", b"/root/")
 ZLIB_CMF, ZLIB_FLG = 0x78, (0x01, 0x5e, 0x9c, 0xda)
 WORD_MIN = 4
 
+# What is found goes to a log that others read: a word of PRIVACY_WORDS
+# in it - in the name of a file, in a version - is told by its number
 class Report:
-    def __init__(self):
+    def __init__(self, words=()):
         self.problems, self.notes, self.checks = [], [], 0
+        self.words = [(number, re.compile(re.escape(word), re.I))
+                      for number, word in enumerate(words, 1)]
+    def redact(self, text):
+        for number, pattern in self.words:
+            text = pattern.sub("[word %d]" % (number,), text)
+        return text
     def fail(self, text):
+        text = self.redact(text)
         self.problems.append(text)
         print("FAIL %s" % (text,))
     def ok(self, text):
-        print("ok   %s" % (text,))
+        print("ok   %s" % (self.redact(text),))
     def note(self, text):
+        text = self.redact(text)
         self.notes.append(text)
         print("note %s" % (text,))
     # One line for a check: what was found, or that nothing was
@@ -312,8 +324,8 @@ def check_firmware(path, report, words):
                   if any(word.lower().encode() in text for text in lowered)])
 
 def main(argv):
-    report = Report()
     words = get_words()
+    report = Report(words)
     if len(argv) == 2 and argv[0] == "--image-root":
         check_image(argv[1], report, words)
     elif len(argv) >= 2 and argv[0] == "--firmware":

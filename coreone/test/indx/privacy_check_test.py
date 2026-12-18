@@ -44,6 +44,8 @@ def make_image(root, files={}):
         "etc/ssh/ssh_host_ed25519_key.pub": "",
         "home/pi/.bash_history": "",
         "home/pi/.bashrc": "alias ll='ls -l'\n",
+        # (MainsailOS comes with it)
+        "home/pi/.wget-hsts": "github.com\t0\t1\t1797500000\t31536000\n",
         "home/pi/printer_data/config/moonraker.conf": MOONRAKER,
         "home/pi/printer_data/config/printer.cfg": PRINTER,
         "home/pi/printer_data/logs/.keep": "",
@@ -62,7 +64,7 @@ def make_image(root, files={}):
 def run_image(files={}, words=()):
     with tempfile.TemporaryDirectory() as root:
         make_image(root, files)
-        report = pc.Report()
+        report = pc.Report(words)
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             pc.check_image(root, report, list(words))
@@ -95,6 +97,8 @@ def test_image():
              "/etc/wpa_supplicant/wpa_supplicant.conf"),
             ("a history", {"home/pi/.bash_history": "ssh anna@nas\n"},
              "/home/pi/.bash_history"),
+            ("a login for the network", {"root/.netrc": "machine x\n"},
+             "/root/.netrc"),
             ("a name for git", {"root/.gitconfig":
                                 "[user]\n\tname = Anna\n"},
              "/root/.gitconfig"),
@@ -163,6 +167,20 @@ def test_words():
     # The words themselves are not told
     check("anna" not in out.lower() and "home-17" not in out.lower(),
           "the output has a word: %s" % (out,))
+    # ... wherever they are: the name of a file, of an account, of the
+    # machine, an address in a configuration file
+    report, out = run_image({
+        "etc/passwd": PASSWD + "annaexample:x:1001:1001::/home/x:/bin/sh\n",
+        "etc/hostname": "klipper-home-17\n",
+        "home/pi/.ssh/Anna Example.pub": "ssh-ed25519 AAAA\n",
+        "home/pi/printer_data/config/sonar.conf":
+        "# anna example <a@klipper-home-17.example>\n"},
+                            ["Anna Example", "annaexample",
+                             "KLIPPER-HOME-17"])
+    check(len(report.problems) >= 3 and "anna" not in out.lower()
+          and "home-17" not in out.lower() and "[word 2]" in out
+          and "[word 3]" in out and "[word 1]" in out,
+          "names with a word in them: %s" % (out,))
 
 def firmware(version, extra=b""):
     data = {"version": version, "build_versions": "gcc: 14.2.1",
@@ -175,7 +193,7 @@ def run_firmware(blob, words=()):
         path = os.path.join(tmp, "klipper.bbf")
         with open(path, "wb") as f:
             f.write(blob)
-        report = pc.Report()
+        report = pc.Report(words)
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             pc.check_firmware(path, report, list(words))
@@ -205,8 +223,13 @@ def test_firmware():
     check(not report.problems, "clean with words: %s" % (report.problems,))
     report, out = run_firmware(firmware("v0.13.0-1-gabc-ANNAS-PI"), words)
     check(len(report.problems) == 1 and "word 2 of the list"
-          in report.problems[0] and "annas" not in report.problems[0].lower(),
-          "a word in the version: %s" % (report.problems,))
+          in report.problems[0] and "annas" not in out.lower()
+          and "version v0.13.0-1-gabc-[word 2]" in out,
+          "a word in the version: %s\n%s" % (report.problems, out))
+    report, out = run_firmware(firmware(
+        "v0.13.0-1-gabc-dirty-20261217_101500-annas-pi"), words)
+    check(len(report.problems) == 2 and "annas" not in out.lower(),
+          "a word in a version with changes: %s" % (out,))
 
 def test_command():
     with tempfile.TemporaryDirectory() as tmp:
