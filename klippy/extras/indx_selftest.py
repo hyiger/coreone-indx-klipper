@@ -19,7 +19,8 @@
 #   temperatures      every sensor reads something that can be true
 #   load_cell         the load cell of the head delivers its samples, and
 #                     is quiet while nothing touches the nozzle
-#   filament_sensors  the sensors of the tools answer
+#   filament_sensors  the sensors of the tools answer (one that is not
+#                     calibrated yet is told, and is no fault)
 #   fans              every fan turns when it is told to
 import logging
 
@@ -226,17 +227,25 @@ class IndxSelftest:
         if status.get('state') != "ok":
             raise CheckFailed("the filament sensors: %s"
                               % (status.get('state'),))
+        states = status.get('sensors', [])
         odd = ["tool %d %s" % (tool, state.replace("_", " "))
-               for tool, state in enumerate(status.get('sensors', []))
-               if state not in ("has_filament", "no_filament")]
+               for tool, state in enumerate(states)
+               if state not in ("has_filament", "no_filament",
+                                "not_calibrated")]
         if odd:
             raise CheckFailed("the filament sensors: %s" % (", ".join(odd),))
-        with_filament = [str(tool) for tool, detected
-                         in enumerate(status.get('filament_detected', []))
-                         if detected]
-        if not with_filament:
-            return "no tool has filament"
-        return "filament in tool %s" % (", ".join(with_filament),)
+        # (a new printer: its calibration has a step for them)
+        raw = [str(tool) for tool, state in enumerate(states)
+               if state == "not_calibrated"]
+        if raw and len(raw) == len(states):
+            return "they answer, and are not calibrated yet"
+        with_filament = [str(tool) for tool, state in enumerate(states)
+                         if state == "has_filament"]
+        found = ("filament in tool %s" % (", ".join(with_filament),)
+                 if with_filament else "no tool has filament")
+        if raw:
+            found += ", tool %s not calibrated yet" % (", ".join(raw),)
+        return found
 
     # The fans: (what it is called, the object that sets it, how its
     # speed is read: a list of rpm, None where one can not be read)

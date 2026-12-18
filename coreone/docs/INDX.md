@@ -2369,7 +2369,7 @@ a print runs or is paused.
 | `boards` | the head is ready, reports no fault and gets 21 to 26 V, and its bus loses next to nothing; the extension board is ready and powers the head; the tool offset sensor is ready (each of the last two only where the printer has it) |
 | `temperatures` | nozzle, head board, bed and chamber read something that can be true (5 C and up; warm from a print is fine) |
 | `load_cell` | it delivers its samples at its rate, and its readings stay within 150 g for 3 seconds with nothing at the nozzle |
-| `filament_sensors` | the sensors of the tools answer (which tools have filament is told, and is no fault) |
+| `filament_sensors` | the sensors of the tools answer (which tools have filament is told, and so is a sensor that is not calibrated yet: neither is a fault) |
 | `fans` | every fan gets to its speed at full power within 10 seconds: the print fan (3000 rpm), each of the two chamber fans (4000), the fan of the advanced filtration (1500), the fan of the docks (3000), and the fan of the heat break. Each runs for some seconds and is then what it was. A fan whose speed can not be read is named and not judged |
 
 The speeds are well below what the first printer's fans run at (5900, 8500, 3400 and 5800 rpm).
