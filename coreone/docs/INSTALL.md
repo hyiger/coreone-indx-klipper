@@ -17,7 +17,8 @@ network. The printer's own screen and knob keep working for the questions of the
 
 - A **Prusa Core One with INDX**, working on Prusa's firmware, with its main board at revision
   (BOM id) 37 or above.
-- A **Raspberry Pi 4 or 5** with its power supply, and an SD card of 16 GB or more (or an SSD).
+- A **Raspberry Pi 4 or 5** with its power supply, and an SD card of 16 GB or more. A Raspberry
+  Pi 5 can run from an SSD instead: see [an SSD instead of a card](#an-ssd-instead-of-a-card).
 - A **USB cable** from the Raspberry Pi to the printer, as short as it can be. One print on the
   first printer stopped when a cable of 3 m lost its connection.
 - The **USB stick** that came with the printer, or any stick formatted as FAT32.
@@ -57,6 +58,55 @@ network. The printer's own screen and knob keep working for the questions of the
 The system is [MainsailOS](https://docs.mainsail.xyz/mainsailos) with this Klipper already in it.
 It contains nothing of another printer or person: every release is checked for that when it is
 built.
+
+### An SSD instead of a card
+
+A Raspberry Pi 5 has a connector for PCIe, and with an M.2 adapter on it ("M.2 HAT") it runs from
+an NVMe SSD. That is faster than a card and wears far less. The first printer runs this way, from
+a Samsung 970 EVO. A Raspberry Pi 4 has no such connector.
+
+**What you need more:** an M.2 adapter for the Raspberry Pi 5 with its flat cable, an NVMe SSD
+(M.2, "M key"; a size that fits the adapter, 2230 or 2242 on Raspberry Pi's own, up to 2280 on
+others), and a power supply that is made for the Raspberry Pi 5. Raspberry Pi's own 27 W supply is
+the safe choice.
+
+**Getting the system onto the SSD.** Either way the SSD ends up as the card does in step 2: same
+manifest, same questions of Imager.
+
+- *With a USB adapter for M.2 NVMe SSDs:* put the SSD into the adapter, plug it into your
+  computer, and write it with Imager exactly as you would the card, choosing the SSD as the
+  storage. Then fit it to the Raspberry Pi.
+- *Without one:* fit the SSD to the Raspberry Pi first. Write a card with plain Raspberry Pi OS
+  (with desktop), start the Raspberry Pi from it with a screen, keyboard and mouse, and run Imager
+  there with the manifest of the release, choosing the SSD as the storage. Then switch off and
+  take the card out.
+
+**Fitting it.** With the Raspberry Pi switched off and without power: the flat cable into the
+PCIe connector of the Raspberry Pi and into the adapter, both latches closed, the SSD screwed
+down on the adapter.
+
+**Starting from it.** Take the card out. A Raspberry Pi 5 without a card starts from the SSD by
+itself. Nothing has to be changed for it on the first printer:
+
+- An adapter that follows Raspberry Pi's "HAT+" standard is found by itself. One that does not
+  may need a line in `config.txt` on the SSD's first partition: its maker's instructions say
+  which.
+- If it does not start, the Raspberry Pi's own start-up program may be too old. Start once from a
+  card with Raspberry Pi OS, run `sudo rpi-eeprom-update -a`, restart, and try again without the
+  card.
+- If you want to leave a card in: `sudo raspi-config`, Advanced Options, Boot Order, "NVMe/USB
+  boot" puts the SSD first.
+
+**Leave the speed of the connector as it is.** It can be set to "Gen 3", which is faster.
+Raspberry Pi says of it that the Raspberry Pi 5 is not certified for that speed and that such
+connections might be unstable. A printer has no use for the difference.
+
+At its first start the system spreads itself over the whole SSD, as it does on a card.
+
+More about the adapter, from Raspberry Pi:
+[M.2 HAT+](https://www.raspberrypi.com/documentation/accessories/m2-hat-plus.html).
+
+<!-- picture: a Raspberry Pi 5 with the M.2 adapter and SSD fitted, the flat cable visible -->
 
 ## 3. Put the firmware on the printer
 
@@ -202,6 +252,9 @@ page. Each point is either confirmed and its line removed, or the step is correc
   bootloader screen, and whether the printer asks to confirm a firmware that is not signed.
 - What the printer's screen shows after the flash and before the Raspberry Pi is connected.
 - Imager 2 with the manifest of a real release: the double click, on Windows and on a Mac.
+- The SSD: writing it through a USB adapter, and writing it from Imager on the Raspberry Pi
+  itself with the manifest (neither was tried with an image of this project; the first printer's
+  SSD was set up before there was one). Which adapters need a line in `config.txt`, and which.
 - How long the first start of the Raspberry Pi takes until `http://<name>.local` answers.
 - That "Set up this printer" comes up by itself on a new printer, on the printer's own screen, in
   Mainsail and in Dockside.
