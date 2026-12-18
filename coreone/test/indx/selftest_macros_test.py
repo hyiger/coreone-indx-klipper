@@ -191,7 +191,12 @@ def test_refused():
                 printer.run(command)
             except runner.Refused as e:
                 error = str(e)
-            check(not printer.effects() and (
+            # (closing a question forgets what it was to lead on to, and
+            # does nothing else)
+            effects = [line for line in printer.effects()
+                       if not line.startswith(
+                           "SET_GCODE_VARIABLE MACRO=SELFTEST_PRINTER")]
+            check(not effects and (
                 command in shows or (error and "print" in error
                                      and not printer.ran)),
                 "%s while %s: %s, %s" % (command, state, error, printer.ran))
