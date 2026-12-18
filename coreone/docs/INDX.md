@@ -2393,7 +2393,9 @@ The speeds are well below what the first printer's fans run at (5900, 8500, 3400
 `SELFTEST_PRINTER` (`coreone/macros/selftest.cfg`) asks, runs `INDX_SELFTEST`, and shows the result
 of each check as a prompt - on the printer's own screen, on a touchscreen and in Mainsail alike.
 From there it offers the [heater self-test](#heater-self-test): the bed alone, or the bed and the
-nozzle of the tool that is in the head.
+nozzle of the tool that is in the head. A heater test that could not be made - the fan of the
+heat break does not turn, the heater did not cool down in time - is shown as `NOT TESTED`, not as
+good.
 
 The axes, the docks and the tools are not part of it: `CALIBRATE_PRINTER` goes through them.
 
