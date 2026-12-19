@@ -2002,7 +2002,8 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   As the user of Klipper, without sudo: `connect` takes the connection string (typed and not shown,
   or from its input; never on a command line, never printed) into `/etc/filament-db/connection.env`,
   which only that user and root can read; `on`, `off` and `forget` switch it, and Moonraker starts
-  and stops the service (it is added to `moonraker.asvc`; the service starts only while switched on,
+  and stops the service (it is added to `moonraker.asvc`, which starts from Moonraker's own list where
+  it is not there yet, as in the image; the service starts only while switched on,
   also after a reboot); `state` says off, starting, answering, or that Filament DB does not get to
   its database. `coreone/image/build.sh` runs `install --image`; `check.sh` looks at Podman, the
   service as Podman makes it, that it is off and has no connection, and that the directory belongs
