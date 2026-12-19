@@ -28,7 +28,7 @@ def selftest(failed=(), running=False):
 def heaters(bed="untested", nozzle="untested", running=False):
     return runner.Status(running=running, bed=bed, nozzle=nozzle,
                          bed_message="ended at 62C; fine" if bed != "untested"
-                         else "", nozzle_message="")
+                         else "", nozzle_message="", nozzle_target=280.)
 
 def make(tool=-1, heater_section=True, next="", found=selftest(), **state):
     def run_test(printer):

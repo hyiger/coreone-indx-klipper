@@ -2458,7 +2458,10 @@ the heater part of Prusa's self-test does (`heaters_selftest.cpp`, and for the I
 `indx_hotend.cpp`). It is a quick way to learn that a nozzle sits right in the head and that its
 heater, the sensor and the model of the two agree — before a print finds out.
 
-- **The nozzle** is heated to `nozzle_target_temp` like for a print. The test fails it if the
+- **The nozzle** is heated to `nozzle_target_temp` like for a print, or to
+  `nozzle_max_temp_margin` below the `max_temp` of the extruder if that is less: 280°C with the
+  standard configuration. (At the limit itself the first tenth of a degree above the target
+  shut the first printer down, 2026-12-18.) The test fails it if the
   head takes less current through the coil than a seated nozzle takes, or more than the coil
   should; if the temperature does not rise as it has to, or does not get to the target in
   `nozzle_heat_timeout`; and if the [hotend temperature model](#hotend-temperature-model) finds
@@ -2471,7 +2474,7 @@ heater, the sensor and the model of the two agree — before a print finds out.
   had. A heater that is hotter than its `..._start_temp` cools down first (the nozzle with both
   fans) to `..._undercool_temp`; a test never starts on a hot heater, where it would say nothing.
 - The heatbreak fan is checked first, for three seconds in the self-test mode of the head. The
-  nozzle is not heated to 290°C behind a fan that does not turn.
+  nozzle is not heated that far behind a fan that does not turn.
 
 ### Configuration
 
@@ -2480,7 +2483,8 @@ heater, the sensor and the model of the two agree — before a print finds out.
 #cooldown_timeout: 900        # a heater that is still too hot after this is skipped
 #nozzle_start_temp: 80
 #nozzle_undercool_temp: 75
-#nozzle_target_temp: 290      # no more than max_temp of the extruder
+#nozzle_target_temp: 290
+#nozzle_max_temp_margin: 10   # ... but this far below max_temp of the extruder
 #nozzle_heat_timeout: 60
 #heater_current_min: 1.7      # A through the coil at full power
 #heater_current_max: 2.5
@@ -2532,8 +2536,8 @@ not turn, a heater that did not cool down in time, a nozzle that left the head d
 
 ### What to keep in mind
 
-- **The test makes the nozzle as hot as it gets, with filament in it.** 290°C for a few seconds
-  is what Prusa's firmware does too; a filament that does not like it oozes and chars. Lower
+- **The test makes the nozzle nearly as hot as it gets, with filament in it.** Prusa's firmware
+  heats to 290°C for a few seconds too; a filament that does not like it oozes and chars. Lower
   `nozzle_target_temp` if that matters more than testing the whole range.
 - The bed test is 60 seconds of full power on a cold bed and ends around 60°C. Nothing may lie
   on the bed that minds.

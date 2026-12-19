@@ -2019,6 +2019,13 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   lines out of the web server again. `coreone/image/build.sh` runs it, `check.sh` looks for the page, its
   version and the web server's configuration after the account was renamed. Tried in a container with
   nginx; not on a Raspberry Pi. — 2026-12-17
+- **The heater self-test does not shut the printer down any more (host, no reflash).** The first
+  run on a printer (2026-12-18): the nozzle was heated to 290 C, which is the `max_temp` of the
+  extruder in the standard configuration, got from 21 to 285 C in 13 s and was at 290.1 C a second
+  later; Klipper shut down for a temperature out of range (the head's heater went off as it
+  should). The target now stays `nozzle_max_temp_margin` (10 C) below that limit: 280 C. The
+  question before the test names the temperature that it really heats to
+  (`printer.indx_heater_selftest.nozzle_target`). `heater_selftest_test.py`. — 2026-12-18
 - **A chamber that was too hot, and a bed that is turned off for it (host-side, no reflash).** A chamber
   that had been critical counted as merely too hot, and let a heater be set, once the extension board had
   not been read for a minute; and a board that was read again for the filament sensors gave its new time to
