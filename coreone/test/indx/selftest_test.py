@@ -239,7 +239,7 @@ def test_sound():
     status, lines = m.run()
     check(status['results'] == {name: "passed" for name in st.CHECKS}
           and status['failed'] == [] and not status['running']
-          and lines[-1] == "Self-test: nothing found"
+          and lines[-1] == "Self-test: no problems found"
           and len(lines) == len(st.CHECKS) + 1,
           "a sound printer: %s\n%s" % (status, lines))
     msgs = status['messages']

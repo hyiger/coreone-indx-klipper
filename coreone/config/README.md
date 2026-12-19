@@ -44,14 +44,14 @@ The xBuddy needs the firmware for INDX (see [INDX.md](../docs/INDX.md)). With th
 here it has to be an xBuddy with a BOM id of 37 or above.
 
 **What is in `machine.cfg` is what the first printer runs, and it has run on that one only.** Keep a
-hand at the power switch for the first home and for the calibrations.
+hand at the reset button for the first home and for the calibrations.
 
 ## Calibrating
 
 `CALIBRATE_PRINTER` in Mainsail's console (or its button among the macros) goes through all of it
 with questions, in an order in which each step has what it needs, and saves after each step. It can
-be stopped and goes on later where it was. **Stay beside the printer with a hand at the power
-switch**: see [the macros](../macros/README.md).
+be stopped and goes on later where it was. **Stay beside the printer with a hand at the reset
+button**: see [the macros](../macros/README.md).
 
 By hand, each described in [INDX.md](../docs/INDX.md), with `SAVE_CONFIG` after each:
 

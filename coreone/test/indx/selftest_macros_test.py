@@ -82,21 +82,24 @@ def test_run():
     printer.run("SELFTEST_PRINTER")
     title, text, buttons = prompt(printer)
     check(title == "Self-test" and sorted(buttons) == ["Close", "Start"]
-          and "Nothing moves and nothing heats" in " ".join(text),
+          and "Nothing will move or heat up" in " ".join(text),
           "the first question: %s" % ((title, text, buttons),))
     check_lines(printer, "SELFTEST_PRINTER")
     press(printer, "Start")
     check("INDX_SELFTEST" in printer.ran, "ran %s" % (printer.ran,))
     title, text, buttons = prompt(printer)
-    check(title == "Self-test: nothing found" and len(text) == len(CHECKS)
-          and text[0] == "Boards: good. the boards (1 to 2)"
-          and text[4].startswith("Fans: good.")
-          and sorted(buttons) == ["Again", "Close", "Test the heaters"],
+    # (what each check found is in the console: the printer's own screen
+    # has no room for five of those lines)
+    check(title == "Self-test: no problems found"
+          and text == ["All good: boards, temperatures, load cell, filament"
+                       " sensors, fans.",
+                       "The console shows what each check found."]
+          and sorted(buttons) == ["Close", "Run again", "Test the heaters"],
           "the result: %s" % ((title, text, buttons),))
     check_lines(printer, "the result")
-    press(printer, "Again")
+    press(printer, "Run again")
     check("INDX_SELFTEST" in printer.ran and prompt(printer)[0]
-          == "Self-test: nothing found", "again: %s" % (printer.ran,))
+          == "Self-test: no problems found", "again: %s" % (printer.ran,))
     press(printer, "Close")
     check(prompt(printer)[0] is None, "closed")
 
@@ -106,24 +109,35 @@ def test_failed():
     printer.run("_ST_RUN")
     title, text, buttons = prompt(printer)
     check(title == "Self-test: 2 of 5 failed"
-          and text[2] == "Load cell: FAILED. the load cell is wrong"
-          and "before you print" in text[-1] and "Go on" not in buttons
-          and "Again" in buttons, "failures: %s" % ((title, text, buttons),))
+          and text[0] == "FAILED: load cell, fans."
+          and text[1] == "Good: boards, temperatures, filament sensors."
+          and "before you print" in text[-1] and "Continue" not in buttons
+          and "Run again" in buttons, "failures: %s" % ((title, text, buttons),))
     check_lines(printer, "failures")
+    # One check that failed is shown with what was wrong
+    printer = make(found=selftest(failed=("fans",)))
+    printer.run("_ST_RUN")
+    title, text, buttons = prompt(printer)
+    check(title == "Self-test: 1 of 5 failed"
+          and text[0] == "Fans: FAILED. the fans is wrong"
+          and text[1] == "Good: boards, temperatures, load cell, filament"
+                         " sensors."
+          and "before you print" in text[-1] and len(text) == 3,
+          "one failure: %s" % ((title, text),))
 
 def test_next():
     printer = make(next="CALIBRATE_PRINTER")
     printer.run("_ST_RUN")
     title, text, buttons = prompt(printer)
-    check("Go on" in buttons, "buttons %s" % (buttons,))
-    press(printer, "Go on")
+    check("Continue" in buttons, "buttons %s" % (buttons,))
+    press(printer, "Continue")
     title, text, buttons = prompt(printer)
     check(title == "Calibrate the printer" and "Start" in buttons,
           "after the self-test: %s" % ((title, buttons),))
     # A printer without the heater test has no button for it
     printer = make(heater_section=False)
     printer.run("_ST_RUN")
-    check(sorted(prompt(printer)[2]) == ["Again", "Close"],
+    check(sorted(prompt(printer)[2]) == ["Close", "Run again"],
           "buttons %s" % (prompt(printer)[2],))
 
 def test_heaters():
@@ -145,12 +159,12 @@ def test_heaters():
                   and "UPDATE_DELAYED_GCODE ID=_ST_HEAT_SHOW DURATION=1"
                   in p2.ran, "tool %s, asked %d: %s" % (tool, asked, p2.ran))
         press(printer, "Back")
-        check(prompt(printer)[0] == "Self-test: nothing found", "back")
+        check(prompt(printer)[0] == "Self-test: no problems found", "back")
     # What the test found, shown by the delayed g-code
     # (skipped: asked for and not done, as with a fan of the heat break
     # that does not turn - nothing that a screen may call good)
-    for bed, nozzle, found in (("passed", "passed", "nothing found"),
-                               ("passed", "untested", "nothing found"),
+    for bed, nozzle, found in (("passed", "passed", "no problems found"),
+                               ("passed", "untested", "no problems found"),
                                ("passed", "skipped", "NOT TESTED"),
                                ("skipped", "passed", "NOT TESTED"),
                                ("failed", "skipped", "FAILED"),
@@ -166,9 +180,9 @@ def test_heaters():
               and text[0].startswith("Bed: %s. ended at 62C, fine"
                                      % (bed_word,))
               and ("Do not print" in text[-1]) == (found == "FAILED")
-              and ("not known to be good" in text[-1])
+              and ("not been confirmed as working" in text[-1])
               == (found == "NOT TESTED")
-              and len(text) == (2 if found == "nothing found" else 3)
+              and len(text) == (2 if found == "no problems found" else 3)
               and sorted(buttons) == ["Back", "Close"],
               "heaters %s/%s: %s" % (bed, nozzle, (title, text, buttons)))
         check_lines(printer, "the heaters' result")

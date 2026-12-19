@@ -396,7 +396,7 @@ class IndxSelftest:
             self.running = False
         failed = [name for name in names if self.results[name] == FAILED]
         gcmd.respond_info(
-            "Self-test: %s" % ("nothing found" if not failed else
+            "Self-test: %s" % ("no problems found" if not failed else
                                "%d of %d checks failed"
                                % (len(failed), len(names)),))
     def get_status(self, eventtime):

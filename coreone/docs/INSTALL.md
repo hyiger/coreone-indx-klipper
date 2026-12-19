@@ -165,8 +165,11 @@ Raspberry Pi starts as before.
 Some seconds after its start, a printer that is not calibrated asks **"Set up this printer"**. If
 the question is gone, type `SETUP_PRINTER` in Mainsail's console.
 
-**Stay beside the printer from here on, with the power switch in reach.** The software has run on
-one printer. If the head goes somewhere it should not, switch the printer off.
+**Stay beside the printer from here on, with the reset button within reach.** That is the small
+button beside the knob of the printer's screen: it stops the printer at once, whatever it is
+doing. Afterwards Mainsail says that the printer has lost its connection, and **Firmware
+restart** brings it back. The software has run on one printer. If the head goes somewhere it
+should not, press it.
 
 ### The self-test
 
@@ -188,7 +191,7 @@ The tool offset sensor needs one file out of Prusa's firmware. If the printer as
 
 1. In Mainsail, open **Machine** and upload the `.bbf` of the Prusa firmware that your printer ran
    (the one you kept in "What you need").
-2. Press **Look for it** in the setup.
+2. Press **Find file** in the setup.
 
 The printer only accepts the file of the version that it really ran. If it says the file is
 another version, download the right one from Prusa and upload that.
@@ -205,10 +208,10 @@ remembers where it was and goes on there next time.
 | 1 | Homing | The head finds its corner precisely |
 | 2 | Docks | The head feels for each dock. You loosen and tighten screws when it asks |
 | 3 | Tool change | It picks up and puts away every tool once |
-| 4 | Height of the bed | The nozzle touches the bed |
+| 4 | Bed height | The nozzle touches the bed |
 | 5 | Filament sensors | With no filament in any tool |
 | 6 | Waste bin | It finds the bin and the wiper, with a cold tool in the head |
-| 7 | Heater of the bed | The bed heats to 60 °C and settles |
+| 7 | Bed heater | The bed heats to 60 °C and settles |
 | 8 | Nozzle offsets | Every nozzle is measured against the first |
 | 9 | Vibrations | The head shakes, with a tool in it |
 
@@ -290,6 +293,8 @@ page. Each point is either confirmed and its line removed, or the step is correc
 - The parts: the fan of the filter found by its speed, the upload of Prusa's `.bbf`, the restart
   and the return of the setup (simulated only so far).
 - All nine steps of the calibration from the printer's own screen, and how long they take.
+- The reset button: that it stops the printer at once with Klipper on it, and what Mainsail
+  shows afterwards (not tried).
 - The display on the Raspberry Pi: that Dockside comes up on it by itself, which way up the
   picture is, that a touch lands, the light (tried with a pretend display only so far).
 - Whether a ready profile for PrusaSlicer should be part of a release, so that step 6 is a file to

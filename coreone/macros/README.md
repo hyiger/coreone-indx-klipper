@@ -68,7 +68,7 @@ They need the INDX sections of [INDX.md](../docs/INDX.md) - `[indx_toolchanger]`
 
 Each file says at its top what its commands do, and with which moves.
 
-**The first time, stay beside the printer** with a hand at the power switch: the loads and the
+**The first time, stay beside the printer** with a hand on the reset button: the loads and the
 changes take a hot nozzle into the waste bin. Calibrate the docks and find the cleaner
 (`INDX_CLEANER_CALIBRATE`) before.
 

@@ -2038,6 +2038,33 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   firmware to the first print in plain steps - what is needed, the card for the Raspberry Pi, the firmware,
   the setup with its self-test, parts and calibration, the slicer, updating, going back - with a list at its
   end of what a practice installation has to confirm before it is final. — 2026-12-17
+- **The questions on the screens, in plainer English (macros, no reflash).** The owner of the
+  first printer, in front of it for the first guided calibration: the texts read as if they were
+  not written by a native speaker. All texts of the prompts of `calibration.cfg`, `setup.cfg`,
+  `selftest.cfg`, `filament.cfg`, `autoload.cfg`, `print_delay.cfg`, `screen.cfg` and
+  `wastebin.cfg` are written anew: what will happen, what to check, what to press. Some buttons
+  and titles too: "Skip" (was "Leave out"), "Continue" ("Go on"), "Try again" / "Run again"
+  ("Again"), "Start over", "Skip this dock", "All tools are empty" / "All tools are loaded",
+  "Enable sensor", "Enable filter", "Find file", "Optional parts", "Step complete",
+  "Calibration stopped", "... no problems found" (also the line of `INDX_SELFTEST`); the steps
+  "Bed height" and "Bed heater". The commands behind the buttons are the same. **"Power switch"
+  is "reset button" everywhere**, also in the guides: the button beside the knob stops the
+  printer at once. And one text that was wrong: a filter that a printer.cfg has written into it
+  was told as "not looked for"; it is "already in use by this configuration" now
+  (`_SETUP_PARTS_SHOW`).
+  **And what did not fit the printer's own screen** ("The nozzles are..", "Purge and wipe t..",
+  at step 8 of that calibration): new `prompt_fit_test.py` draws the prompts that the real
+  macros make with the code of the screen, in every state that changes them, and with messages
+  as long as a printer's. With the old texts it found 12 labels and 6 texts cut. So: the screen
+  uses its small font for the buttons of a prompt whose labels do not all fit in the bold one,
+  and puts up to nine buttons three in a row and not four (`ili9488_ui.py`); the labels that
+  were too wide are shorter ("Nozzles are clean", "Purge and wipe", "All empty", "All loaded",
+  "Standard bin", "Extended bin", "Skip dock", "One step", "Continue" with the step in the
+  title, "Lower bed 20 mm", "Missing only", "No, redo docks", "Yes, continue"); the texts of the
+  bin, of the nozzle offsets and of the heater test are shorter; and the result of the
+  self-test names the checks in a line or two, with what was wrong for one that failed, and
+  leaves the five lines of what each found to the console. The unit tests and
+  `run_macro_calibration_test.py` quote the new texts. — 2026-12-18
 - **A chamber that gets too hot: `[chamber_protection]` (host-side, no reflash).** New
   `klippy/extras/chamber_protection.py`, the protective part of what Prusa's firmware does
   with the chamber of a Core One (`fan_cooling.hpp`, `overheating_alarm.cpp`): from 60 °C
