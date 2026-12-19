@@ -936,6 +936,10 @@ and counts from the grid point that most of them are around - next to the median
 stop, so that one home that landed far off counts for one. That is the same grid, so no
 position changes with it. It then says how far the furthest of its homes landed from that
 point at each stop, and if that is more than 0.7 of `max_error`, what to set `max_error` to.
+`max_error` is 1.5 mm by default: on the first printer the five homes of a calibration, and
+nine homes after it, landed up to 0.95 mm from that point. What a home ends with does not
+depend on it - the position comes from the measured stops - only how far from the expected
+place a stop is still taken for one.
 (On the first printer a calibration of one home took a home that had landed 1.2 mm from the
 others at the left stop. The homes after it were at the edge of `max_error`, and one in three
 failed with "a stop is further than expected" - or, before the input shaper was switched off
@@ -972,8 +976,8 @@ micro-controller.
 #origin_offset: 5           # the origin point, from both stops
 #measure_speed:             # of the motor that measures (the head moves
 #                           # at 0.7 times that); default: its homing_speed
-#max_error: 1.0             # how far a coarse home may be from the one of
-#                           # the calibration
+#max_error: 1.5             # how far a coarse home may be from the one of
+#                           # the calibration (mm at a stop)
 #calibration_homes: 5       # how many homes a calibration looks at, to
 #                           # count from where most of them land
 #max_stop_offset: 3.0       # how far from origin_offset one motor may find

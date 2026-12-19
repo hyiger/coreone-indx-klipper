@@ -48,6 +48,12 @@ VALIDATION_POINT = (-1, 3)
 # (width of the 95% confidence interval, in cycles)
 CALIBRATION_MIN_CI = 0.5
 CALIBRATION_MAX_PASSES = 10
+# How far a coarse home may land from where most of them do (mm at a
+# stop).  On a first printer the homes of a calibration, and those after
+# it, landed up to 0.95mm from that place: with 1mm here a home was
+# one reading of a cold motor from "a stop is further than expected".
+# What a home ends with does not depend on it: that is measured.
+DEFAULT_MAX_ERROR = 1.5
 # How much of max_error the homes of a calibration may be apart from
 # their middle before the calibration says so
 CALIBRATION_MAX_SPREAD = 0.7
@@ -172,7 +178,8 @@ class CoreXYHomeRefine:
         # The measurements
         self.origin_offset = config.getfloat('origin_offset', 5., above=0.)
         self.measure_speed = config.getfloat('measure_speed', None, above=0.)
-        self.max_error = config.getfloat('max_error', 1., above=0.)
+        self.max_error = config.getfloat('max_error', DEFAULT_MAX_ERROR,
+                                         above=0.)
         self.max_stop_offset = config.getfloat('max_stop_offset', 3.,
                                                above=0.)
         self.measure_retries = config.getint('measure_retries', 10, minval=0)
