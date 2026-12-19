@@ -39,6 +39,9 @@ jobs:
     - name: Switching Filament DB on and off
       run: coreone/test/filament_db_test.sh
 
+    - name: The bridge from Filament DB to Moonraker
+      run: python coreone/test/filament_db_bridge_test.py
+
     - name: Flashing checks (mocked probe)
       run: coreone/test/swd_flash_test.sh
 

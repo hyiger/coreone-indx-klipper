@@ -1,0 +1,285 @@
+#!/usr/bin/env python3
+# coreone/host/filament_db_bridge.py: the inventory it makes out of Filament
+# DB's list, and the bridge as a Moonraker agent, against a stand-in for
+# Moonraker (its Unix socket) and one for Filament DB (HTTP on a port of this
+# machine).  Needs nothing but Python.
+import asyncio, http.server, json, os, shutil, sys, tempfile, threading
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                "..", "host"))
+import filament_db_bridge as fb
+
+
+# --- Filament DB's list, as it gives it (invented filaments) ---------------
+
+TEMPLATE = {"_id": "t1", "name": "Examplevendor PLA", "vendor": "Examplevendor",
+            "type": "PLA", "color": None, "parentId": None, "spoolWeight": 210,
+            "netFilamentWeight": 1000, "hasVariants": True, "spools": []}
+VARIANT = {"_id": "v1", "name": "Examplevendor PLA Ocean Blue", "vendor": None,
+           "type": None, "color": "#1f5fa8", "parentId": "t1",
+           "spoolWeight": None, "netFilamentWeight": None, "hasVariants": False,
+           "spools": [
+               {"_id": "s1", "instanceId": "aa00000001", "label": "Roll 1",
+                "totalWeight": 1150, "retired": False, "locationId": "l1"},
+               {"_id": "s2", "instanceId": "aa00000002", "label": "",
+                "totalWeight": 150, "retired": False, "locationId": None},
+               {"_id": "s3", "instanceId": "aa00000003", "label": "Roll 3",
+                "totalWeight": 900, "retired": True, "locationId": None}]}
+NO_TARE = {"_id": "f2", "name": "Othervendor PETG Black", "vendor": "Othervendor",
+           "type": "PETG", "color": "#111111", "parentId": None,
+           "spoolWeight": None, "hasVariants": False,
+           "spools": [{"_id": "s4", "totalWeight": 800, "retired": False}]}
+NO_STOCK = {"_id": "f3", "name": "Othervendor ASA White", "vendor": "Othervendor",
+            "type": "ASA", "color": "#f4f4f4", "parentId": None,
+            "hasVariants": False, "spools": []}
+ALL_RETIRED = {"_id": "f4", "name": "Othervendor ABS Red", "vendor": "Othervendor",
+               "type": "ABS", "parentId": None, "hasVariants": False,
+               "spools": [{"_id": "s5", "totalWeight": 300, "retired": True}]}
+ROWS = [NO_STOCK, VARIANT, TEMPLATE, NO_TARE, ALL_RETIRED]
+PLACES = [{"_id": "l1", "name": "Drybox A"}]
+
+
+class InventoryTest(unittest.TestCase):
+    def test_inventory(self):
+        items, without = fb.make_inventory(ROWS, PLACES)
+        self.assertEqual([x["id"] for x in items], ["f2", "v1"])   # PETG, PLA
+        self.assertEqual(without, 2)        # no stock, all retired; not the template
+        pla = items[1]
+        # (what the variant leaves empty is the template's)
+        self.assertEqual((pla["vendor"], pla["type"], pla["spool_weight_g"],
+                          pla["net_weight_g"]), ("Examplevendor", "PLA", 210, 1000))
+        self.assertEqual(pla["parent_id"], "t1")
+        self.assertEqual([s["id"] for s in pla["spools"]], ["s1", "s2"])
+        s1, s2 = pla["spools"]
+        self.assertEqual((s1["weight_g"], s1["left_g"], s1["location"], s1["label"],
+                          s1["instance_id"]), (1150, 940, "Drybox A", "Roll 1",
+                                               "aa00000001"))
+        self.assertEqual((s2["left_g"], s2["location"]), (0, None))  # below the tare
+        petg = items[0]
+        self.assertIsNone(petg["spools"][0]["left_g"])     # no tare: not known
+        self.assertEqual(petg["spools"][0]["weight_g"], 800)
+
+    def test_odd_rows(self):
+        items, without = fb.make_inventory(
+            ["x", None, {"_id": "f", "hasVariants": False,
+                         "spools": [None, {"_id": "s", "totalWeight": "800"}]}], [])
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["spools"][0]["weight_g"], None)
+        self.assertEqual((items[0]["name"], items[0]["vendor"]), ("", ""))
+
+
+# --- stand-ins ------------------------------------------------------------
+
+class FilamentDB:
+    """GET /api/filaments and /api/locations, or 500 with a body that names
+    the database, or nothing at all (mode)."""
+    def __init__(self):
+        self.mode, self.rows, self.gets = "ok", list(ROWS), []
+        fdb = self
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a): pass
+            def do_GET(self):
+                fdb.gets.append(self.path)
+                if fdb.mode == "error":
+                    body, code = b"MongoServerSelectionError: secret-cluster.example.net", 500
+                elif self.path == "/api/filaments":
+                    body, code = json.dumps(fdb.rows).encode(), 200
+                elif self.path == "/api/locations":
+                    body, code = json.dumps(PLACES).encode(), 200
+                else:
+                    body, code = b"", 404
+                self.send_response(code)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            def do_POST(self): fdb.gets.append("POST " + self.path)
+            do_PUT = do_DELETE = do_POST
+        self.httpd = http.server.HTTPServer(("127.0.0.1", 0), H)
+        self.url = f"http://127.0.0.1:{self.httpd.server_port}"
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.httpd.shutdown()
+
+
+class Moonraker:
+    """Its Unix socket: identify, the database, events, and a way to call the
+    agent as Moonraker does for server.extensions.request."""
+    def __init__(self, path):
+        self.path, self.db, self.events, self.identified = path, {}, [], []
+        self.writer, self.pending, self.next_id = None, {}, 1000
+        self.connected = asyncio.Event()
+
+    async def start(self):
+        self.server = await asyncio.start_unix_server(self._client, self.path)
+
+    async def _client(self, reader, writer):
+        self.writer = writer
+        try:
+            while True:
+                msg = json.loads((await reader.readuntil(b"\x03"))[:-1])
+                if "method" not in msg:
+                    fut = self.pending.pop(msg["id"], None)
+                    if fut:
+                        fut.set_result(msg)
+                    continue
+                m, p = msg["method"], msg.get("params") or {}
+                if m == "server.connection.identify":
+                    self.identified.append(p)
+                    self.connected.set()
+                    out = {"result": {"connection_id": 1}}
+                elif m == "server.database.get_item":
+                    k = (p["namespace"], p["key"])
+                    out = ({"result": {"namespace": k[0], "key": k[1],
+                                       "value": self.db[k]}} if k in self.db
+                           else {"error": {"code": 404, "message": "Key not found"}})
+                elif m == "server.database.post_item":
+                    self.db[(p["namespace"], p["key"])] = p["value"]
+                    out = {"result": {}}
+                elif m == "connection.send_event":
+                    self.events.append((p["event"], p.get("data")))
+                    out = {"result": "ok"}
+                else:
+                    out = {"error": {"code": -32601, "message": "no " + m}}
+                out.update(jsonrpc="2.0", id=msg["id"])
+                writer.write(json.dumps(out).encode() + b"\x03")
+                await writer.drain()
+        except (asyncio.IncompleteReadError, ConnectionError):
+            pass
+
+    async def call_agent(self, method, params=None):
+        fut = asyncio.get_running_loop().create_future()
+        rid, self.next_id = self.next_id, self.next_id + 1
+        self.pending[rid] = fut
+        msg = {"jsonrpc": "2.0", "method": method, "id": rid}
+        if params:
+            msg["params"] = params
+        self.writer.write(json.dumps(msg).encode() + b"\x03")
+        await self.writer.drain()
+        return await asyncio.wait_for(fut, 10)
+
+    def drop(self):
+        self.connected.clear()
+        self.writer.close()
+
+    async def close(self):
+        self.server.close()
+        await self.server.wait_closed()
+
+
+async def until(cond, what, timeout=5):
+    for _ in range(int(timeout / 0.02)):
+        if cond():
+            return
+        await asyncio.sleep(0.02)
+    raise AssertionError("not in time: " + what)
+
+
+class BridgeTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        fb.SWITCH_CHECK, fb.RETRY, fb.POLL = 0.05, (0.05, 0.2), 0.3
+        # (a short path: a Unix socket's may have about 100 characters)
+        self.dir = tempfile.mkdtemp(dir="/tmp")
+        self.switch = os.path.join(self.dir, "on")
+        self.fdb = FilamentDB()
+        self.mr = Moonraker(os.path.join(self.dir, "mr.sock"))
+        await self.mr.start()
+        self.bridge = fb.Bridge(self.mr.path, self.fdb.url, self.switch)
+        self.stop = asyncio.Event()
+        self.task = asyncio.ensure_future(self.bridge.run(self.stop))
+        await asyncio.wait_for(self.mr.connected.wait(), 5)
+
+    async def asyncTearDown(self):
+        self.stop.set()
+        await asyncio.wait_for(self.task, 5)
+        await self.mr.close()
+        self.fdb.close()
+        shutil.rmtree(self.dir)
+
+    async def ask(self, method, params=None):
+        r = await self.mr.call_agent(method, params)
+        self.assertNotIn("error", r, r)
+        return r["result"]
+
+    def switch_on(self):
+        open(self.switch, "w").close()
+
+    async def test_identifies_as_agent(self):
+        self.assertEqual(self.mr.identified[0]["type"], "agent")
+        self.assertEqual(self.mr.identified[0]["client_name"], "filament_db")
+        r = await self.mr.call_agent("nothing")
+        self.assertEqual(r["error"]["code"], -32601)
+
+    async def test_off_reads_nothing(self):
+        st = await self.ask("status")
+        self.assertEqual((st["enabled"], st["state"], st["filaments"]), (False, "off", 0))
+        inv = await self.ask("inventory", {"refresh": True})
+        self.assertEqual(inv["items"], [])
+        await asyncio.sleep(0.3)
+        self.assertEqual(self.fdb.gets, [], "Filament DB was asked while off")
+
+    async def test_on_reads_keeps_and_tells(self):
+        self.switch_on()
+        await until(lambda: self.bridge.state == "answering", "answering")
+        inv = await self.ask("inventory")
+        self.assertEqual((inv["enabled"], inv["stale"], inv["filaments"], inv["spools"],
+                          inv["filaments_without_spools"]), (True, False, 2, 3, 2))
+        self.assertEqual([x["id"] for x in inv["items"]], ["f2", "v1"])
+        kept = self.mr.db[("filament_db", "inventory")]
+        self.assertEqual(kept["items"], inv["items"])
+        self.assertIn(("inventory", {"filaments": 2}), self.mr.events)
+        self.assertEqual([e[1]["state"] for e in self.mr.events if e[0] == "state"],
+                         ["connecting", "answering"])
+        # (Filament DB is only read)
+        self.assertTrue(all(g.startswith("/api/") for g in self.fdb.gets), self.fdb.gets)
+        # A change in Filament DB comes with the next read, and is told
+        n = len(self.mr.events)
+        self.fdb.rows = [VARIANT, TEMPLATE]
+        inv = await self.ask("inventory", {"refresh": True})
+        self.assertEqual([x["id"] for x in inv["items"]], ["v1"])
+        self.assertIn(("inventory", {"filaments": 1}), self.mr.events[n:])
+        # Off: nothing is given out, and nothing is read
+        os.remove(self.switch)
+        await until(lambda: self.bridge.state == "off", "off")
+        gets = len(self.fdb.gets)
+        st = await self.ask("refresh")
+        self.assertEqual((st["enabled"], st["filaments"]), (False, 0))
+        await asyncio.sleep(0.4)
+        self.assertEqual(len(self.fdb.gets), gets, "Filament DB was read while off")
+
+    async def test_unreachable_gives_the_kept_one(self):
+        # What was kept before this start
+        self.mr.db[("filament_db", "inventory")] = {
+            "fetched_at": "2026-12-01T10:00:00+00:00", "filaments_without_spools": 0,
+            "items": [{"id": "old", "name": "Kept", "vendor": "", "type": "PLA",
+                       "spools": [{"id": "k1"}]}]}
+        self.mr.drop()      # (the bridge reads it at its next connection)
+        self.bridge.cache_loaded = False
+        await asyncio.wait_for(self.mr.connected.wait(), 5)
+        self.fdb.mode = "error"
+        self.switch_on()
+        await until(lambda: self.bridge.state == "unreachable", "unreachable")
+        inv = await self.ask("inventory")
+        self.assertEqual((inv["state"], inv["stale"], inv["fetched_at"]),
+                         ("unreachable", True, "2026-12-01T10:00:00+00:00"))
+        self.assertEqual([x["id"] for x in inv["items"]], ["old"])
+        self.assertIn("500", inv["error"])
+        self.assertNotIn("secret-cluster", json.dumps(inv), "Filament DB's words were passed on")
+        # It tries again, and gets there when Filament DB answers
+        self.fdb.mode = "ok"
+        await until(lambda: self.bridge.state == "answering", "answering again")
+        inv = await self.ask("inventory")
+        self.assertEqual((inv["stale"], inv["error"]), (False, None))
+        self.assertEqual([x["id"] for x in inv["items"]], ["f2", "v1"])
+
+    async def test_moonraker_comes_back(self):
+        self.mr.drop()
+        await asyncio.wait_for(self.mr.connected.wait(), 5)
+        self.assertEqual(len(self.mr.identified), 2)
+        st = await self.ask("status")
+        self.assertEqual(st["state"], "off")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

@@ -1978,6 +1978,23 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   something else turns the heater off. And `INDX_CLEAN_NOZZLE FOR_PROBING=1` left the nozzle at 170 °C when
   it failed while it cooled down or on its way out of the cleaner (`indx_nozzle_cleaner.py`). Found by a
   review; `abort_wait_test.py`, `tool_commands_test.py`. — 2026-12-17
+- **The filament inventory of Filament DB through Moonraker (tooling, no reflash).** New
+  `coreone/host/filament_db_bridge.py`, a Moonraker agent (its `extensions` component, over its Unix
+  socket, Python alone): any client of Moonraker asks `server.extensions.request` with `agent:
+  "filament_db"` for `status` (switched on or not; connecting, answering or unreachable, and why),
+  `inventory` (the filaments that have a spool in use, with those spools: grams on the scale and
+  left over the empty spool, label, location, instance id; templates and retired spools left out;
+  `refresh` reads first) and `refresh`, and gets agent events `state` and `inventory` at a change.
+  Filament DB is read only (GET), and only while it is switched on; what was read last is kept in
+  Moonraker's database (namespace `filament_db`) and given out, marked as stale, while Filament DB
+  does not answer, also after a restart. What Filament DB says in an error is not passed on.
+  `filament-db.sh install` makes it the service `filament-db-bridge`, as the user of Klipper by
+  number; `check.sh` looks at it after the account was renamed. `filament_db_bridge_test.py` (new,
+  CI) against stand-ins for Moonraker and Filament DB. Tried in a Debian 13 container with Moonraker
+  v0.11.0 and Filament DB 1.86.0 on a test MongoDB with invented filaments: switched on through
+  Moonraker, inventory, kept, Filament DB stopped, the bridge restarted while it was down, back,
+  off, and the events a page connected to Moonraker gets. **Not on a Raspberry Pi yet.** Dockside
+  does not use it yet. — 2026-12-19
 - **Filament DB on the Raspberry Pi, off until its owner switches it on (tooling, no reflash).** New
   `coreone/host/filament-db.sh`: `sudo … install` puts Podman and a service for the published
   container of [Filament DB](https://github.com/hyiger/filament-db) (pinned, `1.86.0`) on the

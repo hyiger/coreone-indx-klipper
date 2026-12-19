@@ -165,8 +165,8 @@ Raspberry Pi starts as before.
 [Filament DB](https://github.com/hyiger/filament-db) keeps your filaments and spools. The image
 has it ready on the Raspberry Pi, switched off: a printer without it works as before. It connects
 to your own database (MongoDB Atlas) and answers on the Raspberry Pi only, not in the home
-network. Nothing on the printer uses it yet; Dockside gets your filaments from it in a later
-version.
+network. Moonraker gives your filaments and spools to the pages of the printer; Dockside
+offers them in a later version.
 
 To switch it on you need the **connection string** of your database, which starts with
 `mongodb+srv://`. In Atlas, allow the address of your home network under **Network Access**,

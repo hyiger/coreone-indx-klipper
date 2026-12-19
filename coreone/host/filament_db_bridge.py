@@ -1,0 +1,380 @@
+#!/usr/bin/env python3
+# Filament DB to Moonraker: the owner's filament inventory for Dockside and
+# whatever else talks to Moonraker, without reaching Filament DB itself.
+#
+# A Moonraker agent (its "extensions" component): it connects to
+# Moonraker's Unix socket and answers, for any client of Moonraker,
+#
+#   server.extensions.request {"agent": "filament_db", "method": ...}
+#
+#   status      whether Filament DB is switched on, and answers
+#   inventory   the filaments that have spools, with the spools, as
+#               {"refresh": true}: read from Filament DB first
+#   refresh     read Filament DB now, then the status
+#
+# and tells them of a change with an agent event ("state", "inventory").
+# Filament DB is read only here, with GET, and only while its owner has it
+# switched on (coreone/host/filament-db.sh on).  What was read last is kept
+# in Moonraker's database (namespace "filament_db", key "inventory") and
+# given out, marked as stale, while Filament DB does not answer.
+#
+#   filament_db_bridge.py [--socket <Moonraker's socket>] [--url <Filament DB>]
+#
+# coreone/host/filament-db.sh install makes it a service.
+import argparse, asyncio, datetime, hashlib, json, logging, os, time
+import urllib.error, urllib.request
+
+AGENT = "filament_db"
+VERSION = "1"
+NAMESPACE = "filament_db"
+KEY = "inventory"
+POLL = 300          # s between reads of Filament DB while it answers
+RETRY = (15, 300)   # s after a read that failed: first, at most
+SWITCH_CHECK = 10   # s between looks at the switch
+TIMEOUT = 20        # s for an answer of Filament DB
+KEEP = 3600         # s: the same inventory is kept again after this long
+
+
+# --- the inventory, out of Filament DB's list ------------------------------
+
+def _num(v):
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+def make_inventory(rows, locations):
+    """The filaments of GET /api/filaments that have a spool in use, each with
+    those spools.  A template (a filament with variants) holds no stock and
+    is left out, as are retired spools.  What a variant leaves empty is its
+    template's (Filament DB's list mostly gives it resolved already)."""
+    by_id = {r.get("_id"): r for r in rows if isinstance(r, dict)}
+    places = {l.get("_id"): l.get("name") for l in locations
+              if isinstance(l, dict)}
+    items, without = [], 0
+    for r in rows:
+        if not isinstance(r, dict) or r.get("hasVariants"):
+            continue
+        parent = by_id.get(r.get("parentId")) or {}
+        def field(k):
+            v = r.get(k)
+            return parent.get(k) if v is None else v
+        tare = _num(field("spoolWeight"))
+        spools = []
+        for s in r.get("spools") or []:
+            if not isinstance(s, dict) or s.get("retired"):
+                continue
+            gross = _num(s.get("totalWeight"))
+            left = None
+            if gross is not None and tare is not None:
+                left = max(0, round(gross - tare))
+            spools.append({
+                "id": s.get("_id"),
+                "instance_id": s.get("instanceId") or None,
+                "label": s.get("label") or "",
+                "weight_g": gross,
+                "left_g": left,
+                "location": places.get(s.get("locationId")),
+            })
+        if not spools:
+            without += 1
+            continue
+        items.append({
+            "id": r.get("_id"),
+            "name": r.get("name") or "",
+            "vendor": field("vendor") or "",
+            "type": field("type") or "",
+            "color": field("color"),
+            "parent_id": r.get("parentId"),
+            "spool_weight_g": tare,
+            "net_weight_g": _num(field("netFilamentWeight")),
+            "spools": spools,
+        })
+    items.sort(key=lambda x: (x["type"].lower(), x["vendor"].lower(),
+                              x["name"].lower()))
+    return items, without
+
+
+# --- Moonraker, over its Unix socket ---------------------------------------
+
+class Moonraker:
+    """JSON-RPC both ways: requests of this agent to Moonraker, and those
+    that Moonraker passes on from its clients."""
+    def __init__(self, path, handler):
+        self.path, self.handler = path, handler
+        self.writer, self.pending, self.next_id = None, {}, 1
+
+    async def connect(self):
+        reader, self.writer = await asyncio.open_unix_connection(
+            self.path, limit=1 << 22)
+        self.reader_task = asyncio.ensure_future(self._read(reader))
+
+    def connected(self):
+        return self.writer is not None and not self.reader_task.done()
+
+    async def _read(self, reader):
+        try:
+            while True:
+                data = await reader.readuntil(b"\x03")
+                try:
+                    msg = json.loads(data[:-1].decode("utf-8"))
+                except ValueError:
+                    logging.warning("Moonraker sent what is no JSON")
+                    continue
+                if "method" in msg:
+                    if "id" in msg:
+                        asyncio.ensure_future(self._answer(msg))
+                    continue    # (a notification: nothing to do)
+                fut = self.pending.pop(msg.get("id"), None)
+                if fut is not None and not fut.done():
+                    if "error" in msg:
+                        fut.set_exception(MoonrakerError(msg["error"]))
+                    else:
+                        fut.set_result(msg.get("result"))
+        except (asyncio.IncompleteReadError, ConnectionError):
+            pass
+        finally:
+            for fut in self.pending.values():
+                if not fut.done():
+                    fut.set_exception(ConnectionError("Moonraker went away"))
+            self.pending.clear()
+            self.writer = None
+
+    async def _answer(self, msg):
+        try:
+            result = await self.handler(msg["method"], msg.get("params"))
+            out = {"jsonrpc": "2.0", "result": result, "id": msg["id"]}
+        except UnknownMethod as e:
+            out = {"jsonrpc": "2.0", "id": msg["id"],
+                   "error": {"code": -32601, "message": str(e)}}
+        except Exception as e:
+            logging.exception("answering %s", msg.get("method"))
+            out = {"jsonrpc": "2.0", "id": msg["id"],
+                   "error": {"code": -32000, "message": str(e)}}
+        await self._send(out)
+
+    async def _send(self, obj):
+        if self.writer is None:
+            raise ConnectionError("not connected to Moonraker")
+        self.writer.write(json.dumps(obj).encode() + b"\x03")
+        await self.writer.drain()
+
+    async def call(self, method, params=None, timeout=30):
+        fut = asyncio.get_running_loop().create_future()
+        rid, self.next_id = self.next_id, self.next_id + 1
+        self.pending[rid] = fut
+        msg = {"jsonrpc": "2.0", "method": method, "id": rid}
+        if params is not None:
+            msg["params"] = params
+        await self._send(msg)
+        return await asyncio.wait_for(fut, timeout)
+
+    def close(self):
+        if self.writer is not None:
+            self.writer.close()
+
+
+class MoonrakerError(Exception):
+    def __init__(self, err):
+        super().__init__(err.get("message") if isinstance(err, dict) else err)
+        self.code = err.get("code") if isinstance(err, dict) else None
+
+
+class UnknownMethod(Exception):
+    pass
+
+
+# --- the bridge ---------------------------------------------------------------
+
+def _now():
+    return datetime.datetime.now(datetime.timezone.utc).isoformat(
+        timespec="seconds")
+
+
+class Bridge:
+    def __init__(self, socket_path, url, switch):
+        self.url, self.switch = url.rstrip("/"), switch
+        self.mr = Moonraker(socket_path, self.handle)
+        self.items, self.fetched_at, self.without = [], None, 0
+        self.digest = None
+        self.state = "off"          # off, connecting, answering, unreachable
+        self.error = None
+        self.fresh = False          # the items were read in this run, last time
+        self.cache_loaded = False
+        self.next_read = 0.
+        self.failures = 0
+        self.reading = None
+        self.kept = 0.
+
+    # what clients ask
+    def status(self):
+        on = self.state != "off"
+        return {
+            "enabled": on,
+            "state": self.state,
+            "error": self.error,
+            "stale": on and not self.fresh,
+            "fetched_at": self.fetched_at,
+            "filaments": len(self.items) if on else 0,
+            "spools": sum(len(x["spools"]) for x in self.items) if on else 0,
+            "filaments_without_spools": self.without if on else 0,
+        }
+
+    async def handle(self, method, params):
+        if method == "status":
+            return self.status()
+        if method == "refresh":
+            if self.state != "off":
+                await self.read()
+            return self.status()
+        if method == "inventory":
+            p = params if isinstance(params, dict) else {}
+            if p.get("refresh") and self.state != "off":
+                await self.read()
+            out = self.status()
+            out["items"] = self.items if self.state != "off" else []
+            return out
+        raise UnknownMethod(f"{AGENT} has no method {method}")
+
+    # Filament DB
+    def _get(self, path):
+        req = urllib.request.Request(self.url + path,
+                                     headers={"Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
+            return json.load(r)
+
+    async def read(self):
+        """Read Filament DB, once at a time."""
+        if self.reading is None or self.reading.done():
+            self.reading = asyncio.ensure_future(self._read())
+        await asyncio.shield(self.reading)
+
+    async def _read(self):
+        try:
+            rows = await asyncio.to_thread(self._get, "/api/filaments")
+            places = await asyncio.to_thread(self._get, "/api/locations")
+            if not isinstance(rows, list) or not isinstance(places, list):
+                raise ValueError("an answer that this bridge does not know")
+            items, without = make_inventory(rows, places)
+        except (OSError, ValueError) as e:
+            # (what Filament DB says is not passed on: it could name the
+            # database)
+            if isinstance(e, urllib.error.HTTPError):
+                why = (f"Filament DB answered {e.code}: it does not get to "
+                       "its database (the connection string, or the network)")
+            elif isinstance(e, ValueError):
+                why = "Filament DB gave an answer that this bridge does not know"
+            else:
+                why = "Filament DB does not answer (starting, or not running)"
+            self.failures += 1
+            self.next_read = time.monotonic() + min(
+                RETRY[0] * 2 ** (self.failures - 1), RETRY[1])
+            self.fresh, self.error = False, why
+            await self._set_state("unreachable")
+            return
+        self.failures, self.fresh, self.error = 0, True, None
+        self.next_read = time.monotonic() + POLL
+        self.fetched_at, self.without = _now(), without
+        await self._set_state("answering")
+        digest = hashlib.sha256(json.dumps(items, sort_keys=True)
+                                .encode()).hexdigest()
+        changed = digest != self.digest
+        self.items, self.digest = items, digest
+        # (and now and then also when nothing changed: the time it was read)
+        if changed or time.monotonic() - self.kept >= KEEP:
+            await self._keep()
+        if changed:
+            await self._event("inventory", {"filaments": len(items)})
+
+    # Moonraker's database: the inventory for when Filament DB does not answer
+    async def _keep(self):
+        value = {"fetched_at": self.fetched_at, "items": self.items,
+                 "filaments_without_spools": self.without}
+        try:
+            await self.mr.call("server.database.post_item", {
+                "namespace": NAMESPACE, "key": KEY, "value": value})
+            self.kept = time.monotonic()
+        except (MoonrakerError, ConnectionError, asyncio.TimeoutError) as e:
+            logging.warning("the inventory is not kept in Moonraker: %s", e)
+
+    async def _load(self):
+        try:
+            r = await self.mr.call("server.database.get_item",
+                                   {"namespace": NAMESPACE, "key": KEY})
+        except MoonrakerError:
+            r = None        # (none kept yet)
+        v = (r or {}).get("value")
+        if isinstance(v, dict) and isinstance(v.get("items"), list) \
+                and self.digest is None:
+            self.items = v["items"]
+            self.fetched_at = v.get("fetched_at")
+            self.without = v.get("filaments_without_spools") or 0
+            self.digest = hashlib.sha256(json.dumps(
+                self.items, sort_keys=True).encode()).hexdigest()
+        self.cache_loaded = True
+
+    async def _event(self, name, data):
+        try:
+            await self.mr.call("connection.send_event",
+                               {"event": name, "data": data})
+        except (MoonrakerError, ConnectionError, asyncio.TimeoutError) as e:
+            logging.warning("the event %s did not go out: %s", name, e)
+
+    async def _set_state(self, state):
+        if state != self.state:
+            logging.info("Filament DB: %s%s", state,
+                         f" ({self.error})" if self.error else "")
+            self.state = state
+            if self.mr.connected():
+                await self._event("state", self.status())
+
+    # running
+    async def _connect(self):
+        await self.mr.connect()
+        await self.mr.call("server.connection.identify", {
+            "client_name": AGENT, "version": VERSION, "type": "agent",
+            "url": "https://github.com/hyiger/coreone-indx-klipper"})
+        if not self.cache_loaded:
+            await self._load()
+        logging.info("connected to Moonraker")
+
+    async def run(self, stop=None):
+        wait = 0
+        while stop is None or not stop.is_set():
+            if not self.mr.connected():
+                await asyncio.sleep(wait)
+                try:
+                    await self._connect()
+                    wait = 0
+                except (OSError, MoonrakerError, asyncio.TimeoutError) as e:
+                    logging.info("Moonraker is not there yet: %s", e)
+                    self.mr.close()
+                    wait = min(max(wait * 2, 2), 30)
+                    continue
+            on = os.path.exists(self.switch)
+            if not on and self.state != "off":
+                self.fresh, self.error = False, None
+                await self._set_state("off")
+            elif on and self.state == "off":
+                self.next_read = 0
+                await self._set_state("connecting")
+            if on and time.monotonic() >= self.next_read:
+                await self.read()
+            try:
+                await asyncio.wait_for(asyncio.shield(self.mr.reader_task),
+                                       SWITCH_CHECK)
+            except asyncio.TimeoutError:
+                pass
+        self.mr.close()
+
+
+def main():
+    p = argparse.ArgumentParser(description="Filament DB to Moonraker")
+    p.add_argument("--socket", default=os.path.expanduser(
+        "~/printer_data/comms/moonraker.sock"))
+    p.add_argument("--url", default="http://127.0.0.1:3456")
+    p.add_argument("--switch", default="/etc/filament-db/on")
+    a = p.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    asyncio.run(Bridge(a.socket, a.url, a.switch).run())
+
+
+if __name__ == "__main__":
+    main()
