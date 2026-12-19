@@ -360,6 +360,7 @@ def make_filaments(loaded, prev=None):
     filaments.loaded = [n or filaments_module.NONE for n in loaded]
     prev = prev or [None] * len(loaded)
     filaments.prev_material = [n or filaments_module.NONE for n in prev]
+    filaments.spool = [None] * len(loaded)
     return filaments
 
 class Bench:

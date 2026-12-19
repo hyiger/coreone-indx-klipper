@@ -167,6 +167,21 @@ class Tests(run_print_test.Tests):
             check(err is not None and want in err,
                   "'%s': %s" % (script, err))
         self.check_clean()
+        # Which filament a tool has: named with G-code's quoting, in the
+        # status and kept in save_variables (filament_spool_test.py has
+        # the rest)
+        t = tools[0]
+        api.gcode_ok('SET_FILAMENT TOOL=%d TYPE=%s VENDOR="Examplevendor"'
+                     ' NAME="Examplevendor PLA Ocean Blue" COLOR=1F5FA8'
+                     ' FILAMENT_ID=f-1 SPOOL_ID=s-1' % (t, run_filament_test.FILAMENT))
+        spool = {'vendor': 'Examplevendor', 'name': 'Examplevendor PLA Ocean Blue',
+                 'color': '#1f5fa8', 'filament_id': 'f-1', 'spool_id': 's-1'}
+        slot = lambda: api.query("filaments")['slots'][t]
+        kept = lambda: api.query("save_variables")['variables'].get(
+            'fil_spool%d' % (t,))
+        check(slot() == dict(spool, material=run_filament_test.FILAMENT)
+              and kept() == spool,
+              "the spool of tool %d: %s, kept %s" % (t, slot(), kept()))
         # A purge: what it takes into the bin, and the tool back in its dock
         pos = api.output_pos()
         fill = machine.bin_fill
@@ -206,6 +221,9 @@ class Tests(run_print_test.Tests):
         # ... and loaded again, one after another
         api.gcode_ok("LOAD_ALL TOOLS=%s" % (",".join(map(str, tools)),), 500.)
         self.answer_loads(tools)
+        # (a tool that was loaded again has a spool that nobody named)
+        check(slot()['spool_id'] is None and kept() is None,
+              "the spool of tool %d after its load: %s, kept %s" % (t, slot(), kept()))
         # The two in one
         api.gcode_ok("CHANGE_ALL", 900.)
         q = self.queue()

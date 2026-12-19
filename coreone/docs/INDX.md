@@ -792,6 +792,26 @@ With a `[filaments]` section, the filament of the printer is the one of the tool
 nozzle), and `SET_FILAMENT` without `TOOL=` is for that tool. With an empty head it asks for
 `TOOL=`.
 
+**Which filament a tool has**, beyond its material, as Prusa's filament slots keep it: its vendor,
+its name and its colour, and the filament and spool of the owner's inventory (Filament DB) it is.
+Pages and slicers read it per tool in `printer.filaments.slots`: `material`, `vendor`, `name`,
+`color` (`#rrggbb`), `filament_id`, `spool_id`; the last five are `None` while nobody said.
+
+- `SET_FILAMENT TOOL=<n> TYPE=<material> VENDOR="<vendor>" NAME="<name>" COLOR=<rrggbb>
+  FILAMENT_ID=<id> SPOOL_ID=<id>` sets the material with its spool; each of the five is optional.
+- `SET_FILAMENT_SPOOL TOOL=<n> …` the same five alone: the spool of the material that the tool has,
+  after a load or for a new spool of the same material in a filament change. With none of them it
+  forgets which spool it was.
+- **Whatever sets a tool's material forgets its spool**: `SET_FILAMENT` without the five, a load
+  (`LOAD_FILAMENT` sets the material), `M865 L`, a print that adopts its material, a removal that
+  a filament sensor sees, `CLEAR_FILAMENT`. A tool that was loaded again holds a spool that nobody
+  has named yet.
+- G-code takes `#` and `;` for a comment: a colour goes without its `#` (or quoted), and a name
+  in quotes when it has spaces. A name loses `"`, `'`, `\`, `;`, `%` and control characters (they
+  cannot be kept in `save_variables`) and is cut at 80 characters; an id is letters, digits, `-`
+  and `_`, up to 64. It is kept across a restart (`fil_spool<n>` in `save_variables`).
+  `QUERY_FILAMENT` and `LIST_FILAMENTS` say it.
+
 ### Dock calibration
 
 A dock can only be used once its position has been measured (or entered as `dock<n>_position`).

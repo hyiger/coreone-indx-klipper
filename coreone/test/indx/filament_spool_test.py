@@ -1,0 +1,242 @@
+#!/usr/bin/env python3
+# Tests of which filament each tool has beyond its material
+# (klippy/extras/filaments.py: SET_FILAMENT VENDOR= NAME= COLOR= FILAMENT_ID=
+# SPOOL_ID=, SET_FILAMENT_SPOOL, the status' slots), with the real
+# save_variables and G-code's quoting as klippy does it, across a restart.
+#
+# This file may be distributed under the terms of the GNU GPLv3 license.
+import os, shlex, sys, tempfile
+
+TEST_DIR = os.path.dirname(os.path.abspath(__file__))
+REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
+sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
+from extras import filaments as fm
+from extras import save_variables as sv_module
+
+def check(cond, what):
+    if not cond:
+        raise SystemExit("FAIL %s" % (what,))
+    print("ok   %s" % (what,))
+
+class CommandError(Exception):
+    pass
+
+class Gcmd:
+    def __init__(self, line):
+        self.line = line
+        # As klippy: a ';' ends the line, then the parameters as a shell
+        # would split them, with '#' and ';' for comments
+        line = line.split(';', 1)[0]
+        cmd, _, raw = line.strip().partition(' ')
+        self.command = cmd.upper()
+        s = shlex.shlex(raw, posix=True)
+        s.whitespace_split = True
+        s.commenters = '#;'
+        # (an M-code such as M865 has none of these: it reads its line)
+        self.params = {} if self.command.startswith('M') else {
+            k.upper(): v for k, v in (a.split('=', 1) for a in s)}
+        self.said = []
+    _missing = object()
+    def get(self, name, default=_missing):
+        if name in self.params:
+            return self.params[name]
+        if default is self._missing:
+            raise CommandError("missing %s" % (name,))
+        return default
+    def get_int(self, name, default=_missing, **kw):
+        v = self.get(name, default)
+        return v if v is None else int(v)
+    def get_commandline(self):
+        return self.line
+    def error(self, msg):
+        return CommandError(msg)
+    def respond_info(self, msg):
+        self.said.append(msg)
+
+class Printer:
+    command_error = CommandError
+    config_error = CommandError
+    def __init__(self):
+        self.objects, self.handlers = {}, {}
+    def lookup_object(self, name, default=None):
+        return self.objects.get(name, default)
+    def get_reactor(self):
+        return None
+
+class GCode:
+    def __init__(self, printer):
+        self.printer, self.commands, self.scripts = printer, {}, []
+    def register_command(self, name, func, desc=None):
+        self.commands[name] = func
+    def run_script_from_command(self, script):
+        self.scripts.append(script)
+        return self.run(script)
+    def run(self, line):
+        g = Gcmd(line)
+        self.commands[g.command](g)
+        return g
+    def respond_info(self, msg):
+        pass
+
+class Config:
+    def __init__(self, printer, filename):
+        self.printer, self.filename = printer, filename
+    def get_printer(self):
+        return self.printer
+    def get(self, name, default=None):
+        return self.filename
+    def error(self, msg):
+        return CommandError(msg)
+
+def start(varfile, tools=8):
+    """klippy, started: save_variables reads its file, filaments its variables"""
+    printer = Printer()
+    gcode = GCode(printer)
+    printer.objects['gcode'] = gcode
+    sv = sv_module.SaveVariables(Config(printer, varfile))
+    printer.objects['save_variables'] = sv
+    f = object.__new__(fm.Filaments)
+    f.printer, f.gcode, f.tools = printer, gcode, tools
+    f.overrides = {}
+    f.loaded = [fm.NONE] * tools
+    f.swapped = [False] * tools
+    f.prev_material = [fm.NONE] * tools
+    f.mvs = [None] * tools
+    f.spool = [None] * tools
+    f.sensors = [None] * tools
+    for name, func in (('SET_FILAMENT', f.cmd_SET_FILAMENT),
+                       ('SET_FILAMENT_SPOOL', f.cmd_SET_FILAMENT_SPOOL),
+                       ('CLEAR_FILAMENT', f.cmd_CLEAR_FILAMENT),
+                       ('QUERY_FILAMENT', f.cmd_QUERY_FILAMENT),
+                       ('LIST_FILAMENTS', f.cmd_LIST_FILAMENTS),
+                       ('FILAMENT_CHECK', f.cmd_FILAMENT_CHECK),
+                       ('M865', f.cmd_M865)):
+        gcode.register_command(name, func)
+    f._handle_connect()
+    return f, gcode
+
+def fails(gcode, line):
+    try:
+        gcode.run(line)
+    except CommandError as e:
+        return str(e)
+    return None
+
+def slot(f, tool):
+    return f.get_status(0)['slots'][tool]
+
+BLUE = ('SET_FILAMENT TOOL=2 TYPE=PLA VENDOR="Examplevendor" '
+        'NAME="Examplevendor PLA Ocean Blue" COLOR=1F5FA8 '
+        'FILAMENT_ID=6b26f3c934140a237457e7ad SPOOL_ID=6b26f3c934140a237457e7ae')
+
+def main():
+    tmp = tempfile.mkdtemp()
+    varfile = os.path.join(tmp, "variables.cfg")
+    f, gcode = start(varfile)
+
+    # The status: a slot per tool, nothing named yet
+    st = f.get_status(0)
+    check(len(st['slots']) == 8 and st['slots'][0] == {
+        'material': fm.NONE, 'vendor': None, 'name': None, 'color': None,
+        'filament_id': None, 'spool_id': None}, "a slot per tool, empty at first")
+
+    # SET_FILAMENT with the spool, as Dockside sends it
+    g = gcode.run(BLUE)
+    check(slot(f, 2) == {'material': 'PLA', 'vendor': 'Examplevendor',
+                         'name': 'Examplevendor PLA Ocean Blue', 'color': '#1f5fa8',
+                         'filament_id': '6b26f3c934140a237457e7ad',
+                         'spool_id': '6b26f3c934140a237457e7ae'},
+          "SET_FILAMENT names the spool with the material")
+    check("Examplevendor PLA Ocean Blue (#1f5fa8)" in g.said[-1], "and says so")
+    check(slot(f, 1)['vendor'] is None, "the other tools keep theirs")
+    # (a quoted colour with its '#' is the same)
+    gcode.run('SET_FILAMENT TOOL=3 TYPE=PETG COLOR="#112233" VENDOR=Othervendor')
+    check(slot(f, 3)['color'] == '#112233' and slot(f, 3)['name'] is None,
+          "a quoted #colour, and fields that were not given stay empty")
+
+    # Kept across a restart, through save_variables' file
+    f, gcode = start(varfile)
+    check(slot(f, 2)['name'] == 'Examplevendor PLA Ocean Blue'
+          and slot(f, 2)['spool_id'] == '6b26f3c934140a237457e7ae'
+          and slot(f, 3)['vendor'] == 'Othervendor', "kept across a restart")
+
+    # Whatever sets the material forgets the spool
+    gcode.run('SET_FILAMENT TOOL=2 TYPE=PLA')
+    check(slot(f, 2)['material'] == 'PLA' and slot(f, 2)['vendor'] is None,
+          "SET_FILAMENT without a spool: the same material, no spool")
+    gcode.run(BLUE)
+    gcode.run('M865 L2 S"PETG"')
+    check(slot(f, 2)['material'] == 'PETG' and slot(f, 2)['spool_id'] is None,
+          "M865 L forgets it")
+    gcode.run(BLUE)
+    f._set(2, fm.NONE, swapped=True)            # (the sensor saw it go)
+    check(slot(f, 2)['material'] == fm.NONE and slot(f, 2)['name'] is None,
+          "a removal forgets it")
+    gcode.run(BLUE)
+    gcode.run('CLEAR_FILAMENT TOOL=2')
+    check(slot(f, 2)['name'] is None, "CLEAR_FILAMENT forgets it")
+    f, gcode = start(varfile)
+    check(slot(f, 2)['name'] is None, "and it stays forgotten after a restart")
+
+    # SET_FILAMENT_SPOOL: the spool alone, the material as it is
+    gcode.run('SET_FILAMENT TOOL=4 TYPE=ASA')
+    g = gcode.run('SET_FILAMENT_SPOOL TOOL=4 VENDOR="Othervendor" NAME="Othervendor ASA White"'
+                  ' COLOR=f4f4f4 SPOOL_ID=s-4')
+    check(slot(f, 4) == {'material': 'ASA', 'vendor': 'Othervendor',
+                         'name': 'Othervendor ASA White', 'color': '#f4f4f4',
+                         'filament_id': None, 'spool_id': 's-4'},
+          "SET_FILAMENT_SPOOL names the spool of the material that is there")
+    gcode.run('SET_FILAMENT_SPOOL TOOL=4')
+    check(slot(f, 4)['material'] == 'ASA' and slot(f, 4)['vendor'] is None,
+          "SET_FILAMENT_SPOOL with nothing forgets it, the material stays")
+    check("no material" in (fails(gcode, 'SET_FILAMENT_SPOOL TOOL=5 VENDOR=X') or ""),
+          "no spool for a tool without a material")
+    check("needs a material" in (fails(gcode, 'SET_FILAMENT TOOL=5 TYPE=--- VENDOR=X') or ""),
+          "no spool with TYPE=---")
+
+    # What is not a colour or an id is refused; names lose what cannot be kept
+    check(fails(gcode, 'SET_FILAMENT_SPOOL TOOL=4 COLOR=blue') is not None,
+          "COLOR=blue is refused")
+    check(fails(gcode, 'SET_FILAMENT_SPOOL TOOL=4 SPOOL_ID="a b"') is not None,
+          "an id with a space is refused")
+    check(fails(gcode, 'SET_FILAMENT_SPOOL TOOL=4 COLOR=#1f5fa8') is None
+          and slot(f, 4)['color'] is None,
+          "an unquoted #colour is a comment to G-code: nothing is set")
+    gcode.run('SET_FILAMENT_SPOOL TOOL=4 VENDOR="Tést \\"Quoted\\" O\'Brien" '
+              'NAME="PETG 20% CF \\\\ x \x7f\x01  end"')
+    sp = slot(f, 4)
+    check(sp['vendor'] == 'Tést Quoted OBrien' and sp['name'] == 'PETG 20 CF x end',
+          "names keep letters of any language, lose quotes, %, \\ and controls")
+    gcode.run('SET_FILAMENT_SPOOL TOOL=4 NAME="%s"' % ("x" * 200,))
+    check(len(slot(f, 4)['name']) == fm.SPOOL_TEXT_MAX, "a long name is cut")
+    gcode.run('SET_FILAMENT_SPOOL TOOL=4 VENDOR="Testvendor" NAME="Testvendor PLA — Original"')
+    f, gcode = start(varfile)
+    check(slot(f, 4)['name'] == 'Testvendor PLA — Original'
+          and slot(f, 4)['vendor'] == 'Testvendor',
+          "a name with a dash of Filament DB is kept across a restart")
+
+    # A spool that was kept for a tool whose material is gone is not taken up
+    sv = f.printer.lookup_object('save_variables')
+    gcode.run('SAVE_VARIABLE VARIABLE=fil_tool6 VALUE="\'---\'"')
+    gcode.run('SAVE_VARIABLE VARIABLE=fil_spool6 VALUE="{\'vendor\': \'Stale\'}"')
+    f, gcode = start(varfile)
+    check(slot(f, 6)['vendor'] is None, "no spool without its material after a restart")
+
+    # LIST_FILAMENTS and QUERY_FILAMENT say it
+    gcode.run(BLUE)
+    out = gcode.run('LIST_FILAMENTS').said[-1]
+    check("tool 2: PLA -- Examplevendor Examplevendor PLA Ocean Blue (#1f5fa8)" in out,
+          "LIST_FILAMENTS names the spool")
+    out = gcode.run('QUERY_FILAMENT TOOL=2').said[-1]
+    check(out.startswith("Tool 2: PLA -- Examplevendor"), "QUERY_FILAMENT names it")
+
+    # A print that adopts its material has no spool for it
+    gcode.run('CLEAR_FILAMENT TOOL=2')
+    gcode.run('FILAMENT_CHECK TOOL=2 MATERIAL=PETG')
+    check(slot(f, 2) == {'material': 'PETG', 'vendor': None, 'name': None, 'color': None,
+                         'filament_id': None, 'spool_id': None},
+          "a material adopted from the G-code has no spool")
+    print("PASSED")
+
+if __name__ == '__main__':
+    main()

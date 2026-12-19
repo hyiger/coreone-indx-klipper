@@ -152,6 +152,23 @@ M865_FIELDS = {
 # typing SET_FILAMENT or picking off the LCD will say TPU, so accept both.
 ALIASES = {'TPU': 'FLEX', 'TPE': 'FLEX', 'NYLON': 'PA', 'POLYCARBONATE': 'PC'}
 
+# Which filament a tool has beyond its material: vendor, name and colour, as
+# Prusa's filament slots keep them per tool, and the filament and spool of the
+# owner's inventory (Filament DB) they came from.  Set with the material
+# (SET_FILAMENT ... VENDOR= NAME= COLOR= FILAMENT_ID= SPOOL_ID=) or on its own
+# (SET_FILAMENT_SPOOL); whatever sets a tool's material forgets it, as a tool
+# that was loaded again holds a spool that nobody has named yet.
+SPOOL_FIELDS = ('vendor', 'name', 'color', 'filament_id', 'spool_id')
+SPOOL_PARAMS = {'VENDOR': 'vendor', 'NAME': 'name', 'COLOR': 'color',
+                'FILAMENT_ID': 'filament_id', 'SPOOL_ID': 'spool_id'}
+# What a name cannot hold: G-code ends a line at ';', save_variables cannot
+# store '%', and quotes and backslashes would break the stored value.
+SPOOL_TEXT_DROP = re.compile(r'[\x00-\x1f\x7f"\'\\;%]')
+SPOOL_TEXT_MAX = 80
+SPOOL_ID_RE = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
+# (G-code takes '#' for a comment: a colour comes as 1f5fa8, or quoted)
+SPOOL_COLOR_RE = re.compile(r'^#?([0-9A-Fa-f]{6})$')
+
 NONE = '---'          # Prusa's own name for "nothing loaded" (none_filament_parameters)
 NO_TOOL = -1          # INDX idles here; Marlin calls it NoTool
 
@@ -187,6 +204,9 @@ class Filaments:
         # Per-print MVS from the slicer (FILAMENT_CHECK MVS=). NOT persisted -- it
         # arrives with every print and is more current than any table we hold.
         self.mvs = [None] * self.tools
+        # spool[tool]: which filament it is (SPOOL_FIELDS), or None when nobody
+        # said. Persisted, and forgotten whenever the tool's material is set.
+        self.spool = [None] * self.tools
         # Per-material parameter overrides (M865 / [filament NAME] sections).
         self.overrides = {}
         # NOTE the prefix is 'filaments ', not 'filament ': Klipper resolves a section
@@ -216,6 +236,10 @@ class Filaments:
         self.gcode.register_command(
             "FILAMENT_CHECK", self.cmd_FILAMENT_CHECK,
             desc="Compare the gcode's material against what is loaded (used by PRINT_START)")
+        self.gcode.register_command(
+            "SET_FILAMENT_SPOOL", self.cmd_SET_FILAMENT_SPOOL,
+            desc="Name the filament of a tool's material: VENDOR= NAME= COLOR="
+                 " FILAMENT_ID= SPOOL_ID= (optional TOOL=; none of them: forget it)")
         self.gcode.register_command(
             "M865", self.cmd_M865,
             desc="Prusa M865: manage filament types and their parameters")
@@ -303,6 +327,9 @@ class Filaments:
     def _var_swapped(self, tool):
         return 'fil_swapped%d' % (tool,)
 
+    def _var_spool(self, tool):
+        return 'fil_spool%d' % (tool,)
+
     def _var_ovr(self, name, field):
         return 'fil_ovr_%s_%s' % (re.sub(r'[^A-Za-z0-9]', '_', name).lower(), field)
 
@@ -326,6 +353,9 @@ class Filaments:
                 # Must persist: a swap followed by a power cycle is exactly the case
                 # where the printer would otherwise forget that it does not know.
                 self.swapped[i] = bool(v.get(self._var_swapped(i), 0))
+                sp = v.get(self._var_spool(i))
+                if isinstance(sp, dict) and self.loaded[i] != NONE:
+                    self.spool[i] = self._clean_spool(sp)
             # Restore persisted per-material overrides (M865-set).
             prefix = 'fil_ovr_'
             for key, val in v.items():
@@ -428,9 +458,78 @@ class Filaments:
                 self.prev_material[tool] = self.loaded[tool]
         self.loaded[tool] = name
         self._persist_str(self._var_tool(tool), name)
+        # (a material that is set is a spool that was not named with it)
+        self._set_spool(tool, None)
         if self.swapped[tool] != swapped:
             self.swapped[tool] = swapped
             self._persist(self._var_swapped(tool), '1' if swapped else '0')
+
+    # --- which filament ------------------------------------------------------------
+    def _clean_spool(self, raw):
+        """The fields of a spool as they may be kept: names without what G-code and
+        save_variables cannot carry, ids of letters, digits, '-' and '_', a colour
+        as #rrggbb. A field that is not like that is left out. None when nothing is
+        left."""
+        out = {}
+        for f in SPOOL_FIELDS:
+            v = raw.get(f)
+            if v is None:
+                continue
+            v = str(v).strip()
+            if f in ('vendor', 'name'):
+                v = ' '.join(SPOOL_TEXT_DROP.sub('', v).split())[:SPOOL_TEXT_MAX]
+            elif f == 'color':
+                m = SPOOL_COLOR_RE.match(v)
+                v = '#' + m.group(1).lower() if m else ''
+            elif not SPOOL_ID_RE.match(v):
+                v = ''
+            if v:
+                out[f] = v
+        return out or None
+
+    def _spool_from(self, gcmd):
+        """The spool fields of a command, as given (None: none of them given)."""
+        given = {f: gcmd.get(p, None) for p, f in SPOOL_PARAMS.items()}
+        if all(v is None for v in given.values()):
+            return None
+        bad = [p for p, f in SPOOL_PARAMS.items()
+               if f in ('color', 'filament_id', 'spool_id') and given[f]
+               and not (SPOOL_COLOR_RE if f == 'color' else SPOOL_ID_RE)
+               .match(given[f].strip())]
+        if bad:
+            raise gcmd.error("%s: not a colour (rrggbb) or an id (letters, digits, "
+                             "- and _)" % (", ".join(bad),))
+        return given
+
+    def _set_spool(self, tool, raw):
+        sp = self._clean_spool(raw) if raw else None
+        if sp == self.spool[tool]:
+            return
+        self.spool[tool] = sp
+        if sp is None:
+            self._persist(self._var_spool(tool), 'None')
+        else:
+            # (the cleaned strings hold no quotes: repr gives one layer of '')
+            self._persist(self._var_spool(tool), '"%r"' % (sp,))
+
+    def _spool_text(self, tool):
+        sp = self.spool[tool]
+        if not sp:
+            return ""
+        what = " ".join(x for x in (sp.get('vendor'), sp.get('name')) if x)
+        return " -- %s%s" % (what or "a spool",
+                             " (%s)" % sp['color'] if sp.get('color') else "")
+
+    def _slots(self):
+        """Per tool, what it holds: the material and which filament it is."""
+        out = []
+        for i in range(self.tools):
+            sp = self.spool[i] or {}
+            d = {'material': self.loaded[i]}
+            for f in SPOOL_FIELDS:
+                d[f] = sp.get(f)
+            out.append(d)
+        return out
 
     # --- purge rate ------------------------------------------------------------------
     def _effective_mvs(self, tool):
@@ -600,6 +699,9 @@ class Filaments:
             'known': self.known(name),                                    # -> has_parameters
             'awaiting_material': (tool != NO_TOOL and self.swapped[tool]),  # -> must_declare_material
             'loaded': list(self.loaded),        # per-tool, INDX-ready
+            # per tool: {material, vendor, name, color, filament_id, spool_id}; the
+            # last five are None while nobody said which filament it is
+            'slots': self._slots(),
             # ALIASES belong here: SET_FILAMENT TYPE=TPU has always worked, but TPU was
             # absent from this list, so Mainsail's material panel and the LCD menu -- both
             # of which render exactly this -- could not OFFER it. The list was claiming to
@@ -633,26 +735,49 @@ class Filaments:
     def cmd_SET_FILAMENT(self, gcmd):
         raw = gcmd.get('TYPE')
         tool = self._resolve_tool(gcmd)
+        spool = self._spool_from(gcmd)
         name, base = self._normalise(raw)
         if name == NONE:
+            if spool is not None:
+                raise gcmd.error("Tool %d: a spool needs a material (TYPE=)" % (tool,))
             self._set(tool, NONE)
             gcmd.respond_info("Tool %d: material cleared" % (tool,))
             return
         self._set(tool, name)
+        if spool is not None:
+            self._set_spool(tool, spool)
         p = self.params(name)
         if base is None and name not in self.overrides:
             gcmd.respond_info(
-                "Tool %d: '%s' remembered, but it matches no known material -- no "
+                "Tool %d: '%s'%s remembered, but it matches no known material -- no "
                 "temperatures to offer. Add [filament %s] or use M865 to give it "
                 "parameters. Known: %s"
-                % (tool, name, name, ", ".join(sorted(PRESETS))))
+                % (tool, name, self._spool_text(tool), name,
+                   ", ".join(sorted(PRESETS))))
             return
         via = "" if base == name else " (parameters from %s)" % (base,)
         gcmd.respond_info(
-            "Tool %d: %s%s -- nozzle %dC, bed %dC, probe %dC%s"
-            % (tool, name, via, p['nozzle'], p['bed'], p['preheat'],
-               ", chamber %dC" % p['chamber_target']
+            "Tool %d: %s%s%s -- nozzle %dC, bed %dC, probe %dC%s"
+            % (tool, name, via, self._spool_text(tool), p['nozzle'], p['bed'],
+               p['preheat'], ", chamber %dC" % p['chamber_target']
                if p['chamber_target'] is not None else ""))
+
+    def cmd_SET_FILAMENT_SPOOL(self, gcmd):
+        """Which filament a tool's material is: after a load, or a new spool of the
+        same material in a filament change. The material stays as it is; none of
+        the fields forgets which one it was."""
+        tool = self._resolve_tool(gcmd)
+        spool = self._spool_from(gcmd)
+        if spool is not None and self.loaded[tool] == NONE:
+            raise gcmd.error("Tool %d: no material is recorded -- SET_FILAMENT "
+                             "TYPE=<material> first" % (tool,))
+        self._set_spool(tool, spool)
+        if self.spool[tool] is None:
+            gcmd.respond_info("Tool %d: %s, no spool named"
+                              % (tool, self.loaded[tool]))
+        else:
+            gcmd.respond_info("Tool %d: %s%s"
+                              % (tool, self.loaded[tool], self._spool_text(tool)))
 
     def _material_changed(self, tool):
         """True when the material now recorded differs from the last real one this tool
@@ -703,7 +828,8 @@ class Filaments:
                 % (tool,))
             return
         p = self.params(name)
-        gcmd.respond_info("Tool %d: %s\n%s" % (tool, name, self._describe(p)))
+        gcmd.respond_info("Tool %d: %s%s\n%s" % (tool, name, self._spool_text(tool),
+                                                 self._describe(p)))
 
     def _describe(self, p):
         ch = ("chamber %s/%s/%s (min/target/max)"
@@ -717,8 +843,8 @@ class Filaments:
     def cmd_LIST_FILAMENTS(self, gcmd):
         lines = ["Loaded:"]
         for i in range(self.tools):
-            lines.append("  tool %d: %s%s"
-                         % (i, self.loaded[i],
+            lines.append("  tool %d: %s%s%s"
+                         % (i, self.loaded[i], self._spool_text(i),
                             "" if i != self.active_tool() else "   <- active"))
         red = self._reduce()
         if red['bed'] is not None:
