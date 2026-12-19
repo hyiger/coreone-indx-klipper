@@ -11,6 +11,12 @@
 #   inventory   the filaments that have spools, with the spools, as
 #               {"refresh": true}: read from Filament DB first
 #   refresh     read Filament DB now, then the status
+#   switch      {"on": true|false}: switch Filament DB on or off, as
+#               "filament-db.sh on" and "off" do
+#   connect     {"connection_string": "mongodb+srv://..."}: the database
+#               it connects to; it is kept for Filament DB alone and never
+#               given out again (status says only whether there is one)
+#   forget      switch it off and delete the connection string
 #
 # and tells them of a change with an agent event ("state", "inventory").
 # Filament DB is read only here, with GET, and only while its owner has it
@@ -21,7 +27,7 @@
 #   filament_db_bridge.py [--socket <Moonraker's socket>] [--url <Filament DB>]
 #
 # coreone/host/filament-db.sh install makes it a service.
-import argparse, asyncio, datetime, hashlib, json, logging, os, time
+import argparse, asyncio, datetime, hashlib, json, logging, os, re, time
 import urllib.error, urllib.request
 
 AGENT = "filament_db"
@@ -32,6 +38,10 @@ POLL = 300          # s between reads of Filament DB while it answers
 RETRY = (15, 300)   # s after a read that failed: first, at most
 SWITCH_CHECK = 10   # s between looks at the switch
 TIMEOUT = 20        # s for an answer of Filament DB
+SERVICE = "filament-db"   # what Moonraker starts and stops (coreone/host/filament-db.sh)
+# What a connection string of MongoDB is, as filament-db.sh takes it
+CONNECTION_RE = re.compile(r"^mongodb(\+srv)?://\S+$")
+CONNECTION_MAX = 2048
 KEEP = 3600         # s: the same inventory is kept again after this long
 
 
@@ -144,6 +154,9 @@ class Moonraker:
         except UnknownMethod as e:
             out = {"jsonrpc": "2.0", "id": msg["id"],
                    "error": {"code": -32601, "message": str(e)}}
+        except BridgeError as e:
+            out = {"jsonrpc": "2.0", "id": msg["id"],
+                   "error": {"code": 400, "message": str(e)}}
         except Exception as e:
             logging.exception("answering %s", msg.get("method"))
             out = {"jsonrpc": "2.0", "id": msg["id"],
@@ -181,6 +194,10 @@ class UnknownMethod(Exception):
     pass
 
 
+class BridgeError(Exception):
+    pass
+
+
 # --- the bridge ---------------------------------------------------------------
 
 def _now():
@@ -191,6 +208,8 @@ def _now():
 class Bridge:
     def __init__(self, socket_path, url, switch):
         self.url, self.switch = url.rstrip("/"), switch
+        self.etc = os.path.dirname(switch)
+        self.connection = os.path.join(self.etc, "connection.env")
         self.mr = Moonraker(socket_path, self.handle)
         self.items, self.fetched_at, self.without = [], None, 0
         self.digest = None
@@ -215,7 +234,16 @@ class Bridge:
             "filaments": len(self.items) if on else 0,
             "spools": sum(len(x["spools"]) for x in self.items) if on else 0,
             "filaments_without_spools": self.without if on else 0,
+            # (the switch can be used: filament-db.sh install was run)
+            "installed": os.path.isdir(self.etc) and os.access(self.etc, os.W_OK),
+            "connection": self._has_connection(),
         }
+
+    def _has_connection(self):
+        try:
+            return os.path.getsize(self.connection) > 0
+        except OSError:
+            return False
 
     async def handle(self, method, params):
         if method == "status":
@@ -231,7 +259,78 @@ class Bridge:
             out = self.status()
             out["items"] = self.items if self.state != "off" else []
             return out
+        if method == "switch":
+            p = params if isinstance(params, dict) else {}
+            if not isinstance(p.get("on"), bool):
+                raise BridgeError('switch takes {"on": true} or {"on": false}')
+            await self._switch(p["on"])
+            return self.status()
+        if method == "connect":
+            p = params if isinstance(params, dict) else {}
+            await self._connect_to(p.get("connection_string"))
+            return self.status()
+        if method == "forget":
+            await self._switch(False)
+            try:
+                os.remove(self.connection)
+            except FileNotFoundError:
+                pass
+            except OSError as e:
+                raise BridgeError(f"the connection string was not deleted: {e.strerror}")
+            return self.status()
         raise UnknownMethod(f"{AGENT} has no method {method}")
+
+    # The switch and the connection, as filament-db.sh has them
+    def _installed(self):
+        if not (os.path.isdir(self.etc) and os.access(self.etc, os.W_OK)):
+            raise BridgeError("Filament DB is not installed on this Raspberry Pi "
+                              "(sudo ~/klipper/coreone/host/filament-db.sh install)")
+
+    async def _service(self, verb):
+        try:
+            await self.mr.call(f"machine.services.{verb}", {"service": SERVICE}, 60)
+        except (MoonrakerError, asyncio.TimeoutError) as e:
+            raise BridgeError(f"Moonraker did not {verb} Filament DB: {e} (was it "
+                              "restarted after the install?)")
+
+    async def _switch(self, on):
+        self._installed()
+        if on:
+            if not self._has_connection():
+                raise BridgeError("there is no connection string yet")
+            with open(self.switch, "w"):
+                pass
+            await self._service("start")
+            if self.state == "off":
+                self.next_read = 0
+                await self._set_state("connecting")
+        else:
+            try:
+                os.remove(self.switch)
+            except FileNotFoundError:
+                pass
+            self.fresh, self.error = False, None
+            await self._set_state("off")
+            await self._service("stop")
+
+    async def _connect_to(self, text):
+        self._installed()
+        if not isinstance(text, str):
+            raise BridgeError("connect takes {\"connection_string\": \"mongodb+srv://...\"}")
+        text = text.strip()
+        if len(text) > CONNECTION_MAX or not CONNECTION_RE.match(text):
+            # (what was sent is not said back: it can hold a password)
+            raise BridgeError("that is no connection string of MongoDB: it starts "
+                              "with mongodb+srv:// or mongodb:// and has no spaces")
+        new = self.connection + ".new"
+        fd = os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(f"MONGODB_URI={text}\n")
+        os.replace(new, self.connection)
+        logging.info("Filament DB: a new connection string")
+        if os.path.exists(self.switch):
+            await self._service("restart")
+            self.next_read = time.monotonic() + RETRY[0]
 
     # Filament DB
     def _get(self, path):

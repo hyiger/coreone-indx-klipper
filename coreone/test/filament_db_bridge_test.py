@@ -108,6 +108,7 @@ class Moonraker:
     agent as Moonraker does for server.extensions.request."""
     def __init__(self, path):
         self.path, self.db, self.events, self.identified = path, {}, [], []
+        self.services = []
         self.writer, self.pending, self.next_id = None, {}, 1000
         self.connected = asyncio.Event()
 
@@ -137,6 +138,9 @@ class Moonraker:
                 elif m == "server.database.post_item":
                     self.db[(p["namespace"], p["key"])] = p["value"]
                     out = {"result": {}}
+                elif m.startswith("machine.services."):
+                    self.services.append((m.rsplit(".", 1)[1], p.get("service")))
+                    out = {"result": "ok"}
                 elif m == "connection.send_event":
                     self.events.append((p["event"], p.get("data")))
                     out = {"result": "ok"}
@@ -272,6 +276,52 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         inv = await self.ask("inventory")
         self.assertEqual((inv["stale"], inv["error"]), (False, None))
         self.assertEqual([x["id"] for x in inv["items"]], ["f2", "v1"])
+
+    async def test_switch_and_connect(self):
+        conn = os.path.join(self.dir, "connection.env")
+        secret = "mongodb+srv://someone:pa55word@cluster0.example.mongodb.net/db"
+        st = await self.ask("status")
+        self.assertEqual((st["installed"], st["connection"]), (True, False))
+        # Not on without a connection string
+        r = await self.mr.call_agent("switch", {"on": True})
+        self.assertIn("no connection string", r["error"]["message"])
+        self.assertFalse(os.path.exists(self.switch))
+        # What is no connection string is refused, and not said back
+        for bad in ("http://example.com/", "mongodb+srv://a b@x/db", "", 5):
+            r = await self.mr.call_agent("connect", {"connection_string": bad})
+            self.assertIn("error", r, bad)
+            self.assertNotIn("a b@x", r["error"]["message"])
+        self.assertFalse(os.path.exists(conn))
+        # A good one is kept for this user alone, and never given out
+        st = await self.ask("connect", {"connection_string": secret})
+        self.assertEqual(open(conn).read(), "MONGODB_URI=%s\n" % (secret,))
+        self.assertEqual(os.stat(conn).st_mode & 0o777, 0o600)
+        self.assertTrue(st["connection"])
+        self.assertNotIn("pa55word", json.dumps(st))
+        self.assertEqual(self.mr.services, [], "connect while off started something")
+        # On: the switch, Moonraker starts it, and it is read
+        st = await self.ask("switch", {"on": True})
+        self.assertTrue(os.path.exists(self.switch))
+        self.assertEqual(self.mr.services, [("start", "filament-db")])
+        self.assertEqual(st["state"], "connecting")
+        await until(lambda: self.bridge.state == "answering", "answering")
+        # A new string while on: Moonraker restarts it
+        await self.ask("connect", {"connection_string": secret + "2"})
+        self.assertEqual(self.mr.services[-1], ("restart", "filament-db"))
+        # Off, and forget
+        st = await self.ask("switch", {"on": False})
+        self.assertEqual((st["enabled"], st["connection"]), (False, True))
+        self.assertFalse(os.path.exists(self.switch))
+        self.assertEqual(self.mr.services[-1], ("stop", "filament-db"))
+        st = await self.ask("forget")
+        self.assertFalse(st["connection"] or os.path.exists(conn))
+        r = await self.mr.call_agent("switch", {"on": "yes"})
+        self.assertIn("error", r)
+        # Without the install there is nothing to switch
+        self.bridge.etc = os.path.join(self.dir, "missing")
+        r = await self.mr.call_agent("switch", {"on": True})
+        self.assertIn("not installed", r["error"]["message"])
+        self.assertFalse((await self.ask("status"))["installed"])
 
     async def test_moonraker_comes_back(self):
         self.mr.drop()

@@ -1984,7 +1984,9 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   "filament_db"` for `status` (switched on or not; connecting, answering or unreachable, and why),
   `inventory` (the filaments that have a spool in use, with those spools: grams on the scale and
   left over the empty spool, label, location, instance id; templates and retired spools left out;
-  `refresh` reads first) and `refresh`, and gets agent events `state` and `inventory` at a change.
+  `refresh` reads first), `refresh`, and `switch` (on, off), `connect` (the connection string: kept as
+  `filament-db.sh connect` keeps it, never given out again, refused and not said back when it is none)
+  and `forget`, and gets agent events `state` and `inventory` at a change.
   Filament DB is read only (GET), and only while it is switched on; what was read last is kept in
   Moonraker's database (namespace `filament_db`) and given out, marked as stale, while Filament DB
   does not answer, also after a restart. What Filament DB says in an error is not passed on.
