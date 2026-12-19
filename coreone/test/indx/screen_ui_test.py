@@ -334,8 +334,9 @@ class FakeDisplay:
         return col + len(mixed_text)
     def _note_activity(self, eventtime):
         pass
+    redraws = 0
     def request_redraw(self):
-        pass
+        self.redraws += 1
 
 class FakeLcd:
     _woken_at = None
@@ -1612,6 +1613,121 @@ def test_prompt_sizes(options):
           "an empty text is an empty line")
 
 
+# A question is for somebody who waits in front of the printer: it is drawn
+# when it comes and not at the next turn of the screen, with the budget of a
+# menu, and a budget follows the one before as soon as that is on the wire
+def test_prompt_speed(options):
+    from extras import ili9488_display
+    pp = PromptPrinter(loaded=["PLA"] * 8)
+    printer = pp.printer
+    display = printer.objects['display'] = printer.display
+    check(pp.layout() == 'status' and display.redraws == 0, "nothing yet")
+    say(printer, *LOAD[:-1])
+    check(display.redraws == 0, "a prompt that is not complete draws nothing")
+    say(printer, "show")
+    check(display.redraws == 1, "a prompt that comes is drawn at once (%d)"
+          % (display.redraws,))
+    say(printer, "end")
+    check(display.redraws == 2, "... and one that goes (%d)"
+          % (display.redraws,))
+    say(printer, "end")
+    check(display.redraws == 2, "no prompt, nothing to draw (%d)"
+          % (display.redraws,))
+    # (not before the panel is set up)
+    printer.lcd._init_pt = 0.
+    say(printer, *LOAD)
+    check(display.redraws == 2, "a panel that is not set up yet")
+    del printer.lcd._init_pt
+    # The whole prompt, drawn at once ...
+    printer.flush()
+    whole = [list(row) for row in printer.panel.pixels]
+    # ... and under a budget: the same picture, in turns that follow each
+    # other by the time that a budget is on the wire
+    budget = 16 * 24 * 48 * 3
+    took = {}
+    for speed in (20000000, 42000000, 0):
+        printer.lcd.spi_speed = speed
+        waits = []
+        printer.reactor.update_timer = lambda timer, waketime: waits.append(
+            waketime - printer.reactor.now)
+        printer.ui.invalidate()
+        printer.reactor.now += 0.5
+        printer.ui.flush(budget, False, printer.reactor.now)
+        check(printer.ui.pending and len(waits) == 1,
+              "a prompt is more than one budget (%s)" % (waits,))
+        while printer.ui.pending:
+            wake = printer.ui._drain_event(printer.reactor.now)
+            check(len(waits) < 100, "a screen that is never done")
+            if printer.ui.pending:
+                waits.append(wake - printer.reactor.now)
+        check(all([ui.DRAIN_MIN_TIME - 1e-9 <= w <= ui.DRAIN_TIME + 1e-9
+                   for w in waits]), "the waits at %d Hz: %s" % (speed, waits))
+        check(len(waits) >= 3 and whole == printer.panel.pixels,
+              "the picture of %d budgets is the one that is drawn at once"
+              % (len(waits) + 1,))
+        took[speed] = sum(waits)
+    # (a chip that does not tell its speed: as it was, 50 ms a budget)
+    check(abs(took[0] - 0.050 * len(waits)) < 1e-6
+          and took[20000000] < 0.95 * took[0]
+          and took[42000000] < 0.65 * took[20000000],
+          "a prompt takes %.3f s at 20 MHz, %.3f s at 42 MHz, %.3f s"
+          " without a speed" % (took[20000000], took[42000000], took[0]))
+    print("     a whole prompt under the budget of a menu: %.2f s as it was,"
+          " %.2f s at the clock of today, %.2f s at 42 MHz"
+          % (took[0], took[20000000], took[42000000]))
+    # A budget that is small is on the wire sooner, and none is sent faster
+    # than every 10 ms
+    printer.lcd.spi_speed = 20000000
+    check(abs(printer.ui._drain_delay(6 * 24 * 48 * 3) - 0.0207) < 0.0002
+          and printer.ui._drain_delay(100) == ui.DRAIN_MIN_TIME,
+          "the wait after a budget: %s, %s"
+          % (printer.ui._drain_delay(6 * 24 * 48 * 3),
+             printer.ui._drain_delay(100)))
+    # While the load cell probes nothing is sent between the turns
+    printer.ui.invalidate()
+    printer.ui.flush(budget, False, printer.reactor.now)
+    printer.lcd._probing = True
+    check(printer.ui.pending
+          and printer.ui._drain_event(0.) == printer.reactor.NEVER,
+          "a probe stops the turns")
+    printer.lcd._probing = False
+    del printer.reactor.update_timer
+    printer.flush()
+    # The budget that the chip gives: that of a menu for a prompt, and the
+    # small one while the load cell probes
+    lcd = object.__new__(ili9488_display.ILI9488)
+    lcd.scale, lcd.dma_cells, lcd.menu_cells = 3, 6, 16
+    lcd._init_pt = 0.
+    got = []
+    class Ui:
+        prompts = printer.ui.prompts
+        def flush(self, budget, menu_running, eventtime):
+            got.append(budget)
+    lcd.ui = Ui()
+    lcd.reactor = printer.reactor
+    state = {}
+    lcd._printing = lambda: state['printing']
+    lcd._menu_running = lambda: state['menu']
+    cell = 24 * 48 * 3
+    for printing, probing, menu, prompt, want in (
+            (False, False, False, False, None), (False, False, False, True, None),
+            (True, False, False, False, 6 * cell),
+            (True, False, False, True, 16 * cell),
+            (True, False, True, False, 16 * cell),
+            (True, True, False, True, 6 * cell),
+            (False, True, True, True, 6 * cell)):
+        state.update(printing=printing, menu=menu)
+        lcd._probing = probing
+        say(printer, "end")
+        if prompt:
+            say(printer, *LOAD)
+        del got[:]
+        lcd.flush()
+        check(got == [want], "printing %s, probing %s, menu %s, prompt %s:"
+              " the budget is %s, not %s" % (printing, probing, menu, prompt,
+                                             got, want))
+    say(printer, "end")
+
 def main():
     opts = optparse.OptionParser("%prog [options]")
     opts.add_option("--preview", help="write pictures of the screens to"
@@ -1633,6 +1749,7 @@ def main():
     test_prompt(options)
     test_prompt_safety(options)
     test_prompt_sizes(options)
+    test_prompt_speed(options)
     print("screen_ui_test: all tests passed")
 
 if __name__ == '__main__':

@@ -92,6 +92,8 @@ class ILI9488:
         self.height = config.getint('height', 320, minval=1)
         self.scale = config.getint('font_scale', 3, minval=1, maxval=6)
         speed = config.getint('spi_speed', 20000000, minval=100000)
+        # (for the pace of the graphical screen, ili9488_ui.py)
+        self.spi_speed = speed
         spi_bus = config.get('spi_bus', 'spi6_PG12_PG14_PG13')
         self.spi = bus.MCU_SPI(self.mcu, spi_bus, None, 0, speed)   # no HW CS
         cq = self.spi.get_command_queue()
@@ -1100,6 +1102,10 @@ class ILI9488:
         except Exception:
             return False
 
+    def _prompt_showing(self):
+        return (self.ui is not None
+                and self.ui.prompts.get_visible() is not None)
+
     def flush(self):
         # Blits go through the DMA engine, so a flush only memcpys into the ring
         # and returns -- it no longer blocks command_task or starves the
@@ -1116,11 +1122,13 @@ class ILI9488:
         # protective dma_cells cap (the critical window). Printing with a menu
         # open -> raised menu_cells cap so the menu repaints instead of being
         # starved by the status-row churn. Printing, no menu -> dma_cells.
+        # A prompt of a macro is a question to somebody who waits in front
+        # of the printer: it gets what a menu gets.
         if not (self._probing or self._printing()):
             cap = None
         elif self._probing:
             cap = self.dma_cells
-        elif self._menu_running():
+        elif self._menu_running() or self._prompt_showing():
             cap = self.menu_cells
         else:
             cap = self.dma_cells

@@ -2034,6 +2034,19 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   went on for a bed that nothing heated, and the print could not be cancelled until it had cooled down, or
   ever (`heaters.py`, `indx_gcode.py`). Found by a review; `chamber_protection_test.py`,
   `bed_wait_test.py`. — 2026-12-16
+- **The questions of macros come up faster on the printer's own screen (host, no reflash).** Three
+  things made a prompt slow on the ILI9488: it was only noticed at the next turn of the screen, up
+  to half a second later; while a command ran it was drawn with the small budget that protects the
+  load cell during a probe (6 cells, 20 kB) and not with that of a menu (16 cells, 55 kB); and a
+  budget followed the one before after a fixed 50 ms, however long it took on the wire. Now a
+  prompt that comes or goes asks for a redraw at once (`PromptManager(changed=...)`), it gets the
+  budget of a menu (`ILI9488._prompt_showing`; during a probe it stays the small one), and the
+  next budget goes out when the last one has left for the panel (`GraphicUI._drain_delay`, 10 to
+  50 ms, counted with half of `spi_speed`, which is the least that the board makes of it). By the
+  model of `screen_ui_test.py` a whole prompt takes about 0.4 s instead of about 1.1 s plus the
+  wait for the turn. **Not looked at on a screen yet.** Not changed: `spi_speed`. The board makes
+  10.5 MHz of the default of 20 MHz, where Prusa's firmware drives the same panel at 42 MHz
+  (`spi_speed: 42000000` in `[display]`; untried here). — 2026-12-18
 - **A guide to the installation, as a draft (documentation).** New `coreone/docs/INSTALL.md`: from Prusa's
   firmware to the first print in plain steps - what is needed, the card for the Raspberry Pi, the firmware,
   the setup with its self-test, parts and calibration, the slicer, updating, going back - with a list at its

@@ -54,19 +54,28 @@ class Prompt:
         self.buttons.insert(index, button)
 
 class PromptManager:
-    def __init__(self, printer, wake=None):
+    def __init__(self, printer, wake=None, changed=None):
         self.printer = printer
         self.reactor = printer.get_reactor()
         self.gcode = printer.lookup_object('gcode')
         # What turns the light of the screen on
         self.wake = wake
+        # What has the screen drawn anew: a prompt that comes or goes is
+        # not to wait for the next turn of the screen
+        self.changed = changed
         self.building = self.prompt = None
         self.hidden = False
         self.gcode.register_output_handler(self._handle_output)
         printer.register_event_handler("klippy:shutdown", self._handle_end)
     def _handle_end(self):
+        was = self.prompt
         self.building = self.prompt = None
         self.hidden = False
+        if was is not None:
+            self._changed()
+    def _changed(self):
+        if self.changed is not None:
+            self.changed()
     # What the macros say
     def _handle_output(self, msg):
         if PREFIX not in msg:
@@ -100,6 +109,7 @@ class PromptManager:
             self.hidden = False
             if self.wake is not None:
                 self.wake(now)
+            self._changed()
     # What the screen shows
     def get_visible(self):
         return None if self.hidden else self.prompt
