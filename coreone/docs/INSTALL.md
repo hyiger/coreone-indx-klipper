@@ -295,8 +295,10 @@ page. Each point is either confirmed and its line removed, or the step is correc
 - All nine steps of the calibration from the printer's own screen, and how long they take.
 - The reset button: that it stops the printer at once with Klipper on it, and what Mainsail
   shows afterwards (not tried).
-- The display on the Raspberry Pi: that Dockside comes up on it by itself, which way up the
-  picture is, that a touch lands, the light (tried with a pretend display only so far).
+- The display on the Raspberry Pi. On the first printer Dockside came up on it by itself, the
+  picture was upside down as that display is mounted (`--turn 270` put it right) and a touch
+  lands where the finger is. Not tried: an image's own first start with a display connected,
+  the light of the display when the screen goes dark, the screen beside a running print.
 - Whether a ready profile for PrusaSlicer should be part of a release, so that step 6 is a file to
   import instead of a script to run.
 - The pictures.
