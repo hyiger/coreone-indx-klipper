@@ -16,6 +16,7 @@ on:
     - 'coreone/host/99-coreone-indx.rules'
     - 'coreone/host/requirements.txt'
     - 'coreone/host/dockside-web.sh'
+    - 'coreone/host/filament-db.sh'
     - 'coreone/test/indx/privacy_check_test.py'
 
 permissions:

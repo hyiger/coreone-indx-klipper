@@ -78,6 +78,10 @@ echo "=== Dockside on a display of the Raspberry Pi itself"
 # printer, as the page in a browser may)
 chroot "$MOUNT_DIR" env LC_ALL=C.UTF-8 bash /home/pi/dockside/pi/install.sh \
     --user pi --image --control
+echo "=== Filament DB, off until its owner switches it on"
+# (Podman and the service; the container comes at the first start)
+cp "$REPO/coreone/host/filament-db.sh" "$MOUNT_DIR/tmp/coreone/"
+chroot "$MOUNT_DIR" env LC_ALL=C.UTF-8 bash /tmp/coreone/filament-db.sh install --user pi --image
 df -h "$MOUNT_DIR"
 # (git wrote who made the checkouts into their logs: the account at the
 # name of this machine)

@@ -1978,6 +1978,22 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   something else turns the heater off. And `INDX_CLEAN_NOZZLE FOR_PROBING=1` left the nozzle at 170 °C when
   it failed while it cooled down or on its way out of the cleaner (`indx_nozzle_cleaner.py`). Found by a
   review; `abort_wait_test.py`, `tool_commands_test.py`. — 2026-12-17
+- **Filament DB on the Raspberry Pi, off until its owner switches it on (tooling, no reflash).** New
+  `coreone/host/filament-db.sh`: `sudo … install` puts Podman and a service for the published
+  container of [Filament DB](https://github.com/hyiger/filament-db) (pinned, `1.86.0`) on the
+  Raspberry Pi; it answers on `127.0.0.1:3456` only and connects to the owner's own MongoDB (Atlas).
+  As the user of Klipper, without sudo: `connect` takes the connection string (typed and not shown,
+  or from its input; never on a command line, never printed) into `/etc/filament-db/connection.env`,
+  which only that user and root can read; `on`, `off` and `forget` switch it, and Moonraker starts
+  and stops the service (it is added to `moonraker.asvc`; the service starts only while switched on,
+  also after a reboot); `state` says off, starting, answering, or that Filament DB does not get to
+  its database. `coreone/image/build.sh` runs `install --image`; `check.sh` looks at Podman, the
+  service as Podman makes it, that it is off and has no connection, and that the directory belongs
+  to the renamed account. `filament_db_test.sh` (new, CI) against a stand-in for Moonraker and
+  Filament DB. Tried in a Debian 13 container with systemd and a test MongoDB: install, on,
+  answering after the download, off (a clean stop), a reboot while on and while off, a string to
+  nowhere. **Not on a Raspberry Pi, not with Atlas yet.** Nothing uses it yet; the bridge to
+  Moonraker and Dockside come next. — 2026-12-19
 - **The SD card image shows Dockside on a display of the Raspberry Pi (tooling, no reflash).**
   `coreone/image/build.sh` runs Dockside's own `pi/install.sh --image` in the image: the browser and
   what shows it (`cage`, `chromium`, `wlr-randr`, about 380 MB; the root partition grows by 1.5 GB
