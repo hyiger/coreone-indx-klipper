@@ -1989,6 +1989,11 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   the account and then looks at the service, its user, the groups, the programs, and runs what the
   service starts. `dockside-web.sh` names the version of Dockside that has this. Tried in a
   container with systemd and a pretend display; **not on a display yet**. — 2026-12-18
+- **The waste bin's count has the patterns of the pressure advance calibration (host and macro,
+  no reflash).** `[indx_pressure_advance]` adds up what its patterns extrude into the bin
+  (`printer.indx_pressure_advance.bin_extruded`, mm), and `WASTEBIN` counts a pellet for every 10 mm
+  of it, as `WastebinWatcher::account_extruded_filament` of Prusa's firmware does. The purge that
+  ends a calibration was counted before. `run_filament_test.py` looks at the sum. — 2026-12-18
 - **Three small things of the filament handling (host and macros, no reflash).**
   **A print that starts later keeps its tools:** `PRINT_AFTER` notes the tool mapping and the spool
   joins as they are when it is sent (new `INDX_TOOL_MAPPING KEEP=1` of `[indx_tool_mapping]`) and
@@ -2014,6 +2019,13 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   lines out of the web server again. `coreone/image/build.sh` runs it, `check.sh` looks for the page, its
   version and the web server's configuration after the account was renamed. Tried in a container with
   nginx; not on a Raspberry Pi. — 2026-12-17
+- **The heater self-test does not shut the printer down any more (host, no reflash).** The first
+  run on a printer (2026-12-18): the nozzle was heated to 290 C, which is the `max_temp` of the
+  extruder in the standard configuration, got from 21 to 285 C in 13 s and was at 290.1 C a second
+  later; Klipper shut down for a temperature out of range (the head's heater went off as it
+  should). The target now stays `nozzle_max_temp_margin` (10 C) below that limit: 280 C. The
+  question before the test names the temperature that it really heats to
+  (`printer.indx_heater_selftest.nozzle_target`). `heater_selftest_test.py`. — 2026-12-18
 - **A chamber that was too hot, and a bed that is turned off for it (host-side, no reflash).** A chamber
   that had been critical counted as merely too hot, and let a heater be set, once the extension board had
   not been read for a minute; and a board that was read again for the filament sensors gave its new time to
@@ -2039,6 +2051,33 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   firmware to the first print in plain steps - what is needed, the card for the Raspberry Pi, the firmware,
   the setup with its self-test, parts and calibration, the slicer, updating, going back - with a list at its
   end of what a practice installation has to confirm before it is final. — 2026-12-17
+- **The questions on the screens, in plainer English (macros, no reflash).** The owner of the
+  first printer, in front of it for the first guided calibration: the texts read as if they were
+  not written by a native speaker. All texts of the prompts of `calibration.cfg`, `setup.cfg`,
+  `selftest.cfg`, `filament.cfg`, `autoload.cfg`, `print_delay.cfg`, `screen.cfg` and
+  `wastebin.cfg` are written anew: what will happen, what to check, what to press. Some buttons
+  and titles too: "Skip" (was "Leave out"), "Continue" ("Go on"), "Try again" / "Run again"
+  ("Again"), "Start over", "Skip this dock", "All tools are empty" / "All tools are loaded",
+  "Enable sensor", "Enable filter", "Find file", "Optional parts", "Step complete",
+  "Calibration stopped", "... no problems found" (also the line of `INDX_SELFTEST`); the steps
+  "Bed height" and "Bed heater". The commands behind the buttons are the same. **"Power switch"
+  is "reset button" everywhere**, also in the guides: the button beside the knob stops the
+  printer at once. And one text that was wrong: a filter that a printer.cfg has written into it
+  was told as "not looked for"; it is "already in use by this configuration" now
+  (`_SETUP_PARTS_SHOW`).
+  **And what did not fit the printer's own screen** ("The nozzles are..", "Purge and wipe t..",
+  at step 8 of that calibration): new `prompt_fit_test.py` draws the prompts that the real
+  macros make with the code of the screen, in every state that changes them, and with messages
+  as long as a printer's. With the old texts it found 12 labels and 6 texts cut. So: the screen
+  uses its small font for the buttons of a prompt whose labels do not all fit in the bold one,
+  and puts up to nine buttons three in a row and not four (`ili9488_ui.py`); the labels that
+  were too wide are shorter ("Nozzles are clean", "Purge and wipe", "All empty", "All loaded",
+  "Standard bin", "Extended bin", "Skip dock", "One step", "Continue" with the step in the
+  title, "Lower bed 20 mm", "Missing only", "No, redo docks", "Yes, continue"); the texts of the
+  bin, of the nozzle offsets and of the heater test are shorter; and the result of the
+  self-test names the checks in a line or two, with what was wrong for one that failed, and
+  leaves the five lines of what each found to the console. The unit tests and
+  `run_macro_calibration_test.py` quote the new texts. — 2026-12-18
 - **A chamber that gets too hot: `[chamber_protection]` (host-side, no reflash).** New
   `klippy/extras/chamber_protection.py`, the protective part of what Prusa's firmware does
   with the chamber of a Core One (`fan_cooling.hpp`, `overheating_alarm.cpp`): from 60 °C

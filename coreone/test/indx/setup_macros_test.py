@@ -80,9 +80,9 @@ def test_offer():
     check(offer(printer) == "Set up this printer", "a new printer: %s"
           % (printer.ran,))
     title, text, buttons = selftest.prompt(printer)
-    check(sorted(buttons) == ["Calibration only", "Do not ask again",
+    check(sorted(buttons) == ["Calibration only", "Don't ask again",
                               "Not now", "Start"]
-          and "not calibrated yet" in " ".join(text),
+          and "not been calibrated yet" in " ".join(text),
           "the offer: %s" % ((text, buttons),))
     selftest.check_lines(printer, "the offer")
     # ... and when it is not offered
@@ -135,11 +135,11 @@ def test_buttons():
     check(selftest.prompt(printer)[0] is None and not printer.variables,
           "Not now: %s, %s" % (printer.ran, printer.variables))
     check(offer(printer) == "Set up this printer", "asked again later")
-    selftest.press(printer, "Do not ask again")
+    selftest.press(printer, "Don't ask again")
     check(printer.variables == {'setup_asked': 1}
           and selftest.prompt(printer)[0] is None, "never: %s"
           % (printer.variables,))
-    check(offer(printer) is None, "offered after 'Do not ask again'")
+    check(offer(printer) is None, "offered after 'Don't ask again'")
     # It is still there for who asks
     printer.ran = []
     printer.run("SETUP_PRINTER")
@@ -153,7 +153,7 @@ def at_parts(**kwargs):
     printer = make(**kwargs)
     printer.run("SETUP_PRINTER")
     selftest.press(printer, "Start")
-    selftest.press(printer, "Go on")
+    selftest.press(printer, "Continue")
     return printer
 
 # The parts that not every printer has: found, switched on, and on to
@@ -164,19 +164,19 @@ def test_parts():
     printer.status['indx_setup']['sensor_firmware'] = "there"
     printer.run("_SETUP_PARTS_SHOW")
     title, text, buttons = selftest.prompt(printer)
-    check(sorted(buttons) == ["Close", "Filter on", "Go on", "Sensor on"]
-          and "found" in text[0] and "it turns" in text[1],
+    check(sorted(buttons) == ["Close", "Continue", "Enable filter", "Enable sensor"]
+          and "found" in text[0] and "found and spinning" in text[1],
           "both found: %s" % ((text, buttons),))
-    selftest.press(printer, "Filter on")
+    selftest.press(printer, "Enable filter")
     title, text, buttons = selftest.prompt(printer)
     check("INDX_SETUP_PART PART=filtration ENABLE=1" in printer.ran
-          and sorted(buttons) == ["Close", "Restart", "Sensor on"]
-          and "switched on" in text[1] and "restarts" in text[-1],
+          and sorted(buttons) == ["Close", "Enable sensor", "Restart"]
+          and "enabled" in text[1] and "will restart" in text[-1],
           "the filter is on: %s" % ((text, buttons),))
-    selftest.press(printer, "Sensor on")
+    selftest.press(printer, "Enable sensor")
     title, text, buttons = selftest.prompt(printer)
     check(sorted(buttons) == ["Close", "Restart"]
-          and "switched on" in text[0], "both on: %s" % ((text, buttons),))
+          and "enabled" in text[0], "both on: %s" % ((text, buttons),))
     selftest.check_lines(printer, "the parts, switched on")
     selftest.press(printer, "Restart")
     check(printer.ran[-1] == "RESTART"
@@ -188,7 +188,7 @@ def test_parts():
     check(offer(printer) == "Set up this printer", "after the restart")
     title, text, buttons = selftest.prompt(printer)
     check(sorted(buttons) == ["Calibrate", "Not now"]
-          and "Tool offset sensor: on. Fan of the filter: on." in text[0]
+          and "Tool offset sensor: on. Filter fan: on." in text[0]
           and printer.variables == {'setup_resume': ""},
           "what it says then: %s, %s" % (text, printer.variables))
     selftest.check_lines(printer, "after the restart")
@@ -207,17 +207,17 @@ def test_parts():
     # The sensor without its firmware file: the .bbf has to be there
     printer = at_parts(has=parts("verify", "not found"))
     title, text, buttons = selftest.prompt(printer)
-    check(sorted(buttons) == ["Close", "Go on", "Look for it"]
+    check(sorted(buttons) == ["Close", "Continue", "Find file"]
           and ".bbf" in text[0] and len(text) == 2,
           "no firmware file: %s" % ((text, buttons),))
-    selftest.press(printer, "Look for it")
+    selftest.press(printer, "Find file")
     title, text, buttons = selftest.prompt(printer)
     check("INDX_SETUP_SENSOR_FIRMWARE" in printer.ran
-          and "Look for it" in buttons and len(text) == 2,
+          and "Find file" in buttons and len(text) == 2,
           "nothing uploaded: %s" % ((text, buttons),))
-    for bbf, shown in (("wrong", "Look for it"), ("right", "Sensor on")):
+    for bbf, shown in (("wrong", "Find file"), ("right", "Enable sensor")):
         printer = at_parts(has=parts("verify", "not found"), bbf=bbf)
-        selftest.press(printer, "Look for it")
+        selftest.press(printer, "Find file")
         title, text, buttons = selftest.prompt(printer)
         check(shown in buttons and ("another version" in " ".join(text))
               == (bbf == "wrong"), "a %s file: %s" % (bbf, (text, buttons)))
@@ -226,7 +226,7 @@ def test_parts():
     printer = at_parts(has=parts("absent", "found"), pending=True)
     before = selftest.prompt(printer)
     try:
-        selftest.press(printer, "Filter on")
+        selftest.press(printer, "Enable filter")
         check(False, "an unsaved calibration was not refused")
     except runner.Refused:
         pass
@@ -243,7 +243,7 @@ def test_parts():
             pass
     # No restart while a print runs
     printer = at_parts(has=parts("absent", "found"))
-    selftest.press(printer, "Filter on")
+    selftest.press(printer, "Enable filter")
     printer.status['print_stats'].update(state="printing")
     try:
         selftest.press(printer, "Restart")
@@ -258,9 +258,20 @@ def test_parts():
         tool_offset_sensor="no line", filtration="no line")
     printer.run("_SETUP_PARTS_SHOW")
     title, text, buttons = selftest.prompt(printer)
-    check(sorted(buttons) == ["Close", "Go on"]
+    check(sorted(buttons) == ["Close", "Continue"]
           and "no line" in text[0] and "no line" in text[1],
           "no lines: %s" % ((text, buttons),))
+    # ... and one that has the filter written into it: the fan was not run
+    # to look for it, and that is what the question says (the first printer,
+    # 2026-12-18: it said "not looked for")
+    printer = at_parts(has=parts("ready", "on"))
+    printer.status['indx_setup'].parts.update(
+        tool_offset_sensor="no line", filtration="no line")
+    printer.run("_SETUP_PARTS_SHOW")
+    title, text, buttons = selftest.prompt(printer)
+    check(sorted(buttons) == ["Close", "Continue"]
+          and "no line" in text[0] and "already in use" in text[1],
+          "a filter that is configured by hand: %s" % ((text, buttons),))
 
 def test_flow():
     printer = make()
@@ -268,20 +279,20 @@ def test_flow():
     selftest.press(printer, "Start")
     check("INDX_SELFTEST" in printer.ran, "ran %s" % (printer.ran,))
     title, text, buttons = selftest.prompt(printer)
-    check(title == "Self-test: nothing found" and "Go on" in buttons,
+    check(title == "Self-test: no problems found" and "Continue" in buttons,
           "after the self-test: %s" % ((title, buttons),))
-    selftest.press(printer, "Go on")
+    selftest.press(printer, "Continue")
     title, text, buttons = selftest.prompt(printer)
-    check(title == "Parts of this printer"
+    check(title == "Optional parts"
           and "INDX_SETUP_DETECT" in printer.ran
           and printer.status["gcode_macro SELFTEST_PRINTER"].next == "",
           "on to the parts: %s" % ((title, buttons),))
     selftest.check_lines(printer, "the parts")
     # A printer with neither of them: nothing to switch on, no restart
-    check(sorted(buttons) == ["Close", "Go on"]
-          and "none found" in text[0] and "none found" in text[1],
+    check(sorted(buttons) == ["Close", "Continue"]
+          and "not found" in text[0] and "not found" in text[1],
           "a printer without them: %s" % ((text, buttons),))
-    selftest.press(printer, "Go on")
+    selftest.press(printer, "Continue")
     title, text, buttons = selftest.prompt(printer)
     check(title == "Calibrate the printer" and "RESTART" not in printer.ran,
           "on to the calibration: %s" % ((title, buttons),))
@@ -289,21 +300,21 @@ def test_flow():
     printer = make(setup=False)
     printer.run("SETUP_PRINTER")
     selftest.press(printer, "Start")
-    selftest.press(printer, "Go on")
+    selftest.press(printer, "Continue")
     check(selftest.prompt(printer)[0] == "Calibrate the printer"
           and "INDX_SETUP_DETECT" not in printer.ran,
           "without [indx_setup]: %s" % (printer.ran,))
-    # A self-test by itself has no "Go on" after that
+    # A self-test by itself has no "Continue" after that
     printer.ran = []
     printer.run("_ST_RUN")
-    check("Go on" not in selftest.prompt(printer)[2], "a later self-test")
+    check("Continue" not in selftest.prompt(printer)[2], "a later self-test")
     # A self-test that found something does not lead on
     printer = make(found=selftest.selftest(failed=("fans",)))
     printer.run("SETUP_PRINTER")
     selftest.press(printer, "Start")
     title, text, buttons = selftest.prompt(printer)
-    check(title == "Self-test: 1 of 5 failed" and "Go on" not in buttons
-          and "Again" in buttons, "a failure: %s" % ((title, buttons),))
+    check(title == "Self-test: 1 of 5 failed" and "Continue" not in buttons
+          and "Run again" in buttons, "a failure: %s" % ((title, buttons),))
     # Who closes the self-test has left the setup: a self-test later on
     # does not lead on to the calibration
     for leave in ("Close", "heaters"):
@@ -316,10 +327,10 @@ def test_flow():
             # (to the heaters and back: still in it)
             selftest.press(printer, "Test the heaters")
             selftest.press(printer, "Back")
-            check("Go on" in selftest.prompt(printer)[2], "back from the"
+            check("Continue" in selftest.prompt(printer)[2], "back from the"
                   " heaters: %s" % (selftest.prompt(printer)[2],))
-            selftest.press(printer, "Again")
-            check("Go on" in selftest.prompt(printer)[2], "after 'Again'")
+            selftest.press(printer, "Run again")
+            check("Continue" in selftest.prompt(printer)[2], "after 'Run again'")
         selftest.press(printer, "Close")
         check(printer.status["gcode_macro SELFTEST_PRINTER"].next == "",
               "closed: next is '%s'" % (printer.status[
@@ -327,7 +338,7 @@ def test_flow():
         printer.ran = []
         printer.run("SELFTEST_PRINTER")
         selftest.press(printer, "Start")
-        check("Go on" not in selftest.prompt(printer)[2],
+        check("Continue" not in selftest.prompt(printer)[2],
               "a self-test after a setup that was closed")
     # ... nor one that is asked for by its name while the setup's is up
     printer = make()
@@ -336,12 +347,12 @@ def test_flow():
     printer.ran = []
     printer.run("SELFTEST_PRINTER")
     selftest.press(printer, "Start")
-    check("Go on" not in selftest.prompt(printer)[2], "a self-test by name")
+    check("Continue" not in selftest.prompt(printer)[2], "a self-test by name")
     # A printer that is calibrated: once more, by hand
     printer = make(docks=[(2., -29.)] * 8)
     printer.run("SETUP_PRINTER")
     title, text, buttons = selftest.prompt(printer)
-    check("once more" in " ".join(text) and "Do not ask again" not in buttons,
+    check("setup again" in " ".join(text) and "Don't ask again" not in buttons,
           "a calibrated printer: %s" % ((text, buttons),))
 
 def test_refused():

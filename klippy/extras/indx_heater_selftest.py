@@ -382,6 +382,12 @@ class IndxHeaterSelftest:
             'undercool_temp': config.getfloat('nozzle_undercool_temp', 75.),
             'target_temp': config.getfloat('nozzle_target_temp', 290.,
                                            above=0.),
+            # The target stays this far below the highest temperature
+            # that the nozzle may have: a nozzle that gets a little above
+            # its target on the way must not be one that is too hot (the
+            # printer shuts down for that)
+            'max_temp_margin': config.getfloat('nozzle_max_temp_margin',
+                                               10., minval=0.),
             'heat_timeout': config.getfloat('nozzle_heat_timeout', 60.,
                                             above=0.),
             'current_min': config.getfloat('heater_current_min', 1.7,
@@ -536,8 +542,9 @@ class IndxHeaterSelftest:
             raise gcmd.error("Heater self-test: " + "; ".join(problems))
     def _get_nozzle_params(self):
         params = dict(self.nozzle_params)
-        params['target_temp'] = min(params['target_temp'],
-                                    self.head.get_max_target_temp())
+        params['target_temp'] = min(
+            params['target_temp'],
+            self.head.get_max_target_temp() - params['max_temp_margin'])
         return params
     def _run(self, gcmd, tests):
         next_report = self.reactor.monotonic() + REPORT_TIME
@@ -560,6 +567,8 @@ class IndxHeaterSelftest:
             'nozzle_message': self.messages["nozzle"],
             'bed': self.results["bed"] or "untested",
             'bed_message': self.messages["bed"],
+            # (what the nozzle is heated to, for the question before it)
+            'nozzle_target': self._get_nozzle_params()['target_temp'],
         }
 
 def load_config(config):
