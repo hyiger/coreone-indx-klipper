@@ -2268,7 +2268,8 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   than expected names `COREXY_HOME_CALIBRATE`, and a failed attempt logs what each of its
   measuring moves read (that log is what showed the cause). Tests: `home_calibration_test.py`
   (new), `test_calibration_landings` in `run_homing_test.py` (new: a calibration and six
-  homes with a head that the home of X moves). On the printer a new calibration of one home
+  homes with a head that the home of X moves; the simulated homes land on one grid point or
+  the next, so the centring itself is shown by the unit test). On the printer a new calibration of one home
   (32.10, -2.81) was followed by 16 homes of 16 without a retry; the calibration of five has
   not run there. — 2026-12-18
 - **Precise homing: the input shaper is off while the stops are measured (host-side, no

@@ -684,9 +684,17 @@ class Tests(run_toolchanger_test.Tests):
     # most of those homes landed, so that the homes after it are not at
     # the edge of what a home may be off.  (On a first printer one
     # calibration took a home that had landed 1.2mm from the others,
-    # and a home in three failed after it.)
+    # and a home in three failed after it.)  The coarse homes of this
+    # machine land on one grid point or on the next, so what is seen
+    # here is that such a calibration runs, says where its homes
+    # landed and leaves every position where it was;
+    # home_calibration_test.py has the homes that land far apart.
     def test_calibration_landings(self):
         api, machine = self.session.api, self.machine
+        near = run_toolchanger_test.near
+        # (where the calibration before this one has the test point:
+        # the stops are where test_single_motor_stops left them)
+        before = self.reference
         machine.set_home_slide(HOME_SLIDE)
         try:
             self.move_away()
@@ -701,12 +709,13 @@ class Tests(run_toolchanger_test.Tests):
             check(len(landed) == 2 and max(landed) <= 2 * HOME_SLIDE * 0.64
                   + 0.7, "the homes landed %s ('%s')" % (landed, out))
             status = self.refine()
-            check(status['calibrated'] and status['refined'],
+            check(status['calibrated'] and status['refined']
+                  and max([abs(g) for g in status['grid']]) <= 1,
                   "status %s" % (status,))
             self.reference = self.head_at_test_point()
-            check(run_toolchanger_test.near(self.reference, TEST_POINT, 0.4),
-                  "the head is at %.3f, %.3f after the calibration"
-                  % self.reference)
+            check(near(self.reference, before, 0.15),
+                  "the head is at %.3f, %.3f after the calibration, and was"
+                  " at %.3f, %.3f" % (self.reference + before))
             failures = status['failures']
             grids = []
             for i in range(6):
@@ -721,17 +730,17 @@ class Tests(run_toolchanger_test.Tests):
             print("     the homes of the calibration landed within %s mm,"
                   " the homes after it at %s" % (landed, grids))
             # One home alone is what it was before
+            self.move_away()
             out = self.run_output("COREXY_HOME_CALIBRATE HOMES=1", 600.)
             check("Precise homing is calibrated" in out
                   and "homes of the calibration" not in out,
                   "with one home it said '%s'" % (out,))
+            self.reference = self.head_at_test_point()
+            check(near(self.reference, before, 0.15),
+                  "the head is at %.3f, %.3f after a calibration with one"
+                  " home, and was at %.3f, %.3f" % (self.reference + before))
         finally:
             machine.set_home_slide(0)
-        # The tests after this one count from a calibration without it
-        self.move_away()
-        out = self.run_output("COREXY_HOME_CALIBRATE", 900.)
-        check("Precise homing is calibrated" in out, "it said '%s'" % (out,))
-        self.reference = self.head_at_test_point()
         self.home()
         self.check_reference("after the calibrations")
         self.check_clean()
