@@ -175,8 +175,11 @@ class Tests(run_toolchanger_test.Tests):
         check("Precise homing is calibrated" in out, "it said '%s'" % (out,))
         self.stops = self.found_stops(out)
         status = self.refine()
+        # (the origin point is where most of the calibration's homes
+        # landed, and the last of them is at it or beside it)
         check(status['calibrated'] and status['refined']
-              and status['grid'] == [0, 0], "status %s" % (status,))
+              and max([abs(g) for g in status['grid']]) <= 1,
+              "status %s" % (status,))
         origin = status['origin']
         self.reference = self.head_at_test_point()
         check(run_toolchanger_test.near(self.reference, TEST_POINT, 0.15),
@@ -411,8 +414,11 @@ class Tests(run_toolchanger_test.Tests):
               "it found the stops at %s and not at %s ('%s')"
               % (found, want, out))
         status = self.refine()
+        # (the origin point is where most of the calibration's homes
+        # landed, and the last of them is at it or beside it)
         check(status['calibrated'] and status['refined']
-              and status['grid'] == [0, 0], "status %s" % (status,))
+              and max([abs(g) for g in status['grid']]) <= 1,
+              "status %s" % (status,))
         # The position counts from where one motor finds the stops
         self.reference = self.head_at_test_point()
         want = (TEST_POINT[0] - further_x, TEST_POINT[1] + further_y)
@@ -673,6 +679,62 @@ class Tests(run_toolchanger_test.Tests):
         self.home()
         self.check_reference("after the homes with an input shaper")
         self.check_clean()
+    # A calibration with a head that the home of X moves, by another
+    # amount each time: it homes several times and counts from where
+    # most of those homes landed, so that the homes after it are not at
+    # the edge of what a home may be off.  (On a first printer one
+    # calibration took a home that had landed 1.2mm from the others,
+    # and a home in three failed after it.)
+    def test_calibration_landings(self):
+        api, machine = self.session.api, self.machine
+        machine.set_home_slide(HOME_SLIDE)
+        try:
+            self.move_away()
+            out = self.run_output("COREXY_HOME_CALIBRATE", 900.)
+            check("Precise homing is calibrated" in out
+                  and "The 5 homes of the calibration landed within" in out,
+                  "it said '%s'" % (out,))
+            landed = [float(v) for v in
+                      re.findall(r"within ([0-9.]+)mm", out)]
+            # (a cycle of these motors is 1.28mm of belt, 0.64mm at a
+            # stop: the head slides by up to two times HOME_SLIDE)
+            check(len(landed) == 2 and max(landed) <= 2 * HOME_SLIDE * 0.64
+                  + 0.7, "the homes landed %s ('%s')" % (landed, out))
+            status = self.refine()
+            check(status['calibrated'] and status['refined'],
+                  "status %s" % (status,))
+            self.reference = self.head_at_test_point()
+            check(run_toolchanger_test.near(self.reference, TEST_POINT, 0.4),
+                  "the head is at %.3f, %.3f after the calibration"
+                  % self.reference)
+            failures = status['failures']
+            grids = []
+            for i in range(6):
+                self.move_away()
+                api.gcode_ok("G28 X Y", 120.)
+                status = self.refine()
+                check(status['refined'] and status['failures'] == failures,
+                      "status %s after such a calibration" % (status,))
+                grids.append(tuple(status['grid']))
+                self.check_reference("home %d after such a calibration"
+                                     " (grid point %s)" % (i, grids[-1]))
+            print("     the homes of the calibration landed within %s mm,"
+                  " the homes after it at %s" % (landed, grids))
+            # One home alone is what it was before
+            out = self.run_output("COREXY_HOME_CALIBRATE HOMES=1", 600.)
+            check("Precise homing is calibrated" in out
+                  and "homes of the calibration" not in out,
+                  "with one home it said '%s'" % (out,))
+        finally:
+            machine.set_home_slide(0)
+        # The tests after this one count from a calibration without it
+        self.move_away()
+        out = self.run_output("COREXY_HOME_CALIBRATE", 900.)
+        check("Precise homing is calibrated" in out, "it said '%s'" % (out,))
+        self.reference = self.head_at_test_point()
+        self.home()
+        self.check_reference("after the calibrations")
+        self.check_clean()
     def get_tests(self):
         return [self.test_startup, self.test_measure, self.test_calibrate,
                 self.test_precision, self.test_skipped_cycles,
@@ -680,7 +742,7 @@ class Tests(run_toolchanger_test.Tests):
                 self.test_home_slide, self.test_dock,
                 self.test_single_motor_stops, self.test_safe_start,
                 self.test_stuck_stops, self.test_home_accel,
-                self.test_input_shaper]
+                self.test_input_shaper, self.test_calibration_landings]
     def get_setup_tests(self):
         return [self.test_startup, self.test_calibrate]
 

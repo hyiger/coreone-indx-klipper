@@ -928,6 +928,21 @@ fits all of them best. A point that moves by a cycle between passes, or points t
 one grid, fail it. `SAVE_CONFIG` keeps the result, which holds the distances to the stops as
 well.
 
+A coarse home does not land in one place (see above: the left stop at 5.2 to 6.3 mm over ten
+homes), and a home is only made precise if it lands within `max_error` of where the
+calibration expects the stops. So the calibration does not take its own home for all of
+them: it homes `calibration_homes` times (five), looks which grid point each home landed on,
+and counts from the grid point that most of them are around - next to the median at each
+stop, so that one home that landed far off counts for one. That is the same grid, so no
+position changes with it. It then says how far the furthest of its homes landed from that
+point at each stop, and if that is more than 0.7 of `max_error`, what to set `max_error` to.
+(On the first printer a calibration of one home took a home that had landed 1.2 mm from the
+others at the left stop. The homes after it were at the edge of `max_error`, and one in three
+failed with "a stop is further than expected" - or, before the input shaper was switched off
+for the measurements, with "stepper_y moved with a measurement", which is the same stop
+found while the measuring move slows down. A home that fails that way now names the
+calibration, and the log has what each of its measuring moves read.)
+
 The phase comes from the TMC driver of each motor (the same reading that `[endstop_phase]`
 uses). A motor without a TMC section is taken to have started on phase zero with the
 micro-controller.
@@ -959,6 +974,8 @@ micro-controller.
 #                           # at 0.7 times that); default: its homing_speed
 #max_error: 1.0             # how far a coarse home may be from the one of
 #                           # the calibration
+#calibration_homes: 5       # how many homes a calibration looks at, to
+#                           # count from where most of them land
 #max_stop_offset: 3.0       # how far from origin_offset one motor may find
 #                           # a stop (looked for by the calibration)
 #measure_retries: 10
@@ -1119,8 +1136,10 @@ On the first printer (2026-12-13, bed down, X and Y only):
   not come from a home is: the stops are looked for as at the start of a calibration. No
   motor runs into the frame together with the other one then, so no step is lost - which is
   what the dock calibration needs.
-- `COREXY_HOME_CALIBRATE` — home, find the stops, measure the fractions and home precisely with
-  them. It says where one motor found the stops. `SAVE_CONFIG` afterwards.
+- `COREXY_HOME_CALIBRATE [HOMES=5]` — home, find the stops, measure the fractions and home
+  precisely with them; then home `HOMES` times in all and count from where most of those homes
+  landed. It says where one motor found the stops and how far apart the homes landed.
+  `SAVE_CONFIG` afterwards.
 - `COREXY_HOME_MEASURE [SAMPLES=5] [HOME=0]` — home coarsely (unless `HOME=0`) and report the
   steps to each stop, `SAMPLES` times, how far apart they are in cycles and how far that is
   from the origin point. It changes nothing: this is the command to tune stall detection for
