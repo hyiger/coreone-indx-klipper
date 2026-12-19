@@ -114,6 +114,11 @@ grep -qx "Image=$FDB_IMAGE" "$MOUNT_DIR/etc/containers/systemd/filament-db.conta
 [ -z "$(ls -A "$MOUNT_DIR/etc/filament-db")" ] || fail "Filament DB is switched on, or has a connection"
 grep -qx filament-db "$MOUNT_DIR/home/$NEW/printer_data/moonraker.asvc" \
   || fail "Moonraker may not start and stop Filament DB"
+# (and what Moonraker allows of itself is still allowed)
+while read -r SVC; do
+  [ -z "$SVC" ] || grep -qx "$SVC" "$MOUNT_DIR/home/$NEW/printer_data/moonraker.asvc" \
+    || fail "Moonraker's own $SVC is not in moonraker.asvc any more"
+done < "$MOUNT_DIR/home/$NEW/moonraker/moonraker/assets/default_allowed_services"
 # (the service as systemd makes it at the start, out of that file)
 chroot "$MOUNT_DIR" /usr/lib/systemd/system-generators/podman-system-generator --dryrun \
     > "$WORK/quadlet.txt" 2>&1 || { cat "$WORK/quadlet.txt"; fail "Podman does not take the service"; }

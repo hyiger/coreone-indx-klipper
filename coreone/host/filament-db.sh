@@ -81,11 +81,18 @@ EOF
 }
 
 install_service() {
-  local NAME="$1" IMAGE="$2" HOME_DIR ASVC
+  local NAME="$1" IMAGE="$2" HOME_DIR ASVC DEFAULTS
   HOME_DIR="$(getent passwd "$NAME" | cut -d: -f6)"
   [ -n "$HOME_DIR" ] && [ -d "$HOME_DIR" ] || stop "the user '$NAME' has no home"
   ASVC="$HOME_DIR/printer_data/moonraker.asvc"
-  [ -f "$ASVC" ] || stop "$ASVC is not there: this is for Moonraker as MainsailOS installs it"
+  # (Moonraker writes its own list there at its first start, and only when
+  # the file is not there: an image has none yet, and gets that list here)
+  DEFAULTS="$HOME_DIR/moonraker/moonraker/assets/default_allowed_services"
+  if [ ! -f "$ASVC" ]; then
+    [ -f "$DEFAULTS" ] && [ -d "$(dirname "$ASVC")" ] \
+      || stop "neither $ASVC nor $DEFAULTS is there: this is for Moonraker as MainsailOS installs it"
+    install -m 644 -o "$(id -u "$NAME")" -g "$(id -g "$NAME")" "$DEFAULTS" "$ASVC"
+  fi
   if ! command -v podman > /dev/null; then
     say "Podman"
     apt-get update -q
