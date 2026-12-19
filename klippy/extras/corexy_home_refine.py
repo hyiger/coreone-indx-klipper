@@ -298,10 +298,12 @@ class CoreXYHomeRefine:
         steps = {sp.stepper_name: (sp.trig_pos - sp.start_pos,
                                    sp.halt_pos - sp.start_pos)
                  for sp in hmove.stepper_positions}
-        if steps.get(self.steppers[self.o].get_name()) != (0, 0):
+        other = self.steppers[self.o].get_name()
+        if steps.get(other) != (0, 0):
             raise self.printer.command_error(
-                "%s: %s moved with a measurement"
-                % (self.name, self.steppers[self.o].get_name()))
+                "%s: %s moved with a measurement (by %s steps where the"
+                " stall was noted and %s where it came to rest)"
+                % ((self.name, other) + tuple(steps.get(other, ('?', '?')))))
         self._move_to_steps(start)
         if not hit:
             return None
@@ -387,6 +389,18 @@ class CoreXYHomeRefine:
                            for values in zip(*last)]
         return (.5 * (d_plus + d_minus) / self.cycle,
                 .5 * (d_plus - d_minus) / self.cycle)
+    # One motor turns alone at a measurement.  An input shaper whose two
+    # axes differ makes the other one follow while the head gets to
+    # speed (by a step, with 62Hz and 44Hz at 500mm/s^2), and a stall
+    # that is noted then finds it moved: the shaper is off meanwhile.
+    def _lookup_shaper(self):
+        ishaper = self.printer.lookup_object('input_shaper', None)
+        if ishaper is None or not [s for s in ishaper.get_shapers()
+                                   if s.is_enabled()]:
+            # (also one that something else has switched off, which
+            # stays off)
+            return None
+        return ishaper
     # Run a function that measures, with the head at the origin point.
     # It gets the steps of that point and returns the place of the point
     # in cycles (or None, to leave the position alone).
@@ -403,7 +417,12 @@ class CoreXYHomeRefine:
                  for axis, rail in enumerate(self.rails)]
         self._shift_position(shift)
         cycles = error = None
+        ishaper = self._lookup_shaper()
+        cleanup = [self.end_gcode.run_gcode_from_command]
         try:
+            if ishaper is not None:
+                cleanup.append(ishaper.enable_shaping)
+                ishaper.disable_shaping()
             self.start_gcode.run_gcode_from_command()
             origin = self._phase_align()
             cycles = func(origin)
@@ -411,11 +430,12 @@ class CoreXYHomeRefine:
         except (RefineError, self.printer.command_error) as e:
             error = e
         if not self.printer.is_shutdown():
-            try:
-                self.end_gcode.run_gcode_from_command()
-            except self.printer.command_error as e:
-                if error is None:
-                    error = e
+            for func in cleanup:
+                try:
+                    func()
+                except self.printer.command_error as e:
+                    if error is None:
+                        error = e
         if error is not None or cycles is None:
             self._shift_position([-shift[0], -shift[1]])
             if error is not None:

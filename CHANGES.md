@@ -2252,6 +2252,21 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   makes no home, still only reports it. `run_homing_test.py`, `test_unstable` (new): such a home
   once, and each time. Seen on the first printer in one home of 102, the first one after two
   days with the motors off; the four after it were not. — 2026-12-17
+- **Precise homing: the input shaper is off while the stops are measured (host-side, no
+  reflash).** A measurement turns one motor alone and stops with an error if the other one
+  moved. An input shaper whose two axes differ makes the other motor follow while the head
+  gets to speed: with 62Hz and 44.4Hz and a home at 500mm/s^2 by 0.7 of a step, which is one
+  step for the first 70ms of every measurement. A stall that was noted in that time (one that
+  is tried again otherwise, "the motor stalled before a stop") ended the home with
+  "stepper_y moved with a measurement". `_run_measurements` of `corexy_home_refine.py` now
+  switches an input shaper that is on off before the head moves to measure and on again
+  after, also after an error; one that something else has switched off stays off. The error
+  now names the steps. Tests: `home_shaper_test.py` (new: the 0.7 steps from the shaper's own
+  pulses, and the order with a measurement that passes, one that fails and an end g-code that
+  fails) and `test_input_shaper` in `run_homing_test.py` (new: three homes with such a
+  shaper). Seen on the first printer on 2026-12-18, three homes of about twenty; the cause is
+  calculated, and the simulated machine does not note a stall that early, so it is not
+  reproduced there. — 2026-12-18
 - **Precise homing: an acceleration of its own (host-side, no reflash).** `COREXY_HOME`, its
   calibration and its measurements ran at whatever acceleration the printer had: `max_accel`,
   or what a print's last `M204` left. A printer that was calibrated at a bring-up limit and then

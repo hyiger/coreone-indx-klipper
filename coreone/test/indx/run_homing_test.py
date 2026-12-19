@@ -68,6 +68,9 @@ gcode:
 # (gpio_sim.c knows the line)
 [output_pin measuring]
 pin: gpio40
+
+# (off, but for the test of a home with one)
+[input_shaper]
 """ % (ORIGIN_OFFSET, HOME_ACCEL)
 
 # What G28 does to X and Y in sim_toolchanger.cfg, and here
@@ -650,13 +653,34 @@ class Tests(run_toolchanger_test.Tests):
         self.home()
         self.check_reference("after homes at other accelerations")
         self.check_clean()
+    # A home with an input shaper whose two axes differ, as a first
+    # printer has it: the shaper would move the other motor too while
+    # one is measured, and is off meanwhile.  (What that guards against,
+    # a stall that is noted while the head gets to speed, is not
+    # something this machine does: home_shaper_test.py has the rest.)
+    def test_input_shaper(self):
+        api = self.session.api
+        api.gcode_ok("SET_INPUT_SHAPER SHAPER_TYPE=mzv SHAPER_FREQ_X=62"
+                     " SHAPER_FREQ_Y=44.4")
+        try:
+            for i in range(3):
+                self.move_away()
+                self.home()
+                self.check_reference("after home %d with an input shaper"
+                                     % (i + 1,))
+        finally:
+            api.gcode_ok("SET_INPUT_SHAPER SHAPER_FREQ_X=0 SHAPER_FREQ_Y=0")
+        self.home()
+        self.check_reference("after the homes with an input shaper")
+        self.check_clean()
     def get_tests(self):
         return [self.test_startup, self.test_measure, self.test_calibrate,
                 self.test_precision, self.test_skipped_cycles,
                 self.test_failures, self.test_unstable,
                 self.test_home_slide, self.test_dock,
                 self.test_single_motor_stops, self.test_safe_start,
-                self.test_stuck_stops, self.test_home_accel]
+                self.test_stuck_stops, self.test_home_accel,
+                self.test_input_shaper]
     def get_setup_tests(self):
         return [self.test_startup, self.test_calibrate]
 
