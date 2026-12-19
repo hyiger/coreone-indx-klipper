@@ -2287,6 +2287,16 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   not noted lets the one motor push about 1 mm further. A printer that sets `max_error`
   keeps its value. Test: `home_calibration_test.py` (the printer's landings, with 1 mm and
   with the default). Not run on the printer with 1.5 yet. — 2026-12-19
+- **A home of Z approaches the sheet at 8 mm/s, not 2 (configuration, no reflash).**
+  `homing_speed` of `[stepper_z]` in `coreone/config/machine.cfg` was the 2 mm/s of the
+  bring-up: a bed that stood 100 mm below the nozzle took 50 seconds to arrive, and from the
+  bottom over two minutes, which looked like a home that had stopped (Prusa's firmware asks
+  for 19 mm/s there, of the 12 mm/s that its Z may go). The first printer's owner said so on 2026-12-19. Measured
+  there with `PROBE PROBE_SPEED=`: the nozzle meets the sheet with 140 to 170 g over rest at
+  1.2 and 2 mm/s, about 355 g at 8 and at 10, and 400 to 600 g at 12, of a limit of 2000 g.
+  The second touch, which sets Z, stays at 1.2 mm/s: after three homes from 100, 60 and 10 mm
+  the sheet was within 0.005 mm of Z 0. A printer with its own `printer.cfg` changes the line
+  there. — 2026-12-19
 - **Precise homing: the calibration looks at five homes, not one (host-side, no reflash).** A
   coarse home lands a millimeter apart from one time to the next, a home is only made precise
   within `max_error` (1mm) of where the calibration expects the stops, and the calibration
