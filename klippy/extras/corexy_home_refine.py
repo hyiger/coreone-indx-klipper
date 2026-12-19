@@ -48,6 +48,9 @@ VALIDATION_POINT = (-1, 3)
 # (width of the 95% confidence interval, in cycles)
 CALIBRATION_MIN_CI = 0.5
 CALIBRATION_MAX_PASSES = 10
+# How much of max_error the homes of a calibration may be apart from
+# their middle before the calibration says so
+CALIBRATION_MAX_SPREAD = 0.7
 ORIGIN_SWEEP = 128
 # A point that is within this of the middle between two grid points (in
 # all) may be taken for either
@@ -94,6 +97,39 @@ def is_unstable(cycles, origin):
         if abs(d - math.floor(d) - .5) < UNSTABLE_THRESHOLD / 2.:
             return True
     return False
+
+# Where some homes landed, each as its grid point: the grid point that
+# most of them are around.  At a landing (g0, g1) the stops are g0 + g1
+# and g0 - g1 cycles further than at (0, 0).  It is the grid point next
+# to the median of each stop, so that one home that landed far off does
+# not count for more than one; of several as near, the one that the
+# furthest landing is nearest to.  Returns it, and for each stop how far
+# the furthest landing is from it (cycles).
+def median(values):
+    values = sorted(values)
+    half = len(values) // 2
+    if len(values) % 2:
+        return values[half]
+    return .5 * (values[half - 1] + values[half])
+def landing_centre(grids):
+    plus = [g[0] + g[1] for g in grids]
+    minus = [g[0] - g[1] for g in grids]
+    mid = (median(plus), median(minus))
+    def spread(centre):
+        return (max([abs(p - (centre[0] + centre[1])) for p in plus]),
+                max([abs(m - (centre[0] - centre[1])) for m in minus]))
+    mid0 = int(math.floor(.5 * (mid[0] + mid[1])))
+    mid1 = int(math.floor(.5 * (mid[0] - mid[1])))
+    best = None
+    for g0 in range(mid0 - 1, mid0 + 3):
+        for g1 in range(mid1 - 1, mid1 + 3):
+            off = (abs(g0 + g1 - mid[0]), abs(g0 - g1 - mid[1]))
+            key = (max(off), sum(off), max(spread((g0, g1))),
+                   abs(g0) + abs(g1), g0, g1)
+            if best is None or key < best:
+                best = key
+    centre = best[-2:]
+    return centre, spread(centre)
 
 # A measurement that failed - the home may be tried again
 class RefineError(Exception):
@@ -142,6 +178,10 @@ class CoreXYHomeRefine:
         self.measure_retries = config.getint('measure_retries', 10, minval=0)
         self.retries = config.getint('retries', 6, minval=1)
         self.unstable_retries = config.getint('unstable_retries', 2, minval=0)
+        self.calibration_homes = config.getint('calibration_homes', 5,
+                                               minval=1)
+        # (what a measurement that failed read, for the log)
+        self.probe_log = []
         gcode_macro = self.printer.load_object(config, 'gcode_macro')
         self.start_gcode = gcode_macro.load_template(
             config, 'measure_start_gcode', '')
@@ -298,6 +338,9 @@ class CoreXYHomeRefine:
         steps = {sp.stepper_name: (sp.trig_pos - sp.start_pos,
                                    sp.halt_pos - sp.start_pos)
                  for sp in hmove.stepper_positions}
+        measured = steps.get(self.steppers[self.m].get_name())
+        self.probe_log.append("%+d: %s" % (
+            travel, "no stall" if not hit else "stall after %d" % measured[0]))
         other = self.steppers[self.o].get_name()
         if steps.get(other) != (0, 0):
             raise self.printer.command_error(
@@ -352,6 +395,9 @@ class CoreXYHomeRefine:
     def _measure_point(self, origin, grid, stops, eps):
         start = self._grid_steps(origin, grid)
         expected, lowest, accel_steps = self._get_expected(grid, stops, eps)
+        self.probe_log.append(
+            "point %s, stops expected after %d and %d steps (at most %d"
+            " more)" % (tuple(grid), expected[0], expected[1], eps))
         probes = []
         retries = 0
         while 1:
@@ -417,6 +463,7 @@ class CoreXYHomeRefine:
                  for axis, rail in enumerate(self.rails)]
         self._shift_position(shift)
         cycles = error = None
+        self.probe_log = []
         ishaper = self._lookup_shaper()
         cleanup = [self.end_gcode.run_gcode_from_command]
         try:
@@ -846,11 +893,16 @@ class CoreXYHomeRefine:
             except RefineError as e:
                 error = str(e)
                 self.failures += 1
-                logging.info("%s: attempt %d failed: %s", self.name,
-                             attempt + 1, error)
-        raise gcmd.error("Precise homing failed: %s. X and Y are %s."
+                logging.info("%s: attempt %d failed: %s (%s)", self.name,
+                             attempt + 1, error, "; ".join(self.probe_log))
+        hint = ""
+        if "than expected" in error and self.origin is not None:
+            # (the stops are not where the calibration had them)
+            hint = (" If this goes on, calibrate again"
+                    " (COREXY_HOME_CALIBRATE).")
+        raise gcmd.error("Precise homing failed: %s. X and Y are %s.%s"
                          % (error, "homed coarsely" if rehome
-                            else "as they were"))
+                            else "as they were", hint))
 
     # A home that is close to the middle between two grid points may have
     # been taken for the wrong one of them, which is a cycle off: it is
@@ -912,6 +964,7 @@ class CoreXYHomeRefine:
     def cmd_COREXY_HOME_CALIBRATE(self, gcmd):
         self._at_home_accel(self._calibrate, gcmd)
     def _calibrate(self, gcmd):
+        homes = gcmd.get_int('HOMES', self.calibration_homes, minval=1)
         self._home_coarse(safe_start=self.safe_start,
                           feel=self.safe_start and self.safe_start_feel)
         prev_origin = self.origin
@@ -922,11 +975,30 @@ class CoreXYHomeRefine:
             return self._measure_home(origin)
         try:
             self._with_retries(gcmd, calibrate)
+            # A coarse home does not land in one place: the home of one
+            # axis moves the other, by a millimeter on a first printer.
+            # A calibration that took its own home for all of them had
+            # the later ones at the edge of max_error whenever that home
+            # was one of the far ones.  So it homes some more times,
+            # looks where each of them landed, and counts from the grid
+            # point that most are around (the same grid: no position
+            # changes).
+            landings = [tuple(self.grid)]
+            for i in range(1, homes):
+                self._home_coarse()
+                self._with_retries(gcmd, self._measure_located)
+                landings.append(tuple(self.grid))
+            centre, spread = landing_centre(landings)
+            self.origin = [o + c for o, c in zip(self.origin, centre)]
+            self.grid = [g - c for g, c in zip(landings[-1], centre)]
         except self.printer.command_error:
             self.origin = prev_origin
             raise
+        logging.info("%s: the homes of the calibration landed at %s, the"
+                     " origin point is at %s of them", self.name, landings,
+                     centre)
         self.refined = True
-        self.homes += 1
+        self.homes += homes
         configfile = self.printer.lookup_object('configfile')
         configfile.set(self.name, 'calibrated_origin',
                        "%.4f, %.4f" % tuple(self.origin))
@@ -940,6 +1012,22 @@ class CoreXYHomeRefine:
             " SAVE_CONFIG keeps that."
             % (result['passes'], self.origin[0], self.origin[1],
                names[0], dists[0], names[1], dists[1], self.origin_offset))
+        if homes < 2:
+            return
+        # (as far as a home may be off: max_error is in these terms)
+        spread = [.5 * cycles * self.cycle * self.step_dist
+                  for cycles in spread]
+        msg = ("The %d homes of the calibration landed within %.2fmm of the"
+               " origin point at the %s stop and within %.2fmm at the %s"
+               " stop; a home may land %.2fmm from it (max_error)."
+               % (homes, spread[0], names[0], spread[1], names[1],
+                  self.max_error))
+        if max(spread) > CALIBRATION_MAX_SPREAD * self.max_error:
+            msg += (" That is close: homes will fail now and then with 'a"
+                    " stop is further than expected'. Set max_error to"
+                    " %.1f or more."
+                    % (math.ceil(3. * max(spread)) / 2.,))
+        gcmd.respond_info(msg)
     cmd_COREXY_HOME_MEASURE_help = "Measure the distances to the stops"
     def cmd_COREXY_HOME_MEASURE(self, gcmd):
         self._at_home_accel(self._measure, gcmd)
