@@ -169,6 +169,21 @@ def main():
     refine._calibrate(gcmd)
     check("That is close" in gcmd.said[1] and "max_error to 2.5" in
           gcmd.said[1], "it said %s" % (gcmd.said[1],))
+    # What a first printer's calibration found (2026-12-19): close with
+    # the 1mm that was the default then, not with the default
+    printer = [(0, 0), (3, -3), (1, 5), (0, 0), (2, 4)]
+    refine, state = make(printer, max_error=1.)
+    gcmd = FakeGcmd()
+    refine._calibrate(gcmd)
+    check("That is close" in gcmd.said[1] and "max_error to 1.5" in
+          gcmd.said[1], "it said %s" % (gcmd.said[1],))
+    refine, state = make(
+        printer, max_error=corexy_home_refine.DEFAULT_MAX_ERROR)
+    gcmd = FakeGcmd()
+    refine._calibrate(gcmd)
+    check("within 0.95mm" in gcmd.said[1]
+          and "That is close" not in gcmd.said[1],
+          "with the default it said %s" % (gcmd.said[1],))
     # ... not with a max_error that has room for them
     refine, state = make(landings, max_error=3.)
     gcmd = FakeGcmd()

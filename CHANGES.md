@@ -2265,6 +2265,18 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   makes no home, still only reports it. `run_homing_test.py`, `test_unstable` (new): such a home
   once, and each time. Seen on the first printer in one home of 102, the first one after two
   days with the motors off; the four after it were not. — 2026-12-17
+- **Precise homing: a home may land 1.5 mm from where most do, not 1 mm (host-side, no
+  reflash).** `max_error` of `[corexy_home_refine]` is 1.5 by default (was 1.0). The first
+  calibration of five homes on the first printer (2026-12-19) found its homes up to 0.95 mm
+  from the point that most land at, at both stops, and said so; one of nine homes after it
+  landed as far. With 1 mm a home passes then with 0.3 mm to spare, and a stop that a cold
+  motor reads later fails it with "a stop is further than expected". The position of a home
+  does not depend on the option: it comes from the measured stops, so no dock or offset
+  moves. What it costs: a reading up to 1.5 mm from where a stop is expected is taken for the
+  stop (each is read several times, and a second point has to agree), and a stall that is
+  not noted lets the one motor push about 1 mm further. A printer that sets `max_error`
+  keeps its value. Test: `home_calibration_test.py` (the printer's landings, with 1 mm and
+  with the default). Not run on the printer with 1.5 yet. — 2026-12-19
 - **Precise homing: the calibration looks at five homes, not one (host-side, no reflash).** A
   coarse home lands a millimeter apart from one time to the next, a home is only made precise
   within `max_error` (1mm) of where the calibration expects the stops, and the calibration
