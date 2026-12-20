@@ -27,8 +27,8 @@
 #   filament_db_bridge.py [--socket <Moonraker's socket>] [--url <Filament DB>]
 #
 # coreone/host/filament-db.sh install makes it a service.
-import argparse, asyncio, datetime, hashlib, http.client, json, logging, os, re, time
-import urllib.error, urllib.request
+import argparse, asyncio, datetime, hashlib, http.client, json, logging, os, re
+import subprocess, time, urllib.error, urllib.request
 
 AGENT = "filament_db"
 VERSION = "1"
@@ -233,6 +233,25 @@ class UnknownMethod(Exception):
     pass
 
 
+def started_at(text):
+    """Seconds of systemctl show --timestamp=unix ("@1766145600"), or None
+    (not started, or no such unit)."""
+    m = re.fullmatch(r"@(\d+)", (text or "").strip())
+    return int(m.group(1)) if m else None
+
+
+def service_started():
+    """When the service of Filament DB started last (whole seconds), or None
+    when that cannot be told (no systemd, or no such unit)."""
+    try:
+        r = subprocess.run(["systemctl", "show", SERVICE, "--property=ActiveEnterTimestamp",
+                            "--timestamp=unix", "--value"], capture_output=True,
+                           text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return started_at(r.stdout) if r.returncode == 0 else None
+
+
 def _remove(path):
     try:
         os.remove(path)
@@ -267,6 +286,7 @@ class Bridge:
         self.failures = 0
         self.reading = None
         self.kept = 0.
+        self.service_started = service_started    # (a stand-in in the tests)
         self.kept_digest = None     # (of what is in Moonraker's database: a save that failed is no save)
         self.turn = 0       # counts the switches: a read of before one is not used
         # (switch, connect and forget one at a time: each ends what it
@@ -471,6 +491,25 @@ class Bridge:
         await asyncio.shield(self.reading)
 
     async def _read(self, turn):
+        # A connection string counts once Filament DB was seen to start after
+        # it was written, whichever way it came (connect, filament-db.sh
+        # connect, an edit): before, Filament DB still answers with the
+        # database before, and nothing it says is taken for this one.
+        started = await asyncio.to_thread(self.service_started)
+        try:
+            written = int(os.stat(self.connection).st_mtime)
+        except OSError:
+            written = None
+        if started is not None and written is not None and started < written:
+            if turn != self.turn or self.state == "off":
+                return
+            self.fresh = False
+            self.error = ("Filament DB was not started again with the new connection "
+                          "string yet: switch it off and on, or sudo systemctl restart "
+                          f"{SERVICE}")
+            self.next_read = time.monotonic() + RETRY[0]
+            await self._set_state("connecting")
+            return
         try:
             rows = await asyncio.to_thread(self._get, "/api/filaments")
             places = await asyncio.to_thread(self._get, "/api/locations")
