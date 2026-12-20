@@ -166,6 +166,15 @@ class FilamentDB:
                 fdb.gets.append(self.path)
                 if fdb.delay:
                     time.sleep(fdb.delay)
+                if fdb.mode == "short":
+                    # (an answer cut off before its Content-Length)
+                    body = json.dumps(fdb.rows).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(body) + 50))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    self.close_connection = True
+                    return
                 if fdb.mode == "error":
                     body, code = b"MongoServerSelectionError: secret-cluster.example.net", 500
                 elif self.path == "/api/filaments":
@@ -193,8 +202,17 @@ class FilamentDB:
                 data = json.loads(self.rfile.read(n) or b"null")
                 if self.path != "/api/print-history" or fdb.mode != "ok":
                     code = 404 if fdb.mode == "ok" else 500
-                elif fdb.post_mode in ("ok", "lost"):
+                elif fdb.post_mode in ("ok", "lost", "short"):
                     fdb.posted.append(dict(data, _id="ph%d" % len(fdb.posted)))
+                    if fdb.post_mode == "short":
+                        # (taken, and the answer cut off before its length)
+                        body = json.dumps(fdb.posted[-1]).encode()
+                        self.send_response(201)
+                        self.send_header("Content-Length", str(len(body) + 50))
+                        self.end_headers()
+                        self.wfile.write(body)
+                        self.close_connection = True
+                        return
                     if fdb.post_mode == "lost":
                         # (taken, but the answer does not get back)
                         self.close_connection = True
@@ -444,6 +462,36 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await start_with(self.bridge._conn_stamp()), ["old"])
         # Nothing in it says what the string is
         self.assertNotIn("example", json.dumps(self.mr.db[("filament_db", "inventory")]))
+
+    async def test_restart_refused_keeps_the_string_before(self):
+        conn = os.path.join(self.dir, "connection.env")
+        await self.ask("connect", {"connection_string": "mongodb://example/db"})
+        await self.ask("switch", {"on": True})
+        await until(lambda: self.bridge.state == "answering", "answering")
+        self.mr.refuse = {"restart"}
+        r = await self.mr.call_agent("connect", {"connection_string": "mongodb://example/other"})
+        self.mr.refuse = set()
+        self.assertIn("the connection string before is kept", r["error"]["message"])
+        self.assertNotIn("other", r["error"]["message"])
+        # Filament DB goes on with the string before, and so does the bridge
+        self.assertEqual(open(conn).read(), "MONGODB_URI=mongodb://example/db\n")
+        self.assertEqual(self.bridge.conn_stamp, self.bridge._conn_stamp())
+        self.assertFalse(os.path.exists(conn + ".old"))
+        await until(lambda: self.bridge.state == "answering" and self.bridge.items,
+                    "read again with it", timeout=5)
+        # (what is kept is of the string before, too: it is kept just after)
+        await until(lambda: self.mr.db[("filament_db", "inventory")]["connection"]
+                    == self.bridge._conn_stamp() and self.mr.db[
+                        ("filament_db", "inventory")]["items"], "kept with it")
+
+    async def test_an_answer_cut_off(self):
+        await self.ask("connect", {"connection_string": "mongodb://example/db"})
+        self.fdb.mode = "short"
+        self.switch_on()
+        await until(lambda: self.bridge.state == "unreachable", "unreachable, not ended")
+        self.assertIn("does not know", self.bridge.error)
+        self.fdb.mode = "ok"
+        await until(lambda: self.bridge.state == "answering", "answering again", timeout=5)
 
     async def test_switch_and_connect(self):
         conn = os.path.join(self.dir, "connection.env")
@@ -736,6 +784,20 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.fdb.gets.count("POST /api/print-history"), 1)
         self.assertEqual(self.bridge.rec["pending"], [])
         self.assertIn("weights of its spools", self.bridge.rec["last"]["message"])
+
+    async def test_a_post_answer_cut_off(self):
+        await self.record_on()
+        self.klipper("k1", [0., 0., 0.], ["s1", None, None])
+        self.fdb.post_mode = "short"
+        # Taken, and the answer cut off: a wait as any (not an error that a
+        # catch-all of the loop takes); the next round looks it up, finds it,
+        # and does not send it again
+        with self.assertNoLogs(level="ERROR"):
+            await self.a_print("000019", [1000., 0., 0.])
+            await until(lambda: self.fdb.posted, "taken")
+            await until(lambda: not self.bridge.rec["pending"], "found", timeout=8)
+        self.assertEqual(self.fdb.gets.count("POST /api/print-history"), 1)
+        self.assertEqual(self.bridge.rec["last"]["result"], "recorded")
 
     async def test_start_read_while_a_record_is_sent(self):
         await self.record_on()
