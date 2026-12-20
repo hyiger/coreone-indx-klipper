@@ -801,7 +801,9 @@ Pages and slicers read it per tool in `printer.filaments.slots`: `material`, `ve
   FILAMENT_ID=<id> SPOOL_ID=<id>` sets the material with its spool; each of the five is optional.
 - `SET_FILAMENT_SPOOL TOOL=<n> …` the same five alone: the spool of the material that the tool has,
   after a load or for a new spool of the same material in a filament change. With none of them it
-  forgets which spool it was.
+  forgets which spool it was. **A call names the whole spool**: what it leaves out is not kept from
+  before (`SET_FILAMENT_SPOOL TOOL=0 COLOR=ff0000` leaves vendor, name and both ids empty), as a
+  spool that went in is another one.
 - **Whatever sets a tool's material forgets its spool**: `SET_FILAMENT` without the five, a load
   (`LOAD_FILAMENT` sets the material), `M865 L`, a print that adopts its material, a removal that
   a filament sensor sees, `CLEAR_FILAMENT`. A tool that was loaded again holds a spool that nobody

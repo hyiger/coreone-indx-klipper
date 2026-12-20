@@ -765,7 +765,8 @@ class Filaments:
     def cmd_SET_FILAMENT_SPOOL(self, gcmd):
         """Which filament a tool's material is: after a load, or a new spool of the
         same material in a filament change. The material stays as it is; none of
-        the fields forgets which one it was."""
+        the fields forgets which one it was. A call names the whole spool: a
+        field it leaves out is empty afterwards, not kept from before."""
         tool = self._resolve_tool(gcmd)
         spool = self._spool_from(gcmd)
         if spool is not None and self.loaded[tool] == NONE:

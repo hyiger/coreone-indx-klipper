@@ -186,6 +186,10 @@ def main():
                          'name': 'Othervendor ASA White', 'color': '#f4f4f4',
                          'filament_id': None, 'spool_id': 's-4'},
           "SET_FILAMENT_SPOOL names the spool of the material that is there")
+    gcode.run('SET_FILAMENT_SPOOL TOOL=4 COLOR=ff0000')
+    check(slot(f, 4) == {'material': 'ASA', 'vendor': None, 'name': None,
+                         'color': '#ff0000', 'filament_id': None, 'spool_id': None},
+          "a call names the whole spool: what it leaves out is not kept")
     gcode.run('SET_FILAMENT_SPOOL TOOL=4')
     check(slot(f, 4)['material'] == 'ASA' and slot(f, 4)['vendor'] is None,
           "SET_FILAMENT_SPOOL with nothing forgets it, the material stays")
