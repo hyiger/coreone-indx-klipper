@@ -892,7 +892,10 @@ class Bridge:
         if self.state != "answering" or not self.rec["pending"] or not self.rec["on"]:
             return
         last = self.rec["last"]
-        async with self.recording:
+        # (and with the lock of switch, connect and forget: no database comes
+        # in between the checks of a record and its POST; nothing that holds
+        # that lock takes the one of the record)
+        async with self.recording, self.switching:
             for rec in list(self.rec["pending"]):
                 if not self.rec["on"] or self.state != "answering" or not self.fresh:
                     # (the record or Filament DB switched off while it waited

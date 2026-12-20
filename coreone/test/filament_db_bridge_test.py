@@ -248,6 +248,7 @@ class Moonraker:
         self.slow = {}      # last word of a method (start, send_event): s before the answer
         self.on_service = None      # called with the verb of machine.services
         self.started_at = None      # when the service started (s), as systemd says it
+        self.slow_keys = {}         # (namespace, key) of post_item: s before the answer
         self.writer, self.pending, self.next_id = None, {}, 1000
         self.connected = asyncio.Event()
 
@@ -307,9 +308,11 @@ class Moonraker:
                 else:
                     out = {"error": {"code": -32601, "message": "no " + m}}
                 out.update(jsonrpc="2.0", id=msg["id"])
-                if m.rsplit(".", 1)[1] in self.slow:
-                    asyncio.ensure_future(self._later(
-                        writer, out, self.slow[m.rsplit(".", 1)[1]]))
+                delay = self.slow.get(m.rsplit(".", 1)[1])
+                if m == "server.database.post_item":
+                    delay = self.slow_keys.get((p["namespace"], p["key"]), delay)
+                if delay:
+                    asyncio.ensure_future(self._later(writer, out, delay))
                     continue
                 writer.write(json.dumps(out).encode() + b"\x03")
                 await writer.drain()
@@ -885,6 +888,34 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         await until(lambda: not self.bridge.rec["pending"], "sent", timeout=8)
         self.assertEqual(self.bridge.rec["last"]["result"], "recorded")
         self.assertEqual(self.fdb.posted[0]["usage"][0]["spoolId"], "s1")
+
+    async def test_no_connect_between_the_checks_and_the_post(self):
+        await self.record_on()
+        self.klipper("k1", [0., 0., 0.], ["s1", None, None])
+        self.fdb.post_mode = "503"
+        await self.a_print("000022", [1000., 0., 0.])
+        await until(lambda: "POST /api/print-history" in self.fdb.gets, "the first try")
+        await until(lambda: not self.bridge.recording.locked(), "after the first try")
+        # The next try: its save is slow, and meanwhile another database is
+        # connected and read (a restart is marked where Filament DB sees it)
+        self.mr.on_service = lambda verb: verb == "restart" and self.fdb.gets.append("RESTART")
+        self.mr.slow_keys = {("filament_db", "record"): 1.5}
+        self.fdb.post_mode = "ok"
+        await until(lambda: self.bridge.recording.locked(), "the sender at work")
+        await asyncio.sleep(0.1)
+        conn = asyncio.ensure_future(self.mr.call_agent(
+            "connect", {"connection_string": "mongodb://example/other"}))
+        await asyncio.sleep(0.2)
+        await self.mr.call_agent("refresh")
+        await conn
+        await until(lambda: "RESTART" in self.fdb.gets and not self.bridge.rec["pending"]
+                    and not self.bridge.recording.locked(), "connected, and the record through",
+                    timeout=8)
+        self.mr.slow_keys = {}
+        posts = [i for i, g in enumerate(self.fdb.gets) if g == "POST /api/print-history"]
+        self.assertTrue(all(i < self.fdb.gets.index("RESTART") for i in posts),
+                        "sent to the database connected after its checks: %r"
+                        % (self.fdb.gets,))
 
     async def test_start_read_while_a_record_is_sent(self):
         await self.record_on()
