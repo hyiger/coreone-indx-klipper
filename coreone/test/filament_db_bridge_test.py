@@ -245,6 +245,7 @@ class Moonraker:
         self.klipper = {}       # printer.objects.query: object -> its status
         self.refuse_keys = set()    # (namespace, key) that the database does not take
         self.drop_at_get = set()    # (namespace, key): the connection goes, once
+        self.error_at_get = set()   # (namespace, key): a 500, once
         self.slow = {}      # last word of a method (start, send_event): s before the answer
         self.on_service = None      # called with the verb of machine.services
         self.started_at = None      # when the service started (s), as systemd says it
@@ -284,6 +285,13 @@ class Moonraker:
                         self.drop_at_get.discard(k)
                         self.drop()
                         return
+                    if k in self.error_at_get:
+                        self.error_at_get.discard(k)
+                        out = {"error": {"code": 500, "message": "database busy"},
+                               "jsonrpc": "2.0", "id": msg["id"]}
+                        writer.write(json.dumps(out).encode() + b"\x03")
+                        await writer.drain()
+                        continue
                     out = ({"result": {"namespace": k[0], "key": k[1],
                                        "value": self.db[k]}} if k in self.db
                            else {"error": {"code": 404, "message": "Key not found"}})
@@ -985,6 +993,23 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
                          "read after the record of the print before")
         await until(lambda: any(p.get("jobLabel") == "clip.gcode" for p in self.fdb.posted),
                     "the first recorded", timeout=8)
+
+    async def test_an_error_at_the_start_is_not_none_kept(self):
+        kept = {"on": True, "started": None, "printer": "0000abcd", "last": None,
+                "pending": [{"job": "000026", "usage": [], "attempts": 0}], "done": []}
+        self.mr.db[("filament_db", "record")] = dict(kept)
+        # Moonraker's database answers the read of the record with an error
+        # that is not "not found", at a start
+        self.mr.error_at_get = {("filament_db", "record")}
+        self.mr.drop()
+        self.bridge.cache_loaded = self.bridge.record_loaded = False
+        await until(lambda: self.bridge.record_loaded, "read at a later connect", timeout=8)
+        self.assertEqual((self.bridge.rec["on"], self.bridge.rec["printer"],
+                          [p["job"] for p in self.bridge.rec["pending"]]),
+                         (True, "0000abcd", ["000026"]))
+        self.assertEqual(self.mr.db[("filament_db", "record")]["pending"][0]["job"],
+                         "000026", "written over with nothing")
+        self.assertTrue(self.mr.db[("filament_db", "record")]["on"], "switched off")
 
     async def test_start_read_while_a_record_is_sent(self):
         await self.record_on()

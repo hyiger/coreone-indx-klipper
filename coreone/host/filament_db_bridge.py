@@ -716,7 +716,9 @@ class Bridge:
         try:
             r = await self.mr.call("server.database.get_item",
                                    {"namespace": NAMESPACE, "key": KEY})
-        except MoonrakerError:
+        except MoonrakerError as e:
+            if e.code != 404:
+                raise       # (not read: again after the next connect)
             r = None        # (none kept yet)
         v = (r or {}).get("value")
         if isinstance(v, dict) and isinstance(v.get("items"), list) \
@@ -1057,7 +1059,11 @@ class Bridge:
         try:
             r = await self.mr.call("server.database.get_item",
                                    {"namespace": NAMESPACE, "key": RECORD_KEY})
-        except MoonrakerError:
+        except MoonrakerError as e:
+            # (only a key that is not there is none kept: any other error is
+            # read again after the next connect, and nothing is written over)
+            if e.code != 404:
+                raise
             r = None    # (none kept yet)
         v = (r or {}).get("value")
         self.record_loaded = True

@@ -2038,7 +2038,8 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   notifications of prints are taken one at a time in the order they came, so a short print does not
   end before its start was read, for what Klipper counted only: the record is worked out and sent
   after that, and does not hold up the start of the next print); what is
-  kept of the record is read again after a connection lost while it was read, and until it was read
+  kept of the record (and of the inventory) is read again after a connection lost while it was read,
+  or an error of Moonraker's database other than a key that is not there (404), and until it was read
   nothing of it is changed or written over. Refused
   (400, 404) or half done (500) is dropped and said. `status` gives `record` (on, waiting, the last
   print and what became of it, per tool), and the agent event `recorded`. The inventory gets each
