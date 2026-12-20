@@ -174,6 +174,7 @@ def test_lock():
             notes.append((delta_e, own))
     changer = object.__new__(indx_toolchanger.IndxToolchanger)
     changer.auto_retract = Notes()
+    changer.tool = None
     changer.toolhead = FakeLockToolhead()
     changer.finish_lock = 1.2
     changer.lock_speed = 5.

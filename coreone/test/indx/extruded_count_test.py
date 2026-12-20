@@ -83,6 +83,16 @@ def main():
     pos[0] = 30.
     changer.move(pos, 100.)
     check(abs(changer.extruded[2] - 2.5) < 1e-9, "a travel move is not counted")
+    # A purge of the nozzle cleaner (its moves do not pass the transform)
+    changer.note_e_move(12.)
+    check(abs(changer.extruded[2] - 14.5) < 1e-9,
+          "a purge of the cleaner is counted: %r" % (changer.extruded,))
+    # The motor moves of the lock are not
+    changer.note_e_move(3., own=True)
+    changer.note_e_move(-3., own=True)
+    changer.note_e_move(2., own=True)
+    check(abs(changer.extruded[2] - 14.5) < 1e-9,
+          "the moves of the lock are not: %r" % (changer.extruded,))
     # What the printer reports
     changer.verified = True
     changer.unknown_nozzle = changer.head_open = changer.busy = False
@@ -95,7 +105,7 @@ def main():
     changer.last_change = {}
     changer.extruded[0] = 1234.5678
     status = changer.get_status(0.)
-    check(status['extruded'] == [1234.6, 35., 2.5]
+    check(status['extruded'] == [1234.6, 35., 14.5]
           and status['extruded_id'] == "0badcafe",
           "reported per tool, to 0.1mm: %r" % (status['extruded'],))
     print("PASS extruded count")

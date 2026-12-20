@@ -787,7 +787,8 @@ tool again), `targets`, `docks`, `offsets`, `calibrating`, and for a record of h
   seconds `duration`, `park_time` and `pickup_time`. A change that fails half way keeps the
   times of the parts that it did.
 - `extruded` — per tool, the filament in mm that G-code has fed through it since Klipper started,
-  retractions taken off; `extruded_id` is new at each start of Klipper. The difference between
+  retractions taken off, the purges of the nozzle cleaner included; `extruded_id` is new at each
+  start of Klipper. The difference between
   two readings with the same `extruded_id` is what the tools used in between: for a print, also
   with a tool mapping, a spool join, its purges, or a cancel.
 

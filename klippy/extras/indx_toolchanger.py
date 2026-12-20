@@ -309,6 +309,12 @@ class IndxToolchanger:
     def note_e_move(self, delta_e, own=False):
         if self.auto_retract is not None and delta_e:
             self.auto_retract.note_move(delta_e, own)
+        if not own and self.tool is not None and delta_e:
+            # What g-code moves and the purges of the nozzle cleaner (its
+            # moves do not pass this transform) fed.  Retractions count
+            # too: what is pulled back and pushed forth again comes to
+            # nothing.  The motor moves of the lock (own) are left out.
+            self.extruded[self.tool] += delta_e
     def move(self, newpos, speed):
         delta_e = newpos[3] - self.toolhead.get_position()[3]
         self.prepare_e_move(delta_e)
@@ -322,10 +328,6 @@ class IndxToolchanger:
         # (only now: a move that is refused extrudes nothing)
         self.note_extruded(extruded)
         self.note_e_move(delta_e)
-        if self.tool is not None and delta_e:
-            # Retractions count too: what is pulled back and pushed forth
-            # again comes to nothing
-            self.extruded[self.tool] += delta_e
     # What a move that was made has extruded, for the lock of a nozzle
     # that was just picked
     def note_extruded(self, extruded):
