@@ -1994,6 +1994,13 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   (`printer.indx_pressure_advance.bin_extruded`, mm), and `WASTEBIN` counts a pellet for every 10 mm
   of it, as `WastebinWatcher::account_extruded_filament` of Prusa's firmware does. The purge that
   ends a calibration was counted before. `run_filament_test.py` looks at the sum. — 2026-12-18
+- **How much filament each tool fed (host, no reflash).** `[indx_toolchanger]` counts, per tool, the
+  filament that G-code moves feed through the tool in the head, retractions taken off, since Klipper
+  started: `printer.indx_toolchanger.extruded` (mm, one per tool) and `extruded_id`, new at each start
+  of Klipper so that a count that started over is not read as one that went on. What a print used is
+  the difference between its start and its end, whatever the tool mapping, a spool join, the purges
+  and a cancel did. A move that is refused and the motor moves of the nozzle lock are not counted.
+  `extruded_count_test.py` (new). For the record of used filament in Filament DB. — 2026-12-19
 - **Three small things of the filament handling (host and macros, no reflash).**
   **A print that starts later keeps its tools:** `PRINT_AFTER` notes the tool mapping and the spool
   joins as they are when it is sent (new `INDX_TOOL_MAPPING KEEP=1` of `[indx_tool_mapping]`) and
