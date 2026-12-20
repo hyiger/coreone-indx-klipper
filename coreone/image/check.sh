@@ -100,6 +100,8 @@ START="$(sed -n "s/^ExecStart=\/bin\/sh -c 'exec \(.*\)'\$/\1/p" "$UNIT" | sed '
 [ -n "$START" ] || fail "the service of the display starts in a way that this does not know"
 [ "$(in_image "$NEW" sh -c "$START --show")" = "127.0.0.1:7125 yes 90" ] \
   || fail "the program of the display does not start for $NEW: $START"
+grep -qx dockside "$MOUNT_DIR/home/$NEW/printer_data/moonraker.asvc" \
+  || fail "Moonraker may not restart the display (dockside in moonraker.asvc), so an update would need sudo"
 ok "Dockside comes up on a display of the Raspberry Pi, and may act on the printer"
 
 # Filament DB: Podman and the service, which is off, has no connection, and

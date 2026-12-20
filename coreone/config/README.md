@@ -25,7 +25,20 @@ bash install.sh
   its place. One that is for INDX stays as it is, so the script can be run again for an update.
 - With `--prusa-bbf <file>`, the `.bbf` of the Prusa firmware that the printer ran last, it sets
   up the tool offset sensor too.
-- It refuses while a print runs, and when something in `~/klipper` was changed by hand.
+- It puts [Dockside](https://github.com/hyiger/dockside) at the version that belongs to this
+  Klipper into `~/dockside`, has the web server serve it at `/dockside/`, and, when a display is
+  connected to the Raspberry Pi, shows it there. Run again, it updates all of it with Klipper and
+  restarts the display through Moonraker (`dockside` in `moonraker.asvc`). `--no-dockside`
+  leaves Dockside as it is.
+- It asks for the password of sudo only for what is new or changed outside the home directory:
+  the rule with the name of the xBuddy, the lines of the web server, Dockside on the display. An
+  update of a Raspberry Pi made from the image of a release asks for none.
+- At its end it checks the installation and says in plain words what is right and what is not:
+  `coreone/host/check-install.sh`, also on its own as `install.sh --check`. Right after the
+  installation it says that Klipper can not reach the printer, until the firmware file is
+  flashed.
+- It refuses while a print runs, and when something in `~/klipper` or `~/dockside` was changed by
+  hand.
 
 The parts that not every printer has are switched off in the `printer.cfg`. `SETUP_PRINTER` looks
 for the tool offset sensor and the fan of the filter and switches them on, with questions and

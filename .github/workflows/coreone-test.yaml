@@ -36,6 +36,15 @@ jobs:
     - name: Which release the installer takes
       run: coreone/test/install_version_test.sh
 
+    - name: Dockside in an update of the installer
+      run: coreone/test/install_dockside_test.sh
+
+    - name: An update by an older installer
+      run: coreone/test/install_update_test.sh
+
+    - name: The check of an installation, in plain words
+      run: coreone/test/check_install_test.sh
+
     - name: Switching Filament DB on and off
       run: coreone/test/filament_db_test.sh
 
