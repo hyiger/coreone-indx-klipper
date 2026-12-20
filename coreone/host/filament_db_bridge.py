@@ -27,13 +27,17 @@
 #   filament_db_bridge.py [--socket <Moonraker's socket>] [--url <Filament DB>]
 #
 # coreone/host/filament-db.sh install makes it a service.
-import argparse, asyncio, datetime, hashlib, json, logging, os, re, time
+import argparse, asyncio, datetime, hashlib, http.client, json, logging, os, re, time
 import urllib.error, urllib.request
 
 AGENT = "filament_db"
 VERSION = "1"
 NAMESPACE = "filament_db"
 KEY = "inventory"
+# What can go wrong with an answer of Filament DB, short of a status: no
+# answer, one that is cut off (http.client.IncompleteRead), one that is no
+# JSON.  None of it ends the bridge.
+NET_ERRORS = (OSError, ValueError, http.client.HTTPException)
 POLL = 300          # s between reads of Filament DB while it answers
 RETRY = (15, 300)   # s after a read that failed: first, at most
 SWITCH_CHECK = 10   # s between looks at the switch
@@ -229,6 +233,13 @@ class UnknownMethod(Exception):
     pass
 
 
+def _remove(path):
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        pass
+
+
 class BridgeError(Exception):
     pass
 
@@ -329,6 +340,7 @@ class Bridge:
         if method == "forget":
             async with self.switching:
                 # (the string first: whatever happens to the switch, it is gone)
+                _remove(self.connection + ".old")
                 try:
                     os.remove(self.connection)
                 except FileNotFoundError:
@@ -399,13 +411,28 @@ class Bridge:
             # (what was sent is not said back: it can hold a password)
             raise BridgeError("that is no connection string of MongoDB: it starts "
                               "with mongodb+srv:// or mongodb:// and has no spaces")
-        new = self.connection + ".new"
+        new, old = self.connection + ".new", self.connection + ".old"
         fd = os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as f:
             f.write(f"MONGODB_URI={text}\n")
+        # (the string before, the same file, for a restart that is refused:
+        # Filament DB goes on with it then, and so does this)
+        had = os.path.exists(self.connection)
+        if had:
+            _remove(old)
+            os.link(self.connection, old)
         os.replace(new, self.connection)
         logging.info("Filament DB: a new connection string")
-        await self._new_database(restart=True)
+        try:
+            await self._new_database(restart=True)
+        except BridgeError as e:
+            if had:
+                os.replace(old, self.connection)
+                self.conn_stamp = self._conn_stamp()
+                raise BridgeError(f"{e}; the connection string before is kept")
+            raise
+        finally:
+            _remove(old)
 
     async def _new_database(self, restart):
         """The connection string changed (by connect, or filament-db.sh
@@ -449,13 +476,13 @@ class Bridge:
             if not isinstance(rows, list) or not isinstance(places, list):
                 raise ValueError("an answer that this bridge does not know")
             items, without = make_inventory(rows, places)
-        except (OSError, ValueError) as e:
+        except NET_ERRORS as e:
             # (what Filament DB says is not passed on: it could name the
             # database)
             if isinstance(e, urllib.error.HTTPError):
                 why = (f"Filament DB answered {e.code}: it does not get to "
                        "its database (the connection string, or the network)")
-            elif isinstance(e, ValueError):
+            elif isinstance(e, (ValueError, http.client.HTTPException)):
                 why = "Filament DB gave an answer that this bridge does not know"
             else:
                 why = "Filament DB does not answer (starting, or not running)"
@@ -575,7 +602,12 @@ class Bridge:
                         await self._set_state("connecting")
             on = os.path.exists(self.switch)
             if on and time.monotonic() >= self.next_read:
-                await self.read()
+                try:
+                    await self.read()
+                except Exception:
+                    # (one round that went wrong does not end the bridge)
+                    logging.exception("Filament DB: a read")
+                    self.next_read = time.monotonic() + RETRY[1]
             try:
                 await asyncio.wait_for(asyncio.shield(self.mr.reader_task),
                                        SWITCH_CHECK)
