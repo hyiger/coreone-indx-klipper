@@ -493,6 +493,20 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         self.fdb.mode = "ok"
         await until(lambda: self.bridge.state == "answering", "answering again", timeout=5)
 
+    async def test_a_save_that_failed_is_made_again(self):
+        await self.ask("connect", {"connection_string": "mongodb://example/db"})
+        self.switch_on()
+        await until(lambda: self.bridge.state == "answering", "answering")
+        # A filament less in Filament DB, and Moonraker does not keep it now
+        self.mr.refuse_keys = {("filament_db", "inventory")}
+        self.fdb.rows = [r for r in self.fdb.rows if r["_id"] != "v1"]
+        await until(lambda: [x["id"] for x in self.bridge.items] == ["f2"], "read")
+        self.assertIn("v1", [x["id"] for x in self.mr.db[("filament_db", "inventory")]["items"]])
+        # It takes it again: the next read of the same list keeps it
+        self.mr.refuse_keys = set()
+        await until(lambda: [x["id"] for x in self.mr.db[("filament_db", "inventory")]["items"]]
+                    == ["f2"], "kept at the next read", timeout=5)
+
     async def test_switch_and_connect(self):
         conn = os.path.join(self.dir, "connection.env")
         secret = "mongodb+srv://someone:pa55word@cluster0.example.mongodb.net/db"

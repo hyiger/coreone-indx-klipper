@@ -2004,7 +2004,8 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   the database before; what is kept is kept with the connection file it was read through (its
   inode and time, nothing of the string), and one of another file is not used after a restart. A connect that Moonraker does not get
   restarted puts the string before back (Filament DB goes on with it), and an answer of Filament DB
-  that is cut off or no JSON is one that it does not know: it ends no read and not the bridge. `status` says `moonraker_logs_requests` (Moonraker runs with `-v` and would write a
+  that is cut off or no JSON is one that it does not know: it ends no read and not the bridge. A save of the inventory that Moonraker refused is made
+  again at the next read. `status` says `moonraker_logs_requests` (Moonraker runs with `-v` and would write a
   connection string into its log; found in its command line), for a client to send none then.
   — 2026-12-19
 - **The filament each print used, recorded in Filament DB (tooling, no reflash).**
