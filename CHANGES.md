@@ -1097,6 +1097,16 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   klippy counted two each time). The head now notes each gap that it marks and the test compares
   klippy's count with that. And the recording was read as soon as the file had 20kB, while the process
   that writes it was still at it; the test now waits for its lines.
+- **INDX: the simulated machine of a printer model (tests only).** The fourth step towards a Core
+  One L with INDX. The numbers of `coreone/test/indx/machine_sim.py` - the step scale of its motors,
+  the frame, the docks, the vent's lever, the sheet, the waste bin and the part beside it, the tool
+  offset sensor, the cleaner's origin - are a table per model (`MODELS`), and `INDX_SIM_MODEL` in the
+  environment picks one; without it the simulated machine is the Core One it was, number for number.
+  The Core One L's are Prusa's (frame, docks, sheet, cleaner's origin, sensor; 1.8 degree motors: half
+  the steps per mm and an electrical cycle twice as long; Z 800 steps per mm), with the Core One's bin
+  and sensor block moved to where Prusa has the L's, and no vent, because where the L's lever is in
+  the way of the head is not known. There is no configuration of the simulated L yet, so no suite runs
+  it. New `machine_sim_model_test.py`. — 2026-12-20
 - **INDX: park a nozzle that is not known, after a check that the dock is free, ⚠ NOT RUN ON HARDWARE
   (host-side, NO reflash).** `INDX_PARK_NOZZLE [DOCK=<n>]` and `M1984 [T<n>]` in
   `klippy/extras/indx_toolchanger.py`, after `bump_to_dock()` and `manual_tool_park()` of Prusa's
