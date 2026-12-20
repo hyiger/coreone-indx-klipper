@@ -201,6 +201,32 @@ Also needed:
   `coreone/build-release.sh` builds and packs the file for INDX; for another image pack with
   `PRINTER_VERSION=10` (see `OWNERS_GUIDE.md`).
 
+### The printer model
+
+`[indx_model]` says which printer the configuration is for, and has the places of the bed that
+the macros of `coreone/macros` move the head to; the defaults are the Core One's:
+
+```ini
+[indx_model]
+#model: coreone                 # coreone; coreone_l is refused: not supported yet
+#bed_center: 125, 105           # the middle of the bed (SCREEN_HOME, filament, cold pull)
+#pause_park: 125, 190           # where a pause for filament parks
+#end_park: 242, 205             # where a cancelled print ends
+#screen_area_x: 5, 240          # SCREEN_MOVE: where a touchscreen may move the head
+#screen_area_y: 10, 200
+#screen_area_z: 2, 265
+#screen_in_bin: 249.5, 50       # beyond both, the head is in the waste bin
+#screen_bin_wall_x: 245         # beyond this a move to the back would hit its wall
+```
+
+- `M862.3 P"<name>"` and `M862.2 P<code>` of a g-code file name the printer that it was sliced
+  for (Prusa's `printer_model_data.hpp`: `COREONEINDX`, 360). A file for another printer gets a
+  warning, as on Prusa's firmware by default, and is not stopped. `M862.3 Q` and `M862.2 Q` say
+  which printer this is.
+- `printer.indx_model` has `model`, `title`, `name`, `code` and the places above.
+- The Core One L has the same boards, head and docks, but other numbers and a bed of its own
+  kind; nothing of the port has run on one, so the model is refused for now.
+
 ### Head power
 
 The head hangs on a port of the extension board. The board keeps that port without power until
@@ -355,6 +381,8 @@ fans: fan_generic chamber_fans
 #max_auto_speed: 0.4
 #max_target: 55
 #bed_correction: True
+#correction_gain: 6
+#correction_chamber_max: 60
 #wait_tolerance: 3
 #wait_timeout: 1800
 ```
@@ -377,7 +405,9 @@ fans: fan_generic chamber_fans
 - The temperature that counts is the one that Prusa's firmware shows and regulates: the
   thermistor is low in the chamber, and under a bed that is hotter than it reads the chamber
   is taken to be a little warmer (35 °C under a bed of 60 °C count as 35.9 °C).
-  `bed_correction: False` takes the thermistor as it is.
+  `bed_correction: False` takes the thermistor as it is. `correction_gain` and
+  `correction_chamber_max` are the two numbers of that correction that Prusa's firmware has per
+  printer (`chamber.cpp`): 6 and 60 on a Core One.
 - A `[chamber_protection]` that holds the fans at full power comes first: it keeps what
   the fans are set to meanwhile, and the regulator has them again when they are released.
 
@@ -708,6 +738,9 @@ Y from -34.5; the docks are at Y -29).
 #tool0_offset: 0, 0, 0
 #safe_y_offset: 28.6        # in front of a dock: clear of everything
 #unlock_y_offset: 10.6      # in front of a dock: where an empty head is opened
+#home_clearance_docks: 7    # docks in front of which a home is not safe: the
+#                           # head steps to the left from there after a change
+#home_clearance: 40         # by this much
 #travel_speed: 300
 #dock_speed: 100
 #open_head_speed: 250

@@ -32,14 +32,15 @@
 import logging
 from . import soft_cancel
 
-# Of Prusa's firmware, with nothing to do here: checks of the printer
-# and of its firmware, its chamber, drivers and limits, its print
-# timer, and the calibration of the pressure advance that it has.  Some
-# of it has a section of its own, which a printer may have or not (and
+# Of Prusa's firmware, with nothing to do here: checks of its firmware
+# (M862.2 and M862.3, of the printer, are [indx_model]'s), its chamber,
+# drivers and limits, its print timer, and the calibration of the
+# pressure advance that it has.  Some of it has a section of its own,
+# which a printer may have or not (and
 # CHAMBER_VENT, which the profile of coreone/slicer has, is one of them:
 # indx_chamber_vent.py).
 IGNORED = [
-    'M862.1', 'M862.2', 'M862.3', 'M862.4', 'M862.5', 'M862.6',
+    'M862.1', 'M862.4', 'M862.5', 'M862.6',
     'M573', 'M574', 'M569', 'M591', 'M141', 'M191', 'M142', 'M147', 'M148',
     'M870', 'CHAMBER_VENT',
     'M75', 'M76', 'M77', 'M17', 'M900', 'M203', 'M205', 'M302', 'M486',
@@ -59,6 +60,7 @@ class IndxGcode:
         self.name = config.get_name()
         self.gcode = self.printer.lookup_object('gcode')
         self.changer = self.printer.load_object(config, 'indx_toolchanger')
+        self.printer.load_object(config, 'indx_model')
         self.purge_current = config.getfloat('purge_current', 0.65, above=0.)
         self.flexible_current = config.getfloat('flexible_current', 0.45,
                                                 above=0.)

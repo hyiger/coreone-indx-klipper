@@ -28,6 +28,8 @@
 #   #max_auto_speed: 0.4
 #   #max_target: 55
 #   #bed_correction: True
+#   #correction_gain: 6
+#   #correction_chamber_max: 60
 #   #wait_tolerance: 3
 #   #wait_timeout: 1800
 #
@@ -41,7 +43,9 @@
 # regulates (Chamber::current_temperature): the thermistor of the
 # extension board is low in the chamber, and with a bed that is hotter
 # than it reads the chamber is taken to be a little warmer.
-# bed_correction: False takes the thermistor as it is.
+# bed_correction: False takes the thermistor as it is.  correction_gain
+# and correction_chamber_max are the two numbers of that correction that
+# Prusa's firmware has per printer (chamber.cpp): 6 and 60 on a Core One.
 #
 # With a target the fans are this section's: what SET_FAN_SPEED sets is
 # overwritten within a second.  Without one they are left alone.  A
@@ -73,7 +77,9 @@ SPIN_UP_PWM = 100.
 # Checks for which a fan that starts gets its spin-up power
 SPIN_UP_CHECKS = 2
 # Chamber::current_temperature of a Core One: the thermistor reads low
-# under a hot bed
+# under a hot bed (the gain and the chamber's highest temperature are
+# options, correction_gain and correction_chamber_max: Prusa's are
+# others for the Core One L)
 CORRECTION_MIN_TEMP = 20.
 CORRECTION_BED_MAX = 120.
 CORRECTION_CHAMBER_MAX = 60.
@@ -82,13 +88,14 @@ CORRECTION_GAIN = 6.
 WAIT_REPORT = 30.
 
 # The temperature of the chamber as Prusa's firmware takes it
-def corrected_temperature(temp, bed_temp):
+def corrected_temperature(temp, bed_temp, gain=CORRECTION_GAIN,
+                          chamber_max=CORRECTION_CHAMBER_MAX):
     if (temp is None or bed_temp is None or bed_temp <= temp
         or temp <= CORRECTION_MIN_TEMP):
         return temp
-    offset = CORRECTION_GAIN / (
+    offset = gain / (
         (CORRECTION_BED_MAX - CORRECTION_MIN_TEMP)
-        * math.sqrt(CORRECTION_CHAMBER_MAX - CORRECTION_MIN_TEMP))
+        * math.sqrt(chamber_max - CORRECTION_MIN_TEMP))
     return temp + (offset * (bed_temp - temp)
                    * math.sqrt(temp - CORRECTION_MIN_TEMP))
 
@@ -115,6 +122,11 @@ class ChamberCooling:
                                               above=0., maxval=1.)
         self.max_target = config.getfloat('max_target', 55., above=0.)
         self.bed_correction = config.getboolean('bed_correction', True)
+        self.correction_gain = config.getfloat('correction_gain',
+                                               CORRECTION_GAIN, minval=0.)
+        self.correction_chamber_max = config.getfloat(
+            'correction_chamber_max', CORRECTION_CHAMBER_MAX,
+            above=CORRECTION_MIN_TEMP)
         self.wait_tolerance = config.getfloat('wait_tolerance', 3., minval=0.)
         self.wait_timeout = config.getfloat('wait_timeout', 1800., above=0.)
         self.sensor = self.bed = self.protection = None
@@ -171,7 +183,8 @@ class ChamberCooling:
         bed_temp = None
         if self.bed is not None:
             bed_temp = self.bed.get_status(eventtime)['temperature']
-        self.temperature = corrected_temperature(temp, bed_temp)
+        self.temperature = corrected_temperature(
+            temp, bed_temp, self.correction_gain, self.correction_chamber_max)
         return self.temperature
     def _is_printing(self, eventtime):
         print_stats = self.printer.lookup_object('print_stats', None)

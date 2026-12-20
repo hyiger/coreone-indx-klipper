@@ -2754,6 +2754,23 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `KLIPPER_DIR` is the root of a checkout. Built in a container from a normal checkout and
   from a linked worktree: H503 no-boot and puppy, F427 no-boot and Katapult; no tracked
   file changed; a subdirectory and a directory without git are refused. — 2026-12-12
+- **INDX: the printer model as an option, and the numbers of the Core One that were in the code and
+  the macros as options (host-side, NO reflash; nothing changes on a Core One).** The first step
+  towards a Core One L with INDX, which has the same boards, head and docks but other numbers. New
+  section `[indx_model]` (`klippy/extras/indx_model.py`, in `machine.cfg`, loaded by
+  `[indx_gcode]` where it is not): `model: coreone` (`coreone_l` is known and refused: not
+  supported yet), and the places that the macros moved the head to as numbers of their own: the
+  middle of the bed, where a pause and a cancelled print park, the area of `SCREEN_MOVE` and its
+  test for the waste bin. The macros of `calibration.cfg`, `cancel.cfg`, `cold_pull.cfg`,
+  `filament.cfg` and `screen.cfg` take them from `printer.indx_model`. `M862.3 P` and `M862.2 P`
+  (Prusa's model name and code, `printer_model_data.hpp`) were ignored; a file for another printer
+  now gets a warning and runs, as on Prusa's firmware by default, and `Q` says which printer this
+  is. `[indx_toolchanger]`: the rule that the last dock is beside the bin and that the head steps
+  40 mm to the left of it before a home are `home_clearance_docks` and `home_clearance`.
+  `[chamber_cooling]`: the gain and the chamber maximum of the correction under a hot bed are
+  `correction_gain` and `correction_chamber_max` (Prusa's `chamber.cpp`: 6 and 60 on a Core One,
+  8 and 65 on the L). The defaults are the numbers that were there. New `indx_model_test.py`.
+  — 2026-12-20
 - **INDX stock extension board: its fans and leds can be changed while Klipper runs (host-side,
   no reflash).** `[stock_extension]` wrote the outputs of the board once, at the start, and
   offered nothing that another section could use: a fan of the chamber ran at one speed for a

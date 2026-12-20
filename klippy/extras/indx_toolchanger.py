@@ -20,10 +20,11 @@ DEFAULT_DOCK_X = (2., 37., 72., 107., 154., 189., 224., 259.)
 DEFAULT_DOCK_Y = -29.
 MAX_TOOLS = len(DEFAULT_DOCK_X)
 
-# The last dock sits at the end of the X travel - the head has to leave
-# that corner before it can home
-LAST_DOCK = MAX_TOOLS - 1
-LAST_DOCK_HOME_CLEARANCE = 40.
+# The last dock of a Core One sits at the end of the X travel, beside the
+# waste bin - the head has to leave that corner before it can home
+# (options home_clearance_docks and home_clearance)
+HOME_CLEARANCE_DOCKS = (MAX_TOOLS - 1,)
+HOME_CLEARANCE = 40.
 
 EPSILON = 0.05
 # M109 R and M109 C: how close to a temperature the nozzle counts as
@@ -75,6 +76,16 @@ class IndxToolchanger:
         self.safe_y_offset = config.getfloat('safe_y_offset', 28.6, above=0.)
         self.unlock_y_offset = config.getfloat(
             'unlock_y_offset', 10.6, minval=0., maxval=self.safe_y_offset)
+        # The docks in front of which a home is not safe, and how far to
+        # the left the head steps from there
+        self.home_clearance_docks = config.getintlist(
+            'home_clearance_docks', HOME_CLEARANCE_DOCKS)
+        for dock in self.home_clearance_docks:
+            if not 0 <= dock < MAX_TOOLS:
+                raise config.error("home_clearance_docks: there is no dock %d"
+                                   % (dock,))
+        self.home_clearance = config.getfloat('home_clearance',
+                                              HOME_CLEARANCE, minval=0.)
         # Speeds
         self.travel_speed = config.getfloat('travel_speed', 300., above=0.)
         self.dock_speed = config.getfloat('dock_speed', 100., above=0.)
@@ -637,13 +648,13 @@ class IndxToolchanger:
     # stay there after a tool change.
     def _leave_last_dock(self):
         pos = self.toolhead.get_position()
-        self._move(x=pos[0] - LAST_DOCK_HOME_CLEARANCE,
+        self._move(x=pos[0] - self.home_clearance,
                    speed=self.travel_speed)
     def _rehome_xy(self, tool):
         # After a failed attempt - the motors may have lost steps
         pos = self.toolhead.get_position()
-        if tool == LAST_DOCK:
-            self._move(x=pos[0] - LAST_DOCK_HOME_CLEARANCE,
+        if tool in self.home_clearance_docks:
+            self._move(x=pos[0] - self.home_clearance,
                        speed=self.travel_speed)
         self._home_xy()
     def _get_dock(self, tool):
@@ -877,7 +888,7 @@ class IndxToolchanger:
                     for x, y in way:
                         self._move(x=x, y=y, speed=self.travel_speed)
                     at_dock = None
-            if at_dock == LAST_DOCK:
+            if at_dock in self.home_clearance_docks:
                 self._leave_last_dock()
             if z_homed and z_return:
                 self._move(z=end_pos[2], speed=self.z_hop_speed)
@@ -1113,8 +1124,8 @@ class IndxToolchanger:
                      self.name, pos[1] - dock[1], tool)
         self._move(y=dock[1] + self.safe_y_offset + self.bump_retreat,
                    speed=self.dock_speed)
-        if tool == LAST_DOCK:
-            self._move(x=pos[0] - LAST_DOCK_HOME_CLEARANCE,
+        if tool in self.home_clearance_docks:
+            self._move(x=pos[0] - self.home_clearance,
                        speed=self.travel_speed)
         self.toolhead.wait_moves()
         # The motors lost steps
@@ -1163,7 +1174,7 @@ class IndxToolchanger:
             # The nozzle is the one of this dock from now on
             self._set_tool(tool)
             self._park(tool, in_dock=True)
-            if tool == LAST_DOCK:
+            if tool in self.home_clearance_docks:
                 self._leave_last_dock()
             self.toolhead.wait_moves()
         finally:
@@ -1345,10 +1356,10 @@ class IndxToolchanger:
             self.toolhead.set_position(pos, homing_axes="xy")
             # Leave the docks before anything else
             self._move(y=pos[1] + self.calibration_retreat, speed=speed)
-            if dock_id == LAST_DOCK:
+            if dock_id in self.home_clearance_docks:
                 # Also after a failure: the next homing starts from where
                 # the head is left
-                self._move(x=pos[0] - LAST_DOCK_HOME_CLEARANCE, speed=speed)
+                self._move(x=pos[0] - self.home_clearance, speed=speed)
             if not stalled:
                 raise gcmd.error(
                     "The head did not come to a stop in dock %d. Start over"
