@@ -294,7 +294,10 @@ class Moonraker:
                         continue
                     out = ({"result": {"namespace": k[0], "key": k[1],
                                        "value": self.db[k]}} if k in self.db
-                           else {"error": {"code": 404, "message": "Key not found"}})
+                           # (as Moonraker answers it over its socket: its 404
+                           # becomes -32601 in JSON-RPC)
+                           else {"error": {"code": -32601,
+                                           "message": "Key not found"}})
                 elif m == "server.database.post_item":
                     if (p["namespace"], p["key"]) in self.refuse_keys:
                         out = {"error": {"code": 500, "message": "not kept"}}
