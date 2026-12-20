@@ -2450,6 +2450,15 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   check says, the update, turning the display and a screen that only shows, the SSD (moved from
   the guide), and an existing MainsailOS. The README points to both. The Filament DB section of
   the guide is unchanged. — 2026-12-19
+- **CI: the simulated machine in seven jobs, not five (test only).** The suites of the
+  simulated machine ran in five jobs of `coreone-test.yaml`, the longest of them 65 minutes
+  (homing, head, extension board, touch, stock sensor, print and filament sensors), so a pull
+  request waited about 70 minutes for its checks even with no queue. They are now in seven
+  jobs, grouped by the times of a run on 2026-12-20, the longest about 38 minutes (the tool
+  offset suite, which is one suite). The free plan runs 20 jobs at once: one pull request now
+  starts 11 instead of 9. `ci_suites_test.py` (new, in the unit-test job) checks that every
+  suite of `run_tests.sh` is in exactly one job, so that a regrouping cannot drop one.
+  — 2026-12-20
 - **Touch suite: the step of a safe start may push a wall 0.2 mm in (test only).**
   `test_safe_start` of `run_touch_test.py` allowed 0.16 mm, the depth at which the load cell
   has its force plus the tolerance of a touch at 3 mm/s. The step of a safe start is made at

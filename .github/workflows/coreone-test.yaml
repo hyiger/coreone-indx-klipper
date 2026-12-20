@@ -51,6 +51,9 @@ jobs:
     - name: The bridge from Filament DB to Moonraker
       run: python coreone/test/filament_db_bridge_test.py
 
+    - name: Every suite of the simulated machine in one job
+      run: python coreone/test/ci_suites_test.py
+
     - name: Flashing checks (mocked probe)
       run: coreone/test/swd_flash_test.sh
 
@@ -118,8 +121,12 @@ jobs:
         check klipper-h503-noboot.bin
         refused klipper-h503-puppy.bin
 
-  # The suites of the simulated machine take 150 minutes one after the
-  # other: five jobs side by side, about 35 minutes each at most
+  # The suites of the simulated machine take about 215 minutes one after
+  # the other.  Seven jobs side by side, each at most about 40 minutes on a
+  # free runner (the times of a run on 2026-12-20 in brackets).  The
+  # longest suites cannot be split further without splitting the suites
+  # themselves.  Every suite of run_tests.sh is in exactly one job:
+  # ci_suites_test.py checks that.
   sim:
     name: simulated machine (${{ matrix.name }})
     runs-on: ubuntu-22.04
@@ -128,16 +135,27 @@ jobs:
       fail-fast: false
       matrix:
         include:
+        # (38 minutes)
         - name: tool offsets
           suites: tool_offset
-        - name: tool changer, bed, filament
-          suites: toolchanger,bed,filament,auto_retract
-        - name: head, homing, sensors, print
-          suites: head,extension,homing,touch,stock_sensor,print,filament_sensor
+        # (homing 31, head 3)
+        - name: homing, head
+          suites: head,homing
+        # (31)
+        - name: macros
+          suites: macros
+        # (macro_filament 30)
         - name: macros for filament
           suites: macro_filament
-        - name: other macros
-          suites: macros,calibration
+        # (calibration 19, touch 7, stock_sensor 6)
+        - name: calibration, touch, stock sensor
+          suites: touch,stock_sensor,calibration
+        # (toolchanger 22, extension 6, print 5)
+        - name: tool changer, extension, print
+          suites: extension,toolchanger,print
+        # (bed 5, filament 6, auto_retract 3, filament_sensor 5)
+        - name: bed, filament, sensors
+          suites: bed,filament,auto_retract,filament_sensor
     steps:
     - uses: actions/checkout@v5
 
