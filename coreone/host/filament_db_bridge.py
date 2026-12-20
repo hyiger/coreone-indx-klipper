@@ -340,6 +340,7 @@ class Bridge:
     async def _switch(self, on):
         self._installed()
         self.turn += 1
+        turn = self.turn
         if on:
             if not self._has_connection():
                 raise BridgeError("there is no connection string yet")
@@ -348,12 +349,16 @@ class Bridge:
             try:
                 await self._service("start")
             except BridgeError:
-                # (not on, then: else it would start at the next boot)
-                try:
-                    os.remove(self.switch)
-                except OSError:
-                    pass
+                # (not on, then: else it would start at the next boot; unless
+                # a switch after this one decided meanwhile)
+                if turn == self.turn:
+                    try:
+                        os.remove(self.switch)
+                    except OSError:
+                        pass
                 raise
+            if turn != self.turn:
+                return      # (switched again while it started: that one decides)
             if self.state == "off":
                 self.next_read = 0
                 await self._set_state("connecting")
