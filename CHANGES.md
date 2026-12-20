@@ -2297,7 +2297,10 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   (the checkout as the user; the lines of the web server and Dockside on a connected display
   with sudo, and only when they are new or changed), restarts the display through Moonraker
   after an update (`dockside` in `moonraker.asvc`, also in the image), and checks the
-  installation at its end. `--no-dockside` leaves Dockside alone, `--check` only checks.
+  installation at its end. `--no-dockside` leaves Dockside alone, `--check` only checks. An
+  installer that differs from the one of the version it installs hands over to that one once
+  Klipper is checked out, so that an update is done as the new version needs it; an installer
+  from before this one does not, and is run a second time.
   `coreone/host/dockside-web.sh` runs without sudo too: it then updates `~/dockside` only, and
   ends with 3 when the web server needs other lines. New `coreone/host/check-install.sh`: in
   plain words, with what to do, whether Klipper is this project's, Moonraker answers, Klipper is
@@ -2305,7 +2308,9 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   firmware is the version of Klipper (a release's tag, or the commit in it), Dockside is its version and served, the display shows it,
   the power and the space of the Raspberry Pi; it changes nothing and needs no sudo. Tests:
   `coreone/test/check_install_test.sh` (23 cases against a fake Moonraker) and
-  `install_dockside_test.sh` (the Dockside step with stand-ins for sudo and Moonraker), in the
+  `install_dockside_test.sh` (the Dockside step with stand-ins for sudo and Moonraker) and
+  `install_update_test.sh` (a whole update in a home of its own: by an installer from before,
+  run twice, and by one that hands over), in the
   unit job; `coreone/image/check.sh` checks the `moonraker.asvc` line. Run on macOS and in
   Debian 13 in a container; **not run on a Raspberry Pi yet.** — 2026-12-19
 - **Precise homing: a home may land 1.5 mm from where most do, not 1 mm (host-side, no

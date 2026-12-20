@@ -39,9 +39,9 @@ KLIPPER="$HOME/klipper"
 ENV_DIR="$HOME/klippy-env"
 DATA="$HOME/printer_data"
 CONFIG="$DATA/config"
-RULE=/etc/udev/rules.d/99-coreone-indx.rules
+RULE="${COREONE_UDEV_RULE:-/etc/udev/rules.d/99-coreone-indx.rules}"
+DOCKSIDE_UNIT="${COREONE_DOCKSIDE_UNIT:-/etc/systemd/system/dockside.service}"
 DOCKSIDE_DIR="$HOME/dockside"
-DOCKSIDE_UNIT=/etc/systemd/system/dockside.service
 VERSION="" BBF="" NEW_CONFIG=0 UNCHECKED=0 IMAGE=0 DOCKSIDE=1 CHECK=0
 
 say()  { echo "==> $*"; }
@@ -49,6 +49,9 @@ stop() { echo "ERROR: $*" >&2; exit 1; }
 usage() { sed -n '2,/^set -euo/{/^set -euo/d;s/^# \{0,1\}//;p;}' "${BASH_SOURCE[0]}"; }
 
 api() { curl -fsS -m 10 "$@"; }
+
+# (this file, found again after the cd into ~/klipper)
+SELF="$(realpath "${BASH_SOURCE[0]}")"
 
 # Nothing is changed under a print.  (000: no answer, as for some seconds
 # after a restart of Moonraker.  503: Klipper is not running, and so is no
@@ -147,6 +150,7 @@ dockside() {
 # checkout below can replace this very file)
 main() {
 
+ARGS=("$@")
 while [ $# -gt 0 ]; do
   case "$1" in
     --version|--prusa-bbf)
@@ -270,6 +274,18 @@ git remote add -t main origin "$REPO_URL"
 git update-ref refs/remotes/origin/main refs/coreone/main
 git branch -q --set-upstream-to=origin/main main
 git branch -q -D master 2> /dev/null || true
+
+# The rest is done as the installer of that version does it, which knows
+# what that version needs: an installer that is older or newer than this
+# one hands over to it.  (Klipper is stopped, and the new one finds it so)
+NEW_INSTALL="$KLIPPER/coreone/install.sh"
+if [ -z "${COREONE_INSTALL_HANDED:-}" ] && [ -f "$NEW_INSTALL" ] \
+   && ! cmp -s "$NEW_INSTALL" "$SELF"; then
+  say "The installer of $VERSION goes on"
+  rm -rf "$TMP"
+  trap - EXIT
+  COREONE_INSTALL_HANDED=1 exec bash "$NEW_INSTALL" "${ARGS[@]}" --version "$VERSION"
+fi
 
 # --- Configuration --------------------------------------------------------
 

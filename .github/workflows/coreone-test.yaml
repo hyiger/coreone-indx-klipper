@@ -39,6 +39,9 @@ jobs:
     - name: Dockside in an update of the installer
       run: coreone/test/install_dockside_test.sh
 
+    - name: An update by an older installer
+      run: coreone/test/install_update_test.sh
+
     - name: The check of an installation, in plain words
       run: coreone/test/check_install_test.sh
 
