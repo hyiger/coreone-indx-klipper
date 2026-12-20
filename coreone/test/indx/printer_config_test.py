@@ -14,6 +14,9 @@ TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
 CONFIG_DIR = os.path.join(REPO_DIR, "coreone", "config")
 OPTIONAL = ["tool_offset_sensor.cfg", "filtration.cfg", "gpio_board.cfg"]
+# The machine: what the printers share, and the file of each model (the
+# one that printer.cfg includes)
+MACHINE = ["machine-common.cfg", "machine.cfg"]
 # What a calibration saves.  SAVE_CONFIG refuses to save an option that is
 # in an included file, and with it everything else.
 SAVED = {
@@ -93,7 +96,7 @@ def options(data):
 
 def check_files():
     names = sorted(n for n in os.listdir(CONFIG_DIR) if n.endswith('.cfg'))
-    check(names == sorted(OPTIONAL + ['machine.cfg', 'printer.cfg']),
+    check(names == sorted(OPTIONAL + MACHINE + ['printer.cfg']),
           "the files of coreone/config are %s" % (names,))
     for name in names:
         if name == 'printer.cfg':

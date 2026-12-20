@@ -2789,6 +2789,19 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   what the sources of the board's firmware say: the two cooling fans of the chamber share a
   pwm signal that the board sets from `fan1` and then from `fan2`, and `fan3` is the
   filtration fan. — 2026-12-13
+- **The machine in two files: what Prusa's printers with INDX share, and the numbers of a Core One
+  (configuration only, NO reflash; nothing changes on a Core One).** The second step towards a Core
+  One L with INDX. New `coreone/config/machine-common.cfg`: the pins of the xBuddy, the extension
+  board, the head, the tools, the chamber, the screen. `machine.cfg`, which every `printer.cfg`
+  includes, is the Core One's now: it includes `machine-common.cfg` and adds to its sections the
+  numbers of a Core One (speed limits, the 0.9 degree motors on X and Y and their currents and stall
+  values, the travel of X, Y and Z, Z's lead, the script of `[homing_override]`, the measure of
+  precise homing, the resonance point, the mesh, the title of the screen, `[indx_model]`) and the bed
+  heater on the xBuddy, which a Core One L does not have. A `printer.cfg` stays as it is. klippy in
+  batch mode with the firmware's data dictionary reads the same sections and options as before
+  and sends the board the same commands; only the order in which it creates the bed heater, and with
+  it the checksum of the board's configuration and when two of its queries start, changed.
+  `printer_config_test.py` knows the new file. — 2026-12-20
 - **INDX: filament in the simulated machine (tests only).** `machine_sim.py` has filament in a
   nozzle: it flows only from a hot one, what comes out is in the waste bin, on the print or
   spilled, a hot nozzle oozes unless the filament is pulled back, a blob stays on the nozzle
