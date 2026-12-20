@@ -1,9 +1,11 @@
 # Installing Klipper on a Core One with INDX
 
-> **Draft.** These steps are written from how the first printer was set up. Nobody has yet followed
-> them from Prusa's firmware to a first print with nothing but this page. The places that still
-> have to be tried are listed [at the end](#before-this-page-is-final). Until that list is empty,
-> this is for people who can help themselves when a step does not go as written.
+> **Draft.** These steps are written from how the first printer was set up. On that printer the
+> self-test, the heater test and all nine steps of the calibration have run from the printer's own
+> screen (2026-12-18). Nobody has yet followed this page from Prusa's firmware to a first print
+> with nothing else to go by. The places that still have to be tried are listed
+> [at the end](#before-this-page-is-final). Until that list is empty, this is for people who can
+> help themselves when a step does not go as written.
 
 Klipper replaces the firmware of the printer's main board and moves the thinking to a Raspberry Pi
 beside it. You operate the printer from a browser, on a computer, tablet or phone in your home
@@ -217,16 +219,29 @@ doing. Afterwards Mainsail says that the printer has lost its connection, and **
 restart** brings it back. The software has run on one printer. If the head goes somewhere it
 should not, press it.
 
+**Klipper restarts several times during the setup**, to save what it has measured. For some
+seconds the printer's screen, Mainsail and Dockside then say that the printer is not ready. Wait:
+the setup comes back by itself and goes on. Press nothing meanwhile.
+
+The setup asks before each part. **Not now** puts it off; `SETUP_PRINTER` in Mainsail's console
+brings it back.
+
 ### The self-test
 
-Nothing moves and nothing heats. The printer checks that its boards answer, that the temperature
-sensors read something sensible, that the load cell is quiet, that the filament sensors answer,
-and that every fan gets up to speed. It shows a line for each check.
+It takes about a minute. Nothing moves and nothing heats. The printer checks that its boards
+answer, that the temperature sensors read something sensible, that the load cell is quiet, that
+the filament sensors answer, and that every fan gets up to speed. Each fan runs at full speed for
+a few seconds, so expect some noise. At the end it says **"Self-test: no problems found"** or
+which checks failed.
 
-From the result you can also test the heaters. The bed heats at full power for a minute, and the
-nozzle of the tool in the head goes up to 290 °C for a moment. Take everything off the bed first.
+From the result, **Test the heaters** tests the bed and the nozzle. Take everything off the bed
+first. The bed heats at full power for one minute; a bed that is warm already is left to cool
+first, which can take a quarter of an hour. The nozzle of the tool in the head goes up to 280 °C
+for a moment, and filament in it oozes out. On the first printer the nozzle took 13 seconds to get
+there.
 
-A check that fails says what it found. Do not go on to print with a heater or a fan that failed.
+A check that fails says what it found, and the console has the details. Do not go on to print
+with a heater or a fan that failed.
 
 ### The parts that not every printer has
 
@@ -246,20 +261,28 @@ Then press **Restart**. Klipper restarts, and the setup comes back by itself.
 
 ### The calibration
 
-Nine steps, each with a question before it starts. You can stop after any step; the printer
-remembers where it was and goes on there next time.
+Nine steps. Each one says what it will do and waits until you press **Start**. **Skip** leaves a
+step out, and **Stop** ends the calibration; the printer remembers where it was, and
+`CALIBRATE_PRINTER` goes on there next time. If you stop while a dock is being measured, the
+motors are off and the printer says so: then push the head out of the docks to the middle of the
+bed by hand before anything else.
 
-| | Step | What happens |
-|---|---|---|
-| 1 | Homing | The head finds its corner precisely |
-| 2 | Docks | The head feels for each dock. You loosen and tighten screws when it asks |
-| 3 | Tool change | It picks up and puts away every tool once |
-| 4 | Bed height | The nozzle touches the bed |
-| 5 | Filament sensors | With no filament in any tool |
-| 6 | Waste bin | It finds the bin and the wiper, with a cold tool in the head |
-| 7 | Bed heater | The bed heats to 60 °C and settles |
-| 8 | Nozzle offsets | Every nozzle is measured against the first |
-| 9 | Vibrations | The head shakes, with a tool in it |
+On the first printer, with eight tools, the nine steps took about an hour and a half, with the
+owner's pauses between them. The times below are from that run.
+
+| | Step | What happens | About |
+|---|---|---|---|
+| 1 | Homing | The head homes to the back left corner, and the printer asks whether it is there. Then it taps the frame lightly many times, one motor at a time, to measure the corner precisely | 15 min |
+| 2 | Docks | First you tighten the silver screw of every dock. For each dock the motors switch off, you push the head into the dock by hand and let go, and it is measured. At the end you loosen every silver screw by exactly one turn | 20 min |
+| 3 | Tool change | The head picks up the first tool and puts it back while you watch; then every other tool | 2 min |
+| 4 | Bed height | A nozzle touches the sheet. The sheet must be on the bed, with nothing on it | 1 min |
+| 5 | Filament sensors | Nothing moves. You say whether every tool is empty or every tool is loaded | 1 min |
+| 6 | Waste bin | With a cold nozzle the head feels the wall of the bin from three sides. You say which bin is fitted | 2 min |
+| 7 | Bed heater | Nothing moves. The bed heats to 60 °C and swings above and below it. The bed is hot afterwards | 13 min |
+| 8 | Nozzle offsets | Each tool is picked up; its nozzle touches the sheet and, if there is one, the tool offset sensor. The nozzles have to be clean: by hand, or the printer purges and wipes them | 15 min |
+| 9 | Vibrations | The head shakes left and right, then front to back. It is loud: take anything loose off the printer | 10 min |
+
+At the end the printer says **"The printer is calibrated"**.
 
 <!-- picture: a question of the calibration on the printer's screen, and the same in Dockside -->
 
@@ -292,6 +315,13 @@ A new release is two things, which always have to be of the same release:
    Name the version. Without it the script takes the newest release that there is, which may be
    another one than your `.bbf`.
 2. The `.bbf` of that release on the stick, flashed as in step 3.
+3. Dockside, at the version that belongs to that release, and then the display if you have one:
+
+       sudo ~/klipper/coreone/host/dockside-web.sh
+       sudo systemctl restart dockside
+
+   The script in step 1 does not update Dockside. Without this, Dockside stays at the version
+   the image came with, and its buttons may send commands that the new release has changed.
 
 **Do not update Klipper from Mainsail's update page.** It shows Klipper as up to date on purpose.
 "Hard recovery" there would install the official Klipper, which does not know the INDX.
@@ -311,7 +341,9 @@ sensor again, and the printer is as it was. The appendix stays broken.
 | The browser does not find `http://printer.local` | Wait two more minutes after the first power-on. Try the address that your router shows for the Raspberry Pi. Check the Wi-Fi name and password that you gave Imager |
 | Mainsail opens and says that Klipper can not connect to the printer | The USB cable, and whether the printer's screen shows Klipper's screen (step 3). Then `FIRMWARE_RESTART` |
 | Mainsail shows an error in red after a start | Read it: it names the line of the configuration that Klipper does not accept |
-| A step of the calibration says "That did not work" | Read what it says, put right what it names, and press Again. Stop is always safe |
+| In the setup, Mainsail or Dockside suddenly says the printer is not ready | Klipper is restarting to save a measurement. Wait some seconds: the setup comes back by itself |
+| A step of the calibration says "That did not work" | Read what it says, put right what it names, and press **Try again**. On the first printer one home failed this way once and worked on the second try. **Stop** is always safe |
+| The setup or the calibration is gone from the screen | `SETUP_PRINTER` or `CALIBRATE_PRINTER` in Mainsail's console brings it back, at the step where it was |
 | The head is somewhere it should not be | Switch the printer off. After that the printer does not know where its head is: let it home before anything else |
 
 Questions and reports: the
@@ -335,16 +367,24 @@ page. Each point is either confirmed and its line removed, or the step is correc
 - How long the first start of the Raspberry Pi takes until `http://<name>.local` answers.
 - That "Set up this printer" comes up by itself on a new printer, on the printer's own screen, in
   Mainsail and in Dockside.
-- The self-test and the heater test on a printer (simulated only so far).
-- The parts: the fan of the filter found by its speed, the upload of Prusa's `.bbf`, the restart
-  and the return of the setup (simulated only so far).
-- All nine steps of the calibration from the printer's own screen, and how long they take.
+- The setup from start to end in one go, on a printer that was never calibrated. On the first
+  printer its parts ran one by one, on 2026-12-18: the self-test (all five checks passed), the
+  heater test (passed, after its nozzle target was lowered from 290 to 280 °C) and the nine
+  steps of the calibration from the printer's own screen.
+- The parts: on the first printer the tool offset sensor was found. Not tried: the fan of the
+  filter found by its speed, switching a part on, the upload of Prusa's `.bbf`, the restart and
+  the return of the setup.
+- The calibration from Dockside and from Mainsail (only the printer's own screen so far), and
+  its times on a printer with fewer than eight tools.
 - The reset button: that it stops the printer at once with Klipper on it, and what Mainsail
   shows afterwards (not tried).
 - The display on the Raspberry Pi. On the first printer Dockside came up on it by itself, the
   picture was upside down as that display is mounted (`--turn 270` put it right) and a touch
   lands where the finger is. Not tried: an image's own first start with a display connected,
   the light of the display when the screen goes dark, the screen beside a running print.
+- Dockside in a browser at `/dockside/`: on the first printer it opens since
+  `dockside-web.sh` was run there (2026-12-19). Not tried from an image, and not the update of
+  Dockside as "Updating" describes it.
 - Whether a ready profile for PrusaSlicer should be part of a release, so that step 6 is a file to
   import instead of a script to run.
 - The pictures.

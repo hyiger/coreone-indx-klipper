@@ -2326,6 +2326,13 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   makes no home, still only reports it. `run_homing_test.py`, `test_unstable` (new): such a home
   once, and each time. Seen on the first printer in one home of 102, the first one after two
   days with the motors off; the four after it were not. — 2026-12-17
+- **The install guide says what has run on the first printer (documentation).**
+  `coreone/docs/INSTALL.md`: the self-test, the heater test (280 °C, not 290) and the nine steps
+  of the calibration as they ran from the printer's own screen on 2026-12-18, with what each step
+  asks of the owner and how long it took there; that Klipper restarts during the setup and the
+  setup comes back by itself; the buttons by the names they have on the screen (Try again, Skip,
+  Stop, Not now); Dockside updated with a release; and its last list without what has been
+  tried since. `coreone/macros/README.md` and the README's status say the same. — 2026-12-19
 - **The image and `dockside-web.sh` get Dockside as it is on 2026-12-19 (host-side, no
   reflash).** `DOCKSIDE_COMMIT` in `coreone/host/dockside-web.sh` names `1c3b32b` of
   hyiger/dockside (was `96b258a`): your own filaments with an editor and a keyboard, a way
