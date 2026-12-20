@@ -2360,6 +2360,13 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   check says, the update, turning the display and a screen that only shows, the SSD (moved from
   the guide), and an existing MainsailOS. The README points to both. The Filament DB section of
   the guide is unchanged. — 2026-12-19
+- **Touch suite: the step of a safe start may push a wall 0.2 mm in (test only).**
+  `test_safe_start` of `run_touch_test.py` allowed 0.16 mm, the depth at which the load cell
+  has its force plus the tolerance of a touch at 3 mm/s. The step of a safe start is made at
+  20 mm/s, where the head moves 0.055 mm between two samples of the load cell, and a step
+  that pushed 0.16 mm failed two pull requests' checks on 2026-12-19 ("touch met after 1.16
+  (the part is 0.85mm away), 0.16mm in it or in a wall") that had nothing to do with it. It
+  now allows 0.2 mm, as the homing suite does for the same step. — 2026-12-20
 - **A home of Z approaches the sheet at 8 mm/s, not 2 (configuration, no reflash).**
   `homing_speed` of `[stepper_z]` in `coreone/config/machine.cfg` was the 2 mm/s of the
   bring-up: a bed that stood 100 mm below the nozzle took 50 seconds to arrive, and from the

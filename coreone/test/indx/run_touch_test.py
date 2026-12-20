@@ -38,6 +38,15 @@ INSIDE_X = 260.35
 # and how near a touch has to come to where the wall is
 TRIGGER_DEPTH = 0.06
 TOUCH_TOLERANCE = 0.1
+# How far the step of a safe start may push a wall or a part in.  It is
+# made at 20 mm/s (safe_start_touch_speed), not at the 3 mm/s of a
+# touch: the head moves 0.055mm between two samples of the load cell
+# (366 a second), and the sample that has the force may be the second
+# one after the wall gave its 0.06mm.  With TRIGGER_DEPTH and
+# TOUCH_TOLERANCE, 0.16mm, a step that pushed 0.16mm failed now and
+# then (twice on 2026-12-19, with "1.16 moved, 0.16mm in it").  The
+# homing suite allows the same (run_homing_test.py, safe_home_from).
+SAFE_START_PUSH = 0.2
 # The cleaner is found this close to where it is (mm)
 CLEANER_TOLERANCE = 0.1
 
@@ -276,7 +285,7 @@ class Tests(run_bed_test.Tests):
         # is: up to 0.64mm from where it was put)
         check(touch.get('met') is True
               and 1.0 <= touch.get('moved', 0.) <= 2.5
-              and push <= TRIGGER_DEPTH + TOUCH_TOLERANCE,
+              and push <= SAFE_START_PUSH,
               "a safe start from inside the bin: %s, %.2fmm in a wall"
               % (felt, push))
         # ... but only in the lane of the cleaner, as the first printer
@@ -293,7 +302,7 @@ class Tests(run_bed_test.Tests):
         touch = felt.get('touch', {})
         check(touch.get('met') is True
               and abs(touch.get('moved', 0.) - to_wall) < 0.8
-              and push <= TRIGGER_DEPTH + TOUCH_TOLERANCE,
+              and push <= SAFE_START_PUSH,
               "a safe start from the lane of the cleaner: %s (the wall is"
               " %.2fmm away), %.2fmm in a wall or in the part beside the"
               " lane" % (felt, to_wall, push))
@@ -305,7 +314,7 @@ class Tests(run_bed_test.Tests):
         touch = felt.get('touch', {})
         check(touch.get('met') is True
               and abs(touch.get('moved', 0.) - to_part) < 0.8
-              and push <= TRIGGER_DEPTH + TOUCH_TOLERANCE,
+              and push <= SAFE_START_PUSH,
               "a safe start from the purge position: %s (the part is"
               " %.2fmm away), %.2fmm in it or in a wall"
               % (felt, to_part, push))
