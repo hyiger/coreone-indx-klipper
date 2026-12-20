@@ -371,11 +371,12 @@ class Bridge:
         self.failures, self.fresh, self.error = 0, True, None
         self.next_read = time.monotonic() + POLL
         self.fetched_at, self.without = _now(), without
-        await self._set_state("answering")
         digest = hashlib.sha256(json.dumps(items, sort_keys=True)
                                 .encode()).hexdigest()
         changed = digest != self.digest
+        # (the new list first: a client that hears "answering" gets it)
         self.items, self.digest = items, digest
+        await self._set_state("answering")
         # (and now and then also when nothing changed: the time it was read)
         if changed or time.monotonic() - self.kept >= KEEP:
             await self._keep()
