@@ -820,6 +820,19 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         await until(lambda: self.bridge.state == "answering" and self.bridge.items,
                     "read again", timeout=5)
 
+    async def test_no_read_after_an_off(self):
+        await self.ask("connect", {"connection_string": "mongodb://example/db"})
+        await self.ask("switch", {"on": True})
+        await until(lambda: self.bridge.state == "answering", "answering")
+        self.mr.slow = {"stop": 0.6}
+        off = asyncio.ensure_future(self.mr.call_agent("switch", {"on": False}))
+        await until(lambda: self.bridge.state == "off", "off, the stop under way")
+        n = len(self.fdb.gets)
+        # (a refresh as it came in before the off: it waits for the off)
+        await asyncio.gather(off, self.bridge.read())
+        self.mr.slow = {}
+        self.assertEqual(self.fdb.gets[n:], [], "read while off")
+
     async def test_a_read_after_off_says_nothing(self):
         self.fdb.delay = 0.6
         await self.ask("connect", {"connection_string": "mongodb://example/db"})
