@@ -85,6 +85,8 @@ echo "=== HX71x channel unit test"
 
 echo "=== tool mapping unit test"
 "$PYTHON" "$TEST_DIR/tool_mapping_test.py"
+echo "=== which filament each tool has, unit test"
+"$PYTHON" "$TEST_DIR/filament_spool_test.py"
 
 echo "=== TCA6408A pins unit test"
 "$PYTHON" "$TEST_DIR/tca6408a_pins_test.py"

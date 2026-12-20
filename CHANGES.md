@@ -1978,6 +1978,24 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   something else turns the heater off. And `INDX_CLEAN_NOZZLE FOR_PROBING=1` left the nozzle at 170 °C when
   it failed while it cooled down or on its way out of the cleaner (`indx_nozzle_cleaner.py`). Found by a
   review; `abort_wait_test.py`, `tool_commands_test.py`. — 2026-12-17
+- **Filament DB on the Raspberry Pi, off until its owner switches it on (tooling, no reflash).** New
+  `coreone/host/filament-db.sh`: `sudo … install` puts Podman and a service for the published
+  container of [Filament DB](https://github.com/hyiger/filament-db) (pinned, `1.86.0` by its digest;
+  no capabilities, no new privileges) on the
+  Raspberry Pi; it answers on `127.0.0.1:3456` only and connects to the owner's own MongoDB (Atlas).
+  As the user of Klipper, without sudo: `connect` takes the connection string (typed and not shown,
+  or from its input; never on a command line, never printed) into `/etc/filament-db/connection.env`,
+  which only that user and root can read; `on`, `off` and `forget` switch it, and Moonraker starts
+  and stops the service (it is added to `moonraker.asvc`, which starts from Moonraker's own list where
+  it is not there yet, as in the image; the service starts only while switched on,
+  also after a reboot); `state` says off, starting, answering, or that Filament DB does not get to
+  its database. `coreone/image/build.sh` runs `install --image`; `check.sh` looks at Podman, the
+  service as Podman makes it, that it is off and has no connection, and that the directory belongs
+  to the renamed account. `filament_db_test.sh` (new, CI) against a stand-in for Moonraker and
+  Filament DB. Tried in a Debian 13 container with systemd and a test MongoDB: install, on,
+  answering after the download, off (a clean stop), a reboot while on and while off, a string to
+  nowhere. **Not on a Raspberry Pi, not with Atlas yet.** Nothing uses it yet; the bridge to
+  Moonraker and Dockside come next. — 2026-12-19
 - **The SD card image shows Dockside on a display of the Raspberry Pi (tooling, no reflash).**
   `coreone/image/build.sh` runs Dockside's own `pi/install.sh --image` in the image: the browser and
   what shows it (`cage`, `chromium`, `wlr-randr`, about 380 MB; the root partition grows by 1.5 GB
@@ -1994,6 +2012,18 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   (`printer.indx_pressure_advance.bin_extruded`, mm), and `WASTEBIN` counts a pellet for every 10 mm
   of it, as `WastebinWatcher::account_extruded_filament` of Prusa's firmware does. The purge that
   ends a calibration was counted before. `run_filament_test.py` looks at the sum. — 2026-12-18
+- **Which filament each tool has, beyond its material (host, no reflash).** `[filaments]` keeps per
+  tool, as Prusa's filament slots do, the vendor, the name and the colour of its filament, and the
+  filament and spool of the owner's inventory (Filament DB) it is: `SET_FILAMENT` takes `VENDOR=`,
+  `NAME=`, `COLOR=` (`rrggbb`: G-code takes `#` for a comment), `FILAMENT_ID=` and `SPOOL_ID=`, and
+  the new `SET_FILAMENT_SPOOL` names or forgets the spool of the material that a tool has. Whatever
+  sets a tool's material forgets its spool (`SET_FILAMENT` without them, a load, `M865 L`, a print
+  that adopts its material, a removal, `CLEAR_FILAMENT`). `printer.filaments.slots` gives it per
+  tool; it is kept in `save_variables` (`fil_spool<n>`), and names lose what G-code and that file
+  cannot carry. `QUERY_FILAMENT` and `LIST_FILAMENTS` say it. `filament_spool_test.py` (new: with the
+  real `save_variables` and klippy's quoting, across a restart), `run_macro_filament_test.py`
+  (through klippy's parser, and forgotten by `LOAD_ALL`). Nothing uses it yet: Dockside and the
+  slicers come next. — 2026-12-19
 - **How much filament each tool fed (host, no reflash).** `[indx_toolchanger]` counts, per tool, the
   filament that G-code moves feed through the tool in the head, retractions taken off, since Klipper
   started: `printer.indx_toolchanger.extruded` (mm, one per tool) and `extruded_id`, new at each start
@@ -2274,6 +2304,13 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   makes no home, still only reports it. `run_homing_test.py`, `test_unstable` (new): such a home
   once, and each time. Seen on the first printer in one home of 102, the first one after two
   days with the motors off; the four after it were not. — 2026-12-17
+- **The install guide says what has run on the first printer (documentation).**
+  `coreone/docs/INSTALL.md`: the self-test, the heater test (280 °C, not 290) and the nine steps
+  of the calibration as they ran from the printer's own screen on 2026-12-18, with what each step
+  asks of the owner and how long it took there; that Klipper restarts during the setup and the
+  setup comes back by itself; the buttons by the names they have on the screen (Try again, Skip,
+  Stop, Not now); Dockside updated with a release; and its last list without what has been
+  tried since. `coreone/macros/README.md` and the README's status say the same. — 2026-12-19
 - **The image and `dockside-web.sh` get Dockside as it is on 2026-12-19 (host-side, no
   reflash).** `DOCKSIDE_COMMIT` in `coreone/host/dockside-web.sh` names `1c3b32b` of
   hyiger/dockside (was `96b258a`): your own filaments with an editor and a keyboard, a way
