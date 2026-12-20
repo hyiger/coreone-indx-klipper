@@ -359,6 +359,9 @@ class Bridge:
                     "done": []}
         self.recording = asyncio.Lock()
         self.turn = 0       # counts the switches: a read of before one is not used
+        # (switch, connect and forget one at a time: each ends what it
+        # started, the service included, before the next one begins)
+        self.switching = asyncio.Lock()
 
     # what clients ask
     def status(self):
@@ -409,24 +412,28 @@ class Bridge:
             p = params if isinstance(params, dict) else {}
             if not isinstance(p.get("on"), bool):
                 raise BridgeError('switch takes {"on": true} or {"on": false}')
-            await self._switch(p["on"])
+            async with self.switching:
+                await self._switch(p["on"])
             return self.status()
         if method == "connect":
             p = params if isinstance(params, dict) else {}
-            await self._connect_to(p.get("connection_string"))
+            async with self.switching:
+                await self._connect_to(p.get("connection_string"))
             return self.status()
         if method == "forget":
-            # (the string first: whatever happens to the switch, it is gone)
-            try:
-                os.remove(self.connection)
-            except FileNotFoundError:
-                pass
-            except OSError as e:
-                raise BridgeError(f"the connection string was not deleted: {e.strerror}")
-            try:
-                await self._switch(False)
-            except BridgeError as e:
-                raise BridgeError(f"the connection string is deleted, but {e}")
+            async with self.switching:
+                # (the string first: whatever happens to the switch, it is gone)
+                try:
+                    os.remove(self.connection)
+                except FileNotFoundError:
+                    pass
+                except OSError as e:
+                    raise BridgeError("the connection string was not deleted: "
+                                      f"{e.strerror}")
+                try:
+                    await self._switch(False)
+                except BridgeError as e:
+                    raise BridgeError(f"the connection string is deleted, but {e}")
             return self.status()
         if method == "record":
             p = params if isinstance(params, dict) else {}
@@ -504,6 +511,13 @@ class Bridge:
         os.replace(new, self.connection)
         self.turn += 1
         logging.info("Filament DB: a new connection string")
+        # (what was read is of the database before: not given out, nor kept)
+        self.items, self.fetched_at, self.without = [], None, 0
+        self.digest, self.fresh, self.error = None, False, None
+        await self._keep()
+        if self.state != "off":
+            await self._set_state("connecting")
+            await self._event("inventory", {"filaments": 0})
         if os.path.exists(self.switch):
             await self._service("restart")
             self.next_read = time.monotonic() + RETRY[0]
