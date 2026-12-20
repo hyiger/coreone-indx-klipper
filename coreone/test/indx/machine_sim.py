@@ -53,24 +53,115 @@ CLOCK_RECOVER_DIV = 4.
 LINE_A_ENABLE, LINE_B_ENABLE = 11, 12
 BUTTON_CLICK, BUTTON_UP, BUTTON_DOWN, BUTTON_BACK = 26, 27, 28, 29
 
-# Steps per mm, and the steps of an electrical cycle of the X and Y
-# motors: four full steps (as in sim_toolchanger.cfg)
-XY_STEPS = 25.
-XY_CYCLE_STEPS = 32
+# The printer that is simulated: INDX_SIM_MODEL in the environment of
+# the process that imports this, "coreone" without it.  The numbers of
+# the machine below are that model's (MODELS); what follows from them is
+# worked out once, at the import.  Only the Core One's are what the
+# configuration of the simulated machine (sim_toolchanger.cfg) has; the
+# Core One L has no such configuration yet.
+MODEL = os.environ.get("INDX_SIM_MODEL", "coreone")
+# (where a part of the Core One L is "moved", it is the Core One's part,
+# placed by Prusa's numbers for the L: nothing of it was measured on one)
+def _moved(boxes, dx, dy):
+    return tuple((x0 + dx, x1 + dx, y0 + dy, y1 + dy)
+                 for x0, x1, y0, y1 in boxes)
+MODELS = {}
+MODELS['coreone'] = dict(
+    # Steps per mm, and the steps of an electrical cycle of the X and Y
+    # motors: four full steps (as in sim_toolchanger.cfg).  The simulated
+    # motors step at a coarser scale than the printer's, the same for both
+    # axes.
+    xy_steps=25., xy_cycle_steps=32, z_steps=100.,
+    # The frame - the head homes at the low end of X and the high end of Y
+    frame=(-1., 262., -34.5, 208.),
+    # Where the docks are expected (as in indx_toolchanger.py)
+    dock_x=(2., 37., 72., 107., 154., 189., 224., 259.), dock_y=-29.,
+    # The lever of the chamber's vent, beside the dock of tool 3 (a guess
+    # from the moves of Prusa's firmware, as everything here).  With that
+    # dock empty the head may be in its room (x0, x1, y0).  It opens the
+    # vent when it comes from the right and the lever is in its way, and
+    # closes it when it comes from the left, further in; and a little way
+    # back does not take the lever along.
+    vent=dict(tool=3, room=(106., 125., -12.5), front=-5.,
+              opens=(119., 115.5, -6.5), closes=(110., 116.5, -11.)),
+    # The sheet of a Core One with INDX (Prusa's X_BED_SIZE, Y_BED_SIZE): a
+    # test that sets "bed_edges" to it has nothing to touch beside it
+    bed_sheet=((0., 250.), (0., 205.5)),
+    # The waste bin of the nozzle cleaner, where a nozzle can meet it: the
+    # long wall between the bed and the bin, as high as the nozzle from its
+    # front end to where it is cut down for the way in, and the front wall
+    # (x0, x1, y0, y1; from the model of the part, placed by Prusa's
+    # numbers for a Core One: the middle of the wall 6.03 left of the
+    # cleaner's origin 260.35, 63.5, the wall 1.69 thick, the notch in it at
+    # the origin's Y, the tray's back edge 95 behind it).
+    cleaner_origin=(260.35, 63.5),
+    bin_walls=((253.475, 255.165, 57.2, 158.5),
+               (253.475, 264., 57.2, 58.9)),
+    # The part beside the purge position, between the wall and the lane of
+    # the cleaner, as touches found it on the first printer (2026-12-14):
+    # from 87 to 93.5 behind the cleaner's origin, its face 1.95 from the
+    # middle of the lane - a quarter of a millimetre from a nozzle that is
+    # in the lane, and in the way of one that is not.  Only with
+    # MachineSim.set_bin_part: the real one is rounded at both ends and
+    # lets a nozzle past that is a little off the lane, which this block
+    # would not.
+    bin_part=(255.165, 260.35 - 1.95, 63.5 + 87., 63.5 + 93.5),
+    # The tool offset sensor: a block next to the bed with a coil in it
+    # (the coil a little off where Prusa's firmware expects it, 257, 9)
+    sensor_position=(257.5, 8.6),
+    sensor_block=((251., 263.), (-2., 20.)),
+)
+# The Core One L with INDX, from Prusa's sources (prusa_machine_xcheck.py
+# lists them): the frame of its travel (-1 to 312, -36 to 276, with the
+# Core One's 1.5 mm more at the back), its docks (Y -32: "needs to be
+# validated" there), its sheet, the cleaner's origin and the sensor.
+# Its X and Y motors have 200 steps where the Core One's have 400: at the
+# same scale of the simulated motors half as many steps per mm, and an
+# electrical cycle twice as long.  Z moves half as far per step (Prusa's
+# 800 steps per mm against 400).  The bin, the part beside it and the block
+# of the sensor are the Core One's, moved with the cleaner's origin and
+# the sensor (Prusa anchors the cleaner's geometry to its origin,
+# nozzle_cleaner.hpp).  Where the lever of the L's vent is in the way of
+# the head is not known (Prusa's moves past it are other ones): no vent.
+_L_ORIGIN = (310.325, 86.559)
+_L_SENSOR = (307., 10.)
+_core_one = MODELS['coreone']
+_bin_dx = _L_ORIGIN[0] - _core_one['cleaner_origin'][0]
+_bin_dy = _L_ORIGIN[1] - _core_one['cleaner_origin'][1]
+_sensor_dx = _L_SENSOR[0] - 257.
+_sensor_dy = _L_SENSOR[1] - 9.
+MODELS['coreone_l'] = dict(
+    xy_steps=12.5, xy_cycle_steps=32, z_steps=200.,
+    frame=(-1., 312., -36., 277.5),
+    dock_x=(25., 60., 95., 130., 180., 215., 250., 285.), dock_y=-32.,
+    vent=None,
+    bed_sheet=((0., 301.), (0., 275.)),
+    cleaner_origin=_L_ORIGIN,
+    bin_walls=_moved(_core_one['bin_walls'], _bin_dx, _bin_dy),
+    bin_part=_moved((_core_one['bin_part'],), _bin_dx, _bin_dy)[0],
+    sensor_position=(_core_one['sensor_position'][0] + _sensor_dx,
+                     _core_one['sensor_position'][1] + _sensor_dy),
+    sensor_block=tuple((a + d, b + d) for (a, b), d in zip(
+        _core_one['sensor_block'], (_sensor_dx, _sensor_dy))),
+)
+if MODEL not in MODELS:
+    raise ValueError("INDX_SIM_MODEL: no model %r (there are: %s)"
+                     % (MODEL, ", ".join(sorted(MODELS))))
+_m = MODELS[MODEL]
+
+XY_STEPS = _m['xy_steps']
+XY_CYCLE_STEPS = _m['xy_cycle_steps']
 # How far a motor is behind when its stall line rises (steps).  The
 # frame is that much smaller than the config has it: an owner sets
 # position_endstop to where the printer homes, not to where the stop is.
 STALL_STEPS = 2
-Z_STEPS = 100.
+Z_STEPS = _m['z_steps']
 E_STEPS = 100.
 
-# The frame - the head homes at the low end of X and the high end of Y
-X_MIN, X_MAX = -1., 262.
-Y_MIN, Y_MAX = -34.5, 208.
+X_MIN, X_MAX, Y_MIN, Y_MAX = _m['frame']
 
-# Where the docks are expected (as in indx_toolchanger.py)
-NOMINAL_DOCK_X = (2., 37., 72., 107., 154., 189., 224., 259.)
-NOMINAL_DOCK_Y = -29.
+NOMINAL_DOCK_X = _m['dock_x']
+NOMINAL_DOCK_Y = _m['dock_y']
 
 # The head comes to a stop this far behind the place it parks at
 DOCK_STOP_DEPTH = 1.
@@ -84,58 +175,40 @@ MAX_NOZZLE_CRUSH = 1.
 # The side play of a head in a dock, and what a nozzle needs
 LANE_TOLERANCE = 1.2
 SEAT_TOLERANCE = 0.3
-# The lever of the chamber's vent, beside the dock of tool 3 (a guess
-# from the moves of Prusa's firmware, as everything here).  With that
-# dock empty the head may be in VENT_ROOM (x0, x1, y0).  It opens the
-# vent when it comes from the right and the lever is in its way, and
-# closes it when it comes from the left, further in; and a little way
-# back does not take the lever along.
-VENT_TOOL = 3
-VENT_ROOM = (106., 125., -12.5)
-VENT_FRONT = -5.            # nothing of it is in front of this
-VENT_OPENS = (119., 115.5, -6.5)
-VENT_CLOSES = (110., 116.5, -11.)
+# The lever of the chamber's vent (None: the model has none here)
+VENT = _m['vent']
+if VENT is not None:
+    VENT_TOOL = VENT['tool']
+    VENT_ROOM = VENT['room']
+    VENT_FRONT = VENT['front']          # nothing of it is in front of this
+    VENT_OPENS = VENT['opens']
+    VENT_CLOSES = VENT['closes']
+else:
+    VENT_TOOL = VENT_ROOM = VENT_FRONT = VENT_OPENS = VENT_CLOSES = None
 # The bed: where the Z motor is when a nozzle touches it at X=0, Y=0,
 # and how much it is out of level (mm per mm)
 BED_Z = -6.
 BED_SLOPE = (0.0006, -0.0004)
-# The sheet of a Core One with INDX (Prusa's X_BED_SIZE, Y_BED_SIZE): a
-# test that sets "bed_edges" to it has nothing to touch beside it
-BED_SHEET = ((0., 250.), (0., 205.5))
+BED_SHEET = _m['bed_sheet']
 # How far a nozzle may be moved over the bed while it is pushed into it
 MAX_NOZZLE_DRAG = 1.
 # The load cell: counts per mm that a nozzle is pushed into something
 NOZZLE_STIFFNESS = 300000.
 MAX_NOZZLE_PUSH = 0.6
-# The waste bin of the nozzle cleaner, where a nozzle can meet it: the
-# long wall between the bed and the bin, as high as the nozzle from its
-# front end to where it is cut down for the way in, and the front wall
-# (x0, x1, y0, y1; from the model of the part, placed by Prusa's numbers
-# for a Core One: the middle of the wall 6.03 left of the cleaner's
-# origin 260.35, 63.5, the wall 1.69 thick, the notch in it at the
-# origin's Y, the tray's back edge 95 behind it).  The nozzle is as wide
-# there as Prusa takes it to be, and the wall gives as it did on the
-# first printer (1.3 kg for a millimetre; the load cell of head_sim.py
-# counts 100 to a gram).
-BIN_WALLS = ((253.475, 255.165, 57.2, 158.5), (253.475, 264., 57.2, 58.9))
+# The waste bin (see MODELS).  The nozzle is as wide there as Prusa takes
+# it to be, and the wall gives as it did on the first printer (1.3 kg for
+# a millimetre; the load cell of head_sim.py counts 100 to a gram).
+BIN_WALLS = _m['bin_walls']
 BIN_NOZZLE_RADIUS = 1.6
-# The part beside the purge position, between the wall and the lane of
-# the cleaner, as touches found it on the first printer (2026-12-14):
-# from 87 to 93.5 behind the cleaner's origin, its face 1.95 from the
-# middle of the lane - a quarter of a millimetre from a nozzle that is
-# in the lane, and in the way of one that is not.  Only with
-# MachineSim.set_bin_part: the real one is rounded at both ends and lets
-# a nozzle past that is a little off the lane, which this block would
-# not.
-BIN_PART = (255.165, 260.35 - 1.95, 63.5 + 87., 63.5 + 93.5)
+BIN_PART = _m['bin_part']
 BIN_WALL_STIFFNESS = 130000.
 MAX_WALL_PUSH = 0.5
 # With "bin stops" (see MachineSim.set_bin_stops) the walls stop a head
 # with a nozzle as the frame does, once the nozzle is this far in
 BIN_STOP_PUSH = 0.1
-# The tool offset sensor: a block next to the bed with a coil in it
-SENSOR_POSITION = (257.5, 8.6)
-SENSOR_BLOCK = ((251., 263.), (-2., 20.))
+# The tool offset sensor
+SENSOR_POSITION = _m['sensor_position']
+SENSOR_BLOCK = _m['sensor_block']
 SENSOR_TOP = 0.35           # above the bed
 COIL_BASE = 0x400000
 COIL_AMPLITUDE = 250000.
@@ -144,7 +217,7 @@ COIL_HEIGHT = 1.5
 COIL_NOISE = 40.
 # The nozzle cleaner: a bin next to the bed with a wall towards it. A
 # nozzle gets in around the far end of the wall, where the brush is.
-CLEANER_ORIGIN = (260.35, 63.5)
+CLEANER_ORIGIN = _m['cleaner_origin']
 BIN_WALL_X = CLEANER_ORIGIN[0] - 6.03
 BIN_WALL_Y = (CLEANER_ORIGIN[1] - 8., CLEANER_ORIGIN[1] + 95.)
 BIN_PURGE_Y = (CLEANER_ORIGIN[1] + 70., CLEANER_ORIGIN[1] + 96.)
@@ -792,11 +865,15 @@ class MachineSim:
         if x > BIN_WALL_X and BIN_PURGE_Y[0] <= y <= BIN_PURGE_Y[1]:
             self.purged += delta_e
     def set_vent(self, vent):
+        if vent is not None and VENT is None:
+            raise ValueError("the %s has no vent here" % (MODEL,))
         with self.lock:
             self.vent = vent
     # Whether the head is where the lever is, beside the dock.  Moves the
     # lever.
     def _update_vent(self, x, y):
+        if VENT is None:
+            return False
         x0, x1, y0 = VENT_ROOM
         if self.vent is None or not x0 <= x <= x1 or y >= VENT_FRONT:
             self.vent_range = None

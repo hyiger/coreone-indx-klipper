@@ -130,6 +130,9 @@ echo "=== nothing of a printer or a home network in the repository"
 echo "=== SWD image check unit test"
 "$PYTHON" "$TEST_DIR/swd_image_check_test.py"
 
+echo "=== printer models of the simulated machine unit test"
+"$PYTHON" "$TEST_DIR/machine_sim_model_test.py"
+
 echo "=== safe start of a home unit test"
 "$PYTHON" "$TEST_DIR/safe_start_test.py"
 "$PYTHON" "$TEST_DIR/home_shaper_test.py"
