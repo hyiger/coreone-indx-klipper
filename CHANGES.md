@@ -2002,8 +2002,9 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   go one at a time (and so do what `filament-db.sh` switches, and the reads: none of the database
   before), and a new connection string, also one of `filament-db.sh connect`, drops what was read of
   the database before; what is kept is kept with the connection file it was read through (its
-  inode and time, nothing of the string), and one of another file is not used after a restart. A connect that Moonraker does not get
-  restarted puts the string before back (Filament DB goes on with it), and an answer of Filament DB
+  inode and time, nothing of the string), and one of another file is not used after a restart. A connect whose restart Moonraker refuses,
+  or does not answer in time, keeps the new string: what Filament DB answers counts for it once it
+  was seen to start with it (below), and an answer of Filament DB
   that is cut off or no JSON is one that it does not know: it ends no read and not the bridge. A save of the inventory that Moonraker refused is made
   again at the next read. And for every way a connection string changes (connect, `filament-db.sh
   connect`, an edit): nothing Filament DB answers is taken for it until systemd shows the service
