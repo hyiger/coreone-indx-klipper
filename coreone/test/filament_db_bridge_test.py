@@ -474,26 +474,40 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         # Nothing in it says what the string is
         self.assertNotIn("example", json.dumps(self.mr.db[("filament_db", "inventory")]))
 
-    async def test_restart_refused_keeps_the_string_before(self):
+    async def test_a_restart_refused_or_late(self):
         conn = os.path.join(self.dir, "connection.env")
         await self.ask("connect", {"connection_string": "mongodb://example/db"})
         await self.ask("switch", {"on": True})
         await until(lambda: self.bridge.state == "answering", "answering")
+        # Refused: Filament DB goes on with the database before; the new
+        # string is kept, and nothing is read for it (the service runs since
+        # before: the rule takes the same second as started with it)
+        self.mr.started_at = int(time.time()) - 5
         self.mr.refuse = {"restart"}
         r = await self.mr.call_agent("connect", {"connection_string": "mongodb://example/other"})
         self.mr.refuse = set()
-        self.assertIn("the connection string before is kept", r["error"]["message"])
+        self.assertIn("nothing is read with it until", r["error"]["message"])
         self.assertNotIn("other", r["error"]["message"])
-        # Filament DB goes on with the string before, and so does the bridge
-        self.assertEqual(open(conn).read(), "MONGODB_URI=mongodb://example/db\n")
-        self.assertEqual(self.bridge.conn_stamp, self.bridge._conn_stamp())
-        self.assertFalse(os.path.exists(conn + ".old"))
+        self.assertEqual(open(conn).read(), "MONGODB_URI=mongodb://example/other\n")
+        await until(lambda: self.bridge.error and "not started again" in self.bridge.error,
+                    "said", timeout=5)
+        self.assertEqual((self.bridge.items, self.bridge.state), ([], "connecting"))
+        # Started again by hand: read
+        self.mr.started_at = int(time.time()) + 1
         await until(lambda: self.bridge.state == "answering" and self.bridge.items,
-                    "read again with it", timeout=5)
-        # (what is kept is of the string before, too: it is kept just after)
-        await until(lambda: self.mr.db[("filament_db", "inventory")]["connection"]
-                    == self.bridge._conn_stamp() and self.mr.db[
-                        ("filament_db", "inventory")]["items"], "kept with it")
+                    "read with it", timeout=5)
+        # A restart that is done, but whose answer comes too late: the same
+        # rule finds that it started with the new string
+        self.addCleanup(setattr, fb, "SERVICE_TIMEOUT", fb.SERVICE_TIMEOUT)
+        fb.SERVICE_TIMEOUT = 0.3
+        self.mr.slow = {"restart": 1.0}
+        r = await self.mr.call_agent("connect", {"connection_string": "mongodb://example/third"})
+        self.mr.slow = {}
+        self.assertIn("error", r)
+        self.assertEqual(open(conn).read(), "MONGODB_URI=mongodb://example/third\n")
+        await until(lambda: self.bridge.state == "answering" and self.bridge.items
+                    and self.mr.db[("filament_db", "inventory")]["connection"]
+                    == self.bridge._conn_stamp(), "read and kept with it", timeout=5)
 
     async def test_an_answer_cut_off(self):
         await self.ask("connect", {"connection_string": "mongodb://example/db"})

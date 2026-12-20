@@ -57,6 +57,7 @@ POLL = 300          # s between reads of Filament DB while it answers
 RETRY = (15, 300)   # s after a read that failed: first, at most
 SWITCH_CHECK = 10   # s between looks at the switch
 TIMEOUT = 20        # s for an answer of Filament DB
+SERVICE_TIMEOUT = 60    # s that Moonraker gets to start, stop or restart it
 SERVICE = "filament-db"   # what Moonraker starts and stops (coreone/host/filament-db.sh)
 # What a connection string of MongoDB is, as filament-db.sh takes it
 CONNECTION_RE = re.compile(r"^mongodb(\+srv)?://\S+$")
@@ -528,7 +529,8 @@ class Bridge:
 
     async def _service(self, verb):
         try:
-            await self.mr.call(f"machine.services.{verb}", {"service": SERVICE}, 60)
+            await self.mr.call(f"machine.services.{verb}", {"service": SERVICE},
+                               SERVICE_TIMEOUT)
         except (MoonrakerError, asyncio.TimeoutError) as e:
             raise BridgeError(f"Moonraker did not {verb} Filament DB: {e} (was it "
                               "restarted after the install?)")
@@ -576,28 +578,21 @@ class Bridge:
             # (what was sent is not said back: it can hold a password)
             raise BridgeError("that is no connection string of MongoDB: it starts "
                               "with mongodb+srv:// or mongodb:// and has no spaces")
-        new, old = self.connection + ".new", self.connection + ".old"
+        new = self.connection + ".new"
         fd = os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as f:
             f.write(f"MONGODB_URI={text}\n")
-        # (the string before, the same file, for a restart that is refused:
-        # Filament DB goes on with it then, and so does this)
-        had = os.path.exists(self.connection)
-        if had:
-            _remove(old)
-            os.link(self.connection, old)
         os.replace(new, self.connection)
         logging.info("Filament DB: a new connection string")
+        # (a restart that is refused, or whose answer does not come in time,
+        # changes nothing here: the string in the file is the one, and what
+        # Filament DB answers counts for it only once systemd shows that it
+        # started after the file was written, see _read)
         try:
             await self._new_database(restart=True)
         except BridgeError as e:
-            if had:
-                os.replace(old, self.connection)
-                self.conn_stamp = self._conn_stamp()
-                raise BridgeError(f"{e}; the connection string before is kept")
-            raise
-        finally:
-            _remove(old)
+            raise BridgeError(f"{e}: the new connection string is kept, and nothing is "
+                              "read with it until Filament DB was started with it")
 
     async def _new_database(self, restart):
         """The connection string changed (by connect, or filament-db.sh
