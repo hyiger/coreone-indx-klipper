@@ -1214,6 +1214,14 @@ whole numbers of the last home, relative to the calibration), `homes` and `failu
 > `trigger_force: 125`, `sensor_orientation: inverted` and `force_safety_limit_from_tare: True`
 > in `[load_cell_probe]`. Read [What to keep in mind](#what-to-keep-in-mind-2) before the first
 > home of another printer.
+>
+> Since 2026-12-19 the first approach of a home is at 8 mm/s (`homing_speed: 8`): from 100 mm
+> below the nozzle the 2 mm/s of the bring-up took 50 seconds, and looked like a home that had
+> stopped. Measured on the first printer with `PROBE PROBE_SPEED=`, two touches at each speed,
+> cold, tool 4, at X10 Y10: 140 to 170 g over rest at 1.2 and 2 mm/s, 205 to 225 g at 4, 270
+> to 315 g at 6, 355 g at 8, 350 g at 10, and 400 and 600 g at 12 (the limit is 2000 g). The
+> touch that sets Z is the second one, at 1.2 mm/s as before: after three homes from 100, 60
+> and 10 mm the sheet was found within 0.005 mm of Z 0.
 
 The nozzle is the probe: the load cell of the head feels it touch the bed. Homing Z and a bed
 mesh are Klipper's own (`[load_cell_probe]`, `endstop_pin: probe:z_virtual_endstop`,
@@ -1236,9 +1244,9 @@ the probe it has to do more than home three axes:
 [stepper_z]
 endstop_pin: probe:z_virtual_endstop
 position_min: -2            # how far a probe may go below where Z homed
-homing_speed: 4
-second_homing_speed: 2
-homing_retract_dist: 1
+homing_speed: 8             # the first approach
+second_homing_speed: 1.2    # the touch that sets Z
+homing_retract_dist: 2
 
 [homing_override]
 axes: xyz

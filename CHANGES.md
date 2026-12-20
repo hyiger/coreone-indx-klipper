@@ -2306,6 +2306,16 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   makes no home, still only reports it. `run_homing_test.py`, `test_unstable` (new): such a home
   once, and each time. Seen on the first printer in one home of 102, the first one after two
   days with the motors off; the four after it were not. — 2026-12-17
+- **The image and `dockside-web.sh` get Dockside as it is on 2026-12-19 (host-side, no
+  reflash).** `DOCKSIDE_COMMIT` in `coreone/host/dockside-web.sh` names `1c3b32b` of
+  hyiger/dockside (was `96b258a`): your own filaments with an editor and a keyboard, a way
+  into the printer's own setup with "Not set up" on Home, a search in Files, a tool put right
+  from the page of a file, what is chosen said to a screen reader, and the fixes of its pull
+  requests 61 to 88. Nothing under `pi/` of Dockside changed between the two, so the display's
+  installer and service are what the image build already ran. That version runs on the first
+  printer's display since 2026-12-19, put there by hand; an image with it is built by this
+  pull request's CI for the first time. The install guide's list says what the display has
+  shown on that printer. — 2026-12-19
 - **Precise homing: a home may land 1.5 mm from where most do, not 1 mm (host-side, no
   reflash).** `max_error` of `[corexy_home_refine]` is 1.5 by default (was 1.0). The first
   calibration of five homes on the first printer (2026-12-19) found its homes up to 0.95 mm
@@ -2318,6 +2328,16 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   not noted lets the one motor push about 1 mm further. A printer that sets `max_error`
   keeps its value. Test: `home_calibration_test.py` (the printer's landings, with 1 mm and
   with the default). Not run on the printer with 1.5 yet. — 2026-12-19
+- **A home of Z approaches the sheet at 8 mm/s, not 2 (configuration, no reflash).**
+  `homing_speed` of `[stepper_z]` in `coreone/config/machine.cfg` was the 2 mm/s of the
+  bring-up: a bed that stood 100 mm below the nozzle took 50 seconds to arrive, and from the
+  bottom over two minutes, which looked like a home that had stopped (Prusa's firmware asks
+  for 19 mm/s there, of the 12 mm/s that its Z may go). The first printer's owner said so on 2026-12-19. Measured
+  there with `PROBE PROBE_SPEED=`: the nozzle meets the sheet with 140 to 170 g over rest at
+  1.2 and 2 mm/s, about 355 g at 8 and at 10, and 400 to 600 g at 12, of a limit of 2000 g.
+  The second touch, which sets Z, stays at 1.2 mm/s: after three homes from 100, 60 and 10 mm
+  the sheet was within 0.005 mm of Z 0. A printer with its own `printer.cfg` changes the line
+  there. — 2026-12-19
 - **Precise homing: the calibration looks at five homes, not one (host-side, no reflash).** A
   coarse home lands a millimeter apart from one time to the next, a home is only made precise
   within `max_error` (1mm) of where the calibration expects the stops, and the calibration
