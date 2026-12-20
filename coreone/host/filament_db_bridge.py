@@ -42,7 +42,7 @@
 #   filament_db_bridge.py [--socket <Moonraker's socket>] [--url <Filament DB>]
 #
 # coreone/host/filament-db.sh install makes it a service.
-import argparse, asyncio, datetime, hashlib, json, logging, os, re, time
+import argparse, asyncio, datetime, hashlib, json, logging, os, random, re, time
 import urllib.error, urllib.parse, urllib.request
 
 AGENT = "filament_db"
@@ -177,13 +177,14 @@ def usage_of(start, end, items, diameter=FILAMENT_DIAMETER):
     return usage, skipped
 
 
-def record_body(rec):
-    """The POST of /api/print-history for a record that waits."""
+def record_body(rec, printer):
+    """The POST of /api/print-history for a record that waits (printer: the
+    id of this printer, see record_mark)."""
     tools = ", ".join(f"T{u['tool']} {u['grams']:g} g" for u in rec["usage"])
     body = {
         "jobLabel": (os.path.basename(rec.get("file") or "") or "print")[:200],
         "source": "other",
-        "notes": f"{record_mark(rec['job'])}: {tools}",
+        "notes": f"{record_mark(rec['job'], printer)}: {tools}",
         "usage": [{"filamentId": u["filamentId"], "spoolId": u["spoolId"],
                    "grams": u["grams"]} for u in rec["usage"]],
     }
@@ -193,8 +194,14 @@ def record_body(rec):
     return body
 
 
-def record_mark(job):
-    return f"Recorded by the printer (Moonraker job {job})"
+def record_mark(job, printer):
+    """What a record of this printer starts with: Moonraker's job ids are of
+    one printer, and printers can share a Filament DB."""
+    return f"Recorded by the printer {printer} (Moonraker job {job})"
+
+
+def new_printer_id():
+    return "%08x" % (random.SystemRandom().getrandbits(32),)
 # --- whether Moonraker writes every request to its log ----------------------
 
 def moonraker_logs_requests(proc="/proc"):
@@ -356,7 +363,10 @@ class Bridge:
         self.kept = 0.
         # The record of used filament (Moonraker's database, key "record")
         self.rec = {"on": False, "started": None, "pending": [], "last": None,
-                    "done": []}
+                    "done": [], "printer": new_printer_id()}
+        # (until what is kept of the record was read: nothing of it is
+        # changed, nor written over in Moonraker's database)
+        self.record_loaded = False
         self.recording = asyncio.Lock()
         self.turn = 0       # counts the switches: a read of before one is not used
         # (switch, connect and forget one at a time: each ends what it
@@ -449,6 +459,9 @@ class Bridge:
             p = params if isinstance(params, dict) else {}
             if not isinstance(p.get("on"), bool):
                 raise BridgeError('record takes {"on": true} or {"on": false}')
+            if not self.record_loaded:
+                raise BridgeError("the record of prints is not read from Moonraker "
+                                  "yet: try again in a moment")
             self.rec["on"] = p["on"]
             if not p["on"]:
                 self.rec["started"] = None
@@ -630,7 +643,8 @@ class Bridge:
                 or not params or not isinstance(params[0], dict):
             return
         action, job = params[0].get("action"), params[0].get("job")
-        if not isinstance(job, dict) or not isinstance(job.get("job_id"), str):
+        if not isinstance(job, dict) or not isinstance(job.get("job_id"), str) \
+                or not self.record_loaded:
             return
         try:
             if action == "added":
@@ -753,7 +767,7 @@ class Bridge:
                          + urllib.parse.quote(rec["usage"][0]["filamentId"]))
         if isinstance(rows, dict):
             rows = next((v for v in rows.values() if isinstance(v, list)), [])
-        mark = record_mark(rec["job"])
+        mark = record_mark(rec["job"], self.rec["printer"])
         return any(isinstance(r, dict) and str(r.get("notes") or "").startswith(mark)
                    for r in rows or [])
 
@@ -827,7 +841,7 @@ class Bridge:
                                          "its try", rec["job"])
                             break
                         await asyncio.to_thread(self._post, "/api/print-history",
-                                                record_body(rec))
+                                                record_body(rec, self.rec["printer"]))
                     result = "recorded"
                 except urllib.error.HTTPError as e:
                     if e.code == 409:
@@ -870,6 +884,8 @@ class Bridge:
 
     async def _keep_record(self):
         """Returns whether Moonraker kept it."""
+        if not self.record_loaded:
+            return False
         try:
             await self.mr.call("server.database.post_item", {
                 "namespace": NAMESPACE, "key": RECORD_KEY, "value": self.rec})
@@ -879,14 +895,26 @@ class Bridge:
             return False
 
     async def _load_record(self):
+        # (a connection lost meanwhile raises: it is read again after the
+        # next connect)
         try:
             r = await self.mr.call("server.database.get_item",
                                    {"namespace": NAMESPACE, "key": RECORD_KEY})
         except MoonrakerError:
-            return      # (none kept yet)
+            r = None    # (none kept yet)
         v = (r or {}).get("value")
-        if not isinstance(v, dict):
+        self.record_loaded = True
+        if not isinstance(v, dict) or not re.fullmatch(r"[0-9a-f]{8}",
+                                                       str(v.get("printer"))):
+            # (this printer's id is kept from now on)
+            if isinstance(v, dict):
+                self._take_record(v)
+            await self._keep_record()
             return
+        self.rec["printer"] = v["printer"]
+        self._take_record(v)
+
+    def _take_record(self, v):
         self.rec["on"] = v.get("on") is True
         for k in ("pending", "done"):
             if isinstance(v.get(k), list):
@@ -918,6 +946,7 @@ class Bridge:
             "url": "https://github.com/hyiger/coreone-indx-klipper"})
         if not self.cache_loaded:
             await self._load()
+        if not self.record_loaded:
             await self._load_record()
         logging.info("connected to Moonraker")
 

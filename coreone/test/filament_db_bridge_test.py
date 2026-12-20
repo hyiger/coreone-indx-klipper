@@ -138,11 +138,11 @@ class UsageTest(unittest.TestCase):
         rec = {"job": "00002A", "file": "gcodes/sub/Part one.gcode", "started": 1766145600,
                "usage": [{"tool": 0, "filamentId": "v1", "spoolId": "s1", "grams": 3.0},
                          {"tool": 2, "filamentId": "v1", "spoolId": "s2", "grams": 0.5}]}
-        body = fb.record_body(rec)
+        body = fb.record_body(rec, "0000abcd")
         self.assertEqual(body, {
             "jobLabel": "Part one.gcode", "source": "other",
             "startedAt": "2025-12-19T12:00:00+00:00",
-            "notes": "Recorded by the printer (Moonraker job 00002A): T0 3 g, T2 0.5 g",
+            "notes": "Recorded by the printer 0000abcd (Moonraker job 00002A): T0 3 g, T2 0.5 g",
             "usage": [{"filamentId": "v1", "spoolId": "s1", "grams": 3.0},
                       {"filamentId": "v1", "spoolId": "s2", "grams": 0.5}]})
         # Every usage names its spool: Filament DB makes none
@@ -219,6 +219,7 @@ class Moonraker:
         self.services, self.refuse = [], set()
         self.klipper = {}       # printer.objects.query: object -> its status
         self.refuse_keys = set()    # (namespace, key) that the database does not take
+        self.drop_at_get = set()    # (namespace, key): the connection goes, once
         self.slow = {}      # last word of a method (start, send_event): s before the answer
         self.on_service = None      # called with the verb of machine.services
         self.writer, self.pending, self.next_id = None, {}, 1000
@@ -249,6 +250,10 @@ class Moonraker:
                     out = {"result": {"connection_id": 1}}
                 elif m == "server.database.get_item":
                     k = (p["namespace"], p["key"])
+                    if k in self.drop_at_get:
+                        self.drop_at_get.discard(k)
+                        self.drop()
+                        return
                     out = ({"result": {"namespace": k[0], "key": k[1],
                                        "value": self.db[k]}} if k in self.db
                            else {"error": {"code": 404, "message": "Key not found"}})
@@ -497,7 +502,8 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
                                             "grams": 3.0}])
         self.assertEqual((posted["jobLabel"], posted["source"]), ("bracket.gcode", "other"))
         self.assertTrue(posted["notes"].startswith(
-            "Recorded by the printer (Moonraker job 00000A)"))
+            "Recorded by the printer %s (Moonraker job 00000A)"
+            % (self.bridge.rec["printer"],)))
         await until(lambda: (self.bridge.rec["last"] or {}).get("result") == "recorded",
                     "recorded")
         st = await self.ask("status")
@@ -617,6 +623,47 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         await until(lambda: not self.bridge.rec["pending"], "done")
         self.assertEqual(len(self.fdb.posted), 1)
 
+    async def test_another_printer_with_the_same_job(self):
+        await self.record_on()
+        # A record of another printer that shares this Filament DB, of a job
+        # with the same id
+        # with the same id (and one in the form without a printer, which is
+        # what two printers had in common before)
+        self.fdb.posted += [
+            {"_id": "ph0", "usage": [], "notes":
+             "Recorded by the printer ffffffff (Moonraker job 000015): T0 3 g"},
+            {"_id": "ph1", "usage": [], "notes":
+             "Recorded by the printer (Moonraker job 000015): T0 3 g"}]
+        self.klipper("k1", [0., 0., 0.], ["s1", None, None])
+        self.fdb.post_mode = "503"      # (a first try, so it is looked up)
+        await self.a_print("000015", [1000., 0., 0.])
+        await until(lambda: any(g == "POST /api/print-history" for g in self.fdb.gets),
+                    "the first try")
+        self.fdb.post_mode = "ok"
+        await until(lambda: not self.bridge.rec["pending"], "sent", timeout=8)
+        self.assertEqual(len(self.fdb.posted), 3, "taken for another printer's")
+        self.assertEqual(self.bridge.rec["last"]["result"], "recorded")
+
+    async def test_record_loaded_after_a_lost_connection(self):
+        printer = self.bridge.rec["printer"]
+        await until(lambda: ("filament_db", "record") in self.mr.db, "kept at the start")
+        self.assertEqual(self.mr.db[("filament_db", "record")]["printer"], printer,
+                         "this printer's id is kept")
+        self.mr.db[("filament_db", "record")] = {
+            "on": True, "started": None, "printer": "0000abcd", "last": None,
+            "pending": [{"job": "000016", "usage": [], "attempts": 0}], "done": []}
+        # Moonraker goes away while the record is read, at a start
+        self.mr.drop_at_get = {("filament_db", "record")}
+        self.mr.drop()
+        self.bridge.cache_loaded = self.bridge.record_loaded = False
+        await until(lambda: self.bridge.record_loaded, "read after the next connect",
+                    timeout=8)
+        self.assertEqual((self.bridge.rec["on"], self.bridge.rec["printer"],
+                          len(self.bridge.rec["pending"])), (True, "0000abcd", 1))
+        # Until then a change was refused, and nothing written over
+        self.assertEqual(self.mr.db[("filament_db", "record")]["pending"][0]["job"],
+                         "000016")
+
     async def test_start_read_while_a_record_is_sent(self):
         await self.record_on()
         self.klipper("k1", [5., 0., 0.], ["s1", None, None])
@@ -663,9 +710,9 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
             "on": True, "started": {"job": "00000F", "id": "k1"}, "pending": [],
             "last": None, "done": ["000001"]}
         self.mr.drop()
-        self.bridge.cache_loaded = False
+        self.bridge.cache_loaded = self.bridge.record_loaded = False
         await asyncio.wait_for(self.mr.connected.wait(), 5)
-        await until(lambda: self.bridge.cache_loaded and self.bridge.rec["on"], "loaded")
+        await until(lambda: self.bridge.record_loaded and self.bridge.rec["on"], "loaded")
         st = await self.ask("status")
         self.assertEqual((st["record"]["on"], st["record"]["printing"]), (True, True))
         self.assertEqual(self.bridge.rec["done"], ["000001"])

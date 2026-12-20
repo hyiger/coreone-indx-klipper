@@ -2019,7 +2019,10 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   did not answer at the end of the print, what Klipper counted waits, and its spools are worked out
   on the inventory read when it answers, not on a kept one; while the record of prints is switched
   off nothing that waits is sent; a try is sent only once Moonraker kept it); before sending one again the bridge looks whether Filament DB
-  has it already (the job's mark in `notes`), so a lost answer does not record it twice. Refused
+  has it already (the job's mark in `notes`, with an id of this printer that the bridge makes once
+  and keeps: printers can share a Filament DB), so a lost answer does not record it twice; what is
+  kept of the record is read again after a connection lost while it was read, and until it was read
+  nothing of it is changed or written over. Refused
   (400, 404) or half done (500) is dropped and said. `status` gives `record` (on, waiting, the last
   print and what became of it, per tool), and the agent event `recorded`. The inventory gets each
   filament's `density`. `filament_db_bridge_test.py`: the grams, the tools left out, the body, and
