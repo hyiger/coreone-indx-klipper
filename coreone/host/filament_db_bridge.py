@@ -193,6 +193,39 @@ def record_body(rec):
 
 def record_mark(job):
     return f"Recorded by the printer (Moonraker job {job})"
+# --- whether Moonraker writes every request to its log ----------------------
+
+def moonraker_logs_requests(proc="/proc"):
+    """True when Moonraker runs with -v (--verbose): it then writes every
+    request it gets, with its parameters, to moonraker.log, a connection
+    string too (it leaves out only its own passwords).  None when it is not
+    found.  It writes a request when it gets it, before this bridge sees it:
+    so a client has to know this before it sends one (status gives it)."""
+    try:
+        pids = [d for d in os.listdir(proc) if d.isdigit()]
+    except OSError:
+        return None
+    for pid in pids:
+        try:
+            with open(os.path.join(proc, pid, "cmdline"), "rb") as f:
+                argv = [a.decode("utf-8", "replace")
+                        for a in f.read().split(b"\0") if a]
+        except OSError:
+            continue
+        # python -m moonraker [its options], or .../moonraker.py [its options]
+        start = None
+        for i, a in enumerate(argv):
+            if (a == "moonraker" and i and argv[i - 1] == "-m") \
+                    or a.endswith("/moonraker.py") or a == "moonraker.py":
+                start = i + 1
+                break
+        if start is None:
+            continue
+        for a in argv[start:]:
+            if a == "--verbose" or re.match(r"^-[a-z]*v[a-z]*$", a):
+                return True
+        return False
+    return None
 
 
 # --- Moonraker, over its Unix socket ---------------------------------------
@@ -323,6 +356,7 @@ class Bridge:
         self.rec = {"on": False, "started": None, "pending": [], "last": None,
                     "done": []}
         self.recording = asyncio.Lock()
+        self.turn = 0       # counts the switches: a read of before one is not used
 
     # what clients ask
     def status(self):
@@ -343,6 +377,10 @@ class Bridge:
                        "pending": len(self.rec["pending"]),
                        "printing": self.rec["started"] is not None,
                        "last": self.rec["last"]},
+            # (then a connection string sent through Moonraker would be in
+            # its log: a client does not send one, filament-db.sh connect does
+            # it over SSH)
+            "moonraker_logs_requests": moonraker_logs_requests(),
         }
 
     def _has_connection(self):
@@ -376,13 +414,17 @@ class Bridge:
             await self._connect_to(p.get("connection_string"))
             return self.status()
         if method == "forget":
-            await self._switch(False)
+            # (the string first: whatever happens to the switch, it is gone)
             try:
                 os.remove(self.connection)
             except FileNotFoundError:
                 pass
             except OSError as e:
                 raise BridgeError(f"the connection string was not deleted: {e.strerror}")
+            try:
+                await self._switch(False)
+            except BridgeError as e:
+                raise BridgeError(f"the connection string is deleted, but {e}")
             return self.status()
         if method == "record":
             p = params if isinstance(params, dict) else {}
@@ -412,12 +454,21 @@ class Bridge:
 
     async def _switch(self, on):
         self._installed()
+        self.turn += 1
         if on:
             if not self._has_connection():
                 raise BridgeError("there is no connection string yet")
             with open(self.switch, "w"):
                 pass
-            await self._service("start")
+            try:
+                await self._service("start")
+            except BridgeError:
+                # (not on, then: else it would start at the next boot)
+                try:
+                    os.remove(self.switch)
+                except OSError:
+                    pass
+                raise
             if self.state == "off":
                 self.next_read = 0
                 await self._set_state("connecting")
@@ -444,6 +495,7 @@ class Bridge:
         with os.fdopen(fd, "w") as f:
             f.write(f"MONGODB_URI={text}\n")
         os.replace(new, self.connection)
+        self.turn += 1
         logging.info("Filament DB: a new connection string")
         if os.path.exists(self.switch):
             await self._service("restart")
@@ -463,6 +515,7 @@ class Bridge:
         await asyncio.shield(self.reading)
 
     async def _read(self):
+        turn = self.turn
         try:
             rows = await asyncio.to_thread(self._get, "/api/filaments")
             places = await asyncio.to_thread(self._get, "/api/locations")
@@ -479,11 +532,15 @@ class Bridge:
                 why = "Filament DB gave an answer that this bridge does not know"
             else:
                 why = "Filament DB does not answer (starting, or not running)"
+            if turn != self.turn or self.state == "off":
+                return      # (switched meanwhile: this read says nothing of now)
             self.failures += 1
             self.next_read = time.monotonic() + min(
                 RETRY[0] * 2 ** (self.failures - 1), RETRY[1])
             self.fresh, self.error = False, why
             await self._set_state("unreachable")
+            return
+        if turn != self.turn or self.state == "off":
             return
         self.failures, self.fresh, self.error = 0, True, None
         self.next_read = time.monotonic() + POLL
@@ -788,6 +845,7 @@ class Bridge:
                     continue
             on = os.path.exists(self.switch)
             if not on and self.state != "off":
+                self.turn += 1
                 self.fresh, self.error = False, None
                 await self._set_state("off")
             elif on and self.state == "off":

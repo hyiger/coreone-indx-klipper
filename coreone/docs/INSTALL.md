@@ -189,6 +189,17 @@ filaments. You can delete a record in Filament DB, which puts its grams back. We
 and then to correct it. If Filament DB does not answer at the end of a print, the record waits
 and goes when it answers.
 
+Who may switch it: whatever Moonraker lets control the printer, which by default is every
+device in your home network, may also switch Filament DB on and off, give it a connection string
+or delete that one, and switch the record of prints, through the bridge. That is the same trust as moving the printer. Dockside's
+page that only looks (`/dockside/look`) does none of it, but that is the page's own rule, not the
+printer's. The connection string is never given out again by the printer.
+
+If Moonraker runs with `-v` (it then writes every request into `moonraker.log`, the file people
+post when they ask for help), a connection string sent through it would be in that file.
+Dockside does not send one then, and says so: give it over SSH with
+`~/klipper/coreone/host/filament-db.sh connect`, which does not pass Moonraker.
+
 On a Raspberry Pi that was not made from the image, install it once, then restart Moonraker
 when the printer is idle:
 

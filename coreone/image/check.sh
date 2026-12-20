@@ -107,6 +107,7 @@ ok "Dockside comes up on a display of the Raspberry Pi, and may act on the print
 FDB_IMAGE="$(sed -n 's/^FILAMENT_DB_IMAGE="\(.*\)"$/\1/p' "$HERE/../host/filament-db.sh")"
 [ -n "$FDB_IMAGE" ] || fail "filament-db.sh names no version"
 chroot "$MOUNT_DIR" sh -c "command -v podman" > /dev/null || fail "podman is not in the image"
+chroot "$MOUNT_DIR" sh -c "command -v nft" > /dev/null || fail "nft is not in the image (Podman needs it for the port)"
 grep -qx "Image=$FDB_IMAGE" "$MOUNT_DIR/etc/containers/systemd/filament-db.container" \
   || fail "the service of Filament DB is not in the image, or for another version than $FDB_IMAGE"
 [ "$(stat -c '%u %a' "$MOUNT_DIR/etc/filament-db")" = "$(chroot "$MOUNT_DIR" id -u "$NEW") 700" ] \

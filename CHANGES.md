@@ -1996,7 +1996,11 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   v0.11.0 and Filament DB 1.86.0 on a test MongoDB with invented filaments: switched on through
   Moonraker, inventory, kept, Filament DB stopped, the bridge restarted while it was down, back,
   off, and the events a page connected to Moonraker gets. **Not on a Raspberry Pi yet.** Dockside
-  does not use it yet. — 2026-12-19
+  does not use it yet. `forget` deletes the string before it switches off, so a refused stop leaves
+  no string; a start that Moonraker refuses takes the switch back; a read that ends after a switch
+  is not used. `status` says `moonraker_logs_requests` (Moonraker runs with `-v` and would write a
+  connection string into its log; found in its command line), for a client to send none then.
+  — 2026-12-19
 - **The filament each print used, recorded in Filament DB (tooling, no reflash).**
   `filament_db_bridge.py` gets `record` (on, off; off at first, kept in Moonraker's database). With it
   on, the bridge notes at the start of a print (Moonraker's `notify_history_changed`, `added`) what
@@ -2019,7 +2023,8 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   yet.** — 2026-12-19
 - **Filament DB on the Raspberry Pi, off until its owner switches it on (tooling, no reflash).** New
   `coreone/host/filament-db.sh`: `sudo … install` puts Podman and a service for the published
-  container of [Filament DB](https://github.com/hyiger/filament-db) (pinned, `1.86.0`) on the
+  container of [Filament DB](https://github.com/hyiger/filament-db) (pinned, `1.86.0` by its digest;
+  no capabilities, no new privileges) on the
   Raspberry Pi; it answers on `127.0.0.1:3456` only and connects to the owner's own MongoDB (Atlas).
   As the user of Klipper, without sudo: `connect` takes the connection string (typed and not shown,
   or from its input; never on a command line, never printed) into `/etc/filament-db/connection.env`,
