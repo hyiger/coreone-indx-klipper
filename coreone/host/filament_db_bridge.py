@@ -558,42 +558,42 @@ class Bridge:
         return {"id": tc.get("extruded_id"), "extruded": tc.get("extruded"),
                 "slots": slots, "diameter": diameter}
 
+    # (Klipper is read at once at the start and the end of a print, not after
+    # a record that is being sent: the tools go on feeding meanwhile)
     async def _print_started(self, job):
         if not self.rec["on"]:
             return
-        async with self.recording:
-            k = await self._klipper()
-            if k["id"] is None or not isinstance(k["extruded"], list):
-                self._last(job, "nothing", "this Klipper does not count the "
-                           "filament per tool (printer.indx_toolchanger.extruded)")
-                await self._keep_record()
-                return
-            self.rec["started"] = dict(k, job=job["job_id"],
-                                       file=job.get("filename"),
-                                       started=_num(job.get("start_time")))
+        k = await self._klipper()
+        if k["id"] is None or not isinstance(k["extruded"], list):
+            self._last(job, "nothing", "this Klipper does not count the "
+                       "filament per tool (printer.indx_toolchanger.extruded)")
             await self._keep_record()
-            logging.info("print %s started: counting its filament", job["job_id"])
+            return
+        self.rec["started"] = dict(k, job=job["job_id"], file=job.get("filename"),
+                                   started=_num(job.get("start_time")))
+        await self._keep_record()
+        logging.info("print %s started: counting its filament", job["job_id"])
 
     async def _print_finished(self, job):
+        start, self.rec["started"] = self.rec["started"], None
+        if not self.rec["on"]:
+            await self._keep_record()
+            return
+        if start is None or start.get("job") != job["job_id"]:
+            self._last(job, "nothing", "the bridge did not see this print start")
+            await self._keep_record()
+            await self._event("recorded", self.rec["last"])
+            return
+        try:
+            end = await self._klipper()
+        except (MoonrakerError, ConnectionError, asyncio.TimeoutError):
+            self._last(job, "nothing", "Klipper did not say what the tools fed")
+            await self._keep_record()
+            await self._event("recorded", self.rec["last"])
+            return
+        if self.state != "off":
+            await self.read()
         async with self.recording:
-            start, self.rec["started"] = self.rec["started"], None
-            if not self.rec["on"]:
-                await self._keep_record()
-                return
-            if start is None or start.get("job") != job["job_id"]:
-                self._last(job, "nothing", "the bridge did not see this print start")
-                await self._keep_record()
-                await self._event("recorded", self.rec["last"])
-                return
-            try:
-                end = await self._klipper()
-            except (MoonrakerError, ConnectionError, asyncio.TimeoutError):
-                self._last(job, "nothing", "Klipper did not say what the tools fed")
-                await self._keep_record()
-                await self._event("recorded", self.rec["last"])
-                return
-            if self.state != "off":
-                await self.read()
             usage, skipped = usage_of(start, end, self.items, start.get("diameter")
                                       or FILAMENT_DIAMETER)
             if not usage:
@@ -674,16 +674,22 @@ class Bridge:
                     self._last(rec, "nothing", "; ".join(rec["skipped"]),
                                skipped=rec["skipped"])
                     continue
+                there = False
+                if rec["attempts"]:
+                    # (only a failed lookup: nothing was written, so it waits)
+                    try:
+                        there = await asyncio.to_thread(self._already_there, rec)
+                    except (OSError, ValueError) as e:
+                        logging.info("print %s waits: Filament DB's print history "
+                                     "was not read (%s)", rec["job"], type(e).__name__)
+                        break
                 try:
-                    if rec["attempts"] and await asyncio.to_thread(
-                            self._already_there, rec):
-                        result = "recorded"
-                    else:
+                    if not there:
                         rec["attempts"] += 1
                         await self._keep_record()
                         await asyncio.to_thread(self._post, "/api/print-history",
                                                 record_body(rec))
-                        result = "recorded"
+                    result = "recorded"
                 except urllib.error.HTTPError as e:
                     if e.code == 409:
                         continue        # (a change at the same time: again later)

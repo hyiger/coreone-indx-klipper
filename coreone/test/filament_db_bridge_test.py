@@ -133,7 +133,7 @@ class FilamentDB:
     the database, or nothing at all (mode)."""
     def __init__(self):
         self.mode, self.rows, self.gets = "ok", list(ROWS), []
-        self.posted, self.post_mode = [], "ok"
+        self.posted, self.post_mode, self.history_mode = [], "ok", "ok"
         fdb = self
         class H(http.server.BaseHTTPRequestHandler):
             def log_message(self, *a): pass
@@ -146,7 +146,8 @@ class FilamentDB:
                 elif self.path == "/api/locations":
                     body, code = json.dumps(PLACES).encode(), 200
                 elif self.path.startswith("/api/print-history?"):
-                    body, code = json.dumps(fdb.posted).encode(), 200
+                    body, code = ((json.dumps(fdb.posted).encode(), 200)
+                                  if fdb.history_mode == "ok" else (b"{}", 500))
                 else:
                     body, code = b"", 404
                 self.send_response(code)
@@ -482,12 +483,28 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
                     not self.bridge.recording.locked(), "after the first try")
         self.assertEqual(self.bridge.rec["pending"][0]["attempts"], 1)
         self.assertEqual(self.bridge.rec["last"]["result"], "waiting")
+        # A lookup in the print history that fails keeps it waiting
+        self.fdb.post_mode, self.fdb.history_mode = "ok", "error"
+        await until(lambda: sum(g.startswith("/api/print-history?") for g in self.fdb.gets) >= 2,
+                    "looked up twice", timeout=8)
+        self.assertEqual(len(self.bridge.rec["pending"]), 1)
+        self.assertEqual(self.bridge.rec["last"]["result"], "waiting")
         # The next try finds it there and does not send it again
-        self.fdb.post_mode = "ok"
+        self.fdb.history_mode = "ok"
         await until(lambda: not self.bridge.rec["pending"], "sent", timeout=8)
         self.assertEqual(len(self.fdb.posted), 1)
         self.assertEqual(self.bridge.rec["last"]["result"], "recorded")
         self.assertEqual(self.bridge.rec["done"], ["00000B"])
+
+    async def test_start_read_while_a_record_is_sent(self):
+        await self.record_on()
+        self.klipper("k1", [5., 0., 0.], ["s1", None, None])
+        async with self.bridge.recording:   # (as while a record goes out)
+            await self.mr.notify("notify_history_changed", {"action": "added", "job": {
+                "job_id": "000010", "filename": "x.gcode", "start_time": 1.}})
+            await until(lambda: (self.bridge.rec["started"] or {}).get("job") == "000010",
+                        "read at the start, not after the record")
+            self.assertEqual(self.bridge.rec["started"]["extruded"], [5., 0., 0.])
 
     async def test_record_refused_and_off(self):
         await self.record_on()
