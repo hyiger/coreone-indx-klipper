@@ -2334,6 +2334,14 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   The second touch, which sets Z, stays at 1.2 mm/s: after three homes from 100, 60 and 10 mm
   the sheet was within 0.005 mm of Z 0. A printer with its own `printer.cfg` changes the line
   there. — 2026-12-19
+- **INDX.md says what has run on the first printer since 2026-12-13 (documentation).**
+  `coreone/docs/INDX.md`: the header and the table "What works" as of 2026-12-19, with rows for
+  the self-test, the parts that not every printer has and the guided setup and calibration; the
+  self-test, the heater test (its first numbers: 280 °C in 12.7 s at 1.90 A, the bed at 57 °C),
+  the search for the parts and the prompts on the printer's screen as they ran on 2026-12-18,
+  in place of "simulated only" and "not seen on a panel yet"; a third list in "Not yet verified
+  on hardware" for 2026-12-18 and 19; how often a home has to be made again, with `max_error`
+  1.5. — 2026-12-19
 - **Precise homing: the calibration looks at five homes, not one (host-side, no reflash).** A
   coarse home lands a millimeter apart from one time to the next, a home is only made precise
   within `max_error` (1mm) of where the calibration expects the stops, and the calibration
