@@ -126,8 +126,9 @@ ok "off keeps the string, forget deletes it, on without one asks for connect"
 kill "$STUB_PID"; wait "$STUB_PID" 2> /dev/null || true; STUB_PID=""
 IN="$TMP/in.txt" FDB connect
 ! FDB on || fail "on said it was on without Moonraker"
-says "Moonraker did not start the service" "on without Moonraker"
-ok "on says so when Moonraker does not start the service"
+says "Moonraker did not start the service, and it stays off" "on without Moonraker"
+[ ! -e "$TMP/etc/on" ] || fail "on left the switch on although the service did not start"
+ok "on says so when Moonraker does not start the service, and stays off"
 
 # The service that install writes (the function alone, out of the script)
 sed -n '/^quadlet() {$/,/^}$/p' "$SCRIPT" > "$TMP/quadlet.sh"
@@ -138,7 +139,9 @@ ETC=/etc/filament-db CONNECTION=/etc/filament-db/connection.env SWITCH=/etc/fila
 # shellcheck disable=SC1091
 . "$TMP/quadlet.sh"
 quadlet > "$TMP/service.container"
-for LINE in "Image=ghcr.io/hyiger/filament-db:1.86.0" "PublishPort=127.0.0.1:3456:3000" \
+grep -qE "^Image=ghcr.io/hyiger/filament-db:1\.86\.0@sha256:[0-9a-f]{64}$" "$TMP/service.container" \
+  || { cat "$TMP/service.container"; fail "the service has no Image= of the version and its digest"; }
+for LINE in "DropCapability=all" "NoNewPrivileges=true" "PublishPort=127.0.0.1:3456:3000" \
     "EnvironmentFile=/etc/filament-db/connection.env" \
     "ConditionPathExists=/etc/filament-db/on" "ConditionPathExists=/etc/filament-db/connection.env" \
     "SuccessExitStatus=143" "WantedBy=multi-user.target"; do
@@ -146,5 +149,5 @@ for LINE in "Image=ghcr.io/hyiger/filament-db:1.86.0" "PublishPort=127.0.0.1:345
 done
 ! grep -E "^PublishPort=" "$TMP/service.container" | grep -qv "^PublishPort=127.0.0.1:" \
   || fail "the service answers on more than this machine"
-ok "the service: the pinned version, on this machine only, starts only when switched on"
+ok "the service: the pinned version by digest, no capabilities, on this machine only, starts only when switched on"
 echo "PASSED"
