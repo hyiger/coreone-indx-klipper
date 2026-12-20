@@ -1998,7 +1998,7 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   off, and the events a page connected to Moonraker gets. **Not on a Raspberry Pi yet.** Dockside
   does not use it yet. `forget` deletes the string before it switches off, so a refused stop leaves
   no string; a start that Moonraker refuses takes the switch back; a read that ends after a switch
-  is not used. `status` says `moonraker_logs_requests` (Moonraker runs with `-v` and would write a
+  is not used, nor a start of the service that a later switch overtook. `status` says `moonraker_logs_requests` (Moonraker runs with `-v` and would write a
   connection string into its log; found in its command line), for a client to send none then.
   — 2026-12-19
 - **The filament each print used, recorded in Filament DB (tooling, no reflash).**

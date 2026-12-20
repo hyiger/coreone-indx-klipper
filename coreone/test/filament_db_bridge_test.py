@@ -218,11 +218,17 @@ class Moonraker:
         self.path, self.db, self.events, self.identified = path, {}, [], []
         self.services, self.refuse = [], set()
         self.klipper = {}       # printer.objects.query: object -> its status
+        self.slow = {}      # verb of machine.services: s before the answer
         self.writer, self.pending, self.next_id = None, {}, 1000
         self.connected = asyncio.Event()
 
     async def start(self):
         self.server = await asyncio.start_unix_server(self._client, self.path)
+
+    async def _later(self, writer, out, delay):
+        await asyncio.sleep(delay)
+        writer.write(json.dumps(out).encode() + b"\x03")
+        await writer.drain()
 
     async def _client(self, reader, writer):
         self.writer = writer
@@ -252,6 +258,10 @@ class Moonraker:
                     self.services.append((verb, p.get("service")))
                     out = ({"error": {"code": 400, "message": "not allowed"}}
                            if verb in self.refuse else {"result": "ok"})
+                    if verb in self.slow:
+                        out.update(jsonrpc="2.0", id=msg["id"])
+                        asyncio.ensure_future(self._later(writer, out, self.slow[verb]))
+                        continue
                 elif m == "printer.objects.query":
                     out = {"result": {"eventtime": 1., "status": {
                         k: v for k, v in self.klipper.items() if k in p["objects"]}}}
@@ -630,6 +640,27 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         r = await self.mr.call_agent("forget")
         self.assertIn("the connection string is deleted, but", r["error"]["message"])
         self.assertFalse(os.path.exists(conn))
+
+    async def test_off_while_it_starts(self):
+        await self.ask("connect", {"connection_string": "mongodb://example/db"})
+        self.mr.slow = {"start": 0.6}
+        on = asyncio.ensure_future(self.mr.call_agent("switch", {"on": True}))
+        await until(lambda: ("start", "filament-db") in self.mr.services, "the start")
+        await self.ask("switch", {"on": False})
+        await on
+        st = await self.ask("status")
+        self.assertEqual((st["state"], st["enabled"]), ("off", False))
+        self.assertFalse(os.path.exists(self.switch))
+        # (and a start that fails after a later on leaves that one on)
+        self.mr.slow, self.mr.refuse = {"start": 0.6}, {"start"}
+        first = asyncio.ensure_future(self.mr.call_agent("switch", {"on": True}))
+        await until(lambda: self.mr.services.count(("start", "filament-db")) == 2,
+                    "the second start")
+        self.mr.slow, self.mr.refuse = {}, set()
+        await self.ask("switch", {"on": True})
+        await first
+        self.assertTrue(os.path.exists(self.switch))
+        self.assertTrue((await self.ask("status"))["enabled"])
 
     async def test_a_read_after_off_says_nothing(self):
         self.fdb.delay = 0.6
