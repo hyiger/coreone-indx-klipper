@@ -931,6 +931,28 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
                         "sent to the database connected after its checks: %r"
                         % (self.fdb.gets,))
 
+    async def test_a_print_that_ends_before_its_start_was_read(self):
+        await self.record_on()
+        self.klipper("k1", [0., 0., 0.], ["s1", None, None])
+        job = {"job_id": "000023", "filename": "parts/clip.gcode",
+               "start_time": 1766145600.0, "status": "in_progress"}
+        # Klipper is slow to answer at the start, and the print is short
+        self.mr.slow = {"query": 0.5}
+        await self.mr.notify("notify_history_changed", {"action": "added", "job": job})
+        await asyncio.sleep(0.05)
+        self.mr.klipper = json.loads(json.dumps(self.mr.klipper))
+        self.mr.klipper["indx_toolchanger"]["extruded"] = [1000., 0., 0.]
+        await self.mr.notify("notify_history_changed", {
+            "action": "finished", "job": dict(job, status="completed")})
+        await until(lambda: (self.bridge.rec["last"] or {}).get("job") == "000023"
+                    and not getattr(self.bridge, "lifecycle", asyncio.Lock()).locked(),
+                    "both handled", timeout=5)
+        await asyncio.sleep(0.6)        # (and a start that came late, if any)
+        self.mr.slow = {}
+        self.assertIsNone(self.bridge.rec["started"], "it reads as still printing")
+        await until(lambda: (self.bridge.rec["last"] or {}).get("result") == "recorded",
+                    "recorded", timeout=5)
+
     async def test_start_read_while_a_record_is_sent(self):
         await self.record_on()
         self.klipper("k1", [5., 0., 0.], ["s1", None, None])

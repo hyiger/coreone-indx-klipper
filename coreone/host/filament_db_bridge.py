@@ -415,6 +415,9 @@ class Bridge:
         # changed, nor written over in Moonraker's database)
         self.record_loaded = False
         self.recording = asyncio.Lock()
+        # (the notifications of prints, one at a time and in the order they
+        # came: a short print does not end before its start was read)
+        self.lifecycle = asyncio.Lock()
         self.turn = 0       # counts the switches: a read of before one is not used
         # (switch, connect and forget one at a time: each ends what it
         # started, the service included, before the next one begins)
@@ -739,13 +742,16 @@ class Bridge:
         if not isinstance(job, dict) or not isinstance(job.get("job_id"), str) \
                 or not self.record_loaded:
             return
-        try:
-            if action == "added":
-                await self._print_started(job)
-            elif action == "finished":
-                await self._print_finished(job)
-        except Exception:
-            logging.exception("the record of used filament, at %s", action)
+        # (each notification is a task of its own, started in the order they
+        # came; the lock lets them in in that order)
+        async with self.lifecycle:
+            try:
+                if action == "added":
+                    await self._print_started(job)
+                elif action == "finished":
+                    await self._print_finished(job)
+            except Exception:
+                logging.exception("the record of used filament, at %s", action)
 
     async def _klipper(self):
         """What Klipper counted per tool, and the spools of the tools."""
