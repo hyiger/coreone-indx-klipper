@@ -309,11 +309,18 @@ class IndxToolchanger:
     def note_e_move(self, delta_e, own=False):
         if self.auto_retract is not None and delta_e:
             self.auto_retract.note_move(delta_e, own)
-        if not own and self.tool is not None and delta_e:
+        if not own:
             # What g-code moves and the purges of the nozzle cleaner (its
-            # moves do not pass this transform) fed.  Retractions count
-            # too: what is pulled back and pushed forth again comes to
-            # nothing.  The motor moves of the lock (own) are left out.
+            # moves do not pass this transform) fed.  The motor moves of
+            # the lock (own) are left out.
+            self.count_fed(delta_e)
+    # Filament that went through the tool in the head: g-code's, and the
+    # moves of the motor alone that feed or pull back filament (the rams
+    # of [indx_auto_retract] and what pushes it forth again).  Retractions
+    # count too: what is pulled back and pushed forth again comes to
+    # nothing.
+    def count_fed(self, delta_e):
+        if self.tool is not None and delta_e:
             self.extruded[self.tool] += delta_e
     def move(self, newpos, speed):
         delta_e = newpos[3] - self.toolhead.get_position()[3]

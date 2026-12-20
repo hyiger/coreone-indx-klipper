@@ -41,6 +41,8 @@ class FakeChanger:
         self.moved.append(dist)
     def note_extruded(self, dist):
         pass
+    def count_fed(self, dist):
+        self.fed = getattr(self, 'fed', 0.) + dist
 
 class FakeCleaner:
     def __init__(self, inside):

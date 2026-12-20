@@ -8,7 +8,7 @@ import os, sys
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
 sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
-from extras import indx_toolchanger
+from extras import indx_toolchanger, indx_auto_retract
 
 def check(cond, what):
     if not cond:
@@ -93,6 +93,26 @@ def main():
     changer.note_e_move(2., own=True)
     check(abs(changer.extruded[2] - 14.5) < 1e-9,
           "the moves of the lock are not: %r" % (changer.extruded,))
+    # The moves of the motor alone of [indx_auto_retract]: the ram (out
+    # and back: nothing), and what pushes the 8mm forth again
+    ar = object.__new__(indx_auto_retract.IndxAutoRetract)
+    ar.changer = changer
+    motor = []
+    changer._enable_lock_motor = lambda: None
+    changer._lock_move = lambda dist, speed: motor.append(dist)
+    changer.note_extruded = lambda dist: None
+    class Extruder:
+        max_e_velocity = 100.
+    changer.extruder = Extruder()
+    for step, speed in indx_auto_retract.RETRACT_SEQUENCE:
+        ar._move(step, speed)
+    check(abs(changer.extruded[2] - 14.5) < 1e-9 and len(motor) == 4,
+          "a ram feeds nothing in all: %r" % (changer.extruded,))
+    ar._move(indx_auto_retract.FULL_RETRACT, indx_auto_retract.DERETRACT_SPEED)
+    move_e(changer, changer.toolhead.get_position()[3] + 1.)
+    check(abs(changer.extruded[2] - 23.5) < 1e-9,
+          "after a ram, 8mm forth again and 1mm of g-code: 9mm: %r"
+          % (changer.extruded,))
     # What the printer reports
     changer.verified = True
     changer.unknown_nozzle = changer.head_open = changer.busy = False
@@ -105,7 +125,7 @@ def main():
     changer.last_change = {}
     changer.extruded[0] = 1234.5678
     status = changer.get_status(0.)
-    check(status['extruded'] == [1234.6, 35., 14.5]
+    check(status['extruded'] == [1234.6, 35., 23.5]
           and status['extruded_id'] == "0badcafe",
           "reported per tool, to 0.1mm: %r" % (status['extruded'],))
     print("PASS extruded count")

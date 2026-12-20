@@ -2030,8 +2030,9 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   of Klipper so that a count that started over is not read as one that went on. What a print used is
   the difference between its start and its end, whatever the tool mapping, a spool join, the purges
   and a cancel did. The purges of the nozzle cleaner (`G750 E`, the pressure advance calibration),
-  whose moves do not pass the tool changer, count too; a move that is refused and the motor moves
-  of the nozzle lock do not. `extruded_count_test.py` (new). For the record of used filament in
+  whose moves do not pass the tool changer, count too, and so do the moves of the motor alone of
+  `[indx_auto_retract]` (a ram, and what pushes the filament forth again: new `count_fed` of the tool
+  changer); a move that is refused and the motor moves of the nozzle lock do not. `extruded_count_test.py` (new). For the record of used filament in
   Filament DB. — 2026-12-19
 - **Three small things of the filament handling (host and macros, no reflash).**
   **A print that starts later keeps its tools:** `PRINT_AFTER` notes the tool mapping and the spool
