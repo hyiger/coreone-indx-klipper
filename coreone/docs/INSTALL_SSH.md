@@ -62,6 +62,11 @@ and then the firmware file of that release with the USB stick. The script update
 Dockside, restarts the display if there is one, and ends with the check above. It stops, and
 changes nothing, while a print runs.
 
+The script that runs is the one on the Raspberry Pi. Once it has fetched the new version, it
+hands over to that version's script, which knows what the new version needs. A script from
+before 2026-12-20 can not do that: it updates Klipper only and ends without the check. Then type
+the same command once more.
+
 ## The display
 
 The image shows Dockside on a display that is connected to the Raspberry Pi (step 4 of the guide).

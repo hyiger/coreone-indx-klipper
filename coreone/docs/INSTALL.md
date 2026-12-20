@@ -321,6 +321,10 @@ Raspberry Pi, and the firmware on the printer. Do it when nothing is printing.
    It updates Klipper and Dockside together, and asks for nothing on a Raspberry Pi that was made
    from the card of a release. It ends with a check: until you have done step 3, the check says
    that the printer's firmware is another version. That is expected.
+
+   If it ends with "Done" and **no check after it**, the installer on your Raspberry Pi was an
+   older one, which updates Klipper only. Type the same command once more: the new installer is
+   there now, and it updates Dockside and checks.
 3. Flash the new `.bbf` with the USB stick, as in step 3.
 4. If Mainsail then says that Klipper is not ready, press **FIRMWARE RESTART**.
 
