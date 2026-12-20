@@ -62,6 +62,8 @@ RECORD_KEY = "record"
 RECORD_MIN_MM = 0.5     # less than this through a tool: it was not used
 RECORD_WAIT = 7 * 86400  # s that a record waits for Filament DB at most
 RECORD_DONE = 50        # the jobs that are remembered as recorded
+# Answers of Filament DB to a record that say "not now": it waits
+RECORD_LATER = (408, 409, 425, 429, 502, 503, 504)
 FILAMENT_DIAMETER = 1.75  # mm, if Klipper does not say
 
 
@@ -651,9 +653,24 @@ class Bridge:
         if self.state != "off":
             await self.read()
         async with self.recording:
-            usage, skipped = usage_of(start, end, self.items, start.get("diameter")
-                                      or FILAMENT_DIAMETER)
-            if not usage:
+            if not self.fresh:
+                # (Filament DB does not answer, or what is kept is of before:
+                # the spools and their filaments are worked out when it answers,
+                # from what Klipper counted)
+                rec = {"job": job["job_id"], "file": start.get("file"),
+                       "started": start.get("started"), "usage": [], "skipped": [],
+                       "counted": {"start": start, "end": end}, "attempts": 0,
+                       "status": job.get("status"), "queued": time.time()}
+                self.rec["pending"] = [p for p in self.rec["pending"]
+                                       if p.get("job") != rec["job"]] + [rec]
+                self._last(job, "waiting", "waits for Filament DB")
+                usage = skipped = None
+            else:
+                usage, skipped = usage_of(start, end, self.items, start.get("diameter")
+                                          or FILAMENT_DIAMETER)
+            if usage is None:
+                pass
+            elif not usage:
                 self._last(job, "nothing", "no tool fed filament of a known spool"
                            if not skipped else "; ".join(skipped), skipped=skipped)
             else:
@@ -717,6 +734,22 @@ class Bridge:
                     self._last(rec, "dropped", "Filament DB did not answer for a week: "
                                "not recorded", usage=rec["usage"])
                     continue
+                counted = rec.get("counted")
+                if counted:
+                    # (counted while Filament DB did not answer: on its spools now)
+                    if not self.fresh:
+                        break
+                    start = counted.get("start") or {}
+                    rec["usage"], rec["skipped"] = usage_of(
+                        start, counted.get("end") or {}, self.items,
+                        start.get("diameter") or FILAMENT_DIAMETER)
+                    del rec["counted"]
+                    if not rec["usage"]:
+                        self._drop(rec)
+                        self._last(rec, "nothing", "; ".join(rec["skipped"]) or
+                                   "no tool fed filament of a known spool",
+                                   skipped=rec["skipped"])
+                        continue
                 # (a spool may have been deleted or retired since)
                 usage, gone = [], []
                 ids = {sp.get("id") for x in self.items for sp in x.get("spools") or []}
@@ -750,6 +783,12 @@ class Bridge:
                 except urllib.error.HTTPError as e:
                     if e.code == 409:
                         continue        # (a change at the same time: again later)
+                    if e.code in RECORD_LATER:
+                        # (nothing was written: it waits, and the next try looks
+                        # in the print history first)
+                        logging.info("print %s waits: Filament DB answered %d",
+                                     rec["job"], e.code)
+                        break
                     self._drop(rec)
                     if e.code == 500:
                         msg = ("Filament DB could not record it, and maybe not undo "

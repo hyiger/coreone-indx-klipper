@@ -2012,12 +2012,15 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   no spool of Filament DB, its spool changed during the print, the spool is not in the inventory
   (deleted or retired) or has no density; nothing at all when Klipper started again in between
   (`extruded_id`). A record that Filament DB does not take yet waits in Moonraker's database and
-  goes when it answers, for a week; before sending one again the bridge looks whether Filament DB
+  goes when it answers, for a week (also after 408, 409, 425, 429, 502, 503 or 504; when Filament DB
+  did not answer at the end of the print, what Klipper counted waits, and its spools are worked out
+  on the inventory read when it answers, not on a kept one); before sending one again the bridge looks whether Filament DB
   has it already (the job's mark in `notes`), so a lost answer does not record it twice. Refused
   (400, 404) or half done (500) is dropped and said. `status` gives `record` (on, waiting, the last
   print and what became of it, per tool), and the agent event `recorded`. The inventory gets each
   filament's `density`. `filament_db_bridge_test.py`: the grams, the tools left out, the body, and
-  through the stand-ins a print recorded, a lost answer sent once, refused, Klipper started again,
+  through the stand-ins a print recorded, a lost answer sent once, a print that waits for the spools
+  and one after a 503, refused, Klipper started again,
   off, kept across a restart. Moonraker v0.11.0 gives an agent on its socket its notifications
   (tried in the Debian 13 container). Needs `extruded` of `[indx_toolchanger]`. **Not on a printer
   yet.** — 2026-12-19

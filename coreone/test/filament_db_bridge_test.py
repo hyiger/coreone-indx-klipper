@@ -524,6 +524,46 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.bridge.rec["last"]["result"], "recorded")
         self.assertEqual(self.bridge.rec["done"], ["00000B"])
 
+    async def test_record_waits_for_the_spools(self):
+        await self.record_on()
+        self.klipper("k1", [0., 0., 0.], ["s1", "s9", None])
+        # Filament DB does not answer when the print ends: what Klipper counted
+        # waits, and no spool is taken as deleted
+        self.fdb.mode = "error"
+        self.bridge.items = []      # (and nothing kept from before)
+        await self.a_print("000011", [1000., 400., 0.])
+        await until(lambda: (self.bridge.rec["last"] or {}).get("job") == "000011",
+                    "the end of the print")
+        self.assertEqual(self.bridge.rec["last"]["result"], "waiting")
+        self.assertEqual(len(self.bridge.rec["pending"]), 1)
+        self.assertIn("counted", self.bridge.rec["pending"][0])
+        self.assertEqual(self.fdb.posted, [])
+        # It answers again: on its spools of now
+        self.fdb.mode = "ok"
+        await until(lambda: self.fdb.posted, "the record in Filament DB", timeout=8)
+        self.assertEqual(self.fdb.posted[0]["usage"], [{"filamentId": "v1",
+                                                        "spoolId": "s1", "grams": 3.0}])
+        await until(lambda: (self.bridge.rec["last"] or {}).get("result") == "recorded",
+                    "recorded")
+        self.assertEqual(self.bridge.rec["last"]["skipped"],
+                         ["T1: its spool is not in Filament DB (deleted or retired)"])
+        self.assertEqual(self.bridge.rec["pending"], [])
+
+    async def test_record_waits_after_a_503(self):
+        await self.record_on()
+        self.klipper("k1", [0., 0., 0.], ["s1", None, None])
+        self.fdb.post_mode = "503"
+        await self.a_print("000012", [1000., 0., 0.])
+        await until(lambda: any(g == "POST /api/print-history" for g in self.fdb.gets),
+                    "the first try")
+        await until(lambda: not self.bridge.recording.locked(), "after the first try")
+        self.assertEqual(len(self.bridge.rec["pending"]), 1)
+        self.assertEqual(self.bridge.rec["last"]["result"], "waiting")
+        self.fdb.post_mode = "ok"
+        await until(lambda: not self.bridge.rec["pending"], "sent", timeout=8)
+        self.assertEqual(len(self.fdb.posted), 1)
+        self.assertEqual(self.bridge.rec["last"]["result"], "recorded")
+
     async def test_start_read_while_a_record_is_sent(self):
         await self.record_on()
         self.klipper("k1", [5., 0., 0.], ["s1", None, None])
