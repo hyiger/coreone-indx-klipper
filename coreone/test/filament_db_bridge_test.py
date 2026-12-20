@@ -15,7 +15,8 @@ import filament_db_bridge as fb
 
 TEMPLATE = {"_id": "t1", "name": "Examplevendor PLA", "vendor": "Examplevendor",
             "type": "PLA", "color": None, "parentId": None, "spoolWeight": 210,
-            "netFilamentWeight": 1000, "hasVariants": True, "spools": []}
+            "netFilamentWeight": 1000, "density": 1.24, "hasVariants": True,
+            "spools": []}
 VARIANT = {"_id": "v1", "name": "Examplevendor PLA Ocean Blue", "vendor": None,
            "type": None, "color": "#1f5fa8", "parentId": "t1",
            "spoolWeight": None, "netFilamentWeight": None, "hasVariants": False,
@@ -49,7 +50,7 @@ class InventoryTest(unittest.TestCase):
         # (what the variant leaves empty is the template's)
         self.assertEqual((pla["vendor"], pla["type"], pla["spool_weight_g"],
                           pla["net_weight_g"]), ("Examplevendor", "PLA", 210, 1000))
-        self.assertEqual(pla["parent_id"], "t1")
+        self.assertEqual((pla["parent_id"], pla["density"]), ("t1", 1.24))
         self.assertEqual([s["id"] for s in pla["spools"]], ["s1", "s2"])
         s1, s2 = pla["spools"]
         self.assertEqual((s1["weight_g"], s1["left_g"], s1["location"], s1["label"],
@@ -69,6 +70,62 @@ class InventoryTest(unittest.TestCase):
         self.assertEqual((items[0]["name"], items[0]["vendor"]), ("", ""))
 
 
+# --- what a print used -----------------------------------------------------
+
+def reading(kid, extruded, spools):
+    return {"id": kid, "extruded": extruded,
+            "slots": [{"spool_id": s, "filament_id": None} for s in spools]}
+
+
+class UsageTest(unittest.TestCase):
+    def setUp(self):
+        self.items, _ = fb.make_inventory(ROWS, PLACES)
+
+    def test_usage(self):
+        start = reading("k1", [100., 0., 50., 7.], ["s1", "s4", "s2", None])
+        end = reading("k1", [1100., 0.3, 350., 9000.], ["s1", "s4", "s9", None])
+        usage, skipped = fb.usage_of(start, end, self.items)
+        # 1000 mm of 1.75 mm at 1.24 g/cm3 (the template's): 2.98 g
+        self.assertEqual(usage, [{"tool": 0, "filamentId": "v1", "spoolId": "s1",
+                                  "grams": 3.0, "mm": 1000.0,
+                                  "label": "Examplevendor PLA Ocean Blue Roll 1"}])
+        # T1 fed nothing to speak of; T2's spool changed; T3 has none
+        self.assertEqual(skipped, ["T2: its spool changed during the print",
+                                   "T3: no spool of Filament DB"])
+
+    def test_left_out(self):
+        start = reading("k1", [0., 0.], ["s4", "s3"])
+        end = reading("k1", [500., 500.], ["s4", "s3"])
+        usage, skipped = fb.usage_of(start, end, self.items)
+        self.assertEqual(usage, [])
+        # (no density for the PETG; s3 is retired: not in the inventory)
+        self.assertEqual(skipped, ["T0: Filament DB has no density for Othervendor PETG Black",
+                                   "T1: its spool is not in Filament DB (deleted or retired)"])
+
+    def test_klipper_started_again(self):
+        usage, skipped = fb.usage_of(reading("k1", [0.], ["s1"]),
+                                     reading("k2", [900.], ["s1"]), self.items)
+        self.assertEqual(usage, [])
+        self.assertIn("Klipper started again", skipped[0])
+        usage, _ = fb.usage_of(reading(None, [0.], ["s1"]),
+                               reading(None, [900.], ["s1"]), self.items)
+        self.assertEqual(usage, [])
+
+    def test_body(self):
+        rec = {"job": "00002A", "file": "gcodes/sub/Part one.gcode", "started": 1766145600,
+               "usage": [{"tool": 0, "filamentId": "v1", "spoolId": "s1", "grams": 3.0},
+                         {"tool": 2, "filamentId": "v1", "spoolId": "s2", "grams": 0.5}]}
+        body = fb.record_body(rec)
+        self.assertEqual(body, {
+            "jobLabel": "Part one.gcode", "source": "other",
+            "startedAt": "2025-12-19T12:00:00+00:00",
+            "notes": "Recorded by the printer (Moonraker job 00002A): T0 3 g, T2 0.5 g",
+            "usage": [{"filamentId": "v1", "spoolId": "s1", "grams": 3.0},
+                      {"filamentId": "v1", "spoolId": "s2", "grams": 0.5}]})
+        # Every usage names its spool: Filament DB makes none
+        self.assertTrue(all(u.get("spoolId") for u in body["usage"]))
+
+
 # --- stand-ins ------------------------------------------------------------
 
 class FilamentDB:
@@ -76,6 +133,7 @@ class FilamentDB:
     the database, or nothing at all (mode)."""
     def __init__(self):
         self.mode, self.rows, self.gets = "ok", list(ROWS), []
+        self.posted, self.post_mode = [], "ok"
         fdb = self
         class H(http.server.BaseHTTPRequestHandler):
             def log_message(self, *a): pass
@@ -87,14 +145,37 @@ class FilamentDB:
                     body, code = json.dumps(fdb.rows).encode(), 200
                 elif self.path == "/api/locations":
                     body, code = json.dumps(PLACES).encode(), 200
+                elif self.path.startswith("/api/print-history?"):
+                    body, code = json.dumps(fdb.posted).encode(), 200
                 else:
                     body, code = b"", 404
                 self.send_response(code)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
-            def do_POST(self): fdb.gets.append("POST " + self.path)
-            do_PUT = do_DELETE = do_POST
+            def do_POST(self):
+                fdb.gets.append("POST " + self.path)
+                n = int(self.headers.get("Content-Length") or 0)
+                data = json.loads(self.rfile.read(n) or b"null")
+                if self.path != "/api/print-history" or fdb.mode != "ok":
+                    code = 404 if fdb.mode == "ok" else 500
+                elif fdb.post_mode in ("ok", "lost"):
+                    fdb.posted.append(dict(data, _id="ph%d" % len(fdb.posted)))
+                    if fdb.post_mode == "lost":
+                        # (taken, but the answer does not get back)
+                        self.close_connection = True
+                        return
+                    code = 201
+                else:
+                    code = int(fdb.post_mode)
+                body = json.dumps(fdb.posted[-1] if code == 201 else
+                                  {"error": "no"}).encode()
+                self.send_response(code)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            def do_PUT(self): fdb.gets.append("PUT " + self.path)
+            do_DELETE = do_PUT
         self.httpd = http.server.HTTPServer(("127.0.0.1", 0), H)
         self.url = f"http://127.0.0.1:{self.httpd.server_port}"
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
@@ -109,6 +190,7 @@ class Moonraker:
     def __init__(self, path):
         self.path, self.db, self.events, self.identified = path, {}, [], []
         self.services = []
+        self.klipper = {}       # printer.objects.query: object -> its status
         self.writer, self.pending, self.next_id = None, {}, 1000
         self.connected = asyncio.Event()
 
@@ -141,6 +223,9 @@ class Moonraker:
                 elif m.startswith("machine.services."):
                     self.services.append((m.rsplit(".", 1)[1], p.get("service")))
                     out = {"result": "ok"}
+                elif m == "printer.objects.query":
+                    out = {"result": {"eventtime": 1., "status": {
+                        k: v for k, v in self.klipper.items() if k in p["objects"]}}}
                 elif m == "connection.send_event":
                     self.events.append((p["event"], p.get("data")))
                     out = {"result": "ok"}
@@ -162,6 +247,11 @@ class Moonraker:
         self.writer.write(json.dumps(msg).encode() + b"\x03")
         await self.writer.drain()
         return await asyncio.wait_for(fut, 10)
+
+    async def notify(self, method, *params):
+        msg = {"jsonrpc": "2.0", "method": method, "params": list(params)}
+        self.writer.write(json.dumps(msg).encode() + b"\x03")
+        await self.writer.drain()
 
     def drop(self):
         self.connected.clear()
@@ -322,6 +412,125 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         r = await self.mr.call_agent("switch", {"on": True})
         self.assertIn("not installed", r["error"]["message"])
         self.assertFalse((await self.ask("status"))["installed"])
+
+    # The record of used filament
+    def klipper(self, kid, extruded, spools):
+        self.mr.klipper = {
+            "indx_toolchanger": {"extruded": extruded, "extruded_id": kid},
+            "filaments": {"slots": [{"material": "PLA", "spool_id": s,
+                                     "filament_id": None} for s in spools]},
+            "configfile": {"settings": {"extruder": {"filament_diameter": 1.75}}}}
+
+    async def a_print(self, job_id, extruded_end, status="completed"):
+        job = {"job_id": job_id, "filename": "parts/bracket.gcode",
+               "start_time": 1766145600.0, "status": "in_progress"}
+        await self.mr.notify("notify_history_changed", {"action": "added", "job": job})
+        await until(lambda: (self.bridge.rec["started"] or {}).get("job") == job_id,
+                    "the start of the print")
+        self.mr.klipper["indx_toolchanger"]["extruded"] = extruded_end
+        await self.mr.notify("notify_history_changed", {
+            "action": "finished", "job": dict(job, status=status)})
+
+    async def record_on(self):
+        conn = os.path.join(self.dir, "connection.env")
+        with open(conn, "w") as f:
+            f.write("MONGODB_URI=mongodb://example\n")
+        self.switch_on()
+        await until(lambda: self.bridge.state == "answering", "answering")
+        st = await self.ask("record", {"on": True})
+        self.assertEqual(st["record"], {"on": True, "pending": 0, "printing": False,
+                                        "last": None})
+
+    async def test_record_a_print(self):
+        await self.record_on()
+        self.klipper("k1", [10., 20., 30.], ["s1", "s4", None])
+        await self.a_print("00000A", [1010., 520., 30.], status="cancelled")
+        await until(lambda: self.fdb.posted, "the record in Filament DB")
+        posted = self.fdb.posted[0]
+        self.assertEqual(posted["usage"], [{"filamentId": "v1", "spoolId": "s1",
+                                            "grams": 3.0}])
+        self.assertEqual((posted["jobLabel"], posted["source"]), ("bracket.gcode", "other"))
+        self.assertTrue(posted["notes"].startswith(
+            "Recorded by the printer (Moonraker job 00000A)"))
+        await until(lambda: (self.bridge.rec["last"] or {}).get("result") == "recorded",
+                    "recorded")
+        st = await self.ask("status")
+        last = st["record"]["last"]
+        self.assertEqual((last["job"], last["file"], last["status"], last["tools"]),
+                         ("00000A", "bracket.gcode", "cancelled",
+                          [{"tool": 0, "grams": 3.0,
+                            "label": "Examplevendor PLA Ocean Blue Roll 1"}]))
+        self.assertEqual(last["skipped"],
+                         ["T1: Filament DB has no density for Othervendor PETG Black"])
+        self.assertEqual(st["record"]["pending"], 0)
+        self.assertIn(("recorded", last), self.mr.events)
+        kept = self.mr.db[("filament_db", "record")]
+        self.assertEqual((kept["on"], kept["pending"], kept["done"], kept["started"]),
+                         (True, [], ["00000A"], None))
+        # Nothing else was written to Filament DB
+        self.assertEqual([g for g in self.fdb.gets if not g.startswith("/api/")],
+                         ["POST /api/print-history"])
+
+    async def test_record_waits_and_goes_once(self):
+        await self.record_on()
+        self.klipper("k1", [0., 0., 0.], ["s1", None, None])
+        # Filament DB takes it, but its answer is lost
+        self.fdb.post_mode = "lost"
+        await self.a_print("00000B", [1000., 0., 0.])
+        await until(lambda: self.fdb.posted, "the first try")
+        await until(lambda: self.bridge.state == "answering" and
+                    not self.bridge.recording.locked(), "after the first try")
+        self.assertEqual(self.bridge.rec["pending"][0]["attempts"], 1)
+        self.assertEqual(self.bridge.rec["last"]["result"], "waiting")
+        # The next try finds it there and does not send it again
+        self.fdb.post_mode = "ok"
+        await until(lambda: not self.bridge.rec["pending"], "sent", timeout=8)
+        self.assertEqual(len(self.fdb.posted), 1)
+        self.assertEqual(self.bridge.rec["last"]["result"], "recorded")
+        self.assertEqual(self.bridge.rec["done"], ["00000B"])
+
+    async def test_record_refused_and_off(self):
+        await self.record_on()
+        self.klipper("k1", [0., 0., 0.], ["s1", None, None])
+        self.fdb.post_mode = "400"
+        await self.a_print("00000C", [1000., 0., 0.])
+        await until(lambda: (self.bridge.rec["last"] or {}).get("result") == "refused",
+                    "refused")
+        self.assertEqual(self.bridge.rec["pending"], [])
+        self.assertIn("400", self.bridge.rec["last"]["message"])
+        # Klipper started again during a print: nothing
+        self.fdb.post_mode = "ok"
+        await self.mr.notify("notify_history_changed", {"action": "added", "job": {
+            "job_id": "00000D", "filename": "x.gcode", "start_time": 1.}})
+        await until(lambda: (self.bridge.rec["started"] or {}).get("job") == "00000D",
+                    "the start")
+        self.klipper("k2", [500., 0., 0.], ["s1", None, None])
+        await self.mr.notify("notify_history_changed", {"action": "finished", "job": {
+            "job_id": "00000D", "filename": "x.gcode", "status": "completed"}})
+        await until(lambda: self.bridge.rec["last"]["job"] == "00000D", "the end")
+        self.assertEqual(self.bridge.rec["last"]["result"], "nothing")
+        # Off: a print is not even counted
+        st = await self.ask("record", {"on": False})
+        self.assertFalse(st["record"]["on"])
+        await self.mr.notify("notify_history_changed", {"action": "added", "job": {
+            "job_id": "00000E", "filename": "x.gcode", "start_time": 1.}})
+        await asyncio.sleep(0.3)
+        self.assertIsNone(self.bridge.rec["started"])
+        self.assertEqual(self.fdb.posted, [])
+        r = await self.mr.call_agent("record", {"on": 1})
+        self.assertIn("error", r)
+
+    async def test_record_kept_across_a_restart(self):
+        self.mr.db[("filament_db", "record")] = {
+            "on": True, "started": {"job": "00000F", "id": "k1"}, "pending": [],
+            "last": None, "done": ["000001"]}
+        self.mr.drop()
+        self.bridge.cache_loaded = False
+        await asyncio.wait_for(self.mr.connected.wait(), 5)
+        await until(lambda: self.bridge.cache_loaded and self.bridge.rec["on"], "loaded")
+        st = await self.ask("status")
+        self.assertEqual((st["record"]["on"], st["record"]["printing"]), (True, True))
+        self.assertEqual(self.bridge.rec["done"], ["000001"])
 
     async def test_moonraker_comes_back(self):
         self.mr.drop()

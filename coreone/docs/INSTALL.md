@@ -179,6 +179,16 @@ your account can read it. The first start downloads Filament DB, about 70 MB.
 `~/klipper/coreone/host/filament-db.sh state` says when it answers. `off` switches it off and keeps
 the connection string, `forget` also deletes it, and `connect` takes another one.
 
+**The filament your prints use** can be taken off your spools in Filament DB, if you switch it
+on (it is off at first). At the end of each print, finished or cancelled, the printer records
+it there: the grams each tool fed, on the spool that tool has. The grams come from what Klipper
+counted that each tool fed, purges included, and the density of the filament in Filament DB. A
+tool counts only when you picked its spool from Filament DB; one whose spool you changed during
+the print is left out. Nothing is ever added to Filament DB but these records: no spools and no
+filaments. You can delete a record in Filament DB, which puts its grams back. Weigh a spool now
+and then to correct it. If Filament DB does not answer at the end of a print, the record waits
+and goes when it answers.
+
 On a Raspberry Pi that was not made from the image, install it once, then restart Moonraker
 when the printer is idle:
 
