@@ -36,6 +36,9 @@ jobs:
     - name: Which release the installer takes
       run: coreone/test/install_version_test.sh
 
+    - name: Switching Filament DB on and off
+      run: coreone/test/filament_db_test.sh
+
     - name: Flashing checks (mocked probe)
       run: coreone/test/swd_flash_test.sh
 

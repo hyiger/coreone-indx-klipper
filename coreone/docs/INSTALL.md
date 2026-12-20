@@ -160,6 +160,31 @@ Raspberry Pi starts as before.
 
 <!-- picture: Dockside on the display, beside the printer -->
 
+### Your filaments from Filament DB (if you use it)
+
+[Filament DB](https://github.com/hyiger/filament-db) keeps your filaments and spools. The image
+has it ready on the Raspberry Pi, switched off: a printer without it works as before. It connects
+to your own database (MongoDB Atlas) and answers on the Raspberry Pi only, not in the home
+network. Nothing on the printer uses it yet; Dockside gets your filaments from it in a later
+version.
+
+To switch it on you need the **connection string** of your database, which starts with
+`mongodb+srv://`. In Atlas, allow the address of your home network under **Network Access**,
+if it is not allowed yet. Then over SSH, on the Raspberry Pi:
+
+    ~/klipper/coreone/host/filament-db.sh on
+
+It asks for the connection string, which you paste; it is not shown, and it is kept where only
+your account can read it. The first start downloads Filament DB, about 70 MB.
+`~/klipper/coreone/host/filament-db.sh state` says when it answers. `off` switches it off and keeps
+the connection string, `forget` also deletes it, and `connect` takes another one.
+
+On a Raspberry Pi that was not made from the image, install it once, then restart Moonraker
+when the printer is idle:
+
+    sudo ~/klipper/coreone/host/filament-db.sh install
+    sudo systemctl restart moonraker
+
 ## 5. Set it up
 
 Some seconds after its start, a printer that is not calibrated asks **"Set up this printer"**. If

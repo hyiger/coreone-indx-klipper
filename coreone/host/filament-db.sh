@@ -1,0 +1,251 @@
+#!/usr/bin/env bash
+# Filament DB (https://github.com/hyiger/filament-db) on the Raspberry Pi of
+# the printer, as a service that is off until its owner switches it on.  It
+# runs the published container of Filament DB with Podman and has it connect
+# to the owner's own database (MongoDB Atlas, or any MongoDB).  It answers on
+# this Raspberry Pi only (127.0.0.1:3456): what is in the home network gets
+# to it through Moonraker.
+#
+# Once, as root (the SD card image has this done):
+#
+#   sudo coreone/host/filament-db.sh install    Podman and the service, off
+#   sudo coreone/host/filament-db.sh remove     the service and the
+#                                               connection go (Podman stays)
+#     --user <name>   for another user than the one that calls sudo
+#     --image         in the build of an SD card image: nothing runs there
+#
+# Then as the user of Klipper, without sudo:
+#
+#   coreone/host/filament-db.sh connect  take the connection string: typed
+#                                        (not shown), or from its input
+#   coreone/host/filament-db.sh on       switch it on (asks for the
+#                                        connection string if there is none)
+#   coreone/host/filament-db.sh off      switch it off; the connection stays
+#   coreone/host/filament-db.sh forget   switch it off and delete the
+#                                        connection string
+#   coreone/host/filament-db.sh state    off, starting, answering or not
+#
+# The connection string is kept in /etc/filament-db/connection.env, which
+# only this user and root can read.  It is never on a command line, never
+# printed, and never in a log of this script.  Moonraker starts and stops
+# the service (it may: the service is in its moonraker.asvc), so the user
+# needs no sudo for on and off.
+set -euo pipefail
+
+# The version of Filament DB that belongs to this Klipper
+FILAMENT_DB_IMAGE="ghcr.io/hyiger/filament-db:1.86.0"
+PORT=3456
+UNIT=filament-db
+ETC="${FILAMENT_DB_ETC:-/etc/filament-db}"
+QUADLET="${FILAMENT_DB_QUADLET:-/etc/containers/systemd/$UNIT.container}"
+MOONRAKER="${FILAMENT_DB_MOONRAKER:-http://127.0.0.1:7125}"
+URL="${FILAMENT_DB_URL:-http://127.0.0.1:$PORT}"
+CONNECTION="$ETC/connection.env"
+SWITCH="$ETC/on"
+
+stop() { echo "ERROR: $*" >&2; exit 1; }
+say()  { echo "=== $*"; }
+usage() { sed -n '2,/^set -euo/{/^#/s/^# \{0,1\}//p;}' "$0"; }
+
+# --- as root ----------------------------------------------------------------
+
+quadlet() {
+  cat <<EOF
+# Filament DB, made by coreone/host/filament-db.sh: run it again rather than
+# change this file.  The service starts only when its owner switched it on
+# ($SWITCH, by "filament-db.sh on").
+[Unit]
+Description=Filament DB (coreone/host/filament-db.sh)
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=$SWITCH
+ConditionPathExists=$CONNECTION
+
+[Container]
+ContainerName=$UNIT
+Image=$FILAMENT_DB_IMAGE
+PublishPort=127.0.0.1:$PORT:3000
+EnvironmentFile=$CONNECTION
+
+[Service]
+# (the first start downloads the container, about 70 MB)
+TimeoutStartSec=900
+# (how Filament DB ends when it is stopped: switched off is no failure)
+SuccessExitStatus=143
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target
+EOF
+}
+
+install_service() {
+  local NAME="$1" IMAGE="$2" HOME_DIR ASVC DEFAULTS
+  HOME_DIR="$(getent passwd "$NAME" | cut -d: -f6)"
+  [ -n "$HOME_DIR" ] && [ -d "$HOME_DIR" ] || stop "the user '$NAME' has no home"
+  ASVC="$HOME_DIR/printer_data/moonraker.asvc"
+  # (Moonraker writes its own list there at its first start, and only when
+  # the file is not there: an image has none yet, and gets that list here)
+  DEFAULTS="$HOME_DIR/moonraker/moonraker/assets/default_allowed_services"
+  if [ ! -f "$ASVC" ]; then
+    [ -f "$DEFAULTS" ] && [ -d "$(dirname "$ASVC")" ] \
+      || stop "neither $ASVC nor $DEFAULTS is there: this is for Moonraker as MainsailOS installs it"
+    install -m 644 -o "$(id -u "$NAME")" -g "$(id -g "$NAME")" "$DEFAULTS" "$ASVC"
+  fi
+  if ! command -v podman > /dev/null; then
+    say "Podman"
+    apt-get update -q
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -q podman
+  fi
+  say "The service, off: $FILAMENT_DB_IMAGE"
+  mkdir -p "$(dirname "$QUADLET")"
+  quadlet > "$QUADLET.new"
+  mv "$QUADLET.new" "$QUADLET"
+  # (the user's by number: MainsailOS gives the account another name at the
+  # first start, and its number stays)
+  install -d -m 700 -o "$(id -u "$NAME")" -g "$(id -g "$NAME")" "$ETC"
+  # (Moonraker may start and stop what is named there)
+  grep -qx "$UNIT" "$ASVC" || { [ -z "$(tail -c 1 "$ASVC")" ] || echo >> "$ASVC"; echo "$UNIT" >> "$ASVC"; }
+  chown "$(id -u "$NAME"):$(id -g "$NAME")" "$ASVC"
+  if [ "$IMAGE" = 0 ]; then
+    systemctl daemon-reload
+    say "Installed. Moonraker takes the service on at its next start:"
+    say "  sudo systemctl restart moonraker   (when the printer is idle)"
+    say "Then switch it on: $(dirname "$0")/filament-db.sh on"
+  fi
+}
+
+remove_service() {
+  local NAME="$1" HOME_DIR ASVC
+  HOME_DIR="$(getent passwd "$NAME" | cut -d: -f6)"
+  ASVC="$HOME_DIR/printer_data/moonraker.asvc"
+  systemctl stop "$UNIT" 2> /dev/null || true
+  rm -f "$QUADLET"
+  rm -rf "$ETC"
+  if [ -f "$ASVC" ]; then
+    grep -vx "$UNIT" "$ASVC" > "$ASVC.new" || true
+    cat "$ASVC.new" > "$ASVC"
+    rm -f "$ASVC.new"
+  fi
+  systemctl daemon-reload
+  say "Filament DB is not on this Raspberry Pi any more (Podman stays, and the container until 'sudo podman image prune -a')"
+}
+
+# --- as the user ------------------------------------------------------------
+
+# Moonraker starts and stops the service: start or stop
+moonraker_service() {
+  curl -fsS -m 30 -X POST "$MOONRAKER/machine/services/$1?service=$UNIT" > /dev/null 2>&1
+}
+
+# The connection string, from the input (a pipe) or typed without being shown
+read_connection() {
+  local LINE=""
+  if [ -t 0 ]; then
+    printf 'Connection string of your database (mongodb+srv://...), not shown: ' >&2
+    IFS= read -rs LINE || true
+    echo >&2
+  else
+    IFS= read -r LINE || true
+  fi
+  LINE="${LINE%$'\r'}"
+  case "$LINE" in
+    mongodb://?*|mongodb+srv://?*) ;;
+    "") stop "no connection string" ;;
+    *) stop "that is no connection string of MongoDB: it starts with mongodb+srv:// or mongodb://" ;;
+  esac
+  case "$LINE" in
+    *[[:space:]]*) stop "the connection string has a space in it" ;;
+  esac
+  printf '%s' "$LINE"
+}
+
+installed() {
+  [ -d "$ETC" ] && [ -w "$ETC" ] \
+    || stop "Filament DB is not installed for this user: sudo $0 install"
+}
+
+connect() {
+  installed
+  local C
+  C="$(read_connection)"
+  (umask 077; printf 'MONGODB_URI=%s\n' "$C" > "$CONNECTION.new")
+  mv "$CONNECTION.new" "$CONNECTION"
+  say "The connection string is kept in $CONNECTION"
+  # (a service that runs takes the new one)
+  [ ! -e "$SWITCH" ] || moonraker_service restart \
+    || echo "Moonraker did not restart the service: it takes the new one at its next start" >&2
+}
+
+switch_on() {
+  installed
+  if [ ! -s "$CONNECTION" ]; then
+    [ -t 0 ] || stop "there is no connection string yet: $0 connect"
+    connect
+  fi
+  touch "$SWITCH"
+  moonraker_service start \
+    || stop "Moonraker did not start the service (is it running, and was it restarted after the install?)"
+  say "Switched on. The first start downloads Filament DB: '$0 state' says when it answers"
+}
+
+switch_off() {
+  rm -f "$SWITCH"
+  moonraker_service stop || echo "Moonraker did not stop the service: it stops at the next start" >&2
+  say "Switched off"
+}
+
+# One line: off, starting, answering, or not answering and why
+state() {
+  if [ ! -e "$SWITCH" ]; then
+    if [ -s "$CONNECTION" ]; then echo "off (the connection string is kept)"; else echo "off"; fi
+    return 0
+  fi
+  local OUT
+  if OUT="$(curl -fsS -m 20 "$URL/api/filaments/types" 2> /dev/null)"; then
+    echo "answering: $(python3 -c 'import json,sys; t=json.load(sys.stdin); print(len(t), "materials")' <<< "$OUT" 2> /dev/null || echo "an answer this script does not know")"
+    return 0
+  fi
+  if curl -sS -m 20 -o /dev/null "$URL/" 2> /dev/null; then
+    echo "not answering: Filament DB runs but does not get to its database (the connection string, or the network)"
+  else
+    echo "starting, or not running ('systemctl status $UNIT' says which)"
+  fi
+  return 1
+}
+
+# ----------------------------------------------------------------------------
+
+CMD="${1:-}"
+[ $# -gt 0 ] && shift
+case "$CMD" in
+  install|remove)
+    NAME="${SUDO_USER:-}" IMAGE=0
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --user)  [ $# -ge 2 ] || stop "--user needs a name"; NAME="$2"; shift ;;
+        --image) IMAGE=1 ;;
+        *) stop "unknown: $1 (see --help)" ;;
+      esac
+      shift
+    done
+    [ "$(id -u)" = 0 ] || stop "$CMD needs root: sudo $0 $CMD"
+    [ -n "$NAME" ] && [ "$NAME" != root ] \
+      || stop "whose? Run it with sudo as the user of Klipper, or with --user"
+    if [ "$CMD" = install ]; then install_service "$NAME" "$IMAGE"; else remove_service "$NAME"; fi
+    ;;
+  connect|on|off|forget|state)
+    [ $# = 0 ] || stop "$CMD takes nothing more (the connection string comes from the input)"
+    [ "$(id -u)" != 0 ] || stop "as the user of Klipper, without sudo"
+    case "$CMD" in
+      connect) connect ;;
+      on)     switch_on ;;
+      off)    switch_off ;;
+      forget) switch_off; rm -f "$CONNECTION"; say "The connection string is deleted" ;;
+      state)  state ;;
+    esac
+    ;;
+  -h|--help) usage ;;
+  *) usage >&2; exit 1 ;;
+esac

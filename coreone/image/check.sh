@@ -102,6 +102,30 @@ START="$(sed -n "s/^ExecStart=\/bin\/sh -c 'exec \(.*\)'\$/\1/p" "$UNIT" | sed '
   || fail "the program of the display does not start for $NEW: $START"
 ok "Dockside comes up on a display of the Raspberry Pi, and may act on the printer"
 
+# Filament DB: Podman and the service, which is off, has no connection, and
+# which Moonraker may start and stop after the account got the new name
+FDB_IMAGE="$(sed -n 's/^FILAMENT_DB_IMAGE="\(.*\)"$/\1/p' "$HERE/../host/filament-db.sh")"
+[ -n "$FDB_IMAGE" ] || fail "filament-db.sh names no version"
+chroot "$MOUNT_DIR" sh -c "command -v podman" > /dev/null || fail "podman is not in the image"
+grep -qx "Image=$FDB_IMAGE" "$MOUNT_DIR/etc/containers/systemd/filament-db.container" \
+  || fail "the service of Filament DB is not in the image, or for another version than $FDB_IMAGE"
+[ "$(stat -c '%u %a' "$MOUNT_DIR/etc/filament-db")" = "$(chroot "$MOUNT_DIR" id -u "$NEW") 700" ] \
+  || fail "/etc/filament-db is not $NEW's alone"
+[ -z "$(ls -A "$MOUNT_DIR/etc/filament-db")" ] || fail "Filament DB is switched on, or has a connection"
+grep -qx filament-db "$MOUNT_DIR/home/$NEW/printer_data/moonraker.asvc" \
+  || fail "Moonraker may not start and stop Filament DB"
+# (and what Moonraker allows of itself is still allowed)
+while read -r SVC; do
+  [ -z "$SVC" ] || grep -qx "$SVC" "$MOUNT_DIR/home/$NEW/printer_data/moonraker.asvc" \
+    || fail "Moonraker's own $SVC is not in moonraker.asvc any more"
+done < "$MOUNT_DIR/home/$NEW/moonraker/moonraker/assets/default_allowed_services"
+# (the service as systemd makes it at the start, out of that file)
+chroot "$MOUNT_DIR" /usr/lib/systemd/system-generators/podman-system-generator --dryrun \
+    > "$WORK/quadlet.txt" 2>&1 || { cat "$WORK/quadlet.txt"; fail "Podman does not take the service"; }
+grep -q -- "127.0.0.1:3456:3000" "$WORK/quadlet.txt" && grep -q "ConditionPathExists=/etc/filament-db/on" "$WORK/quadlet.txt" \
+  || { cat "$WORK/quadlet.txt"; fail "the service of Filament DB is not made as it should be"; }
+ok "Filament DB $FDB_IMAGE is there, off, and answers on the Raspberry Pi only"
+
 # The compiler for the printer's firmware is in MainsailOS
 in_image "$NEW" bash -c "cd ~/klipper && coreone/build.sh indx" > "$WORK/build.log" 2>&1 \
   || { tail -n 20 "$WORK/build.log"; fail "the firmware can not be built"; }
