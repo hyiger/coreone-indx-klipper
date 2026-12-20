@@ -2036,8 +2036,8 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   start, and one that ends with another connected waits with what Klipper counted; a record is checked and
   sent under the lock of switch, connect and forget, so no database comes in between; the
   notifications of prints are taken one at a time in the order they came, so a short print does not
-  end before its start was read, for what Klipper counted only: the record is worked out and sent
-  after that, and does not hold up the start of the next print); what is
+  end before its start was read, for what Klipper counted only: nothing else is waited for inside that lock, and the keeping,
+  the telling, and the record that is worked out and sent come after it); what is
   kept of the record (and of the inventory) is read again after a connection lost while it was read,
   or an error of Moonraker's database other than a key that is not there (404), and until it was read
   nothing of it is changed or written over. Refused

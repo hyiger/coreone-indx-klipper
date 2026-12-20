@@ -1011,6 +1011,29 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
                          "000026", "written over with nothing")
         self.assertTrue(self.mr.db[("filament_db", "record")]["on"], "switched off")
 
+    async def test_a_short_print_while_its_start_is_kept(self):
+        await self.record_on()
+        self.klipper("k1", [0., 0., 0.], ["s1", None, None])
+        job = {"job_id": "000027", "filename": "parts/clip.gcode",
+               "start_time": 1766145600.0, "status": "in_progress"}
+        # The keeping of the start is slow; the print ends at once, at 1000,
+        # and then the next one feeds on to 1500
+        self.mr.slow_keys = {("filament_db", "record"): 1.0}
+        await self.mr.notify("notify_history_changed", {"action": "added", "job": job})
+        await until(lambda: (self.bridge.rec["started"] or {}).get("job") == "000027",
+                    "its start read")
+        self.mr.klipper = json.loads(json.dumps(self.mr.klipper))
+        self.mr.klipper["indx_toolchanger"]["extruded"] = [1000., 0., 0.]
+        await self.mr.notify("notify_history_changed", {
+            "action": "finished", "job": dict(job, status="cancelled")})
+        await asyncio.sleep(0.3)
+        self.mr.klipper = json.loads(json.dumps(self.mr.klipper))
+        self.mr.klipper["indx_toolchanger"]["extruded"] = [1500., 0., 0.]
+        await until(lambda: self.fdb.posted, "recorded", timeout=8)
+        self.mr.slow_keys = {}
+        self.assertEqual(self.fdb.posted[0]["usage"][0]["grams"], 3.0,
+                         "its end read after the keeping of its start")
+
     async def test_start_read_while_a_record_is_sent(self):
         await self.record_on()
         self.klipper("k1", [5., 0., 0.], ["s1", None, None])

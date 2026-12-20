@@ -745,21 +745,22 @@ class Bridge:
                 or not self.record_loaded:
             return
         # (each notification is a task of its own, started in the order they
-        # came; the lock lets them in in that order, for what Klipper counted
-        # at the start and the end of a print only: what is worked out and
-        # sent after that does not hold up the start of the next print)
-        counted = None
+        # came; the lock lets them in in that order, for Klipper's readings at
+        # the start and the end of a print only: inside it nothing else is
+        # waited for, and what is kept, told, worked out and sent comes after
+        # it, as steps, so it does not hold up the reading of the next one)
+        after = []
         async with self.lifecycle:
             try:
                 if action == "added":
-                    await self._print_started(job)
+                    after = await self._print_started(job)
                 elif action == "finished":
-                    counted = await self._print_finished(job)
+                    after = await self._print_finished(job)
             except Exception:
                 logging.exception("the record of used filament, at %s", action)
-        if counted:
+        for step in after or []:
             try:
-                await self._record_print(job, *counted)
+                await step()
             except Exception:
                 logging.exception("the record of used filament, at %s", action)
 
@@ -779,43 +780,41 @@ class Bridge:
                 "slots": slots, "diameter": diameter}
 
     # (Klipper is read at once at the start and the end of a print, not after
-    # a record that is being sent: the tools go on feeding meanwhile)
+    # a record that is being sent: the tools go on feeding meanwhile.  Both
+    # run under self.lifecycle and wait for nothing but Klipper; they give the
+    # steps that come after the lock)
     async def _print_started(self, job):
         if not self.rec["on"]:
-            return
+            return []
         k = await self._klipper()
         if k["id"] is None or not isinstance(k["extruded"], list):
             self._last(job, "nothing", "this Klipper does not count the "
                        "filament per tool (printer.indx_toolchanger.extruded)")
-            await self._keep_record()
-            return
+            return [self._keep_record]
         # (a print belongs to the database that is connected when it starts:
         # its spools are of that one)
         self.rec["started"] = dict(k, job=job["job_id"], file=job.get("filename"),
                                    started=_num(job.get("start_time")), db=self._db_id())
-        await self._keep_record()
         logging.info("print %s started: counting its filament", job["job_id"])
+        return [self._keep_record]
 
     async def _print_finished(self, job):
-        """What Klipper counted at the start and the end of the print, as
-        (start, end), or None when there is nothing to record."""
         start, self.rec["started"] = self.rec["started"], None
         if not self.rec["on"]:
-            await self._keep_record()
-            return
+            return [self._keep_record]
         if start is None or start.get("job") != job["job_id"]:
             self._last(job, "nothing", "the bridge did not see this print start")
-            await self._keep_record()
-            await self._event("recorded", self.rec["last"])
-            return
+            return self._told(self.rec["last"])
         try:
             end = await self._klipper()
         except (MoonrakerError, ConnectionError, asyncio.TimeoutError):
             self._last(job, "nothing", "Klipper did not say what the tools fed")
-            await self._keep_record()
-            await self._event("recorded", self.rec["last"])
-            return
-        return start, end
+            return self._told(self.rec["last"])
+        return [lambda: self._record_print(job, start, end)]
+
+    def _told(self, last):
+        """The steps after a print that has nothing to record."""
+        return [self._keep_record, lambda: self._event("recorded", last)]
 
     async def _record_print(self, job, start, end):
         """The record of a print, from what Klipper counted, to wait or to go."""
