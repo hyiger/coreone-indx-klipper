@@ -208,6 +208,10 @@ class Moonraker:
                 await writer.drain()
         except (asyncio.IncompleteReadError, ConnectionError):
             pass
+        finally:
+            # (a connection left open is waited for by the server's
+            # wait_closed, from Python 3.12 on)
+            writer.close()
 
     async def call_agent(self, method, params=None):
         fut = asyncio.get_running_loop().create_future()
