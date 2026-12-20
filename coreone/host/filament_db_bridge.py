@@ -434,6 +434,8 @@ class Bridge:
         connection string is under way (that would read the database before)."""
         if self.reading is None or self.reading.done():
             async with self.switching:
+                if self.state == "off" or not os.path.exists(self.switch):
+                    return      # (switched off while it waited)
                 if self.reading is None or self.reading.done():
                     self.reading = asyncio.ensure_future(self._read(self.turn))
         await asyncio.shield(self.reading)
