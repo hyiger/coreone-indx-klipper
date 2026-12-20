@@ -843,6 +843,34 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         key = os.path.join(self.dir, "bridge.key")
         self.assertEqual(os.stat(key).st_mode & 0o777, 0o600)
 
+    async def test_a_print_belongs_to_the_database_of_its_start(self):
+        await self.record_on()          # (connected to mongodb://example)
+        self.klipper("k1", [0., 0., 0.], ["s1", None, None])
+        job = {"job_id": "000021", "filename": "parts/bracket.gcode",
+               "start_time": 1766145600.0, "status": "in_progress"}
+        await self.mr.notify("notify_history_changed", {"action": "added", "job": job})
+        await until(lambda: (self.bridge.rec["started"] or {}).get("job") == "000021",
+                    "the start of the print")
+        first = self.bridge._db_id()
+        self.assertEqual(self.bridge.rec["started"]["db"], first)
+        # Another database is connected during the print
+        await self.ask("connect", {"connection_string": "mongodb://example/other"})
+        await until(lambda: self.bridge.state == "answering", "answering", timeout=5)
+        self.mr.klipper["indx_toolchanger"]["extruded"] = [1000., 0., 0.]
+        await self.mr.notify("notify_history_changed", {
+            "action": "finished", "job": dict(job, status="completed")})
+        await until(lambda: (self.bridge.rec["last"] or {}).get("job") == "000021",
+                    "the end of the print")
+        await asyncio.sleep(1.)
+        self.assertEqual(self.fdb.gets.count("POST /api/print-history"), 0,
+                         "sent to the database connected at its end: %r" % (
+                             (first, self.bridge._db_id(), self.fdb.posted,
+                              self.bridge.rec["last"]),))
+        # The one of its start again: it goes there
+        await self.ask("connect", {"connection_string": "mongodb://example"})
+        await until(lambda: not self.bridge.rec["pending"], "sent", timeout=8)
+        self.assertEqual(self.bridge.rec["last"]["result"], "recorded")
+
     async def test_start_read_while_a_record_is_sent(self):
         await self.record_on()
         self.klipper("k1", [5., 0., 0.], ["s1", None, None])

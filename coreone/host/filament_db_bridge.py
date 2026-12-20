@@ -775,8 +775,10 @@ class Bridge:
                        "filament per tool (printer.indx_toolchanger.extruded)")
             await self._keep_record()
             return
+        # (a print belongs to the database that is connected when it starts:
+        # its spools are of that one)
         self.rec["started"] = dict(k, job=job["job_id"], file=job.get("filename"),
-                                   started=_num(job.get("start_time")))
+                                   started=_num(job.get("start_time")), db=self._db_id())
         await self._keep_record()
         logging.info("print %s started: counting its filament", job["job_id"])
 
@@ -808,7 +810,7 @@ class Bridge:
                        "started": start.get("started"), "usage": [], "skipped": [],
                        "counted": {"start": start, "end": end}, "attempts": 0,
                        "status": job.get("status"), "queued": time.time(),
-                       "db": self._db_id()}
+                       "db": start.get("db") or self._db_id()}
                 self.rec["pending"] = [p for p in self.rec["pending"]
                                        if p.get("job") != rec["job"]] + [rec]
                 self._last(job, "waiting", "waits for Filament DB")
@@ -825,7 +827,7 @@ class Bridge:
                 rec = {"job": job["job_id"], "file": start.get("file"),
                        "started": start.get("started"), "usage": usage,
                        "skipped": skipped, "attempts": 0, "status": job.get("status"),
-                       "queued": time.time(), "db": self._db_id()}
+                       "queued": time.time(), "db": start.get("db") or self._db_id()}
                 self.rec["pending"] = [p for p in self.rec["pending"]
                                        if p.get("job") != rec["job"]] + [rec]
                 self._last(job, "waiting", "waits for Filament DB", usage=usage,
