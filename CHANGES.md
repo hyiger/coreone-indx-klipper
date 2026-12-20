@@ -2083,6 +2083,28 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   (`printer.indx_pressure_advance.bin_extruded`, mm), and `WASTEBIN` counts a pellet for every 10 mm
   of it, as `WastebinWatcher::account_extruded_filament` of Prusa's firmware does. The purge that
   ends a calibration was counted before. `run_filament_test.py` looks at the sum. — 2026-12-18
+- **Which filament each tool has, beyond its material (host, no reflash).** `[filaments]` keeps per
+  tool, as Prusa's filament slots do, the vendor, the name and the colour of its filament, and the
+  filament and spool of the owner's inventory (Filament DB) it is: `SET_FILAMENT` takes `VENDOR=`,
+  `NAME=`, `COLOR=` (`rrggbb`: G-code takes `#` for a comment), `FILAMENT_ID=` and `SPOOL_ID=`, and
+  the new `SET_FILAMENT_SPOOL` names or forgets the spool of the material that a tool has. Whatever
+  sets a tool's material forgets its spool (`SET_FILAMENT` without them, a load, `M865 L`, a print
+  that adopts its material, a removal, `CLEAR_FILAMENT`). `printer.filaments.slots` gives it per
+  tool; it is kept in `save_variables` (`fil_spool<n>`), and names lose what G-code and that file
+  cannot carry. `QUERY_FILAMENT` and `LIST_FILAMENTS` say it. `filament_spool_test.py` (new: with the
+  real `save_variables` and klippy's quoting, across a restart), `run_macro_filament_test.py`
+  (through klippy's parser, and forgotten by `LOAD_ALL`). Nothing uses it yet: Dockside and the
+  slicers come next. — 2026-12-19
+- **How much filament each tool fed (host, no reflash).** `[indx_toolchanger]` counts, per tool, the
+  filament that G-code moves feed through the tool in the head, retractions taken off, since Klipper
+  started: `printer.indx_toolchanger.extruded` (mm, one per tool) and `extruded_id`, new at each start
+  of Klipper so that a count that started over is not read as one that went on. What a print used is
+  the difference between its start and its end, whatever the tool mapping, a spool join, the purges
+  and a cancel did. The purges of the nozzle cleaner (`G750 E`, the pressure advance calibration),
+  whose moves do not pass the tool changer, count too, and so do the moves of the motor alone of
+  `[indx_auto_retract]` (a ram, and what pushes the filament forth again: new `count_fed` of the tool
+  changer); a move that is refused and the motor moves of the nozzle lock do not. `extruded_count_test.py` (new). For the record of used filament in
+  Filament DB. — 2026-12-19
 - **Three small things of the filament handling (host and macros, no reflash).**
   **A print that starts later keeps its tools:** `PRINT_AFTER` notes the tool mapping and the spool
   joins as they are when it is sent (new `INDX_TOOL_MAPPING KEEP=1` of `[indx_tool_mapping]`) and
@@ -2361,6 +2383,13 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   setup comes back by itself; the buttons by the names they have on the screen (Try again, Skip,
   Stop, Not now); Dockside updated with a release; and its last list without what has been
   tried since. `coreone/macros/README.md` and the README's status say the same. — 2026-12-19
+- **Image scripts: an unmount that is busy for a moment is tried again (tooling).** The check
+  of a built image passed every point for one pull request on 2026-12-20 and then failed its
+  job with `umount: ... target is busy` (exit 32): a program that had just ended in the chroot
+  still held the directory. `unmount_image` in `coreone/image/mount-image.sh` now tries for ten
+  seconds. If the directory is still busy it says what holds it; a throwaway mount (the
+  check, where nothing is written into the image) is then left to the kernel to unmount, a
+  mount that writes (the build) fails as before. — 2026-12-20
 - **The image and `dockside-web.sh` get Dockside as it is on 2026-12-19 (host-side, no
   reflash).** `DOCKSIDE_COMMIT` in `coreone/host/dockside-web.sh` names `1c3b32b` of
   hyiger/dockside (was `96b258a`): your own filaments with an editor and a keyboard, a way
@@ -2371,6 +2400,30 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   printer's display since 2026-12-19, put there by hand; an image with it is built by this
   pull request's CI for the first time. The install guide's list says what the display has
   shown on that printer. — 2026-12-19
+- **One command installs and updates all of the Raspberry Pi, and checks it (tooling, no
+  reflash).** `coreone/install.sh` also puts Dockside at the version of the Klipper it installs
+  (the checkout as the user; the lines of the web server and Dockside on a connected display
+  with sudo, and only when they are new or changed), restarts the display through Moonraker
+  after an update (`dockside` in `moonraker.asvc`, also in the image), and checks the
+  installation at its end. `--no-dockside` leaves Dockside alone, `--check` only checks. An
+  installer that differs from the one of the version it installs hands over to that one once
+  Klipper is checked out (compared with itself as it was when it started; the path of the
+  `.bbf` passed on in full; Klipper started again if that one fails), so that an update is done
+  as the new version needs it; an installer from before this one does not, and is run a
+  second time. The version that the display was last set up for is kept beside the checkout of
+  Dockside, so that a run after a failed one sets the display up again.
+  `coreone/host/dockside-web.sh` runs without sudo too: it then updates `~/dockside` only, and
+  ends with 3 when the web server needs other lines. New `coreone/host/check-install.sh`: in
+  plain words, with what to do, whether Klipper is this project's, Moonraker answers, Klipper is
+  ready or why not (no board, a firmware that does not fit), the printer is on USB, the
+  firmware is the version of Klipper (a release's tag, or the commit in it), Dockside is its version and served, the display shows it,
+  the power and the space of the Raspberry Pi; it changes nothing and needs no sudo. Tests:
+  `coreone/test/check_install_test.sh` (23 cases against a fake Moonraker) and
+  `install_dockside_test.sh` (the Dockside step with stand-ins for sudo and Moonraker) and
+  `install_update_test.sh` (a whole update in a home of its own: by an installer from before,
+  run twice, and by one that hands over), in the
+  unit job; `coreone/image/check.sh` checks the `moonraker.asvc` line. Run on macOS and in
+  Debian 13 in a container; **not run on a Raspberry Pi yet.** — 2026-12-19
 - **Precise homing: a home may land 1.5 mm from where most do, not 1 mm (host-side, no
   reflash).** `max_error` of `[corexy_home_refine]` is 1.5 by default (was 1.0). The first
   calibration of five homes on the first printer (2026-12-19) found its homes up to 0.95 mm
@@ -2383,6 +2436,25 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   not noted lets the one motor push about 1 mm further. A printer that sets `max_error`
   keeps its value. Test: `home_calibration_test.py` (the printer's landings, with 1 mm and
   with the default). Not run on the printer with 1.5 yet. — 2026-12-19
+- **The install guide for owners who have never used Klipper (documentation).**
+  `coreone/docs/INSTALL.md` needs no command up to the first print: "Before you start" (time, no
+  commands, what to do when a step does not go as written), a list to tick off, and after each
+  step "You should now see" with what to do when that is not what is seen. Imager is described
+  question by question (name, account, Wi-Fi, SSH), the USB stick formatted on Windows and on a
+  Mac (FAT32 only up to 32 GB on Windows; the hidden `._` file), the printer found by its number
+  address when `.local` does not work (Android), Mainsail's console for `SETUP_PRINTER`, and an
+  update in four steps with `install.sh --version` and `install.sh --check`. New
+  `coreone/docs/INSTALL_SSH.md`: opening a command window on Windows and on a Mac, what the
+  check says, the update, turning the display and a screen that only shows, the SSD (moved from
+  the guide), and an existing MainsailOS. The README points to both. The Filament DB section of
+  the guide is unchanged. — 2026-12-19
+- **Touch suite: the step of a safe start may push a wall 0.2 mm in (test only).**
+  `test_safe_start` of `run_touch_test.py` allowed 0.16 mm, the depth at which the load cell
+  has its force plus the tolerance of a touch at 3 mm/s. The step of a safe start is made at
+  20 mm/s, where the head moves 0.055 mm between two samples of the load cell, and a step
+  that pushed 0.16 mm failed two pull requests' checks on 2026-12-19 ("touch met after 1.16
+  (the part is 0.85mm away), 0.16mm in it or in a wall") that had nothing to do with it. It
+  now allows 0.2 mm, as the homing suite does for the same step. — 2026-12-20
 - **A home of Z approaches the sheet at 8 mm/s, not 2 (configuration, no reflash).**
   `homing_speed` of `[stepper_z]` in `coreone/config/machine.cfg` was the 2 mm/s of the
   bring-up: a bed that stood 100 mm below the nozzle took 50 seconds to arrive, and from the
@@ -2393,6 +2465,14 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   The second touch, which sets Z, stays at 1.2 mm/s: after three homes from 100, 60 and 10 mm
   the sheet was within 0.005 mm of Z 0. A printer with its own `printer.cfg` changes the line
   there. — 2026-12-19
+- **INDX.md says what has run on the first printer since 2026-12-13 (documentation).**
+  `coreone/docs/INDX.md`: the header and the table "What works" as of 2026-12-19, with rows for
+  the self-test, the parts that not every printer has and the guided setup and calibration; the
+  self-test, the heater test (its first numbers: 280 °C in 12.7 s at 1.90 A, the bed at 57 °C),
+  the search for the parts and the prompts on the printer's screen as they ran on 2026-12-18,
+  in place of "simulated only" and "not seen on a panel yet"; a third list in "Not yet verified
+  on hardware" for 2026-12-18 and 19; how often a home has to be made again, with `max_error`
+  1.5. — 2026-12-19
 - **Precise homing: the calibration looks at five homes, not one (host-side, no reflash).** A
   coarse home lands a millimeter apart from one time to the next, a home is only made precise
   within `max_error` (1mm) of where the calibration expects the stops, and the calibration

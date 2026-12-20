@@ -239,6 +239,9 @@ class IndxAutoRetract:
             self._tighten_lock()
         changer._enable_lock_motor()
         changer._lock_move(dist, min(speed, self._max_speed()))
+        # (filament of the spool: a ram that pushes it out and back, and
+        # what pushes it forth again)
+        changer.count_fed(dist)
         if dist > 0.:
             changer.note_extruded(dist)
     # keep: mm that stay pulled back, for g-code to push forth

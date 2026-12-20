@@ -409,6 +409,8 @@ class FakePrinter:
                                in indx_toolchanger.DEFAULT_DOCK_X[:tools]]
             c.docks = list(c.nominal_docks)
             c.offsets = [(0., 0., 0.)] * tools
+            c.extruded = [0.] * tools
+            c.extruded_id = "0000abcd"
             objects['indx_toolchanger'] = c
         # What printer.indx_nozzles reports: (diameter, high flow, stale)
         # for each tool
@@ -429,6 +431,7 @@ class FakePrinter:
             f.swapped = [False] * f.tools
             f.prev_material = [filaments_module.NONE] * f.tools
             f.mvs = [None] * f.tools
+            f.spool = [None] * f.tools
             for i, name in enumerate(loaded):
                 f.loaded[i] = name or filaments_module.NONE
             objects['filaments'] = f
