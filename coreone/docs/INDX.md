@@ -790,6 +790,12 @@ tool again), `targets`, `docks`, `offsets`, `calibrating`, and for a record of h
 - `last_change` — `id` (counts up, 0: none yet), `from_tool`, `to_tool`, `completed`, and in
   seconds `duration`, `park_time` and `pickup_time`. A change that fails half way keeps the
   times of the parts that it did.
+- `extruded` — per tool, the filament in mm that G-code has fed through it since Klipper started,
+  retractions taken off, the purges of the nozzle cleaner and the rams of the automatic retraction
+  (with what pushes the filament forth again) included; `extruded_id` is new at each
+  start of Klipper. The difference between
+  two readings with the same `extruded_id` is what the tools used in between: for a print, also
+  with a tool mapping, a spool join, its purges, or a cancel.
 
 With a `[filaments]` section, the filament of the printer is the one of the tool in the head:
 `printer.filaments.active_tool` follows the tool changer (-1 for an empty head or an unknown

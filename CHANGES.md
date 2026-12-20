@@ -2024,6 +2024,16 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   real `save_variables` and klippy's quoting, across a restart), `run_macro_filament_test.py`
   (through klippy's parser, and forgotten by `LOAD_ALL`). Nothing uses it yet: Dockside and the
   slicers come next. — 2026-12-19
+- **How much filament each tool fed (host, no reflash).** `[indx_toolchanger]` counts, per tool, the
+  filament that G-code moves feed through the tool in the head, retractions taken off, since Klipper
+  started: `printer.indx_toolchanger.extruded` (mm, one per tool) and `extruded_id`, new at each start
+  of Klipper so that a count that started over is not read as one that went on. What a print used is
+  the difference between its start and its end, whatever the tool mapping, a spool join, the purges
+  and a cancel did. The purges of the nozzle cleaner (`G750 E`, the pressure advance calibration),
+  whose moves do not pass the tool changer, count too, and so do the moves of the motor alone of
+  `[indx_auto_retract]` (a ram, and what pushes the filament forth again: new `count_fed` of the tool
+  changer); a move that is refused and the motor moves of the nozzle lock do not. `extruded_count_test.py` (new). For the record of used filament in
+  Filament DB. — 2026-12-19
 - **Three small things of the filament handling (host and macros, no reflash).**
   **A print that starts later keeps its tools:** `PRINT_AFTER` notes the tool mapping and the spool
   joins as they are when it is sent (new `INDX_TOOL_MAPPING KEEP=1` of `[indx_tool_mapping]`) and

@@ -12,7 +12,7 @@
 #
 # The sequences and their numbers follow Prusa's firmware
 # (toolchanger_indx.cpp, indx_dock_calibration.cpp).
-import os, json, logging, math
+import os, json, logging, math, random
 from . import homing, soft_cancel
 
 # Position of the docks of a Core One (indx_dock_position_defaults.hpp)
@@ -153,6 +153,13 @@ class IndxToolchanger:
                             'completed': False, 'duration': 0.,
                             'park_time': 0., 'pickup_time': 0.}
         self.targets = [0.] * self.tool_count
+        # The filament that g-code has fed through each tool since klippy
+        # started, in mm.  What a print used is the difference between
+        # its start and its end; extruded_id is new at each start of
+        # klippy, so that a count that started over is not mistaken for
+        # one that went on.
+        self.extruded = [0.] * self.tool_count
+        self.extruded_id = "%08x" % (random.SystemRandom().getrandbits(32),)
         self.applied_offset = (0., 0., 0.)
         stored_tool = self.stored.get('tool')
         if stored_tool is not None:
@@ -302,6 +309,19 @@ class IndxToolchanger:
     def note_e_move(self, delta_e, own=False):
         if self.auto_retract is not None and delta_e:
             self.auto_retract.note_move(delta_e, own)
+        if not own:
+            # What g-code moves and the purges of the nozzle cleaner (its
+            # moves do not pass this transform) fed.  The motor moves of
+            # the lock (own) are left out.
+            self.count_fed(delta_e)
+    # Filament that went through the tool in the head: g-code's, and the
+    # moves of the motor alone that feed or pull back filament (the rams
+    # of [indx_auto_retract] and what pushes it forth again).  Retractions
+    # count too: what is pulled back and pushed forth again comes to
+    # nothing.
+    def count_fed(self, delta_e):
+        if self.tool is not None and delta_e:
+            self.extruded[self.tool] += delta_e
     def move(self, newpos, speed):
         delta_e = newpos[3] - self.toolhead.get_position()[3]
         self.prepare_e_move(delta_e)
@@ -1387,7 +1407,9 @@ class IndxToolchanger:
                 'calibrating': self.calibrating,
                 'stats': dict(self.counts),
                 'last_change': dict(self.last_change),
-                'lock_pending': bool(self.finish_lock)}
+                'lock_pending': bool(self.finish_lock),
+                'extruded': [round(e, 1) for e in self.extruded],
+                'extruded_id': self.extruded_id}
 
 def load_config(config):
     return IndxToolchanger(config)
