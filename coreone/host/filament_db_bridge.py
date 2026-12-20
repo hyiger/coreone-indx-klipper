@@ -402,11 +402,13 @@ class Bridge:
         }
 
     def _conn_stamp(self):
+        """Which connection file it is (a new one at each connect, and at
+        each edit): its inode and time, nothing of what is in it."""
         try:
             st = os.stat(self.connection)
         except OSError:
             return None
-        return (st.st_ino, st.st_mtime_ns, st.st_size)
+        return [st.st_ino, st.st_mtime_ns]
 
     def _has_connection(self):
         try:
@@ -614,8 +616,11 @@ class Bridge:
 
     # Moonraker's database: the inventory for when Filament DB does not answer
     async def _keep(self):
+        # (with the connection it was read through: one kept of another
+        # database is not given out after a restart)
         value = {"fetched_at": self.fetched_at, "items": self.items,
-                 "filaments_without_spools": self.without}
+                 "filaments_without_spools": self.without,
+                 "connection": self.conn_stamp}
         try:
             await self.mr.call("server.database.post_item", {
                 "namespace": NAMESPACE, "key": KEY, "value": value})
@@ -631,6 +636,10 @@ class Bridge:
             r = None        # (none kept yet)
         v = (r or {}).get("value")
         if isinstance(v, dict) and isinstance(v.get("items"), list) \
+                and v.get("connection") != self._conn_stamp():
+            logging.info("Filament DB: what is kept is of another connection "
+                         "string, not used")
+        elif isinstance(v, dict) and isinstance(v.get("items"), list) \
                 and self.digest is None:
             self.items = v["items"]
             self.fetched_at = v.get("fetched_at")

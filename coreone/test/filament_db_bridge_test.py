@@ -418,6 +418,26 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((inv["stale"], inv["error"]), (False, None))
         self.assertEqual([x["id"] for x in inv["items"]], ["f2", "v1"])
 
+    async def test_kept_of_another_database(self):
+        await self.ask("connect", {"connection_string": "mongodb://example/db"})
+        kept = {"fetched_at": "2026-12-01T10:00:00+00:00", "filaments_without_spools": 0,
+                "items": [{"id": "old", "name": "Kept", "vendor": "", "type": "PLA",
+                           "spools": [{"id": "k1"}]}]}
+        async def start_with(connection):
+            self.mr.db[("filament_db", "inventory")] = dict(kept, connection=connection)
+            self.bridge.items, self.bridge.digest = [], None
+            self.mr.drop()
+            self.bridge.cache_loaded = False
+            await until(lambda: self.bridge.cache_loaded, "read at the start")
+            return [x["id"] for x in self.bridge.items]
+        # filament-db.sh connect changed the string while the bridge was not
+        # running: what is kept is of the database before
+        self.assertEqual(await start_with([1, 2]), [])
+        # (and one of this connection is used)
+        self.assertEqual(await start_with(self.bridge._conn_stamp()), ["old"])
+        # Nothing in it says what the string is
+        self.assertNotIn("example", json.dumps(self.mr.db[("filament_db", "inventory")]))
+
     async def test_switch_and_connect(self):
         conn = os.path.join(self.dir, "connection.env")
         secret = "mongodb+srv://someone:pa55word@cluster0.example.mongodb.net/db"
