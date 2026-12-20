@@ -604,12 +604,15 @@ class Bridge:
         connect, which restarts the service itself).  Under self.switching."""
         self.turn += 1
         self.conn_stamp = self._conn_stamp()
-        # (what was read is of the database before: not given out, nor kept)
+        # (what was read is of the database before: not given out, nor kept;
+        # the list, fresh and the state change together, before anything
+        # waits, so nothing sees "answering" with the list of no database)
         self.items, self.fetched_at, self.without = [], None, 0
         self.digest, self.fresh, self.error = None, False, None
-        await self._keep()
         if self.state != "off":
             await self._set_state("connecting")
+        await self._keep()
+        if self.state != "off":
             await self._event("inventory", {"filaments": 0})
         if restart and os.path.exists(self.switch):
             await self._service("restart")
