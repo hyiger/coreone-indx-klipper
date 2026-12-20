@@ -61,6 +61,10 @@ import logging
 CHECK_INTERVAL = 1.
 FULL_SPEED = 1.
 EPSILON = 0.001
+# A Core One: the fans at full power from here (Prusa's chamber_maxtemp),
+# the print stopped and the heaters off from here
+DEFAULT_OVERHEATING_TEMP = 60.
+DEFAULT_CRITICAL_TEMP = 65.
 
 class ChamberProtection:
     def __init__(self, config):
@@ -72,10 +76,11 @@ class ChamberProtection:
         self.fan_names = [n.strip() for n in config.getlist('fans')]
         if not self.fan_names:
             raise config.error("%s: fans names no fan" % (self.name,))
-        self.overheating_temp = config.getfloat('overheating_temp', 60.,
-                                                above=0.)
-        self.critical_temp = config.getfloat('critical_temp', 65.,
-                                             minval=self.overheating_temp)
+        self.overheating_temp = config.getfloat(
+            'overheating_temp', DEFAULT_OVERHEATING_TEMP, above=0.)
+        self.critical_temp = config.getfloat(
+            'critical_temp', DEFAULT_CRITICAL_TEMP,
+            minval=self.overheating_temp)
         self.recovery_temp = config.getfloat('recovery_temp', 55.,
                                              below=self.overheating_temp)
         self.max_reading_age = config.getfloat('max_reading_age', 60.,

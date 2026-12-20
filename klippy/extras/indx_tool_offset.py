@@ -18,6 +18,8 @@ from . import probe, soft_cancel, tool_offset_sweep
 # The offsets are those of [indx_toolchanger] (tool<n>_offset): the
 # position of the nozzle relative to the tool head.
 
+# Where the coil of the sensor is on a Core One (clo_config.hpp)
+DEFAULT_SENSOR_POSITION = (257., 9.)
 FAILURE_Z_RAISE = 5.
 TEMP_TOLERANCE = 3.
 # A nozzle that stays this close below its target for this long is
@@ -49,7 +51,7 @@ class IndxToolOffset:
                 break
         # Where the sensor is: the coil, and the height of its top
         self.nominal_sensor_position = tuple(config.getfloatlist(
-            'sensor_position', (257., 9.), count=2))
+            'sensor_position', DEFAULT_SENSOR_POSITION, count=2))
         self.sensor_z = config.getfloat('sensor_z', 0.)
         self.sensor_position_error = config.getfloat(
             'sensor_position_error', 3., above=0.)
