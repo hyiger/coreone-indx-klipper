@@ -132,6 +132,8 @@ def prusa_values(prusa, model):
     macros = ["X_MIN_POS", "X_MAX_POS", "Y_MIN_POS", "Y_MAX_POS",
               "X_BED_SIZE", "Y_BED_SIZE", "Z_SIZE", "DEFAULT_Z_MAX_POS",
               "DEFAULT_MAX_FEEDRATE", "DEFAULT_MAX_ACCELERATION",
+              "HWLIMIT_STEALTH_MAX_FEEDRATE",
+              "HWLIMIT_STEALTH_MAX_ACCELERATION",
               "HOMING_FEEDRATE_Z", "X_CURRENT", "Y_CURRENT", "Z_CURRENT",
               "X_MICROSTEPS", "Y_MICROSTEPS", "Z_MICROSTEPS",
               "AXIS_STEPS_PER_UNIT_2GT_XY", "AXIS_STEPS_PER_UNIT_15GT_XY",
@@ -149,6 +151,9 @@ def prusa_values(prusa, model):
           "%s: X and Y have other limits" % (model,))
     res['xy_max_velocity'], res['z_max_velocity'] = feedrate[0], feedrate[2]
     res['xy_max_accel'], res['z_max_accel'] = accel[0], accel[2]
+    # (Z in stealth mode, where Prusa's firmware runs it slower)
+    res['z_stealth_velocity'] = conf['HWLIMIT_STEALTH_MAX_FEEDRATE'][2]
+    res['z_stealth_accel'] = conf['HWLIMIT_STEALTH_MAX_ACCELERATION'][2]
     res['z_homing_speed'] = conf['HOMING_FEEDRATE_Z'] / 60.
     res['xy_current'] = [conf['X_CURRENT'] / 1000., conf['Y_CURRENT'] / 1000.]
     res['z_current'] = conf['Z_CURRENT'] / 1000.
@@ -311,9 +316,13 @@ def check(cond, what):
 CORE_ONE_DIFFERS = {
     'xy_max_accel': "what the slicer profile asks for at most"
                     " (machine.cfg)",
-    'z_max_velocity': "the port's own 12, which machine.cfg calls Prusa's,"
-                      " where DEFAULT_MAX_FEEDRATE has 30 - not explained",
-    'z_max_accel': "the port's own; why is not written down",
+    # (these two: checked to be Prusa's limits in stealth mode)
+    'z_max_velocity': "Prusa's limit of Z in stealth mode"
+                      " (HWLIMIT_STEALTH_MAX_FEEDRATE); the port's choice on"
+                      " the first printer",
+    'z_max_accel': "Prusa's limit of Z in stealth mode"
+                   " (HWLIMIT_STEALTH_MAX_ACCELERATION); the port's choice on"
+                   " the first printer",
     'xy_microsteps': "the port steps X and Y at 16 microsteps, Prusa's"
                      " firmware at 8 (X_MICROSTEPS, Configuration_COREONE"
                      "_adv.h); the steps per mm are the same",
@@ -324,7 +333,8 @@ CORE_ONE_DIFFERS = {
              " down",
 }
 # (what is no number of the port: Prusa's only, for the record)
-PRUSA_ONLY = ['bed', 'z_size', 'xy_full_steps_per_mm_2gt']
+PRUSA_ONLY = ['bed', 'z_size', 'xy_full_steps_per_mm_2gt',
+              'z_stealth_velocity', 'z_stealth_accel']
 
 def same(a, b):
     if isinstance(a, (list, tuple)):
@@ -385,6 +395,13 @@ def main():
     print("=== Core One with INDX: machine.cfg and the defaults of the port")
     port, config = port_values("machine.cfg")
     failed = compare('coreone', values['coreone'], port, CORE_ONE_DIFFERS)
+    for key, stealth in (('z_max_velocity', 'z_stealth_velocity'),
+                         ('z_max_accel', 'z_stealth_accel')):
+        if not same(port[key], values['coreone'][stealth]):
+            failed.append("coreone %s: port %s, Prusa's stealth mode %s - the"
+                          " note says they are the same"
+                          % (key, show(port[key]),
+                             show(values['coreone'][stealth])))
     for model in MODELS:
         check_names(model, values[model])
     # The Core One L: what a configuration of it starts from
