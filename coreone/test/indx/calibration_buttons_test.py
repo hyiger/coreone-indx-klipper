@@ -70,6 +70,7 @@ class Printer:
                 docks=[(0., 0.)] * 4 + [None] * 4),
             'indx_head': Status(nozzle_present="absent"),
             'indx_nozzle_cleaner': Status(in_cleaner=False),
+            'indx_model': Status(bed_center=[125., 105.]),
             'gcode_move': Status(position=Status(x=125., y=105., z=50.),
                                  gcode_position=Status(x=125., y=105.,
                                                        z=50.))})
