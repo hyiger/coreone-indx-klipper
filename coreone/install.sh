@@ -50,8 +50,9 @@ usage() { sed -n '2,/^set -euo/{/^set -euo/d;s/^# \{0,1\}//;p;}' "${BASH_SOURCE[
 
 api() { curl -fsS -m 10 "$@"; }
 
-# (this file, found again after the cd into ~/klipper)
-SELF="$(realpath "${BASH_SOURCE[0]}")"
+# (this file as it is now: the checkout can replace it before the hand-over
+# below compares it with the installer of the version that is installed)
+SELF_TEXT="$(cat "${BASH_SOURCE[0]}")"
 
 # Nothing is changed under a print.  (000: no answer, as for some seconds
 # after a restart of Moonraker.  503: Klipper is not running, and so is no
@@ -116,9 +117,13 @@ display_connected() {
 # web server and on the display.  What is new or changed there needs sudo,
 # an update of the checkout alone does not
 dockside() {
-  local WEB="$KLIPPER/coreone/host/dockside-web.sh" BEFORE="" RES=0
+  local WEB="$KLIPPER/coreone/host/dockside-web.sh" BEFORE="" SHOWN="" HEAD RES=0
+  # (the version that the display was last set up for: kept apart from the
+  # checkout, so that a run after a failed one sets it up again)
+  local MARK="$DOCKSIDE_DIR/.git/coreone-display"
   [ -f "$WEB" ] || { say "This version has no Dockside"; return 0; }
   BEFORE="$(git -C "$DOCKSIDE_DIR" rev-parse -q --verify HEAD 2> /dev/null || true)"
+  SHOWN="$(cat "$MARK" 2> /dev/null || echo "$BEFORE")"
   say "Dockside"
   bash "$WEB" || RES=$?
   if [ "$RES" = 3 ]; then
@@ -127,22 +132,25 @@ dockside() {
   elif [ "$RES" != 0 ]; then
     stop "Dockside could not be updated"
   fi
+  HEAD="$(git -C "$DOCKSIDE_DIR" rev-parse HEAD)"
   if [ -f "$DOCKSIDE_UNIT" ]; then
-    if [ -n "$BEFORE" ] && ! git -C "$DOCKSIDE_DIR" diff --quiet "$BEFORE" HEAD -- pi/; then
+    if [ -z "$SHOWN" ] || ! git -C "$DOCKSIDE_DIR" diff --quiet "$SHOWN" HEAD -- pi/ 2> /dev/null; then
       say "Dockside on the display: its installer is new and runs again (sudo)"
       # (it keeps what /etc/dockside.conf says, and restarts the display)
       sudo "$DOCKSIDE_DIR/pi/install.sh" --unchecked \
-        || stop "Dockside on the display could not be updated"
-    elif [ "$BEFORE" != "$(git -C "$DOCKSIDE_DIR" rev-parse HEAD)" ]; then
+        || stop "Dockside on the display could not be updated. Run this again to try once more"
+    elif [ "$SHOWN" != "$HEAD" ]; then
       say "Dockside on the display starts again, with the new version"
       api -X POST "$MOONRAKER/machine/services/restart?service=dockside" > /dev/null 2>&1 \
         || sudo systemctl restart dockside \
         || echo "The display shows the new version after the next start of the Raspberry Pi" >&2
     fi
+    echo "$HEAD" > "$MARK"
   elif display_connected; then
     say "Dockside on the display that is connected (sudo; it installs a browser: some minutes)"
     sudo "$DOCKSIDE_DIR/pi/install.sh" --control --unchecked \
-      || stop "Dockside on the display could not be installed"
+      || stop "Dockside on the display could not be installed. Run this again to try once more"
+    echo "$HEAD" > "$MARK"
   fi
 }
 
@@ -150,7 +158,6 @@ dockside() {
 # checkout below can replace this very file)
 main() {
 
-ARGS=("$@")
 while [ $# -gt 0 ]; do
   case "$1" in
     --version|--prusa-bbf)
@@ -277,14 +284,24 @@ git branch -q -D master 2> /dev/null || true
 
 # The rest is done as the installer of that version does it, which knows
 # what that version needs: an installer that is older or newer than this
-# one hands over to it.  (Klipper is stopped, and the new one finds it so)
+# one hands over to it, with the options as they were understood here (the
+# path of the .bbf in full).  Klipper is stopped, and the new one finds it
+# so; if that one fails, this one starts Klipper again on its way out.
 NEW_INSTALL="$KLIPPER/coreone/install.sh"
 if [ -z "${COREONE_INSTALL_HANDED:-}" ] && [ -f "$NEW_INSTALL" ] \
-   && ! cmp -s "$NEW_INSTALL" "$SELF"; then
+   && [ "$(cat "$NEW_INSTALL")" != "$SELF_TEXT" ]; then
   say "The installer of $VERSION goes on"
-  rm -rf "$TMP"
-  trap - EXIT
-  COREONE_INSTALL_HANDED=1 exec bash "$NEW_INSTALL" "${ARGS[@]}" --version "$VERSION"
+  HAND=(--version "$VERSION")
+  [ -z "$BBF" ] || HAND+=(--prusa-bbf "$BBF")
+  [ "$NEW_CONFIG" = 0 ] || HAND+=(--new-config)
+  [ "$UNCHECKED" = 0 ] || HAND+=(--unchecked)
+  [ "$DOCKSIDE" = 1 ] || HAND+=(--no-dockside)
+  [ "$IMAGE" = 0 ] || HAND+=(--image)
+  RES=0
+  COREONE_INSTALL_HANDED=1 bash "$NEW_INSTALL" "${HAND[@]}" || RES=$?
+  # (that one has started Klipper, or tried to)
+  [ "$RES" != 0 ] || STOPPED=0
+  exit "$RES"
 fi
 
 # --- Configuration --------------------------------------------------------

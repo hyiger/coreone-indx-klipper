@@ -2299,8 +2299,11 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   after an update (`dockside` in `moonraker.asvc`, also in the image), and checks the
   installation at its end. `--no-dockside` leaves Dockside alone, `--check` only checks. An
   installer that differs from the one of the version it installs hands over to that one once
-  Klipper is checked out, so that an update is done as the new version needs it; an installer
-  from before this one does not, and is run a second time.
+  Klipper is checked out (compared with itself as it was when it started; the path of the
+  `.bbf` passed on in full; Klipper started again if that one fails), so that an update is done
+  as the new version needs it; an installer from before this one does not, and is run a
+  second time. The version that the display was last set up for is kept beside the checkout of
+  Dockside, so that a run after a failed one sets the display up again.
   `coreone/host/dockside-web.sh` runs without sudo too: it then updates `~/dockside` only, and
   ends with 3 when the web server needs other lines. New `coreone/host/check-install.sh`: in
   plain words, with what to do, whether Klipper is this project's, Moonraker answers, Klipper is

@@ -92,6 +92,7 @@ EOF
 cat > "$TMP/bin/sudo" <<'EOF'
 #!/bin/bash
 echo "sudo $*" >> "$LOG"
+[ -z "${SUDO_FAIL:-}" ] || exit 1
 [ "$1 $2" != "bash $KLIPPER/coreone/host/dockside-web.sh" ] || WEB_EXIT=0 "$@"
 EOF
 chmod +x "$TMP/bin/sudo"
@@ -126,8 +127,13 @@ step "a display is connected: Dockside is installed on it" "$ONE" 0 \
 touch "$DOCKSIDE_UNIT"
 step "a new page: Moonraker restarts the display, no sudo" "$PAGE" 0 \
   "moonraker -X POST http://moonraker/machine/services/restart?service=dockside"
-step "a new installer of the display: it runs again, with sudo" "$INSTALLER" 0 \
-  "sudo $DOCKSIDE_DIR/pi/install.sh --unchecked"
+export TARGET="$INSTALLER" WEB_EXIT=0
+: > "$LOG"
+! (export SUDO_FAIL=1; dockside) > "$TMP/out" 2>&1 || fail "a failed installer of the display went unnoticed"
+grep -q "Run this again" "$TMP/out" || { cat "$TMP/out"; fail "it does not say to run it again"; }
+ok "a new installer of the display that fails stops it, and says to run it again"
+step "... and the run after it sets the display up, though the checkout is there already" \
+  "$INSTALLER" 0 "sudo $DOCKSIDE_DIR/pi/install.sh --unchecked"
 step "the display's service and the same version: nothing" "$INSTALLER" 0
 
 export TARGET="$ONE" WEB_EXIT=1

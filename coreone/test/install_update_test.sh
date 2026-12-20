@@ -45,6 +45,9 @@ printf '%s\n' "$OLD" > "$UP/coreone/install.sh"
 sed -i.bak "s/^DOCKSIDE_COMMIT=\".*\"\$/DOCKSIDE_COMMIT=\"$DS_ONE\"/" "$UP/coreone/host/dockside-web.sh"
 rm -f "$UP/coreone/host/dockside-web.sh.bak"
 "${G[@]}" -C "$UP" add . && "${G[@]}" -C "$UP" commit -qm old
+# (one with the hand-over, older than the new one)
+{ cat "$ROOT/coreone/install.sh"; echo "# (an older one)"; } > "$UP/coreone/install.sh"
+"${G[@]}" -C "$UP" commit -qam mid
 cp "$ROOT/coreone/install.sh" "$UP/coreone/install.sh"
 sed -i.bak "s/^DOCKSIDE_COMMIT=\".*\"\$/DOCKSIDE_COMMIT=\"$DS_TWO\"/" "$UP/coreone/host/dockside-web.sh"
 rm -f "$UP/coreone/host/dockside-web.sh.bak"
@@ -121,9 +124,9 @@ run() {
       bash "$@") > "$TMP/out" 2>&1
 }
 
-# back <installer to run>: the Raspberry Pi on the old version again
+# back [<commits before the new one>]: the Raspberry Pi on an older version
 back() {
-  git -C "$H/klipper" checkout -q -B main "$NEW~1"
+  git -C "$H/klipper" checkout -q -B main "$NEW~${1:-1}"
   git -C "$H/dockside" checkout -q -B main "$DS_ONE"
   : > "$TMP/moonraker.log"
 }
@@ -131,10 +134,10 @@ checked() {
   grep -q "Checking the installation" "$TMP/out" && grep -q "^PROBLEM\|^OK" "$TMP/out"
 }
 
-# 1. An installer from before the hand-over (the one of the commit before):
-# it moves Klipper on and leaves Dockside, and the installer that is there
-# then, run once more as the guide says, does the rest
-back
+# 1. An installer from before the hand-over: it moves Klipper on and leaves
+# Dockside, and the installer that is there then, run once more as the
+# guide says, does the rest
+back 2
 cp "$H/klipper/coreone/install.sh" "$TMP/old-install.sh"
 if ! grep -q "goes on" "$TMP/old-install.sh"; then
   run "$TMP/old-install.sh" --version main || fail "the update ended with an error"
@@ -164,7 +167,50 @@ checked || fail "the installation was not checked"
 grep -q "pinned_commit: $NEW" "$H/printer_data/config/moonraker.conf" || fail "Klipper is not pinned"
 ok "... and Dockside follows in the same run, without sudo; pinned and checked"
 
-# 3. Again, by the installer that is there now: no hand-over, no sudo
+# 3. The .bbf of Prusa's named by a relative path: the installer that takes
+# over finds it too, and puts the file of the tool offset sensor in place
+# (a .bbf made up here: a header, then the resources with that file).  The
+# installer edits printer.cfg with GNU sed, as the Raspberry Pi has it
+if ! sed --version > /dev/null 2>&1; then
+  echo "skipped: a .bbf named by a relative path (this sed is not GNU sed)"
+else
+back
+python3 - "$TMP/prusa.bbf" "$ROOT/coreone/bbf-puppies.py" <<'PYEOF'
+import importlib.util, io, struct, sys, tarfile
+out, tool = sys.argv[1:3]
+spec = importlib.util.spec_from_file_location("bbf_puppies", tool)
+bbf = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(bbf)
+tar_bytes = io.BytesIO()
+with tarfile.open(fileobj=tar_bytes, mode="w") as tar:
+    data = b"the firmware of the sensor"
+    info = tarfile.TarInfo("res/puppies/fw-tool_offset_sensor.bin")
+    info.size = len(data)
+    tar.addfile(info, io.BytesIO(data))
+blob = bytearray(bbf.HEADER_SIZE)
+struct.pack_into("<I", blob, bbf.FIRMWARE_SIZE_OFFSET, 0)
+entry = tar_bytes.getvalue()
+blob += bytes([bbf.TLV_RESOURCES_TARBALL]) + struct.pack("<I", len(entry)) + entry
+open(out, "wb").write(blob)
+PYEOF
+run "$H/klipper/coreone/install.sh" --version main --prusa-bbf prusa.bbf \
+  || fail "the update with a .bbf ended with an error"
+grep -q "The installer of main goes on" "$TMP/out" || fail "it did not hand over"
+cmp -s <(printf 'the firmware of the sensor') "$H/printer_data/indx/fw-tool_offset_sensor.bin" \
+  || fail "the file of the tool offset sensor is not in place"
+ok "a .bbf named by a relative path is found by the installer that takes over"
+fi
+
+# 4. The older installer run where it is, in ~/klipper: the checkout puts
+# the new one in its place before the two are compared
+back
+run "$H/klipper/coreone/install.sh" --version main || fail "the update ended with an error"
+grep -q "The installer of main goes on" "$TMP/out" || fail "the installer in ~/klipper did not hand over"
+[ "$(git -C "$H/dockside" rev-parse HEAD)" = "$DS_TWO" ] || fail "Dockside is not at the new version"
+checked || fail "the installation was not checked"
+ok "the older installer run in ~/klipper hands over too"
+
+# 5. Again, by the installer that is there now: no hand-over, no sudo
 run "$H/klipper/coreone/install.sh" --version main || fail "the run ended with an error"
 ! grep -q "goes on" "$TMP/out" || fail "the installer handed over to itself"
 [ ! -s "$TMP/sudo.log" ] || fail "sudo was asked: $(cat "$TMP/sudo.log")"
