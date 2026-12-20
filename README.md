@@ -91,6 +91,11 @@ PLA.
   (`M870`).
 - Load, unload, the filament change of a print (`M600`) and the guided cold pull of
   `coreone/macros`.
+- The guided setup's parts, one by one: the self-test, the heater test, the search for the parts
+  that not every printer has, and all nine steps of the calibration from the printer's own
+  screen (2026-12-18).
+- Dockside on a Raspberry Pi Touch Display 2 on the Raspberry Pi, and in a browser at
+  `/dockside/`.
 
 **Not there yet**
 
