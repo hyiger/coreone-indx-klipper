@@ -15,110 +15,107 @@ network. The printer's own screen and knob keep working for the questions of the
 ([Going back](#going-back-to-prusas-firmware)). One step can not be undone: breaking the
 "appendix" of the main board, which Prusa requires for any firmware that is not theirs.
 
+## Before you start
+
+- **Time:** about an hour for steps 1 to 4, and about an hour and a half for the calibration in
+  step 5, during which you stay at the printer. You can stop between any two steps.
+- **No commands to type.** Everything up to the first print is done with Raspberry Pi Imager, the
+  USB stick, the printer's own screen and a browser. Only updates and a few extras use a command
+  window ([Over SSH](INSTALL_SSH.md)).
+- **Each step ends with "You should now see".** If you do not see that, the lines below it say
+  what to do. If they do not help, stop there and ask in the
+  [issues](https://github.com/hyiger/coreone-indx-klipper/issues): going on from a step that did
+  not work makes the next one harder to put right.
+- Have this page open on a second screen or a phone, or print it.
+
 ## What you need
 
-- A **Prusa Core One with INDX**, working on Prusa's firmware, with its main board at revision
+- [ ] A **Prusa Core One with INDX**, working on Prusa's firmware, with its main board at revision
   (BOM id) 37 or above.
-- A **Raspberry Pi 4 or 5** with its power supply, and an SD card of 16 GB or more. A Raspberry
-  Pi 5 can run from an SSD instead: see [an SSD instead of a card](#an-ssd-instead-of-a-card).
-- A **USB cable** from the Raspberry Pi to the printer, as short as it can be. One print on the
-  first printer stopped when a cable of 3 m lost its connection.
-- The **USB stick** that came with the printer, or any stick formatted as FAT32.
-- A computer with [Raspberry Pi Imager](https://www.raspberrypi.com/software/), version 2.
-- From the [release](https://github.com/hyiger/coreone-indx-klipper/releases) that you install,
-  two files **of the same release**:
+- [ ] A **Raspberry Pi 4 or 5** with the power supply made for it (for a Raspberry Pi 5:
+  Raspberry Pi's 27 W supply), and a **micro SD card** of 16 GB or more. A Raspberry Pi 5 can run
+  from an SSD instead ([Over SSH](INSTALL_SSH.md#an-ssd-instead-of-a-card) says how).
+- [ ] A **USB cable** from the Raspberry Pi to the printer, as short as it can be. One print on
+  the first printer stopped when a cable of 3 m lost its connection.
+- [ ] The **USB stick** that came with the printer, or any USB stick.
+- [ ] A **computer**, Windows or Mac, in the same home network as the printer will be, with a slot
+  or an adapter for the SD card.
+- [ ] The **name and password of your Wi-Fi**. (A network cable from the Raspberry Pi to your
+  router works as well, and then needs neither.)
+- [ ] From the [release](https://github.com/hyiger/coreone-indx-klipper/releases) that you
+  install, two files **of the same release**. Download both into one folder:
   - `coreone-indx-klipper-<version>.bbf`, the firmware for the printer,
   - `coreone-indx-klipper-<version>.rpi-imager-manifest`, which tells Imager where the system for
     the Raspberry Pi is.
-- From Prusa, the firmware file (`.bbf`) **of the version that your printer runs now**. Only a
-  printer with the tool offset sensor needs it, later in the setup. Look the version up in the
-  printer's menu before you start, and keep the file.
+- [ ] From Prusa, the firmware file (`.bbf`) **of the version that your printer runs now**. Only a
+  printer with the tool offset sensor needs it, later in the setup. The printer's menu shows the
+  version in the information about the printer: write it down, and download that version from
+  Prusa's download page for the Core One.
 
 <!-- picture: the parts laid out: Raspberry Pi, card, cable, stick -->
 
 ## 1. Prepare the printer, on Prusa's firmware
 
-1. **Put the tool away.** The calibration begins with an empty head and every nozzle in its dock.
-2. **Unload the filament** from every tool, and clear the bed.
+1. **Put the tool away** from the printer's menu, so that the head is empty and every nozzle is in
+   its dock.
+2. **Unload the filament** from every tool, and take everything off the bed.
 3. **Break the appendix** of the main board, as
    [Prusa's guide](https://help.prusa3d.com/article/zoiw36imrs-flashing-custom-firmware)
    describes it. This is permanent. Prusa's firmware still runs afterwards.
+
+**You should now see:** an empty head, a nozzle in every dock, no filament in any tool, a clear
+bed, and the printer working as before on Prusa's firmware.
 
 <!-- picture: where the appendix is on the board -->
 
 ## 2. Make the card for the Raspberry Pi
 
-1. Install Raspberry Pi Imager 2 and double-click the `.rpi-imager-manifest` file. Imager opens
-   with "Core One with INDX, Klipper" as the system. (Or in Imager: App Options, Content
-   Repository, Use custom file.)
-2. Choose your Raspberry Pi and the card.
-3. Imager asks for a **name** for the Raspberry Pi, an **account** with a password, and your
-   **Wi-Fi**. Write the name down: it becomes the address of the printer. This page uses
-   `printer` as the name.
-4. Write the card, put it into the Raspberry Pi, and do not power it yet.
+1. **Install Raspberry Pi Imager**, version 2 or newer, from
+   [raspberrypi.com/software](https://www.raspberrypi.com/software/). On Windows, run the file you
+   downloaded. On a Mac, open it and drag Imager into Applications.
+2. Put the SD card into the computer.
+3. **Double-click the `.rpi-imager-manifest` file.** Imager opens with "Core One with INDX,
+   Klipper" as the system. If something else opens instead: start Imager yourself, and choose the
+   file under **App Options**, **Content Repository**, **Use custom file**.
+4. Choose your **Raspberry Pi**, the **system** ("Core One with INDX, Klipper") and the
+   **storage** (your SD card; check its size so that you do not pick another disk).
+5. Imager asks some questions. Answer them like this:
+   - **Name** (hostname): a short name in small letters, without spaces, such as `printer`. It
+     becomes the address of the printer. This page uses `printer`.
+   - **Account**: a user name and a password of your own. **Write both down**: an update asks for
+     them.
+   - **Wi-Fi**: the name and password of your Wi-Fi, and your country.
+   - **SSH** (remote access), if Imager asks: switch it on, with the password. Updates use it.
+6. **Write.** Imager says that everything on the card will be erased: that is right for this card.
+   Writing and checking take some minutes.
+
+**You should now see:** Imager says that the card was written. Take it out of the computer and put
+it into the Raspberry Pi. Do not power the Raspberry Pi yet.
+
+- *Imager says that the file is not a valid manifest, or offers no "Core One with INDX":* the
+  manifest and Imager do not fit. Check that Imager is version 2, and download the manifest again.
+- *Imager stops while writing:* try another card or card reader. Cheap cards fail more often.
 
 The system is [MainsailOS](https://docs.mainsail.xyz/mainsailos) with this Klipper already in it.
 It contains nothing of another printer or person: every release is checked for that when it is
 built.
 
-### An SSD instead of a card
-
-A Raspberry Pi 5 has a connector for PCIe, and with an M.2 adapter on it ("M.2 HAT") it runs from
-an NVMe SSD. That is faster than a card and wears far less. The first printer runs this way: a
-Samsung 970 EVO (1 TB, 2280) on a Geekworm X1001 adapter. A Raspberry Pi 4 has no such connector.
-
-**What you need more:** an M.2 adapter for the Raspberry Pi 5 with its flat cable, an NVMe SSD
-(M.2, "M key"; a length that fits the adapter: Raspberry Pi's own takes the short ones, the
-Geekworm X1001 of the first printer takes a 2280), and a power supply that is made for the Raspberry Pi 5. Raspberry Pi's own 27 W supply is
-the safe choice.
-
-**Getting the system onto the SSD.** Either way the SSD ends up as the card does in step 2: same
-manifest, same questions of Imager.
-
-- *With a USB adapter for M.2 NVMe SSDs:* put the SSD into the adapter, plug it into your
-  computer, and write it with Imager exactly as you would the card, choosing the SSD as the
-  storage. Then fit it to the Raspberry Pi.
-- *Without one:* fit the SSD to the Raspberry Pi first. Write a card with plain Raspberry Pi OS
-  (with desktop), start the Raspberry Pi from it with a screen, keyboard and mouse, and run Imager
-  there with the manifest of the release, choosing the SSD as the storage. Then switch off and
-  take the card out.
-
-**Fitting it.** With the Raspberry Pi switched off and without power: the flat cable into the
-PCIe connector of the Raspberry Pi and into the adapter, both latches closed, the SSD screwed
-down on the adapter.
-
-**Starting from it.** Take the card out. A Raspberry Pi 5 without a card starts from the SSD by
-itself. On the first printer nothing had to be changed for it: no line in `config.txt`, the order
-of starting as the Raspberry Pi came with, and its start-up program of June 2025.
-
-- An adapter that follows Raspberry Pi's "HAT+" standard is found by itself. One that does not
-  may need a line in `config.txt` on the SSD's first partition: its maker's instructions say
-  which.
-- If it does not start, the Raspberry Pi's own start-up program may be too old. Start once from a
-  card with Raspberry Pi OS, run `sudo rpi-eeprom-update -a`, restart, and try again without the
-  card.
-- If you want to leave a card in: `sudo raspi-config`, Advanced Options, Boot Order, "NVMe/USB
-  boot" puts the SSD first.
-
-**Leave the speed of the connector as it is.** It can be set to "Gen 3", which is faster.
-Raspberry Pi says of it that the Raspberry Pi 5 is not certified for that speed and that such
-connections might be unstable. A printer has no use for the difference.
-
-At its first start the system spreads itself over the whole SSD, as it does on a card.
-
-More about the adapter, from Raspberry Pi:
-[M.2 HAT+](https://www.raspberrypi.com/documentation/accessories/m2-hat-plus.html).
-
-<!-- picture: a Raspberry Pi 5 with the M.2 adapter and SSD fitted, the flat cable visible -->
-
 ## 3. Put the firmware on the printer
 
-1. Copy `coreone-indx-klipper-<version>.bbf` onto the USB stick, as the only `.bbf` on it.
-   (On a Mac, delete the file beginning with `._` that appears beside it.)
-2. Put the stick into the printer and flash the file from the printer's own menu, as you would a
-   firmware of Prusa's.
-3. When it is done, the printer's screen shows Klipper's status screen instead of Prusa's. The
-   knob still works: the questions of the setup can be answered with it.
+1. **Prepare the USB stick.** The stick that came with the printer is ready. Another one has to be
+   formatted as FAT32, which erases it:
+   - *Windows:* in File Explorer, right-click the stick, **Format**, file system **FAT32**,
+     **Start**. Windows offers FAT32 only for sticks of 32 GB or less: use a small stick.
+   - *Mac:* in **Disk Utility**, choose the stick, **Erase**, format **MS-DOS (FAT)**.
+2. **Copy `coreone-indx-klipper-<version>.bbf` onto the stick**, as the only `.bbf` on it.
+   *On a Mac* the Finder puts a hidden file beginning with `._` beside it: in the Finder window of
+   the stick, press Cmd-Shift-. (full stop) to show hidden files, delete the one that begins with
+   `._`, and press Cmd-Shift-. again. Then eject the stick.
+3. Put the stick into the printer and **flash the file from the printer's own menu**, as you would
+   a firmware of Prusa's.
+
+**You should now see:** the printer restarts, and its screen shows Klipper's status screen instead
+of Prusa's. The knob still works: the questions of the setup can be answered with it.
 
 **Flash only this file.** The extension board, the head and the tool offset sensor keep the
 firmware that Prusa's firmware gave them; Klipper works with it.
@@ -127,10 +124,16 @@ firmware that Prusa's firmware gave them; Klipper works with it.
 
 ## 4. Connect and open the printer in a browser
 
-1. Connect the Raspberry Pi to the printer with the USB cable, and power the Raspberry Pi.
-2. Wait two minutes. The first start takes longer than later ones: the system gives itself the
-   name and the account that you entered.
-3. On a computer in the same network, open one of these:
+1. Connect the Raspberry Pi to the printer with the USB cable.
+2. If you have the touch display for the Raspberry Pi, connect it now, before the power: see
+   [A touchscreen on the Raspberry Pi](#a-touchscreen-on-the-raspberry-pi) below.
+3. Power the Raspberry Pi, and **wait two minutes**. The first start takes longer than later ones:
+   the system gives itself the name and the account that you chose in Imager.
+4. On your computer, open the browser and go to **`http://printer.local`** (with the name you
+   chose in Imager instead of `printer`).
+
+**You should now see:** Mainsail, the page of the printer, with its temperatures and a console.
+Some seconds later the printer asks **"Set up this printer"** (step 5).
 
 | Address | What it is |
 |---|---|
@@ -139,6 +142,18 @@ firmware that Prusa's firmware gave them; Klipper works with it.
 
 Both show the same printer. Use whichever you like; the setup below works in both, and on the
 printer's own screen.
+
+- *The browser does not find `http://printer.local`:* wait two more minutes. Make sure the
+  computer is in the same home network. Phones and tablets with Android often can not open
+  addresses that end in `.local`: use a computer, or the number address. Your router's page lists
+  the devices in your network: the Raspberry Pi appears there with the name you chose, and with
+  a number address: four numbers with dots between them. Type `http://` and that number into the
+  browser instead.
+- *The router does not list it after five minutes:* the Wi-Fi name or password given to Imager
+  may be wrong. Write the card again, or use a network cable.
+- *Mainsail opens and says that Klipper can not connect to the printer:* check the USB cable, and
+  that the printer's screen shows Klipper's screen (step 3). Then press **FIRMWARE RESTART** in
+  Mainsail.
 
 <!-- picture: Mainsail and Dockside side by side -->
 
@@ -150,15 +165,11 @@ to install. It is made for the Raspberry Pi Touch Display 2 (7 inch).
 1. Switch the Raspberry Pi off and take its power away.
 2. Connect the display as its leaflet shows: the flat cable to a `DISP` socket of the Raspberry
    Pi, the two power wires to 5V and GND.
-3. Power the Raspberry Pi. Dockside comes up on the display when the system has started.
+3. Power the Raspberry Pi.
 
-The screen may act on the printer, as the page in a browser may: its buttons move and heat, and
-its STOP stops. If the picture is upside down, turn it, and the touch with it. Over SSH:
-
-    sudo ~/dockside/pi/install.sh --turn 270
-
-`--look-only` instead makes it a screen that only shows the printer. Without a display the
-Raspberry Pi starts as before.
+**You should now see:** Dockside on the display, a little after the system has started. Its
+buttons move and heat the printer, and its STOP stops it, as the page in a browser does. If the
+picture is upside down, [Over SSH](INSTALL_SSH.md#the-display) says how to turn it.
 
 <!-- picture: Dockside on the display, beside the printer -->
 
@@ -189,29 +200,33 @@ when the printer is idle:
 
 ## 5. Set it up
 
-Some seconds after its start, a printer that is not calibrated asks **"Set up this printer"**. If
-the question is gone, type `SETUP_PRINTER` in Mainsail's console.
+Some seconds after its start, a printer that is not calibrated asks **"Set up this printer"**, on
+its own screen, in Mainsail and in Dockside. Answer it on whichever you like: with the knob on the
+printer, or with a click or a touch. **Start** begins.
+
+If the question is gone, bring it back: in Mainsail, type `SETUP_PRINTER` into the field of the
+**Console** and press Enter. (The same way, `CALIBRATE_PRINTER` brings back the calibration.)
 
 **Stay beside the printer from here on, with the reset button within reach.** That is the small
 button beside the knob of the printer's screen: it stops the printer at once, whatever it is
-doing. Afterwards Mainsail says that the printer has lost its connection, and **Firmware
-restart** brings it back. The software has run on one printer. If the head goes somewhere it
+doing. Afterwards Mainsail says that the printer has lost its connection, and **FIRMWARE
+RESTART** brings it back. The software has run on one printer. If the head goes somewhere it
 should not, press it.
 
 **Klipper restarts several times during the setup**, to save what it has measured. For some
 seconds the printer's screen, Mainsail and Dockside then say that the printer is not ready. Wait:
 the setup comes back by itself and goes on. Press nothing meanwhile.
 
-The setup asks before each part. **Not now** puts it off; `SETUP_PRINTER` in Mainsail's console
-brings it back.
+The setup asks before each part. **Not now** puts it off; `SETUP_PRINTER` brings it back.
 
 ### The self-test
 
 It takes about a minute. Nothing moves and nothing heats. The printer checks that its boards
 answer, that the temperature sensors read something sensible, that the load cell is quiet, that
 the filament sensors answer, and that every fan gets up to speed. Each fan runs at full speed for
-a few seconds, so expect some noise. At the end it says **"Self-test: no problems found"** or
-which checks failed.
+a few seconds, so expect some noise.
+
+**You should now see:** **"Self-test: no problems found"**, or which checks failed.
 
 From the result, **Test the heaters** tests the bed and the nozzle. Take everything off the bed
 first. The bed heats at full power for one minute; a bed that is warm already is left to cool
@@ -220,7 +235,8 @@ for a moment, and filament in it oozes out. On the first printer the nozzle took
 there.
 
 A check that fails says what it found, and the console has the details. Do not go on to print
-with a heater or a fan that failed.
+with a heater or a fan that failed: ask in the
+[issues](https://github.com/hyiger/coreone-indx-klipper/issues), with what the console shows.
 
 ### The parts that not every printer has
 
@@ -229,14 +245,17 @@ and shows a button for each one it found. Press it to switch the part on.
 
 The tool offset sensor needs one file out of Prusa's firmware. If the printer asks for it:
 
-1. In Mainsail, open **Machine** and upload the `.bbf` of the Prusa firmware that your printer ran
-   (the one you kept in "What you need").
+1. In Mainsail, open **Machine**. Upload the `.bbf` of the Prusa firmware that your printer ran
+   (the one from "What you need") into the configuration files there.
 2. Press **Find file** in the setup.
 
 The printer only accepts the file of the version that it really ran. If it says the file is
 another version, download the right one from Prusa and upload that.
 
-Then press **Restart**. Klipper restarts, and the setup comes back by itself.
+Then press **Restart**.
+
+**You should now see:** Klipper restarts, and some seconds later the setup comes back by itself
+and says which parts are on.
 
 ### The calibration
 
@@ -261,7 +280,11 @@ owner's pauses between them. The times below are from that run.
 | 8 | Nozzle offsets | Each tool is picked up; its nozzle touches the sheet and, if there is one, the tool offset sensor. The nozzles have to be clean: by hand, or the printer purges and wipes them | 15 min |
 | 9 | Vibrations | The head shakes left and right, then front to back. It is loud: take anything loose off the printer | 10 min |
 
-At the end the printer says **"The printer is calibrated"**.
+**You should now see:** **"The printer is calibrated"**.
+
+- *A step says "That did not work":* read what it says, put right what it names, and press **Try
+  again**. On the first printer one home failed this way once and worked on the second try.
+  **Stop** is always safe.
 
 <!-- picture: a question of the calibration on the printer's screen, and the same in Dockside -->
 
@@ -275,7 +298,8 @@ printer.
 
 ## 7. The first print
 
-1. Load filament into a tool: `LOAD_FILAMENT` in Mainsail, or the tool's page in Dockside.
+1. Load filament into a tool: `LOAD_FILAMENT` in Mainsail's console, or the tool's page in
+   Dockside.
 2. Slice something small with one tool and send it.
 3. **Watch the whole first print.** Watch the first tool change of your first print with two
    tools as well.
@@ -285,22 +309,30 @@ tool changes in one print. Other materials have not been tried.
 
 ## Updating
 
-A new release is two things, which always have to be of the same release:
+A new release is two things, which always have to be of the same release: the system on the
+Raspberry Pi, and the firmware on the printer. Do it when nothing is printing.
 
-1. On the Raspberry Pi, with the name of the release that you downloaded the `.bbf` of:
+1. Download the `.bbf` of the new release, as in "What you need".
+2. Open a command window to the Raspberry Pi ([Over SSH](INSTALL_SSH.md#opening-a-command-window)
+   says how) and type, with the version of that release instead of `<version>`:
 
        ~/klipper/coreone/install.sh --version <version>
 
-   Name the version. Without it the script takes the newest release that there is, which may be
-   another one than your `.bbf`.
-2. The `.bbf` of that release on the stick, flashed as in step 3.
-3. Dockside, at the version that belongs to that release, and then the display if you have one:
+   It updates Klipper and Dockside together, and asks for nothing on a Raspberry Pi that was made
+   from the card of a release. It ends with a check: until you have done step 3, the check says
+   that the printer's firmware is another version. That is expected.
 
-       sudo ~/klipper/coreone/host/dockside-web.sh
-       sudo systemctl restart dockside
+   If it ends with "Done" and **no check after it**, the installer on your Raspberry Pi was an
+   older one, which updates Klipper only. Type the same command once more: the new installer is
+   there now, and it updates Dockside and checks.
+3. Flash the new `.bbf` with the USB stick, as in step 3.
+4. If Mainsail then says that Klipper is not ready, press **FIRMWARE RESTART**.
 
-   The script in step 1 does not update Dockside. Without this, Dockside stays at the version
-   the image came with, and its buttons may send commands that the new release has changed.
+**You should now see:** `~/klipper/coreone/install.sh --check` ends with "Everything that was
+looked at is right."
+
+Name the version in step 2. Without it the script takes the newest release that there is, which
+may be another one than your `.bbf`.
 
 **Do not update Klipper from Mainsail's update page.** It shows Klipper as up to date on purpose.
 "Hard recovery" there would install the official Klipper, which does not know the INDX.
@@ -317,16 +349,18 @@ sensor again, and the printer is as it was. The appendix stays broken.
 
 | What you see | What to do |
 |---|---|
-| The browser does not find `http://printer.local` | Wait two more minutes after the first power-on. Try the address that your router shows for the Raspberry Pi. Check the Wi-Fi name and password that you gave Imager |
-| Mainsail opens and says that Klipper can not connect to the printer | The USB cable, and whether the printer's screen shows Klipper's screen (step 3). Then `FIRMWARE_RESTART` |
+| The browser does not find `http://printer.local` | See the end of step 4 |
+| Mainsail opens and says that Klipper can not connect to the printer | The USB cable, and whether the printer's screen shows Klipper's screen (step 3). Then **FIRMWARE RESTART** |
 | Mainsail shows an error in red after a start | Read it: it names the line of the configuration that Klipper does not accept |
 | In the setup, Mainsail or Dockside suddenly says the printer is not ready | Klipper is restarting to save a measurement. Wait some seconds: the setup comes back by itself |
-| A step of the calibration says "That did not work" | Read what it says, put right what it names, and press **Try again**. On the first printer one home failed this way once and worked on the second try. **Stop** is always safe |
+| A step of the calibration says "That did not work" | Read what it says, put right what it names, and press **Try again**. **Stop** is always safe |
 | The setup or the calibration is gone from the screen | `SETUP_PRINTER` or `CALIBRATE_PRINTER` in Mainsail's console brings it back, at the step where it was |
 | The head is somewhere it should not be | Switch the printer off. After that the printer does not know where its head is: let it home before anything else |
+| You do not know what is wrong | `~/klipper/coreone/install.sh --check` in a command window ([Over SSH](INSTALL_SSH.md#checking-the-installation)) looks at the Raspberry Pi, Klipper, the printer, Dockside and the display, and says in plain words what is not right |
 
 Questions and reports: the
-[issues](https://github.com/hyiger/coreone-indx-klipper/issues) of the repository.
+[issues](https://github.com/hyiger/coreone-indx-klipper/issues) of the repository. The lines of
+`install.sh --check` help whoever answers.
 
 ## Before this page is final
 
@@ -338,11 +372,14 @@ page. Each point is either confirmed and its line removed, or the step is correc
 - The exact words of the printer's menu for flashing, on Prusa's firmware and on Klipper's
   bootloader screen, and whether the printer asks to confirm a firmware that is not signed.
 - What the printer's screen shows after the flash and before the Raspberry Pi is connected.
-- Imager 2 with the manifest of a real release: the double click, on Windows and on a Mac.
-- The SSD: writing it through a USB adapter, and writing it from Imager on the Raspberry Pi
-  itself with the manifest (neither was tried with an image of this project; the first printer's
-  SSD was set up before there was one). Which adapters need a line in `config.txt`, and which;
-  the lengths of SSD that Raspberry Pi's own adapter takes.
+- Where the printer's menu shows the version of Prusa's firmware, and where on Prusa's pages the
+  `.bbf` of an older version is to be had.
+- Imager 2 with the manifest of a real release: the double click, on Windows and on a Mac; the
+  words of its questions, and whether it offers SSH for this system; how long writing takes.
+- The hidden `._` file of a Mac on the stick: whether the printer minds it at all, and whether
+  Cmd-Shift-. shows it.
+- That a network cable instead of Wi-Fi works without anything else to set up.
+- The SSD ([Over SSH](INSTALL_SSH.md#an-ssd-instead-of-a-card) has the open points).
 - How long the first start of the Raspberry Pi takes until `http://<name>.local` answers.
 - That "Set up this printer" comes up by itself on a new printer, on the printer's own screen, in
   Mainsail and in Dockside.
@@ -362,8 +399,10 @@ page. Each point is either confirmed and its line removed, or the step is correc
   lands where the finger is. Not tried: an image's own first start with a display connected,
   the light of the display when the screen goes dark, the screen beside a running print.
 - Dockside in a browser at `/dockside/`: on the first printer it opens since
-  `dockside-web.sh` was run there (2026-12-19). Not tried from an image, and not the update of
-  Dockside as "Updating" describes it.
+  `dockside-web.sh` was run there (2026-12-19). Not tried from an image.
+- "Updating" and `install.sh --check` on a Raspberry Pi: so far they have run in tests and in a
+  container only.
+- Uploading Prusa's `.bbf` in Mainsail: the words of its buttons.
 - Whether a ready profile for PrusaSlicer should be part of a release, so that step 6 is a file to
   import instead of a script to run.
 - The pictures.
