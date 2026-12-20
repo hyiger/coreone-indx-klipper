@@ -261,8 +261,9 @@ and says which parts are on.
 
 Nine steps. Each one says what it will do and waits until you press **Start**. **Skip** leaves a
 step out, and **Stop** ends the calibration; the printer remembers where it was, and
-`CALIBRATE_PRINTER` goes on there next time. After a stop the motors are off: push the head out of
-the docks to the middle of the bed by hand before anything else.
+`CALIBRATE_PRINTER` goes on there next time. If you stop while a dock is being measured, the
+motors are off and the printer says so: then push the head out of the docks to the middle of the
+bed by hand before anything else.
 
 On the first printer, with eight tools, the nine steps took about an hour and a half, with the
 owner's pauses between them. The times below are from that run.
