@@ -3,7 +3,7 @@
 # DB's list, and the bridge as a Moonraker agent, against a stand-in for
 # Moonraker (its Unix socket) and one for Filament DB (HTTP on a port of this
 # machine).  Needs nothing but Python.
-import asyncio, http.server, json, os, shutil, sys, tempfile, threading
+import asyncio, http.server, json, os, shutil, sys, tempfile, threading, time
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
@@ -38,6 +38,29 @@ ALL_RETIRED = {"_id": "f4", "name": "Othervendor ABS Red", "vendor": "Othervendo
                "spools": [{"_id": "s5", "totalWeight": 300, "retired": True}]}
 ROWS = [NO_STOCK, VARIANT, TEMPLATE, NO_TARE, ALL_RETIRED]
 PLACES = [{"_id": "l1", "name": "Drybox A"}]
+
+
+class LogTest(unittest.TestCase):
+    def proc(self, *cmdlines):
+        d = tempfile.mkdtemp(dir="/tmp")
+        self.addCleanup(shutil.rmtree, d)
+        os.mkdir(os.path.join(d, "self"))
+        for pid, argv in enumerate(cmdlines, 100):
+            os.mkdir(os.path.join(d, str(pid)))
+            with open(os.path.join(d, str(pid), "cmdline"), "wb") as f:
+                f.write(b"\0".join(a.encode() for a in argv) + b"\0")
+        return d
+
+    def test_moonraker_logs_requests(self):
+        py = "/home/pi/moonraker-env/bin/python"
+        other = ["/usr/bin/python3", "-v", "something.py"]
+        self.assertIs(fb.moonraker_logs_requests(self.proc(other, [py, "-m", "moonraker"])), False)
+        self.assertIs(fb.moonraker_logs_requests(self.proc([py, "-m", "moonraker", "-v"])), True)
+        self.assertIs(fb.moonraker_logs_requests(self.proc(
+            [py, "/home/pi/moonraker/moonraker/moonraker.py", "-d", "/x", "--verbose"])), True)
+        self.assertIs(fb.moonraker_logs_requests(self.proc([py, "-m", "moonraker", "-nv"])), True)
+        self.assertIsNone(fb.moonraker_logs_requests(self.proc(other)))
+        self.assertIsNone(fb.moonraker_logs_requests("/nothing-here"))
 
 
 class InventoryTest(unittest.TestCase):
@@ -76,11 +99,14 @@ class FilamentDB:
     the database, or nothing at all (mode)."""
     def __init__(self):
         self.mode, self.rows, self.gets = "ok", list(ROWS), []
+        self.delay = 0.     # s before an answer
         fdb = self
         class H(http.server.BaseHTTPRequestHandler):
             def log_message(self, *a): pass
             def do_GET(self):
                 fdb.gets.append(self.path)
+                if fdb.delay:
+                    time.sleep(fdb.delay)
                 if fdb.mode == "error":
                     body, code = b"MongoServerSelectionError: secret-cluster.example.net", 500
                 elif self.path == "/api/filaments":
@@ -108,7 +134,7 @@ class Moonraker:
     agent as Moonraker does for server.extensions.request."""
     def __init__(self, path):
         self.path, self.db, self.events, self.identified = path, {}, [], []
-        self.services = []
+        self.services, self.refuse = [], set()
         self.writer, self.pending, self.next_id = None, {}, 1000
         self.connected = asyncio.Event()
 
@@ -139,8 +165,10 @@ class Moonraker:
                     self.db[(p["namespace"], p["key"])] = p["value"]
                     out = {"result": {}}
                 elif m.startswith("machine.services."):
-                    self.services.append((m.rsplit(".", 1)[1], p.get("service")))
-                    out = {"result": "ok"}
+                    verb = m.rsplit(".", 1)[1]
+                    self.services.append((verb, p.get("service")))
+                    out = ({"error": {"code": 400, "message": "not allowed"}}
+                           if verb in self.refuse else {"result": "ok"})
                 elif m == "connection.send_event":
                     self.events.append((p["event"], p.get("data")))
                     out = {"result": "ok"}
@@ -322,6 +350,33 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         r = await self.mr.call_agent("switch", {"on": True})
         self.assertIn("not installed", r["error"]["message"])
         self.assertFalse((await self.ask("status"))["installed"])
+
+    async def test_switch_faults(self):
+        conn = os.path.join(self.dir, "connection.env")
+        await self.ask("connect", {"connection_string": "mongodb://example/db"})
+        # A start that Moonraker refuses leaves it off, not on at the next boot
+        self.mr.refuse = {"start"}
+        r = await self.mr.call_agent("switch", {"on": True})
+        self.assertIn("did not start", r["error"]["message"])
+        self.assertFalse(os.path.exists(self.switch))
+        self.assertEqual((await self.ask("status"))["state"], "off")
+        # Forget deletes the string even when the stop is refused
+        self.mr.refuse = {"stop"}
+        r = await self.mr.call_agent("forget")
+        self.assertIn("the connection string is deleted, but", r["error"]["message"])
+        self.assertFalse(os.path.exists(conn))
+
+    async def test_a_read_after_off_says_nothing(self):
+        self.fdb.delay = 0.6
+        await self.ask("connect", {"connection_string": "mongodb://example/db"})
+        await self.ask("switch", {"on": True})
+        await until(lambda: self.fdb.gets, "a read under way")
+        await self.ask("switch", {"on": False})
+        n = len(self.mr.events)
+        await asyncio.sleep(1.5)
+        self.assertEqual(self.bridge.state, "off")
+        self.assertFalse(any(e[0] == "state" and e[1].get("enabled")
+                             for e in self.mr.events[n:]), self.mr.events[n:])
 
     async def test_moonraker_comes_back(self):
         self.mr.drop()
