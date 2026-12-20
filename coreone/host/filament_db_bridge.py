@@ -42,7 +42,8 @@
 #   filament_db_bridge.py [--socket <Moonraker's socket>] [--url <Filament DB>]
 #
 # coreone/host/filament-db.sh install makes it a service.
-import argparse, asyncio, datetime, hashlib, http.client, json, logging, os, random, re
+import argparse, asyncio, datetime, hashlib, hmac, http.client, json, logging, os
+import random, re
 import time, urllib.error, urllib.parse, urllib.request
 
 AGENT = "filament_db"
@@ -768,7 +769,8 @@ class Bridge:
                 rec = {"job": job["job_id"], "file": start.get("file"),
                        "started": start.get("started"), "usage": [], "skipped": [],
                        "counted": {"start": start, "end": end}, "attempts": 0,
-                       "status": job.get("status"), "queued": time.time()}
+                       "status": job.get("status"), "queued": time.time(),
+                       "db": self._db_id()}
                 self.rec["pending"] = [p for p in self.rec["pending"]
                                        if p.get("job") != rec["job"]] + [rec]
                 self._last(job, "waiting", "waits for Filament DB")
@@ -785,7 +787,7 @@ class Bridge:
                 rec = {"job": job["job_id"], "file": start.get("file"),
                        "started": start.get("started"), "usage": usage,
                        "skipped": skipped, "attempts": 0, "status": job.get("status"),
-                       "queued": time.time()}
+                       "queued": time.time(), "db": self._db_id()}
                 self.rec["pending"] = [p for p in self.rec["pending"]
                                        if p.get("job") != rec["job"]] + [rec]
                 self._last(job, "waiting", "waits for Filament DB", usage=usage,
@@ -855,10 +857,17 @@ class Bridge:
                 if rec.get("job") in self.rec["done"]:
                     self._drop(rec)
                     continue
+                other = rec.get("db") and rec["db"] != self._db_id()
                 if time.time() - (rec.get("queued") or 0) > RECORD_WAIT:
                     self._drop(rec)
-                    self._last(rec, "dropped", "Filament DB did not answer for a week: "
-                               "not recorded", usage=rec["usage"])
+                    self._last(rec, "dropped", (
+                        "its Filament DB was not connected for a week" if other else
+                        "Filament DB did not answer for a week") + ": not recorded",
+                        usage=rec["usage"])
+                    continue
+                if other:
+                    # (counted on the spools of another database: it waits for
+                    # that one, and is not checked against this one)
                     continue
                 counted = rec.get("counted")
                 if counted:
@@ -999,6 +1008,35 @@ class Bridge:
             return
         self.rec["printer"] = v["printer"]
         self._take_record(v)
+
+    def _db_id(self):
+        """Which database the connection string is: an HMAC of it under a key
+        of this bridge (kept next to it, as private as it), so the same string
+        again is the same database and nothing of it can be read out of the
+        id.  None without a string."""
+        stamp = self._conn_stamp()
+        if getattr(self, "_db_id_of", (None,))[0] == stamp and stamp is not None:
+            return self._db_id_of[1]
+        try:
+            with open(self.connection, "rb") as f:
+                text = f.read().strip()
+        except OSError:
+            return None
+        path = os.path.join(self.etc, "bridge.key")
+        try:
+            with open(path, "rb") as f:
+                key = f.read()
+        except FileNotFoundError:
+            key = b""
+        if len(key) < 32:
+            key = os.urandom(32)
+            fd = os.open(path + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "wb") as f:
+                f.write(key)
+            os.replace(path + ".new", path)
+        db = hmac.new(key, text, hashlib.sha256).hexdigest()[:16]
+        self._db_id_of = (stamp, db)
+        return db
 
     def _take_record(self, v):
         self.rec["on"] = v.get("on") is True

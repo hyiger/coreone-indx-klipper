@@ -190,7 +190,9 @@ the print is left out. Nothing is ever added to Filament DB but these records: n
 filaments. You can delete a record in Filament DB, which puts its grams back. Weigh a spool now
 and then to correct it. If Filament DB does not answer at the end of a print, or answers "not
 now", the record waits and goes when it answers, on the spools it has then. While the record of
-prints is switched off, nothing that waits is sent; switched on again within a week, it goes.
+prints is switched off, nothing that waits is sent; switched on again within a week, it goes. A record goes only to the Filament DB it was counted
+on: connected to another one, it waits, and goes when you connect the first one again within the
+week.
 
 Who may switch it: whatever Moonraker lets control the printer, which by default is every
 device in your home network, may also switch Filament DB on and off, give it a connection string

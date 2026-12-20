@@ -813,6 +813,32 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.fdb.gets.count("POST /api/print-history"), 1)
         self.assertEqual(self.bridge.rec["last"]["result"], "recorded")
 
+    async def test_a_record_waits_for_its_own_database(self):
+        await self.record_on()          # (connected to mongodb://example)
+        self.klipper("k1", [0., 0., 0.], ["s1", None, None])
+        self.fdb.post_mode = "503"
+        await self.a_print("000020", [1000., 0., 0.])
+        await until(lambda: any(g == "POST /api/print-history" for g in self.fdb.gets),
+                    "the first try")
+        await until(lambda: not self.bridge.recording.locked(), "after the first try")
+        db = self.bridge.rec["pending"][0].get("db")
+        # Another database: the record is neither sent to it nor checked against it
+        posts = self.fdb.gets.count("POST /api/print-history")
+        self.fdb.post_mode = "ok"
+        await self.ask("connect", {"connection_string": "mongodb://example/other"})
+        await until(lambda: self.bridge.state == "answering", "answering", timeout=5)
+        await asyncio.sleep(1.)
+        self.assertEqual(self.fdb.gets.count("POST /api/print-history"), posts)
+        self.assertEqual([p["job"] for p in self.bridge.rec["pending"]], ["000020"])
+        # Back to the first one (the same string, a new file): it goes
+        await self.ask("connect", {"connection_string": "mongodb://example"})
+        await until(lambda: not self.bridge.rec["pending"], "sent to its own", timeout=8)
+        self.assertEqual(self.bridge.rec["last"]["result"], "recorded")
+        # Nothing of the string in the id, and its key as private as the string
+        self.assertTrue(db and "example" not in db, db)
+        key = os.path.join(self.dir, "bridge.key")
+        self.assertEqual(os.stat(key).st_mode & 0o777, 0o600)
+
     async def test_start_read_while_a_record_is_sent(self):
         await self.record_on()
         self.klipper("k1", [5., 0., 0.], ["s1", None, None])
