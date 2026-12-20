@@ -2003,7 +2003,8 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   — 2026-12-19
 - **Filament DB on the Raspberry Pi, off until its owner switches it on (tooling, no reflash).** New
   `coreone/host/filament-db.sh`: `sudo … install` puts Podman and a service for the published
-  container of [Filament DB](https://github.com/hyiger/filament-db) (pinned, `1.86.0`) on the
+  container of [Filament DB](https://github.com/hyiger/filament-db) (pinned, `1.86.0` by its digest;
+  no capabilities, no new privileges) on the
   Raspberry Pi; it answers on `127.0.0.1:3456` only and connects to the owner's own MongoDB (Atlas).
   As the user of Klipper, without sudo: `connect` takes the connection string (typed and not shown,
   or from its input; never on a command line, never printed) into `/etc/filament-db/connection.env`,

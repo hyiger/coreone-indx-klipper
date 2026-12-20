@@ -37,8 +37,9 @@
 # reads Filament DB only while it is switched on.
 set -euo pipefail
 
-# The version of Filament DB that belongs to this Klipper
-FILAMENT_DB_IMAGE="ghcr.io/hyiger/filament-db:1.86.0"
+# The version of Filament DB that belongs to this Klipper: by its digest too,
+# so that the container is the one that was tried (the tag only says which)
+FILAMENT_DB_IMAGE="ghcr.io/hyiger/filament-db:1.86.0@sha256:c2f961c90325bcd0d4547ec9c90a612df98e0a7877504f5839443a18afdfe12b"
 PORT=3456
 UNIT=filament-db
 BRIDGE=filament-db-bridge
@@ -73,6 +74,9 @@ ContainerName=$UNIT
 Image=$FILAMENT_DB_IMAGE
 PublishPort=127.0.0.1:$PORT:3000
 EnvironmentFile=$CONNECTION
+# (it runs as root: it gets no capabilities, and none it could gain)
+DropCapability=all
+NoNewPrivileges=true
 
 [Service]
 # (the first start downloads the container, about 70 MB)
@@ -121,10 +125,14 @@ install_service() {
       || stop "neither $ASVC nor $DEFAULTS is there: this is for Moonraker as MainsailOS installs it"
     install -m 644 -o "$(id -u "$NAME")" -g "$(id -g "$NAME")" "$DEFAULTS" "$ASVC"
   fi
-  if ! command -v podman > /dev/null; then
+  if ! command -v podman > /dev/null || ! command -v nft > /dev/null; then
     say "Podman"
     apt-get update -q
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -q podman
+    # (what it needs for this one service, run as root: about 190 MB on
+    # Debian 13, where its recommended packages make it 460 MB; nftables
+    # for the port of the container)
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
+      podman nftables
   fi
   say "The service, off: $FILAMENT_DB_IMAGE"
   mkdir -p "$(dirname "$QUADLET")"
@@ -156,7 +164,10 @@ remove_service() {
   systemctl stop "$UNIT" 2> /dev/null || true
   systemctl disable --now "$BRIDGE" 2> /dev/null || true
   rm -f "$QUADLET" "$BRIDGE_UNIT"
-  rm -rf "$ETC"
+  # (only what this script made, and the folder when nothing else is in it:
+  # FILAMENT_DB_ETC can name any folder)
+  rm -f "$CONNECTION" "$CONNECTION.new" "$SWITCH"
+  rmdir "$ETC" 2> /dev/null || true
   if [ -f "$ASVC" ]; then
     grep -vx "$UNIT" "$ASVC" > "$ASVC.new" || true
     cat "$ASVC.new" > "$ASVC"
@@ -219,8 +230,11 @@ switch_on() {
     connect
   fi
   touch "$SWITCH"
-  moonraker_service start \
-    || stop "Moonraker did not start the service (is it running, and was it restarted after the install?)"
+  if ! moonraker_service start; then
+    # (not on, then: else it would start at the next boot)
+    rm -f "$SWITCH"
+    stop "Moonraker did not start the service, and it stays off (is Moonraker running, and was it restarted after the install?)"
+  fi
   say "Switched on. The first start downloads Filament DB: '$0 state' says when it answers"
 }
 
