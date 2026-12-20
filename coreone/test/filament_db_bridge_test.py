@@ -218,6 +218,7 @@ class Moonraker:
         self.path, self.db, self.events, self.identified = path, {}, [], []
         self.services, self.refuse = [], set()
         self.klipper = {}       # printer.objects.query: object -> its status
+        self.refuse_keys = set()    # (namespace, key) that the database does not take
         self.slow = {}      # last word of a method (start, send_event): s before the answer
         self.writer, self.pending, self.next_id = None, {}, 1000
         self.connected = asyncio.Event()
@@ -251,8 +252,11 @@ class Moonraker:
                                        "value": self.db[k]}} if k in self.db
                            else {"error": {"code": 404, "message": "Key not found"}})
                 elif m == "server.database.post_item":
-                    self.db[(p["namespace"], p["key"])] = p["value"]
-                    out = {"result": {}}
+                    if (p["namespace"], p["key"]) in self.refuse_keys:
+                        out = {"error": {"code": 500, "message": "not kept"}}
+                    else:
+                        self.db[(p["namespace"], p["key"])] = p["value"]
+                        out = {"result": {}}
                 elif m.startswith("machine.services."):
                     verb = m.rsplit(".", 1)[1]
                     self.services.append((verb, p.get("service")))
@@ -573,6 +577,42 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         await until(lambda: not self.bridge.rec["pending"], "sent", timeout=8)
         self.assertEqual(len(self.fdb.posted), 1)
         self.assertEqual(self.bridge.rec["last"]["result"], "recorded")
+
+    async def test_record_off_keeps_it_waiting(self):
+        await self.record_on()
+        self.klipper("k1", [0., 0., 0.], ["s1", None, None])
+        self.fdb.mode = "error"
+        await self.a_print("000013", [1000., 0., 0.])
+        await until(lambda: (self.bridge.rec["last"] or {}).get("job") == "000013",
+                    "the end of the print")
+        await self.ask("record", {"on": False})
+        self.fdb.mode = "ok"
+        await until(lambda: self.bridge.state == "answering", "answering again")
+        await asyncio.sleep(1.)         # (some reads: POLL is 0.3 s here)
+        self.assertEqual((self.fdb.posted, len(self.bridge.rec["pending"])), ([], 1))
+        # On again: it goes
+        await self.ask("record", {"on": True})
+        await until(lambda: self.fdb.posted, "sent when on again", timeout=8)
+        self.assertEqual(self.fdb.posted[0]["usage"][0]["spoolId"], "s1")
+
+    async def test_record_sent_only_after_its_try_is_kept(self):
+        await self.record_on()
+        self.klipper("k1", [0., 0., 0.], ["s1", None, None])
+        self.fdb.mode = "error"
+        await self.a_print("000014", [1000., 0., 0.])
+        await until(lambda: (self.bridge.rec["last"] or {}).get("job") == "000014",
+                    "the end of the print")
+        # Moonraker does not keep it now: nothing goes to Filament DB
+        self.mr.refuse_keys = {("filament_db", "record")}
+        self.fdb.mode = "ok"
+        await until(lambda: self.bridge.state == "answering", "answering again")
+        await asyncio.sleep(1.)
+        self.assertEqual(self.fdb.posted, [])
+        self.assertEqual(self.bridge.rec["pending"][0]["attempts"], 0)
+        self.mr.refuse_keys = set()
+        await until(lambda: self.fdb.posted, "sent once it is kept", timeout=8)
+        await until(lambda: not self.bridge.rec["pending"], "done")
+        self.assertEqual(len(self.fdb.posted), 1)
 
     async def test_start_read_while_a_record_is_sent(self):
         await self.record_on()

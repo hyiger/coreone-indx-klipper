@@ -739,12 +739,16 @@ class Bridge:
                    for r in rows or [])
 
     async def _send_pending(self):
-        """The records that wait, to Filament DB, while it answers."""
-        if self.state != "answering" or not self.rec["pending"]:
+        """The records that wait, to Filament DB, while it answers and the
+        record of prints is on (off: they wait, and go when it is on again,
+        within the week)."""
+        if self.state != "answering" or not self.rec["pending"] or not self.rec["on"]:
             return
         last = self.rec["last"]
         async with self.recording:
             for rec in list(self.rec["pending"]):
+                if not self.rec["on"]:
+                    break       # (switched off while it waited for the lock)
                 if rec.get("job") in self.rec["done"]:
                     self._drop(rec)
                     continue
@@ -795,7 +799,14 @@ class Bridge:
                 try:
                     if not there:
                         rec["attempts"] += 1
-                        await self._keep_record()
+                        if not await self._keep_record():
+                            # (only a try that is kept is sent: after a restart
+                            # it is looked up in the print history first, so it
+                            # does not go twice)
+                            rec["attempts"] -= 1
+                            logging.info("print %s waits: Moonraker did not keep "
+                                         "its try", rec["job"])
+                            break
                         await asyncio.to_thread(self._post, "/api/print-history",
                                                 record_body(rec))
                     result = "recorded"
@@ -839,11 +850,14 @@ class Bridge:
                                if p.get("job") != rec.get("job")]
 
     async def _keep_record(self):
+        """Returns whether Moonraker kept it."""
         try:
             await self.mr.call("server.database.post_item", {
                 "namespace": NAMESPACE, "key": RECORD_KEY, "value": self.rec})
+            return True
         except (MoonrakerError, ConnectionError, asyncio.TimeoutError) as e:
             logging.warning("the record of used filament is not kept: %s", e)
+            return False
 
     async def _load_record(self):
         try:

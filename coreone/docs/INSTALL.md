@@ -189,7 +189,8 @@ tool counts only when you picked its spool from Filament DB; one whose spool you
 the print is left out. Nothing is ever added to Filament DB but these records: no spools and no
 filaments. You can delete a record in Filament DB, which puts its grams back. Weigh a spool now
 and then to correct it. If Filament DB does not answer at the end of a print, or answers "not
-now", the record waits and goes when it answers, on the spools it has then.
+now", the record waits and goes when it answers, on the spools it has then. While the record of
+prints is switched off, nothing that waits is sent; switched on again within a week, it goes.
 
 Who may switch it: whatever Moonraker lets control the printer, which by default is every
 device in your home network, may also switch Filament DB on and off, give it a connection string
