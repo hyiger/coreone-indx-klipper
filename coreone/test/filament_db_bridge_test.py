@@ -247,6 +247,7 @@ class Moonraker:
         self.drop_at_get = set()    # (namespace, key): the connection goes, once
         self.slow = {}      # last word of a method (start, send_event): s before the answer
         self.on_service = None      # called with the verb of machine.services
+        self.started_at = None      # when the service started (s), as systemd says it
         self.writer, self.pending, self.next_id = None, {}, 1000
         self.connected = asyncio.Event()
 
@@ -291,6 +292,8 @@ class Moonraker:
                 elif m.startswith("machine.services."):
                     verb = m.rsplit(".", 1)[1]
                     self.services.append((verb, p.get("service")))
+                    if verb in ("start", "restart") and verb not in self.refuse:
+                        self.started_at = int(time.time())
                     if self.on_service:
                         self.on_service(verb)
                     out = ({"error": {"code": 400, "message": "not allowed"}}
@@ -356,6 +359,7 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         self.mr = Moonraker(os.path.join(self.dir, "mr.sock"))
         await self.mr.start()
         self.bridge = fb.Bridge(self.mr.path, self.fdb.url, self.switch)
+        self.bridge.service_started = lambda: self.mr.started_at
         self.stop = asyncio.Event()
         self.task = asyncio.ensure_future(self.bridge.run(self.stop))
         await asyncio.wait_for(self.mr.connected.wait(), 5)
@@ -992,8 +996,36 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         await until(lambda: ("inventory", {"filaments": 0}) in self.mr.events,
                     "the inventory of before dropped, and said")
         self.assertEqual(self.mr.services[n:], [], "the bridge restarted it too")
+        self.mr.started_at = int(time.time()) + 1       # (the script restarted it)
         await until(lambda: self.bridge.state == "answering" and self.bridge.items,
                     "read again", timeout=5)
+
+    async def test_not_started_with_the_new_string(self):
+        await self.ask("connect", {"connection_string": "mongodb://example/db"})
+        await self.ask("switch", {"on": True})
+        await until(lambda: self.bridge.state == "answering", "answering")
+        # filament-db.sh connect: a new string, and its restart refused: the
+        # service runs on with the database before (started before the file)
+        self.mr.started_at = int(time.time()) - 5
+        conn = os.path.join(self.dir, "connection.env")
+        with open(conn + ".new", "w") as f:
+            f.write("MONGODB_URI=mongodb://example/other\n")
+        os.replace(conn + ".new", conn)
+        await until(lambda: self.bridge.error and "not started again" in self.bridge.error,
+                    "said", timeout=5)
+        await asyncio.sleep(0.5)
+        self.assertEqual((self.bridge.items, self.bridge.fresh, self.bridge.state),
+                         ([], False, "connecting"))
+        self.assertEqual(self.mr.db[("filament_db", "inventory")]["items"], [])
+        # Started again: now it is read
+        self.mr.started_at = int(time.time()) + 1
+        await until(lambda: self.bridge.state == "answering" and self.bridge.items,
+                    "read with it", timeout=5)
+
+    def test_started_at(self):
+        self.assertEqual(fb.started_at("@1766145600\n"), 1766145600)
+        self.assertIsNone(fb.started_at(""))
+        self.assertIsNone(fb.started_at("n/a"))
 
     async def test_no_read_after_an_off(self):
         await self.ask("connect", {"connection_string": "mongodb://example/db"})
