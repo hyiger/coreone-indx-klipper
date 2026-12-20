@@ -782,8 +782,10 @@ class Bridge:
         last = self.rec["last"]
         async with self.recording:
             for rec in list(self.rec["pending"]):
-                if not self.rec["on"]:
-                    break       # (switched off while it waited for the lock)
+                if not self.rec["on"] or self.state != "answering":
+                    # (the record or Filament DB switched off while it waited
+                    # for the lock: a 500 of a stopping service would drop it)
+                    break
                 if rec.get("job") in self.rec["done"]:
                     self._drop(rec)
                     continue
@@ -833,6 +835,8 @@ class Bridge:
                         break
                 try:
                     if not there:
+                        if self.state != "answering":
+                            break   # (switched off meanwhile)
                         rec["attempts"] += 1
                         if not await self._keep_record():
                             # (only a try that is kept is sent: after a restart
@@ -842,6 +846,8 @@ class Bridge:
                             logging.info("print %s waits: Moonraker did not keep "
                                          "its try", rec["job"])
                             break
+                        if self.state != "answering":
+                            break   # (its try is kept: it is looked up next time)
                         await asyncio.to_thread(self._post, "/api/print-history",
                                                 record_body(rec, self.rec["printer"]))
                     result = "recorded"

@@ -664,6 +664,27 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.mr.db[("filament_db", "record")]["pending"][0]["job"],
                          "000016")
 
+    async def test_no_record_sent_after_filament_db_is_off(self):
+        await self.record_on()
+        self.klipper("k1", [0., 0., 0.], ["s1", None, None])
+        # A record on its spools already, that waits after a 503
+        self.fdb.post_mode = "503"
+        await self.a_print("000017", [1000., 0., 0.])
+        await until(lambda: any(g == "POST /api/print-history" for g in self.fdb.gets),
+                    "the first try")
+        await until(lambda: not self.bridge.recording.locked(), "after the first try")
+        # The bridge's sender waits for the lock while Filament DB is switched
+        # off (whose stopping service would answer 500)
+        async with self.bridge.recording:
+            await asyncio.sleep(0.6)        # (the loop reads, and its sender waits)
+            await self.ask("switch", {"on": False})
+            self.fdb.post_mode = "500"
+            posts = self.fdb.gets.count("POST /api/print-history")
+        await asyncio.sleep(0.5)
+        self.assertEqual(self.fdb.gets.count("POST /api/print-history"), posts,
+                         "sent with Filament DB off")
+        self.assertEqual(len(self.bridge.rec["pending"]), 1)
+
     async def test_start_read_while_a_record_is_sent(self):
         await self.record_on()
         self.klipper("k1", [5., 0., 0.], ["s1", None, None])

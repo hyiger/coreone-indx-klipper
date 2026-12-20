@@ -2017,8 +2017,8 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   (`extruded_id`). A record that Filament DB does not take yet waits in Moonraker's database and
   goes when it answers, for a week (also after 408, 409, 425, 429, 502, 503 or 504; when Filament DB
   did not answer at the end of the print, what Klipper counted waits, and its spools are worked out
-  on the inventory read when it answers, not on a kept one; while the record of prints is switched
-  off nothing that waits is sent; a try is sent only once Moonraker kept it); before sending one again the bridge looks whether Filament DB
+  on the inventory read when it answers, not on a kept one; while the record of prints or Filament DB
+  is switched off nothing that waits is sent, also by a sender that waited for that; a try is sent only once Moonraker kept it); before sending one again the bridge looks whether Filament DB
   has it already (the job's mark in `notes`, with an id of this printer that the bridge makes once
   and keeps: printers can share a Filament DB), so a lost answer does not record it twice; what is
   kept of the record is read again after a connection lost while it was read, and until it was read
