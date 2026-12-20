@@ -2031,7 +2031,8 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   older than this one; otherwise it is dropped, `unsure`, with a word to weigh its spools; an answer to it that is cut off
   is one that did not come: it waits, and is looked up; a record goes only to the database it was
   counted on: it carries an HMAC of the connection string under a key of the bridge, `bridge.key`
-  next to it and as private, and waits through a connection to another one); what is
+  next to it and as private, and waits through a connection to another one; a print belongs to the database connected at its
+  start, and one that ends with another connected waits with what Klipper counted); what is
   kept of the record is read again after a connection lost while it was read, and until it was read
   nothing of it is changed or written over. Refused
   (400, 404) or half done (500) is dropped and said. `status` gives `record` (on, waiting, the last

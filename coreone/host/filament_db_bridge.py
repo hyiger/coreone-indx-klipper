@@ -805,10 +805,11 @@ class Bridge:
         if self.state != "off":
             await self.read()
         async with self.recording:
-            if not self.fresh:
-                # (Filament DB does not answer, or what is kept is of before:
-                # the spools and their filaments are worked out when it answers,
-                # from what Klipper counted)
+            if not self.fresh or (start.get("db") or self._db_id()) != self._db_id():
+                # (Filament DB does not answer, or what is kept is of before, or
+                # the database connected is not the one of the print's start:
+                # its spools and their filaments are worked out when that one
+                # answers, from what Klipper counted)
                 rec = {"job": job["job_id"], "file": start.get("file"),
                        "started": start.get("started"), "usage": [], "skipped": [],
                        "counted": {"start": start, "end": end}, "attempts": 0,
@@ -893,7 +894,7 @@ class Bridge:
         last = self.rec["last"]
         async with self.recording:
             for rec in list(self.rec["pending"]):
-                if not self.rec["on"] or self.state != "answering":
+                if not self.rec["on"] or self.state != "answering" or not self.fresh:
                     # (the record or Filament DB switched off while it waited
                     # for the lock: a 500 of a stopping service would drop it)
                     break

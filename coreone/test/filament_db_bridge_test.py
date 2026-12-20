@@ -853,7 +853,15 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
                     "the start of the print")
         first = self.bridge._db_id()
         self.assertEqual(self.bridge.rec["started"]["db"], first)
-        # Another database is connected during the print
+        # Another database is connected during the print, one without its
+        # spools (the stand-in answers with it from its restart on, and with
+        # the first one again from the next)
+        rows, restarts = self.fdb.rows, []
+        def restart(verb):
+            if verb == "restart":
+                restarts.append(verb)
+                self.fdb.rows = [] if len(restarts) == 1 else rows
+        self.mr.on_service = restart
         await self.ask("connect", {"connection_string": "mongodb://example/other"})
         await until(lambda: self.bridge.state == "answering", "answering", timeout=5)
         self.mr.klipper["indx_toolchanger"]["extruded"] = [1000., 0., 0.]
@@ -867,9 +875,12 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
                              (first, self.bridge._db_id(), self.fdb.posted,
                               self.bridge.rec["last"]),))
         # The one of its start again: it goes there
+        self.assertEqual([p["job"] for p in self.bridge.rec["pending"]], ["000021"],
+                         "taken as not in Filament DB")
         await self.ask("connect", {"connection_string": "mongodb://example"})
         await until(lambda: not self.bridge.rec["pending"], "sent", timeout=8)
         self.assertEqual(self.bridge.rec["last"]["result"], "recorded")
+        self.assertEqual(self.fdb.posted[0]["usage"][0]["spoolId"], "s1")
 
     async def test_start_read_while_a_record_is_sent(self):
         await self.record_on()
