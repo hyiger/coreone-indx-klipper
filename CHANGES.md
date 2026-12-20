@@ -2012,6 +2012,18 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   (`printer.indx_pressure_advance.bin_extruded`, mm), and `WASTEBIN` counts a pellet for every 10 mm
   of it, as `WastebinWatcher::account_extruded_filament` of Prusa's firmware does. The purge that
   ends a calibration was counted before. `run_filament_test.py` looks at the sum. — 2026-12-18
+- **Which filament each tool has, beyond its material (host, no reflash).** `[filaments]` keeps per
+  tool, as Prusa's filament slots do, the vendor, the name and the colour of its filament, and the
+  filament and spool of the owner's inventory (Filament DB) it is: `SET_FILAMENT` takes `VENDOR=`,
+  `NAME=`, `COLOR=` (`rrggbb`: G-code takes `#` for a comment), `FILAMENT_ID=` and `SPOOL_ID=`, and
+  the new `SET_FILAMENT_SPOOL` names or forgets the spool of the material that a tool has. Whatever
+  sets a tool's material forgets its spool (`SET_FILAMENT` without them, a load, `M865 L`, a print
+  that adopts its material, a removal, `CLEAR_FILAMENT`). `printer.filaments.slots` gives it per
+  tool; it is kept in `save_variables` (`fil_spool<n>`), and names lose what G-code and that file
+  cannot carry. `QUERY_FILAMENT` and `LIST_FILAMENTS` say it. `filament_spool_test.py` (new: with the
+  real `save_variables` and klippy's quoting, across a restart), `run_macro_filament_test.py`
+  (through klippy's parser, and forgotten by `LOAD_ALL`). Nothing uses it yet: Dockside and the
+  slicers come next. — 2026-12-19
 - **Three small things of the filament handling (host and macros, no reflash).**
   **A print that starts later keeps its tools:** `PRINT_AFTER` notes the tool mapping and the spool
   joins as they are when it is sent (new `INDX_TOOL_MAPPING KEEP=1` of `[indx_tool_mapping]`) and
