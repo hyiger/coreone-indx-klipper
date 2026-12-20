@@ -1999,7 +1999,9 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   does not use it yet. `forget` deletes the string before it switches off, so a refused stop leaves
   no string; a start that Moonraker refuses takes the switch back; a read that ends after a switch
   is not used, nor a start of the service that a later switch overtook; switch, connect and forget
-  go one at a time, and a new connection string drops what was read of the database before. `status` says `moonraker_logs_requests` (Moonraker runs with `-v` and would write a
+  go one at a time (and so do what `filament-db.sh` switches, and the reads: none of the database
+  before), and a new connection string, also one of `filament-db.sh connect`, drops what was read of
+  the database before. `status` says `moonraker_logs_requests` (Moonraker runs with `-v` and would write a
   connection string into its log; found in its command line), for a client to send none then.
   — 2026-12-19
 - **Filament DB on the Raspberry Pi, off until its owner switches it on (tooling, no reflash).** New

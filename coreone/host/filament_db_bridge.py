@@ -260,6 +260,9 @@ class Bridge:
         # (switch, connect and forget one at a time: each ends what it
         # started, the service included, before the next one begins)
         self.switching = asyncio.Lock()
+        # (the connection string as it was when the inventory was read: one
+        # that filament-db.sh connect changed is a new database too)
+        self.conn_stamp = self._conn_stamp()
 
     # what clients ask
     def status(self):
@@ -281,6 +284,13 @@ class Bridge:
             # it over SSH)
             "moonraker_logs_requests": moonraker_logs_requests(),
         }
+
+    def _conn_stamp(self):
+        try:
+            st = os.stat(self.connection)
+        except OSError:
+            return None
+        return (st.st_ino, st.st_mtime_ns, st.st_size)
 
     def _has_connection(self):
         try:
@@ -392,8 +402,14 @@ class Bridge:
         with os.fdopen(fd, "w") as f:
             f.write(f"MONGODB_URI={text}\n")
         os.replace(new, self.connection)
-        self.turn += 1
         logging.info("Filament DB: a new connection string")
+        await self._new_database(restart=True)
+
+    async def _new_database(self, restart):
+        """The connection string changed (by connect, or filament-db.sh
+        connect, which restarts the service itself).  Under self.switching."""
+        self.turn += 1
+        self.conn_stamp = self._conn_stamp()
         # (what was read is of the database before: not given out, nor kept)
         self.items, self.fetched_at, self.without = [], None, 0
         self.digest, self.fresh, self.error = None, False, None
@@ -401,9 +417,10 @@ class Bridge:
         if self.state != "off":
             await self._set_state("connecting")
             await self._event("inventory", {"filaments": 0})
-        if os.path.exists(self.switch):
+        if restart and os.path.exists(self.switch):
             await self._service("restart")
-            self.next_read = time.monotonic() + RETRY[0]
+        # (the service takes a while to start)
+        self.next_read = time.monotonic() + RETRY[0]
 
     # Filament DB
     def _get(self, path):
@@ -413,13 +430,15 @@ class Bridge:
             return json.load(r)
 
     async def read(self):
-        """Read Filament DB, once at a time."""
+        """Read Filament DB, once at a time, and not while a switch or a new
+        connection string is under way (that would read the database before)."""
         if self.reading is None or self.reading.done():
-            self.reading = asyncio.ensure_future(self._read())
+            async with self.switching:
+                if self.reading is None or self.reading.done():
+                    self.reading = asyncio.ensure_future(self._read(self.turn))
         await asyncio.shield(self.reading)
 
-    async def _read(self):
-        turn = self.turn
+    async def _read(self, turn):
         try:
             rows = await asyncio.to_thread(self._get, "/api/filaments")
             places = await asyncio.to_thread(self._get, "/api/locations")
@@ -526,14 +545,24 @@ class Bridge:
                     self.mr.close()
                     wait = min(max(wait * 2, 2), 30)
                     continue
+            if self._conn_stamp() != self.conn_stamp:
+                async with self.switching:
+                    if self._conn_stamp() != self.conn_stamp:
+                        logging.info("Filament DB: the connection string changed")
+                        await self._new_database(restart=False)
+            # (the switch as filament-db.sh on and off set it; a switch of a
+            # client is not overtaken by this)
+            if os.path.exists(self.switch) != (self.state != "off"):
+                async with self.switching:
+                    on = os.path.exists(self.switch)
+                    if not on and self.state != "off":
+                        self.turn += 1
+                        self.fresh, self.error = False, None
+                        await self._set_state("off")
+                    elif on and self.state == "off":
+                        self.next_read = 0
+                        await self._set_state("connecting")
             on = os.path.exists(self.switch)
-            if not on and self.state != "off":
-                self.turn += 1
-                self.fresh, self.error = False, None
-                await self._set_state("off")
-            elif on and self.state == "off":
-                self.next_read = 0
-                await self._set_state("connecting")
             if on and time.monotonic() >= self.next_read:
                 await self.read()
             try:
