@@ -2302,9 +2302,9 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   ends with 3 when the web server needs other lines. New `coreone/host/check-install.sh`: in
   plain words, with what to do, whether Klipper is this project's, Moonraker answers, Klipper is
   ready or why not (no board, a firmware that does not fit), the printer is on USB, the
-  firmware is the commit of Klipper, Dockside is its version and served, the display shows it,
+  firmware is the version of Klipper (a release's tag, or the commit in it), Dockside is its version and served, the display shows it,
   the power and the space of the Raspberry Pi; it changes nothing and needs no sudo. Tests:
-  `coreone/test/check_install_test.sh` (18 cases against a fake Moonraker) and
+  `coreone/test/check_install_test.sh` (23 cases against a fake Moonraker) and
   `install_dockside_test.sh` (the Dockside step with stand-ins for sudo and Moonraker), in the
   unit job; `coreone/image/check.sh` checks the `moonraker.asvc` line. Run on macOS and in
   Debian 13 in a container; **not run on a Raspberry Pi yet.** — 2026-12-19
