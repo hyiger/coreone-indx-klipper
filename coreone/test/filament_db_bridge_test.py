@@ -146,6 +146,7 @@ class Moonraker:
         self.services, self.refuse = [], set()
         self.slow = {}      # last word of a method (start, send_event): s before the answer
         self.on_service = None      # called with the verb of machine.services
+        self.refuse_keys = set()    # (namespace, key) that the database does not take
         self.writer, self.pending, self.next_id = None, {}, 1000
         self.connected = asyncio.Event()
 
@@ -178,8 +179,11 @@ class Moonraker:
                                        "value": self.db[k]}} if k in self.db
                            else {"error": {"code": 404, "message": "Key not found"}})
                 elif m == "server.database.post_item":
-                    self.db[(p["namespace"], p["key"])] = p["value"]
-                    out = {"result": {}}
+                    if (p["namespace"], p["key"]) in self.refuse_keys:
+                        out = {"error": {"code": 500, "message": "not kept"}}
+                    else:
+                        self.db[(p["namespace"], p["key"])] = p["value"]
+                        out = {"result": {}}
                 elif m.startswith("machine.services."):
                     verb = m.rsplit(".", 1)[1]
                     self.services.append((verb, p.get("service")))
@@ -376,6 +380,20 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("does not know", self.bridge.error)
         self.fdb.mode = "ok"
         await until(lambda: self.bridge.state == "answering", "answering again", timeout=5)
+
+    async def test_a_save_that_failed_is_made_again(self):
+        await self.ask("connect", {"connection_string": "mongodb://example/db"})
+        self.switch_on()
+        await until(lambda: self.bridge.state == "answering", "answering")
+        # A filament less in Filament DB, and Moonraker does not keep it now
+        self.mr.refuse_keys = {("filament_db", "inventory")}
+        self.fdb.rows = [r for r in self.fdb.rows if r["_id"] != "v1"]
+        await until(lambda: [x["id"] for x in self.bridge.items] == ["f2"], "read")
+        self.assertIn("v1", [x["id"] for x in self.mr.db[("filament_db", "inventory")]["items"]])
+        # It takes it again: the next read of the same list keeps it
+        self.mr.refuse_keys = set()
+        await until(lambda: [x["id"] for x in self.mr.db[("filament_db", "inventory")]["items"]]
+                    == ["f2"], "kept at the next read", timeout=5)
 
     async def test_switch_and_connect(self):
         conn = os.path.join(self.dir, "connection.env")

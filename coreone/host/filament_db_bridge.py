@@ -267,6 +267,7 @@ class Bridge:
         self.failures = 0
         self.reading = None
         self.kept = 0.
+        self.kept_digest = None     # (of what is in Moonraker's database: a save that failed is no save)
         self.turn = 0       # counts the switches: a read of before one is not used
         # (switch, connect and forget one at a time: each ends what it
         # started, the service included, before the next one begins)
@@ -505,8 +506,9 @@ class Bridge:
         # (the new list first: a client that hears "answering" gets it)
         self.items, self.digest = items, digest
         await self._set_state("answering")
-        # (and now and then also when nothing changed: the time it was read)
-        if changed or time.monotonic() - self.kept >= KEEP:
+        # (when what is kept is not this, also after a save that failed, and
+        # now and then when nothing changed: the time it was read)
+        if digest != self.kept_digest or time.monotonic() - self.kept >= KEEP:
             await self._keep()
         if changed:
             await self._event("inventory", {"filaments": len(items)})
@@ -521,9 +523,10 @@ class Bridge:
         try:
             await self.mr.call("server.database.post_item", {
                 "namespace": NAMESPACE, "key": KEY, "value": value})
-            self.kept = time.monotonic()
+            self.kept, self.kept_digest = time.monotonic(), self.digest
         except (MoonrakerError, ConnectionError, asyncio.TimeoutError) as e:
             logging.warning("the inventory is not kept in Moonraker: %s", e)
+            self.kept_digest = False    # (none that a read gives: kept at the next)
 
     async def _load(self):
         try:
@@ -543,6 +546,7 @@ class Bridge:
             self.without = v.get("filaments_without_spools") or 0
             self.digest = hashlib.sha256(json.dumps(
                 self.items, sort_keys=True).encode()).hexdigest()
+            self.kept_digest = self.digest
         self.cache_loaded = True
 
     async def _event(self, name, data):
