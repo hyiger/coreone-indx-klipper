@@ -2011,6 +2011,15 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   started after the file was written (`systemctl show --timestamp=unix`, read only; to the second). `status` says `moonraker_logs_requests` (Moonraker runs with `-v` and would write a
   connection string into its log; found in its command line), for a client to send none then.
   — 2026-12-19
+- **Filament DB bridge: a key that Moonraker does not have yet is "nothing kept" (host-side,
+  no reflash).** Over its Unix socket Moonraker answers a missing database key with the
+  JSON-RPC code -32601, not 404 (it turns its 404 into that, `moonraker/common.py`). The bridge
+  took only 404 for "nothing kept", so on a printer where it had never kept anything every
+  connect to Moonraker failed with "Key 'inventory' in namespace 'filament_db' not found" and
+  began again: the bridge never registered, and Dockside showed no Filament DB. Found at the
+  first start on the first printer (2026-12-20); Filament DB itself answered. `nothing_kept()`
+  takes 404 and -32601; the test stand-in now answers as Moonraker does (without the fix 41 of
+  its 49 tests fail). — 2026-12-20
 - **The filament each print used, recorded in Filament DB (tooling, no reflash).**
   `filament_db_bridge.py` gets `record` (on, off; off at first, kept in Moonraker's database). With it
   on, the bridge notes at the start of a print (Moonraker's `notify_history_changed`, `added`) what

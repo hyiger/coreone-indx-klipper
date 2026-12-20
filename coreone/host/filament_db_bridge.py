@@ -348,6 +348,14 @@ class MoonrakerError(Exception):
         self.code = err.get("code") if isinstance(err, dict) else None
 
 
+def nothing_kept(e):
+    """Whether an error of server.database.get_item says that nothing is kept
+    under that key.  Moonraker answers 404 over HTTP, and over JSON-RPC - its
+    Unix socket, which this bridge uses - it turns that 404 into -32601
+    (moonraker/common.py).  Any other error is no answer."""
+    return e.code in (404, -32601)
+
+
 class UnknownMethod(Exception):
     pass
 
@@ -717,7 +725,7 @@ class Bridge:
             r = await self.mr.call("server.database.get_item",
                                    {"namespace": NAMESPACE, "key": KEY})
         except MoonrakerError as e:
-            if e.code != 404:
+            if not nothing_kept(e):
                 raise       # (not read: again after the next connect)
             r = None        # (none kept yet)
         v = (r or {}).get("value")
@@ -1064,7 +1072,7 @@ class Bridge:
         except MoonrakerError as e:
             # (only a key that is not there is none kept: any other error is
             # read again after the next connect, and nothing is written over)
-            if e.code != 404:
+            if not nothing_kept(e):
                 raise
             r = None    # (none kept yet)
         v = (r or {}).get("value")
