@@ -220,6 +220,7 @@ class Moonraker:
         self.klipper = {}       # printer.objects.query: object -> its status
         self.refuse_keys = set()    # (namespace, key) that the database does not take
         self.slow = {}      # last word of a method (start, send_event): s before the answer
+        self.on_service = None      # called with the verb of machine.services
         self.writer, self.pending, self.next_id = None, {}, 1000
         self.connected = asyncio.Event()
 
@@ -260,6 +261,8 @@ class Moonraker:
                 elif m.startswith("machine.services."):
                     verb = m.rsplit(".", 1)[1]
                     self.services.append((verb, p.get("service")))
+                    if self.on_service:
+                        self.on_service(verb)
                     out = ({"error": {"code": 400, "message": "not allowed"}}
                            if verb in self.refuse else {"result": "ok"})
                 elif m == "printer.objects.query":
@@ -731,6 +734,44 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((inv["items"], inv["stale"], inv["state"]), ([], True, "connecting"))
         self.assertEqual(self.mr.db[("filament_db", "inventory")]["items"], [])
         self.assertIn(("inventory", {"filaments": 0}), self.mr.events)
+
+    async def test_no_read_of_the_database_before(self):
+        await self.ask("connect", {"connection_string": "mongodb://example/db"})
+        await self.ask("switch", {"on": True})
+        await until(lambda: self.bridge.state == "answering", "answering")
+        self.assertTrue(self.bridge.items)
+        # The other database has no filaments: from its restart on, Filament
+        # DB answers with it
+        def restart(verb):
+            if verb == "restart":
+                self.fdb.rows = []
+        self.mr.on_service = restart
+        self.mr.slow = {"post_item": 0.5}       # (connect keeps the emptied list)
+        turn = self.bridge.turn
+        conn = asyncio.ensure_future(self.mr.call_agent(
+            "connect", {"connection_string": "mongodb://example/other"}))
+        await until(lambda: self.bridge.turn > turn, "the connect under way")
+        await self.ask("refresh")
+        await conn
+        self.mr.slow = {}
+        self.assertEqual(self.bridge.items, [], "a read of the database before")
+        self.assertIn(("restart", "filament-db"), self.mr.services)
+
+    async def test_connected_over_ssh(self):
+        # filament-db.sh connect: another string, the service restarted by it
+        await self.ask("connect", {"connection_string": "mongodb://example/db"})
+        await self.ask("switch", {"on": True})
+        await until(lambda: self.bridge.state == "answering", "answering")
+        n = len(self.mr.services)
+        conn = os.path.join(self.dir, "connection.env")
+        with open(conn + ".new", "w") as f:
+            f.write("MONGODB_URI=mongodb://example/other\n")
+        os.replace(conn + ".new", conn)
+        await until(lambda: ("inventory", {"filaments": 0}) in self.mr.events,
+                    "the inventory of before dropped, and said")
+        self.assertEqual(self.mr.services[n:], [], "the bridge restarted it too")
+        await until(lambda: self.bridge.state == "answering" and self.bridge.items,
+                    "read again", timeout=5)
 
     async def test_a_read_after_off_says_nothing(self):
         self.fdb.delay = 0.6
