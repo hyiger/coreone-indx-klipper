@@ -257,8 +257,11 @@ class Moonraker:
 
     async def _later(self, writer, out, delay):
         await asyncio.sleep(delay)
-        writer.write(json.dumps(out).encode() + b"\x03")
-        await writer.drain()
+        try:
+            writer.write(json.dumps(out).encode() + b"\x03")
+            await writer.drain()
+        except (ConnectionError, RuntimeError):
+            pass        # (the connection went meanwhile, at the end of a test)
 
     async def _client(self, reader, writer):
         self.writer = writer
@@ -952,6 +955,36 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.bridge.rec["started"], "it reads as still printing")
         await until(lambda: (self.bridge.rec["last"] or {}).get("result") == "recorded",
                     "recorded", timeout=5)
+
+    async def test_the_next_print_starts_while_one_is_recorded(self):
+        await self.record_on()
+        self.klipper("k1", [0., 0., 0.], ["s1", None, None])
+        job = {"job_id": "000024", "filename": "parts/clip.gcode",
+               "start_time": 1766145600.0, "status": "in_progress"}
+        await self.mr.notify("notify_history_changed", {"action": "added", "job": job})
+        await until(lambda: (self.bridge.rec["started"] or {}).get("job") == "000024",
+                    "the start of the first")
+        # Its end, with the keeping of its record slow
+        self.mr.slow_keys = {("filament_db", "record"): 1.0}
+        self.mr.klipper["indx_toolchanger"]["extruded"] = [1000., 0., 0.]
+        await self.mr.notify("notify_history_changed", {
+            "action": "finished", "job": dict(job, status="completed")})
+        await asyncio.sleep(0.2)
+        # The next print starts meanwhile: Klipper is read at once, not after
+        # the record of the one before (and then the tools feed on)
+        await self.mr.notify("notify_history_changed", {"action": "added", "job": {
+            "job_id": "000025", "filename": "x.gcode", "start_time": 1766146000.0,
+            "status": "in_progress"}})
+        await asyncio.sleep(0.3)
+        self.mr.klipper = json.loads(json.dumps(self.mr.klipper))
+        self.mr.klipper["indx_toolchanger"]["extruded"] = [1500., 0., 0.]
+        await until(lambda: (self.bridge.rec["started"] or {}).get("job") == "000025",
+                    "the start of the next", timeout=5)
+        self.mr.slow_keys = {}
+        self.assertEqual(self.bridge.rec["started"]["extruded"], [1000., 0., 0.],
+                         "read after the record of the print before")
+        await until(lambda: any(p.get("jobLabel") == "clip.gcode" for p in self.fdb.posted),
+                    "the first recorded", timeout=8)
 
     async def test_start_read_while_a_record_is_sent(self):
         await self.record_on()

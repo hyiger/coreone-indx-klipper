@@ -2035,8 +2035,9 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   next to it and as private, and waits through a connection to another one; a print belongs to the database connected at its
   start, and one that ends with another connected waits with what Klipper counted; a record is checked and
   sent under the lock of switch, connect and forget, so no database comes in between; the
-  notifications of prints are handled one at a time in the order they came, so a short print does not
-  end before its start was read); what is
+  notifications of prints are taken one at a time in the order they came, so a short print does not
+  end before its start was read, for what Klipper counted only: the record is worked out and sent
+  after that, and does not hold up the start of the next print); what is
   kept of the record is read again after a connection lost while it was read, and until it was read
   nothing of it is changed or written over. Refused
   (400, 404) or half done (500) is dropped and said. `status` gives `record` (on, waiting, the last

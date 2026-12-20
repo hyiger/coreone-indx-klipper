@@ -743,13 +743,21 @@ class Bridge:
                 or not self.record_loaded:
             return
         # (each notification is a task of its own, started in the order they
-        # came; the lock lets them in in that order)
+        # came; the lock lets them in in that order, for what Klipper counted
+        # at the start and the end of a print only: what is worked out and
+        # sent after that does not hold up the start of the next print)
+        counted = None
         async with self.lifecycle:
             try:
                 if action == "added":
                     await self._print_started(job)
                 elif action == "finished":
-                    await self._print_finished(job)
+                    counted = await self._print_finished(job)
+            except Exception:
+                logging.exception("the record of used filament, at %s", action)
+        if counted:
+            try:
+                await self._record_print(job, *counted)
             except Exception:
                 logging.exception("the record of used filament, at %s", action)
 
@@ -787,6 +795,8 @@ class Bridge:
         logging.info("print %s started: counting its filament", job["job_id"])
 
     async def _print_finished(self, job):
+        """What Klipper counted at the start and the end of the print, as
+        (start, end), or None when there is nothing to record."""
         start, self.rec["started"] = self.rec["started"], None
         if not self.rec["on"]:
             await self._keep_record()
@@ -803,6 +813,10 @@ class Bridge:
             await self._keep_record()
             await self._event("recorded", self.rec["last"])
             return
+        return start, end
+
+    async def _record_print(self, job, start, end):
+        """The record of a print, from what Klipper counted, to wait or to go."""
         if self.state != "off":
             await self.read()
         async with self.recording:
