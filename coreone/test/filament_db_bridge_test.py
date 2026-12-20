@@ -1034,6 +1034,31 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.fdb.posted[0]["usage"][0]["grams"], 3.0,
                          "its end read after the keeping of its start")
 
+    async def test_a_string_changed_over_ssh_while_a_record_is_sent(self):
+        await self.record_on()
+        self.klipper("k1", [0., 0., 0.], ["s1", None, None])
+        self.fdb.post_mode = "503"
+        await self.a_print("000028", [1000., 0., 0.])
+        await until(lambda: "POST /api/print-history" in self.fdb.gets, "the first try")
+        await until(lambda: not self.bridge.recording.locked(), "after the first try")
+        posts = self.fdb.gets.count("POST /api/print-history")
+        # The next try, its save slow; meanwhile filament-db.sh connect puts
+        # another string in place (it takes no lock of the bridge)
+        self.mr.slow_keys = {("filament_db", "record"): 1.0}
+        self.fdb.post_mode = "ok"
+        await until(lambda: self.bridge.recording.locked(), "the sender at work")
+        await asyncio.sleep(0.2)
+        conn = os.path.join(self.dir, "connection.env")
+        with open(conn + ".new", "w") as f:
+            f.write("MONGODB_URI=mongodb://example/other\n")
+        os.replace(conn + ".new", conn)
+        await until(lambda: not self.bridge.recording.locked(), "the try let go", timeout=5)
+        self.mr.slow_keys = {}
+        await asyncio.sleep(0.5)
+        self.assertEqual(self.fdb.gets.count("POST /api/print-history"), posts,
+                         "sent with another string in place")
+        self.assertEqual([p["job"] for p in self.bridge.rec["pending"]], ["000028"])
+
     async def test_start_read_while_a_record_is_sent(self):
         await self.record_on()
         self.klipper("k1", [5., 0., 0.], ["s1", None, None])

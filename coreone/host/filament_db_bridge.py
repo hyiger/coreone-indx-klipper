@@ -994,7 +994,10 @@ class Bridge:
                             logging.info("print %s waits: Moonraker did not keep "
                                          "its try", rec["job"])
                             break
-                        if self.state != "answering":
+                        # (and the connection file as it is now, not as this
+                        # bridge knew it: filament-db.sh connect does not take
+                        # its lock; nothing is waited for from here to the POST)
+                        if self.state != "answering" or not self._same_connection(rec):
                             break   # (its try is kept: it is looked up next time)
                         await asyncio.to_thread(self._post, "/api/print-history",
                                                 record_body(rec, self.rec["printer"]))
@@ -1075,6 +1078,13 @@ class Bridge:
             return
         self.rec["printer"] = v["printer"]
         self._take_record(v)
+
+    def _same_connection(self, rec):
+        """Whether the connection file is still the one this bridge read the
+        inventory through, and of the record's database."""
+        if self._conn_stamp() != self.conn_stamp:
+            return False
+        return not rec.get("db") or rec["db"] == self._db_id()
 
     def _db_id(self):
         """Which database the connection string is: an HMAC of it under a key
