@@ -2312,6 +2312,13 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   setup comes back by itself; the buttons by the names they have on the screen (Try again, Skip,
   Stop, Not now); Dockside updated with a release; and its last list without what has been
   tried since. `coreone/macros/README.md` and the README's status say the same. — 2026-12-19
+- **Image scripts: an unmount that is busy for a moment is tried again (tooling).** The check
+  of a built image passed every point for one pull request on 2026-12-20 and then failed its
+  job with `umount: ... target is busy` (exit 32): a program that had just ended in the chroot
+  still held the directory. `unmount_image` in `coreone/image/mount-image.sh` now tries for ten
+  seconds. If the directory is still busy it says what holds it; a throwaway mount (the
+  check, where nothing is written into the image) is then left to the kernel to unmount, a
+  mount that writes (the build) fails as before. — 2026-12-20
 - **The image and `dockside-web.sh` get Dockside as it is on 2026-12-19 (host-side, no
   reflash).** `DOCKSIDE_COMMIT` in `coreone/host/dockside-web.sh` names `1c3b32b` of
   hyiger/dockside (was `96b258a`): your own filaments with an editor and a keyboard, a way

@@ -39,9 +39,34 @@ mount_image() {
   chmod 1777 "$MOUNT_DIR/tmp"
 }
 
+# unmount_tree <directory> [--lazy]
+# A program that has just ended in the chroot keeps the directory busy for
+# a moment: a check that had passed every point failed here with "target is
+# busy" (2026-12-20).  So it is tried for ten seconds.  After that it says
+# what holds the directory, and fails - or, with --lazy (nothing was written
+# into the image), lets the kernel unmount it when it is free.
+unmount_tree() {
+  local DIR="$1" TRY
+  mountpoint -q "$DIR" || return 0
+  for TRY in 1 2 3 4 5 6 7 8 9 10; do
+    umount --recursive "$DIR" 2> /dev/null && return 0
+    sleep 1
+  done
+  echo "umount: $DIR is still busy after ten seconds. What holds it:" >&2
+  { command -v fuser > /dev/null && fuser -vm "$DIR"; } >&2 || true
+  if [ "${2:-}" = --lazy ]; then
+    umount --recursive --lazy "$DIR"
+  else
+    umount --recursive "$DIR"
+  fi
+}
+
 unmount_image() {
-  [ -z "$MOUNT_DIR" ] || ! mountpoint -q "$MOUNT_DIR" || umount --recursive "$MOUNT_DIR"
-  [ -z "$MOUNT_DIR" ] || ! mountpoint -q "$MOUNT_DIR.parts" || umount --recursive "$MOUNT_DIR.parts"
+  local LAZY=""
+  # (a throwaway mount: what was written is in memory, not in the image)
+  [ -z "$MOUNT_DIR" ] || ! mountpoint -q "$MOUNT_DIR.parts" || LAZY=--lazy
+  [ -z "$MOUNT_DIR" ] || unmount_tree "$MOUNT_DIR" $LAZY
+  [ -z "$MOUNT_DIR" ] || unmount_tree "$MOUNT_DIR.parts" $LAZY
   [ -z "$MOUNT_LOOP" ] || losetup --detach "$MOUNT_LOOP"
   MOUNT_DIR="" MOUNT_LOOP=""
 }
