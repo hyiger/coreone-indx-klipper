@@ -46,6 +46,9 @@ echo "#!/bin/bash" > "$H/klipper/coreone/install.sh"
 echo "DOCKSIDE_COMMIT=\"$PIN\"" > "$H/klipper/coreone/host/dockside-web.sh"
 git -C "$H/klipper" init -q
 git -C "$H/klipper" add . && git -C "$H/klipper" -c user.name=t -c user.email=t@example.com commit -qm one
+git -C "$H/klipper" tag v0.13.0-indx.0
+echo "#!/bin/bash" > "$H/klipper/coreone/host/check-install.sh"
+git -C "$H/klipper" add . && git -C "$H/klipper" -c user.name=t -c user.email=t@example.com commit -qm two
 git -C "$H/klipper" tag v0.13.0-indx.1
 COMMIT="$(git -C "$H/klipper" rev-parse --short=9 HEAD)"
 touch "$TMP/xbuddy"
@@ -67,9 +70,9 @@ export COREONE_HOME="$H" COREONE_MOONRAKER="http://127.0.0.1:$PORT" \
   COREONE_DISPLAYS="$TMP/drm/card*-*/status" COREONE_UNITS="$TMP/units" \
   COREONE_STARTUP_WAIT=2 PATH="$TMP/bin:$PATH"
 
-# answers <state> <state message> <firmware version>
+# answers <state> <state message> <firmware version> [<Klipper's version>]
 answers() {
-  python3 - "$TMP/answers.json" "$1" "$2" "$3" "v0.13.0-1-g$COMMIT" <<'EOF'
+  python3 - "$TMP/answers.json" "$1" "$2" "$3" "${4:-v0.13.0-1-g$COMMIT}" <<'EOF'
 import json, sys
 out, state, message, firmware, host = sys.argv[1:6]
 json.dump({
@@ -114,6 +117,19 @@ expect 0 "a firmware that names its commit alone (a build without tags)" \
 
 answers ready "Printer is ready" "?"
 expect 0 "a firmware that names no commit" "NOTE     can not tell whether the firmware"
+
+# (a release: Klipper and its firmware both say the tag)
+answers ready "Printer is ready" v0.13.0-indx.1 v0.13.0-indx.1
+expect 0 "the same release" "OK       the printer's firmware is the version of Klipper (v0.13.0-indx.1)"
+answers ready "Printer is ready" v0.13.0-indx.0 v0.13.0-indx.1
+expect 1 "the firmware of the release before" \
+  "PROBLEM  the printer's firmware (v0.13.0-indx.0) is another version than Klipper (v0.13.0-indx.1)"
+answers ready "Printer is ready" "v0.13.0-indx.1" "v0.13.0-indx.1-dirty"
+expect 0 "the release, with files changed by hand here" "OK       the printer's firmware is the version of Klipper"
+answers ready "Printer is ready" "${COMMIT:0:7}" v0.13.0-indx.1
+expect 0 "the release's commit alone in the firmware" "OK       the printer's firmware is the version of Klipper"
+answers ready "Printer is ready" v0.13.0-indx.9 v0.13.0-indx.1
+expect 0 "a release that this checkout does not know" "NOTE     can not tell whether the firmware"
 
 answers error "mcu 'mcu': Unable to connect
 Once the underlying issue is corrected, use the \"RESTART\"" "$GOOD"

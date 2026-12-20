@@ -41,12 +41,19 @@ except Exception:
 print(v if not isinstance(v, (dict, list)) else json.dumps(v))' "$@"
 }
 
-# The commit in a version as Klipper writes it: v0.13.0-12-gabc1234, or a
-# commit alone.  Nothing if there is none in it.
+# The commit of a version as Klipper writes it (git describe --always
+# --tags --dirty): the tag of a release (v0.13.0-indx.1), a commit after one
+# (v0.13.0-indx.1-12-gabc1234), or a commit alone.  In full when ~/klipper
+# knows it; nothing when it can not be told.
 commit_of() {
-  local V="${1%%-dirty*}"
-  if [[ "$V" =~ -g([0-9a-f]{7,40})$ ]]; then echo "${BASH_REMATCH[1]}"
-  elif [[ "$V" =~ ^([0-9a-f]{7,40})$ ]]; then echo "${BASH_REMATCH[1]}"
+  local V="${1%%-dirty*}" C=""
+  if [[ "$V" =~ -g([0-9a-f]{7,40})$ ]]; then C="${BASH_REMATCH[1]}"
+  elif [[ "$V" =~ ^[0-9a-f]{7,40}$ ]]; then C="$V"
+  fi
+  if [ -n "$C" ]; then
+    git -C "$KLIPPER" rev-parse -q --verify "$C^{commit}" 2> /dev/null || echo "$C"
+  elif [ -n "$V" ]; then
+    git -C "$KLIPPER" rev-parse -q --verify "refs/tags/$V^{commit}" 2> /dev/null || true
   fi
 }
 
@@ -128,11 +135,15 @@ if [ "$STATE" = ready ]; then
   HOST_VERSION="$(get /printer/info software_version || true)"
   FW_VERSION="$(get '/printer/objects/query?mcu' status mcu mcu_version || true)"
   A="$(commit_of "$HOST_VERSION")" B="$(commit_of "$FW_VERSION")"
+  # (a commit that ~/klipper does not know is compared by its first digits)
+  N=$(( ${#A} < ${#B} ? ${#A} : ${#B} ))
   if [ -z "$FW_VERSION" ]; then
     note "the printer did not say which firmware it has"
-  elif [ -z "$A" ] || [ -z "$B" ]; then
+  elif [ "${HOST_VERSION%%-dirty*}" = "${FW_VERSION%%-dirty*}" ]; then
+    ok "the printer's firmware is the version of Klipper ($HOST_VERSION)"
+  elif [ -z "$A" ] || [ -z "$B" ] || [ "$N" -lt 7 ]; then
     note "can not tell whether the firmware ($FW_VERSION) is the version of Klipper ($HOST_VERSION)"
-  elif [ "${A:0:7}" = "${B:0:7}" ]; then
+  elif [ "${A:0:$N}" = "${B:0:$N}" ]; then
     ok "the printer's firmware is the version of Klipper ($HOST_VERSION)"
   else
     problem "the printer's firmware ($FW_VERSION) is another version than Klipper ($HOST_VERSION)" \
