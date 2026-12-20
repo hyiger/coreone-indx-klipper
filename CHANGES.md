@@ -2021,7 +2021,9 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   on the inventory read when it answers, not on a kept one; while the record of prints or Filament DB
   is switched off nothing that waits is sent, also by a sender that waited for that; a try is sent only once Moonraker kept it); before sending one again the bridge looks whether Filament DB
   has it already (the job's mark in `notes`, with an id of this printer that the bridge makes once
-  and keeps: printers can share a Filament DB), so a lost answer does not record it twice; what is
+  and keeps: printers can share a Filament DB), so a lost answer does not record it twice (it is sent again only when Filament DB's print history,
+  up to 1000 of the filament, newest first, shows that it is not there: all of it came, or a print
+  older than this one; otherwise it is dropped, `unsure`, with a word to weigh its spools); what is
   kept of the record is read again after a connection lost while it was read, and until it was read
   nothing of it is changed or written over. Refused
   (400, 404) or half done (500) is dropped and said. `status` gives `record` (on, waiting, the last

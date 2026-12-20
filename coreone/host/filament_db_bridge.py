@@ -62,6 +62,9 @@ RECORD_KEY = "record"
 RECORD_MIN_MM = 0.5     # less than this through a tool: it was not used
 RECORD_WAIT = 7 * 86400  # s that a record waits for Filament DB at most
 RECORD_DONE = 50        # the jobs that are remembered as recorded
+# The most of its print history that Filament DB gives in one answer (newest
+# first by startedAt; it has no pages)
+HISTORY_LIMIT = 1000
 # Answers of Filament DB to a record that say "not now": it waits
 RECORD_LATER = (408, 409, 425, 429, 502, 503, 504)
 FILAMENT_DIAMETER = 1.75  # mm, if Klipper does not say
@@ -192,6 +195,17 @@ def record_body(rec, printer):
         body["startedAt"] = datetime.datetime.fromtimestamp(
             rec["started"], datetime.timezone.utc).isoformat(timespec="seconds")
     return body
+
+
+def _time_of(text):
+    """Seconds of an ISO time of Filament DB, or None."""
+    try:
+        t = datetime.datetime.fromisoformat(str(text).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if t.tzinfo is None:
+        t = t.replace(tzinfo=datetime.timezone.utc)
+    return t.timestamp()
 
 
 def record_mark(job, printer):
@@ -773,14 +787,26 @@ class Bridge:
             return json.load(r)
 
     def _already_there(self, rec):
-        """A record whose answer was lost may be in Filament DB already."""
-        rows = self._get("/api/print-history?limit=100&filamentId="
+        """A record whose answer was lost may be in Filament DB already: True,
+        False only when its print history shows that it is not (all of it
+        came, or a print older than this one did, which comes after it), and
+        None when it does not tell."""
+        rows = self._get(f"/api/print-history?limit={HISTORY_LIMIT}&filamentId="
                          + urllib.parse.quote(rec["usage"][0]["filamentId"]))
         if isinstance(rows, dict):
             rows = next((v for v in rows.values() if isinstance(v, list)), [])
+        rows = [r for r in rows or [] if isinstance(r, dict)]
         mark = record_mark(rec["job"], self.rec["printer"])
-        return any(isinstance(r, dict) and str(r.get("notes") or "").startswith(mark)
-                   for r in rows or [])
+        if any(str(r.get("notes") or "").startswith(mark) for r in rows):
+            return True
+        if len(rows) < HISTORY_LIMIT:
+            return False
+        started = _num(rec.get("started"))
+        if started is not None:
+            ours = int(started)     # (as it was sent: to the second)
+            if any((_time_of(r.get("startedAt")) or ours) < ours for r in rows):
+                return False
+        return None
 
     async def _send_pending(self):
         """The records that wait, to Filament DB, while it answers and the
@@ -842,6 +868,16 @@ class Bridge:
                         logging.info("print %s waits: Filament DB's print history "
                                      "was not read (%s)", rec["job"], type(e).__name__)
                         break
+                if there is None:
+                    # (it may have gone, and sending it again could take its
+                    # grams off twice)
+                    self._drop(rec)
+                    msg = ("Filament DB may have it already, and its print history "
+                           "does not say: look at the weights of its spools")
+                    self._last(rec, "unsure", msg, usage=rec["usage"],
+                               skipped=rec["skipped"])
+                    logging.warning("print %s: %s", rec["job"], msg)
+                    continue
                 try:
                     if not there:
                         if self.state != "answering":

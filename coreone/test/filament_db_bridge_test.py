@@ -4,6 +4,7 @@
 # Moonraker (its Unix socket) and one for Filament DB (HTTP on a port of this
 # machine).  Needs nothing but Python.
 import asyncio, http.server, json, os, shutil, sys, tempfile, threading, time
+import urllib.parse
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
@@ -172,7 +173,13 @@ class FilamentDB:
                 elif self.path == "/api/locations":
                     body, code = json.dumps(PLACES).encode(), 200
                 elif self.path.startswith("/api/print-history?"):
-                    body, code = ((json.dumps(fdb.posted).encode(), 200)
+                    # (as Filament DB: of one filament, newest first, at most limit)
+                    q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+                    fid, limit = q.get("filamentId", [None])[0], int(q.get("limit", [100])[0])
+                    rows = [r for r in fdb.posted if fid is None or any(
+                        u.get("filamentId") == fid for u in r.get("usage") or [])]
+                    rows.sort(key=lambda r: r.get("startedAt") or "", reverse=True)
+                    body, code = ((json.dumps(rows[:limit]).encode(), 200)
                                   if fdb.history_mode == "ok" else (b"{}", 500))
                 else:
                     body, code = b"", 404
@@ -649,11 +656,13 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         # with the same id
         # with the same id (and one in the form without a printer, which is
         # what two printers had in common before)
+        other = {"usage": [{"filamentId": "v1", "spoolId": "s9", "grams": 3.0}],
+                 "startedAt": "2025-12-19T12:00:00+00:00"}
         self.fdb.posted += [
-            {"_id": "ph0", "usage": [], "notes":
-             "Recorded by the printer ffffffff (Moonraker job 000015): T0 3 g"},
-            {"_id": "ph1", "usage": [], "notes":
-             "Recorded by the printer (Moonraker job 000015): T0 3 g"}]
+            dict(other, _id="ph0", notes=
+                 "Recorded by the printer ffffffff (Moonraker job 000015): T0 3 g"),
+            dict(other, _id="ph1", notes=
+                 "Recorded by the printer (Moonraker job 000015): T0 3 g")]
         self.klipper("k1", [0., 0., 0.], ["s1", None, None])
         self.fdb.post_mode = "503"      # (a first try, so it is looked up)
         await self.a_print("000015", [1000., 0., 0.])
@@ -704,6 +713,29 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.fdb.gets.count("POST /api/print-history"), posts,
                          "sent with Filament DB off")
         self.assertEqual(len(self.bridge.rec["pending"]), 1)
+
+    async def test_history_that_does_not_tell(self):
+        self.addCleanup(setattr, fb, "HISTORY_LIMIT", getattr(fb, "HISTORY_LIMIT", 1000))
+        fb.HISTORY_LIMIT = 3
+        await self.record_on()
+        self.klipper("k1", [0., 0., 0.], ["s1", None, None])
+        # Filament DB takes it, but its answer is lost
+        self.fdb.post_mode = "lost"
+        await self.a_print("000018", [1000., 0., 0.])
+        await until(lambda: self.fdb.posted, "the first try")
+        await until(lambda: not self.bridge.recording.locked(), "after the first try")
+        # Newer prints of other printers fill what one answer of the print
+        # history gives (HISTORY_LIMIT, 3 here): this print's is not in it
+        for i in range(3):
+            self.fdb.posted.append({"_id": "n%d" % i, "startedAt": "2026-12-2%dT10:00:00Z" % i,
+                                    "notes": "Recorded by the printer ffffffff (Moonraker job 0000%02d)" % i,
+                                    "usage": [{"filamentId": "v1", "spoolId": "s9", "grams": 1.0}]})
+        self.fdb.post_mode = "ok"
+        await until(lambda: (self.bridge.rec["last"] or {}).get("result") == "unsure",
+                    "not sent again, and said", timeout=8)
+        self.assertEqual(self.fdb.gets.count("POST /api/print-history"), 1)
+        self.assertEqual(self.bridge.rec["pending"], [])
+        self.assertIn("weights of its spools", self.bridge.rec["last"]["message"])
 
     async def test_start_read_while_a_record_is_sent(self):
         await self.record_on()
