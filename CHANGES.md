@@ -1978,6 +1978,39 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   something else turns the heater off. And `INDX_CLEAN_NOZZLE FOR_PROBING=1` left the nozzle at 170 °C when
   it failed while it cooled down or on its way out of the cleaner (`indx_nozzle_cleaner.py`). Found by a
   review; `abort_wait_test.py`, `tool_commands_test.py`. — 2026-12-17
+- **The filament inventory of Filament DB through Moonraker (tooling, no reflash).** New
+  `coreone/host/filament_db_bridge.py`, a Moonraker agent (its `extensions` component, over its Unix
+  socket, Python alone): any client of Moonraker asks `server.extensions.request` with `agent:
+  "filament_db"` for `status` (switched on or not; connecting, answering or unreachable, and why),
+  `inventory` (the filaments that have a spool in use, with those spools: grams on the scale and
+  left over the empty spool, label, location, instance id; templates and retired spools left out;
+  `refresh` reads first), `refresh`, and `switch` (on, off), `connect` (the connection string: kept as
+  `filament-db.sh connect` keeps it, never given out again, refused and not said back when it is none)
+  and `forget`, and gets agent events `state` and `inventory` at a change.
+  Filament DB is read only (GET), and only while it is switched on; what was read last is kept in
+  Moonraker's database (namespace `filament_db`) and given out, marked as stale, while Filament DB
+  does not answer, also after a restart. What Filament DB says in an error is not passed on.
+  `filament-db.sh install` makes it the service `filament-db-bridge`, as the user of Klipper by
+  number; `check.sh` looks at it after the account was renamed. `filament_db_bridge_test.py` (new,
+  CI) against stand-ins for Moonraker and Filament DB. Tried in a Debian 13 container with Moonraker
+  v0.11.0 and Filament DB 1.86.0 on a test MongoDB with invented filaments: switched on through
+  Moonraker, inventory, kept, Filament DB stopped, the bridge restarted while it was down, back,
+  off, and the events a page connected to Moonraker gets. **Not on a Raspberry Pi yet.** Dockside
+  does not use it yet. `forget` deletes the string before it switches off, so a refused stop leaves
+  no string; a start that Moonraker refuses takes the switch back; a read that ends after a switch
+  is not used, nor a start of the service that a later switch overtook; switch, connect and forget
+  go one at a time (and so do what `filament-db.sh` switches, and the reads: none of the database
+  before), and a new connection string, also one of `filament-db.sh connect`, drops what was read of
+  the database before; what is kept is kept with the connection file it was read through (its
+  inode and time, nothing of the string), and one of another file is not used after a restart. A connect whose restart Moonraker refuses,
+  or does not answer in time, keeps the new string: what Filament DB answers counts for it once it
+  was seen to start with it (below), and an answer of Filament DB
+  that is cut off or no JSON is one that it does not know: it ends no read and not the bridge. A save of the inventory that Moonraker refused is made
+  again at the next read. And for every way a connection string changes (connect, `filament-db.sh
+  connect`, an edit): nothing Filament DB answers is taken for it until systemd shows the service
+  started after the file was written (`systemctl show --timestamp=unix`, read only; to the second). `status` says `moonraker_logs_requests` (Moonraker runs with `-v` and would write a
+  connection string into its log; found in its command line), for a client to send none then.
+  — 2026-12-19
 - **Filament DB on the Raspberry Pi, off until its owner switches it on (tooling, no reflash).** New
   `coreone/host/filament-db.sh`: `sudo … install` puts Podman and a service for the published
   container of [Filament DB](https://github.com/hyiger/filament-db) (pinned, `1.86.0` by its digest;

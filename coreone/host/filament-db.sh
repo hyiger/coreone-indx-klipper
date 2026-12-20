@@ -8,8 +8,9 @@
 #
 # Once, as root (the SD card image has this done):
 #
-#   sudo coreone/host/filament-db.sh install    Podman and the service, off
-#   sudo coreone/host/filament-db.sh remove     the service and the
+#   sudo coreone/host/filament-db.sh install    Podman and the service, off,
+#                                               and the bridge to Moonraker
+#   sudo coreone/host/filament-db.sh remove     the services and the
 #                                               connection go (Podman stays)
 #     --user <name>   for another user than the one that calls sudo
 #     --image         in the build of an SD card image: nothing runs there
@@ -30,6 +31,10 @@
 # printed, and never in a log of this script.  Moonraker starts and stops
 # the service (it may: the service is in its moonraker.asvc), so the user
 # needs no sudo for on and off.
+#
+# The bridge (filament_db_bridge.py, the service filament-db-bridge) gives
+# what is in Filament DB to the clients of Moonraker; it runs always, and
+# reads Filament DB only while it is switched on.
 set -euo pipefail
 
 # The version of Filament DB that belongs to this Klipper: by its digest too,
@@ -37,6 +42,8 @@ set -euo pipefail
 FILAMENT_DB_IMAGE="ghcr.io/hyiger/filament-db:1.86.0@sha256:c2f961c90325bcd0d4547ec9c90a612df98e0a7877504f5839443a18afdfe12b"
 PORT=3456
 UNIT=filament-db
+BRIDGE=filament-db-bridge
+BRIDGE_UNIT="${FILAMENT_DB_BRIDGE_UNIT:-/etc/systemd/system/$BRIDGE.service}"
 ETC="${FILAMENT_DB_ETC:-/etc/filament-db}"
 QUADLET="${FILAMENT_DB_QUADLET:-/etc/containers/systemd/$UNIT.container}"
 MOONRAKER="${FILAMENT_DB_MOONRAKER:-http://127.0.0.1:7125}"
@@ -84,6 +91,27 @@ WantedBy=multi-user.target
 EOF
 }
 
+# The bridge, as the user of Klipper (by number, with that user's home, as
+# MainsailOS gives the account another name at the first start)
+bridge_unit() {
+  cat <<EOF
+# The bridge from Filament DB to Moonraker, made by coreone/host/filament-db.sh:
+# run it again rather than change this file.
+[Unit]
+Description=Filament DB to Moonraker (coreone/host/filament_db_bridge.py)
+After=moonraker.service
+
+[Service]
+User=$1
+ExecStart=/bin/sh -c 'exec /usr/bin/python3 "\$\$HOME/klipper/coreone/host/filament_db_bridge.py"'
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
+EOF
+}
+
 install_service() {
   local NAME="$1" IMAGE="$2" HOME_DIR ASVC DEFAULTS
   HOME_DIR="$(getent passwd "$NAME" | cut -d: -f6)"
@@ -116,8 +144,13 @@ install_service() {
   # (Moonraker may start and stop what is named there)
   grep -qx "$UNIT" "$ASVC" || { [ -z "$(tail -c 1 "$ASVC")" ] || echo >> "$ASVC"; echo "$UNIT" >> "$ASVC"; }
   chown "$(id -u "$NAME"):$(id -g "$NAME")" "$ASVC"
+  say "The bridge to Moonraker"
+  bridge_unit "$(id -u "$NAME")" > "$BRIDGE_UNIT.new"
+  mv "$BRIDGE_UNIT.new" "$BRIDGE_UNIT"
+  systemctl enable "$BRIDGE" 2> /dev/null
   if [ "$IMAGE" = 0 ]; then
     systemctl daemon-reload
+    systemctl restart "$BRIDGE"
     say "Installed. Moonraker takes the service on at its next start:"
     say "  sudo systemctl restart moonraker   (when the printer is idle)"
     say "Then switch it on: $(dirname "$0")/filament-db.sh on"
@@ -129,10 +162,11 @@ remove_service() {
   HOME_DIR="$(getent passwd "$NAME" | cut -d: -f6)"
   ASVC="$HOME_DIR/printer_data/moonraker.asvc"
   systemctl stop "$UNIT" 2> /dev/null || true
-  rm -f "$QUADLET"
+  systemctl disable --now "$BRIDGE" 2> /dev/null || true
+  rm -f "$QUADLET" "$BRIDGE_UNIT"
   # (only what this script made, and the folder when nothing else is in it:
   # FILAMENT_DB_ETC can name any folder)
-  rm -f "$CONNECTION" "$CONNECTION.new" "$SWITCH"
+  rm -f "$CONNECTION" "$CONNECTION.new" "$CONNECTION.old" "$SWITCH"
   rmdir "$ETC" 2> /dev/null || true
   if [ -f "$ASVC" ]; then
     grep -vx "$UNIT" "$ASVC" > "$ASVC.new" || true
@@ -140,7 +174,7 @@ remove_service() {
     rm -f "$ASVC.new"
   fi
   systemctl daemon-reload
-  say "Filament DB is not on this Raspberry Pi any more (Podman stays, and the container until 'sudo podman image prune -a')"
+  say "Filament DB and its bridge are not on this Raspberry Pi any more (Podman stays, and the container until 'sudo podman image prune -a')"
 }
 
 # --- as the user ------------------------------------------------------------

@@ -128,6 +128,18 @@ chroot "$MOUNT_DIR" /usr/lib/systemd/system-generators/podman-system-generator -
 grep -q -- "127.0.0.1:3456:3000" "$WORK/quadlet.txt" && grep -q "ConditionPathExists=/etc/filament-db/on" "$WORK/quadlet.txt" \
   || { cat "$WORK/quadlet.txt"; fail "the service of Filament DB is not made as it should be"; }
 ok "Filament DB $FDB_IMAGE is there, off, and answers on the Raspberry Pi only"
+# The bridge to Moonraker: on, as the renamed account, and what it starts is there
+BUNIT="$MOUNT_DIR/etc/systemd/system/filament-db-bridge.service"
+[ -f "$BUNIT" ] || fail "the bridge of Filament DB is not in the image"
+[ -L "$MOUNT_DIR/etc/systemd/system/multi-user.target.wants/filament-db-bridge.service" ] \
+  || fail "the bridge of Filament DB is not switched on"
+grep -qx "User=$(chroot "$MOUNT_DIR" id -u "$NEW")" "$BUNIT" \
+  || fail "the bridge of Filament DB does not run as $NEW"
+BSTART="$(sed -n "s/^ExecStart=\/bin\/sh -c 'exec \(.*\)'\$/\1/p" "$BUNIT" | sed 's/\$\$/$/g')"
+[ -n "$BSTART" ] || fail "the bridge of Filament DB starts in a way that this does not know"
+in_image "$NEW" sh -c "$BSTART --help" > /dev/null \
+  || fail "the bridge of Filament DB does not start for $NEW: $BSTART"
+ok "the bridge of Filament DB to Moonraker runs as $NEW"
 
 # The compiler for the printer's firmware is in MainsailOS
 in_image "$NEW" bash -c "cd ~/klipper && coreone/build.sh indx" > "$WORK/build.log" 2>&1 \

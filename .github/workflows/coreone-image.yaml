@@ -17,6 +17,7 @@ on:
     - 'coreone/host/requirements.txt'
     - 'coreone/host/dockside-web.sh'
     - 'coreone/host/filament-db.sh'
+    - 'coreone/host/filament_db_bridge.py'
     - 'coreone/test/indx/privacy_check_test.py'
 
 permissions:
