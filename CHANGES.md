@@ -1035,6 +1035,20 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   among them and writes them to `clock_trace.txt`. And a session of the tests now names an API
   socket whose path is too long for a Unix socket (107 bytes): klippy ended at once with it, and
   the test only said that it had waited for klippy's API. — 2026-12-11
+- **The numbers of each printer model checked against Prusa's sources (tests only; a few defaults
+  of `klippy/extras` became named constants, same values).** The third step towards a Core One L with
+  INDX. New `coreone/test/indx/prusa_machine_xcheck.py`, run by `run_tests.sh --prusa`: Prusa's
+  headers for the Core One and the Core One L (`Configuration_COREONE*.h` and `_COREONEL*`, the dock
+  defaults, `toolchanger_utils.h`, `clo_config.hpp`, `input_shaper_config.hpp`, `chamber.cpp`,
+  `store_c_api.cpp`, `printer_model_data.hpp`) go through the C preprocessor for one model each, and
+  the values are read from what remains. The Core One's are compared with `machine.cfg` (with what
+  it includes), `printer.cfg` and the defaults of `klippy/extras`: travel, steps per mm (the port's
+  belts are the 1.5GT ones), currents, docks, unlock and safe offsets, the cleaner's origin, the
+  sensor, the chamber, the input shaper, the model's name, code and printer type all agree. Where the
+  port differs - the acceleration of X and Y, the microsteps, the first approach of a Z home, and three
+  numbers of Z (its height, speed and acceleration) whose reason is not written down - it is listed,
+  not failed. The Core One L's numbers are listed for a configuration of it to start from. —
+  2026-12-20
 - **INDX: the firmware of both boards run in an emulated chip, and the faults that this found
   (⚠ still NOT RUN ON HARDWARE; the xBuddy and the extension board must be rebuilt and reflashed for the
   fixes).** New test tooling in `coreone/test/indx/` (`run_tests.sh --emu`; needs `arm-none-eabi-gcc` and

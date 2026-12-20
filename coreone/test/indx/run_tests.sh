@@ -8,7 +8,9 @@
 #              the tool mapping and spool joins, of the heater
 #              self-test and of the answers to aux requests
 #   --prusa    check the protocol code, the hotend model, the spool
-#              joins, the tool offset measurement and the Cyphal code
+#              joins, the tool offset measurement, the numbers of each
+#              printer model (docks, waste bin, sensor, travel, motors,
+#              chamber, input shaper) and the Cyphal code
 #              against the Prusa firmware sources. The last one needs
 #              "nnvg" (pip install nunavut; NNVG names it if it is not in
 #              the PATH) and is skipped without it.
@@ -199,6 +201,8 @@ if [ -n "$PRUSA_DIR" ]; then
     "$PYTHON" "$TEST_DIR/prusa_sweep_xcheck.py" "$PRUSA_DIR" \
         --workdir "$WORK_DIR/xcheck"
     "$PYTHON" "$TEST_DIR/prusa_join_xcheck.py" "$PRUSA_DIR" \
+        --workdir "$WORK_DIR/xcheck"
+    "$PYTHON" "$TEST_DIR/prusa_machine_xcheck.py" "$PRUSA_DIR" \
         --workdir "$WORK_DIR/xcheck"
     NNVG="${NNVG:-nnvg}"
     if command -v "$NNVG" > /dev/null; then
