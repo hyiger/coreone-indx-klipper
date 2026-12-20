@@ -2,7 +2,10 @@
 # Set up the Raspberry Pi of a Core One with INDX: a MainsailOS that has
 # its own Klipper gets the one of this repository, the Python modules that
 # it needs, the configuration of the printer and a fixed name for the
-# xBuddy.  Run it again for another version.
+# xBuddy, and Dockside (the page made for a touchscreen) at the version that
+# belongs to it, in a browser and on a display of the Raspberry Pi.  Run it
+# again for another version: it updates all of it.  At its end it checks the
+# installation (coreone/host/check-install.sh).
 #
 #   curl -fLO https://raw.githubusercontent.com/hyiger/coreone-indx-klipper/main/coreone/install.sh
 #   bash install.sh [options]
@@ -16,12 +19,16 @@
 #                      of it, and the sensor turned on
 #   --new-config       replace a printer.cfg that is one for INDX already
 #   --unchecked        go on when Moonraker does not say whether a print runs
+#   --no-dockside      leave Dockside as it is
+#   --check            only check the installation, change nothing
 #   --image            for the build of an SD card image: nothing runs yet
 #
-# It is run by the user that Klipper runs as, and asks for the password of
-# sudo for one thing, the rule with the name of the xBuddy.  It does not
-# touch the printer: its firmware is flashed from a USB stick (README.md,
-# "Installation").
+# It is run by the user that Klipper runs as.  It asks for the password of
+# sudo only where it has to: for the rule with the name of the xBuddy, for
+# the lines of the web server for Dockside, and for Dockside on a display,
+# each when it is new or changed.  An update of an installation from the
+# SD card image of a release needs none of them.  It does not touch the
+# printer: its firmware is flashed from a USB stick (coreone/docs/INSTALL.md).
 set -euo pipefail
 umask 022
 
@@ -33,7 +40,9 @@ ENV_DIR="$HOME/klippy-env"
 DATA="$HOME/printer_data"
 CONFIG="$DATA/config"
 RULE=/etc/udev/rules.d/99-coreone-indx.rules
-VERSION="" BBF="" NEW_CONFIG=0 UNCHECKED=0 IMAGE=0
+DOCKSIDE_DIR="$HOME/dockside"
+DOCKSIDE_UNIT=/etc/systemd/system/dockside.service
+VERSION="" BBF="" NEW_CONFIG=0 UNCHECKED=0 IMAGE=0 DOCKSIDE=1 CHECK=0
 
 say()  { echo "==> $*"; }
 stop() { echo "ERROR: $*" >&2; exit 1; }
@@ -91,6 +100,49 @@ klipper_service() {
     || sudo systemctl "$1" klipper
 }
 
+# Is a display connected to the Raspberry Pi?
+display_connected() {
+  local F
+  for F in ${COREONE_DISPLAYS:-/sys/class/drm/card*-*/status}; do
+    [ "$(cat "$F" 2> /dev/null)" = connected ] && return 0
+  done
+  return 1
+}
+
+# Dockside at the version that this Klipper names (dockside-web.sh), in the
+# web server and on the display.  What is new or changed there needs sudo,
+# an update of the checkout alone does not
+dockside() {
+  local WEB="$KLIPPER/coreone/host/dockside-web.sh" BEFORE="" RES=0
+  [ -f "$WEB" ] || { say "This version has no Dockside"; return 0; }
+  BEFORE="$(git -C "$DOCKSIDE_DIR" rev-parse -q --verify HEAD 2> /dev/null || true)"
+  say "Dockside"
+  bash "$WEB" || RES=$?
+  if [ "$RES" = 3 ]; then
+    say "The web server gets the lines for Dockside (sudo)"
+    sudo bash "$WEB" || stop "Dockside could not be set up in the web server"
+  elif [ "$RES" != 0 ]; then
+    stop "Dockside could not be updated"
+  fi
+  if [ -f "$DOCKSIDE_UNIT" ]; then
+    if [ -n "$BEFORE" ] && ! git -C "$DOCKSIDE_DIR" diff --quiet "$BEFORE" HEAD -- pi/; then
+      say "Dockside on the display: its installer is new and runs again (sudo)"
+      # (it keeps what /etc/dockside.conf says, and restarts the display)
+      sudo "$DOCKSIDE_DIR/pi/install.sh" --unchecked \
+        || stop "Dockside on the display could not be updated"
+    elif [ "$BEFORE" != "$(git -C "$DOCKSIDE_DIR" rev-parse HEAD)" ]; then
+      say "Dockside on the display starts again, with the new version"
+      api -X POST "$MOONRAKER/machine/services/restart?service=dockside" > /dev/null 2>&1 \
+        || sudo systemctl restart dockside \
+        || echo "The display shows the new version after the next start of the Raspberry Pi" >&2
+    fi
+  elif display_connected; then
+    say "Dockside on the display that is connected (sudo; it installs a browser: some minutes)"
+    sudo "$DOCKSIDE_DIR/pi/install.sh" --control --unchecked \
+      || stop "Dockside on the display could not be installed"
+  fi
+}
+
 # (in a function, which bash reads to its end before it runs it: the
 # checkout below can replace this very file)
 main() {
@@ -103,12 +155,20 @@ while [ $# -gt 0 ]; do
       shift ;;
     --new-config) NEW_CONFIG=1 ;;
     --unchecked)  UNCHECKED=1 ;;
+    --no-dockside) DOCKSIDE=0 ;;
+    --check)      CHECK=1 ;;
     --image)      IMAGE=1 ;;
     -h|--help)    usage; exit 0 ;;
     *) stop "there is no option '$1' (--help lists them)" ;;
   esac
   shift
 done
+
+if [ "$CHECK" = 1 ]; then
+  [ -x "$KLIPPER/coreone/host/check-install.sh" ] \
+    || stop "there is no coreone/host/check-install.sh in $KLIPPER: install first"
+  exec "$KLIPPER/coreone/host/check-install.sh"
+fi
 
 # --- What has to be there, before anything is changed ---------------------
 
@@ -252,6 +312,7 @@ fi
 # Mainsail offers no other Klipper than the one that the printer's firmware
 # belongs to: an update is this script and, with it, a new firmware file
 MOON_CFG="$CONFIG/moonraker.conf"
+MOON_RESTART=0
 if [ -f "$MOON_CFG" ]; then
   python3 - "$MOON_CFG" "$WANTED" > "$TMP/moonraker.conf" <<'PYEOF'
 import re, sys
@@ -273,20 +334,41 @@ sys.stdout.write(data)
 PYEOF
   if ! cmp -s "$TMP/moonraker.conf" "$MOON_CFG"; then
     cat "$TMP/moonraker.conf" > "$MOON_CFG"
-    if [ "$IMAGE" = 0 ]; then
-      if [ "$STOPPED" = 1 ]; then
-        klipper_service start && STOPPED=0
-      fi
-      api -X POST "$MOONRAKER/server/restart" > /dev/null || true
-      # (it answers for a moment yet, and then not for some seconds)
-      sleep 2
-      for _ in 1 2 3 4 5 6 7 8 9 10; do
-        curl -fs -m 10 -o /dev/null "$MOONRAKER/server/info" && break
-        sleep 2
-      done
-    fi
+    MOON_RESTART=1
   fi
 fi
+
+# Moonraker may restart the service of the display, so that an update needs
+# no sudo for it (Moonraker reads this list when it starts)
+ASVC="$DATA/moonraker.asvc"
+# (Moonraker writes its own list there at its first start, and only when
+# the file is not there: an image has none yet, and gets that list here)
+ASVC_DEFAULTS="$HOME/moonraker/moonraker/assets/default_allowed_services"
+if [ "$DOCKSIDE" = 1 ] && [ ! -f "$ASVC" ] && [ -f "$ASVC_DEFAULTS" ]; then
+  cp "$ASVC_DEFAULTS" "$ASVC"
+fi
+if [ "$DOCKSIDE" = 1 ] && [ -f "$ASVC" ] && ! grep -qx dockside "$ASVC"; then
+  [ -z "$(tail -c 1 "$ASVC")" ] || echo >> "$ASVC"
+  echo dockside >> "$ASVC"
+  MOON_RESTART=1
+fi
+
+if [ "$IMAGE" = 0 ] && [ "$STOPPED" = 1 ]; then
+  klipper_service start && STOPPED=0
+fi
+if [ "$IMAGE" = 0 ] && [ "$MOON_RESTART" = 1 ]; then
+  api -X POST "$MOONRAKER/server/restart" > /dev/null || true
+  # (it answers for a moment yet, and then not for some seconds)
+  sleep 2
+  for _ in $(seq 30); do
+    curl -fs -m 10 -o /dev/null "$MOONRAKER/server/info" && break
+    sleep 2
+  done
+fi
+
+# --- Dockside -------------------------------------------------------------
+
+[ "$IMAGE" = 1 ] || [ "$DOCKSIDE" = 0 ] || dockside
 
 FIRMWARE="https://github.com/hyiger/coreone-indx-klipper/releases/tag/$VERSION"
 [ "$VERSION" != main ] \
@@ -296,9 +378,14 @@ cat <<EOF
 
 The firmware of the printer has to be of the same version:
   $FIRMWARE
-How it gets on the printer, and what to calibrate in which order:
-  ~/klipper/README.md, "Installation", and ~/klipper/coreone/config/README.md
+How it gets on the printer, and what comes after: ~/klipper/coreone/docs/INSTALL.md
+
 EOF
+if [ "$IMAGE" = 0 ]; then
+  say "Checking the installation"
+  echo "(Until the firmware file is flashed, it says that Klipper can not reach the printer)"
+  "$KLIPPER/coreone/host/check-install.sh" || true
+fi
 }
 
 main "$@"

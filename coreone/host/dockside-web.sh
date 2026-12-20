@@ -12,6 +12,11 @@
 #   sudo coreone/host/dockside-web.sh             for the user that calls it
 #   sudo coreone/host/dockside-web.sh --remove    the web server forgets it
 #                                                 (~/dockside stays)
+#   coreone/host/dockside-web.sh                  without sudo, as the user:
+#                                                 only ~/dockside to this
+#                                                 version.  Ends with 3 when
+#                                                 the web server needs other
+#                                                 lines, which needs sudo
 #
 #   --user <name>   another user's home
 #   --image         in the build of an SD card image: nothing runs there
@@ -24,6 +29,9 @@ set -euo pipefail
 DOCKSIDE_URL="https://github.com/hyiger/dockside.git"
 # (the page sends the commands of the macros as they are at this version)
 DOCKSIDE_COMMIT="1c3b32b174eb8d8b924955d3987432eb98b8416f"
+# (for the tests: another repository, version and home)
+DOCKSIDE_URL="${DOCKSIDE_TEST_URL:-$DOCKSIDE_URL}"
+[ -z "${DOCKSIDE_TEST_COMMIT:-}" ] || DOCKSIDE_COMMIT="$DOCKSIDE_TEST_COMMIT"
 SITE="${DOCKSIDE_SITE:-/etc/nginx/sites-available/mainsail}"
 
 stop() { echo "ERROR: $*" >&2; exit 1; }
@@ -35,27 +43,34 @@ while [ $# -gt 0 ]; do
     --user)   [ $# -ge 2 ] || stop "--user needs a name"; NAME="$2"; shift ;;
     --image)  IMAGE=1 ;;
     --remove) REMOVE=1 ;;
-    -h|--help) sed -n '2,20s/^# \{0,1\}//p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,25s/^# \{0,1\}//p' "$0"; exit 0 ;;
     *) stop "unknown: $1 (see --help)" ;;
   esac
   shift
 done
-[ "$(id -u)" = 0 ] || stop "this needs root: sudo $0"
+ROOT=1
+if [ "$(id -u)" != 0 ]; then
+  ROOT=0
+  [ "$IMAGE" = 0 ] && [ "$REMOVE" = 0 ] || stop "this needs root: sudo $0"
+  [ -z "$NAME" ] || [ "$NAME" = "$(id -un)" ] || stop "another user's home needs root: sudo $0"
+  NAME="$(id -un)"
+fi
 [ -n "$NAME" ] && [ "$NAME" != root ] \
   || stop "whose home? Run it with sudo as the user of Klipper, or with --user"
-HOME_DIR="$(getent passwd "$NAME" | cut -d: -f6)"
+HOME_DIR="${DOCKSIDE_TEST_HOME:-$(getent passwd "$NAME" | cut -d: -f6)}"
 [ -n "$HOME_DIR" ] && [ -d "$HOME_DIR" ] || stop "the user '$NAME' has no home"
 DIR="$HOME_DIR/dockside"
 [ -f "$SITE" ] || stop "$SITE is not there: this is for the web server of MainsailOS"
 [ -d "$HOME_DIR/mainsail" ] || stop "$HOME_DIR/mainsail is not there: this is for MainsailOS"
-as_user() { sudo -u "$NAME" -H "$@"; }
+as_user() { if [ "$ROOT" = 1 ]; then sudo -u "$NAME" -H "$@"; else "$@"; fi; }
 
 # The lines for the web server, in the server of Mainsail, before its
 # "location /".  Run again, they take the place of the ones that are there.
+# edit_site add|remove <the file to write>
 edit_site() {
-  python3 - "$SITE" "$1" "$HOME_DIR/mainsail/../dockside" <<'PYEOF'
+  python3 - "$SITE" "$1" "$HOME_DIR/mainsail/../dockside" "$2" <<'PYEOF'
 import re, sys
-site, what, directory = sys.argv[1:4]
+site, what, directory, out = sys.argv[1:5]
 BEGIN = "    # >>> coreone/host/dockside-web.sh"
 END = "    # <<< coreone/host/dockside-web.sh"
 BLOCK = BEGIN + """
@@ -87,7 +102,7 @@ if what == "add":
     if match is None:
         sys.exit("no 'location /' in %s" % (site,))
     data = data[:match.start()] + BLOCK + data[match.start():]
-with open(site + ".dockside", "w") as f:
+with open(out, "w") as f:
     f.write(data)
 PYEOF
 }
@@ -107,7 +122,7 @@ install_site() {
 }
 
 if [ "$REMOVE" = 1 ]; then
-  edit_site remove
+  edit_site remove "$SITE.dockside"
   install_site
   say "The web server does not serve Dockside any more. $DIR stays"
   exit 0
@@ -127,6 +142,18 @@ as_user git -C "$DIR" checkout -q -B main "$DOCKSIDE_COMMIT"
 [ -f "$DIR/app/index.html" ] || stop "$DIR has no app/index.html"
 say "Dockside $(as_user git -C "$DIR" rev-parse --short HEAD) is in $DIR"
 
-edit_site add
+if [ "$ROOT" = 0 ]; then
+  # (the user may read the site, not write it: is it right as it is?)
+  WANT="$(mktemp)"
+  trap 'rm -f "$WANT"' EXIT
+  edit_site add "$WANT"
+  if ! cmp -s "$WANT" "$SITE"; then
+    echo "The web server needs other lines for Dockside: sudo $0" >&2
+    exit 3
+  fi
+  say "The web server serves it as it is"
+  exit 0
+fi
+edit_site add "$SITE.dockside"
 install_site
 say "Open http://<name of the printer>.local/dockside/ in a browser"

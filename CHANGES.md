@@ -2292,6 +2292,22 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   printer's display since 2026-12-19, put there by hand; an image with it is built by this
   pull request's CI for the first time. The install guide's list says what the display has
   shown on that printer. — 2026-12-19
+- **One command installs and updates all of the Raspberry Pi, and checks it (tooling, no
+  reflash).** `coreone/install.sh` also puts Dockside at the version of the Klipper it installs
+  (the checkout as the user; the lines of the web server and Dockside on a connected display
+  with sudo, and only when they are new or changed), restarts the display through Moonraker
+  after an update (`dockside` in `moonraker.asvc`, also in the image), and checks the
+  installation at its end. `--no-dockside` leaves Dockside alone, `--check` only checks.
+  `coreone/host/dockside-web.sh` runs without sudo too: it then updates `~/dockside` only, and
+  ends with 3 when the web server needs other lines. New `coreone/host/check-install.sh`: in
+  plain words, with what to do, whether Klipper is this project's, Moonraker answers, Klipper is
+  ready or why not (no board, a firmware that does not fit), the printer is on USB, the
+  firmware is the commit of Klipper, Dockside is its version and served, the display shows it,
+  the power and the space of the Raspberry Pi; it changes nothing and needs no sudo. Tests:
+  `coreone/test/check_install_test.sh` (18 cases against a fake Moonraker) and
+  `install_dockside_test.sh` (the Dockside step with stand-ins for sudo and Moonraker), in the
+  unit job; `coreone/image/check.sh` checks the `moonraker.asvc` line. Run on macOS and in
+  Debian 13 in a container; **not run on a Raspberry Pi yet.** — 2026-12-19
 - **Precise homing: a home may land 1.5 mm from where most do, not 1 mm (host-side, no
   reflash).** `max_error` of `[corexy_home_refine]` is 1.5 by default (was 1.0). The first
   calibration of five homes on the first printer (2026-12-19) found its homes up to 0.95 mm
