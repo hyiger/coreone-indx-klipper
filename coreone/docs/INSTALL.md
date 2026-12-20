@@ -192,9 +192,22 @@ your account can read it. The first start downloads Filament DB, about 70 MB.
 `~/klipper/coreone/host/filament-db.sh state` says when it answers. `off` switches it off and keeps
 the connection string, `forget` also deletes it, and `connect` takes another one.
 
+**The filament your prints use** can be taken off your spools in Filament DB, if you switch it
+on (it is off at first). At the end of each print, finished or cancelled, the printer records
+it there: the grams each tool fed, on the spool that tool has. The grams come from what Klipper
+counted that each tool fed, purges included, and the density of the filament in Filament DB. A
+tool counts only when you picked its spool from Filament DB; one whose spool you changed during
+the print is left out. Nothing is ever added to Filament DB but these records: no spools and no
+filaments. You can delete a record in Filament DB, which puts its grams back. Weigh a spool now
+and then to correct it. If Filament DB does not answer at the end of a print, or answers "not
+now", the record waits and goes when it answers, on the spools it has then. While the record of
+prints is switched off, nothing that waits is sent; switched on again within a week, it goes. A record goes only to the Filament DB that was connected
+when its print started: connected to another one, it waits, and goes when you connect the first one again within the
+week.
+
 Who may switch it: whatever Moonraker lets control the printer, which by default is every
 device in your home network, may also switch Filament DB on and off, give it a connection string
-or delete that one, through the bridge. That is the same trust as moving the printer. Dockside's
+or delete that one, and switch the record of prints, through the bridge. That is the same trust as moving the printer. Dockside's
 page that only looks (`/dockside/look`) does none of it, but that is the page's own rule, not the
 printer's. The connection string is never given out again by the printer.
 

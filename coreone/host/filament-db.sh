@@ -166,7 +166,8 @@ remove_service() {
   rm -f "$QUADLET" "$BRIDGE_UNIT"
   # (only what this script made, and the folder when nothing else is in it:
   # FILAMENT_DB_ETC can name any folder)
-  rm -f "$CONNECTION" "$CONNECTION.new" "$CONNECTION.old" "$SWITCH"
+  rm -f "$CONNECTION" "$CONNECTION.new" "$CONNECTION.old" "$SWITCH" "$ETC/bridge.key" \
+    "$ETC/bridge.key.new"
   rmdir "$ETC" 2> /dev/null || true
   if [ -f "$ASVC" ]; then
     grep -vx "$UNIT" "$ASVC" > "$ASVC.new" || true

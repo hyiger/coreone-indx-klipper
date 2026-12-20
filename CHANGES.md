@@ -2011,6 +2011,46 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   started after the file was written (`systemctl show --timestamp=unix`, read only; to the second). `status` says `moonraker_logs_requests` (Moonraker runs with `-v` and would write a
   connection string into its log; found in its command line), for a client to send none then.
   — 2026-12-19
+- **The filament each print used, recorded in Filament DB (tooling, no reflash).**
+  `filament_db_bridge.py` gets `record` (on, off; off at first, kept in Moonraker's database). With it
+  on, the bridge notes at the start of a print (Moonraker's `notify_history_changed`, `added`) what
+  `printer.indx_toolchanger.extruded` has counted per tool and the spool of each tool
+  (`printer.filaments.slots`), and at its end (`finished`: completed, cancelled or an error) takes the
+  difference, mm to grams with the filament diameter of `[extruder]` and the density of the filament
+  in Filament DB, and records it: `POST /api/print-history`, one usage per tool, **each naming its
+  spool** (a usage without a spool can make a spool in Filament DB). A tool is left out when it has
+  no spool of Filament DB, its spool changed during the print, the spool is not in the inventory
+  (deleted or retired) or has no density; nothing at all when Klipper started again in between
+  (`extruded_id`). A record that Filament DB does not take yet waits in Moonraker's database and
+  goes when it answers, for a week (also after 408, 409, 425, 429, 502, 503 or 504; when Filament DB
+  did not answer at the end of the print, what Klipper counted waits, and its spools are worked out
+  on the inventory read when it answers, not on a kept one; while the record of prints or Filament DB
+  is switched off nothing that waits is sent, also by a sender that waited for that; a try is sent only once Moonraker kept it); before sending one again the bridge looks whether Filament DB
+  has it already (the job's mark in `notes`, with an id of this printer that the bridge makes once
+  and keeps: printers can share a Filament DB), so a lost answer does not record it twice (it is sent again only when Filament DB's print history,
+  up to 1000 of the filament, newest first, shows that it is not there: all of it came, or a print
+  older than this one; otherwise it is dropped, `unsure`, with a word to weigh its spools; an answer to it that is cut off
+  is one that did not come: it waits, and is looked up; a record goes only to the database it was
+  counted on: it carries an HMAC of the connection string under a key of the bridge, `bridge.key`
+  next to it and as private, and waits through a connection to another one; a print belongs to the database connected at its
+  start, and one that ends with another connected waits with what Klipper counted; a record is checked and
+  sent under the lock of switch, connect and forget, so no database comes in between, and right
+  before its POST against the connection file as it is then, which `filament-db.sh connect` changes
+  without that lock; the
+  notifications of prints are taken one at a time in the order they came, so a short print does not
+  end before its start was read, for what Klipper counted only: nothing else is waited for inside that lock, and the keeping,
+  the telling, and the record that is worked out and sent come after it); what is
+  kept of the record (and of the inventory) is read again after a connection lost while it was read,
+  or an error of Moonraker's database other than a key that is not there (404), and until it was read
+  nothing of it is changed or written over. Refused
+  (400, 404) or half done (500) is dropped and said. `status` gives `record` (on, waiting, the last
+  print and what became of it, per tool), and the agent event `recorded`. The inventory gets each
+  filament's `density`. `filament_db_bridge_test.py`: the grams, the tools left out, the body, and
+  through the stand-ins a print recorded, a lost answer sent once, a print that waits for the spools
+  and one after a 503, refused, Klipper started again,
+  off, kept across a restart. Moonraker v0.11.0 gives an agent on its socket its notifications
+  (tried in the Debian 13 container). Needs `extruded` of `[indx_toolchanger]`. **Not on a printer
+  yet.** — 2026-12-19
 - **Filament DB on the Raspberry Pi, off until its owner switches it on (tooling, no reflash).** New
   `coreone/host/filament-db.sh`: `sudo … install` puts Podman and a service for the published
   container of [Filament DB](https://github.com/hyiger/filament-db) (pinned, `1.86.0` by its digest;

@@ -17,18 +17,33 @@
 #               it connects to; it is kept for Filament DB alone and never
 #               given out again (status says only whether there is one)
 #   forget      switch it off and delete the connection string
+#   record      {"on": true|false}: record the filament that each print used
+#               in Filament DB, or not (off at first)
 #
-# and tells them of a change with an agent event ("state", "inventory").
-# Filament DB is read only here, with GET, and only while its owner has it
+# and tells them of a change with an agent event ("state", "inventory",
+# "recorded").  Filament DB is read with GET, and only while its owner has it
 # switched on (coreone/host/filament-db.sh on).  What was read last is kept
 # in Moonraker's database (namespace "filament_db", key "inventory") and
 # given out, marked as stale, while Filament DB does not answer.
 #
+# The one thing written to Filament DB is the record of a print, and only
+# with "record" on: at the end of a print, POST /api/print-history with the
+# grams that each tool used, each on the spool of Filament DB that the tool
+# has (printer.filaments.slots).  Filament DB takes them off those spools; it
+# can be undone there (deleting the print).  The grams are what Klipper
+# counted that each tool fed (printer.indx_toolchanger.extruded, start to
+# end), with the density of the filament in Filament DB.  Every usage names
+# its spool, and only a spool that is in the inventory: nothing is ever made
+# in Filament DB (a usage without a spool can make one there).  A tool is
+# left out when its spool is not known, or changed during the print.  A
+# record that Filament DB does not take yet waits in Moonraker's database
+# (key "record") and goes when it answers.
+#
 #   filament_db_bridge.py [--socket <Moonraker's socket>] [--url <Filament DB>]
 #
 # coreone/host/filament-db.sh install makes it a service.
-import argparse, asyncio, datetime, hashlib, http.client, json, logging, os, re
-import subprocess, time, urllib.error, urllib.request
+import argparse, asyncio, datetime, hashlib, hmac, http.client, json, logging, os
+import random, re, subprocess, time, urllib.error, urllib.parse, urllib.request
 
 AGENT = "filament_db"
 VERSION = "1"
@@ -48,6 +63,16 @@ SERVICE = "filament-db"   # what Moonraker starts and stops (coreone/host/filame
 CONNECTION_RE = re.compile(r"^mongodb(\+srv)?://\S+$")
 CONNECTION_MAX = 2048
 KEEP = 3600         # s: the same inventory is kept again after this long
+RECORD_KEY = "record"
+RECORD_MIN_MM = 0.5     # less than this through a tool: it was not used
+RECORD_WAIT = 7 * 86400  # s that a record waits for Filament DB at most
+RECORD_DONE = 50        # the jobs that are remembered as recorded
+# The most of its print history that Filament DB gives in one answer (newest
+# first by startedAt; it has no pages)
+HISTORY_LIMIT = 1000
+# Answers of Filament DB to a record that say "not now": it waits
+RECORD_LATER = (408, 409, 425, 429, 502, 503, 504)
+FILAMENT_DIAMETER = 1.75  # mm, if Klipper does not say
 
 
 # --- the inventory, out of Filament DB's list ------------------------------
@@ -100,6 +125,7 @@ def make_inventory(rows, locations):
             "parent_id": r.get("parentId"),
             "spool_weight_g": tare,
             "net_weight_g": _num(field("netFilamentWeight")),
+            "density": _num(field("density")),
             "spools": spools,
         })
     items.sort(key=lambda x: (x["type"].lower(), x["vendor"].lower(),
@@ -107,6 +133,94 @@ def make_inventory(rows, locations):
     return items, without
 
 
+# --- what a print used ----------------------------------------------------------
+
+def usage_of(start, end, items, diameter=FILAMENT_DIAMETER):
+    """What each tool used between two readings of Klipper (start and end of
+    a print: {"id", "extruded": [mm per tool], "slots": [{"spool_id", ...}]}),
+    on the spools of the inventory.  Returns the usages and why tools that
+    fed filament are left out."""
+    if not start.get("id") or start.get("id") != end.get("id"):
+        return [], ["Klipper started again during the print: what the tools "
+                    "fed is not known"]
+    spools = {}
+    for item in items:
+        for sp in item.get("spools") or []:
+            spools[sp.get("id")] = (item, sp)
+    area = 3.141592653589793 * (diameter / 2.) ** 2
+    usage, skipped = [], []
+    e0, e1 = start.get("extruded") or [], end.get("extruded") or []
+    s0, s1 = start.get("slots") or [], end.get("slots") or []
+    for tool in range(min(len(e0), len(e1))):
+        mm = (_num(e1[tool]) or 0.) - (_num(e0[tool]) or 0.)
+        if mm < RECORD_MIN_MM:
+            continue
+        a = (s0[tool] if tool < len(s0) else None) or {}
+        b = (s1[tool] if tool < len(s1) else None) or {}
+        spool_id = a.get("spool_id")
+        if not spool_id:
+            skipped.append(f"T{tool}: no spool of Filament DB")
+            continue
+        if b.get("spool_id") != spool_id:
+            skipped.append(f"T{tool}: its spool changed during the print")
+            continue
+        found = spools.get(spool_id)
+        if found is None:
+            skipped.append(f"T{tool}: its spool is not in Filament DB "
+                           "(deleted or retired)")
+            continue
+        item, sp = found
+        density = item.get("density")
+        if not density or density <= 0:
+            skipped.append(f"T{tool}: Filament DB has no density for "
+                           f"{item.get('name') or 'its filament'}")
+            continue
+        grams = round(mm * area / 1000. * density, 1)
+        if grams < 0.1:
+            continue
+        usage.append({"tool": tool, "filamentId": item["id"], "spoolId": spool_id,
+                      "grams": grams, "mm": round(mm, 1),
+                      "label": " ".join(x for x in (item.get("name"),
+                                                     sp.get("label")) if x)})
+    return usage, skipped
+
+
+def record_body(rec, printer):
+    """The POST of /api/print-history for a record that waits (printer: the
+    id of this printer, see record_mark)."""
+    tools = ", ".join(f"T{u['tool']} {u['grams']:g} g" for u in rec["usage"])
+    body = {
+        "jobLabel": (os.path.basename(rec.get("file") or "") or "print")[:200],
+        "source": "other",
+        "notes": f"{record_mark(rec['job'], printer)}: {tools}",
+        "usage": [{"filamentId": u["filamentId"], "spoolId": u["spoolId"],
+                   "grams": u["grams"]} for u in rec["usage"]],
+    }
+    if _num(rec.get("started")):
+        body["startedAt"] = datetime.datetime.fromtimestamp(
+            rec["started"], datetime.timezone.utc).isoformat(timespec="seconds")
+    return body
+
+
+def _time_of(text):
+    """Seconds of an ISO time of Filament DB, or None."""
+    try:
+        t = datetime.datetime.fromisoformat(str(text).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if t.tzinfo is None:
+        t = t.replace(tzinfo=datetime.timezone.utc)
+    return t.timestamp()
+
+
+def record_mark(job, printer):
+    """What a record of this printer starts with: Moonraker's job ids are of
+    one printer, and printers can share a Filament DB."""
+    return f"Recorded by the printer {printer} (Moonraker job {job})"
+
+
+def new_printer_id():
+    return "%08x" % (random.SystemRandom().getrandbits(32),)
 # --- whether Moonraker writes every request to its log ----------------------
 
 def moonraker_logs_requests(proc="/proc"):
@@ -150,6 +264,7 @@ class Moonraker:
     def __init__(self, path, handler):
         self.path, self.handler = path, handler
         self.writer, self.pending, self.next_id = None, {}, 1
+        self.notify = None      # (method, params) of a notification
 
     async def connect(self):
         reader, self.writer = await asyncio.open_unix_connection(
@@ -171,7 +286,10 @@ class Moonraker:
                 if "method" in msg:
                     if "id" in msg:
                         asyncio.ensure_future(self._answer(msg))
-                    continue    # (a notification: nothing to do)
+                    if self.notify is not None:
+                        asyncio.ensure_future(self.notify(msg["method"],
+                                                          msg.get("params")))
+                    continue
                 fut = self.pending.pop(msg.get("id"), None)
                 if fut is not None and not fut.done():
                     if "error" in msg:
@@ -277,6 +395,7 @@ class Bridge:
         self.etc = os.path.dirname(switch)
         self.connection = os.path.join(self.etc, "connection.env")
         self.mr = Moonraker(socket_path, self.handle)
+        self.mr.notify = self.notified
         self.items, self.fetched_at, self.without = [], None, 0
         self.digest = None
         self.state = "off"          # off, connecting, answering, unreachable
@@ -289,6 +408,16 @@ class Bridge:
         self.kept = 0.
         self.service_started = service_started    # (a stand-in in the tests)
         self.kept_digest = None     # (of what is in Moonraker's database: a save that failed is no save)
+        # The record of used filament (Moonraker's database, key "record")
+        self.rec = {"on": False, "started": None, "pending": [], "last": None,
+                    "done": [], "printer": new_printer_id()}
+        # (until what is kept of the record was read: nothing of it is
+        # changed, nor written over in Moonraker's database)
+        self.record_loaded = False
+        self.recording = asyncio.Lock()
+        # (the notifications of prints, one at a time and in the order they
+        # came: a short print does not end before its start was read)
+        self.lifecycle = asyncio.Lock()
         self.turn = 0       # counts the switches: a read of before one is not used
         # (switch, connect and forget one at a time: each ends what it
         # started, the service included, before the next one begins)
@@ -312,6 +441,10 @@ class Bridge:
             # (the switch can be used: filament-db.sh install was run)
             "installed": os.path.isdir(self.etc) and os.access(self.etc, os.W_OK),
             "connection": self._has_connection(),
+            "record": {"on": bool(self.rec["on"]),
+                       "pending": len(self.rec["pending"]),
+                       "printing": self.rec["started"] is not None,
+                       "last": self.rec["last"]},
             # (then a connection string sent through Moonraker would be in
             # its log: a client does not send one, filament-db.sh connect does
             # it over SSH)
@@ -374,6 +507,20 @@ class Bridge:
                     await self._switch(False)
                 except BridgeError as e:
                     raise BridgeError(f"the connection string is deleted, but {e}")
+            return self.status()
+        if method == "record":
+            p = params if isinstance(params, dict) else {}
+            if not isinstance(p.get("on"), bool):
+                raise BridgeError('record takes {"on": true} or {"on": false}')
+            if not self.record_loaded:
+                raise BridgeError("the record of prints is not read from Moonraker "
+                                  "yet: try again in a moment")
+            self.rec["on"] = p["on"]
+            if not p["on"]:
+                self.rec["started"] = None
+            logging.info("recording used filament: %s", "on" if p["on"] else "off")
+            await self._keep_record()
+            await self._event("state", self.status())
             return self.status()
         raise UnknownMethod(f"{AGENT} has no method {method}")
 
@@ -569,7 +716,9 @@ class Bridge:
         try:
             r = await self.mr.call("server.database.get_item",
                                    {"namespace": NAMESPACE, "key": KEY})
-        except MoonrakerError:
+        except MoonrakerError as e:
+            if e.code != 404:
+                raise       # (not read: again after the next connect)
             r = None        # (none kept yet)
         v = (r or {}).get("value")
         if isinstance(v, dict) and isinstance(v.get("items"), list) \
@@ -585,6 +734,395 @@ class Bridge:
                 self.items, sort_keys=True).encode()).hexdigest()
             self.kept_digest = self.digest
         self.cache_loaded = True
+
+    # The record of used filament
+    async def notified(self, method, params):
+        if method != "notify_history_changed" or not isinstance(params, list) \
+                or not params or not isinstance(params[0], dict):
+            return
+        action, job = params[0].get("action"), params[0].get("job")
+        if not isinstance(job, dict) or not isinstance(job.get("job_id"), str) \
+                or not self.record_loaded:
+            return
+        # (each notification is a task of its own, started in the order they
+        # came; the lock lets them in in that order, for Klipper's readings at
+        # the start and the end of a print only: inside it nothing else is
+        # waited for, and what is kept, told, worked out and sent comes after
+        # it, as steps, so it does not hold up the reading of the next one)
+        after = []
+        async with self.lifecycle:
+            try:
+                if action == "added":
+                    after = await self._print_started(job)
+                elif action == "finished":
+                    after = await self._print_finished(job)
+            except Exception:
+                logging.exception("the record of used filament, at %s", action)
+        for step in after or []:
+            try:
+                await step()
+            except Exception:
+                logging.exception("the record of used filament, at %s", action)
+
+    async def _klipper(self):
+        """What Klipper counted per tool, and the spools of the tools."""
+        r = await self.mr.call("printer.objects.query", {"objects": {
+            "indx_toolchanger": ["extruded", "extruded_id"],
+            "filaments": ["slots"], "configfile": ["settings"]}})
+        st = (r or {}).get("status") or {}
+        tc, fil = st.get("indx_toolchanger") or {}, st.get("filaments") or {}
+        ext = ((st.get("configfile") or {}).get("settings") or {}).get("extruder") or {}
+        diameter = _num(ext.get("filament_diameter")) or FILAMENT_DIAMETER
+        slots = [{"spool_id": (x or {}).get("spool_id"),
+                  "filament_id": (x or {}).get("filament_id")}
+                 for x in (fil.get("slots") or [])]
+        return {"id": tc.get("extruded_id"), "extruded": tc.get("extruded"),
+                "slots": slots, "diameter": diameter}
+
+    # (Klipper is read at once at the start and the end of a print, not after
+    # a record that is being sent: the tools go on feeding meanwhile.  Both
+    # run under self.lifecycle and wait for nothing but Klipper; they give the
+    # steps that come after the lock)
+    async def _print_started(self, job):
+        if not self.rec["on"]:
+            return []
+        k = await self._klipper()
+        if k["id"] is None or not isinstance(k["extruded"], list):
+            self._last(job, "nothing", "this Klipper does not count the "
+                       "filament per tool (printer.indx_toolchanger.extruded)")
+            return [self._keep_record]
+        # (a print belongs to the database that is connected when it starts:
+        # its spools are of that one)
+        self.rec["started"] = dict(k, job=job["job_id"], file=job.get("filename"),
+                                   started=_num(job.get("start_time")), db=self._db_id())
+        logging.info("print %s started: counting its filament", job["job_id"])
+        return [self._keep_record]
+
+    async def _print_finished(self, job):
+        start, self.rec["started"] = self.rec["started"], None
+        if not self.rec["on"]:
+            return [self._keep_record]
+        if start is None or start.get("job") != job["job_id"]:
+            self._last(job, "nothing", "the bridge did not see this print start")
+            return self._told(self.rec["last"])
+        try:
+            end = await self._klipper()
+        except (MoonrakerError, ConnectionError, asyncio.TimeoutError):
+            self._last(job, "nothing", "Klipper did not say what the tools fed")
+            return self._told(self.rec["last"])
+        return [lambda: self._record_print(job, start, end)]
+
+    def _told(self, last):
+        """The steps after a print that has nothing to record."""
+        return [self._keep_record, lambda: self._event("recorded", last)]
+
+    async def _record_print(self, job, start, end):
+        """The record of a print, from what Klipper counted, to wait or to go."""
+        if self.state != "off":
+            await self.read()
+        async with self.recording:
+            if not self.fresh or (start.get("db") or self._db_id()) != self._db_id():
+                # (Filament DB does not answer, or what is kept is of before, or
+                # the database connected is not the one of the print's start:
+                # its spools and their filaments are worked out when that one
+                # answers, from what Klipper counted)
+                rec = {"job": job["job_id"], "file": start.get("file"),
+                       "started": start.get("started"), "usage": [], "skipped": [],
+                       "counted": {"start": start, "end": end}, "attempts": 0,
+                       "status": job.get("status"), "queued": time.time(),
+                       "db": start.get("db") or self._db_id()}
+                self.rec["pending"] = [p for p in self.rec["pending"]
+                                       if p.get("job") != rec["job"]] + [rec]
+                self._last(job, "waiting", "waits for Filament DB")
+                usage = skipped = None
+            else:
+                usage, skipped = usage_of(start, end, self.items, start.get("diameter")
+                                          or FILAMENT_DIAMETER)
+            if usage is None:
+                pass
+            elif not usage:
+                self._last(job, "nothing", "no tool fed filament of a known spool"
+                           if not skipped else "; ".join(skipped), skipped=skipped)
+            else:
+                rec = {"job": job["job_id"], "file": start.get("file"),
+                       "started": start.get("started"), "usage": usage,
+                       "skipped": skipped, "attempts": 0, "status": job.get("status"),
+                       "queued": time.time(), "db": start.get("db") or self._db_id()}
+                self.rec["pending"] = [p for p in self.rec["pending"]
+                                       if p.get("job") != rec["job"]] + [rec]
+                self._last(job, "waiting", "waits for Filament DB", usage=usage,
+                           skipped=skipped)
+            await self._keep_record()
+        last = self.rec["last"]
+        await self._send_pending()
+        if self.rec["last"] is last:
+            # (not sent yet, or nothing to send)
+            await self._event("recorded", last)
+
+    def _last(self, job, result, message, usage=(), skipped=()):
+        """What became of the last print (job: Moonraker's, or a record)."""
+        self.rec["last"] = {
+            "job": job.get("job_id") or job.get("job"),
+            "file": os.path.basename(job.get("filename") or job.get("file")
+                                     or "") or None,
+            "status": job.get("status"),
+            "at": _now(), "result": result, "message": message,
+            "tools": [{"tool": u["tool"], "grams": u["grams"], "label": u["label"]}
+                      for u in usage],
+            "skipped": list(skipped)}
+
+    def _post(self, path, body):
+        req = urllib.request.Request(
+            self.url + path, data=json.dumps(body).encode(), method="POST",
+            headers={"Content-Type": "application/json",
+                     "Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
+            return json.load(r)
+
+    def _already_there(self, rec):
+        """A record whose answer was lost may be in Filament DB already: True,
+        False only when its print history shows that it is not (all of it
+        came, or a print older than this one did, which comes after it), and
+        None when it does not tell."""
+        rows = self._get(f"/api/print-history?limit={HISTORY_LIMIT}&filamentId="
+                         + urllib.parse.quote(rec["usage"][0]["filamentId"]))
+        if isinstance(rows, dict):
+            rows = next((v for v in rows.values() if isinstance(v, list)), [])
+        rows = [r for r in rows or [] if isinstance(r, dict)]
+        mark = record_mark(rec["job"], self.rec["printer"])
+        if any(str(r.get("notes") or "").startswith(mark) for r in rows):
+            return True
+        if len(rows) < HISTORY_LIMIT:
+            return False
+        started = _num(rec.get("started"))
+        if started is not None:
+            ours = int(started)     # (as it was sent: to the second)
+            if any((_time_of(r.get("startedAt")) or ours) < ours for r in rows):
+                return False
+        return None
+
+    async def _send_pending(self):
+        """The records that wait, to Filament DB, while it answers and the
+        record of prints is on (off: they wait, and go when it is on again,
+        within the week)."""
+        if self.state != "answering" or not self.rec["pending"] or not self.rec["on"]:
+            return
+        last = self.rec["last"]
+        # (and with the lock of switch, connect and forget: no database comes
+        # in between the checks of a record and its POST; nothing that holds
+        # that lock takes the one of the record)
+        async with self.recording, self.switching:
+            for rec in list(self.rec["pending"]):
+                if not self.rec["on"] or self.state != "answering" or not self.fresh:
+                    # (the record or Filament DB switched off while it waited
+                    # for the lock: a 500 of a stopping service would drop it)
+                    break
+                if rec.get("job") in self.rec["done"]:
+                    self._drop(rec)
+                    continue
+                other = rec.get("db") and rec["db"] != self._db_id()
+                if time.time() - (rec.get("queued") or 0) > RECORD_WAIT:
+                    self._drop(rec)
+                    self._last(rec, "dropped", (
+                        "its Filament DB was not connected for a week" if other else
+                        "Filament DB did not answer for a week") + ": not recorded",
+                        usage=rec["usage"])
+                    continue
+                if other:
+                    # (counted on the spools of another database: it waits for
+                    # that one, and is not checked against this one)
+                    continue
+                counted = rec.get("counted")
+                if counted:
+                    # (counted while Filament DB did not answer: on its spools now)
+                    if not self.fresh:
+                        break
+                    start = counted.get("start") or {}
+                    rec["usage"], rec["skipped"] = usage_of(
+                        start, counted.get("end") or {}, self.items,
+                        start.get("diameter") or FILAMENT_DIAMETER)
+                    del rec["counted"]
+                    if not rec["usage"]:
+                        self._drop(rec)
+                        self._last(rec, "nothing", "; ".join(rec["skipped"]) or
+                                   "no tool fed filament of a known spool",
+                                   skipped=rec["skipped"])
+                        continue
+                # (a spool may have been deleted or retired since)
+                usage, gone = [], []
+                ids = {sp.get("id") for x in self.items for sp in x.get("spools") or []}
+                for u in rec["usage"]:
+                    (usage if u["spoolId"] in ids else gone).append(u)
+                rec["skipped"] = rec.get("skipped", []) + [
+                    f"T{u['tool']}: its spool is not in Filament DB (deleted or "
+                    "retired)" for u in gone]
+                rec["usage"] = usage
+                if not usage:
+                    self._drop(rec)
+                    self._last(rec, "nothing", "; ".join(rec["skipped"]),
+                               skipped=rec["skipped"])
+                    continue
+                there = False
+                if rec["attempts"]:
+                    # (only a failed lookup: nothing was written, so it waits)
+                    try:
+                        there = await asyncio.to_thread(self._already_there, rec)
+                    except NET_ERRORS as e:
+                        logging.info("print %s waits: Filament DB's print history "
+                                     "was not read (%s)", rec["job"], type(e).__name__)
+                        break
+                if there is None:
+                    # (it may have gone, and sending it again could take its
+                    # grams off twice)
+                    self._drop(rec)
+                    msg = ("Filament DB may have it already, and its print history "
+                           "does not say: look at the weights of its spools")
+                    self._last(rec, "unsure", msg, usage=rec["usage"],
+                               skipped=rec["skipped"])
+                    logging.warning("print %s: %s", rec["job"], msg)
+                    continue
+                try:
+                    if not there:
+                        if self.state != "answering":
+                            break   # (switched off meanwhile)
+                        rec["attempts"] += 1
+                        if not await self._keep_record():
+                            # (only a try that is kept is sent: after a restart
+                            # it is looked up in the print history first, so it
+                            # does not go twice)
+                            rec["attempts"] -= 1
+                            logging.info("print %s waits: Moonraker did not keep "
+                                         "its try", rec["job"])
+                            break
+                        # (and the connection file as it is now, not as this
+                        # bridge knew it: filament-db.sh connect does not take
+                        # its lock; nothing is waited for from here to the POST)
+                        if self.state != "answering" or not self._same_connection(rec):
+                            break   # (its try is kept: it is looked up next time)
+                        await asyncio.to_thread(self._post, "/api/print-history",
+                                                record_body(rec, self.rec["printer"]))
+                    result = "recorded"
+                except urllib.error.HTTPError as e:
+                    if e.code == 409:
+                        continue        # (a change at the same time: again later)
+                    if e.code in RECORD_LATER:
+                        # (nothing was written: it waits, and the next try looks
+                        # in the print history first)
+                        logging.info("print %s waits: Filament DB answered %d",
+                                     rec["job"], e.code)
+                        break
+                    self._drop(rec)
+                    if e.code == 500:
+                        msg = ("Filament DB could not record it, and maybe not undo "
+                               "all of it: look at the weights of its spools")
+                    else:
+                        msg = f"Filament DB did not take it ({e.code})"
+                    self._last(rec, "refused", msg, usage=rec["usage"],
+                               skipped=rec["skipped"])
+                    logging.warning("print %s: %s", rec["job"], msg)
+                    continue
+                except NET_ERRORS as e:
+                    # (no answer, or one cut off: it may have gone, and the next
+                    # try looks in the print history first)
+                    logging.info("print %s waits for Filament DB: %s", rec["job"],
+                                 type(e).__name__)
+                    break
+                self._drop(rec)
+                self.rec["done"] = (self.rec["done"] + [rec["job"]])[-RECORD_DONE:]
+                self._last(rec, result, "recorded in Filament DB", usage=rec["usage"],
+                           skipped=rec["skipped"])
+                logging.info("print %s recorded: %s", rec["job"], ", ".join(
+                    f"T{u['tool']} {u['grams']:g} g" for u in rec["usage"]))
+            await self._keep_record()
+        if self.rec["last"] is not last:
+            await self._event("recorded", self.rec["last"])
+            # (the spools have other weights now)
+            await self.read()
+
+    def _drop(self, rec):
+        self.rec["pending"] = [p for p in self.rec["pending"]
+                               if p.get("job") != rec.get("job")]
+
+    async def _keep_record(self):
+        """Returns whether Moonraker kept it."""
+        if not self.record_loaded:
+            return False
+        try:
+            await self.mr.call("server.database.post_item", {
+                "namespace": NAMESPACE, "key": RECORD_KEY, "value": self.rec})
+            return True
+        except (MoonrakerError, ConnectionError, asyncio.TimeoutError) as e:
+            logging.warning("the record of used filament is not kept: %s", e)
+            return False
+
+    async def _load_record(self):
+        # (a connection lost meanwhile raises: it is read again after the
+        # next connect)
+        try:
+            r = await self.mr.call("server.database.get_item",
+                                   {"namespace": NAMESPACE, "key": RECORD_KEY})
+        except MoonrakerError as e:
+            # (only a key that is not there is none kept: any other error is
+            # read again after the next connect, and nothing is written over)
+            if e.code != 404:
+                raise
+            r = None    # (none kept yet)
+        v = (r or {}).get("value")
+        self.record_loaded = True
+        if not isinstance(v, dict) or not re.fullmatch(r"[0-9a-f]{8}",
+                                                       str(v.get("printer"))):
+            # (this printer's id is kept from now on)
+            if isinstance(v, dict):
+                self._take_record(v)
+            await self._keep_record()
+            return
+        self.rec["printer"] = v["printer"]
+        self._take_record(v)
+
+    def _same_connection(self, rec):
+        """Whether the connection file is still the one this bridge read the
+        inventory through, and of the record's database."""
+        if self._conn_stamp() != self.conn_stamp:
+            return False
+        return not rec.get("db") or rec["db"] == self._db_id()
+
+    def _db_id(self):
+        """Which database the connection string is: an HMAC of it under a key
+        of this bridge (kept next to it, as private as it), so the same string
+        again is the same database and nothing of it can be read out of the
+        id.  None without a string."""
+        stamp = self._conn_stamp()
+        if getattr(self, "_db_id_of", (None,))[0] == stamp and stamp is not None:
+            return self._db_id_of[1]
+        try:
+            with open(self.connection, "rb") as f:
+                text = f.read().strip()
+        except OSError:
+            return None
+        path = os.path.join(self.etc, "bridge.key")
+        try:
+            with open(path, "rb") as f:
+                key = f.read()
+        except FileNotFoundError:
+            key = b""
+        if len(key) < 32:
+            key = os.urandom(32)
+            fd = os.open(path + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "wb") as f:
+                f.write(key)
+            os.replace(path + ".new", path)
+        db = hmac.new(key, text, hashlib.sha256).hexdigest()[:16]
+        self._db_id_of = (stamp, db)
+        return db
+
+    def _take_record(self, v):
+        self.rec["on"] = v.get("on") is True
+        for k in ("pending", "done"):
+            if isinstance(v.get(k), list):
+                self.rec[k] = [x for x in v[k] if isinstance(x, (dict, str))]
+        for k in ("started", "last"):
+            if isinstance(v.get(k), dict):
+                self.rec[k] = v[k]
 
     async def _event(self, name, data):
         try:
@@ -609,6 +1147,8 @@ class Bridge:
             "url": "https://github.com/hyiger/coreone-indx-klipper"})
         if not self.cache_loaded:
             await self._load()
+        if not self.record_loaded:
+            await self._load_record()
         logging.info("connected to Moonraker")
 
     async def run(self, stop=None):
@@ -645,9 +1185,10 @@ class Bridge:
             if on and time.monotonic() >= self.next_read:
                 try:
                     await self.read()
+                    await self._send_pending()
                 except Exception:
                     # (one round that went wrong does not end the bridge)
-                    logging.exception("Filament DB: a read")
+                    logging.exception("Filament DB: a read, or a record sent")
                     self.next_read = time.monotonic() + RETRY[1]
             try:
                 await asyncio.wait_for(asyncio.shield(self.mr.reader_task),
