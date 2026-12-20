@@ -135,7 +135,7 @@ class Moonraker:
     def __init__(self, path):
         self.path, self.db, self.events, self.identified = path, {}, [], []
         self.services, self.refuse = [], set()
-        self.slow = {}      # verb of machine.services: s before the answer
+        self.slow = {}      # last word of a method (start, send_event): s before the answer
         self.writer, self.pending, self.next_id = None, {}, 1000
         self.connected = asyncio.Event()
 
@@ -175,16 +175,16 @@ class Moonraker:
                     self.services.append((verb, p.get("service")))
                     out = ({"error": {"code": 400, "message": "not allowed"}}
                            if verb in self.refuse else {"result": "ok"})
-                    if verb in self.slow:
-                        out.update(jsonrpc="2.0", id=msg["id"])
-                        asyncio.ensure_future(self._later(writer, out, self.slow[verb]))
-                        continue
                 elif m == "connection.send_event":
                     self.events.append((p["event"], p.get("data")))
                     out = {"result": "ok"}
                 else:
                     out = {"error": {"code": -32601, "message": "no " + m}}
                 out.update(jsonrpc="2.0", id=msg["id"])
+                if m.rsplit(".", 1)[1] in self.slow:
+                    asyncio.ensure_future(self._later(
+                        writer, out, self.slow[m.rsplit(".", 1)[1]]))
+                    continue
                 writer.write(json.dumps(out).encode() + b"\x03")
                 await writer.drain()
         except (asyncio.IncompleteReadError, ConnectionError):
@@ -396,6 +396,36 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         await first
         self.assertTrue(os.path.exists(self.switch))
         self.assertTrue((await self.ask("status"))["enabled"])
+
+    async def test_on_while_it_stops(self):
+        await self.ask("connect", {"connection_string": "mongodb://example/db"})
+        await self.ask("switch", {"on": True})
+        # (the off waits on its event "state", and sends the stop after it)
+        self.mr.slow = {"send_event": 0.6}
+        n = len(self.mr.services)
+        off = asyncio.ensure_future(self.mr.call_agent("switch", {"on": False}))
+        await until(lambda: self.bridge.state == "off", "off")
+        on = asyncio.ensure_future(self.mr.call_agent("switch", {"on": True}))
+        await off
+        await on
+        self.mr.slow = {}
+        # (the on came last: the service is started after the stop, and on)
+        self.assertEqual(self.mr.services[n:], [("stop", "filament-db"),
+                                                 ("start", "filament-db")])
+        self.assertTrue(os.path.exists(self.switch))
+        self.assertTrue((await self.ask("status"))["enabled"])
+
+    async def test_another_database(self):
+        await self.ask("connect", {"connection_string": "mongodb://example/db"})
+        await self.ask("switch", {"on": True})
+        await until(lambda: self.bridge.state == "answering", "answering")
+        self.assertTrue((await self.ask("inventory"))["items"])
+        self.fdb.delay = 0.6        # (the next read takes a while)
+        await self.ask("connect", {"connection_string": "mongodb://example/other"})
+        inv = await self.ask("inventory")
+        self.assertEqual((inv["items"], inv["stale"], inv["state"]), ([], True, "connecting"))
+        self.assertEqual(self.mr.db[("filament_db", "inventory")]["items"], [])
+        self.assertIn(("inventory", {"filaments": 0}), self.mr.events)
 
     async def test_a_read_after_off_says_nothing(self):
         self.fdb.delay = 0.6
