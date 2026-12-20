@@ -2311,6 +2311,18 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   not noted lets the one motor push about 1 mm further. A printer that sets `max_error`
   keeps its value. Test: `home_calibration_test.py` (the printer's landings, with 1 mm and
   with the default). Not run on the printer with 1.5 yet. — 2026-12-19
+- **The install guide for owners who have never used Klipper (documentation).**
+  `coreone/docs/INSTALL.md` needs no command up to the first print: "Before you start" (time, no
+  commands, what to do when a step does not go as written), a list to tick off, and after each
+  step "You should now see" with what to do when that is not what is seen. Imager is described
+  question by question (name, account, Wi-Fi, SSH), the USB stick formatted on Windows and on a
+  Mac (FAT32 only up to 32 GB on Windows; the hidden `._` file), the printer found by its number
+  address when `.local` does not work (Android), Mainsail's console for `SETUP_PRINTER`, and an
+  update in four steps with `install.sh --version` and `install.sh --check`. New
+  `coreone/docs/INSTALL_SSH.md`: opening a command window on Windows and on a Mac, what the
+  check says, the update, turning the display and a screen that only shows, the SSD (moved from
+  the guide), and an existing MainsailOS. The README points to both. The Filament DB section of
+  the guide is unchanged. — 2026-12-19
 - **A home of Z approaches the sheet at 8 mm/s, not 2 (configuration, no reflash).**
   `homing_speed` of `[stepper_z]` in `coreone/config/machine.cfg` was the 2 mm/s of the
   bring-up: a bed that stood 100 mm below the nozzle took 50 seconds to arrive, and from the
