@@ -5,7 +5,8 @@
 # Klipper has one nozzle_diameter, in [extruder].  This keeps what each
 # tool has (SET_NOZZLE, kept over restarts with [save_variables]), holds
 # the nozzles that a g-code file was sliced for against it (M862.1, as
-# Prusa's start g-code sends it for every tool of a print), and knows
+# Prusa's start g-code sends it for every tool of a print, and later
+# against the tool that a spool join gives one of them to), and knows
 # which tools have offsets that were measured with another nozzle than
 # the one they have now.
 #
@@ -76,9 +77,17 @@ class IndxNozzles:
         # The axes that were set by hand since the nozzle was changed
         self.vouched = [set() for i in range(count)]
         self.told = [False] * count
+        # What the file that prints asks of the nozzle of each of its
+        # tools (M862.1 T<n>, by the tool of the file): (diameter or
+        # None, high flow, abrasive).  A spool join holds the tool that
+        # takes over against it.
+        self.required = {}
         self.save_variables = None
         printer.register_event_handler("klippy:connect",
                                        self._handle_connect)
+        # (a file that is loaded for a print asks anew)
+        printer.register_event_handler("virtual_sdcard:reset_file",
+                                       self.required.clear)
         printer.register_event_handler("indx_tool_offset:calibrated",
                                        self._handle_calibrated)
         printer.register_event_handler("indx_toolchanger:offset_set",
@@ -300,16 +309,15 @@ class IndxNozzles:
         if 'Q' in params:
             gcmd.respond_info("Tool %d: %s" % (tool, nozzle.describe()))
             return
-        # (what the file needs and the nozzle has not)
-        needs = []
-        diameter = gcmd.get_float('P', None, above=0.)
-        if (diameter is not None
-            and abs(diameter - nozzle.diameter) > DIAMETER_TOLERANCE):
-            needs.append("%.2f mm" % (diameter,))
-        if gcmd.get_int('F', 0, minval=0, maxval=1) and not nozzle.high_flow:
-            needs.append("high flow")
-        if gcmd.get_int('A', 0, minval=0, maxval=1) and not nozzle.hardened:
-            needs.append("hardened (abrasive filament)")
+        required = (gcmd.get_float('P', None, above=0.),
+                    bool(gcmd.get_int('F', 0, minval=0, maxval=1)),
+                    bool(gcmd.get_int('A', 0, minval=0, maxval=1)))
+        # (the tool of the file, which a spool join may give to another
+        # tool later; without T it is the one in the head, not known)
+        gcode_tool = gcmd.get_int('T', None, minval=0)
+        if gcode_tool is not None:
+            self.required[gcode_tool] = required
+        needs = self._needs(nozzle, required)
         if needs and self.check != 'off':
             self._report(gcmd, self.check, "Tool %d nozzle mismatch: the"
                          " file needs %s; installed is %s. If the nozzle"
@@ -319,6 +327,41 @@ class IndxNozzles:
             self._report(gcmd, self.stale_check, "Tool %d: %s. Measure them"
                          " (INDX_TOOL_OFFSET_CALIBRATE STALE=1) and"
                          " SAVE_CONFIG." % (tool, self._why_stale(tool)))
+    # What a file needs and a nozzle has not
+    def _needs(self, nozzle, required):
+        diameter, high_flow, abrasive = required
+        needs = []
+        if (diameter is not None
+            and abs(diameter - nozzle.diameter) > DIAMETER_TOLERANCE):
+            needs.append("%.2f mm" % (diameter,))
+        if high_flow and not nozzle.high_flow:
+            needs.append("high flow")
+        if abrasive and not nozzle.hardened:
+            needs.append("hardened (abrasive filament)")
+        return needs
+    # For a spool join (indx_tool_mapping.py): may this tool take over
+    # the tool of the file that old_tool printed for?  What M862.1 asked
+    # of that tool holds for it as well, with the same check.  False:
+    # it may not, nothing has been done yet.
+    def check_join(self, gcode_tool, old_tool, tool):
+        required = self.required.get(gcode_tool)
+        if (required is None or self.check == 'off'
+            or not 0 <= tool < len(self.nozzles)):
+            return True
+        nozzle = self.nozzles[tool]
+        needs = self._needs(nozzle, required)
+        if not needs:
+            return True
+        msg = ("Tool %d nozzle mismatch: the file needs %s; installed is %s."
+               % (tool, ", ".join(needs), nozzle.describe()))
+        if self.check == 'error':
+            self.gcode.respond_info(
+                "%s It can't take over for tool %d. If the nozzle was"
+                " changed, set it with SET_NOZZLE." % (msg, old_tool))
+            return False
+        self.gcode.respond_info("Warning: %s It takes over for tool %d"
+                                " anyway." % (msg, old_tool))
+        return True
     def _report(self, gcmd, action, msg):
         if action == 'error':
             raise gcmd.error(msg)
