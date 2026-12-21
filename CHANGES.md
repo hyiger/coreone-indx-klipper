@@ -1933,6 +1933,17 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   Moonraker, whose update would otherwise part it from the printer's firmware. It refuses during a
   print and when changes made by hand would be lost. Tried in a container that was set up as
   MainsailOS 3.0.2 sets itself up, with Moonraker running; not on a Raspberry Pi yet. — 2026-12-16
+- **Clearer words on the printer's own screen and in its prompts (configuration and host code, no
+  reflash; issue #206).** The dock lines of the knob menu name what they do: `Calibrate dock 0`,
+  `Recalibrate dock 0` for a dock that has a position, `Accept dock 0` while it is calibrated, and
+  `Cancel calibration` in place of `Give up dock 0`. The status line says `Hold the knob to answer
+  the question`, `Push the head into dock 2, then pick Accept dock 2`, and points an unknown nozzle
+  to `Tools > Nozzle in head`. `M862.1` names the tool first and then what the file needs and what
+  is installed; `QUERY_NOZZLES` marks a nozzle nobody set as the configured default. The purge
+  question of a filament change asks whether only the new color comes out, a feed of a cold nozzle
+  gives both temperatures, and the setup says how to open it again. Command names and the commands
+  behind every button are unchanged; the longest dock labels are checked against the menu's width
+  and the screen's font. — 2026-12-21
 - **Macros: a pause, a cold pull and the filament macros move by the printer, whatever a G92 or
   the flow and speed sliders say (configuration, no reflash; issues #185, #194, #192).** A G92 of
   X, Y or Z (typed, or in foreign g-code; the slicer's files make none, and a home undoes one) made

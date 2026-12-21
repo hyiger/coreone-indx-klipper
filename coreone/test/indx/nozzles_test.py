@@ -179,8 +179,8 @@ def test_defaults():
         'diameter': 0.6, 'high_flow': True, 'hardened': False},
           "the nozzle of the configuration")
     out = run(printer, "QUERY_NOZZLES")
-    check(out.count("\n") == 7 and "Tool 0: 0.60 mm, high flow (as"
-          " configured" in out, "QUERY_NOZZLES said '%s'" % (out,))
+    check(out.count("\n") == 7 and "Tool 0: 0.60 mm, high flow"
+          " (configured default" in out, "QUERY_NOZZLES said '%s'" % (out,))
 
 def test_set_nozzle():
     printer, nozzles, changer = make()
@@ -371,11 +371,13 @@ def test_file_check():
           "a file that fits")
     check(run(printer, "M862.1", T=1, P="0.40", F=0) == "",
           "a file for a plain nozzle on a high flow one")
-    fails(printer, "M862.1", "was sliced for a nozzle of 0.60 mm for tool 1,"
-          " which has one of 0.40 mm, high flow", T=1, P=0.6, F=1)
-    fails(printer, "M862.1", "was sliced for a high flow nozzle for tool 0",
-          T=0, P=0.4, F=1)
-    fails(printer, "M862.1", "abrasive filament", T=1, P=0.4, A=1, F=1)
+    fails(printer, "M862.1", "Tool 1 nozzle mismatch: the file needs"
+          " 0.60 mm; installed is 0.40 mm, high flow.", T=1, P=0.6, F=1)
+    fails(printer, "M862.1", "Tool 0 nozzle mismatch: the file needs high"
+          " flow;", T=0, P=0.4, F=1)
+    fails(printer, "M862.1", "needs hardened (abrasive filament);", T=1,
+          P=0.4, A=1, F=1)
+    fails(printer, "M862.1", "needs 0.60 mm, high flow;", T=0, P=0.6, F=1)
     fails(printer, "M862.1", "which tool?", P=0.4)
     changer.tool = 1
     check(run(printer, "M862.1", P=0.4) == "", "the tool in the head")
@@ -416,8 +418,8 @@ def test_file_check():
     printer, nozzles, changer = make({'stale_offsets': 'error',
                                       'check': 'warn'})
     out = run(printer, "M862.1", T=2, P=0.6)
-    check(out.startswith("Warning: The file was sliced for a nozzle of"
-                         " 0.60 mm for tool 2"), "check: warn: '%s'" % (out,))
+    check(out.startswith("Warning: Tool 2 nozzle mismatch: the file needs"
+                         " 0.60 mm"), "check: warn: '%s'" % (out,))
     run(printer, "SET_NOZZLE", TOOL=2)
     fails(printer, "M862.1", "its nozzle was changed", T=2, P=0.4)
     printer, nozzles, changer = make({'stale_offsets': 'off',
@@ -534,13 +536,13 @@ def test_stale_tools():
 # be saved leaves what the tool had: the M862.1 check still works
 def test_not_a_number():
     printer, nozzles, changer = make()
-    fails(printer, "M862.1", "sliced for a nozzle of 0.80 mm", T=0, P=0.8)
+    fails(printer, "M862.1", "the file needs 0.80 mm", T=0, P=0.8)
     for value in ("nan", "NaN"):
         fails(printer, "SET_NOZZLE", "not a number", TOOL=0, DIAMETER=value,
               KEEP_OFFSET=1)
     check(status(nozzles)['nozzles'][0]['diameter'] == 0.4
           and not status(nozzles)['told'][0], "a NaN changed tool 0")
-    fails(printer, "M862.1", "sliced for a nozzle of 0.80 mm", T=0, P=0.8)
+    fails(printer, "M862.1", "the file needs 0.80 mm", T=0, P=0.8)
     # A save that fails
     gcode = printer.objects['gcode']
     def broken(script):

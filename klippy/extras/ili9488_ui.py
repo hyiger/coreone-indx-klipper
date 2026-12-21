@@ -397,16 +397,16 @@ class GraphicUI:
                 return err[0], RED
             self.last_error = None
         if self.prompts.is_waiting():
-            return "A question waits for an answer: hold the knob", AMBER
+            return "Hold the knob to answer the question", AMBER
         if ts is None:
             return None
         if ts['notice']:
             return ts['notice'], RED
         if ts['calibrating'] is not None:
-            return ("Push the head into dock %d, then accept in the menu"
-                    % (ts['calibrating'],), AMBER)
+            return ("Push the head into dock %d, then pick Accept dock %d"
+                    % (ts['calibrating'], ts['calibrating']), AMBER)
         if ts['state'] == 'unknown_nozzle':
-            return "Unknown nozzle in the head - tell which in the menu", AMBER
+            return "Unknown nozzle: set it in Tools > Nozzle in head", AMBER
         return None
     # Frame building
     def _status_frame(self, w, eventtime):

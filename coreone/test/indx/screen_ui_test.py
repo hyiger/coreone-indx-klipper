@@ -1266,20 +1266,20 @@ def test_menu_docks(options):
     check(strip_cell(printer, 0) == ("T0", "unset", False),
           "a new printer has no docks")
     printer.menu_open(TOOLS_MENU, "Dock calibration")
-    idle_rows = ([".."] + ["Dock %d: not set" % (i,) for i in range(8)]
+    idle_rows = ([".."] + ["Calibrate dock %d" % (i,) for i in range(8)]
                  + ["Not calibrating", "Nothing to save"])
     check(printer.menu_rows() == idle_rows,
           "the docks of a new printer (%r)" % (printer.menu_rows(),))
     check(printer.menu_click("Not calibrating") == []
           and printer.menu_click("Nothing to save") == [],
           "lines that have nothing to do")
-    check(printer.menu_click("Dock 2: not set")
+    check(printer.menu_click("Calibrate dock 2")
           == ["INDX_DOCK_CALIBRATE DOCK=2"] and changer.calibrating == 2,
           "a dock calibration is started")
     # The list that is open says how to go on
     rows = printer.menu_rows()
-    check(rows[3] == "Accept dock 2" and rows[2] == "Dock 1: not set"
-          and rows[9] == "Give up dock 2",
+    check(rows[3] == "Accept dock 2" and rows[2] == "Calibrate dock 1"
+          and rows[9] == "Cancel calibration",
           "the menu of a calibration (%r)" % (rows,))
     printer.flush()
     save(printer, options, "menu_docks")
@@ -1287,7 +1287,7 @@ def test_menu_docks(options):
     printer.menu.exit()
     check_repaint(printer, "dock calibration")
     msg = printer.widget('pos.msg')
-    check(msg['text'] == "Push the head into dock 2, then accept in the menu"
+    check(msg['text'] == "Push the head into dock 2, then pick Accept dock 2"
           and msg['fg'] == ui.AMBER
           and printer.texts()['hdr.state'] == "Dock calibration",
           "the status screen of a calibration")
@@ -1302,18 +1302,26 @@ def test_menu_docks(options):
     printer.menu_click("Dock calibration")
     check(printer.menu_rows() == rows, "the menu of a calibration that is"
           " opened again")
-    check(printer.menu_click("Give up dock 2") == ["INDX_DOCK_ABORT"]
+    check(printer.menu_click("Cancel calibration") == ["INDX_DOCK_ABORT"]
           and changer.calibrating is None and changer.docks[2] is None
           and printer.menu_rows() == idle_rows,
           "the calibration is given up")
-    printer.menu_click("Dock 2: not set")
+    printer.menu_click("Calibrate dock 2")
     check(printer.menu_click("Accept dock 2") == ["INDX_DOCK_ACCEPT"]
           and changer.docks[2] is not None and changer.calibrating is None,
           "the dock is accepted")
     rows = printer.menu_rows()
-    check(rows[3] == "Dock 2: set" and rows[2] == "Dock 1: not set"
+    check(rows[3] == "Recalibrate dock 2" and rows[2] == "Calibrate dock 1"
           and rows[9:] == ["Not calibrating", "Save & restart"],
           "the menu after a calibration (%r)" % (rows,))
+    # The longest labels fit a line of the menu: in characters (a row
+    # of the text grid less the cursor) and on the screen
+    normal = ui.get_font('normal')
+    for text in ["Recalibrate dock 7", "Calibrate dock 7", "Accept dock 7",
+                 "Cancel calibration", "Not calibrating"]:
+        check(len(text) < printer.menu.cols
+              and normal.width(text) <= ui.SCREEN_W - 40 - 2 * 16,
+              "%r fits a line of the menu" % (text,))
     # Not saved in a print or a pause of one (SAVE_CONFIG restarts
     # klippy): what the line runs is looked at when it is pressed
     stats = printer.objects['print_stats'].status
@@ -1570,7 +1578,7 @@ def test_prompt_safety(options):
     printer.ui.last_error = None
     printer.flush()
     msg = printer.widget('pos.msg')
-    check("hold the knob" in msg['text'] and msg['fg'] == ui.AMBER
+    check("Hold the knob" in msg['text'] and msg['fg'] == ui.AMBER
           and ui.get_font('small').width(msg['text']) <= msg['box'][2] - 24,
           "the status screen says that a prompt waits (%r)" % (msg,))
     save(printer, options, "prompt_hidden")

@@ -283,7 +283,7 @@ class IndxNozzles:
         for tool, nozzle in enumerate(self.nozzles):
             line = "Tool %d: %s" % (tool, nozzle.describe())
             if not self.told[tool]:
-                line += " (as configured: nobody has told)"
+                line += " (configured default, not set with SET_NOZZLE)"
             if self.is_stale(tool):
                 line += " - %s" % (self._why_stale(tool),)
             lines.append(line)
@@ -300,21 +300,21 @@ class IndxNozzles:
         if 'Q' in params:
             gcmd.respond_info("Tool %d: %s" % (tool, nozzle.describe()))
             return
-        problems = []
+        # (what the file needs and the nozzle has not)
+        needs = []
         diameter = gcmd.get_float('P', None, above=0.)
         if (diameter is not None
             and abs(diameter - nozzle.diameter) > DIAMETER_TOLERANCE):
-            problems.append("was sliced for a nozzle of %.2f mm"
-                            % (diameter,))
+            needs.append("%.2f mm" % (diameter,))
         if gcmd.get_int('F', 0, minval=0, maxval=1) and not nozzle.high_flow:
-            problems.append("was sliced for a high flow nozzle")
+            needs.append("high flow")
         if gcmd.get_int('A', 0, minval=0, maxval=1) and not nozzle.hardened:
-            problems.append("has an abrasive filament, and the nozzle is"
-                            " not hardened")
-        if problems and self.check != 'off':
-            self._report(gcmd, self.check, "The file %s for tool %d, which"
-                         " has one of %s (SET_NOZZLE)."
-                         % (" and ".join(problems), tool, nozzle.describe()))
+            needs.append("hardened (abrasive filament)")
+        if needs and self.check != 'off':
+            self._report(gcmd, self.check, "Tool %d nozzle mismatch: the"
+                         " file needs %s; installed is %s. If the nozzle"
+                         " was changed, set it with SET_NOZZLE."
+                         % (tool, ", ".join(needs), nozzle.describe()))
         if self.is_stale(tool) and self.stale_check != 'off':
             self._report(gcmd, self.stale_check, "Tool %d: %s. Measure them"
                          " (INDX_TOOL_OFFSET_CALIBRATE STALE=1) and"
