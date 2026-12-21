@@ -530,10 +530,37 @@ def test_stale_tools():
     else:
         check(False, "STALE=1 without [indx_nozzles]")
 
+# A diameter that is no number is refused (#208), and one that can not
+# be saved leaves what the tool had: the M862.1 check still works
+def test_not_a_number():
+    printer, nozzles, changer = make()
+    fails(printer, "M862.1", "sliced for a nozzle of 0.80 mm", T=0, P=0.8)
+    for value in ("nan", "NaN"):
+        fails(printer, "SET_NOZZLE", "not a number", TOOL=0, DIAMETER=value,
+              KEEP_OFFSET=1)
+    check(status(nozzles)['nozzles'][0]['diameter'] == 0.4
+          and not status(nozzles)['told'][0], "a NaN changed tool 0")
+    fails(printer, "M862.1", "sliced for a nozzle of 0.80 mm", T=0, P=0.8)
+    # A save that fails
+    gcode = printer.objects['gcode']
+    def broken(script):
+        raise CommandError("the disk is full")
+    gcode.run_script_from_command = broken
+    fails(printer, "SET_NOZZLE", "the disk is full", TOOL=0, DIAMETER=0.6)
+    now = status(nozzles)
+    check(now['nozzles'][0]['diameter'] == 0.4 and not now['told'][0]
+          and not now['stale_offsets'][0],
+          "a failed save changed tool 0: %s" % (now,))
+    # ... and a NaN that was kept is not taken at a restart
+    printer, nozzles, changer = make(
+        kept={'nozzle_tool0': [float("nan"), 0, 0, 0, 0, None]})
+    check(status(nozzles)['nozzles'][0]['diameter'] == 0.4
+          and not status(nozzles)['told'][0], "a kept NaN was taken")
+
 if __name__ == "__main__":
     for test in (test_defaults, test_set_nozzle, test_stale,
                  test_sensor_moved, test_file_check, test_reference,
-                 test_stale_tools):
+                 test_stale_tools, test_not_a_number):
         test()
         print("ok   %s" % (test.__name__,))
     print("PASSED")

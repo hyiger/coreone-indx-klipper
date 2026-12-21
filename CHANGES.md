@@ -1952,6 +1952,18 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   hand; the home that `INDX_DOCK_ACCEPT` makes itself, while the changer is busy, still runs. A
   print started by hand then stops at its first home. `homing_override_test.py`:
   `test_calibrating`; `run_macro_screen_test.py`: `test_hands`. ⚠ SIMULATED ONLY. — 2026-12-21
+- **INDX: a temperature, a tool offset or a nozzle diameter that is no number is refused (host-side,
+  NO reflash; issues #193, #195, #208).** Klipper's `get_float` takes `nan` and `inf`, and every
+  range check is false for a NaN. A target of `nan` (`SET_HEATER_TEMPERATURE`,
+  `SET_INDX_TOOL_TEMPERATURE`, `M104`/`M109`, also `M109 C`/`R`) is refused before it is kept for
+  any tool; the head's own guard refuses it too, and a target that reaches the head as no number
+  is sent as off (`min()` of a NaN gave its highest target, 300 °C). `SET_INDX_TOOL_OFFSET` with a
+  coordinate that is no number is refused before the offset is staged for `SAVE_CONFIG` and
+  before the nozzle calibration warning is cleared, and a `tool<n>_offset` of that kind in the
+  config is an error at startup. `SET_NOZZLE DIAMETER=nan` is refused, a nozzle whose save fails
+  leaves the tool as it was, a kept NaN is not taken at a restart, and the `NOZZLE=` check of the
+  filament macros refuses one. `tool_commands_test.py`: `test_not_a_number`; `nozzles_test.py`:
+  `test_not_a_number`. — 2026-12-21
 - **Macros: a new printer offers its setup by itself (configuration, no reflash).** `SETUP_PRINTER`
   (`coreone/macros/setup.cfg`) runs the self-test and leads on to the calibration from its result. A printer
   without a calibrated dock, on which no calibration was begun, brings the question up some seconds after a

@@ -3,7 +3,7 @@
 # Copyright (C) 2026
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import logging, os, struct, threading
+import logging, math, os, struct, threading
 from . import bulk_sensor, heaters, puppybus
 
 # The head keeps running Prusa's own firmware.  It is a Modbus RTU slave
@@ -642,7 +642,12 @@ class IndxHead:
         def set_temp(degrees):
             if degrees:
                 # (the head would be sent its highest target and the
-                # heater would wait for one that is never reached)
+                # heater would wait for one that is never reached; a NaN
+                # passes every comparison)
+                if not math.isfinite(degrees):
+                    raise self.printer.command_error(
+                        "Requested temperature (%s) is not a number"
+                        % (degrees,))
                 if degrees > MAX_TARGET_TEMP:
                     raise self.printer.command_error(
                         "Requested temperature (%.1f) is above what the"
@@ -956,6 +961,10 @@ class IndxHead:
     # Called (from a background thread) with the target of the heater -
     # returns the current heater power
     def note_heater_target(self, target_temp):
+        # (min() of a NaN gives MAX_TARGET_TEMP: a target that is no
+        # number is no heat)
+        if not math.isfinite(target_temp):
+            target_temp = 0.
         target = int(max(0., min(MAX_TARGET_TEMP, target_temp)) + .5)
         if (self.state != "ready" or self.fault_lockout
             or self.heater_inhibit is not None):
