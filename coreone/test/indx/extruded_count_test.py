@@ -130,7 +130,8 @@ def main():
         def monotonic(self):
             return 0.
     changer.printer = changer.reactor = NoPrint()
-    changer.streamed = False
+    changer.streamed = changer.host_printing = False
+    changer.stream_count = changer.host_prints = 0
     changer.extruded[0] = 1234.5678
     status = changer.get_status(0.)
     check(status['extruded'] == [1234.6, 35., 23.5]

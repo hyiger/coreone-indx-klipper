@@ -503,7 +503,9 @@ class Tests(run_filament_sensor_test.Tests):
     def test_stale_answers(self):
         api, machine = self.session.api, self.machine
         pa = lambda: api.query("gcode_macro PRINT_AFTER")
-        jobs = lambda: api.query("print_stats")['job_count']
+        # (prints of files and of a host, #222)
+        jobs = lambda: (api.query("print_stats")['job_count']
+                        + api.query("indx_toolchanger")['host_prints'])
         ask = "action:prompt_begin Is the plate clear?"
         def asking_after_other():
             pos = api.output_pos()

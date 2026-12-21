@@ -167,6 +167,11 @@ class IndxToolchanger:
         self.lost_count = 0
         self.stream_count = 0
         self.streamed = False
+        # The prints of a host that were seen, and whether one runs: a
+        # print that waits for a clear plate asks after one of them,
+        # which print_stats does not count (#222)
+        self.host_prints = 0
+        self.host_printing = False
         # What a record of the printer wants to know (see get_status;
         # not "stats", which klippy calls for its log)
         self.counts = {'changes': 0, 'print_picks': 0,
@@ -493,8 +498,32 @@ class IndxToolchanger:
         gcode_io = self.printer.lookup_object('gcode_io', None)
         last_count = self.stream_count
         self.stream_count = getattr(gcode_io, 'bytes_read', 0)
-        return (self.stream_count != last_count
+        streamed = (self.stream_count != last_count
+                    or getattr(gcode_io, 'is_processing_data', False))
+        self._note_host_print(streamed)
+        return streamed
+    # The same without a change to what the next check finds: what came
+    # since the last check, and what that check saw.  (A print that a
+    # host has just begun is not up to five seconds late for a print
+    # that is due now.)
+    def _peek_stream(self):
+        gcode_io = self.printer.lookup_object('gcode_io', None)
+        return (self.streamed
+                or getattr(gcode_io, 'bytes_read', 0) != self.stream_count
                 or getattr(gcode_io, 'is_processing_data', False))
+    # Whether a host prints now: it streams to the pseudo-terminal while
+    # the printer is moving.  Each print of a host is counted once, also
+    # if it ended before anybody asked.  (A command that is sent to the
+    # API moves the printer, but streams nothing.)
+    def _note_host_print(self, streamed):
+        idle_timeout = self.printer.lookup_object('idle_timeout', None)
+        printing = (streamed and idle_timeout is not None
+                    and idle_timeout.get_status(
+                        self.reactor.monotonic())['state'] == "Printing")
+        if printing and not self.host_printing:
+            self.host_prints += 1
+        self.host_printing = printing
+        return printing
     # Whether there is a print to pause: a file that the printer prints,
     # or one of such a host - then as a filament sensor of klippy tells
     # it, by a printer that is moving
@@ -1448,6 +1477,8 @@ class IndxToolchanger:
             % (dock_id, dock[0], dock[1]))
 
     def get_status(self, eventtime):
+        # (a print of a host that began since the last check, #222)
+        host = self._note_host_print(self._peek_stream())
         state = "unchecked"
         if self.verified:
             state = "unknown_nozzle" if self.unknown_nozzle else "ready"
@@ -1470,7 +1501,10 @@ class IndxToolchanger:
                 # A print that runs or is paused: of a file, and also of a
                 # host that streams it to the pseudo-terminal, which
                 # print_stats does not see (#201)
-                'print_active': self._print_or_pause()}
+                'print_active': host or self._print_or_pause(),
+                # How many prints of a host there were since klippy
+                # started; print_stats counts those of files (#222)
+                'host_prints': self.host_prints}
 
 def load_config(config):
     return IndxToolchanger(config)
