@@ -89,6 +89,16 @@ class ToolSensor:
     def cmd_SET_FILAMENT_SENSOR(self, gcmd):
         self.enabled = bool(gcmd.get_int("ENABLE", 1))
 
+# The script of a runout, or None.  An empty runout_gcode, as a later
+# section that takes away the one of machine.cfg has it, is none: a
+# script that does nothing would let the print go on without filament,
+# with neither the spool join nor the pause.
+def load_runout_gcode(config):
+    if not config.get('runout_gcode', '').strip():
+        return None
+    gcode_macro = config.get_printer().load_object(config, 'gcode_macro')
+    return gcode_macro.load_template(config, 'runout_gcode')
+
 class IndxFilamentSensors:
     def __init__(self, config):
         self.printer = printer = config.get_printer()
@@ -111,11 +121,7 @@ class IndxFilamentSensors:
         self.runout_pause = config.getboolean('pause_on_runout', True)
         if self.runout_pause:
             printer.load_object(config, 'pause_resume')
-        self.runout_gcode = None
-        if config.get('runout_gcode', None) is not None:
-            gcode_macro = printer.load_object(config, 'gcode_macro')
-            self.runout_gcode = gcode_macro.load_template(config,
-                                                          'runout_gcode')
+        self.runout_gcode = load_runout_gcode(config)
         self.sensors = [ToolSensor(self, tool)
                         for tool in range(SENSOR_COUNT)]
         for sensor in self.sensors:

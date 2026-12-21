@@ -2865,6 +2865,19 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   for the board, where the head waited at most 5.6ms for its turn, as it does for its own
   status). See "Filament sensors" in `coreone/docs/INDX.md`. — 2026-12-10
 
+- **INDX: an empty `runout_gcode` is none, and no dock calibration in a print (host-side, NO
+  reflash; issues #209, #189).** `machine.cfg` sets `runout_gcode: M600`; a later section with an
+  empty `runout_gcode:`, the way to take that away without editing the file, made a script that
+  did nothing, and a runout let the print go on without filament, with neither the spool join nor
+  the pause. Empty (or only blanks) is now no script (`load_runout_gcode` of
+  `indx_filament_sensors.py`). And `INDX_DOCK_CALIBRATE` is refused while a print runs or is
+  paused, of a file or of a host: it parks the tool and turns the X and Y motors off, and the
+  knob menu still offered it in a pause, or from a list that was opened before the print began.
+  "Save & restart" of that menu (`SAVE_CONFIG`, which restarts klippy) does nothing in a print or
+  a pause either ("Save after print"), as the line is looked at when it is pressed.
+  `runout_gcode_test.py`; `tool_commands_test.py`: `test_dock_calibrate_in_print`;
+  `screen_ui_test.py`: `test_menu_docks`. — 2026-12-21
+
 - **INDX: the heights of the nozzles can be measured without the tool offset sensor (host-side,
   NO reflash; ⚠ SIMULATED ONLY).** `INDX_TOOL_OFFSET_CALIBRATE XY=0` in `indx_tool_offset.py`
   probes the bed with each tool, as the full calibration does for Z, and leaves X and Y as they

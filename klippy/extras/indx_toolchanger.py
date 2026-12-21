@@ -504,6 +504,18 @@ class IndxToolchanger:
     # For other sections, as the filament sensors
     def is_printing(self):
         return self._is_printing(self.streamed)
+    # A print that runs, or one that is paused: of a file, or of a host
+    def _print_or_pause(self):
+        if self.is_printing():
+            return True
+        eventtime = self.reactor.monotonic()
+        print_stats = self.printer.lookup_object('print_stats', None)
+        if (print_stats is not None
+            and print_stats.get_status(eventtime)['state'] == "paused"):
+            return True
+        pause_resume = self.printer.lookup_object('pause_resume', None)
+        return (pause_resume is not None
+                and pause_resume.get_status(eventtime)['is_paused'])
     def _lost_tool_event(self, eventtime):
         self.streamed = self._check_stream()
         if (self.busy or not self.get_held_tool()[0]
@@ -1250,6 +1262,13 @@ class IndxToolchanger:
     cmd_INDX_DOCK_CALIBRATE_help = "Find the position of an INDX dock"
     def cmd_INDX_DOCK_CALIBRATE(self, gcmd):
         dock_id = gcmd.get_int('DOCK', minval=0, maxval=self.tool_count - 1)
+        # Not in a print, and not in a pause of one: the calibration parks
+        # the tool and turns the X and Y motors off, and the print can not
+        # go on after that.  (A menu that was opened before the print
+        # began still offers it.)
+        if self._print_or_pause():
+            raise gcmd.error("Not while a print is running or paused:"
+                             " cancel it first")
         self._check_usable()
         if self.tool is not None:
             self._change_tool(None)
