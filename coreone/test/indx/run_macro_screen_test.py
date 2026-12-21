@@ -234,8 +234,8 @@ class Tests(cancel.Tests):
         self.in_bin()
         self.ok("G750 X0 Y87 F100")
         self.seen()
-        self.refused(["SCREEN_FEED TOOL=0 LENGTH=5"], "heat it first",
-                     "a cold feed")
+        self.refused(["SCREEN_FEED TOOL=0 LENGTH=5"],
+                     "before feeding filament", "a cold feed")
         self.ok("M109 S215")
         self.refused(["SCREEN_FEED TOOL=1 LENGTH=5"], "not in the head",
                      "a feed of another tool")
