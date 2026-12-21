@@ -170,6 +170,9 @@ echo "=== delayed g-code unit test"
 echo "=== old buttons of the calibration unit test"
 "$PYTHON" "$TEST_DIR/calibration_buttons_test.py"
 
+echo "=== waste bin count unit test"
+"$PYTHON" "$TEST_DIR/wastebin_macros_test.py"
+
 echo "=== chamber filtration unit test"
 "$PYTHON" "$TEST_DIR/chamber_filtration_test.py"
 
