@@ -43,6 +43,9 @@ class SoftCancel:
         self.reactor = self.printer.get_reactor()
         self.gcode = self.printer.lookup_object('gcode')
         self.aborting = False
+        # The abort is one of a print that a host streams (noted when it
+        # is asked for)
+        self.host_print = False
         self.poll = config.getfloat('poll', 0.25, above=0.)
         self.pheaters = None
         self.printer.register_event_handler("klippy:connect", self._connect)
@@ -247,11 +250,27 @@ class SoftCancel:
         self.aborting = False
         gcmd.respond_info("Soft-abort flag cleared")
 
+    # A print that a host streams line by line (as OctoPrint does), and
+    # that runs or is paused: print_stats says "standby" for it, the tool
+    # changer knows of it.  (Without one there is none.)
+    def _host_printing(self):
+        eventtime = self.reactor.monotonic()
+        ps = self.printer.lookup_object('print_stats', None)
+        if ps is not None and ps.get_status(eventtime).get('state') in (
+                'printing', 'paused'):
+            return False
+        changer = self.printer.lookup_object('indx_toolchanger', None)
+        return changer is not None and changer.print_or_pause()
+
     def _do_abort(self, source):
         if self.aborting:
             return
         self.aborting = True
-        logging.info("soft_cancel: abort requested via %s", source)
+        # Before anything unwinds: a wait that ends, or the motion that
+        # stops, changes what tells of the host's print
+        self.host_print = self._host_printing()
+        logging.info("soft_cancel: abort requested via %s%s", source,
+                     " (a print of a host)" if self.host_print else "")
         # Immediately stop heating. This also lets a *stock* heater wait exit via
         # check_busy(), as defence in depth if the patch ever isn't in place.
         try:
@@ -294,9 +313,18 @@ class SoftCancel:
             # 'printing'. Without it we'd skip CANCEL_PRINT and leave the print
             # half-cancelled (error state + file still loaded). cmd_from_sd is
             # clear by now, so CANCEL_PRINT's SDCARD_RESET_FILE runs cleanly.
-            if state in ('printing', 'paused', 'error'):
+            # A print of a host goes through CANCEL_PRINT as well: that of
+            # [pause_resume] tells the host to stop ("action:cancel") and
+            # ends a pause of it.  Without that command the host is told
+            # directly.
+            host_print, self.host_print = self.host_print, False
+            handlers = getattr(self.gcode, 'ready_gcode_handlers', {})
+            if (state in ('printing', 'paused', 'error')
+                or (host_print and 'CANCEL_PRINT' in handlers)):
                 self.gcode.run_script("CANCEL_PRINT")
             else:
+                if host_print:
+                    self.gcode.respond_info("action:cancel")
                 self.gcode.run_script("TURN_OFF_HEATERS")
         except Exception:
             logging.exception("soft_cancel: cleanup error")

@@ -38,6 +38,10 @@
 #   CHAMBER_FILTRATION [ALWAYS=<0|1>]   say how it stands
 #   CHAMBER_FILTER_CHANGED              a new filter: count from 0
 #
+# "This print" is the one that runs or is paused - of a file, or one
+# that a host streams line by line (which [indx_toolchanger] knows of) -
+# and without one the next one.
+#
 # always: True filters for every filament.  The hours are kept in the
 # file of [save_variables], if there is one.
 #
@@ -138,9 +142,9 @@ class ChamberFiltration:
         self.override_job = None
         self.speed = 0.
         self.active = False
-        # Prints: whether there was one at the last check, when it was
-        # started, and a number for each
-        self.was_printing = False
+        # Prints: what there was at the last check ("file", "host" or
+        # None), when it was started, and a number for each
+        self.was_printing = None
         self.job_start = 0.
         self.job_count = 0
         # The filter: how long it has run, and what of that is not saved
@@ -193,26 +197,44 @@ class ChamberFiltration:
         if not self.filaments.known(loaded[tool]):
             return DEFAULT_PARAMS
         return self.filaments.params(loaded[tool])
+    # What prints now: a file ("file"), a host that streams it line by
+    # line, as OctoPrint does ("host": print_stats says "standby" for
+    # that, the tool changer knows of it), or nothing (None).  Paused or
+    # not.
+    def _printing(self, eventtime):
+        print_stats = self.printer.lookup_object('print_stats', None)
+        status = None
+        if print_stats is not None:
+            status = print_stats.get_status(eventtime)
+            if status['state'] in ("printing", "paused"):
+                return "file", status
+        changer = self.printer.lookup_object('indx_toolchanger', None)
+        if changer is not None and changer.print_or_pause():
+            return "host", status
+        return None, status
     # The print that runs or is paused, as a number: another one for
     # each, also for two that follow each other within a second
     def _job(self, eventtime):
-        print_stats = self.printer.lookup_object('print_stats', None)
-        if print_stats is None:
-            return None
-        status = print_stats.get_status(eventtime)
-        printing = status['state'] in ("printing", "paused")
-        if printing:
+        printing, status = self._printing(eventtime)
+        start = self.job_start
+        if printing == "file":
             # (total_duration counts pauses as well: this stays the same
             # for all of a print)
             start = eventtime - status['total_duration']
-            if not self.was_printing or start > self.job_start + 0.1:
+        elif printing == "host":
+            # (one of a host from when it was seen first)
+            if self.was_printing != "host":
+                start = eventtime
+        if printing is not None:
+            if (printing != self.was_printing
+                or start > self.job_start + 0.1):
                 self.job_count += 1
                 self.job_start = start
                 self._check_filter()
-        elif self.was_printing:
+        elif self.was_printing is not None:
             self._check_filter()
         self.was_printing = printing
-        return self.job_count if printing else None
+        return self.job_count if printing is not None else None
     def _check(self, eventtime):
         if self.printer.is_shutdown():
             return eventtime + CHECK_INTERVAL

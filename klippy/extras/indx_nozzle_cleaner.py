@@ -712,6 +712,11 @@ class IndxNozzleCleaner:
                                  " their hot nozzles on the nozzle cleaner")
     def cmd_INDX_CLEAN_TOOLS(self, gcmd):
         changer = self.changer
+        # The tools end up in their docks and cold: not in a print, and
+        # not in a pause of one either (nothing picks the tool again)
+        if changer.print_or_pause():
+            raise gcmd.error("Not available while a print is running or"
+                             " paused")
         tools = gcmd.get('TOOLS', None)
         if tools is None:
             if changer.tool is None:
@@ -727,11 +732,6 @@ class IndxNozzleCleaner:
         heater = changer.heater
         temp = gcmd.get_float('TEMP', None, minval=heater.min_temp,
                               maxval=changer.head.get_max_target_temp())
-        print_stats = self.printer.lookup_object('print_stats', None)
-        if (print_stats is not None and print_stats.get_status(
-                self.reactor.monotonic())['state'] == "printing"):
-            # The tools end up in their docks and cold
-            raise gcmd.error("Not available while printing")
         self.clean_tools(tools, temp)
     # Find the cleaner with the load cell, as Prusa's firmware does: the
     # wall of the bin from both sides (its middle is where the cleaner

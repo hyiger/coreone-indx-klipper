@@ -2847,6 +2847,31 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `KLIPPER_DIR` is the root of a checkout. Built in a container from a normal checkout and
   from a linked worktree: H503 no-boot and puppy, F427 no-boot and Katapult; no tracked
   file changed; a subdirectory and a directory without git are refused. — 2026-12-12
+- **INDX: a print that a host streams line by line counts for the chamber, the soft abort, the
+  heater self-test and `INDX_CLEAN_TOOLS` (host-side, NO reflash; ⚠ SIMULATED ONLY).** A host
+  that streams its print, as OctoPrint does, leaves `print_stats` at `standby`, and five places
+  looked at `print_stats` alone (#223, #239, #236, #235). The tool changer has a public
+  `print_or_pause()` now (a print of a file or of a host, running or paused; g-code that arrived
+  since its last look at the stream counts at once), and those places ask it where there is a
+  tool changer - without one they are as before. (1) `[chamber_protection]`: a critical chamber
+  cancels such a print too, with `CANCEL_PRINT` (`[pause_resume]` sends `action:cancel` and ends
+  a pause), or with `action:cancel` alone where there is no such command - once, and again only
+  for a print that the host starts after that one; the heaters still go off at once, without
+  waiting for g-code, and a print of a file is cancelled as before. (2) `[soft_cancel]`: whether
+  an abort is one of such a print is noted when it is asked for, before the wait that it ends
+  unwinds; its cleanup is then `CANCEL_PRINT` once, as for a file, and a macro without a print
+  still gets `TURN_OFF_HEATERS` alone. (3) `INDX_HEATER_SELFTEST` and `INDX_CLEAN_TOOLS` are
+  refused in a print and in a pause of one (of a file, also one that is paused, or of a host)
+  before they change anything: the test turned the bed of a paused print off, the cleaning
+  parked its tool cold. (4) `M147`, `M148` (`[chamber_filtration]`) and `M141`
+  (`[chamber_cooling]`) given in a print of a host are that print's and end with it; a print of
+  a file that follows one of a host at once is another print; given without a print they are
+  still for the next one. A pause that the printer does not know of (one of the host alone)
+  is not seen. Tests: `chamber_protection_test.py` (`test_host_print`, with the real check of
+  the tool changer and the `CANCEL_PRINT` of `[pause_resume]`), `abort_wait_test.py`
+  (`test_soft_abort_host`), `heater_selftest_test.py` (`test_refused_in_print`),
+  `tool_commands_test.py` (`test_clean_tools_in_print`), `chamber_filtration_test.py`
+  (`test_host`). — 2026-12-21
 - **INDX: the printer model as an option, and the numbers of the Core One that were in the code and
   the macros as options (host-side, NO reflash; nothing changes on a Core One).** The first step
   towards a Core One L with INDX, which has the same boards, head and docks but other numbers. New

@@ -354,6 +354,64 @@ def test_dock_calibrate_in_print():
         check(not calibrate(**kwargs),
               "a calibration in a print: %s" % (kwargs,))
 
+# INDX_CLEAN_TOOLS is refused in a print and in a pause of one, of a
+# file or of a host (#236), before it changes anything: it parks the
+# tools cold, and nothing picks the one of the print again
+def test_clean_tools_in_print():
+    class Status:
+        def __init__(self, **status):
+            self.status = status
+        def get_status(self, eventtime):
+            return self.status
+    class GcodeIO:
+        bytes_read, is_processing_data = 0, False
+    class Started(Exception):
+        pass
+    class Head:
+        def get_max_target_temp(self):
+            return 290.
+    def clean(state="standby", paused=False, streamed=False, idle="Ready",
+              arrived=0, **params):
+        printer = FakePrinter()
+        gcode_io = GcodeIO()
+        gcode_io.bytes_read = arrived
+        printer.objects.update({
+            'print_stats': Status(state=state),
+            'pause_resume': Status(is_paused=paused),
+            'idle_timeout': Status(state=idle), 'gcode_io': gcode_io})
+        heater = FakeHeater(215., 215.)
+        tc = object.__new__(indx_toolchanger.IndxToolchanger)
+        tc.printer, tc.reactor = printer, FakeReactor(heater)
+        tc.streamed, tc.stream_count = streamed, 0
+        tc.tool, tc.tool_count, tc.heater, tc.head = 0, 8, heater, Head()
+        tc.targets = [215.] + [0.] * 7
+        obj = object.__new__(indx_nozzle_cleaner.IndxNozzleCleaner)
+        obj.printer, obj.reactor, obj.changer = printer, tc.reactor, tc
+        def started(tools, temp):
+            raise Started()
+        obj.clean_tools = started
+        try:
+            obj.cmd_INDX_CLEAN_TOOLS(FakeGcmd(**params))
+        except CommandError as e:
+            check("print is running or paused" in str(e), "error %s" % (e,))
+            check(tc.tool == 0 and tc.targets[0] == 215.
+                  and heater.target == 215. and not heater.targets,
+                  "a refused cleaning changed something")
+            return False
+        except Started:
+            return True
+        raise SystemExit("FAIL the cleaning did nothing")
+    check(clean() and clean(TOOLS="0,1"), "a cleaning with no print is"
+          " refused")
+    check(clean(idle="Printing"), "a cleaning right after a move (no"
+          " print) is refused")
+    for kwargs in ({'state': "printing", 'idle': "Printing"},
+                   {'state': "paused", 'paused': True}, {'paused': True},
+                   {'streamed': True, 'idle': "Printing"},
+                   {'arrived': 100, 'idle': "Printing"},
+                   {'state': "paused", 'TOOLS': "0,1"}):
+        check(not clean(**kwargs), "a cleaning in a print: %s" % (kwargs,))
+
 # Numbers that are no numbers (#193, #195): klippy's get_float takes
 # "nan" and "inf", and every range check is false for a NaN
 NAN, INF = float("nan"), float("inf")

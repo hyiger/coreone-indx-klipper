@@ -61,6 +61,14 @@ class FakePrintStats:
         return {'state': self.state, 'total_duration':
                 eventtime - self.start if self.state != "standby" else 0.}
 
+# What the tool changer knows of a print that a host streams line by
+# line (print_stats says "standby" for it): running or paused
+class FakeChanger:
+    def __init__(self):
+        self.host = False
+    def print_or_pause(self):
+        return self.host
+
 class FakeSaveVariables:
     def __init__(self):
         self.allVariables = {}
@@ -106,6 +114,7 @@ class FakePrinter:
         self.objects = {
             'heaters': FakeHeaters(self.nozzle), 'filaments': FakeFilaments(),
             'print_stats': FakePrintStats(),
+            'indx_toolchanger': FakeChanger(),
             'save_variables': FakeSaveVariables(),
             'temperature_sensor chamber': FakeSensor(),
             FILTER_FAN: FakeFanSection()}
@@ -152,6 +161,7 @@ class Machine:
         self.gcode = printer.objects['gcode']
         self.fan = printer.objects[FILTER_FAN].fan
         self.stats = printer.objects['print_stats']
+        self.changer = printer.objects['indx_toolchanger']
         self.filaments = printer.objects['filaments']
         self.chamber = printer.objects['temperature_sensor chamber']
     def run(self, seconds):
@@ -396,6 +406,130 @@ def test_shared():
           "the filter cooled for %s s, saved %s"
           % (m.rule.used - used, m.saved()))
 
+# M147, M148 and M141 of a print that a host streams are that print's
+# (#235), as those of a file: they end with it, paused or not, and the
+# next print - of a file or of the host - is as it would be without
+def test_host():
+    # M148 in the stream, then a file of ASA
+    m = Machine()
+    m.changer.host = True
+    m.run(5)
+    m.command('M148')
+    m.run(10)
+    m.changer.host = False
+    m.run(3)
+    check(m.rule.override is None, "M148 after the print of the host: %s"
+          % (m.rule.override,))
+    m.filaments.tool = 1
+    m.nozzle(260.)
+    m.start_print()
+    m.run(20)
+    check(m.fan.speed == 0.4, "a file after the print of the host: %s"
+          % (m.fan.speed,))
+    # ... and the next print of the host after one of the host
+    m = Machine({'after_print_time': 0.})
+    m.changer.host = True
+    m.run(5)
+    m.command('M148')
+    m.run(10)
+    m.changer.host = False
+    m.run(3)
+    m.filaments.tool = 1
+    m.nozzle(260.)
+    m.changer.host = True
+    m.run(20)
+    check(m.rule.override is None and m.fan.speed == 0.4,
+          "the next print of the host: %s, %s"
+          % (m.rule.override, m.fan.speed))
+    # A file that follows the host's print within a second is another
+    m.command('M148')
+    m.run(2)
+    check(m.fan.speed == 0., "M148 in the print of the host: %s"
+          % (m.fan.speed,))
+    m.start_print()
+    m.run(1)
+    m.changer.host = False
+    m.run(2)
+    check(m.rule.override is None and m.fan.speed == 0.4,
+          "a file right after the print of the host: %s, %s"
+          % (m.rule.override, m.fan.speed))
+    m.stats.state = "complete"
+    m.nozzle(30.)
+    m.run(2)
+    # M148 without a print is for the next one, the host's as well, and
+    # ends with it
+    m.command('M148')
+    m.run(5)
+    m.nozzle(260.)
+    m.changer.host = True
+    m.run(30)
+    check(m.rule.override is False and m.fan.speed == 0.,
+          "M148 before the print of the host: %s, %s"
+          % (m.rule.override, m.fan.speed))
+    m.changer.host = False
+    m.run(2)
+    m.changer.host = True
+    m.run(2)
+    check(m.rule.override is None and m.fan.speed == 0.4,
+          "the print after that: %s, %s" % (m.rule.override, m.fan.speed))
+    # A long pause of a print of the host that is filtered: until the
+    # print ends (the tool changer counts the pause of the host's print)
+    m = Machine()
+    m.filaments.tool = 1
+    m.nozzle(260.)
+    m.changer.host = True
+    m.run(20)
+    check(m.fan.speed == 0.4, "ASA of the host: %s" % (m.fan.speed,))
+    m.filaments.tool = -1
+    m.nozzle(30.)
+    m.run(3600)
+    check(m.fan.speed == 0.4 and m.rule.rule.state == "filtering",
+          "a long pause of the host's print: %s" % (m.fan.speed,))
+    m.changer.host = False
+    m.run(2)
+    check(m.fan.speed == 0.4 and m.rule.rule.state == "after",
+          "after the host's print: %s" % (m.fan.speed,))
+    m.run(605)
+    check(m.fan.speed == 0., "ten minutes after: %s" % (m.fan.speed,))
+    # The target of the chamber: of the host's print, and a file that
+    # follows it at once has none of it
+    m = Machine(cooling=True)
+    m.chamber.temp = 30.
+    m.changer.host = True
+    m.run(3)
+    m.command('M141', S=20)
+    m.run(10)
+    check(m.cooling.target == 20., "M141 of the host: %s"
+          % (m.cooling.target,))
+    m.changer.host = False
+    m.run(2)
+    check(m.cooling.target is None, "after the host's print: %s"
+          % (m.cooling.target,))
+    m.changer.host = True
+    m.run(3)
+    m.command('M141', S=20)
+    m.run(3)
+    m.start_print()
+    m.run(2)
+    check(m.cooling.target is None, "a file right after the host's"
+          " print: %s" % (m.cooling.target,))
+    m.stats.state = "complete"
+    m.changer.host = False
+    m.run(2)
+    # ... and one without a print is for the next one, and ends with it
+    m.command('M141', S=20)
+    m.run(5)
+    check(m.cooling.target == 20., "M141 without a print: %s"
+          % (m.cooling.target,))
+    m.changer.host = True
+    m.run(5)
+    check(m.cooling.target == 20., "... in the host's print: %s"
+          % (m.cooling.target,))
+    m.changer.host = False
+    m.run(2)
+    check(m.cooling.target is None, "... after it: %s"
+          % (m.cooling.target,))
+
 def test_filter():
     hour = 3600.
     for used, state, words in ((499., "ok", None),
@@ -419,7 +553,8 @@ def test_filter():
 
 def main():
     for test in (test_need, test_print, test_jobs, test_override,
-                 test_override_after, test_shared, test_filter):
+                 test_override_after, test_shared, test_host,
+                 test_filter):
         test()
         print("ok   %s" % (test.__name__,))
     print("PASSED")
