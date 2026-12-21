@@ -207,6 +207,13 @@ class Filaments:
         # spool[tool]: which filament it is (SPOOL_FIELDS), or None when nobody
         # said. Persisted, and forgotten whenever the tool's material is set.
         self.spool = [None] * self.tools
+        # changes[tool]: how often its spool was set or forgotten, or its
+        # filament left the sensor - in a print as well, where nothing is
+        # forgotten then (an M600).  Not persisted: what counts is that it
+        # moved between two looks, as at the start and the end of a print
+        # (the record of used filament: a spool that changed in between is
+        # not charged).
+        self.changes = [0] * self.tools
         # Per-material parameter overrides (M865 / [filament NAME] sections).
         self.overrides = {}
         # NOTE the prefix is 'filaments ', not 'filament ': Klipper resolves a section
@@ -428,6 +435,8 @@ class Filaments:
                 except Exception:
                     continue
                 prev, self._present[i] = self._present[i], present
+                if prev and not present:
+                    self.changes[i] += 1
                 if prev and not present and not printing and self.loaded[i] != NONE:
                     gone = self.loaded[i]
                     # swapped=True: whatever goes in next is UNIDENTIFIED, and the
@@ -506,6 +515,7 @@ class Filaments:
         if sp == self.spool[tool]:
             return
         self.spool[tool] = sp
+        self.changes[tool] += 1
         if sp is None:
             self._persist(self._var_spool(tool), 'None')
         else:
@@ -525,7 +535,7 @@ class Filaments:
         out = []
         for i in range(self.tools):
             sp = self.spool[i] or {}
-            d = {'material': self.loaded[i]}
+            d = {'material': self.loaded[i], 'changes': self.changes[i]}
             for f in SPOOL_FIELDS:
                 d[f] = sp.get(f)
             out.append(d)

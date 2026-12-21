@@ -180,7 +180,9 @@ class Tests(run_print_test.Tests):
                      ' FILAMENT_ID=f-1 SPOOL_ID=s-1' % (t, run_filament_test.FILAMENT))
         spool = {'vendor': 'Examplevendor', 'name': 'Examplevendor PLA Ocean Blue',
                  'color': '#1f5fa8', 'filament_id': 'f-1', 'spool_id': 's-1'}
-        slot = lambda: api.query("filaments")['slots'][t]
+        # (without the count of its changes)
+        slot = lambda: dict([(k, v) for k, v in api.query("filaments")[
+            'slots'][t].items() if k != 'changes'])
         kept = lambda: api.query("save_variables")['variables'].get(
             'fil_spool%d' % (t,))
         check(slot() == dict(spool, material=run_filament_test.FILAMENT)
@@ -359,9 +361,17 @@ class Tests(run_print_test.Tests):
         machine.set_filament(tool, MELT_TEMP, SOFT_TEMP)
         with machine.lock:
             machine.get_filament(tool).retracted = NEW_FILAMENT_BACK
+        # (the spool that the tool had: another one goes in, #197)
+        api.gcode_ok("SET_FILAMENT_SPOOL TOOL=%d SPOOL_ID=old-spool" % (tool,))
+        material = api.query("filaments")['slots'][tool]['material']
+        changes = api.query("filaments")['slots'][tool]['changes']
         api.gcode_ok("_PRINT_CHANGE_LOAD", 400.)
         m = self.m600()
         filament = machine.get_filament(tool)
+        now = api.query("filaments")['slots'][tool]
+        check(now['spool_id'] is None and now['material'] == material
+              and now['changes'] > changes,
+              "the spool after the change: %s" % (now,))
         check(m['step'] == "loaded" and sim.target == round(temp)
               and filament.retracted < 0.01,
               "after the load: %s, nozzle target %s, filament %.2fmm back"

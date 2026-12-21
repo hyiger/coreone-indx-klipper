@@ -2874,6 +2874,17 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   a spill, and Z homed with a dirty nozzle and with one that was cleaned for probing. No change
   to the port came out of it. — 2026-12-10
 
+- **Filament DB: a spool that is changed in a print is not charged for the new one (host-side and
+  configuration, no reflash; issue #197).** `M600` (also a runout's) forgets the spool of the tool
+  when the new filament goes in (`SET_FILAMENT_SPOOL TOOL=<n>`, the material stays), so the record
+  of the print leaves that tool out, as `INSTALL.md` says, and the screen asks for the new spool.
+  `[filaments]` counts per tool how often its spool was set or forgotten and its filament left the
+  sensor (`changes` of `slots`, also in a print, where nothing is forgotten), and the bridge leaves
+  out a tool whose count moved between the start and the end of the print: a spool changed and put
+  back is not charged with what the other one fed. `filament_spool_test.py`: `test_changes`;
+  `filament_db_bridge_test.py`: `test_spool_changed_and_back`; `run_macro_filament_test.py`:
+  `test_m600`. — 2026-12-21
+
 - **INDX: the filament sensors of the tools (MCU + host; ⚠ REFLASH of the xBuddy needed to read
   them during a print; SIMULATED AND EMULATED ONLY).** The eight sensors hang on the extension
   board, which reports them in a register of its status; the bus to that board is the one the
