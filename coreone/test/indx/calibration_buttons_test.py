@@ -40,21 +40,29 @@ class Printer:
         self.env = jinja2.Environment('{%', '%}', '{', '}',
                                       extensions=['jinja2.ext.do'])
         self.macros, self.status, self.on = {}, Status(), on
+        # (the section of each macro, whose variables it reads as names)
+        self.sections = {}
         for config in configs:
             parser = macros_test.read(config)
             for section in parser.sections():
                 if section.startswith("delayed_gcode "):
                     self.macros["DELAYED " + section.split()[1]] = dict(
                         parser.items(section))['gcode']
+                # (what the idle timeout runs: "[IDLE_TIMEOUT]")
+                if section == "idle_timeout":
+                    self.macros["[IDLE_TIMEOUT]"] = dict(
+                        parser.items(section))['gcode']
                 if not section.startswith("gcode_macro "):
                     continue
                 items = dict(parser.items(section))
                 self.macros[section.split()[1].upper()] = items['gcode']
+                self.sections[section.split()[1].upper()] = section
                 self.status[section] = Status(
                     {name[len("variable_"):]: ast.literal_eval(value)
                      for name, value in items.items()
                      if name.startswith("variable_")})
-        self.status[CAL].update(cal)
+        if CAL in self.status:
+            self.status[CAL].update(cal)
         self.variables = dict(variables)
         self.status.update({
             'print_stats': Status(state=print_state),
@@ -89,9 +97,11 @@ class Printer:
         if name in self.macros or name.startswith(("SET_GCODE", "SAVE_V")):
             params = dict([w.split("=", 1) for w in shlex.split(line)[1:]])
         if name in self.macros:
+            context = dict(self.status.get(self.sections.get(name), {}))
+            context.update(printer=self.status, params=Status(params),
+                           rawparams="", action_raise_error=self._refuse)
             self.run(self.env.from_string(self.macros[name]).render(
-                printer=self.status, params=Status(params),
-                rawparams="", action_raise_error=self._refuse))
+                **context))
             return
         self.ran.append(line)
         if name in self.on:
