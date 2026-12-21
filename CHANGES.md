@@ -2907,6 +2907,23 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `runout_gcode_test.py`; `tool_commands_test.py`: `test_dock_calibrate_in_print`;
   `screen_ui_test.py`: `test_menu_docks`. — 2026-12-21
 
+- **INDX: a spool join that fails leaves the tool mapping alone, and a cancel sets the purge
+  current back (host-side, NO reflash; issues #196, #203).** `do_join` of `indx_tool_mapping.py`
+  switched the mapping on, mapped the g-code tool of the old tool to the new one and copied the
+  target before it lifted, unloaded and changed the tool; when one of those failed, the old tool
+  was still in the head (or in its dock), the pause that followed left T0 meaning the new tool,
+  and a mapping that had been switched off was gone. The mapping of the join is now put together
+  aside and used once the new tool is in the head, also when what follows that fails (purge, the
+  way back); before that the mapping, whether it was on, and the targets of both tools stay as
+  they were, and a head whose nozzle is not known is looked at by the next tool change as before.
+  And `M906 P1` (the purge current of the start and tool change g-code) stayed until the next
+  `M906 P0` when the print was cancelled, or stopped with an error (`on_error_gcode` of
+  `cancel.cfg` runs `CANCEL_PRINT`), in between: later feeds and loads had it. `[indx_gcode]` now
+  wraps `CANCEL_PRINT` and sets the configured current back first, at once and only after a
+  profile was set; a driver that does not answer is logged and reported, and the cancel goes on.
+  `tool_mapping_test.py`: `test_join_failures`, `test_join_exchanged`;
+  `purge_current_cancel_test.py`. — 2026-12-21
+
 - **INDX: the heights of the nozzles can be measured without the tool offset sensor (host-side,
   NO reflash; ⚠ SIMULATED ONLY).** `INDX_TOOL_OFFSET_CALIBRATE XY=0` in `indx_tool_offset.py`
   probes the bed with each tool, as the full calibration does for Z, and leaves X and Y as they
