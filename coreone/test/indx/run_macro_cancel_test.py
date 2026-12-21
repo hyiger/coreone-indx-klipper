@@ -249,6 +249,53 @@ class Tests(filament.Tests):
         api.gcode_ok("M221 S100\nM220 S100\nP0", 60.)
         self.seen()
         self.check_clean()
+    # ... and after a SET_GCODE_OFFSET of X and Y, alone and after a G92
+    # (#226): the park is the place of the machine (before, "X125 Y190" of
+    # that offset was X260 Y130, through the wall of the waste bin), the
+    # way back is to where the print was, and the print goes on with its
+    # names and its offset
+    def test_pause_offset(self):
+        api, machine = self.session.api, self.machine
+        # (what is run, X and Y of the machine less those of the names, and
+        # the SET_GCODE_OFFSET of X and Y)
+        for shift, base, offset in (
+                ("SET_GCODE_OFFSET X=135 Y=-60", (135., -60.), (135., -60.)),
+                ("G92 X0 Y105\nSET_GCODE_OFFSET X=135 Y=-60", (255., -65.),
+                 (135., -60.))):
+            what = "a pause after %s" % (shift.replace("\n", ", "),)
+            self.start("offset.gcode", START % ("PLA",) + "M109 S215\n"
+                       + "G1 X120 Y100 Z0.5 F6000\n" + shift + "\n" + WAIT)
+            wait_for(lambda: abs(api.query("gcode_move")['homing_origin'][1]
+                                 + 60.) < 0.001, 180.,
+                     "the print to get there")
+            api.gcode_ok("M400", 60.)
+            self.check_head_at((120., 100.), "the print before %s" % (what,),
+                               0.3)
+            with machine.lock:
+                machine.max_wall_push = 0.
+            api.gcode_ok("PAUSE\nM400", 60.)
+            check(self.print_state() == "paused", "%s: the print is not"
+                  " paused" % (what,))
+            self.check_head_at((125., 190.), what, 0.3)
+            self.check_clean()
+            check(machine.max_wall_push == 0., "%s: the nozzle touched a"
+                  " wall of the waste bin (%.2fmm)"
+                  % (what, machine.max_wall_push))
+            api.gcode_ok("RESUME", 120.)
+            api.gcode_ok("M400", 60.)
+            self.check_head_at((120., 100.), "the print after %s" % (what,),
+                               0.3)
+            move = api.query("gcode_move")
+            got = [p - n for p, n in zip(move['position'][:2],
+                                         move['gcode_position'][:2])]
+            check(run_toolchanger_test.near(got, base, 0.01)
+                  and run_toolchanger_test.near(move['homing_origin'][:2],
+                                                offset, 0.001),
+                  "the print after %s: %s" % (what, move))
+            self.cancel("cancelled after %s" % (what,))
+            api.gcode_ok("SET_GCODE_OFFSET X=0 Y=0\nP0", 60.)
+            self.seen()
+            self.check_clean()
     # An error in the print, and a tool change that failed
     def test_error(self):
         machine = self.machine
@@ -351,7 +398,8 @@ class Tests(filament.Tests):
         # (the pause last: tool 0 has filament that is followed after it)
         return [self.test_startup, self.test_cancel, self.test_cancel_in_bin,
                 self.test_cancel_closed, self.test_cancel_renamed,
-                self.test_pause_renamed, self.test_error,
+                self.test_pause_renamed, self.test_pause_offset,
+                self.test_error,
                 self.test_pause_in_bin, self.test_old_buttons]
 
 if __name__ == "__main__":

@@ -2938,6 +2938,25 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   what the sources of the board's firmware say: the two cooling fans of the chamber share a
   pwm signal that the board sets from `fan1` and then from `fan2`, and `fan3` is the
   filtration fan. — 2026-12-13
+- **Macros: the park of a pause and of a cold pull, and the way of load and unload to the docks,
+  are places of the machine also after a SET_GCODE_OFFSET (macros, NO reflash; ⚠ SIMULATED ONLY;
+  issues #226, #232).** `_MACHINE_PLACES` of `filament.cfg` undid a G92 but kept the offset of
+  `SET_GCODE_OFFSET`, and the park of a pause (`_PAUSE_AT_BIN_FIRST` and Mainsail's park at
+  X125 Y190) went to where that offset put it: after `SET_GCODE_OFFSET X=135 Y=-60`, X260 Y130,
+  through the wall of the waste bin. X and Y are now those of the machine whatever a G92 or a
+  `SET_GCODE_OFFSET` made of them (Z keeps the offset of `SET_GCODE_OFFSET`, as before), for
+  everything that uses `_MACHINE_BEGIN` / `_MACHINE_END` (the cold pull's park, the step back of
+  the filament macros, the park after a cancel) and for the pause; `RESUME` goes back to where the
+  print was and gives it its G92, its offset and its mode back. And the way of the nozzle from
+  the waste bin to the line in front of the docks, `G1 Y2` after `G12 S91` in `_FILAMENT_LEAVE`
+  (unload, the end of a load, a purge, a change) and in `_COLD_PULL_DOCK`, was made in the names
+  of the caller: after `G92 Y120` Y2 was the machine's Y-18, past the front of the docks between
+  their lanes. It goes to the machine's Y2 now, with the caller's state kept and brought back.
+  `run_macro_cancel_test.py`: `test_pause_offset`; `run_macro_filament_test.py`:
+  `test_cold_pull_renamed` (also with a `SET_GCODE_OFFSET`, alone and after a G92),
+  `test_filament_renamed` (unload and load after `G92 Y120`, `SET_GCODE_OFFSET Y=-20` and both,
+  the way down the cleaner's lane to Y2 checked on the simulated machine); `machine_sim.py` keeps
+  the path of the head for a test that asks. — 2026-12-21
 - **The machine in two files: what Prusa's printers with INDX share, and the numbers of a Core One
   (configuration only, NO reflash; nothing changes on a Core One).** The second step towards a Core
   One L with INDX. New `coreone/config/machine-common.cfg`: the pins of the xBuddy, the extension
