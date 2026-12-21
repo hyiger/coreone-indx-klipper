@@ -683,6 +683,32 @@ class Tests(run_print_test.Tests):
         out = api.output_since(pos)
         check("!!" not in out and "Unknown command" not in out,
               "errors:\n%s" % (out[-1500:],))
+    # The cold pull goes to the middle of the bed by the machine after a
+    # G92 that calls the place of the head X0 Y105 (a straight way to
+    # "X125 Y105" from there would cross the wall of the waste bin, #194),
+    # and leaves the G92 and the flow as they were
+    def test_cold_pull_renamed(self):
+        api = self.session.api
+        api.gcode_ok("G28", 300.)
+        api.gcode_ok("G90\nG1 Z10 F600\nG1 X135 Y140.5 F6000\nM400", 60.)
+        api.gcode_ok("G92 X0 Y105\nM221 S150\nM220 S150")
+        api.gcode_ok("COLD_PULL TOOL=1", 60.)
+        api.gcode_ok("_COLD_PULL_PICK", 400.)
+        self.check_head_at((125., 105.), "a cold pull after G92", 0.3)
+        self.check_clean()
+        move = api.query("gcode_move")
+        check(abs(move['gcode_position'][0] - (125. - 135.)) < 0.1
+              and abs(move['gcode_position'][1] - (105. - 35.5)) < 0.1
+              and abs(move['extrude_factor'] - 1.5) < 0.001
+              and abs(move['speed_factor'] - 1.5) < 0.001,
+              "after the cold pull's park: %s" % (move,))
+        api.gcode_ok("_COLD_PULL_ABORT", 60.)
+        api.gcode_ok("M221 S100\nM220 S100\nP0", 120.)
+        api.gcode_ok("G28 X Y", 120.)
+        check(abs(api.query("gcode_move")['gcode_position'][0]
+                  - api.query("gcode_move")['position'][0]) < 0.01,
+              "a G92 is left")
+        self.check_clean()
     # The cold pull, from its first prompt to the tool in its dock
     def test_cold_pull(self):
         api, machine, sim = self.session.api, self.machine, self.sim
@@ -740,7 +766,8 @@ class Tests(run_print_test.Tests):
     def get_tests(self):
         return [self.test_startup, self.test_filament_macros, self.test_m600,
                 self.test_colour_change, self.test_small_nozzle,
-                self.test_aborts, self.test_cold_pull]
+                self.test_aborts, self.test_cold_pull_renamed,
+                self.test_cold_pull]
 
 if __name__ == "__main__":
     sys.setswitchinterval(0.0005)

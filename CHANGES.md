@@ -1933,6 +1933,20 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   Moonraker, whose update would otherwise part it from the printer's firmware. It refuses during a
   print and when changes made by hand would be lost. Tried in a container that was set up as
   MainsailOS 3.0.2 sets itself up, with Moonraker running; not on a Raspberry Pi yet. — 2026-12-16
+- **Macros: a pause, a cold pull and the filament macros move by the printer, whatever a G92 or
+  the flow and speed sliders say (configuration, no reflash; issues #185, #194, #192).** A G92 of
+  X, Y or Z (typed, or in foreign g-code; the slicer's files make none, and a home undoes one) made
+  the park of a pause lift the wrong way (down into the sheet after `G92 Z275`), and the park of a
+  cold pull or of a filament change cross the wall of the waste bin. The new `_MACHINE_BEGIN` /
+  `_MACHINE_END` of `client.cfg` keep the state of the g-code (`SAVE_GCODE_STATE`), undo a G92 of
+  X, Y and Z (`_MACHINE_PLACES`) and set the flow and the speed to 100 %, and bring all of that
+  back afterwards: around the park of the cold pull (`_COLD_PULL_PARK`), the step back of the
+  filament macros (`_FILAMENT_STEP_BACK`), the unload, the feed of a load, the purge and the pack
+  of the cold pull. A pause does the same in `_PAUSE_AT_BIN_FIRST`; its own saved state
+  (`PAUSE_BASE`) brings it back at `RESUME`, so the park, the lift, the retraction of 1 mm and
+  what `M600` does in the pause are by the machine. `SCREEN_FEED` moves so many mm at 100 % as
+  well. `run_macro_cancel_test.py`: `test_pause_renamed`; `run_macro_filament_test.py`:
+  `test_cold_pull_renamed`; `run_macro_screen_test.py`: `test_feed`. ⚠ SIMULATED ONLY. — 2026-12-21
 - **Macros: filament by hand, a stuck nozzle, a delayed print and the plate (configuration, no
   reflash).** `SCREEN_FEED TOOL=<n> LENGTH=<mm>` pushes or pulls 10 mm at the most, for the tool in
   the head and not below the temperature that its filament needs. `INDX_RELEASE_NOZZLE` is

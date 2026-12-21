@@ -245,16 +245,20 @@ class Tests(cancel.Tests):
         # (what the printer has pulled back by itself comes forth first)
         self.ok("SCREEN_FEED TOOL=0 LENGTH=10")
         fill = machine.bin_fill
-        self.ok("G91")
+        # (so many mm, and no faster, whatever flow and speed a print left:
+        # M221, M220, #192)
+        self.ok("G91\nM221 S150\nM220 S150")
         start = time.monotonic()
         self.ok("SCREEN_FEED TOOL=0 LENGTH=6")
         took = time.monotonic() - start
         move = api.query("gcode_move")
         check(abs(machine.bin_fill - fill - 6.) < 0.1 and 1.8 < took < 6.
-              and not move['absolute_coordinates'],
+              and not move['absolute_coordinates']
+              and abs(move['extrude_factor'] - 1.5) < 0.001
+              and abs(move['speed_factor'] - 1.5) < 0.001,
               "a feed of 6mm: %.2fmm in %.1fs, %s"
               % (machine.bin_fill - fill, took, move))
-        self.ok("G90")
+        self.ok("G90\nM221 S100\nM220 S100")
         back = machine.get_filament(0).retracted
         self.ok("SCREEN_FEED TOOL=0 LENGTH=-4")
         check(abs(machine.get_filament(0).retracted - back - 4.) < 0.1
