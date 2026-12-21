@@ -216,7 +216,8 @@ class Tests(filament.Tests):
     # print goes on with all of that as it was
     def test_pause_renamed(self):
         api = self.session.api
-        self.start("shifted.gcode", START % ("PLA",)
+        # (hot: a cold nozzle pulls nothing back, and RESUME refuses it)
+        self.start("shifted.gcode", START % ("PLA",) + "M109 S215\n"
                    + "G1 X120 Y100 Z2 F6000\nG92 X0 Y105 Z275\n"
                    + "M221 S150\nM220 S150\n" + WAIT)
         wait_for(lambda: abs(api.query("gcode_move")['gcode_position'][2]
