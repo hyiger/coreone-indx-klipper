@@ -132,8 +132,9 @@ class Tests(filament.Tests):
                       "%s: %s" % (what, self.m600()))
                 self.check_clean()
                 self.push_filament(0)
-                api.gcode_ok("_PRINT_CHANGE_LOAD", 400.)
-                api.gcode_ok("_PRINT_CHANGE_RESUME", 120.)
+                for name, timeout in (("_PRINT_CHANGE_LOAD", 400.),
+                                      ("_PRINT_CHANGE_RESUME", 120.)):
+                    api.gcode_ok(filament.button(api, name), timeout)
             else:
                 api.gcode_ok("PAUSE\nM400", 60.)
                 self.check_head_at((125., 190.), what, 0.3)
@@ -323,7 +324,8 @@ class Tests(filament.Tests):
                              " VALUE=%s" % (name, value))
         set_m600(step="'\"loaded\"'", pause=count - 1, tool=0)
         place = self.settled(self.machine.position)
-        self.gcode_error("_PRINT_CHANGE_RESUME", "earlier pause")
+        self.gcode_error("_PRINT_CHANGE_RESUME PAUSE=%d" % (count - 1,),
+                        "earlier pause")
         self.gcode_error("PAUSE", "paused already")
         self.check_head_at(place, "a button of an earlier pause", 0.05)
         # (these were errors that had to come: cancel() wants none)

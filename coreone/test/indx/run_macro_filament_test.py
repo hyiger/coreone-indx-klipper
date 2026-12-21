@@ -73,6 +73,11 @@ def build_config(cfg):
           "a macro is missing")
     return cfg + "\n" + extra
 
+# What a button of an M600 prompt sends: the command, and the pause of the
+# change that showed it (#227)
+def button(api, name):
+    return "%s PAUSE=%d" % (name, api.query("gcode_macro M600")['pause'])
+
 class M600Session(Session):
     def read_config(self):
         return build_config(Session.read_config(self))
@@ -315,7 +320,8 @@ class Tests(run_print_test.Tests):
               "after M600: print '%s', %s" % (self.print_state(), m))
         self.check_clean()
         out = api.output_since(pos)
-        check("action:prompt_show" in out and "_PRINT_CHANGE_LOAD" in out
+        check("action:prompt_show" in out
+              and "|_PRINT_CHANGE_LOAD PAUSE=%d|" % (m['pause'],) in out
               and "!!" not in out and "Unknown command" not in out, "the prompt of the unload:\n%s"
               % (out[-1500:],))
         filament = machine.get_filament(tool)
@@ -365,7 +371,7 @@ class Tests(run_print_test.Tests):
         api.gcode_ok("SET_FILAMENT_SPOOL TOOL=%d SPOOL_ID=old-spool" % (tool,))
         material = api.query("filaments")['slots'][tool]['material']
         changes = api.query("filaments")['slots'][tool]['changes']
-        api.gcode_ok("_PRINT_CHANGE_LOAD", 400.)
+        api.gcode_ok(button(api, "_PRINT_CHANGE_LOAD"), 400.)
         m = self.m600()
         filament = machine.get_filament(tool)
         now = api.query("filaments")['slots'][tool]
@@ -380,14 +386,14 @@ class Tests(run_print_test.Tests):
         loaded_bin = machine.bin_fill
         check(abs(loaded_bin - bin_after_unload - 25.) < 0.5,
               "the load purged %.1fmm" % (loaded_bin - bin_after_unload,))
-        api.gcode_ok("_PRINT_CHANGE_PURGE", 120.)
+        api.gcode_ok(button(api, "_PRINT_CHANGE_PURGE"), 120.)
         check(self.m600()['step'] == "loaded"
               and abs(machine.bin_fill - loaded_bin - 25.) < 0.5,
               "a purge more: %s, %.1fmm"
               % (self.m600(), machine.bin_fill - loaded_bin))
         self.check_clean()
         back = m['back']
-        api.gcode_ok("_PRINT_CHANGE_RESUME", 120.)
+        api.gcode_ok(button(api, "_PRINT_CHANGE_RESUME"), 120.)
         check(self.m600()['step'] == "", "after the resume: %s"
               % (self.m600(),))
         wait_for(lambda: self.print_state() != "paused", 30.,
@@ -529,18 +535,19 @@ class Tests(run_print_test.Tests):
         # back
         api.gcode_ok("G12 S91\nG1 X125 Y105 F6000\nM400", 60.)
         self.push_filament(tool)
-        self.gcode_error("_PRINT_CHANGE_LOAD", "not in the waste bin")
+        self.gcode_error(button(api, "_PRINT_CHANGE_LOAD"),
+                         "not in the waste bin")
         api.gcode_ok("M600", 400.)
         self.check_head_at(place, "M600 after the nozzle was taken out", 0.1)
         self.check_clean()
         # (what follows is looked at from here: those errors were wanted)
         pos = api.output_pos()
         self.push_filament(tool)
-        api.gcode_ok("_PRINT_CHANGE_LOAD", 400.)
+        api.gcode_ok(button(api, "_PRINT_CHANGE_LOAD"), 400.)
         check(self.m600()['step'] == "loaded", "after the load: %s"
               % (self.m600(),))
         self.check_clean()
-        api.gcode_ok("_PRINT_CHANGE_RESUME", 120.)
+        api.gcode_ok(button(api, "_PRINT_CHANGE_RESUME"), 120.)
         wait_for(lambda: self.print_state() not in ("printing", "paused"),
                  1200., "the print to end")
         out = api.output_since(pos)

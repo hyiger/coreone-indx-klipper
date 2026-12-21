@@ -2905,6 +2905,24 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   and sends the board the same commands; only the order in which it creates the bed heater, and with
   it the checksum of the board's configuration and when two of its queries start, changed.
   `printer_config_test.py` knows the new file. — 2026-12-20
+- **INDX: M600 in a print that a host sends, and old buttons of its prompts (macros, NO reflash;
+  ⚠ SIMULATED ONLY).** `M600` of `filament.cfg` took only `print_stats` for a print, which stays at
+  `standby` while a host sends its g-code line by line: a color change of the slicer failed there,
+  and a runout (`runout_gcode: M600` of the stock configuration) only paused the print, without
+  the guided change; `M600` again in that pause failed too (#225). It takes
+  `printer.indx_toolchanger.print_active` as well now (a print of the virtual SD card or of a
+  host, running or paused), so the change starts and `M600` at the same pause shows its prompt
+  again. A printer that prints nothing still refuses it. The buttons of the prompts (Continue,
+  Purge more, Resume print) carry the pause of their change (`_PRINT_CHANGE_LOAD PAUSE=<n>` …), and
+  `_PRINT_CHANGE_CHECK` refuses one of another change before it moves, heats or feeds anything: a
+  screen that still showed the prompt of an earlier change could resume a later one, of another
+  tool, once that one waited at the same step (#227). The checks of the step, the tool, the axes
+  and the waste bin stay. New `print_change_test.py` (the real runout handler of
+  `indx_filament_sensors.py` with the stock script and a host that sends, `M600` again at the
+  pause, a printer that prints nothing, a print of the virtual SD card, old buttons of an earlier
+  change at the same step of a later one); `run_macro_filament_test.py`,
+  `run_macro_cancel_test.py` and `run_macro_autoload_test.py` press the buttons as the prompts
+  have them. — 2026-12-21
 - **INDX: filament in the simulated machine (tests only).** `machine_sim.py` has filament in a
   nozzle: it flows only from a hot one, what comes out is in the waste bin, on the print or
   spilled, a hot nozzle oozes unless the filament is pulled back, a blob stays on the nozzle
