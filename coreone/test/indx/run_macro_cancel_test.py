@@ -211,6 +211,43 @@ class Tests(filament.Tests):
             api.gcode_ok("P0", 60.)
             self.seen()
             self.check_clean()
+    # A pause parks, lifts and pulls back by the machine, after a G92 of X,
+    # Y and Z and at a flow and a speed of 150 % (#185, #192), and the
+    # print goes on with all of that as it was.  (At the height of a first
+    # layer: what comes out of the nozzle there is printed.  Before, the
+    # lift of the pause went to "Z270", 4.5 mm below the sheet.)
+    def test_pause_renamed(self):
+        api = self.session.api
+        # (hot: a cold nozzle pulls nothing back, and RESUME refuses it)
+        self.start("shifted.gcode", START % ("PLA",) + "M109 S215\n"
+                   + "G1 X120 Y100 Z0.5 F6000\nG92 X0 Y105 Z275\n"
+                   + "M221 S150\nM220 S150\n" + WAIT)
+        wait_for(lambda: abs(api.query("gcode_move")['gcode_position'][2]
+                             - 275.) < 0.001, 180., "the print to get there")
+        api.gcode_ok("M400", 60.)
+        z = self.settled(self.machine.z_position)
+        e = api.query("toolhead")['position'][3]
+        api.gcode_ok("PAUSE\nM400", 60.)
+        check(self.print_state() == "paused", "the print is not paused")
+        self.check_head_at((125., 190.), "a pause after G92", 0.3)
+        lifted = self.settled(self.machine.z_position) - z
+        back = e - api.query("toolhead")['position'][3]
+        check(abs(lifted - 5.) < 0.2 and abs(back - 1.) < 0.05,
+              "a pause after G92 and M221 S150 lifted %.2fmm and pulled"
+              " %.2fmm back" % (lifted, back))
+        api.gcode_ok("RESUME", 120.)
+        api.gcode_ok("M400", 60.)
+        move = api.query("gcode_move")
+        check(abs(move['gcode_position'][2] - 275.) < 0.01
+              and abs(move['gcode_position'][0]) < 0.01
+              and abs(move['speed_factor'] - 1.5) < 0.001
+              and abs(move['extrude_factor'] - 1.5) < 0.001,
+              "the print after the pause: %s" % (move,))
+        self.check_head_at((120., 100.), "the print after the pause", 0.3)
+        self.cancel("cancelled after a pause after G92")
+        api.gcode_ok("M221 S100\nM220 S100\nP0", 60.)
+        self.seen()
+        self.check_clean()
     # An error in the print, and a tool change that failed
     def test_error(self):
         machine = self.machine
@@ -312,7 +349,7 @@ class Tests(filament.Tests):
         # (the pause last: tool 0 has filament that is followed after it)
         return [self.test_startup, self.test_cancel, self.test_cancel_in_bin,
                 self.test_cancel_closed, self.test_cancel_renamed,
-                self.test_error,
+                self.test_pause_renamed, self.test_error,
                 self.test_pause_in_bin, self.test_old_buttons]
 
 if __name__ == "__main__":

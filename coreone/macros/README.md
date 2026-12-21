@@ -76,9 +76,9 @@ Then add what you want, with what it needs before it. Each file names that at it
 
 | File | Files before it | Sections |
 |---|---|---|
-| `client.cfg` | `mainsail.cfg`; `cancel.cfg` for its cancel hook, or the hook taken away (above) | `[indx_toolchanger]`, `[indx_nozzle_cleaner]` |
+| `client.cfg` | `mainsail.cfg`, `filament.cfg` (the moves of a pause by the printer); `cancel.cfg` for its cancel hook, or the hook taken away (above) | `[indx_toolchanger]`, `[indx_nozzle_cleaner]` |
 | `filament.cfg` | `client.cfg` (the pause pulls the filament 1 mm back, and `M600` counts on it) | `[respond]`, `[force_move]` with `enable_force_move`, `[indx_toolchanger]`, `[indx_gcode]`, `[indx_nozzle_cleaner]`, `[indx_auto_retract]`, `[filaments]` |
-| `cancel.cfg` | `mainsail.cfg`, `client.cfg` | the INDX sections; `[indx_chamber_vent]` if there is one (without it the bed goes down and that is all) |
+| `cancel.cfg` | `mainsail.cfg`, `client.cfg`, `filament.cfg` | the INDX sections; `[indx_chamber_vent]` if there is one (without it the bed goes down and that is all) |
 | `autoload.cfg` | `filament.cfg` | `[respond]`, `[indx_filament_sensors]`, `[filaments]` |
 | `cold_pull.cfg` | - | as `filament.cfg` |
 | `idle_timeout.cfg` | `mainsail.cfg` (its `RESUME` heats the nozzle again) | `[respond]` |
