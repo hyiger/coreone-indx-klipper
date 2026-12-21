@@ -38,6 +38,10 @@
 # temperature keeps g-code to itself for as long as it waits) - and a
 # print that runs or is paused is cancelled as soon as g-code is free:
 # with CANCEL_PRINT, or directly where a printer has no such command.
+# That is also a print that a host streams line by line (as OctoPrint
+# does: [indx_toolchanger] knows of it, print_stats does not).  It is
+# told once - CANCEL_PRINT of [pause_resume] sends it "action:cancel" -
+# and again only for a print that it starts after that one.
 #
 #   CHAMBER_PROTECTION_STATUS
 #
@@ -112,8 +116,10 @@ class ChamberProtection:
         # the fans that were asked for something while they were held)
         self.fan_set = {}
         self.asked = set()
-        # (what a critical chamber is answered with is under way)
+        # (what a critical chamber is answered with is under way; the
+        # print of a host that was told to stop)
         self.acting = False
+        self.host_cancelled = False
         self.timer = None
         self.printer.register_event_handler("klippy:connect",
                                             self._handle_connect)
@@ -179,12 +185,25 @@ class ChamberProtection:
         if read_time is None:
             return None
         return max(0., eventtime - read_time)
-    def _is_printing(self, eventtime):
+    # A print of a file that runs or is paused
+    def _sd_printing(self, eventtime):
         print_stats = self.printer.lookup_object('print_stats', None)
         if print_stats is None:
             return False
         return print_stats.get_status(eventtime)['state'] in ("printing",
                                                               "paused")
+    # ... or one that a host streams, which print_stats does not know of
+    def _host_printing(self, eventtime):
+        if self._sd_printing(eventtime):
+            return False
+        changer = self.printer.lookup_object('indx_toolchanger', None)
+        return changer is not None and changer.print_or_pause()
+    # A print that is to be stopped: not that of a host that was told so
+    # already
+    def _is_printing(self, eventtime):
+        return (self._sd_printing(eventtime)
+                or (self._host_printing(eventtime)
+                    and not self.host_cancelled))
     def _check(self, eventtime):
         if self.printer.is_shutdown():
             return eventtime + CHECK_INTERVAL
@@ -237,6 +256,11 @@ class ChamberProtection:
             self._run(self.overheating_gcode, False)
         elif self.state == "critical":
             entering = was != "critical"
+            # (a host that was told to stop and goes on, or that starts
+            # another print, is told again: for the next critical
+            # chamber, or for that print)
+            if entering or not self._host_printing(eventtime):
+                self.host_cancelled = False
             printing = self._is_printing(eventtime)
             # No heater is on in a critical chamber: not the ones that
             # were, and not one that is set while it is
@@ -344,11 +368,23 @@ class ChamberProtection:
     # may have a macro of that name that does more), and by the section
     # that prints the file itself where there is none or it did not stop
     # the print.  (An unknown command is no error to klippy: it would
-    # just go on printing.)
+    # just go on printing.)  A host is told once, whatever it does then:
+    # klippy can not stop what it sends.
     def _cancel_print(self):
-        if not self._is_printing(self.reactor.monotonic()):
+        eventtime = self.reactor.monotonic()
+        if not self._is_printing(eventtime):
             return
         handlers = getattr(self.gcode, 'ready_gcode_handlers', {})
+        if not self._sd_printing(eventtime):
+            self.host_cancelled = True
+            if 'CANCEL_PRINT' not in handlers:
+                self.gcode.respond_info("action:cancel")
+                return
+            try:
+                self.gcode.run_script_from_command("CANCEL_PRINT")
+            except Exception:
+                logging.exception("%s: CANCEL_PRINT", self.name)
+            return
         if 'CANCEL_PRINT' in handlers:
             try:
                 self.gcode.run_script_from_command("CANCEL_PRINT")

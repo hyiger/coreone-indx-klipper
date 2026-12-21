@@ -511,8 +511,10 @@ class IndxToolchanger:
     def is_printing(self):
         return self._is_printing(self.streamed)
     # A print that runs, or one that is paused: of a file, or of a host
-    def _print_or_pause(self):
-        if self.is_printing():
+    def _print_or_pause(self, streamed=None):
+        if streamed is None:
+            streamed = self.streamed
+        if self._is_printing(streamed):
             return True
         eventtime = self.reactor.monotonic()
         print_stats = self.printer.lookup_object('print_stats', None)
@@ -522,6 +524,24 @@ class IndxToolchanger:
         pause_resume = self.printer.lookup_object('pause_resume', None)
         return (pause_resume is not None
                 and pause_resume.get_status(eventtime)['is_paused'])
+    # Whether g-code of such a host arrived since the last check, or runs
+    # now (without counting it as checked)
+    def _new_stream(self):
+        gcode_io = self.printer.lookup_object('gcode_io', None)
+        return (getattr(gcode_io, 'bytes_read', 0) != self.stream_count
+                or getattr(gcode_io, 'is_processing_data', False))
+    # For other sections, which have to know of a print that a host
+    # streams line by line as well: print_stats says "standby" for that.
+    # (They may look more often than this checks the stream.)  fresh:
+    # g-code that arrived since the last check counts too.  A command
+    # that asks for itself asks without it: it may have come that way
+    # itself, typed in the terminal of such a host, and its own line, or
+    # the G28 before it, is no print.  What the last check saw counts.
+    def print_or_pause(self, fresh=True):
+        streamed = self.streamed
+        if fresh:
+            streamed = streamed or self._new_stream()
+        return self._print_or_pause(streamed)
     def _lost_tool_event(self, eventtime):
         self.streamed = self._check_stream()
         if (self.busy or not self.get_held_tool()[0]

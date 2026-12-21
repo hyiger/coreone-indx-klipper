@@ -9,6 +9,7 @@ TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
 sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
 from extras import indx_heater_selftest as hs
+from extras import indx_toolchanger
 
 def check(cond, what):
     if not cond:
@@ -318,7 +319,78 @@ def test_target_below_limit():
         check(obj.nozzle_params['target_temp'] == target,
               "the configured target is changed")
 
+# The test is refused in a print and in a pause of one, of a file or of
+# a host (#236), before it changes anything: it turns the bed off and
+# parks the tool, which the print needs as they were when it is resumed
+def test_refused_in_print():
+    class CommandError(Exception):
+        pass
+    class Started(Exception):
+        pass
+    class Status:
+        def __init__(self, **status):
+            self.status = status
+        def get_status(self, eventtime):
+            return self.status
+    class GcodeIO:
+        bytes_read, is_processing_data = 0, False
+    class Reactor:
+        def monotonic(self):
+            return 0.
+    class Printer:
+        def __init__(self, objects):
+            self.objects = objects
+        def lookup_object(self, name, default=None):
+            return self.objects.get(name, default)
+    class Gcmd:
+        error = CommandError
+        def get_int(self, name, default=None, **limits):
+            return {'NOZZLE': 0}.get(name, default)
+    def selftest(state="standby", paused=False, streamed=False,
+                 idle="Ready", changer=True, arrived=0):
+        gcode_io = GcodeIO()
+        gcode_io.bytes_read = arrived
+        gcode_io.is_processing_data = arrived > 0
+        printer = Printer({
+            'print_stats': Status(state=state),
+            'pause_resume': Status(is_paused=paused),
+            'idle_timeout': Status(state=idle), 'gcode_io': gcode_io})
+        if changer:
+            tc = object.__new__(indx_toolchanger.IndxToolchanger)
+            tc.printer, tc.reactor = printer, Reactor()
+            tc.streamed, tc.stream_count = streamed, 0
+            printer.objects['indx_toolchanger'] = tc
+        obj = object.__new__(hs.IndxHeaterSelftest)
+        obj.printer, obj.reactor, obj.running = printer, Reactor(), False
+        # (the bed is the first thing that it looks at)
+        def started():
+            raise Started()
+        obj._lookup_bed = started
+        try:
+            obj.cmd_INDX_HEATER_SELFTEST(Gcmd())
+        except CommandError as e:
+            check("print is running or paused" in str(e)
+                  and not obj.running, "error %s" % (e,))
+            return False
+        except Started:
+            return True
+        raise SystemExit("FAIL the test did nothing")
+    check(selftest() and selftest(idle="Printing")
+          and selftest(changer=False), "a test with no print is refused")
+    # Typed in the terminal of a host after a G28 that the last check did
+    # not see: its own line is no print (the review of #248)
+    check(selftest(arrived=40, idle="Printing"), "a test that came from"
+          " the terminal of a host is refused")
+    for kwargs in ({'state': "printing", 'idle': "Printing"},
+                   {'state': "paused", 'paused': True}, {'paused': True},
+                   {'streamed': True, 'idle': "Printing"},
+                   {'state': "paused", 'changer': False},
+                   {'state': "printing", 'changer': False}):
+        check(not selftest(**kwargs), "a test in a print: %s" % (kwargs,))
+
 if __name__ == "__main__":
+    test_refused_in_print()
+    print("ok   refused in a print and in a pause of one")
     test_target_below_limit()
     print("ok   the nozzle's target stays below its limit")
     test_watch()
