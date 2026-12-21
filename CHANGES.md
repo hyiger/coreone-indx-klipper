@@ -1938,7 +1938,7 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   X, Y or Z (typed, or in foreign g-code; the slicer's files make none, and a home undoes one) made
   the park of a pause lift the wrong way (down into the sheet after `G92 Z275`), and the park of a
   cold pull or of a filament change cross the wall of the waste bin. The new `_MACHINE_BEGIN` /
-  `_MACHINE_END` of `client.cfg` keep the state of the g-code (`SAVE_GCODE_STATE`), undo a G92 of
+  `_MACHINE_END` of `filament.cfg` keep the state of the g-code (`SAVE_GCODE_STATE`), undo a G92 of
   X, Y and Z (`_MACHINE_PLACES`) and set the flow and the speed to 100 %, and bring all of that
   back afterwards: around the park of the cold pull (`_COLD_PULL_PARK`), the step back of the
   filament macros (`_FILAMENT_STEP_BACK`), the unload, the feed of a load, the purge and the pack
