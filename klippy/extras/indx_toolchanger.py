@@ -514,15 +514,25 @@ class IndxToolchanger:
     # Whether a host prints now: it streams to the pseudo-terminal while
     # the printer is moving.  Each print of a host is counted once, also
     # if it ended before anybody asked.  (A command that is sent to the
-    # API moves the printer, but streams nothing.)
+    # API moves the printer, but streams nothing.)  A print that is
+    # counted stays that one while the printer is still busy or paused,
+    # also through a check that saw nothing new: a long move, or a host
+    # that is slow for a moment, sends nothing for a while.
     def _note_host_print(self, streamed):
+        eventtime = self.reactor.monotonic()
         idle_timeout = self.printer.lookup_object('idle_timeout', None)
-        printing = (streamed and idle_timeout is not None
-                    and idle_timeout.get_status(
-                        self.reactor.monotonic())['state'] == "Printing")
+        busy = (idle_timeout is not None and idle_timeout.get_status(
+            eventtime)['state'] == "Printing")
+        printing = streamed and busy
         if printing and not self.host_printing:
             self.host_prints += 1
-        self.host_printing = printing
+        if printing:
+            self.host_printing = True
+        elif not busy:
+            pause_resume = self.printer.lookup_object('pause_resume', None)
+            if (pause_resume is None
+                or not pause_resume.get_status(eventtime)['is_paused']):
+                self.host_printing = False
         return printing
     # Whether there is a print to pause: a file that the printer prints,
     # or one of such a host - then as a filament sensor of klippy tells

@@ -235,6 +235,14 @@ def test_counted_once():
     m.poll()
     check(m.changer.host_prints == 2, "the next host print: %d"
           % (m.changer.host_prints,))
+    # A check that sees nothing new while the printer is still busy (a
+    # long move, a host that is slow for a moment): the same print
+    # (the review of #247)
+    m.poll()
+    m.host_streams()
+    m.poll()
+    check(m.changer.host_prints == 2, "a gap in the stream: %d"
+          % (m.changer.host_prints,))
 
 def main():
     for name, func in sorted(globals().items()):
