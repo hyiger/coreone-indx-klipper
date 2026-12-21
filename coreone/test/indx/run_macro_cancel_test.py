@@ -213,12 +213,14 @@ class Tests(filament.Tests):
             self.check_clean()
     # A pause parks, lifts and pulls back by the machine, after a G92 of X,
     # Y and Z and at a flow and a speed of 150 % (#185, #192), and the
-    # print goes on with all of that as it was
+    # print goes on with all of that as it was.  (At the height of a first
+    # layer: what comes out of the nozzle there is printed.  Before, the
+    # lift of the pause went to "Z270", 4.5 mm below the sheet.)
     def test_pause_renamed(self):
         api = self.session.api
         # (hot: a cold nozzle pulls nothing back, and RESUME refuses it)
         self.start("shifted.gcode", START % ("PLA",) + "M109 S215\n"
-                   + "G1 X120 Y100 Z2 F6000\nG92 X0 Y105 Z275\n"
+                   + "G1 X120 Y100 Z0.5 F6000\nG92 X0 Y105 Z275\n"
                    + "M221 S150\nM220 S150\n" + WAIT)
         wait_for(lambda: abs(api.query("gcode_move")['gcode_position'][2]
                              - 275.) < 0.001, 180., "the print to get there")
