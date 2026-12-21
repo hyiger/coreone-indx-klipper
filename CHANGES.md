@@ -2820,6 +2820,25 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   heaters on and no word. And the bed goes down after `CANCEL_PRINT` has ended, by how far it is from the
   nozzle on the machine: after a `G92 Z` that move could fail, and the print went on with cold heaters
   (`cancel.cfg`). Found by a review; `sd_error_cancel_test.py`, `run_macro_cancel_test.py`. — 2026-12-16
+- **Virtual SD: a print that `M25` paused, in a filament change and over the idle timeout
+  (host-side, NO reflash; ⚠ SIMULATED ONLY).** `M25` stops the worker of the virtual SD card
+  directly, and `pause_resume` did not know of it. (1) A `PAUSE` in such a print, as the
+  `M600` of `filament.cfg` runs, was taken for one of a host's print: `M24` then ran the rest
+  of the file while the nozzle was in the waste bin, and the `RESUME` at the end of the
+  change told a host and left the file stopped. Such a `PAUSE` now belongs to the paused file
+  (`pause_resume.py`, `virtual_sdcard.py`): `M24` is refused while it is asked for or
+  active, and `RESUME` brings the head back and goes on with the file, once. `M25` then
+  `M24`, and the pause of a print that a host streams, are as before (issue 221). (2) The
+  idle timeout only looked at `pause_resume.is_paused` and turned the bed and the motors off
+  in such a pause. It now keeps them for every paused print and switches only the nozzle
+  off; after `M25` it notes the nozzle's target, and `M24` (a macro of `idle_timeout.cfg`
+  now, around klippy's, which is `M24.1`) heats the nozzle to it again and waits before the
+  print goes on, in that pause of that print only. A printer without a paused print still
+  turns its heaters and motors off (issue 240). Found by a review; `sd_error_cancel_test.py`
+  (new: `M600` after `M25`, `PAUSE` after `M25`, a host's pause, the idle timeout after
+  `PAUSE`, after `M25` and with no paused print, with the real macros run by the stand-in
+  of `calibration_buttons_test.py`, which now also runs `[idle_timeout]` and gives a
+  macro its own variables). — 2026-12-21
 - **Virtual SD: `CANCEL_PRINT` clears a print that stopped with an error (host-side, no
   reflash).** A finding of a review of the repository. After an SD print stops with a command
   error, loading another file is refused with "Use SDCARD_RESET_FILE (or CANCEL_PRINT)
