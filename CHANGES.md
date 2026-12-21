@@ -2906,6 +2906,19 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   a pause either ("Save after print"), as the line is looked at when it is pressed.
   `runout_gcode_test.py`; `tool_commands_test.py`: `test_dock_calibrate_in_print`;
   `screen_ui_test.py`: `test_menu_docks`. — 2026-12-21
+- **The runout, the macro files and the commands of a sliced file as the stock configuration has
+  them (documentation; issues #199, #202, #205).** `coreone/docs/INDX.md`: a runout runs the
+  `runout_gcode: M600` of `machine.cfg` first, the guided change of the macros, and joins no
+  spool; `[indx_tool_mapping]` is not in `machine.cfg`; a new "A spool join on a runout" has the
+  sections for `printer.cfg` (`runout_gcode: INDX_SPOOL_JOIN` with `no_join_gcode: M600`, or an
+  empty `runout_gcode`). The command table of "Printing from PrusaSlicer" tells stock sections,
+  optional ones and the fallback of `[indx_gcode]` apart: `M862.2` and `M862.3` are
+  `[indx_model]`'s, the ignored ones start at `M862.4`, `M600` is the guided change with the
+  macros and `PAUSE` without them. `coreone/slicer/README.md`: `M555`, `M862.2`/`.3`, `M141` and
+  `M191` are left out of the profile but handled; `M573 R` is `[indx_pressure_advance]`'s, not
+  ignored. `coreone/macros/README.md`: the least set of files that works, what each file needs
+  before it, and how to take away the cancel hook of `client.cfg` without `cancel.cfg`.
+  — 2026-12-21
 
 - **INDX: a spool join that fails leaves the tool mapping alone, and a cancel sets the purge
   current back (host-side, NO reflash; issues #196, #203).** `do_join` of `indx_tool_mapping.py`
