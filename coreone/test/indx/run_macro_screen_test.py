@@ -187,6 +187,42 @@ class Tests(cancel.Tests):
         self.ok("SET_GCODE_VARIABLE MACRO=COLD_PULL VARIABLE=step"
                 " VALUE='\"none\"'")
         self.check_clean()
+    # A hand at a tool in its dock, or at the head: a change that waits
+    # for the old filament to be pulled out, a dock that is calibrated by
+    # hand.  Nothing goes there then, and a print that was set for later
+    # does not start.
+    def test_hands(self):
+        api, machine = self.session.api, self.machine
+        self.ok("SCREEN_HOME")
+        self.seen()
+        for var in ("MACRO=CHANGE_FILAMENT VARIABLE=waiting",
+                    "MACRO=_FILAMENT_QUEUE VARIABLE=waiting"):
+            api.gcode_ok("SET_GCODE_VARIABLE %s VALUE=True" % (var,))
+            self.refused(ALL, "filament change waits", var)
+            api.gcode_ok("SET_GCODE_VARIABLE %s VALUE=False" % (var,))
+        for dock in (0, 2):
+            self.ok("INDX_DOCK_CALIBRATE DOCK=%d" % (dock,), 90.)
+            wait_for(lambda: not machine.motors_enabled(), 1.,
+                     "the motors to be turned off")
+            self.seen()
+            self.refused(ALL, "calibrated by hand",
+                         "dock %d calibrated by hand" % (dock,))
+            with open(os.path.join(self.gcode_dir, "later.gcode"), "w") as f:
+                f.write("G4 P100\n")
+            pos = api.output_pos()
+            api.gcode_ok("PRINT_AFTER FILE=later.gcode SECONDS=1")
+            time.sleep(3.)
+            out = api.output_since(pos)
+            check(self.print_state() == "standby"
+                  and "calibrated by hand" in out
+                  and not machine.motors_enabled(),
+                  "a delayed print while dock %d is calibrated: %s, %s"
+                  % (dock, self.print_state(), out))
+            self.ok("INDX_DOCK_ABORT")
+        self.ok("SCREEN_HOME")
+        self.check_head_at(MIDDLE, "a home after the calibration", 0.3)
+        self.seen()
+        self.check_clean()
     # A little filament by hand: here into the waste bin
     def test_feed(self):
         api, machine = self.session.api, self.machine
@@ -306,7 +342,8 @@ class Tests(cancel.Tests):
         self.check_clean()
     def get_tests(self):
         return [self.test_startup, self.test_home, self.test_move,
-                self.test_bin, self.test_load, self.test_feed,
+                self.test_bin, self.test_load, self.test_hands,
+                self.test_feed,
                 self.test_print, self.test_release]
 
 if __name__ == "__main__":

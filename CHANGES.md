@@ -1927,6 +1927,16 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   ([Dockside](https://github.com/hyiger/dockside)), and to be typed. `run_macro_screen_test.py`:
   `test_feed`, `test_release`; `run_macro_autoload_test.py`: `test_plate`.
   ⚠ SIMULATED ONLY. — 2026-12-15
+- **Nothing drives the head to where a hand is (configuration, no reflash; issues #190, #200).**
+  The screen's commands (`SCREEN_HOME`, `SCREEN_PICK`, `SCREEN_PARK`, `SCREEN_MOVE`, `SCREEN_FEED`,
+  `INDX_RELEASE_NOZZLE`) are refused while a filament change waits for a hand at a tool in its
+  dock (`CHANGE_FILAMENT`, `CHANGE_ALL`): a second screen, or a preheat preset of Dockside, could
+  drive the head back to that dock. They, a delayed print (`PRINT_AFTER`) and every `G28`
+  (`[homing_override]` of `machine.cfg`) are also refused while a dock is calibrated by hand
+  (`INDX_DOCK_CALIBRATE`, dock 0 too), when the X and Y motors are off and the head is pushed by
+  hand; the home that `INDX_DOCK_ACCEPT` makes itself, while the changer is busy, still runs. A
+  print started by hand then stops at its first home. `homing_override_test.py`:
+  `test_calibrating`; `run_macro_screen_test.py`: `test_hands`. ⚠ SIMULATED ONLY. — 2026-12-21
 - **Macros: a new printer offers its setup by itself (configuration, no reflash).** `SETUP_PRINTER`
   (`coreone/macros/setup.cfg`) runs the self-test and leads on to the calibration from its result. A printer
   without a calibrated dock, on which no calibration was begun, brings the question up some seconds after a
