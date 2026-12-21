@@ -78,12 +78,18 @@ the model of the second line does.
 
 They are Prusa's, step for step, with these differences:
 
-- **Left out**, because only Prusa's firmware has them: the checks of printer and firmware
-  (`M862.2` to `M862.6`, `M115 U`), the print area (`M555`: the mesh gets its area as parameters),
-  stuck filament detection (`M591`), the chamber (`M141`, `M191`), the driver mode of the
-  extruder (`M569`) and `G29 G`. (PrusaSlicer writes an `M141` with the chamber temperature
-  of the filament profile into every file by itself: `[chamber_cooling]` of the printer
-  configuration acts on it, and without that section it does nothing.)
+- **Left out of this profile**: the checks of printer and firmware (`M862.2` to `M862.6`,
+  `M115 U`), the print area (`M555`: the mesh gets its area as parameters), stuck filament
+  detection (`M591`), the chamber (`M141`, `M191`), the driver mode of the extruder (`M569`)
+  and `G29 G`. Some of them are not Prusa's alone: a file sliced with Prusa's profile still gets
+  the check of the printer model (`M862.2`, `M862.3`: `[indx_model]`, a warning for a file of
+  another printer), the print area for the mesh (`M555`, `[indx_gcode]`) and the chamber
+  (`M141`, `M191`: `[chamber_cooling]`), all in the stock configuration of `coreone/config`.
+  The others do nothing there: `[indx_gcode]` takes them without a word, and `M115 U` is
+  Klipper's `M115`, which reports its version. (PrusaSlicer writes an `M141` with the chamber
+  temperature of the filament profile into every file by itself, also with this profile:
+  `[chamber_cooling]` acts on it, and without that section it does nothing.) The table in
+  "Printing from PrusaSlicer" of `coreone/docs/INDX.md` lists what each command does.
 - **The vent of the chamber** is moved by Prusa's firmware itself at the start and at the end of
   a print. Here the start g-code names the filaments of the print (`CHAMBER_VENT
   PRINT="PLA,ASA,"`, after the first home), the end g-code says that it is over, and
@@ -96,10 +102,11 @@ They are Prusa's, step for step, with these differences:
   Without that section the lines do nothing. See "The nozzle of each tool" in
   `coreone/docs/INDX.md`.
 - **`M574` and `M573 R` are Prusa's, and here they do something**: with
-  `[indx_pressure_advance]` in the printer configuration the pressure advance of every tool of
-  a print is measured with the load cell, in the waste bin, when the tool is first picked
-  (under a minute a tool), and used in the place of the filament's `M572`. Without that
-  section both do nothing. See "Pressure advance calibration" in `coreone/docs/INDX.md`.
+  `[indx_pressure_advance]` in the printer configuration (`machine.cfg` has it) the pressure
+  advance of every tool of a print is measured with the load cell, in the waste bin, when the
+  tool is first picked (under a minute a tool), and used in the place of the filament's `M572`.
+  Without that section both do nothing. See "Pressure advance calibration" in
+  `coreone/docs/INDX.md`.
 - **The bed goes down by 50 mm at the end, and to 100 mm below the nozzle at least**, after the
   tool is parked and the head is out of the way, so that the sheet can be taken out: under a low
   print the docks are in the way of it otherwise. Prusa's profile for the Core One without INDX
@@ -145,8 +152,9 @@ Kept as they are, and so needed in the printer configuration: `T<n>` and `P0` wi
 `D`, `G27 W3` (to the dock, with the filament pulled back on the way), `G12` and `G750`
 (`[indx_nozzle_cleaner]`), `M109` with `R` and `C`, and from `[indx_gcode]` `M906 P` (the current
 of the extruder for a purge), `M201` and `M204` (above) and `M572` (pressure advance, which
-Prusa's filament profiles set as well, next to an `M573` that is ignored) and `M106 P6` (the
-fan of the docks).
+Prusa's filament profiles set as well) and `M106 P6` (the fan of the docks). The `M573 R` that
+those profiles write after their `M572` is `[indx_pressure_advance]`'s (above); only without that
+section does `[indx_gcode]` take it, for nothing.
 
 **The fan of the docks** is run by the layer g-code, as in Prusa's profile: for a print with
 more than one tool, at full speed from the second layer if PLA, PVA, BVOH, PVB or a flexible
