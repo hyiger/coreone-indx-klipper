@@ -156,6 +156,204 @@ def test_kept():
     check(not state()['enabled']
           and state()['gcode_to_tool'] == list(range(8)), "nothing mapped")
 
+# A spool join (do_join) that fails on its way: the mapping and the
+# targets say which tool is in the head
+class Failed(Exception):
+    pass
+
+class FakeTemplate:
+    def __init__(self, script):
+        self.script = script
+    def create_template_context(self):
+        return {}
+    def render(self, context):
+        return self.script
+
+class FakeKinematics:
+    def get_status(self, eventtime):
+        return {'axis_maximum': [250., 220., 270.]}
+
+class FakeToolhead:
+    def __init__(self, test):
+        self.test = test
+        self.position = [100., 80., 5., 12.]
+    def wait_moves(self):
+        pass
+    def get_status(self, eventtime):
+        return {'homed_axes': "xyz"}
+    def get_kinematics(self):
+        return FakeKinematics()
+    def get_position(self):
+        return list(self.position)
+    def manual_move(self, coord, speed):
+        self.test.ran.append("lift")
+        if self.test.fail == "lift":
+            raise Failed("lift")
+        self.position[2] = coord[2]
+
+class FakeGcodeMove:
+    def get_status(self, eventtime=None):
+        return {'gcode_position': [100., 80., 5., 12.]}
+    def reset_last_position(self):
+        pass
+
+class FakeHeaters:
+    def set_temperature(self, heater, temp, wait=False):
+        pass
+
+class FakeReactor:
+    def monotonic(self):
+        return 0.
+
+class FakePrinter:
+    command_error = Failed
+    def __init__(self, test):
+        self.objects = {'toolhead': FakeToolhead(test),
+                        'gcode_move': FakeGcodeMove(),
+                        'heaters': FakeHeaters()}
+    def lookup_object(self, name, default=None):
+        return self.objects.get(name, default)
+    def get_reactor(self):
+        return FakeReactor()
+
+class FakeGcode:
+    def __init__(self, test):
+        self.test = test
+    def respond_info(self, msg, log=True):
+        pass
+    def run_script_from_command(self, script):
+        self.test.ran.append(script.split()[0])
+        if script.split()[0] == self.test.fail:
+            raise Failed(script)
+
+# What a failed change leaves in the head (indx_toolchanger.py: _park,
+# _pickup), the tool and whether that is known
+CHANGE_FAILS = {
+    "park": lambda old, new: (old, True),
+    "pickup": lambda old, new: (None, True),
+    "lost": lambda old, new: (None, False),
+    "after_pickup": lambda old, new: (new, True),
+}
+
+class FakeChanger:
+    def __init__(self, test, count):
+        self.test = test
+        self.tool_count = count
+        self.tool = 0
+        self.verified = True
+        self.heater = None
+        self.targets = [0.] * count
+    def _check_usable(self):
+        pass
+    def _get_dock(self, tool):
+        return (tool * 10., 200.)
+    def _change_tool(self, new_tool, xy_return=True, lift=True,
+                     z_return=True):
+        self.test.ran.append("change")
+        fail = CHANGE_FAILS.get(self.test.fail)
+        if fail is not None:
+            self.tool, self.verified = fail(self.tool, new_tool)
+            raise Failed("change")
+        self.tool = new_tool
+
+class JoinTest:
+    def __init__(self, fail=None, enabled=False):
+        self.fail = fail
+        self.ran = []
+        mapping = tm.IndxToolMapping.__new__(tm.IndxToolMapping)
+        mapping.printer = FakePrinter(self)
+        mapping.name = "indx_tool_mapping"
+        mapping.gcode = FakeGcode(self)
+        mapping.changer = FakeChanger(self, 8)
+        mapping.mapper = tm.ToolMapper(8)
+        mapping.joins = tm.SpoolJoin(8)
+        mapping.z_hop, mapping.z_hop_speed = 2., 10.
+        mapping.travel_speed = 300.
+        mapping.unload_gcode = FakeTemplate("UNLOAD")
+        mapping.purge_gcode = FakeTemplate("PURGE")
+        mapping.no_join_gcode = FakeTemplate("")
+        mapping.join_count = 0
+        mapping.kept = None
+        # Tool 0 prints at 205, tool 1 has its own target in its dock
+        mapping.changer.targets[:2] = [205., 170.]
+        check(mapping.joins.add_join(0, 1), "the join")
+        mapper = mapping.mapper
+        if enabled:
+            # g-code tool 3 prints with tool 0, g-code tool 5 with tool 1
+            check(mapper.set_mapping(3, 0) and mapper.set_mapping(5, 1),
+                  "the mapping")
+        else:
+            # A mapping that is stored but switched off (T0 is tool 7)
+            check(mapper.set_mapping(0, 7), "the mapping")
+        mapper.set_enable(enabled)
+        self.mapping = mapping
+        self.before = self.state()
+    def state(self):
+        return (self.mapping.mapper.is_enabled(),
+                list(self.mapping.mapper.gcode_to_tool),
+                list(self.mapping.changer.targets))
+    def join(self):
+        try:
+            return self.mapping.do_join()
+        except Failed:
+            return "failed"
+
+def test_join_failures():
+    # Nothing has been exchanged: tool 0 is still in the head, or in its
+    # dock and the head is empty, or it is not known what the head holds
+    for fail, ran in (
+            ("lift", ["SAVE_GCODE_STATE", "lift"]),
+            ("UNLOAD", ["SAVE_GCODE_STATE", "lift", "UNLOAD"]),
+            ("park", ["SAVE_GCODE_STATE", "lift", "UNLOAD", "change"]),
+            ("pickup", ["SAVE_GCODE_STATE", "lift", "UNLOAD", "change"]),
+            ("lost", ["SAVE_GCODE_STATE", "lift", "UNLOAD", "change"])):
+        for enabled in (False, True):
+            test = JoinTest(fail, enabled)
+            what = "a join whose %s fails (mapping on: %s)" % (fail, enabled)
+            check(test.join() == "failed", what)
+            check(test.ran == ran, "%s ran %s" % (what, test.ran))
+            check(test.state() == test.before, "%s: %s, was %s"
+                  % (what, test.state(), test.before))
+            check(test.mapping.join_count == 0, what + ": counted")
+    # A head that holds a nozzle of the old tool can not be mapped away
+    # from it: T0 is still tool 0
+    test = JoinTest("UNLOAD")
+    test.join()
+    check(test.mapping.map_tool(0) == 0 and test.mapping.map_tool(1) == 1,
+          "the tools after a failed unload")
+
+def test_join_exchanged():
+    # Done: T0 prints with tool 1, at the target of tool 0
+    joined = (True, [1, None, 2, 3, 4, 5, 6, 7], [0., 205.] + [0.] * 6)
+    test = JoinTest()
+    check(test.join() is True, "a join")
+    check(test.ran == ["SAVE_GCODE_STATE", "lift", "UNLOAD", "change",
+                       "PURGE", "G90", "G0", "RESTORE_GCODE_STATE"],
+          "a join ran %s" % (test.ran,))
+    check(test.state() == joined, "after a join: %s" % (test.state(),))
+    check(test.mapping.join_count == 1, "the join is counted")
+    check(test.mapping.changer.tool == 1 and test.mapping.map_tool(0) == 1,
+          "T0 after a join")
+    # A mapping that is on: only the g-code tool of tool 0 changes
+    test = JoinTest(enabled=True)
+    check(test.join() is True, "a join with a mapping")
+    check(test.state() == (True, [None, None, 2, 1, 4, None, 6, 7],
+                           [0., 205.] + [0.] * 6),
+          "after a join with a mapping: %s" % (test.state(),))
+    # The new tool is in the head when what follows fails: the state is
+    # that of the join
+    for fail in ("after_pickup", "PURGE"):
+        test = JoinTest(fail)
+        check(test.join() == "failed", "a join whose %s fails" % (fail,))
+        check(test.state() == joined and test.mapping.map_tool(0) == 1,
+              "after a join whose %s fails: %s" % (fail, test.state()))
+        check(test.mapping.join_count == 0, "a join that failed is counted")
+    # No join for the tool in the head: nothing changes
+    test = JoinTest()
+    test.mapping.changer.tool = 2
+    check(test.join() is False and test.state() == test.before
+          and not test.ran, "a tool without a join")
+
 if __name__ == "__main__":
     test_mapper()
     print("ok   tool mapping")
@@ -163,3 +361,7 @@ if __name__ == "__main__":
     print("ok   spool joins")
     test_kept()
     print("ok   the mapping of a print that starts later")
+    test_join_failures()
+    print("ok   a spool join that fails before the new tool is in the head")
+    test_join_exchanged()
+    print("ok   a spool join, and one that fails after the exchange")

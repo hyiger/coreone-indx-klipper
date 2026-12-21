@@ -1965,6 +1965,18 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   print that a host streams to the pseudo-terminal, or has paused, which `print_stats` does not
   see; `PRINT_AFTER` is not set and does not start then, and the screen's commands are refused.
   `run_macro_autoload_test.py`: `test_stale_answers`. ⚠ SIMULATED ONLY. — 2026-12-21
+- **INDX: a temperature, a tool offset or a nozzle diameter that is no number is refused (host-side,
+  NO reflash; issues #193, #195, #208).** Klipper's `get_float` takes `nan` and `inf`, and every
+  range check is false for a NaN. A target of `nan` (`SET_HEATER_TEMPERATURE`,
+  `SET_INDX_TOOL_TEMPERATURE`, `M104`/`M109`, also `M109 C`/`R`) is refused before it is kept for
+  any tool; the head's own guard refuses it too, and a target that reaches the head as no number
+  is sent as off (`min()` of a NaN gave its highest target, 300 °C). `SET_INDX_TOOL_OFFSET` with a
+  coordinate that is no number is refused before the offset is staged for `SAVE_CONFIG` and
+  before the nozzle calibration warning is cleared, and a `tool<n>_offset` of that kind in the
+  config is an error at startup. `SET_NOZZLE DIAMETER=nan` is refused, a nozzle whose save fails
+  leaves the tool as it was, a kept NaN is not taken at a restart, and the `NOZZLE=` check of the
+  filament macros refuses one. `tool_commands_test.py`: `test_not_a_number`; `nozzles_test.py`:
+  `test_not_a_number`. — 2026-12-21
 - **Macros: a new printer offers its setup by itself (configuration, no reflash).** `SETUP_PRINTER`
   (`coreone/macros/setup.cfg`) runs the self-test and leads on to the calibration from its result. A printer
   without a calibrated dock, on which no calibration was begun, brings the question up some seconds after a
@@ -2442,6 +2454,23 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   setup comes back by itself; the buttons by the names they have on the screen (Try again, Skip,
   Stop, Not now); Dockside updated with a release; and its last list without what has been
   tried since. `coreone/macros/README.md` and the README's status say the same. — 2026-12-19
+- **Slicer profile, soft abort check and two flaky simulator tests (tooling, #198, #204, #187,
+  #188).** `coreone/slicer/make_profile.py` converts all of its input before it writes, into a
+  new file next to the output that then takes its place: an input that is not a whole
+  configuration, or a write that fails, leaves an output that was there as it was, and an output
+  that is the input is refused (`make_profile_test.py`, new). `coreone/soft-abort.sh --info`
+  asks klippy for its list of endpoints and says whether `soft_cancel/abort` is one of them; it
+  ends with status 4 and says to add `[soft_cancel]` when it is not, and it never sends an abort
+  (before, it asked `info` and said "ok" on any klippy). The script says what needs it and which
+  waits it ends (`soft_abort_test.py`, new, with a socket that answers as klippy). The tests of
+  the simulated machine read klippy's log by file and position: when it rotated at midnight
+  between two reads, the rest of the old file and then the new one are read, where the read was
+  empty before and the stock sensor test failed at 00:01 (`read_log` of
+  `run_tool_offset_test.py`, `read_log_test.py`, new). `test_colour_change` of
+  `run_macro_filament_test.py` starts the print once more, and says so, when its Z home ended
+  with `Trigger analog error: MONITOR` while the simulated head was kept waiting for 6 ms or more
+  and has no fault - as the probes of the tool offset tests already do; klippy's check of the
+  samples is as it was. — 2026-12-21
 - **Image scripts: an unmount that is busy for a moment is tried again (tooling).** The check
   of a built image passed every point for one pull request on 2026-12-20 and then failed its
   job with `umount: ... target is busy` (exit 32): a program that had just ended in the chroot
@@ -2890,6 +2919,23 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   a pause either ("Save after print"), as the line is looked at when it is pressed.
   `runout_gcode_test.py`; `tool_commands_test.py`: `test_dock_calibrate_in_print`;
   `screen_ui_test.py`: `test_menu_docks`. — 2026-12-21
+
+- **INDX: a spool join that fails leaves the tool mapping alone, and a cancel sets the purge
+  current back (host-side, NO reflash; issues #196, #203).** `do_join` of `indx_tool_mapping.py`
+  switched the mapping on, mapped the g-code tool of the old tool to the new one and copied the
+  target before it lifted, unloaded and changed the tool; when one of those failed, the old tool
+  was still in the head (or in its dock), the pause that followed left T0 meaning the new tool,
+  and a mapping that had been switched off was gone. The mapping of the join is now put together
+  aside and used once the new tool is in the head, also when what follows that fails (purge, the
+  way back); before that the mapping, whether it was on, and the targets of both tools stay as
+  they were, and a head whose nozzle is not known is looked at by the next tool change as before.
+  And `M906 P1` (the purge current of the start and tool change g-code) stayed until the next
+  `M906 P0` when the print was cancelled, or stopped with an error (`on_error_gcode` of
+  `cancel.cfg` runs `CANCEL_PRINT`), in between: later feeds and loads had it. `[indx_gcode]` now
+  wraps `CANCEL_PRINT` and sets the configured current back first, at once and only after a
+  profile was set; a driver that does not answer is logged and reported, and the cancel goes on.
+  `tool_mapping_test.py`: `test_join_failures`, `test_join_exchanged`;
+  `purge_current_cancel_test.py`. — 2026-12-21
 
 - **INDX: the heights of the nozzles can be measured without the tool offset sensor (host-side,
   NO reflash; ⚠ SIMULATED ONLY).** `INDX_TOOL_OFFSET_CALIBRATE XY=0` in `indx_tool_offset.py`

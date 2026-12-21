@@ -16,7 +16,7 @@
 # ("File > Import > Import Config" takes it, and so does --load).
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import os, sys
+import os, sys, tempfile
 
 SLICER_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -79,13 +79,39 @@ def convert(lines):
                          % (", ".join(missing),))
     return out
 
-def main():
-    if len(sys.argv) != 3:
+# Write a file whole or not at all: a new file next to it, put in its
+# place once it is written.  (A file that was there stays as it was when
+# anything fails - also when it is the file that was read.)
+def write_file(path, lines):
+    path = os.path.realpath(path)
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path),
+                               prefix=".%s." % (os.path.basename(path),))
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.writelines(lines)
+        if os.path.exists(path):
+            os.chmod(tmp, os.stat(path).st_mode & 0o7777)
+        else:
+            umask = os.umask(0)
+            os.umask(umask)
+            os.chmod(tmp, 0o666 & ~umask)
+        os.replace(tmp, path)
+    except BaseException:
+        os.unlink(tmp)
+        raise
+
+def main(argv=None):
+    if argv is None:
+        argv = sys.argv[1:]
+    if len(argv) != 2:
         raise SystemExit("usage: make_profile.py prusa.ini klipper.ini")
-    with open(sys.argv[1]) as f:
+    if os.path.exists(argv[1]) and os.path.samefile(argv[0], argv[1]):
+        raise SystemExit("make_profile.py: %s is the input as well: the"
+                         " output needs a file of its own" % (argv[1],))
+    with open(argv[0]) as f:
         lines = f.readlines()
-    with open(sys.argv[2], "w") as f:
-        f.writelines(convert(lines))
+    # (all of it is converted before anything is written)
+    write_file(argv[1], convert(lines))
 
 if __name__ == "__main__":
     main()
