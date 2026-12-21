@@ -31,7 +31,7 @@ All of it runs in simulation. "On the printer" is the first printer, as of 2026-
 | Precise homing | `[corexy_home_refine]`: `COREXY_HOME` homes X and Y against the frame and then finds the place of the head to the microstep, from the phase of the motors — see [Precise homing](#precise-homing) | yes |
 | Tool offset calibration | `[indx_tool_offset]`: `INDX_TOOL_OFFSET_CALIBRATE` / `G427` measure where each nozzle is — Z with the load cell on the bed, X and Y with the tool offset sensor — see [Tool offset calibration](#tool-offset-calibration) | yes, all eight tools (2026-12-18) |
 | Tool mapping, spool join | `[indx_tool_mapping]`: `M863`, `M864` and `INDX_SPOOL_JOIN` — the tools of a g-code file taken from other docks, and a second tool that goes on when the first runs out — see [Tool mapping and spool join](#tool-mapping-and-spool-join) | no |
-| Filament sensors | `[indx_filament_sensors]`: the sensors of the eight tools, read from the extension board while the head is polled; a runout pauses the print or joins a spool — see [Filament sensors](#filament-sensors) | read while Klipper runs; a runout has not been tried |
+| Filament sensors | `[indx_filament_sensors]`: the sensors of the eight tools, read from the extension board while the head is polled; a runout starts the filament change (`M600` of the stock configuration), or joins a spool or pauses the print — see [Filament sensors](#filament-sensors) | read while Klipper runs; a runout has not been tried |
 | Printing from PrusaSlicer | `[indx_gcode]`, `G27`, `M109 R`/`C` and a printer profile for Klipper in `coreone/slicer` — see [Printing from PrusaSlicer](#printing-from-prusaslicer) | yes, with up to four tools |
 | Automatic retraction | `[indx_auto_retract]`: the nozzle of a tool that is not printing is kept empty — the filament is pulled back after a purge and a print and before the bed is probed, and pushed forth before the next extrusion — see [Automatic retraction](#automatic-retraction) | yes, in the prints since 2026-12-12 |
 | Nozzle cleaner | `[indx_nozzle_cleaner]`: `G12`, `G750`, `INDX_CLEAN_NOZZLE`, `INDX_CLEAN_TOOLS` — purging into the waste bin, wiping on the brush, and a nozzle that is cleaned before it is measured — see [Nozzle cleaner](#nozzle-cleaner) | yes: the bin, the brush, a purge |
@@ -66,8 +66,8 @@ All of it runs in simulation. "On the printer" is the first printer, as of 2026-
 - **The filament procedures of Prusa's firmware** (load, unload, the change of a filament that
   ran out): they are g-code of the printer configuration. (The automatic retraction is
   [ported](#automatic-retraction).)
-  The [sensors of the tools](#filament-sensors) are read, and a runout pauses the print or joins
-  a spool.
+  The [sensors of the tools](#filament-sensors) are read, and a runout starts the filament
+  change of the macros (`M600`), or joins a spool or pauses the print.
 - **Parts of the hotend temperature model.** The compensation, the runaway check and the heater
   self-test are ported (below). Not ported: the look at the filament named in the G-code file
   when nothing is known about the filament in a tool.
@@ -1514,6 +1514,10 @@ firmware does (`tool_mapper.cpp`, `spool_join.cpp`, `M863`, `M864`):
 
 ### Configuration
 
+`machine.cfg` has no `[indx_tool_mapping]`: without one there are no `M863`, `M864` and
+`INDX_SPOOL_JOIN`. Write the section into `printer.cfg`, after the includes. For a join that
+starts by itself on a runout, see [A spool join on a runout](#a-spool-join-on-a-runout).
+
 ```
 [indx_tool_mapping]
 #z_hop: 2.0             # a spool join lifts the nozzle off the print by this
@@ -1556,9 +1560,11 @@ only waits for the temperature.
 ### Where it differs from Prusa's firmware
 
 - **A join starts with `[indx_filament_sensors]`**, as in the firmware: when the sensor of the
-  tool in the head reports a runout during a print and a spool is joined to that tool. Without
-  that section nothing starts one by itself; `INDX_SPOOL_JOIN` is the command for whatever
-  notices.
+  tool in the head reports a runout during a print and a spool is joined to that tool. **Not
+  with the stock configuration**: its `runout_gcode: M600` comes first, and a runout is a
+  filament change. [A spool join on a runout](#a-spool-join-on-a-runout) has the lines that
+  change that. Without `[indx_filament_sensors]` nothing starts one by itself;
+  `INDX_SPOOL_JOIN` is the command for whatever notices.
 - There is no unload procedure: the old tool is parked as it is, with what is left of its
   filament, unless `unload_gcode` does something about it. The firmware unloads it, and restores
   the retraction the print had made; here the extruder position of the print is restored
@@ -1605,15 +1611,26 @@ the load cell samples of the head are what such a move ends on.
 Until then a sensor is "not calibrated" and counts for nothing.
 
 When the filament of **the tool in the head** runs out during a print (two readings in a row,
-so within a second):
+so within a second), the section's `runout_gcode` runs, if it has one. **`machine.cfg` has
+`runout_gcode: M600`**, so this is what a printer does as it is set up:
 
-- if a spool is [joined](#tool-mapping-and-spool-join) to that tool (`M864 J`), the print goes
-  on with it (`INDX_SPOOL_JOIN`), and is paused if that join fails;
-- otherwise the print is paused (`PAUSE`). A print that is resumed while the sensor still sees
-  no filament is paused again.
+- with [coreone/macros](../macros/README.md) (`indx.cfg`, which the `printer.cfg` of
+  `coreone/config` includes), `M600` is the guided filament change of `filament.cfg`: the print
+  is paused, the nozzle goes to the waste bin, and prompts ask for the new filament;
+- without the macros, `M600` is a `PAUSE` (`[indx_gcode]`).
 
-The sensor of a tool that waits in its dock stops nothing. The print is paused when that tool
-is picked and still has no filament. A print is a file that the printer prints from its
+A spool that is joined to the tool (`M864 J`) is not used then. Without a `runout_gcode`:
+
+- if a spool is [joined](#tool-mapping-and-spool-join) to that tool (`M864 J`, which needs
+  `[indx_tool_mapping]`), the print goes on with it (`INDX_SPOOL_JOIN`), and is paused if that
+  join fails;
+- otherwise the print is paused (`PAUSE`).
+
+A `runout_gcode` that fails pauses the print too (`pause_on_runout`, on by default). A print that
+is resumed while the sensor still sees no filament is stopped again, the same way.
+
+The sensor of a tool that waits in its dock stops nothing. The runout counts, as above, when that
+tool is picked and still has no filament. A print is a file that the printer prints from its
 virtual SD card, or one that a host prints by sending its g-code line by line (the host is told
 to stop: `action:paused`); g-code that a user types is none, and a tool without filament can be
 moved about.
@@ -1641,6 +1658,55 @@ sensor_tool1: filament_switch_sensor tool1
 #aux_requests: True             # False: as with a firmware that has no such requests
 ```
 
+### A spool join on a runout
+
+The stock configuration makes a runout a filament change (`runout_gcode: M600` of
+`machine.cfg`) and has no `[indx_tool_mapping]`, so it joins no spools. Do not edit
+`machine.cfg`: write the sections into `printer.cfg`, after the includes. A section of the same
+name there changes the options that it names.
+
+**The join, and the filament change where no spool is joined:**
+
+```
+[include mainsail.cfg]
+[include ../../klipper/coreone/config/machine.cfg]
+[include ../../klipper/coreone/macros/indx.cfg]
+# ...
+
+[indx_tool_mapping]
+no_join_gcode:
+    M600
+
+[indx_filament_sensors]
+runout_gcode:
+    INDX_SPOOL_JOIN
+```
+
+- A tool with a joined spool (`M864 J A0 B1`, tool 0 runs out): the print goes on with tool 1.
+- A tool without one: "No spool is joined to tool 0", then `M600`, the guided change.
+- A join that fails (the dock of the new tool is not known, an error on the way): the print is
+  paused (`PAUSE`), with "What was to be done about it failed (see the log)".
+
+**The join, and a plain pause where no spool is joined:**
+
+```
+[indx_tool_mapping]
+
+[indx_filament_sensors]
+runout_gcode:
+```
+
+An empty `runout_gcode` is no script, and the section works as it does without one: the join,
+else `PAUSE`, and `PAUSE` after a join that fails. `M600` in the pause still starts the guided
+change. (With `pause_on_runout: False` as well, a runout without a join does nothing and the
+print goes on without filament.)
+
+The joins are made with `M864 J` - by hand, or in the start g-code - and stay until `M864 R` or
+a restart ([Tool mapping and spool join](#tool-mapping-and-spool-join)). The join and the pause
+of a runout are simulated (`run_filament_sensor_test.py`: a join, a join that fails, a pause);
+`runout_gcode: INDX_SPOOL_JOIN` with `no_join_gcode: M600` has not run yet, neither simulated
+nor on a printer.
+
 ### Commands
 
 - `INDX_FILAMENT_SENSORS` — what each sensor says, and whether that is from now or from the
@@ -1664,10 +1730,12 @@ tool `has_filament`, `no_filament`, `not_calibrated`, `uninitialized`, `disconne
 
 - The firmware learns the polarity in its self-test, sensor by sensor, with the filament put in
   and taken out. Here one command takes what is there for filament (or for none).
-- A runout in the firmware starts its filament change (`M600`: unload, ask, load, purge). Here
-  the print is paused, and what happens then is the `PAUSE` and `RESUME` of the printer
-  configuration - or, with `runout_gcode: M600` and [coreone/macros](../macros/README.md), that
-  filament change.
+- A runout in the firmware starts its filament change (`M600`: unload, ask, load, purge), or
+  its spool join. Here the stock configuration does the same change (`runout_gcode: M600` and
+  [coreone/macros](../macros/README.md)), and no join; a join takes the lines of
+  [A spool join on a runout](#a-spool-join-on-a-runout). A configuration without a
+  `runout_gcode` pauses the print, and what happens then is the `PAUSE` and `RESUME` of the
+  printer configuration.
 - The sensor is where the filament enters the printer. The print stops (or joins) when the end
   of the filament passes it; what is still in the tube to the nozzle is not printed.
 - Not ported: the check for filament before a print starts, autoload, the remapping of sensors
@@ -2292,8 +2360,8 @@ something else. There are two things for that:
   PrusaSlicer. See its `README.md`. This is the way to print.
 - **`[indx_gcode]`** has the commands of Prusa's g-code that mean something here, and takes the
   ones that mean nothing without a word. The profile above needs it for a few
-  (`M572`, `M906 P`, `M201`, `M573`), and it keeps a file that was sliced for Prusa's firmware
-  from doing harm.
+  (`M572`, `M906 P`, `M201`, `M204`, `M106 P6`), and it keeps a file that was sliced for Prusa's
+  firmware from doing harm.
 
 ```
 [indx_gcode]
@@ -2302,25 +2370,32 @@ something else. There are two things for that:
 #dock_fan: dock_fan         # M106 P6: the [fan_generic] section of the fan of the docks
 ```
 
+What several of these do depends on the sections of the configuration: `[indx_gcode]` adds a
+command only where no other section has it (below the table), so for those it is the fallback.
+"Stock" is the configuration of `coreone/config`: `machine.cfg`, and the `printer.cfg` that
+includes it and the macros.
+
 | Command | What it does here |
 |---|---|
 | `M572 S<K> [W<s>]` | Pressure advance (`SET_PRESSURE_ADVANCE ADVANCE= SMOOTH_TIME=`) |
-| `M906 P<0\|1\|2>` | The current of the extruder motor: as configured, raised for a purge, lowered for a flexible filament. Without `P` nothing: currents are the driver's section |
+| `M906 P<0\|1\|2>` | The current of the extruder motor: as configured, raised for a purge, lowered for a flexible filament. Without `P` nothing: currents are the driver's section. `CANCEL_PRINT` (also that of a print that stops with an error) sets it back to as configured |
 | `M84` / `M18` with `X`, `Y`, `Z`, `E` | Only the motors that are named are turned off (X or Y: both motors of the CoreXY). An axis whose motor is off is not homed any more. Without an axis: Klipper's own, all motors |
 | `M190 R<temperature>` | Set the bed and wait until it is there, also from above (`S`: Klipper's own). Both end when the bed is turned off meanwhile |
 | `M106 P6 S<0–255>`, `M107 P6` | The fan of the docks, if the configuration has it (below). Not the print fan, which Klipper's own `M106` would take it for |
 | `M106 P<n>`, `M107 P<n>` | Another fan that is not the print fan (the chamber, the filtration): nothing |
 | `M555 X Y W H` | Remembers the part of the bed that is printed on |
 | `G29 P1` | `BED_MESH_CALIBRATE`, on that part if it was given (no further than the mesh of the configuration). Other `G29` are steps of the firmware's leveling: nothing |
-| `M600`, `M601` | `PAUSE` |
+| `M600` | Stock: the guided filament change of the macros (`filament.cfg`): the print is paused, the nozzle goes to the waste bin, prompts ask for the new filament. Without the macros: `PAUSE` |
+| `M601` | `PAUSE` |
 | `M201 X<a> Y<a>` | A limit of the acceleration (the lower of the two) |
 | `M204 S<a>` (or `P` and `T`) | The acceleration, up to that limit and **up to the `max_accel` of the printer configuration**. Klipper's own `M204` sets whatever it is given |
-| `M573`, `M574` | Nothing, unless the configuration has `[indx_pressure_advance]`: see [Pressure advance calibration](#pressure-advance-calibration) |
-| `M862.1` | Nothing, unless the configuration has `[indx_nozzles]`: see [The nozzle of each tool](#the-nozzle-of-each-tool) |
-| `M141`, `M191` | The target of the chamber with `[chamber_cooling]`; nothing without it |
-| `M147`, `M148` | Filter the chamber for this print, or do not, with `[chamber_filtration]`; nothing without it |
-| `M870 O`, `M870 C` | Open or close the vent of the chamber with `[indx_chamber_vent]`; nothing without it |
-| `M862.2`–`M862.6`, `M569`, `M591`, `M142`, `M75`–`M77`, `M17`, `M900`, `M203`, `M205`, `M302`, `M486` | Nothing (`printer.indx_gcode.ignored` counts them) |
+| `M573`, `M574` | Stock: the pressure advance calibration of `[indx_pressure_advance]` (`machine.cfg`): `M574` asks for the calibration of a tool, `M573 R` uses its result, see [Pressure advance calibration](#pressure-advance-calibration). Nothing without that section |
+| `M862.1` | Stock: the check of the nozzles of `[indx_nozzles]` (the `printer.cfg` of `coreone/config`), see [The nozzle of each tool](#the-nozzle-of-each-tool). Nothing without that section |
+| `M862.2`, `M862.3` | Stock, and wherever `[indx_gcode]` is (it loads `[indx_model]`): the check of the printer model of `[indx_model]` (`machine.cfg`). A file for another printer gets a warning and runs; `Q` says which printer this is. See [The printer model](#the-printer-model) |
+| `M141`, `M191` | Stock: the target of the chamber with `[chamber_cooling]` (`machine.cfg`). Nothing without it |
+| `M147`, `M148` | Filter the chamber for this print, or do not, with `[chamber_filtration]` (`filtration.cfg`, optional). Nothing without it |
+| `M870 O`, `M870 C` | Open or close the vent of the chamber with `[indx_chamber_vent]` (a line of the `printer.cfg` of `coreone/config`, to be switched on once dock 3 is calibrated). Nothing without it, and `CHAMBER_VENT` neither |
+| `M862.4`–`M862.6`, `M569`, `M591`, `M142`, `M75`–`M77`, `M17`, `M900`, `M203`, `M205`, `M302`, `M486` | Nothing (`printer.indx_gcode.ignored` counts them). `M591` is `[estall_detect]`'s where a configuration has that section; the stock one does not |
 
 A command that another section of the configuration already has is left to it; `M84`, `M18`,
 `M190`, `M106` and `M107` are wrapped, and do what they did before for anything but the cases
@@ -2369,8 +2444,9 @@ a purge is a lot of filament on a short way.
 - `M84 X` (or `Y`) takes the homing of X and Y away. Prusa's firmware keeps its position.
 - What a file asks of the chamber (`M141`, `M191`) and of its nozzles (`M862.1`) is done where the
   configuration has the section for it, as that of `coreone/config` does; the filtration (`M147`,
-  `M148`) is an optional part of it (`filtration.cfg`). The check of the printer model and stuck
-  filament detection are ignored, not done.
+  `M148`) is an optional part of it (`filtration.cfg`). The check of the printer model
+  (`M862.2`, `M862.3`) is made, as a warning. The checks of the firmware (`M862.4` to `M862.6`)
+  and stuck filament detection (`M591`) are ignored, not done.
 - **The fan of the docks knows nothing of temperatures.** It runs when the file says so, as with
   Prusa's firmware. A fan that does not turn is not noticed (Prusa's firmware warns).
 - **The printer configuration has the last word on speed.** A move is never faster than

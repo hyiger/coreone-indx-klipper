@@ -1966,6 +1966,18 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   hand; the home that `INDX_DOCK_ACCEPT` makes itself, while the changer is busy, still runs. A
   print started by hand then stops at its first home. `homing_override_test.py`:
   `test_calibrating`; `run_macro_screen_test.py`: `test_hands`. ⚠ SIMULATED ONLY. — 2026-12-21
+- **INDX: a temperature, a tool offset or a nozzle diameter that is no number is refused (host-side,
+  NO reflash; issues #193, #195, #208).** Klipper's `get_float` takes `nan` and `inf`, and every
+  range check is false for a NaN. A target of `nan` (`SET_HEATER_TEMPERATURE`,
+  `SET_INDX_TOOL_TEMPERATURE`, `M104`/`M109`, also `M109 C`/`R`) is refused before it is kept for
+  any tool; the head's own guard refuses it too, and a target that reaches the head as no number
+  is sent as off (`min()` of a NaN gave its highest target, 300 °C). `SET_INDX_TOOL_OFFSET` with a
+  coordinate that is no number is refused before the offset is staged for `SAVE_CONFIG` and
+  before the nozzle calibration warning is cleared, and a `tool<n>_offset` of that kind in the
+  config is an error at startup. `SET_NOZZLE DIAMETER=nan` is refused, a nozzle whose save fails
+  leaves the tool as it was, a kept NaN is not taken at a restart, and the `NOZZLE=` check of the
+  filament macros refuses one. `tool_commands_test.py`: `test_not_a_number`; `nozzles_test.py`:
+  `test_not_a_number`. — 2026-12-21
 - **Macros: a new printer offers its setup by itself (configuration, no reflash).** `SETUP_PRINTER`
   (`coreone/macros/setup.cfg`) runs the self-test and leads on to the calibration from its result. A printer
   without a calibrated dock, on which no calibration was begun, brings the question up some seconds after a
@@ -2443,6 +2455,23 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   setup comes back by itself; the buttons by the names they have on the screen (Try again, Skip,
   Stop, Not now); Dockside updated with a release; and its last list without what has been
   tried since. `coreone/macros/README.md` and the README's status say the same. — 2026-12-19
+- **Slicer profile, soft abort check and two flaky simulator tests (tooling, #198, #204, #187,
+  #188).** `coreone/slicer/make_profile.py` converts all of its input before it writes, into a
+  new file next to the output that then takes its place: an input that is not a whole
+  configuration, or a write that fails, leaves an output that was there as it was, and an output
+  that is the input is refused (`make_profile_test.py`, new). `coreone/soft-abort.sh --info`
+  asks klippy for its list of endpoints and says whether `soft_cancel/abort` is one of them; it
+  ends with status 4 and says to add `[soft_cancel]` when it is not, and it never sends an abort
+  (before, it asked `info` and said "ok" on any klippy). The script says what needs it and which
+  waits it ends (`soft_abort_test.py`, new, with a socket that answers as klippy). The tests of
+  the simulated machine read klippy's log by file and position: when it rotated at midnight
+  between two reads, the rest of the old file and then the new one are read, where the read was
+  empty before and the stock sensor test failed at 00:01 (`read_log` of
+  `run_tool_offset_test.py`, `read_log_test.py`, new). `test_colour_change` of
+  `run_macro_filament_test.py` starts the print once more, and says so, when its Z home ended
+  with `Trigger analog error: MONITOR` while the simulated head was kept waiting for 6 ms or more
+  and has no fault - as the probes of the tool offset tests already do; klippy's check of the
+  samples is as it was. — 2026-12-21
 - **Image scripts: an unmount that is busy for a moment is tried again (tooling).** The check
   of a built image passed every point for one pull request on 2026-12-20 and then failed its
   job with `umount: ... target is busy` (exit 32): a program that had just ended in the chroot
@@ -2859,6 +2888,17 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   a spill, and Z homed with a dirty nozzle and with one that was cleaned for probing. No change
   to the port came out of it. — 2026-12-10
 
+- **Filament DB: a spool that is changed in a print is not charged for the new one (host-side and
+  configuration, no reflash; issue #197).** `M600` (also a runout's) forgets the spool of the tool
+  when the new filament goes in (`SET_FILAMENT_SPOOL TOOL=<n>`, the material stays), so the record
+  of the print leaves that tool out, as `INSTALL.md` says, and the screen asks for the new spool.
+  `[filaments]` counts per tool how often its spool was set or forgotten and its filament left the
+  sensor (`changes` of `slots`, also in a print, where nothing is forgotten), and the bridge leaves
+  out a tool whose count moved between the start and the end of the print: a spool changed and put
+  back is not charged with what the other one fed. `filament_spool_test.py`: `test_changes`;
+  `filament_db_bridge_test.py`: `test_spool_changed_and_back`; `run_macro_filament_test.py`:
+  `test_m600`. — 2026-12-21
+
 - **INDX: the filament sensors of the tools (MCU + host; ⚠ REFLASH of the xBuddy needed to read
   them during a print; SIMULATED AND EMULATED ONLY).** The eight sensors hang on the extension
   board, which reports them in a register of its status; the bus to that board is the one the
@@ -2891,6 +2931,36 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   a pause either ("Save after print"), as the line is looked at when it is pressed.
   `runout_gcode_test.py`; `tool_commands_test.py`: `test_dock_calibrate_in_print`;
   `screen_ui_test.py`: `test_menu_docks`. — 2026-12-21
+- **The runout, the macro files and the commands of a sliced file as the stock configuration has
+  them (documentation; issues #199, #202, #205).** `coreone/docs/INDX.md`: a runout runs the
+  `runout_gcode: M600` of `machine.cfg` first, the guided change of the macros, and joins no
+  spool; `[indx_tool_mapping]` is not in `machine.cfg`; a new "A spool join on a runout" has the
+  sections for `printer.cfg` (`runout_gcode: INDX_SPOOL_JOIN` with `no_join_gcode: M600`, or an
+  empty `runout_gcode`). The command table of "Printing from PrusaSlicer" tells stock sections,
+  optional ones and the fallback of `[indx_gcode]` apart: `M862.2` and `M862.3` are
+  `[indx_model]`'s, the ignored ones start at `M862.4`, `M600` is the guided change with the
+  macros and `PAUSE` without them. `coreone/slicer/README.md`: `M555`, `M862.2`/`.3`, `M141` and
+  `M191` are left out of the profile but handled; `M573 R` is `[indx_pressure_advance]`'s, not
+  ignored. `coreone/macros/README.md`: the least set of files that works, what each file needs
+  before it, and how to take away the cancel hook of `client.cfg` without `cancel.cfg`.
+  — 2026-12-21
+
+- **INDX: a spool join that fails leaves the tool mapping alone, and a cancel sets the purge
+  current back (host-side, NO reflash; issues #196, #203).** `do_join` of `indx_tool_mapping.py`
+  switched the mapping on, mapped the g-code tool of the old tool to the new one and copied the
+  target before it lifted, unloaded and changed the tool; when one of those failed, the old tool
+  was still in the head (or in its dock), the pause that followed left T0 meaning the new tool,
+  and a mapping that had been switched off was gone. The mapping of the join is now put together
+  aside and used once the new tool is in the head, also when what follows that fails (purge, the
+  way back); before that the mapping, whether it was on, and the targets of both tools stay as
+  they were, and a head whose nozzle is not known is looked at by the next tool change as before.
+  And `M906 P1` (the purge current of the start and tool change g-code) stayed until the next
+  `M906 P0` when the print was cancelled, or stopped with an error (`on_error_gcode` of
+  `cancel.cfg` runs `CANCEL_PRINT`), in between: later feeds and loads had it. `[indx_gcode]` now
+  wraps `CANCEL_PRINT` and sets the configured current back first, at once and only after a
+  profile was set; a driver that does not answer is logged and reported, and the cancel goes on.
+  `tool_mapping_test.py`: `test_join_failures`, `test_join_exchanged`;
+  `purge_current_cancel_test.py`. — 2026-12-21
 
 - **INDX: the heights of the nozzles can be measured without the tool offset sensor (host-side,
   NO reflash; ⚠ SIMULATED ONLY).** `INDX_TOOL_OFFSET_CALIBRATE XY=0` in `indx_tool_offset.py`

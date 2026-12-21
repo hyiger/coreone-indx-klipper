@@ -117,6 +117,21 @@ class UsageTest(unittest.TestCase):
         self.assertEqual(skipped, ["T2: its spool changed during the print",
                                    "T3: no spool of Filament DB"])
 
+    # A spool that was changed and put back, or whose filament was pulled
+    # out and pushed in (an M600, #197): [filaments] counts the changes,
+    # and a count that moved is a spool that changed.  A Klipper without
+    # the count (None at both ends) is as before.
+    def test_spool_changed_and_back(self):
+        start = reading("k1", [100.], ["s1"])
+        end = reading("k1", [1100.], ["s1"])
+        start["slots"][0]["changes"], end["slots"][0]["changes"] = 4, 6
+        usage, skipped = fb.usage_of(start, end, self.items)
+        self.assertEqual(usage, [])
+        self.assertEqual(skipped, ["T0: its spool changed during the print"])
+        end["slots"][0]["changes"] = 4
+        usage, _ = fb.usage_of(start, end, self.items)
+        self.assertEqual([u["spoolId"] for u in usage], ["s1"])
+
     def test_left_out(self):
         start = reading("k1", [0., 0.], ["s4", "s3"])
         end = reading("k1", [500., 500.], ["s4", "s3"])

@@ -16,6 +16,7 @@
 #   M572 S<K> [W<s>]   pressure advance (SET_PRESSURE_ADVANCE)
 #   M906 P<0|1|2>      the current of the extruder motor: as configured,
 #                      at least purge_current, at most flexible_current
+#                      (CANCEL_PRINT sets it back to as configured)
 #   M84/M18 [X] [Y] [Z] [E]   only the motors that are named
 #   M190 R<t>          set the bed and wait, also for it to cool down
 #   M106 P6 S<0-255>   the fan of the docks (M107 P6: off); it is turned
@@ -77,6 +78,8 @@ class IndxGcode:
         # The part of the bed that M555 named (x0, y0, x1, y1)
         self.print_area = None
         self.e_currents = None
+        # The profile of M906 P that the extruder motor has (0: none)
+        self.e_profile = 0
         # Accelerations: the firmware has a limit (M201) and what a print
         # asks for (M204), a slicer sets both, and Klipper's M204 is the
         # acceleration whatever the configuration says.  Here a print
@@ -106,6 +109,7 @@ class IndxGcode:
         self._wrap('M84', self.cmd_M84)
         self._wrap('M18', self.cmd_M84)
         self._wrap('M190', self.cmd_M190)
+        self._wrap('CANCEL_PRINT', self.cmd_CANCEL_PRINT)
         if self.dock_fan is None:
             self.dock_fan = self.printer.lookup_object(
                 'fan_generic dock_fan', None)
@@ -165,6 +169,22 @@ class IndxGcode:
             changer._set_currents(currents, min(orig, self.flexible_current))
         else:
             changer._set_currents(currents)
+        self.e_profile = profile
+    # The current of a profile ends with its print, also with one that
+    # is cancelled or stops with an error (on_error_gcode: CANCEL_PRINT)
+    # before its M906 P0.  A driver that can not be told does not stop
+    # the cancel.
+    def cmd_CANCEL_PRINT(self, gcmd):
+        if self.e_profile:
+            try:
+                self.changer._set_currents(self.e_currents)
+                self.e_profile = 0
+            except Exception:
+                logging.exception("%s: extruder current", self.name)
+                gcmd.respond_info(
+                    "The current of the extruder motor could not be set"
+                    " back (see the log): M906 P0 does that")
+        self.prev['CANCEL_PRINT'](gcmd)
     # M84 with axes turns those motors off, not all of them.  (X or Y
     # is both motors of a CoreXY printer.)  An axis whose motor is off
     # is not homed any more; the extruder has no home to lose.

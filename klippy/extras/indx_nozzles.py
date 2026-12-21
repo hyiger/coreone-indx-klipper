@@ -20,7 +20,7 @@
 #   #                    # since its offsets were measured: error, warn, off
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import logging
+import logging, math
 
 DIAMETER_TOLERANCE = 0.001
 # Offsets that differ by less are the same (the configuration keeps
@@ -112,7 +112,8 @@ class IndxNozzles:
                     measured = tuple([float(v) for v in measured])
                     if len(measured) != 3:
                         raise ValueError
-                if nozzle.diameter <= 0.:
+                if not (math.isfinite(nozzle.diameter)
+                        and nozzle.diameter > 0.):
                     raise ValueError
             except (TypeError, ValueError):
                 if value is not None:
@@ -248,12 +249,25 @@ class IndxNozzles:
         # offsets of the tool are those of the nozzle before, unless
         # the printer is told that nothing was touched
         keep = gcmd.get_int('KEEP_OFFSET', 0, minval=0, maxval=1)
+        # (get_float takes "nan", and a NaN passes its limits: a diameter
+        # that is no number would let every M862.1 check pass)
+        if not math.isfinite(nozzle.diameter):
+            raise gcmd.error("SET_NOZZLE DIAMETER=%s: not a number"
+                             % (gcmd.get('DIAMETER'),))
+        # What the tool had stays if it can not be kept
+        before = (old, self.told[tool], self.changed_xy[tool],
+                  self.changed_z[tool], set(self.vouched[tool]))
         self.nozzles[tool] = nozzle
         self.told[tool] = True
         if not keep:
             self.changed_xy[tool] = self.changed_z[tool] = True
             self.vouched[tool] = set()
-        self._persist(tool)
+        try:
+            self._persist(tool)
+        except Exception:
+            (self.nozzles[tool], self.told[tool], self.changed_xy[tool],
+             self.changed_z[tool], self.vouched[tool]) = before
+            raise
         msg = "Tool %d has a nozzle of %s." % (tool, nozzle.describe())
         if self.is_stale(tool):
             msg += (" Its offsets are those of another nozzle: measure"

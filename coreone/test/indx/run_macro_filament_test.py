@@ -22,6 +22,7 @@ MACRO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", "macros"))
 MAINSAIL_CFG = os.path.join(TEST_DIR, "mainsail.cfg")
 sys.path.insert(0, TEST_DIR)
 import run_filament_test, run_print_test, run_toolchanger_test
+from run_tool_offset_test import LATE_GAP
 from run_sim_test import Session, check, wait_for
 from run_filament_test import MELT_TEMP, SOFT_TEMP
 from run_print_test import PRINT_FILE, PRINT_TOOLS, BOX_SIZE, PRINT_CENTER
@@ -33,6 +34,9 @@ IDLE_TIMEOUT = 20.
 NEW_FILAMENT_BACK = 40.
 # (what a cancelled print runs is run_macro_cancel_test.py's)
 USER_CANCEL = 'variable_user_cancel_macro: "_AFTER_CANCEL"'
+# How the Z home of a print ends when the load cell samples came late
+# (see LATE_SAMPLES of run_tool_offset_test.py)
+LATE_HOME = "Error during homing probe: Trigger analog error: MONITOR"
 MAINSAIL = ("gcode_macro PAUSE", "gcode_macro RESUME",
             "gcode_macro _TOOLHEAD_PARK_PAUSE_CANCEL",
             "gcode_macro _CLIENT_EXTRUDE", "gcode_macro _CLIENT_RETRACT",
@@ -176,7 +180,9 @@ class Tests(run_print_test.Tests):
                      ' FILAMENT_ID=f-1 SPOOL_ID=s-1' % (t, run_filament_test.FILAMENT))
         spool = {'vendor': 'Examplevendor', 'name': 'Examplevendor PLA Ocean Blue',
                  'color': '#1f5fa8', 'filament_id': 'f-1', 'spool_id': 's-1'}
-        slot = lambda: api.query("filaments")['slots'][t]
+        # (without the count of its changes)
+        slot = lambda: dict([(k, v) for k, v in api.query("filaments")[
+            'slots'][t].items() if k != 'changes'])
         kept = lambda: api.query("save_variables")['variables'].get(
             'fil_spool%d' % (t,))
         check(slot() == dict(spool, material=run_filament_test.FILAMENT)
@@ -355,9 +361,17 @@ class Tests(run_print_test.Tests):
         machine.set_filament(tool, MELT_TEMP, SOFT_TEMP)
         with machine.lock:
             machine.get_filament(tool).retracted = NEW_FILAMENT_BACK
+        # (the spool that the tool had: another one goes in, #197)
+        api.gcode_ok("SET_FILAMENT_SPOOL TOOL=%d SPOOL_ID=old-spool" % (tool,))
+        material = api.query("filaments")['slots'][tool]['material']
+        changes = api.query("filaments")['slots'][tool]['changes']
         api.gcode_ok("_PRINT_CHANGE_LOAD", 400.)
         m = self.m600()
         filament = machine.get_filament(tool)
+        now = api.query("filaments")['slots'][tool]
+        check(now['spool_id'] is None and now['material'] == material
+              and now['changes'] > changes,
+              "the spool after the change: %s" % (now,))
         check(m['step'] == "loaded" and sim.target == round(temp)
               and filament.retracted < 0.01,
               "after the load: %s, nozzle target %s, filament %.2fmm back"
@@ -428,6 +442,15 @@ class Tests(run_print_test.Tests):
                if not v.startswith("filament was extruded")]
         check(not bad, "%s: %s" % (what, "; ".join(bad)))
         return violations
+    # A print that ended in its Z home because the simulation was too
+    # slow: the probe gave up on load cell samples that came late while
+    # the simulated head was kept waiting, and the head has no fault.
+    # (As run_probing() of run_tool_offset_test.py takes it: a probe
+    # that gives up while the head was asked in time is a failure.)
+    def late_home(self, out):
+        return (self.print_state() == "error" and LATE_HOME in out
+                and self.sim.faults == 0
+                and self.sim.max_fifo_gap >= LATE_GAP)
     # A colour change that the slicer wrote: M600 in the file, at the
     # change to the third layer - where the filament is pulled back
     def test_colour_change(self):
@@ -442,14 +465,28 @@ class Tests(run_print_test.Tests):
             f.write(text.replace(mark, mark + "M600\n"))
         want_printed, want_purged, want_changes = run_print_test.read_print(
             src)
-        # (the sheet is cleared)
-        with machine.lock:
-            machine.print_top = {}
-            machine.printed = {}
-        pos = api.output_pos()
-        api.gcode_ok("SDCARD_PRINT_FILE FILENAME=%s" % (name,), 30.)
-        wait_for(lambda: self.print_state() != "printing", 1200.,
-                 "the colour change of the file")
+        for attempt in range(2):
+            # (the sheet is cleared)
+            with machine.lock:
+                machine.print_top = {}
+                machine.printed = {}
+            pos = api.output_pos()
+            self.sim.max_fifo_gap = 0.
+            api.gcode_ok("SDCARD_PRINT_FILE FILENAME=%s" % (name,), 30.)
+            wait_for(lambda: self.print_state() != "printing", 1200.,
+                     "the colour change of the file")
+            if attempt or not self.late_home(api.output_since(pos)):
+                break
+            # The simulation was too slow for the probe, once: the print
+            # is started again (klippy's check of the samples stays)
+            self.check_clean()
+            self.late_probes += 1
+            self.late_gap = max(self.late_gap, self.sim.max_fifo_gap)
+            print("     the Z home of the print ended with '%s' while the"
+                  " simulated head was kept waiting for %.3fs (faults 0):"
+                  " a runner too slow for the simulation, the print is"
+                  " started again" % (LATE_HOME, self.sim.max_fifo_gap))
+            api.gcode_ok("SDCARD_RESET_FILE", 30.)
         m = self.m600()
         tool = m['tool']
         check(self.print_state() == "paused" and m['step'] == "unloaded"

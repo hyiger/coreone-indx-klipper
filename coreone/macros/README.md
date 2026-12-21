@@ -37,14 +37,63 @@ They need the INDX sections of [INDX.md](../docs/INDX.md) - `[indx_toolchanger]`
   [gcode_macro AUTOLOAD]
   variable_enabled: False
   ```
-- **To leave files out**, include the ones you want instead of `indx.cfg`, with `client.cfg` and
-  `filament.cfg` first: the others build on them, and `screen.cfg` on `cold_pull.cfg` too.
-- **A filament that runs out** starts the filament change with
+- **To leave files out**, include the ones you want instead of `indx.cfg`, as in
+  [Only some of the files](#only-some-of-the-files).
+- **A filament that runs out** starts the filament change, `M600`: `machine.cfg` of
+  `coreone/config` has
   ```ini
   [indx_filament_sensors]
   runout_gcode:
       M600
   ```
+  This joins no spools. For a print that goes on with a joined spool, see "A spool join on a
+  runout" in [INDX.md](../docs/INDX.md#a-spool-join-on-a-runout).
+
+### Only some of the files
+
+Include them in place of `indx.cfg`, after `mainsail.cfg`, with `client.cfg` and `filament.cfg`
+first. The least that works:
+
+```ini
+[include mainsail.cfg]
+[include ../../klipper/coreone/macros/client.cfg]
+[include ../../klipper/coreone/macros/filament.cfg]
+[include ../../klipper/coreone/macros/cancel.cfg]
+```
+
+`client.cfg` makes `_AFTER_CANCEL` of `cancel.cfg` the macro that Mainsail's `CANCEL_PRINT`
+runs. Without `cancel.cfg` that is an unknown command at every cancel (Klipper says so and goes
+on), and nothing is done after a cancel: the bed stays where it is. To leave `cancel.cfg` out,
+take the hook away, after the includes:
+
+```ini
+[gcode_macro _CLIENT_VARIABLE]
+variable_user_cancel_macro: ""
+```
+
+Then add what you want, with what it needs before it. Each file names that at its top
+("Needs:"):
+
+| File | Files before it | Sections |
+|---|---|---|
+| `client.cfg` | `mainsail.cfg`; `cancel.cfg` for its cancel hook, or the hook taken away (above) | `[indx_toolchanger]`, `[indx_nozzle_cleaner]` |
+| `filament.cfg` | `client.cfg` (the pause pulls the filament 1 mm back, and `M600` counts on it) | `[respond]`, `[force_move]` with `enable_force_move`, `[indx_toolchanger]`, `[indx_gcode]`, `[indx_nozzle_cleaner]`, `[indx_auto_retract]`, `[filaments]` |
+| `cancel.cfg` | `mainsail.cfg`, `client.cfg` | the INDX sections; `[indx_chamber_vent]` if there is one (without it the bed goes down and that is all) |
+| `autoload.cfg` | `filament.cfg` | `[respond]`, `[indx_filament_sensors]`, `[filaments]` |
+| `cold_pull.cfg` | - | as `filament.cfg` |
+| `idle_timeout.cfg` | `mainsail.cfg` (its `RESUME` heats the nozzle again) | `[respond]` |
+| `wastebin.cfg` | - | `[respond]`, `[save_variables]`, `[indx_toolchanger]`, `[indx_nozzle_cleaner]` |
+| `print_delay.cfg` | - | `[respond]`, `[virtual_sdcard]`; `[indx_tool_mapping]` if there is one |
+| `screen.cfg` | `filament.cfg`, `cold_pull.cfg` | the INDX sections |
+| `calibration.cfg` | - | `[respond]`, `[force_move]` with `enable_force_move`, `[save_variables]`, the `[homing_override]` of `machine.cfg`, the INDX sections |
+| `selftest.cfg` | - | `[respond]`, `[indx_selftest]`; `[indx_heater_selftest]` for the heater test |
+| `setup.cfg` | `selftest.cfg` and `calibration.cfg` | `[save_variables]`; `[indx_setup]` for the parts that not every printer has (without it, the setup goes on to the calibration) |
+
+The stock configuration has all of these sections but `[indx_tool_mapping]`: `machine.cfg` the
+INDX ones, `[force_move]`, `[save_variables]` and `[homing_override]`; `mainsail.cfg`
+`[respond]` and `[virtual_sdcard]`; the `printer.cfg` of `coreone/config` `[filaments]`, and
+`[indx_chamber_vent]` as a line to switch on. Where a file only looks whether a prompt of another
+file waits, it does without that file: the table has the files whose macros are run.
 
 ## What there is
 

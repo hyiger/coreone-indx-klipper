@@ -161,7 +161,10 @@ def usage_of(start, end, items, diameter=FILAMENT_DIAMETER):
         if not spool_id:
             skipped.append(f"T{tool}: no spool of Filament DB")
             continue
-        if b.get("spool_id") != spool_id:
+        # (also a spool that was changed and put back, or one whose
+        # filament was pulled out and pushed in again: [filaments] counts)
+        if (b.get("spool_id") != spool_id
+                or a.get("changes") != b.get("changes")):
             skipped.append(f"T{tool}: its spool changed during the print")
             continue
         found = spools.get(spool_id)
@@ -782,7 +785,8 @@ class Bridge:
         ext = ((st.get("configfile") or {}).get("settings") or {}).get("extruder") or {}
         diameter = _num(ext.get("filament_diameter")) or FILAMENT_DIAMETER
         slots = [{"spool_id": (x or {}).get("spool_id"),
-                  "filament_id": (x or {}).get("filament_id")}
+                  "filament_id": (x or {}).get("filament_id"),
+                  "changes": (x or {}).get("changes")}
                  for x in (fil.get("slots") or [])]
         return {"id": tc.get("extruded_id"), "extruded": tc.get("extruded"),
                 "slots": slots, "diameter": diameter}

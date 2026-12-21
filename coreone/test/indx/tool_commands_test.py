@@ -11,7 +11,9 @@ import os, sys
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
 sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
+import threading
 from extras import indx_toolchanger, indx_tool_offset, indx_nozzle_cleaner
+from extras import indx_head
 
 def check(cond, what):
     if not cond:
@@ -351,6 +353,80 @@ def test_dock_calibrate_in_print():
                    {'streamed': True, 'idle': "Printing"}):
         check(not calibrate(**kwargs),
               "a calibration in a print: %s" % (kwargs,))
+
+# Numbers that are no numbers (#193, #195): klippy's get_float takes
+# "nan" and "inf", and every range check is false for a NaN
+NAN, INF = float("nan"), float("inf")
+def test_not_a_number():
+    def changer():
+        tc = indx_toolchanger.IndxToolchanger.__new__(
+            indx_toolchanger.IndxToolchanger)
+        tc.printer, tc.tool_count, tc.tool = FakePrinter(), 8, 0
+        tc.targets = [0.] * 8
+        tc.offsets = [(0., 0., 0.)] * 8
+        tc.heated = []
+        tc._set_heater = lambda temp, wait=False: tc.heated.append(temp)
+        tc._map_tool = lambda tool: tool
+        tc.events = []
+        tc.printer.send_event = lambda *args: tc.events.append(args)
+        return tc
+    def refused(func, gcmd, text):
+        try:
+            func(gcmd)
+        except CommandError as e:
+            check(text in str(e), "%s: %s" % (gcmd.params, e))
+            return
+        raise SystemExit("FAIL %s was taken" % (gcmd.params,))
+    for value in (NAN, INF, -INF):
+        tc = changer()
+        refused(tc.cmd_SET_INDX_TOOL_TEMPERATURE,
+                FakeGcmd(TARGET=value, TOOL=3), "not a number")
+        refused(tc.cmd_SET_HEATER_TEMPERATURE, FakeGcmd(TARGET=value),
+                "not a number")
+        refused(tc.cmd_M104, FakeGcmd(S=value), "not a number")
+        for p in ('C', 'R'):
+            refused(tc.cmd_M109, FakeGcmd(**{p: value}), "not a number")
+        check(tc.targets == [0.] * 8 and not tc.heated,
+              "a target of %s was kept: %s, %s"
+              % (value, tc.targets, tc.heated))
+        tc = changer()
+        refused(tc.cmd_SET_INDX_TOOL_OFFSET, FakeGcmd(TOOL=1, Z=value),
+                "not three numbers")
+        refused(tc.cmd_SET_INDX_TOOL_OFFSET,
+                FakeGcmd(TOOL=1, X=0.1, Y=value), "not three numbers")
+        check(tc.offsets[1] == (0., 0., 0.) and not tc.events,
+              "an offset of %s: %s, %s" % (value, tc.offsets[1], tc.events))
+    # The head: a NaN is no heat, and is not taken as a target
+    head = indx_head.IndxHead.__new__(indx_head.IndxHead)
+    head.state, head.fault_lockout, head.heater_inhibit = "ready", False, None
+    head.is_shutdown, head.lock = False, threading.Lock()
+    head.cfg_target, head.last_refresh_time, head.status = 0, 0., {}
+    head.reactor = FakeReactor(FakeHeater())
+    head.sent = []
+    head._send_config = lambda refresh=False: head.sent.append(
+        head.cfg_target)
+    head.note_heater_target(215.)
+    head.note_heater_target(NAN)
+    check(head.sent == [215, 0] and head.cfg_target == 0,
+          "the head after a NaN target: %s" % (head.sent,))
+    class Heater:
+        set = []
+        def set_temp(self, degrees):
+            self.set.append(degrees)
+        def set_control(self, control):
+            pass
+    head.printer = FakePrinter()
+    heater = Heater()
+    head._guard_heater(heater)
+    for value in (NAN, INF):
+        try:
+            heater.set_temp(value)
+        except CommandError as e:
+            check("not a number" in str(e) or "above" in str(e), str(e))
+        else:
+            raise SystemExit("FAIL the head heater took %s" % (value,))
+    heater.set_temp(0.)
+    check(heater.set == [0.], "the head heater was set to %s" % (heater.set,))
 
 def main():
     for name, func in sorted(globals().items()):

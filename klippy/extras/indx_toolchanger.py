@@ -75,6 +75,12 @@ class IndxToolchanger:
         self.offsets = [tuple(config.getfloatlist('tool%d_offset' % (i,),
                                                   (0., 0., 0.), count=3))
                         for i in range(self.tool_count)]
+        for i, offset in enumerate(self.offsets):
+            if not all([math.isfinite(v) for v in offset]):
+                raise config.error(
+                    "tool%d_offset of [%s] is not three numbers: %s (measure"
+                    " it again, or set it with SET_INDX_TOOL_OFFSET)"
+                    % (i, config.get_name(), ", ".join(map(str, offset))))
         # Distances in front of a dock (the dock position is where the
         # head sits fully in the dock)
         self.safe_y_offset = config.getfloat(
@@ -584,6 +590,9 @@ class IndxToolchanger:
         in_head = tool is None or tool == self.tool
         reach = gcmd.get_float('C', None)
         cool = gcmd.get_float('R', None)
+        for name, value in (('C', reach), ('R', cool)):
+            if value is not None and not math.isfinite(value):
+                raise gcmd.error("M109 %s%s: not a number" % (name, value))
         if gcmd.get_float('S', None) is not None or (reach is None
                                                      and cool is None):
             self.cmd_M104(gcmd, wait=True)
@@ -623,6 +632,12 @@ class IndxToolchanger:
     def cmd_SET_HEATER_TEMPERATURE(self, gcmd):
         self._set_target(gcmd, None, gcmd.get_float('TARGET', 0.), False)
     def _set_target(self, gcmd, tool, temp, wait):
+        # (klippy's get_float takes "nan" and "inf", and every range
+        # check is false for a NaN: the head would be asked for its
+        # highest target)
+        if not math.isfinite(temp):
+            raise gcmd.error("Requested temperature (%s) is not a number"
+                             % (temp,))
         if tool is None:
             tool = self.tool
         if tool is None or tool != self.tool:
@@ -1221,6 +1236,12 @@ class IndxToolchanger:
     # Set the offset of a tool (save: have SAVE_CONFIG store it)
     def set_tool_offset(self, tool, offset, save=True):
         offset = tuple(offset)
+        # (a NaN passes every limit of the motion and would make the
+        # moves of the tool undefined)
+        if len(offset) != 3 or not all([math.isfinite(v) for v in offset]):
+            raise self.printer.command_error(
+                "The offset of tool %d is not three numbers: %s"
+                % (tool, ", ".join(map(str, offset))))
         self.offsets[tool] = offset
         if save:
             configfile = self.printer.lookup_object('configfile')
