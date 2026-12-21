@@ -498,6 +498,88 @@ class Tests(run_filament_sensor_test.Tests):
         wait_for(lambda: self.print_state() == "complete", PRINT_TIME + 30.,
                  "the delayed print to end")
         self.check_clean()
+    # Answers that a screen sends to a question that is over leave what
+    # waits now alone (#186, #191)
+    def test_stale_answers(self):
+        api, machine = self.session.api, self.machine
+        pa = lambda: api.query("gcode_macro PRINT_AFTER")
+        jobs = lambda: api.query("print_stats")['job_count']
+        ask = "action:prompt_begin Is the plate clear?"
+        def asking_after_other():
+            pos = api.output_pos()
+            api.gcode_ok("PRINT_AFTER FILE=%s SECONDS=25" % (PRINT_FILE,))
+            api.gcode_ok("SDCARD_PRINT_FILE FILENAME=other.gcode", 30.)
+            wait_for(lambda: self.print_state() == "complete", 30.,
+                     "the other print to end")
+            wait_for(lambda: ask in api.output_since(pos), 30.,
+                     "the question for the plate")
+            return api.output_since(pos)
+        # The buttons say which print they are about, and how many prints
+        # had begun when they were shown
+        out = asking_after_other()
+        old, seen = pa()['id'], jobs()
+        check("_PRINT_AFTER_CLEAR ID=%d JOBS=%d|" % (old, seen) in out
+              and "PRINT_AFTER CANCEL=1 ID=%d|" % (old,) in out,
+              "the buttons of the plate: %s" % (out[-800:],))
+        # ... and those of one that was dropped do nothing to the next
+        api.gcode_ok("PRINT_AFTER CANCEL=1")
+        asking_after_other()
+        for answer in ("_PRINT_AFTER_CLEAR ID=%d JOBS=%d" % (old, seen),
+                       "PRINT_AFTER CANCEL=1 ID=%d" % (old,)):
+            self.gcode_error(answer, "does not wait any more")
+            check(pa()['asking'] and pa()['file'] == PRINT_FILE
+                  and self.print_state() != "printing",
+                  "after the late answer '%s': %s" % (answer, pa()))
+        # A print that ran since the question: it asks again
+        new, seen = pa()['id'], jobs()
+        api.gcode_ok("SDCARD_PRINT_FILE FILENAME=other.gcode", 30.)
+        wait_for(lambda: self.print_state() == "complete", 30.,
+                 "a print while the question waits")
+        pos = api.output_pos()
+        api.gcode_ok("_PRINT_AFTER_CLEAR ID=%d JOBS=%d" % (new, seen), 30.)
+        time.sleep(2.)
+        out = api.output_since(pos)
+        check(self.print_state() != "printing" and pa()['asking']
+              and ask in out and "JOBS=%d|" % (jobs(),) in out,
+              "a clear plate before another print: '%s', %s\n%s"
+              % (self.print_state(), pa(), out[-800:]))
+        api.gcode_ok("PRINT_AFTER CANCEL=1 ID=%d" % (new,))
+        check(not pa()['file'] and not pa()['asking'], "not dropped: %s"
+              % (pa(),))
+        # The offer of autoload: over once autoload is turned off, and its
+        # buttons then load nothing
+        api.gcode_ok("AUTOLOAD ENABLE=1")
+        api.gcode_ok("SET_GCODE_VARIABLE MACRO=AUTOLOAD VARIABLE=interval"
+                     " VALUE=1")
+        self.pull(4)
+        api.gcode_ok("CLEAR_FILAMENT TOOL=4")
+        time.sleep(3.)
+        pos = api.output_pos()
+        self.insert(4)
+        wait_for(lambda: self.autoload()['asking'] == 4, 10.,
+                 "the offer for tool 4")
+        before = self.settled(machine.position)
+        tool = self.changer()['tool']
+        api.gcode_ok("AUTOLOAD ENABLE=0")
+        check(self.autoload()['asking'] == -1 and "action:prompt_end"
+              in api.output_since(pos).split("Filament in tool 4")[-1],
+              "the offer stays with autoload off: %s" % (self.autoload(),))
+        self.gcode_error("_AUTOLOAD_LOAD TOOL=4 FILAMENT=PLA", "is over")
+        api.gcode_ok("_AUTOLOAD_DISMISS TOOL=2")
+        self.check_head_at(before, "a button of an offer that is over", 0.05)
+        check(self.changer()['tool'] == tool and not self.loaded()[4]
+              and not api.query("gcode_macro LOAD_FILAMENT")['active'],
+              "a button of an offer that is over loaded: %s"
+              % (self.loaded(),))
+        # A load is not begun while a change waits for a hand at a tool
+        api.gcode_ok("SET_GCODE_VARIABLE MACRO=CHANGE_FILAMENT"
+                     " VARIABLE=waiting VALUE=True")
+        self.gcode_error("LOAD_FILAMENT TOOL=4", "filament change waits")
+        api.gcode_ok("SET_GCODE_VARIABLE MACRO=CHANGE_FILAMENT"
+                     " VARIABLE=waiting VALUE=False")
+        self.check_head_at(before, "a load while a change waits", 0.05)
+        api.gcode_ok("SET_FILAMENT TYPE=PLA TOOL=4")
+        self.check_clean()
     # A filament that runs out in a print: the change of the print starts
     # by itself (runout_gcode: M600), and the print goes on after it
     def test_runout(self):
@@ -620,7 +702,8 @@ class Tests(run_filament_sensor_test.Tests):
     def get_tests(self):
         return [self.test_startup, self.test_calibrate, self.test_autoload,
                 self.test_direct_load, self.test_wastebin,
-                self.test_print_after, self.test_plate, self.test_runout,
+                self.test_print_after, self.test_plate,
+                self.test_stale_answers, self.test_runout,
                 self.test_sensor_off]
 
 if __name__ == "__main__":

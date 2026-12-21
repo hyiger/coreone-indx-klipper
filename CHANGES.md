@@ -1967,6 +1967,19 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   hand; the home that `INDX_DOCK_ACCEPT` makes itself, while the changer is busy, still runs. A
   print started by hand then stops at its first home. `homing_override_test.py`:
   `test_calibrating`; `run_macro_screen_test.py`: `test_hands`. ⚠ SIMULATED ONLY. — 2026-12-21
+- **Macros: late answers to a question that is over do nothing, and a host's print counts as a print
+  (host-side and configuration, no reflash; issues #186, #191, #201).** The buttons of "Is the plate
+  clear?" (`PRINT_AFTER`) say which delayed print they are about and how many prints had begun when
+  they were shown: an answer from a screen that still shows an older question is refused and leaves
+  the print that waits now alone, and "Clear, start" after another print asks again. A button of an
+  autoload offer that is over (the filament pulled out, the tool loaded otherwise, `AUTOLOAD
+  ENABLE=0`) loads nothing, `AUTOLOAD ENABLE=0` and `AUTOLOAD` end the offer that is up, and "Not
+  now" of an old offer leaves a newer one. `LOAD_FILAMENT` is refused while a filament change waits
+  for a hand at a tool, while a cold pull waits and while a dock is calibrated by hand (a load of a
+  row of `LOAD_ALL` / `CHANGE_ALL` goes on). And `indx_toolchanger` reports `print_active`: also a
+  print that a host streams to the pseudo-terminal, or has paused, which `print_stats` does not
+  see; `PRINT_AFTER` is not set and does not start then, and the screen's commands are refused.
+  `run_macro_autoload_test.py`: `test_stale_answers`. ⚠ SIMULATED ONLY. — 2026-12-21
 - **INDX: a temperature, a tool offset or a nozzle diameter that is no number is refused (host-side,
   NO reflash; issues #193, #195, #208).** Klipper's `get_float` takes `nan` and `inf`, and every
   range check is false for a NaN. A target of `nan` (`SET_HEATER_TEMPERATURE`,
