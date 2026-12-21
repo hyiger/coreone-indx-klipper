@@ -864,7 +864,9 @@ The measurement lets the dock position the head, as Prusa's wizard does:
 
 1. `INDX_DOCK_CALIBRATE DOCK=<n>` parks the tool if there is one, opens the lock, moves in front
    of where dock *n* is expected and turns the X and Y motors off.
-2. Push the head into the dock by hand until it stops.
+2. Push the head into the dock by hand until it stops. Until `INDX_DOCK_ACCEPT` or
+   `INDX_DOCK_ABORT`, nothing else moves the head: a `G28`, the screen's commands and a delayed
+   print (`PRINT_AFTER`) are refused, and so is a print started by hand, at its first home.
 3. `INDX_DOCK_ACCEPT` backs off by `calibration_backoff`, pushes `calibration_push` into the dock
    at `calibration_current` and expects the motors to stall there (the Y end stop of the
    configuration, i.e. sensorless homing). It then retreats, finds out where the head is and

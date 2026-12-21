@@ -97,7 +97,8 @@ def read_script():
 # G28 with one of its commands failing, after a script of g-code.  Returns
 # the axes that are homed after that, whether it failed, what it ran, where
 # it moved to and what the places of the machine are called then.
-def home(params, homed="", fails=None, before=""):
+def home(params, homed="", fails=None, before="", calibrating=None,
+         busy=False):
     printer = Printer()
     toolhead = printer.toolhead
     toolhead.homed.update(homed)
@@ -106,7 +107,8 @@ def home(params, homed="", fails=None, before=""):
     gc = gcode.GCodeDispatch(printer)
     printer.objects.update({
         'gcode': gc, 'toolhead': toolhead, 'homing': None,
-        'indx_toolchanger': Value(tool=-1),
+        'indx_toolchanger': Value(tool=-1, calibrating=calibrating,
+                                  busy=busy),
         'indx_head': Value(nozzle_present="absent")})
     ran = []
     def command(name, axes=""):
@@ -216,6 +218,21 @@ def test_names():
                       "G28%s after '%s' leaves %s" % (params, before, base))
     print("ok   the names that G92 gives")
 
+# Not while a dock is calibrated by hand: the head is in somebody's hand.
+# The home of INDX_DOCK_ACCEPT is made while the changer is busy.
+def test_calibrating():
+    for params in (" X Y", "", " Z"):
+        for dock in (0, 2):
+            got, failed, ran, moved = home(params, "z", "being calibrated",
+                                           calibrating=dock)[:4]
+            check(failed and not ran and not moved and got == "z",
+                  "G28%s while dock %d is calibrated: '%s' homed, ran %s,"
+                  " moved %s" % (params, dock, got, ran, moved))
+    got, failed, ran = home(" X Y", "", calibrating=2, busy=True)[:3]
+    check(got == "xy" and not failed and "COREXY_HOME" in ran,
+          "the home of INDX_DOCK_ACCEPT: '%s' homed, ran %s" % (got, ran))
+    print("ok   no home while a dock is calibrated by hand")
+
 def main():
     for params, homed, fails, want in (
             # As it goes
@@ -239,6 +256,7 @@ def main():
         print("ok   G28%s, '%s' homed, %s" % (
             params, homed, "%s fails" % (fails,) if fails else "as it goes"))
     test_names()
+    test_calibrating()
     test_probe_home()
     print("PASSED")
 
