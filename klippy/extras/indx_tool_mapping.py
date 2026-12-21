@@ -224,14 +224,21 @@ class IndxToolMapping:
         # Know that the change can be made before anything is changed
         changer._get_dock(old_tool)
         changer._get_dock(new_tool)
-        if not self.mapper.is_enabled():
-            # A mapping that is switched off does not count: the g-code
-            # names the tools of the printer. The join switches the
-            # mapping on, and that must change this one tool only.
-            self.mapper.reset()
-        gcode_tool = self.mapper.to_gcode(old_tool)
+        # The mapping of the join: it is used once the new tool is in the
+        # head, and until then the one that there is stays as it is
+        joined = ToolMapper(self.mapper.count)
+        if self.mapper.is_enabled():
+            joined.gcode_to_tool = list(self.mapper.gcode_to_tool)
+        # (a mapping that is switched off does not count: the g-code
+        # names the tools of the printer.  The join switches the mapping
+        # on, and that must change this one tool only.)
+        gcode_tool = joined.to_gcode(old_tool)
         if gcode_tool is None:
             return False
+        # The next "T" of the g-code means the new tool
+        if not joined.set_mapping(gcode_tool, new_tool):
+            return False
+        joined.set_enable(True)
         logging.info("%s: spool join from %d to %d", self.name, old_tool,
                      new_tool)
         self.gcode.respond_info("Joining spools: tool %d goes on for tool %d"
@@ -247,31 +254,44 @@ class IndxToolMapping:
         place = None
         if cleaner is not None:
             place = cleaner.get_place()
-        # The next "T" of the g-code means the new tool
-        if not self.mapper.set_mapping(gcode_tool, new_tool):
-            return False
-        self.mapper.set_enable(True)
         temp = changer.targets[old_tool]
+        targets = (changer.targets[old_tool], changer.targets[new_tool])
         # Only the nozzle in the head is heated: the new one gets its
         # target when it is picked
         changer.targets[new_tool] = temp
-        homed_axes = toolhead.get_status(
-            self.printer.get_reactor().monotonic())['homed_axes']
-        z_homed = 'z' in homed_axes
-        if z_homed and self.z_hop:
-            kin_status = toolhead.get_kinematics().get_status(
-                self.printer.get_reactor().monotonic())
-            pos = toolhead.get_position()
-            lift_z = min(pos[2] + self.z_hop, kin_status['axis_maximum'][2])
-            if lift_z > pos[2]:
-                toolhead.manual_move([None, None, lift_z], self.z_hop_speed)
-            gcode_move.reset_last_position()
         context = {'old_tool': old_tool, 'new_tool': new_tool,
                    'temperature': temp}
-        self._run_template(self.unload_gcode, context)
-        changer.targets[old_tool] = 0.
-        changer._change_tool(new_tool, xy_return=False, lift=False,
-                            z_return=False)
+        exchanged = False
+        try:
+            homed_axes = toolhead.get_status(
+                self.printer.get_reactor().monotonic())['homed_axes']
+            z_homed = 'z' in homed_axes
+            if z_homed and self.z_hop:
+                kin_status = toolhead.get_kinematics().get_status(
+                    self.printer.get_reactor().monotonic())
+                pos = toolhead.get_position()
+                lift_z = min(pos[2] + self.z_hop,
+                             kin_status['axis_maximum'][2])
+                if lift_z > pos[2]:
+                    toolhead.manual_move([None, None, lift_z],
+                                         self.z_hop_speed)
+                gcode_move.reset_last_position()
+            self._run_template(self.unload_gcode, context)
+            changer.targets[old_tool] = 0.
+            changer._change_tool(new_tool, xy_return=False, lift=False,
+                                z_return=False)
+            exchanged = True
+        finally:
+            # A change that failed may still have got the new tool into
+            # the head.  Otherwise the old tool is still there, or in its
+            # dock, or nobody knows (the next tool change looks): the
+            # mapping and the targets are what they were.
+            if (exchanged or (changer.verified
+                              and changer.tool == new_tool)):
+                self.mapper.gcode_to_tool = joined.gcode_to_tool
+                self.mapper.set_enable(True)
+            else:
+                changer.targets[old_tool], changer.targets[new_tool] = targets
         if self.purge_gcode.render(self._context(context)).strip():
             self._wait_for_temperature(temp)
             self._run_template(self.purge_gcode, context)
