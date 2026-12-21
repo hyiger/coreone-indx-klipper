@@ -19,6 +19,10 @@ from . import homing, soft_cancel
 DEFAULT_DOCK_X = (2., 37., 72., 107., 154., 189., 224., 259.)
 DEFAULT_DOCK_Y = -29.
 MAX_TOOLS = len(DEFAULT_DOCK_X)
+# In front of a dock: clear of everything, and where an empty head is
+# opened (toolchanger_utils.h)
+DEFAULT_SAFE_Y_OFFSET = 28.6
+DEFAULT_UNLOCK_Y_OFFSET = 10.6
 
 # The last dock of a Core One sits at the end of the X travel, beside the
 # waste bin - the head has to leave that corner before it can home
@@ -73,9 +77,11 @@ class IndxToolchanger:
                         for i in range(self.tool_count)]
         # Distances in front of a dock (the dock position is where the
         # head sits fully in the dock)
-        self.safe_y_offset = config.getfloat('safe_y_offset', 28.6, above=0.)
+        self.safe_y_offset = config.getfloat(
+            'safe_y_offset', DEFAULT_SAFE_Y_OFFSET, above=0.)
         self.unlock_y_offset = config.getfloat(
-            'unlock_y_offset', 10.6, minval=0., maxval=self.safe_y_offset)
+            'unlock_y_offset', DEFAULT_UNLOCK_Y_OFFSET, minval=0.,
+            maxval=self.safe_y_offset)
         # The docks in front of which a home is not safe, and how far to
         # the left the head steps from there
         self.home_clearance_docks = config.getintlist(

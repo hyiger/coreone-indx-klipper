@@ -2519,7 +2519,7 @@ the heater test, see [there](#heater-self-test).
 
 The tool offset sensor, the fan of the advanced filtration and the GPIO board are lines in
 `printer.cfg` that are switched off (`#[include ...coreone/config/filtration.cfg]`). `[indx_setup]`,
-which `coreone/config/machine.cfg` has, looks for them and switches them on, so that nobody needs an
+which `coreone/config/machine-common.cfg` has, looks for them and switches them on, so that nobody needs an
 editor for it:
 
 - `INDX_SETUP_DETECT` looks for the tool offset sensor among the devices that the extension board

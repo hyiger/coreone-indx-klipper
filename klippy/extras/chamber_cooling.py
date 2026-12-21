@@ -84,6 +84,9 @@ CORRECTION_MIN_TEMP = 20.
 CORRECTION_BED_MAX = 120.
 CORRECTION_CHAMBER_MAX = 60.
 CORRECTION_GAIN = 6.
+# The most that a target may be on a Core One: 5 below where the
+# protection begins (chamber.cpp)
+DEFAULT_MAX_TARGET = 55.
 # How often a wait says where it is (seconds)
 WAIT_REPORT = 30.
 
@@ -120,7 +123,8 @@ class ChamberCooling:
             raise config.error("%s: fans names no fan" % (self.name,))
         self.max_auto_speed = config.getfloat('max_auto_speed', 102. / PWM_MAX,
                                               above=0., maxval=1.)
-        self.max_target = config.getfloat('max_target', 55., above=0.)
+        self.max_target = config.getfloat('max_target', DEFAULT_MAX_TARGET,
+                                          above=0.)
         self.bed_correction = config.getboolean('bed_correction', True)
         self.correction_gain = config.getfloat('correction_gain',
                                                CORRECTION_GAIN, minval=0.)
