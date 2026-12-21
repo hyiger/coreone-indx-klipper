@@ -2913,6 +2913,19 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   a spill, and Z homed with a dirty nozzle and with one that was cleaned for probing. No change
   to the port came out of it. — 2026-12-10
 
+- **Filament DB: nothing is sent once the record of prints is off, and a print history that can
+  not be read rules nothing out (host-side, NO reflash; issues #229, #230).**
+  `coreone/host/filament_db_bridge.py`: the loop that sends the prints that wait checked
+  `record` at its top only; a `record` switched off while it waited for Moonraker to keep a try,
+  or for the print history, still sent that print. It looks again after each wait and right
+  before the POST: the print waits, its try kept, and goes once when `record` is on again (it is
+  looked up in the print history first). `_already_there` took an answer of the print history
+  that is no list of records (`{}`, `null`, `{"error": ...}`, `[null]`, a dict with two lists)
+  as an empty history and sent a print that Filament DB may have taken already a second time:
+  such an answer is now read as no answer, and the print waits for the next look.
+  `coreone/test/filament_db_bridge_test.py`: `test_record_off_while_its_try_is_kept`,
+  `test_record_off_while_the_history_is_read`, `test_history_of_another_shape`. — 2026-12-21
+
 - **Filament DB: a spool that is changed in a print is not charged for the new one (host-side and
   configuration, no reflash; issue #197).** `M600` (also a runout's) forgets the spool of the tool
   when the new filament goes in (`SET_FILAMENT_SPOOL TOOL=<n>`, the material stays), so the record

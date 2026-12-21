@@ -173,6 +173,7 @@ class FilamentDB:
     def __init__(self):
         self.mode, self.rows, self.gets = "ok", list(ROWS), []
         self.posted, self.post_mode, self.history_mode = [], "ok", "ok"
+        self.history_body = None    # (bytes: the answer of the print history, 200)
         self.delay = 0.     # s before an answer
         fdb = self
         class H(http.server.BaseHTTPRequestHandler):
@@ -205,6 +206,8 @@ class FilamentDB:
                     rows.sort(key=lambda r: r.get("startedAt") or "", reverse=True)
                     body, code = ((json.dumps(rows[:limit]).encode(), 200)
                                   if fdb.history_mode == "ok" else (b"{}", 500))
+                    if fdb.history_body is not None:
+                        body, code = fdb.history_body, 200
                 else:
                     body, code = b"", 404
                 self.send_response(code)
@@ -746,6 +749,83 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         await self.ask("record", {"on": True})
         await until(lambda: self.fdb.posted, "sent when on again", timeout=8)
         self.assertEqual(self.fdb.posted[0]["usage"][0]["spoolId"], "s1")
+
+    async def test_record_off_while_its_try_is_kept(self):
+        # (#229) switched off while the try is written to Moonraker: no POST
+        await self.record_on()
+        self.klipper("k1", [0., 0., 0.], ["s1", None, None])
+        keep, armed = self.bridge._keep_record, [True]
+        async def keep_record():
+            if armed[0] and any(r["attempts"] for r in self.bridge.rec["pending"]):
+                armed[0] = False
+                await self.bridge.handle("record", {"on": False})
+            return await keep()
+        self.bridge._keep_record = keep_record
+        await self.a_print("000041", [1000., 0., 0.])
+        await until(lambda: not armed[0], "switched off during the write")
+        await until(lambda: not self.bridge.recording.locked(), "after the try")
+        await asyncio.sleep(1.)
+        self.assertEqual((self.fdb.posted, len(self.bridge.rec["pending"])), ([], 1))
+        # On again: looked up, and sent once
+        await self.ask("record", {"on": True})
+        await until(lambda: not self.bridge.rec["pending"], "sent when on again",
+                    timeout=8)
+        self.assertEqual(self.fdb.gets.count("POST /api/print-history"), 1)
+        self.assertEqual(self.bridge.rec["last"]["result"], "recorded")
+
+    async def test_record_off_while_the_history_is_read(self):
+        # (#229) switched off while a retry looks in the print history
+        await self.record_on()
+        self.klipper("k1", [0., 0., 0.], ["s1", None, None])
+        self.fdb.post_mode = "503"
+        await self.a_print("000042", [1000., 0., 0.])
+        await until(lambda: any(g == "POST /api/print-history" for g in self.fdb.gets),
+                    "the first try")
+        await until(lambda: not self.bridge.recording.locked(), "after the first try")
+        loop, there, armed = asyncio.get_running_loop(), self.bridge._already_there, [True]
+        def already_there(rec):
+            if armed[0]:
+                armed[0] = False
+                asyncio.run_coroutine_threadsafe(
+                    self.bridge.handle("record", {"on": False}), loop).result(5)
+            return there(rec)
+        self.bridge._already_there = already_there
+        self.fdb.post_mode = "ok"
+        await until(lambda: not armed[0], "switched off during the lookup", timeout=8)
+        await until(lambda: not self.bridge.recording.locked(), "after the lookup")
+        await asyncio.sleep(1.)
+        self.assertEqual((self.fdb.posted, len(self.bridge.rec["pending"])), ([], 1))
+        await self.ask("record", {"on": True})
+        await until(lambda: not self.bridge.rec["pending"], "sent when on again",
+                    timeout=8)
+        self.assertEqual(len(self.fdb.posted), 1)
+        self.assertEqual(self.bridge.rec["last"]["result"], "recorded")
+
+    async def test_history_of_another_shape(self):
+        # (#230) taken, its answer lost, and the print history answers 200 in
+        # a shape that tells nothing: it is not sent again, but waits
+        await self.record_on()
+        self.klipper("k1", [0., 0., 0.], ["s1", None, None])
+        self.fdb.post_mode = "lost"
+        await self.a_print("000043", [1000., 0., 0.])
+        await until(lambda: self.fdb.posted, "the first try")
+        await until(lambda: not self.bridge.recording.locked(), "after the first try")
+        self.fdb.post_mode = "ok"
+        for body in (b"{}", b"null", b'{"error":"busy"}', b"[null]",
+                     b'{"a":[],"b":[]}'):
+            self.fdb.history_body = body
+            looked = sum(g.startswith("/api/print-history?") for g in self.fdb.gets)
+            await until(lambda: sum(g.startswith("/api/print-history?")
+                                    for g in self.fdb.gets) > looked,
+                        "a lookup with %r" % (body,), timeout=8)
+            await until(lambda: not self.bridge.recording.locked(), "after it")
+            self.assertEqual(self.fdb.gets.count("POST /api/print-history"), 1, body)
+            self.assertEqual(len(self.bridge.rec["pending"]), 1, body)
+        # A history that can be read again: it is found there, not sent again
+        self.fdb.history_body = None
+        await until(lambda: not self.bridge.rec["pending"], "found", timeout=8)
+        self.assertEqual(self.fdb.gets.count("POST /api/print-history"), 1)
+        self.assertEqual(self.bridge.rec["last"]["result"], "recorded")
 
     async def test_record_sent_only_after_its_try_is_kept(self):
         await self.record_on()
