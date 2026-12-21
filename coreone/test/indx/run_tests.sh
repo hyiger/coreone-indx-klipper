@@ -164,6 +164,9 @@ echo "=== refused pressure advance pattern unit test"
 echo "=== the script of a runout unit test"
 "$PYTHON" "$TEST_DIR/runout_gcode_test.py"
 
+echo "=== M600 in a host's print, and old buttons of its prompts unit test"
+"$PYTHON" "$TEST_DIR/print_change_test.py"
+
 echo "=== delayed g-code unit test"
 "$PYTHON" "$TEST_DIR/delayed_gcode_test.py"
 

@@ -16,7 +16,7 @@ sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
 from extras import (chamber_cooling, heater_bed, indx_auto_retract,
                     indx_gcode, indx_heater_selftest, indx_nozzle_cleaner,
                     indx_pressure_advance, indx_tool_offset,
-                    indx_toolchanger, soft_cancel)
+                    indx_toolchanger, pause_resume, soft_cancel)
 
 def check(cond, what):
     if not cond:
@@ -307,6 +307,98 @@ def test_bed():
     obj._run = lambda script: m.heater.set_temp(60.)
     check_aborted("M190 R60", m, *m.run(
         lambda: obj.cmd_M190(FakeGcmd(R=60))))
+
+# The cleanup after an abort (#239): CANCEL_PRINT for a print of a file,
+# and for one that a host streams line by line as well - print_stats
+# says "standby" for that, the tool changer knows of it - which that of
+# [pause_resume] tells to stop.  Whose the abort is is noted when it is
+# asked for: the wait that it ends, and the motion, tell of the host's
+# print until then.  Without a print: the heaters off, and that is all.
+def test_soft_abort_host():
+    class Status:
+        def __init__(self, **status):
+            self.status = status
+        def get_status(self, eventtime):
+            return dict(self.status)
+    class Gcode:
+        def __init__(self):
+            self.ran, self.said = [], []
+            self.ready_gcode_handlers = {'CANCEL_PRINT': None}
+        def respond_info(self, msg, log=True):
+            self.said.append(msg)
+        def run_script(self, script):
+            self.ran.append(script)
+            if script == "CANCEL_PRINT":
+                self.resume.cmd_CANCEL_PRINT(self)
+    def machine(state="standby", streamed=False, idle="Ready",
+                paused=False, changer=True, command=True):
+        m = Machine()
+        gcode = m.cancel.gcode = Gcode()
+        if not command:
+            gcode.ready_gcode_handlers = {}
+        resume = gcode.resume = object.__new__(pause_resume.PauseResume)
+        resume.gcode, resume.v_sd, resume.pause_count = gcode, None, 0
+        resume.is_paused, resume.sd_paused = paused, False
+        resume.pause_command_sent = paused
+        m.printer.objects.update({
+            'print_stats': Status(state=state),
+            'idle_timeout': Status(state=idle), 'pause_resume': resume})
+        if changer:
+            tc = object.__new__(indx_toolchanger.IndxToolchanger)
+            tc.printer, tc.reactor = m.printer, m.reactor
+            tc.streamed, tc.stream_count = streamed, 0
+            m.printer.objects['indx_toolchanger'] = tc
+        return m, gcode
+    def abort(m, unwind=None):
+        m.cancel._do_abort("webhook")
+        check(m.heater.target == 0., "the heater is not off")
+        if unwind is not None:
+            unwind(m)
+        callbacks, m.reactor.callbacks = m.reactor.callbacks, []
+        for callback in callbacks:
+            callback(m.reactor.now)
+        check(not m.cancel.aborting
+              and not getattr(m.cancel, 'host_print', False),
+              "the abort is not over")
+    def stop(m):
+        # (what a wait that ends, and the motion, leave)
+        m.printer.objects['indx_toolchanger'].streamed = False
+        m.printer.objects['idle_timeout'].status['state'] = "Ready"
+    # A host that streams, and that has paused its print
+    for what, kwargs in (("streams", {'streamed': True, 'idle': "Printing"}),
+                         ("has paused", {'paused': True})):
+        m, gcode = machine(**kwargs)
+        resume = gcode.resume
+        abort(m, stop)
+        check(gcode.ran == ["CANCEL_PRINT"]
+              and gcode.said == ["action:cancel"] and not resume.is_paused,
+              "a host that %s: ran %s, said %s, paused %s"
+              % (what, gcode.ran, gcode.said, resume.is_paused))
+        # (the next abort is one of its own)
+        stop(m)
+        resume.is_paused = False
+        abort(m)
+        check(gcode.ran == ["CANCEL_PRINT", "TURN_OFF_HEATERS"],
+              "an abort after it: %s" % (gcode.ran,))
+    # Without CANCEL_PRINT the host is told directly
+    m, gcode = machine(streamed=True, idle="Printing", command=False)
+    abort(m)
+    check(gcode.ran == ["TURN_OFF_HEATERS"]
+          and gcode.said == ["action:cancel"],
+          "no CANCEL_PRINT: ran %s, said %s" % (gcode.ran, gcode.said))
+    # A print of a file is as it was
+    m, gcode = machine(state="printing", idle="Printing")
+    abort(m)
+    check(gcode.ran == ["CANCEL_PRINT"], "a file: %s" % (gcode.ran,))
+    # No print: a macro of the console (no stream), one right after a
+    # move, and a printer without a tool changer
+    for kwargs in ({}, {'idle': "Printing"},
+                   {'changer': False, 'idle': "Printing", 'paused': True}):
+        m, gcode = machine(**kwargs)
+        abort(m)
+        check(gcode.ran == ["TURN_OFF_HEATERS"] and not gcode.said,
+              "no print, %s: ran %s, said %s"
+              % (kwargs, gcode.ran, gcode.said))
 
 def main():
     for name, func in sorted(globals().items()):

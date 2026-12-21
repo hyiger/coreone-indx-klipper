@@ -224,6 +224,11 @@ the macros of `coreone/macros` move the head to; the defaults are the Core One's
   warning, as on Prusa's firmware by default, and is not stopped. `M862.3 Q` and `M862.2 Q` say
   which printer this is.
 - `printer.indx_model` has `model`, `title`, `name`, `code` and the places above.
+- The places are those of the machine in X and Y, whatever a `G92` or a `SET_GCODE_OFFSET` of a
+  print or of the console calls them: the macros take both away for X and Y while they move
+  there, and give them back afterwards (a pause at `RESUME`). The same goes for the line in front
+  of the docks, Y2, that load, unload and the cold pull go down to from the waste bin before the
+  tool goes to its dock. Z keeps the offset of `SET_GCODE_OFFSET`.
 - The Core One L has the same boards, head and docks, but other numbers and a bed of its own
   kind; nothing of the port has run on one, so the model is refused for now.
 
@@ -347,7 +352,10 @@ fans: fan_generic chamber_fans, fan_generic filtration_fan
   printer that has no such command): a print that waits for a
   temperature keeps g-code to itself for as long as it waits, and the heaters are not left on
   for that. A print that is started while the chamber is critical is stopped again, and a
-  heater that is set while it is critical is turned off again.
+  heater that is set while it is critical is turned off again. That is also a print that a
+  host streams line by line, as OctoPrint does (`print_stats` says `standby` for it, the tool
+  changer knows of it): `CANCEL_PRINT` sends the host `action:cancel` and ends a pause of
+  it - once, and again only for a print that the host starts after that one.
 - **Below 55 °C** the fans are what they were set to again. A chamber that was critical stays
   that until then, however it cools down.
 - **Without a reading for `max_reading_age` seconds** (the board does not answer) the chamber
@@ -394,7 +402,9 @@ fans: fan_generic chamber_fans
 - **So with PLA the fans run at 40 % for all of a print**: its chamber is never at 20 °C.
   That is what a Core One on Prusa's firmware does, and what it sounds like.
 - Without a target the fans are off and left alone (`SET_FAN_SPEED` is yours). A print that
-  ends leaves no target. With a target the fans are this section's: what is set by hand is
+  ends leaves no target - of a file, or one that a host streams line by line, paused or not,
+  also when another print follows it at once. A target that is set without a print is for
+  the next one. With a target the fans are this section's: what is set by hand is
   overwritten within a second.
 - `M141 S<temperature>` sets the target (`S0`: none), at most `max_target` - 55 °C on a
   Core One, 5 below where the protection begins. `M191 S`, `R` or `C` sets it and waits for
@@ -441,8 +451,10 @@ fans: fan_generic filtration_fan
   ten minutes after.
 - `M147` filters for the rest of a print whatever the filament is, `M148` does not filter for
   the rest of it: the fan stops at once, unless the ten minutes after an earlier print still
-  run. (In Prusa's firmware it goes on for ten minutes after an `M148` as well.) Without the
-  section both do nothing.
+  run. (In Prusa's firmware it goes on for ten minutes after an `M148` as well.) Both are for
+  the print that runs or is paused - of a file, or one that a host streams line by line, as
+  OctoPrint does - and end with it; given without a print, they are for the next one.
+  Without the section both do nothing.
 - While it filters, the fan is this section's: what is set by hand is overwritten within a
   second. When it does not, the fan is left alone.
 - The hours that the filter has run are counted and kept with `[save_variables]`: all that
@@ -1635,6 +1647,15 @@ virtual SD card, or one that a host prints by sending its g-code line by line (t
 to stop: `action:paused`); g-code that a user types is none, and a tool without filament can be
 moved about.
 
+`M600` of the macros takes a print the same way (`printer.indx_toolchanger.print_active`: a
+print of the virtual SD card or of a host, running or paused), so the guided change also runs in a
+print that a host sends, after a runout or for a color change of the slicer, and `M600` again
+in its pause shows the prompt again. A printer that prints nothing refuses `M600`
+(`CHANGE_FILAMENT` is the change without a print). The buttons of the prompts carry the pause
+of their change (`_PRINT_CHANGE_LOAD PAUSE=<n>`, `_PRINT_CHANGE_PURGE PAUSE=<n>`,
+`_PRINT_CHANGE_RESUME PAUSE=<n>`): a button of an earlier change, left on a second screen, does
+nothing in a later one. Simulated only.
+
 ### Configuration
 
 ```
@@ -2143,7 +2164,11 @@ the printer configuration has to include the bin.
 - `INDX_CLEAN_TOOLS [TOOLS=<n>,<n>,...] [TEMP=<°C>]` — pick the tools one after the other and
   wipe each nozzle hot (the printing temperature of its filament, or `TEMP`, or
   `default_wipe_temp`), without moving filament. The last one ends up in its dock, and all of
-  them with the heater off. Not while printing. This is what `M1970` does in Prusa's firmware.
+  them with the heater off. Not while a print runs or is paused (of a file, or one that a host
+  streams): nothing would pick the tool of the print again. (The command itself, typed in the
+  terminal of such a host, is no print; g-code that the host streamed until a few seconds
+  before is.) This is what `M1970` does in
+  Prusa's firmware.
 
 A sequence that works on the brush first goes into the bin if the nozzle is outside
 (`enter_cleaner`), `enter_cleaner` from inside takes the short way, and `exit_cleaner` from
@@ -2448,6 +2473,14 @@ a purge is a lot of filament on a short way.
   Prusa's firmware on the extension board as well (`tool_offset_sensor.cfg`). Slice with the profile
   of `coreone/slicer`.
 - `M84 X` (or `Y`) takes the homing of X and Y away. Prusa's firmware keeps its position.
+- **A print is paused with `PAUSE` (Mainsail's button, `M601`) or with `M25`**, and goes on
+  with `RESUME` or `M24`, the one that belongs to it. `M25` only stops the file where it is;
+  a `PAUSE` in such a print, as `M600` makes, belongs to the file, and `M24` is refused until
+  its `RESUME` has brought the head back and goes on with the file. When nothing happens for
+  the idle timeout (10 minutes) in either pause, the bed and the motors stay on and only the
+  nozzle is switched off (`idle_timeout.cfg` of `coreone/macros`): `RESUME`, or `M24` after
+  `M25`, heats it again and waits before the print goes on. Without a paused print the idle
+  timeout turns the heaters and the motors off. (Simulated only.)
 - What a file asks of the chamber (`M141`, `M191`) and of its nozzles (`M862.1`) is done where the
   configuration has the section for it, as that of `coreone/config` does; the filtration (`M147`,
   `M148`) is an optional part of it (`filtration.cfg`). The check of the printer model
@@ -2697,7 +2730,9 @@ The current window carries a note in Prusa's sources that it is yet to be tuned 
 
 - `INDX_HEATER_SELFTEST [NOZZLE=0|1] [BED=0|1] [TOOL=<n>]` — test both, or one. The nozzle that
   is tested is the one in the head, or tool `TOOL`, which is picked for it; with an empty head
-  and no `TOOL`, the first tool with a calibrated dock. Not while printing. The console shows
+  and no `TOOL`, the first tool with a calibrated dock. Not while a print runs or is paused
+  (of a file, or one that a host streams): the test turns the bed off and parks the tool,
+  which the print needs as they were. The console shows
   a line every ten seconds (`Heater self-test: nozzle cooling down (132C), bed heating (45C)`)
   and the result of each heater; a heater that did not pass makes the command an error that
   says why.

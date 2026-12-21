@@ -393,6 +393,10 @@ class BridgeError(Exception):
     pass
 
 
+class HistoryUnreadable(Exception):
+    """An answer of the print history that is not a list of records."""
+
+
 # --- the bridge ---------------------------------------------------------------
 
 def _now():
@@ -895,12 +899,18 @@ class Bridge:
         """A record whose answer was lost may be in Filament DB already: True,
         False only when its print history shows that it is not (all of it
         came, or a print older than this one did, which comes after it), and
-        None when it does not tell."""
+        None when it does not tell.  An answer that is no list of records
+        raises HistoryUnreadable: it rules nothing out."""
         rows = self._get(f"/api/print-history?limit={HISTORY_LIMIT}&filamentId="
                          + urllib.parse.quote(rec["usage"][0]["filamentId"]))
         if isinstance(rows, dict):
-            rows = next((v for v in rows.values() if isinstance(v, list)), [])
-        rows = [r for r in rows or [] if isinstance(r, dict)]
+            lists = [v for v in rows.values() if isinstance(v, list)]
+            rows = lists[0] if len(lists) == 1 else None
+        if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+            # (an answer of another shape tells nothing, also not that the
+            # print is not there: it is asked again later)
+            raise HistoryUnreadable("the print history has an answer of "
+                                    "another shape")
         mark = record_mark(rec["job"], self.rec["printer"])
         if any(str(r.get("notes") or "").startswith(mark) for r in rows):
             return True
@@ -979,10 +989,12 @@ class Bridge:
                     # (only a failed lookup: nothing was written, so it waits)
                     try:
                         there = await asyncio.to_thread(self._already_there, rec)
-                    except NET_ERRORS as e:
+                    except NET_ERRORS + (HistoryUnreadable,) as e:
                         logging.info("print %s waits: Filament DB's print history "
                                      "was not read (%s)", rec["job"], type(e).__name__)
                         break
+                    if not self.rec["on"]:
+                        break   # (the record was switched off meanwhile: it waits)
                 if there is None:
                     # (it may have gone, and sending it again could take its
                     # grams off twice)
@@ -995,7 +1007,7 @@ class Bridge:
                     continue
                 try:
                     if not there:
-                        if self.state != "answering":
+                        if self.state != "answering" or not self.rec["on"]:
                             break   # (switched off meanwhile)
                         rec["attempts"] += 1
                         if not await self._keep_record():
@@ -1009,7 +1021,10 @@ class Bridge:
                         # (and the connection file as it is now, not as this
                         # bridge knew it: filament-db.sh connect does not take
                         # its lock; nothing is waited for from here to the POST)
-                        if self.state != "answering" or not self._same_connection(rec):
+                        # (and the record of prints may have been switched
+                        # off while its try was kept: it waits until it is on)
+                        if (self.state != "answering" or not self.rec["on"]
+                                or not self._same_connection(rec)):
                             break   # (its try is kept: it is looked up next time)
                         await asyncio.to_thread(self._post, "/api/print-history",
                                                 record_body(rec, self.rec["printer"]))

@@ -39,6 +39,10 @@
 #   SET_CHAMBER_TEMPERATURE [TARGET=<temperature>]
 #   CHAMBER_COOLING_STATUS
 #
+# A target that is set in a print - of a file, or one that a host streams
+# line by line (which [indx_toolchanger] knows of) - ends with that print,
+# paused or not; one that is set without a print is for the next one.
+#
 # The temperature that counts is the one that Prusa's firmware shows and
 # regulates (Chamber::current_temperature): the thermistor of the
 # extension board is low in the chamber, and with a bed that is hotter
@@ -143,8 +147,9 @@ class ChamberCooling:
         self.pwm = 0.
         self.running = 0
         self.held = False
-        # The target is one that a print had
-        self.print_target = False
+        # The print that the target is one of: "file", "host" (one that
+        # a host streams) or None (none)
+        self.print_target = None
         self.printer.register_event_handler("klippy:connect",
                                             self._handle_connect)
         self.printer.register_event_handler("klippy:ready",
@@ -190,12 +195,21 @@ class ChamberCooling:
         self.temperature = corrected_temperature(
             temp, bed_temp, self.correction_gain, self.correction_chamber_max)
         return self.temperature
-    def _is_printing(self, eventtime):
+    # What prints, paused or not: a file ("file"), a host that streams it
+    # line by line, as OctoPrint does ("host": print_stats says "standby"
+    # for that, the tool changer knows of it), or nothing (None)
+    def _printing(self, eventtime):
         print_stats = self.printer.lookup_object('print_stats', None)
-        if print_stats is None:
-            return False
-        return print_stats.get_status(eventtime)['state'] in ("printing",
-                                                              "paused")
+        if print_stats is not None and print_stats.get_status(eventtime)[
+                'state'] in ("printing", "paused"):
+            return "file"
+        changer = self.printer.lookup_object('indx_toolchanger', None)
+        # (what the stream had at the tool changer's last look: an M141,
+        # M147 or M148 typed in the terminal of a host, after a G28, is
+        # no print of that host)
+        if changer is not None and changer.print_or_pause(fresh=False):
+            return "host"
+        return None
     def _check(self, eventtime):
         if self.printer.is_shutdown():
             return eventtime + CHECK_INTERVAL
@@ -207,13 +221,16 @@ class ChamberCooling:
         return eventtime + CHECK_INTERVAL
     def _step(self, eventtime):
         temp = self._read(eventtime)
-        # A print that is over leaves no target.  (Whether a print had the
-        # target is noted when it is set as well: a short file may start
-        # and end between two checks.)
+        # A print that is over leaves no target, also when another one
+        # follows it at once.  (Whether a print had the target is noted
+        # when it is set as well: a short file may start and end between
+        # two checks.)
         if self.target is not None:
-            if self._is_printing(eventtime):
-                self.print_target = True
-            elif self.print_target:
+            printing = self._printing(eventtime)
+            if printing is not None and self.print_target is None:
+                self.print_target = printing
+            elif self.print_target is not None and (printing
+                                                    != self.print_target):
                 self._set_target(None)
                 self.gcode.respond_info("The print is over: the chamber has"
                                         " no target any more")
@@ -246,8 +263,9 @@ class ChamberCooling:
     def _set_target(self, target):
         had = self.target
         self.target = target
-        self.print_target = (target is not None and self._is_printing(
-            self.reactor.monotonic()))
+        self.print_target = None
+        if target is not None:
+            self.print_target = self._printing(self.reactor.monotonic())
         if target is None:
             self.output = 0.
             self.running = 0
