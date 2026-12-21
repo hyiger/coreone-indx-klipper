@@ -2863,7 +2863,9 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   still gets `TURN_OFF_HEATERS` alone. (3) `INDX_HEATER_SELFTEST` and `INDX_CLEAN_TOOLS` are
   refused in a print and in a pause of one (of a file, also one that is paused, or of a host)
   before they change anything: the test turned the bed of a paused print off, the cleaning
-  parked its tool cold. (4) `M147`, `M148` (`[chamber_filtration]`) and `M141`
+  parked its tool cold. A host's print is what the tool changer's last look at the stream saw,
+  not the line of the command itself: typed in the terminal of a host after a `G28`, it is no
+  print. (4) `M147`, `M148` (`[chamber_filtration]`) and `M141`
   (`[chamber_cooling]`) given in a print of a host are that print's and end with it; a print of
   a file that follows one of a host at once is another print; given without a print they are
   still for the next one. A pause that the printer does not know of (one of the host alone)

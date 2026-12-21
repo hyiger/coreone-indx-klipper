@@ -2151,7 +2151,9 @@ the printer configuration has to include the bin.
   wipe each nozzle hot (the printing temperature of its filament, or `TEMP`, or
   `default_wipe_temp`), without moving filament. The last one ends up in its dock, and all of
   them with the heater off. Not while a print runs or is paused (of a file, or one that a host
-  streams): nothing would pick the tool of the print again. This is what `M1970` does in
+  streams): nothing would pick the tool of the print again. (The command itself, typed in the
+  terminal of such a host, is no print; g-code that the host streamed until a few seconds
+  before is.) This is what `M1970` does in
   Prusa's firmware.
 
 A sequence that works on the brush first goes into the bin if the nozzle is outside

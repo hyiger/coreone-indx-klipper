@@ -713,8 +713,10 @@ class IndxNozzleCleaner:
     def cmd_INDX_CLEAN_TOOLS(self, gcmd):
         changer = self.changer
         # The tools end up in their docks and cold: not in a print, and
-        # not in a pause of one either (nothing picks the tool again)
-        if changer.print_or_pause():
+        # not in a pause of one either (nothing picks the tool again).
+        # (Not the line of this command itself, which may come from the
+        # terminal of a host.)
+        if changer.print_or_pause(fresh=False):
             raise gcmd.error("Not available while a print is running or"
                              " paused")
         tools = gcmd.get('TOOLS', None)

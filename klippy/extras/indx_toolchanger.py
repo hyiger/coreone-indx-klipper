@@ -532,9 +532,16 @@ class IndxToolchanger:
                 or getattr(gcode_io, 'is_processing_data', False))
     # For other sections, which have to know of a print that a host
     # streams line by line as well: print_stats says "standby" for that.
-    # (They may look more often than this checks the stream.)
-    def print_or_pause(self):
-        return self._print_or_pause(self.streamed or self._new_stream())
+    # (They may look more often than this checks the stream.)  fresh:
+    # g-code that arrived since the last check counts too.  A command
+    # that asks for itself asks without it: it may have come that way
+    # itself, typed in the terminal of such a host, and its own line, or
+    # the G28 before it, is no print.  What the last check saw counts.
+    def print_or_pause(self, fresh=True):
+        streamed = self.streamed
+        if fresh:
+            streamed = streamed or self._new_stream()
+        return self._print_or_pause(streamed)
     def _lost_tool_event(self, eventtime):
         self.streamed = self._check_stream()
         if (self.busy or not self.get_held_tool()[0]

@@ -405,10 +405,14 @@ def test_clean_tools_in_print():
           " refused")
     check(clean(idle="Printing"), "a cleaning right after a move (no"
           " print) is refused")
+    # Typed in the terminal of a host after a G28 that the last check did
+    # not see: its own bytes are no print (the review of #248)
+    check(clean(arrived=100, idle="Printing"), "a cleaning that came from"
+          " the terminal of a host is refused")
     for kwargs in ({'state': "printing", 'idle': "Printing"},
                    {'state': "paused", 'paused': True}, {'paused': True},
                    {'streamed': True, 'idle': "Printing"},
-                   {'arrived': 100, 'idle': "Printing"},
+                   {'arrived': 100, 'idle': "Printing", 'streamed': True},
                    {'state': "paused", 'TOOLS': "0,1"}):
         check(not clean(**kwargs), "a cleaning in a print: %s" % (kwargs,))
 

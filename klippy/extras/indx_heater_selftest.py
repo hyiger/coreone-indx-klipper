@@ -435,11 +435,12 @@ class IndxHeaterSelftest:
             return None
     # A print that runs or is paused: of a file, or one that a host
     # streams line by line, which the tool changer knows of (print_stats
-    # says "standby" for that)
+    # says "standby" for that).  (Not the line of this command itself,
+    # which may come from the terminal of such a host.)
     def _print_or_pause(self):
         changer = self.printer.lookup_object('indx_toolchanger', None)
         if changer is not None:
-            return changer.print_or_pause()
+            return changer.print_or_pause(fresh=False)
         print_stats = self.printer.lookup_object('print_stats', None)
         return (print_stats is not None and print_stats.get_status(
             self.reactor.monotonic())['state'] in ("printing", "paused"))

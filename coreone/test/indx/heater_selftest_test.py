@@ -347,11 +347,14 @@ def test_refused_in_print():
         def get_int(self, name, default=None, **limits):
             return {'NOZZLE': 0}.get(name, default)
     def selftest(state="standby", paused=False, streamed=False,
-                 idle="Ready", changer=True):
+                 idle="Ready", changer=True, arrived=0):
+        gcode_io = GcodeIO()
+        gcode_io.bytes_read = arrived
+        gcode_io.is_processing_data = arrived > 0
         printer = Printer({
             'print_stats': Status(state=state),
             'pause_resume': Status(is_paused=paused),
-            'idle_timeout': Status(state=idle), 'gcode_io': GcodeIO()})
+            'idle_timeout': Status(state=idle), 'gcode_io': gcode_io})
         if changer:
             tc = object.__new__(indx_toolchanger.IndxToolchanger)
             tc.printer, tc.reactor = printer, Reactor()
@@ -374,6 +377,10 @@ def test_refused_in_print():
         raise SystemExit("FAIL the test did nothing")
     check(selftest() and selftest(idle="Printing")
           and selftest(changer=False), "a test with no print is refused")
+    # Typed in the terminal of a host after a G28 that the last check did
+    # not see: its own line is no print (the review of #248)
+    check(selftest(arrived=40, idle="Printing"), "a test that came from"
+          " the terminal of a host is refused")
     for kwargs in ({'state': "printing", 'idle': "Printing"},
                    {'state': "paused", 'paused': True}, {'paused': True},
                    {'streamed': True, 'idle': "Printing"},
