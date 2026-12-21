@@ -1635,6 +1635,15 @@ virtual SD card, or one that a host prints by sending its g-code line by line (t
 to stop: `action:paused`); g-code that a user types is none, and a tool without filament can be
 moved about.
 
+`M600` of the macros takes a print the same way (`printer.indx_toolchanger.print_active`: a
+print of the virtual SD card or of a host, running or paused), so the guided change also runs in a
+print that a host sends, after a runout or for a color change of the slicer, and `M600` again
+in its pause shows the prompt again. A printer that prints nothing refuses `M600`
+(`CHANGE_FILAMENT` is the change without a print). The buttons of the prompts carry the pause
+of their change (`_PRINT_CHANGE_LOAD PAUSE=<n>`, `_PRINT_CHANGE_PURGE PAUSE=<n>`,
+`_PRINT_CHANGE_RESUME PAUSE=<n>`): a button of an earlier change, left on a second screen, does
+nothing in a later one. Simulated only.
+
 ### Configuration
 
 ```
