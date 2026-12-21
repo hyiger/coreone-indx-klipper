@@ -2979,6 +2979,15 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   a pause either ("Save after print"), as the line is looked at when it is pressed.
   `runout_gcode_test.py`; `tool_commands_test.py`: `test_dock_calibrate_in_print`;
   `screen_ui_test.py`: `test_menu_docks`. — 2026-12-21
+- **The waste bin counts a purge that was over before its first look (macros, NO reflash).** The
+  count of `coreone/macros/wastebin.cfg` took what the cleaner's `purge_clean` counter had at its
+  first look after a start of klippy as old, so a purge in the first 15 seconds, or while the
+  first look waited behind a command, was not counted (issue #228). That counter starts at 0
+  with klippy, as the picks do: the count of what was seen starts at 0 as well.
+  `WASTEBIN EMPTIED=1` still takes what the counters have then (#125). New
+  `coreone/test/indx/wastebin_macros_test.py` (the real macros): a purge before the first look,
+  a look with nothing new, a start with nothing done, a bin emptied. — 2026-12-21
+
 - **The runout, the macro files and the commands of a sliced file as the stock configuration has
   them (documentation; issues #199, #202, #205).** `coreone/docs/INDX.md`: a runout runs the
   `runout_gcode: M600` of `machine.cfg` first, the guided change of the macros, and joins no
