@@ -2332,8 +2332,14 @@ nozzle before its mesh and for the retraction at the end of a print.
 - A print that is streamed by a host has no file on the virtual SD card to tell one print from
   the next: what it leaves pulled back is pushed forth after a restart of Klipper, or after
   `SET_INDX_RETRACTED`.
-- The firmware retracts after a load and before an unload; there are no such procedures here
-  yet.
+- The firmware retracts after a load and before an unload. The load and unload of the macros
+  ([`coreone/macros`](../macros/README.md#what-there-is): `LOAD_FILAMENT`, `UNLOAD_FILAMENT`)
+  do so too: a load ends with the purge of the cleaner (`G12 S20`), which pulls the filament
+  back with `M1705 N` once it has purged; an unload first takes what is pulled back into
+  account, makes its own ram and pull, and then marks the distance of that tool as not known
+  (`SET_INDX_RETRACTED UNKNOWN=1`). A printer with `[indx_auto_retract]` but without those
+  macros has no load or unload of its own: it pulls back only where the g-code or a purge of
+  the cleaner asks for it.
 
 ### What to keep in mind
 

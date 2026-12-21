@@ -2970,6 +2970,17 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   before it, and how to take away the cancel hook of `client.cfg` without `cancel.cfg`.
   — 2026-12-21
 
+- **Docs: what the cold pull and a delayed print need, and the retraction of a load and an unload
+  (documentation and a test; issues #233, #234).** `coreone/macros/README.md`: `cold_pull.cfg`
+  needs `filament.cfg` before it (`_MACHINE_BEGIN`, `_MACHINE_END`), `print_delay.cfg` reads
+  `[indx_toolchanger]`, and the calibration asks which bin there is with `wastebin.cfg`; the
+  headers of `cold_pull.cfg` and `print_delay.cfg` say the same. `coreone/docs/INDX.md`: the
+  load and unload of the macros retract as the firmware does (the purge of a load pulls back
+  with `M1705 N`; an unload takes what is pulled back into account, then marks it not known),
+  and a printer with `[indx_auto_retract]` alone has no load or unload of its own. New
+  `coreone/test/indx/macro_deps_test.py`: each macro that a file runs is of a file that the
+  table has before it. — 2026-12-21
+
 - **INDX: a spool join that fails leaves the tool mapping alone, and a cancel sets the purge
   current back (host-side, NO reflash; issues #196, #203).** `do_join` of `indx_tool_mapping.py`
   switched the mapping on, mapped the g-code tool of the old tool to the new one and copied the
