@@ -172,6 +172,8 @@ echo "=== old buttons of the calibration unit test"
 
 echo "=== delayed print beside a host's print unit test"
 "$PYTHON" "$TEST_DIR/print_after_host_test.py"
+echo "=== waste bin count unit test"
+"$PYTHON" "$TEST_DIR/wastebin_macros_test.py"
 
 echo "=== chamber filtration unit test"
 "$PYTHON" "$TEST_DIR/chamber_filtration_test.py"
