@@ -1445,7 +1445,11 @@ class IndxToolchanger:
                 'last_change': dict(self.last_change),
                 'lock_pending': bool(self.finish_lock),
                 'extruded': [round(e, 1) for e in self.extruded],
-                'extruded_id': self.extruded_id}
+                'extruded_id': self.extruded_id,
+                # A print that runs or is paused: of a file, and also of a
+                # host that streams it to the pseudo-terminal, which
+                # print_stats does not see (#201)
+                'print_active': self._print_or_pause()}
 
 def load_config(config):
     return IndxToolchanger(config)

@@ -411,6 +411,8 @@ class FakePrinter:
             c.offsets = [(0., 0., 0.)] * tools
             c.extruded = [0.] * tools
             c.extruded_id = "0000abcd"
+            # (for print_active: a print of a file or of a host)
+            c.printer, c.reactor, c.streamed = self, self.reactor, False
             objects['indx_toolchanger'] = c
         # What printer.indx_nozzles reports: (diameter, high flow, stale)
         # for each tool

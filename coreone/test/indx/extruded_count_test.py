@@ -123,6 +123,14 @@ def main():
     changer.calibrating = False
     changer.counts = {}
     changer.last_change = {}
+    # (for print_active: no print)
+    class NoPrint:
+        def lookup_object(self, name, default=None):
+            return default
+        def monotonic(self):
+            return 0.
+    changer.printer = changer.reactor = NoPrint()
+    changer.streamed = False
     changer.extruded[0] = 1234.5678
     status = changer.get_status(0.)
     check(status['extruded'] == [1234.6, 35., 23.5]
