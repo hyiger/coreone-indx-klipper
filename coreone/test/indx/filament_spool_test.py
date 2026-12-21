@@ -103,6 +103,7 @@ def start(varfile, tools=8):
     f.prev_material = [fm.NONE] * tools
     f.mvs = [None] * tools
     f.spool = [None] * tools
+    f.changes = [0] * tools
     f.sensors = [None] * tools
     for name, func in (('SET_FILAMENT', f.cmd_SET_FILAMENT),
                        ('SET_FILAMENT_SPOOL', f.cmd_SET_FILAMENT_SPOOL),
@@ -122,12 +123,58 @@ def fails(gcode, line):
         return str(e)
     return None
 
+# (without the count of changes, which test_changes looks at)
 def slot(f, tool):
-    return f.get_status(0)['slots'][tool]
+    s = dict(f.get_status(0)['slots'][tool])
+    del s['changes']
+    return s
 
 BLUE = ('SET_FILAMENT TOOL=2 TYPE=PLA VENDOR="Examplevendor" '
         'NAME="Examplevendor PLA Ocean Blue" COLOR=1F5FA8 '
         'FILAMENT_ID=6b26f3c934140a237457e7ad SPOOL_ID=6b26f3c934140a237457e7ae')
+
+# How often the spool of a tool changed, or its filament left the sensor:
+# also in a print, where nothing is forgotten (an M600, #197)
+def test_changes(varfile):
+    f, gcode = start(varfile)
+    changes = lambda t: f.get_status(0)['slots'][t]['changes']
+    gcode.run('SET_FILAMENT TOOL=3 TYPE=PLA SPOOL_ID=spool-a')
+    n = changes(3)
+    gcode.run('SET_FILAMENT_SPOOL TOOL=3 SPOOL_ID=spool-a')
+    check(changes(3) == n, "the same spool once more is no change")
+    gcode.run('SET_FILAMENT_SPOOL TOOL=3')
+    gcode.run('SET_FILAMENT_SPOOL TOOL=3 SPOOL_ID=spool-a')
+    check(changes(3) == n + 2 and slot(f, 3)['spool_id'] == 'spool-a',
+          "a spool forgotten and named again: %d changes" % (changes(3) - n,))
+    # The filament out of the sensor, in a print: counted, not forgotten
+    class Sensor:
+        present = True
+        def get_status(self, eventtime):
+            return {'filament_detected': self.present}
+    class Stats:
+        def get_status(self, eventtime):
+            return {'state': 'printing'}
+    sensor = Sensor()
+    class Reactor:
+        def monotonic(self):
+            return 0.
+    f.clear_on_removal = True
+    f._sensor_objs = [None] * 8
+    f._sensor_objs[3] = sensor
+    f._present = [None] * 8
+    f.printer.objects['print_stats'] = Stats()
+    f.printer.get_reactor = lambda: Reactor()
+    n = changes(3)
+    f._poll(0.)
+    sensor.present = False
+    f._poll(0.)
+    sensor.present = True
+    f._poll(0.)
+    check(changes(3) == n + 1 and slot(f, 3)['material'] == 'PLA'
+          and slot(f, 3)['spool_id'] == 'spool-a',
+          "filament out and in, in a print: %d changes, %s"
+          % (changes(3) - n, slot(f, 3)))
+    print("ok   the changes of a spool are counted")
 
 def main():
     tmp = tempfile.mkdtemp()
@@ -138,7 +185,8 @@ def main():
     st = f.get_status(0)
     check(len(st['slots']) == 8 and st['slots'][0] == {
         'material': fm.NONE, 'vendor': None, 'name': None, 'color': None,
-        'filament_id': None, 'spool_id': None}, "a slot per tool, empty at first")
+        'filament_id': None, 'spool_id': None, 'changes': 0},
+          "a slot per tool, empty at first")
 
     # SET_FILAMENT with the spool, as Dockside sends it
     g = gcode.run(BLUE)
@@ -240,6 +288,7 @@ def main():
     check(slot(f, 2) == {'material': 'PETG', 'vendor': None, 'name': None, 'color': None,
                          'filament_id': None, 'spool_id': None},
           "a material adopted from the G-code has no spool")
+    test_changes(os.path.join(tmp, "changes.cfg"))
     print("PASSED")
 
 if __name__ == '__main__':

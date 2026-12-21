@@ -432,6 +432,7 @@ class FakePrinter:
             f.prev_material = [filaments_module.NONE] * f.tools
             f.mvs = [None] * f.tools
             f.spool = [None] * f.tools
+            f.changes = [0] * f.tools
             for i, name in enumerate(loaded):
                 f.loaded[i] = name or filaments_module.NONE
             objects['filaments'] = f
