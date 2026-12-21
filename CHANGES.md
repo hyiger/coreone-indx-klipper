@@ -1035,6 +1035,21 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   among them and writes them to `clock_trace.txt`. And a session of the tests now names an API
   socket whose path is too long for a Unix socket (107 bytes): klippy ended at once with it, and
   the test only said that it had waited for klippy's API. — 2026-12-11
+- **The numbers of each printer model checked against Prusa's sources (tests only; a few defaults
+  of `klippy/extras` became named constants, same values).** The third step towards a Core One L with
+  INDX. New `coreone/test/indx/prusa_machine_xcheck.py`, run by `run_tests.sh --prusa`: Prusa's
+  headers for the Core One and the Core One L (`Configuration_COREONE*.h` and `_COREONEL*`, the dock
+  defaults, `toolchanger_utils.h`, `clo_config.hpp`, `input_shaper_config.hpp`, `chamber.cpp`,
+  `store_c_api.cpp`, `printer_model_data.hpp`) go through the C preprocessor for one model each, and
+  the values are read from what remains. The Core One's are compared with `machine.cfg` (with what
+  it includes), `printer.cfg` and the defaults of `klippy/extras`: travel, steps per mm (the port's
+  belts are the 1.5GT ones), currents, docks, unlock and safe offsets, the cleaner's origin, the
+  sensor, the chamber, the input shaper, the model's name, code and printer type all agree. Where the
+  port differs it is listed, not failed: the acceleration of X and Y, the microsteps, the first approach
+  of a Z home, the speed and acceleration of Z (12 and 200: Prusa's limits in stealth mode, checked;
+  in normal mode it has 30 and 1000), and the height of Z (270 against 275), whose reason is not
+  written down. The Core One L's numbers are listed for a configuration of it to start from. —
+  2026-12-20
 - **INDX: the firmware of both boards run in an emulated chip, and the faults that this found
   (⚠ still NOT RUN ON HARDWARE; the xBuddy and the extension board must be rebuilt and reflashed for the
   fixes).** New test tooling in `coreone/test/indx/` (`run_tests.sh --emu`; needs `arm-none-eabi-gcc` and
@@ -2489,7 +2504,7 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `homing_speed` of `[stepper_z]` in `coreone/config/machine.cfg` was the 2 mm/s of the
   bring-up: a bed that stood 100 mm below the nozzle took 50 seconds to arrive, and from the
   bottom over two minutes, which looked like a home that had stopped (Prusa's firmware asks
-  for 19 mm/s there, of the 12 mm/s that its Z may go). The first printer's owner said so on 2026-12-19. Measured
+  for 19 mm/s there, of the 30 mm/s that its Z may go in normal mode, 12 in stealth mode). The first printer's owner said so on 2026-12-19. Measured
   there with `PROBE PROBE_SPEED=`: the nozzle meets the sheet with 140 to 170 g over rest at
   1.2 and 2 mm/s, about 355 g at 8 and at 10, and 400 to 600 g at 12, of a limit of 2000 g.
   The second touch, which sets Z, stays at 1.2 mm/s: after three homes from 100, 60 and 10 mm
@@ -2799,6 +2814,19 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   what the sources of the board's firmware say: the two cooling fans of the chamber share a
   pwm signal that the board sets from `fan1` and then from `fan2`, and `fan3` is the
   filtration fan. — 2026-12-13
+- **The machine in two files: what Prusa's printers with INDX share, and the numbers of a Core One
+  (configuration only, NO reflash; nothing changes on a Core One).** The second step towards a Core
+  One L with INDX. New `coreone/config/machine-common.cfg`: the pins of the xBuddy, the extension
+  board, the head, the tools, the chamber, the screen. `machine.cfg`, which every `printer.cfg`
+  includes, is the Core One's now: it includes `machine-common.cfg` and adds to its sections the
+  numbers of a Core One (speed limits, the 0.9 degree motors on X and Y and their currents and stall
+  values, the travel of X, Y and Z, Z's lead, the script of `[homing_override]`, the measure of
+  precise homing, the resonance point, the mesh, the title of the screen, `[indx_model]`) and the bed
+  heater on the xBuddy, which a Core One L does not have. A `printer.cfg` stays as it is. klippy in
+  batch mode with the firmware's data dictionary reads the same sections and options as before
+  and sends the board the same commands; only the order in which it creates the bed heater, and with
+  it the checksum of the board's configuration and when two of its queries start, changed.
+  `printer_config_test.py` knows the new file. — 2026-12-20
 - **INDX: filament in the simulated machine (tests only).** `machine_sim.py` has filament in a
   nozzle: it flows only from a hot one, what comes out is in the waste bin, on the print or
   spilled, a hot nozzle oozes unless the filament is pulled back, a blob stays on the nozzle

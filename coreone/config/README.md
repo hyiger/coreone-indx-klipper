@@ -3,7 +3,8 @@
 | File | What |
 |---|---|
 | `printer.cfg` | The owner's file: copied once, then changed on the printer. `SAVE_CONFIG` writes the calibrations into it |
-| `machine.cfg` | The machine, the same for every Core One with INDX: motors, homing, bed, head, tools, chamber. Included, not copied: it is updated with the code |
+| `machine.cfg` | The machine, the same for every Core One with INDX: the numbers of a Core One (motors, travel, homing, bed), and `machine-common.cfg`, which it includes. Included, not copied: it is updated with the code |
+| `machine-common.cfg` | What Prusa's printers with INDX share: the pins of the xBuddy, the extension board, the head, the tools, the chamber. Included by the file of the printer model, not by `printer.cfg` |
 | `tool_offset_sensor.cfg` | Optional: the tool offset sensor (needs a firmware file, see in it) |
 | `filtration.cfg` | Optional: Prusa's advanced filtration |
 | `gpio_board.cfg` | Optional: Prusa's GPIO board with an LED strip |
@@ -56,7 +57,8 @@ By hand it is `cp ~/klipper/coreone/config/printer.cfg ~/printer_data/config/`, 
 The xBuddy needs the firmware for INDX (see [INDX.md](../docs/INDX.md)). With the pins as they are
 here it has to be an xBuddy with a BOM id of 37 or above.
 
-**What is in `machine.cfg` is what the first printer runs, and it has run on that one only.** Keep a
+**What is in `machine.cfg` and `machine-common.cfg` is what the first printer runs, and it has run on
+that one only.** Keep a
 hand at the reset button for the first home and for the calibrations.
 
 ## Calibrating
