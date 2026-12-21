@@ -513,8 +513,13 @@ class Tests(run_filament_sensor_test.Tests):
             api.gcode_ok("SDCARD_PRINT_FILE FILENAME=other.gcode", 30.)
             wait_for(lambda: self.print_state() == "complete", 30.,
                      "the other print to end")
-            wait_for(lambda: ask in api.output_since(pos), 30.,
-                     "the question for the plate")
+            # (to its end: the buttons come after its first line, and the
+            # output may have the one and not yet the others)
+            def shown():
+                out = api.output_since(pos)
+                return (ask in out
+                        and "action:prompt_show" in out[out.index(ask):])
+            wait_for(shown, 30., "the question for the plate")
             return api.output_since(pos)
         # The buttons say which print they are about, and how many prints
         # had begun when they were shown
