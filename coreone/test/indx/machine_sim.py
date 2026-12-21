@@ -368,6 +368,9 @@ class MachineSim:
         # Test observations
         self.events = []
         self.violations = []
+        # Where the head went: a test that sets this to a list gets a
+        # point (x, y) for each place that the head came to
+        self.path = None
         self.running = False
         self.thread = None
     def _to_steps2(self, mm):
@@ -896,6 +899,9 @@ class MachineSim:
         return y >= y0 and self.dock_nozzles[VENT_TOOL] is None
     def _update(self):
         x, y = self.position()
+        if self.path is not None and (not self.path
+                                      or self.path[-1] != (x, y)):
+            self.path.append((x, y))
         e = self.mem[STEPS_E]
         delta_e = (e - self.last_e) / E_STEPS
         self.last_e = e

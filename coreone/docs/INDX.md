@@ -224,6 +224,11 @@ the macros of `coreone/macros` move the head to; the defaults are the Core One's
   warning, as on Prusa's firmware by default, and is not stopped. `M862.3 Q` and `M862.2 Q` say
   which printer this is.
 - `printer.indx_model` has `model`, `title`, `name`, `code` and the places above.
+- The places are those of the machine in X and Y, whatever a `G92` or a `SET_GCODE_OFFSET` of a
+  print or of the console calls them: the macros take both away for X and Y while they move
+  there, and give them back afterwards (a pause at `RESUME`). The same goes for the line in front
+  of the docks, Y2, that load, unload and the cold pull go down to from the waste bin before the
+  tool goes to its dock. Z keeps the offset of `SET_GCODE_OFFSET`.
 - The Core One L has the same boards, head and docks, but other numbers and a bed of its own
   kind; nothing of the port has run on one, so the model is refused for now.
 
