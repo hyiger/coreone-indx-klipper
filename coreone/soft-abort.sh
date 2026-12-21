@@ -16,19 +16,35 @@
 # emergency_stop uses — so it can flip the flag while a blocking macro still holds the lock.
 # Klippy's UDS protocol is one JSON object per message, terminated by 0x03.
 #
+# The printer configuration needs a [soft_cancel] section (an empty one does):
+# without it klippy has no soft_cancel/abort endpoint and an abort is refused.
+# What it interrupts: the heater waits (M109, M190, M191), TEMPERATURE_WAIT,
+# SOAK_WAIT, the probes (G28 Z, BED_MESH_CALIBRATE), the waits for a
+# temperature of the port's own modules (the nozzle cleaner, the tool offset
+# calibration, the auto retraction, the heater self-test) and
+# LOADCELL_PA_PROBE between two measurements. A plain move or G4 runs to its
+# end first.
+#
 #   ./soft-abort.sh              # abort
-#   ./soft-abort.sh --info       # list endpoints (proves the socket works, changes nothing)
+#   ./soft-abort.sh --info       # is there an abort to send? (changes nothing)
+#
+# Exit status: 0 done (--info: the endpoint is there), 1 no socket or an
+# error from klippy, 2 no reply in time, 3 a reply that is not the one asked
+# for, 4 (--info) klippy runs without the soft_cancel/abort endpoint.
 set -euo pipefail
 
 SOCK="${KLIPPY_UDS:-$HOME/printer_data/comms/klippy.sock}"
-METHOD="soft_cancel/abort"
-[ "${1:-}" = "--info" ] && METHOD="info"
+MODE=abort
+[ "${1:-}" = "--info" ] && MODE=info
 
 [ -S "$SOCK" ] || { echo "no klippy socket at $SOCK (set KLIPPY_UDS=)" >&2; exit 1; }
 
-python3 - "$SOCK" "$METHOD" <<'PY'
+python3 - "$SOCK" "$MODE" <<'PY'
 import json, socket, sys
-sock_path, method = sys.argv[1], sys.argv[2]
+sock_path, mode = sys.argv[1], sys.argv[2]
+ENDPOINT = "soft_cancel/abort"
+# (--info asks for the list of endpoints and never sends an abort)
+method = "list_endpoints" if mode == "info" else ENDPOINT
 s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 s.settimeout(5.0)
 s.connect(sock_path)
@@ -41,7 +57,11 @@ try:
             break
         buf += chunk
 except socket.timeout:
-    print("timed out waiting for a reply (the abort may still have landed)", file=sys.stderr)
+    if mode == "info":
+        print("timed out waiting for the list of endpoints", file=sys.stderr)
+    else:
+        print("timed out waiting for a reply (the abort may still have landed)",
+              file=sys.stderr)
     sys.exit(2)
 for raw in buf.split(b"\x03"):
     if not raw.strip():
@@ -51,7 +71,17 @@ for raw in buf.split(b"\x03"):
         # klippy answers {"id":1,"result":...} or {"id":1,"error":...}
         if "error" in msg:
             print("ERROR:", msg["error"], file=sys.stderr); sys.exit(1)
-        print("ok:", json.dumps(msg.get("result"))[:300])
+        result = msg.get("result")
+        if mode == "info":
+            endpoints = (result or {}).get("endpoints", [])
+            if ENDPOINT not in endpoints:
+                print("klippy answers, but has no %s endpoint: add a"
+                      " [soft_cancel] section to the printer configuration"
+                      " and restart klippy" % (ENDPOINT,), file=sys.stderr)
+                sys.exit(4)
+            print("ok: %s is there (%d endpoints)" % (ENDPOINT, len(endpoints)))
+            sys.exit(0)
+        print("ok:", json.dumps(result)[:300])
         sys.exit(0)
 print("no reply to id=1; raw:", buf[:200], file=sys.stderr)
 sys.exit(3)

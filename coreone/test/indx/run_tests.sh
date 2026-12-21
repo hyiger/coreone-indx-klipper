@@ -137,6 +137,8 @@ echo "=== SWD image check unit test"
 
 echo "=== printer models of the simulated machine unit test"
 "$PYTHON" "$TEST_DIR/machine_sim_model_test.py"
+echo "=== reads of a log that rotates, unit test"
+"$PYTHON" "$TEST_DIR/read_log_test.py"
 
 echo "=== safe start of a home unit test"
 "$PYTHON" "$TEST_DIR/safe_start_test.py"
@@ -153,6 +155,7 @@ echo "=== chamber protection unit test"
 
 echo "=== soft abort of a wait unit test"
 "$PYTHON" "$TEST_DIR/abort_wait_test.py"
+"$PYTHON" "$TEST_DIR/soft_abort_test.py"
 
 echo "=== refused pressure advance pattern unit test"
 "$PYTHON" "$TEST_DIR/pa_refused_test.py"
@@ -180,6 +183,8 @@ echo "=== printer configuration test"
 
 echo "=== mesh of the slicer's start g-code"
 "$PYTHON" "$TEST_DIR/start_mesh_test.py"
+echo "=== slicer profile unit test"
+"$PYTHON" "$TEST_DIR/make_profile_test.py"
 
 echo "=== aux answer unit test"
 "$PYTHON" "$TEST_DIR/aux_answer_test.py"

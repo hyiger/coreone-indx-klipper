@@ -2441,6 +2441,23 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   setup comes back by itself; the buttons by the names they have on the screen (Try again, Skip,
   Stop, Not now); Dockside updated with a release; and its last list without what has been
   tried since. `coreone/macros/README.md` and the README's status say the same. — 2026-12-19
+- **Slicer profile, soft abort check and two flaky simulator tests (tooling, #198, #204, #187,
+  #188).** `coreone/slicer/make_profile.py` converts all of its input before it writes, into a
+  new file next to the output that then takes its place: an input that is not a whole
+  configuration, or a write that fails, leaves an output that was there as it was, and an output
+  that is the input is refused (`make_profile_test.py`, new). `coreone/soft-abort.sh --info`
+  asks klippy for its list of endpoints and says whether `soft_cancel/abort` is one of them; it
+  ends with status 4 and says to add `[soft_cancel]` when it is not, and it never sends an abort
+  (before, it asked `info` and said "ok" on any klippy). The script says what needs it and which
+  waits it ends (`soft_abort_test.py`, new, with a socket that answers as klippy). The tests of
+  the simulated machine read klippy's log by file and position: when it rotated at midnight
+  between two reads, the rest of the old file and then the new one are read, where the read was
+  empty before and the stock sensor test failed at 00:01 (`read_log` of
+  `run_tool_offset_test.py`, `read_log_test.py`, new). `test_colour_change` of
+  `run_macro_filament_test.py` starts the print once more, and says so, when its Z home ended
+  with `Trigger analog error: MONITOR` while the simulated head was kept waiting for 6 ms or more
+  and has no fault - as the probes of the tool offset tests already do; klippy's check of the
+  samples is as it was. — 2026-12-21
 - **Image scripts: an unmount that is busy for a moment is tried again (tooling).** The check
   of a built image passed every point for one pull request on 2026-12-20 and then failed its
   job with `umount: ... target is busy` (exit 32): a program that had just ended in the chroot
