@@ -155,6 +155,9 @@ echo "=== soft abort of a wait unit test"
 echo "=== refused pressure advance pattern unit test"
 "$PYTHON" "$TEST_DIR/pa_refused_test.py"
 
+echo "=== the script of a runout unit test"
+"$PYTHON" "$TEST_DIR/runout_gcode_test.py"
+
 echo "=== delayed g-code unit test"
 "$PYTHON" "$TEST_DIR/delayed_gcode_test.py"
 

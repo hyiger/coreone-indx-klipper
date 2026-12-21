@@ -1311,6 +1311,16 @@ def test_menu_docks(options):
     check(rows[3] == "Dock 2: set" and rows[2] == "Dock 1: not set"
           and rows[9:] == ["Not calibrating", "Save & restart"],
           "the menu after a calibration (%r)" % (rows,))
+    # Not saved in a print or a pause of one (SAVE_CONFIG restarts
+    # klippy): what the line runs is looked at when it is pressed
+    stats = printer.objects['print_stats'].status
+    for state in ("printing", "paused"):
+        stats['state'] = state
+        check(printer.menu_rows()[10] == "Save after print"
+              and printer.menu_click("Save after print") == []
+              and printer.restarts == 0,
+              "a save in a print that is %s" % (state,))
+    stats['state'] = "standby"
     check(printer.menu_click("Save & restart") == ["SAVE_CONFIG"]
           and printer.restarts == 1
           and printer.menu_rows()[10] == "Nothing to save",

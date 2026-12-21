@@ -310,6 +310,48 @@ def test_clean_for_probing_temperatures():
           and temps(160., 150., 150., 170.) == (160., 150.),
           "the temperatures of a cleaning")
 
+# INDX_DOCK_CALIBRATE is refused in a print and in a pause of one, of a
+# file or of a host (#189): it would park the tool and turn the motors off
+def test_dock_calibrate_in_print():
+    class Status:
+        def __init__(self, **status):
+            self.status = status
+        def get_status(self, eventtime):
+            return self.status
+    class Started(Exception):
+        pass
+    def calibrate(state="standby", paused=False, streamed=False,
+                  idle="Ready"):
+        printer = FakePrinter()
+        printer.objects.update({
+            'print_stats': Status(state=state),
+            'pause_resume': Status(is_paused=paused),
+            'idle_timeout': Status(state=idle)})
+        tc = indx_toolchanger.IndxToolchanger.__new__(
+            indx_toolchanger.IndxToolchanger)
+        tc.printer, tc.tool_count = printer, 8
+        tc.reactor = FakeReactor(FakeHeater())
+        tc.streamed = streamed
+        def started():
+            raise Started()
+        tc._check_usable = started
+        try:
+            tc.cmd_INDX_DOCK_CALIBRATE(FakeGcmd(DOCK=2))
+        except CommandError as e:
+            check("print is running or paused" in str(e), "error %s" % (e,))
+            return False
+        except Started:
+            return True
+        raise SystemExit("FAIL the calibration did nothing")
+    check(calibrate(), "a calibration with no print is refused")
+    check(calibrate(idle="Printing"), "a calibration right after a move"
+          " (no print) is refused")
+    for kwargs in ({'state': "printing", 'idle': "Printing"},
+                   {'state': "paused"}, {'paused': True},
+                   {'streamed': True, 'idle': "Printing"}):
+        check(not calibrate(**kwargs),
+              "a calibration in a print: %s" % (kwargs,))
+
 def main():
     for name, func in sorted(globals().items()):
         if name.startswith("test_"):

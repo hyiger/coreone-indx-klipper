@@ -1623,7 +1623,9 @@ moved about.
 #extension: stock_extension     # the section of the board
 #poll_interval: 0.5
 #pause_on_runout: True
-#runout_gcode:                  # instead of the join and the pause; gets `tool`
+#runout_gcode:                  # instead of the join and the pause; gets `tool`.
+#                               # machine.cfg sets M600; an empty one in a later
+#                               # section takes that away (the join, or the pause)
 #polarity: unknown, unknown, unknown, unknown, unknown, unknown, unknown, unknown
 #                               # "normal" or "inverted" for each tool: written by
 #                               # INDX_FILAMENT_SENSOR_CALIBRATE and SAVE_CONFIG
