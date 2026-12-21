@@ -1936,12 +1936,13 @@ copyright notices and per-file license headers are **retained unchanged**; the l
 - **Macros: a pause, a cold pull and the filament macros move by the printer, whatever a G92 or
   the flow and speed sliders say (configuration, no reflash; issues #185, #194, #192).** A G92 of
   X, Y or Z (typed, or in foreign g-code; the slicer's files make none, and a home undoes one) made
-  the park of a pause lift the wrong way (down into the sheet after `G92 Z275`), and the park of a
-  cold pull or of a filament change cross the wall of the waste bin. The new `_MACHINE_BEGIN` /
+  the park of a pause lift the wrong way (down into the sheet after `G92 Z275`), the park of a
+  cold pull or of a filament change cross the wall of the waste bin, and the park after a cancel
+  that closes the vent go out of range. The new `_MACHINE_BEGIN` /
   `_MACHINE_END` of `filament.cfg` keep the state of the g-code (`SAVE_GCODE_STATE`), undo a G92 of
   X, Y and Z (`_MACHINE_PLACES`) and set the flow and the speed to 100 %, and bring all of that
   back afterwards: around the park of the cold pull (`_COLD_PULL_PARK`), the step back of the
-  filament macros (`_FILAMENT_STEP_BACK`), the unload, the feed of a load, the purge and the pack
+  filament macros (`_FILAMENT_STEP_BACK`), the park after a cancel (`_CLOSE_VENT_AFTER_CANCEL`), the unload, the feed of a load, the purge and the pack
   of the cold pull. A pause does the same in `_PAUSE_AT_BIN_FIRST`; its own saved state
   (`PAUSE_BASE`) brings it back at `RESUME`, so the park, the lift, the retraction of 1 mm and
   what `M600` does in the pause are by the machine. `SCREEN_FEED` moves so many mm at 100 % as
