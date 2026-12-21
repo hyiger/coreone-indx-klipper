@@ -946,7 +946,7 @@ class Tests(run_toolchanger_test.Tests):
             # A file that was sliced for the nozzle of before is stopped,
             # one for this nozzle is told that the tool is not measured
             self.gcode_error("M862.1 T2 P0.4 A0 F1",
-                             "was sliced for a nozzle of 0.40 mm for tool 2")
+                             "Tool 2 nozzle mismatch: the file needs 0.40 mm")
             err, out = self.run_script("M862.1 T2 P0.6 A0 F1")
             check(err is None and "Warning: Tool 2: its nozzle was changed"
                   in out, "M862.1 for the new nozzle: %s '%s'" % (err, out))

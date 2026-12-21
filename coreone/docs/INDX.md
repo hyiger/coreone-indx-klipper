@@ -2749,7 +2749,7 @@ printer configuration like those of `menu.cfg`.
 | `Tool temps` → `T0:215` … | The target of each tool (`SET_INDX_TOOL_TEMPERATURE TOOL=<n>`); the tool in the head also shows its temperature. `All tools off`. |
 | `Tool filaments` → `T0: PLA` … | Chooses the filament of a tool from the list of `[filaments]` (`SET_FILAMENT TOOL=<n>`); `---` clears it. Only with a `[filaments]` section. |
 | `Nozzle in head` → `It is T0` …, `Head is empty`, `Park in dock 0` | `INDX_SET_TOOL`, and `INDX_PARK_NOZZLE` with the dock that is dialed in — for a nozzle that is not known, see [Tool changing](#tool-changing) |
-| `Dock calibration` → `Dock 0: set` … | Starts the calibration of a dock. The line then reads `Accept dock 0`; push the head into the dock and click it. `Give up dock 0` ends it without a result, `Save & restart` (`SAVE_CONFIG`) keeps the positions. |
+| `Dock calibration` → `Calibrate dock 0` … | Starts the calibration of a dock; a dock that has a position reads `Recalibrate dock 0`. The line then reads `Accept dock 0`; push the head into the dock and click it. `Cancel calibration` ends it without a result, `Save & restart` (`SAVE_CONFIG`) keeps the positions. |
 
 "Ex0" in the *Temperature* and *Filament* lists of `menu.cfg` becomes the nozzle that is in the
 head, whichever tool that is.
