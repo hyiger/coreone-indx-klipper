@@ -209,7 +209,10 @@ class ChamberFiltration:
             if status['state'] in ("printing", "paused"):
                 return "file", status
         changer = self.printer.lookup_object('indx_toolchanger', None)
-        if changer is not None and changer.print_or_pause():
+        # (what the stream had at the tool changer's last look: an M141,
+        # M147 or M148 typed in the terminal of a host, after a G28, is
+        # no print of that host)
+        if changer is not None and changer.print_or_pause(fresh=False):
             return "host", status
         return None, status
     # The print that runs or is paused, as a number: another one for

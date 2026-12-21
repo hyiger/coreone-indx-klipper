@@ -64,10 +64,13 @@ class FakePrintStats:
 # What the tool changer knows of a print that a host streams line by
 # line (print_stats says "standby" for it): running or paused
 class FakeChanger:
+    # host: a print of a host that the last look at the stream saw.
+    # typed: g-code that came since, as a line typed in the terminal of
+    # a host is, which only a fresh look sees
     def __init__(self):
-        self.host = False
-    def print_or_pause(self):
-        return self.host
+        self.host = self.typed = False
+    def print_or_pause(self, fresh=True):
+        return self.host or (fresh and self.typed)
 
 class FakeSaveVariables:
     def __init__(self):
@@ -529,6 +532,20 @@ def test_host():
     m.run(2)
     check(m.cooling.target is None, "... after it: %s"
           % (m.cooling.target,))
+    # Typed in the terminal of a host, with no print: M141, M147 and M148
+    # are for the next print, their own line is no print of the host
+    # (the review of #248)
+    m = Machine(cooling=True)
+    m.chamber.temp = 30.
+    m.changer.typed = True
+    m.command('M141', S=20)
+    m.command('M148')
+    m.run(1)
+    m.changer.typed = False
+    m.run(5)
+    check(m.cooling.target == 20. and m.rule.override is False,
+          "typed in a terminal: %s, %s" % (m.cooling.target,
+                                           m.rule.override))
 
 def test_filter():
     hour = 3600.
