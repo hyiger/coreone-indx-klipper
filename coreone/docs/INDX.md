@@ -1465,6 +1465,12 @@ gcode:
 - **Z homes where there is a bed**: X10 Y10 is the `Z_SAFE_HOMING` point of Prusa's firmware
   for a Core One with INDX. In front of the bed are the docks, to its right the tool offset
   sensor and the waste bin.
+- **The moves of the script are in machine X and Y.** While it runs, `G92` and the X and Y of
+  `SET_GCODE_OFFSET` do not apply (`homing_override.py`, `gcode_move.py`), so X10 Y10 is the
+  machine's X10 Y10 even after `SET_GCODE_OFFSET Y=-30`, which would otherwise put it in the
+  docks. The Z of `SET_GCODE_OFFSET` still applies to the moves of Z. Afterwards the offset is
+  back as it was, and a `G92` is back on the axes that were not homed. `SCREEN_HOME` then moves
+  to the middle of the bed in machine X and Y as well.
 
 ### The mesh
 

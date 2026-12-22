@@ -81,9 +81,11 @@ class HomingOverride:
         context['rawparams'] = gcmd.get_raw_command_parameters()
         self.made_up.clear()
         self.homed.clear()
-        # The script moves by the machine, whatever an old G92 has called
-        # its places (an axis that is homed loses that name, as it does
-        # without an override; the others have it back after the script)
+        # The script moves by the machine, whatever an old G92 or the X
+        # and Y of a SET_GCODE_OFFSET have called its places (an axis
+        # that is homed loses the G92 name, as it does without an
+        # override; the others have it back after the script, and all
+        # have the offset back)
         gcode_move = self.printer.lookup_object('gcode_move')
         names = gcode_move.suspend_names()
         asked = [i for i, a in enumerate('XYZ')

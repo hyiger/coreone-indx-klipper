@@ -14,7 +14,8 @@ from run_sim_test import Session, check, wait_for
 import run_toolchanger_test
 
 MIDDLE = (125., 105.)
-NAMES = ("_SCREEN_CHECK", "SCREEN_HOME", "_SCREEN_ASIDE", "_SCREEN_HOME_XY",
+NAMES = ("_SCREEN_CHECK", "SCREEN_HOME", "_SCREEN_ASIDE", "_SCREEN_ASIDE_RUN",
+         "_SCREEN_HOME_XY",
          "SCREEN_PICK", "SCREEN_PARK", "SCREEN_MOVE", "_SCREEN_MOVE_BY",
          "SCREEN_FEED", "_SCREEN_FEED_RUN", "INDX_RELEASE_NOZZLE",
          "_RELEASE_NOZZLE_ASK", "_RELEASE_NOZZLE_RUN")
@@ -85,6 +86,22 @@ class Tests(cancel.Tests):
         self.check_head_at(MIDDLE, "after SCREEN_HOME", 0.3)
         self.seen()
         self.check_clean()
+        # With Z homed and an offset of X and Y: the middle of the bed of
+        # the machine, and not the wall of the waste bin (#271, #284), and
+        # the offset is kept
+        offset = (129., -5., 0.2)
+        for axes in (" AXES=XY", ""):
+            what = "SCREEN_HOME%s after an offset" % (axes,)
+            self.ok("G1 X120 Y100 F6000\nSET_GCODE_OFFSET X=%.1f Y=%.1f"
+                    " Z=%.1f" % offset)
+            self.ok("SCREEN_HOME" + axes)
+            self.check_head_at(MIDDLE, what, 0.3)
+            move = self.session.api.query("gcode_move")
+            check(run_toolchanger_test.near(move['homing_origin'][:3],
+                                            offset, 0.001)
+                  and abs(self.z() - 50.) < 0.01, "%s: %s" % (what, move))
+            self.ok("SET_GCODE_OFFSET X=0 Y=0 Z=0")
+            self.check_clean()
     def test_move(self):
         self.ok("SCREEN_MOVE X=10")
         self.check_head_at((135., 105.), "X=10", 0.3)

@@ -3175,6 +3175,17 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   a pause either ("Save after print"), as the line is looked at when it is pressed.
   `runout_gcode_test.py`; `tool_commands_test.py`: `test_dock_calibrate_in_print`;
   `screen_ui_test.py`: `test_menu_docks`. — 2026-12-21
+- **Homing and `SCREEN_HOME` move in machine X and Y after a `SET_GCODE_OFFSET` (host-side, NO
+  reflash).** The homing override dropped a `G92` while its script ran but kept the X and Y of
+  `SET_GCODE_OFFSET`, so the move to the probing point X10 Y10 went to X10 Y-20 (into the docks)
+  after `SET_GCODE_OFFSET Y=-30`, and to X258 Y100 (the wall of the waste bin) after `X=248 Y=90`
+  (issue #271). `suspend_names` of `gcode_move.py` now also sets the X and Y offset aside for the
+  script, and `restore_names` gives it back; the Z offset applies to the moves of Z as before.
+  The move of `SCREEN_HOME` to the middle of the bed after the home was in the caller's
+  coordinates as well: `X=129 Y=-5` sent it to X254 Y100 (issue #284). `_SCREEN_ASIDE` now uses
+  `_MACHINE_BEGIN` / `_MACHINE_END` (`_SCREEN_ASIDE_RUN`), with the Z50 clearance as before.
+  `homing_override_test.py`: `test_names` (offsets of X and Y, also a home of Z alone after a
+  pickup), `test_screen_home`; `run_macro_screen_test.py`: `test_home`. — 2026-12-22
 - **The waste bin counts a purge that was over before its first look (macros, NO reflash).** The
   count of `coreone/macros/wastebin.cfg` took what the cleaner's `purge_clean` counter had at its
   first look after a start of klippy as old, so a purge in the first 15 seconds, or while the
