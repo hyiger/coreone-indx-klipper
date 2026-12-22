@@ -483,6 +483,39 @@ def test_join_nozzles():
           and "mismatch" not in said(test),
           "a join with a mapping: %s, '%s'" % (test.state(), said(test)))
 
+# A tool whose nozzle was changed since its offsets were measured does not
+# take over without a word either: stale_offsets holds for a join as it
+# does for the file's M862.1 (#263)
+def test_join_stale_offsets():
+    joined = (True, [1, None, 2, 3, 4, 5, 6, 7], [0., 205.] + [0.] * 6)
+    why = ("Tool 1: its nozzle was changed since its offsets were"
+           " measured.")
+    for options, declined, text in (
+            ({'stale_offsets': 'error'}, True,
+             why + " It can't take over for tool 0. Measure them"),
+            ({}, False, "Warning: " + why + " It takes over for tool 0"
+             " anyway."),
+            ({'stale_offsets': 'off'}, False, "")):
+        test = join_with_nozzles(options)
+        # (a new nozzle of the same size: its offsets are of the old one)
+        test.run("SET_NOZZLE", TOOL=1, DIAMETER=0.4)
+        check(test.run("M862.1", T=0, P=0.4) == "", "the start of the file")
+        if declined:
+            check_declined(test, "a join to a stale tool, %s" % (options,),
+                           text)
+            continue
+        check(test.join() is True and test.state() == joined,
+              "a join to a stale tool, %s: %s" % (options, test.state()))
+        check((text in said(test)) if text else
+              "offsets were measured" not in said(test),
+              "%s said '%s'" % (options, said(test)))
+    # A file that asked nothing of its tool (no M862.1): nothing is held
+    # against the tool that takes over
+    test = join_with_nozzles({'stale_offsets': 'error'})
+    test.run("SET_NOZZLE", TOOL=1, DIAMETER=0.4)
+    check(test.join() is True and test.state() == joined,
+          "a stale tool for a file that asked nothing: %s" % (test.state(),))
+
 if __name__ == "__main__":
     test_mapper()
     print("ok   tool mapping")
@@ -496,3 +529,5 @@ if __name__ == "__main__":
     print("ok   a spool join, and one that fails after the exchange")
     test_join_nozzles()
     print("ok   a spool join holds the new tool against the file's nozzles")
+    test_join_stale_offsets()
+    print("ok   a spool join holds the new tool against stale offsets")

@@ -3136,6 +3136,16 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   (with the fakes of `nozzles_test.py`: a 0.25 mm nozzle for a 0.40 mm file, high flow and
   hardened, `warn` and `off`, a compatible spare, a file that asked nothing or was replaced, an
   incompatible second link of a chain, a mapping that was there before). — 2026-12-21
+- **INDX: a spool join also holds the new tool against offsets of another nozzle (host-side,
+  NO reflash; ⚠ SIMULATED ONLY; issue #263).** The check of #231 held the tool that takes over
+  against the diameter, high flow and hardened nozzle that the file asked for, but not against
+  the other half of `M862.1`: offsets that were measured with another nozzle than the tool has
+  now. A runout joined to such a tool without a word, and the print went on with offsets of
+  the old nozzle. `check_join` in `klippy/extras/indx_nozzles.py` now applies `stale_offsets`
+  as well (`error`: declined before anything moves or heats, and says why; `warn`: goes on and
+  says so; `off`: nothing), for a file that ran `M862.1` for that tool.
+  `tool_mapping_test.py`: `test_join_stale_offsets`. — 2026-12-21
+
 - **INDX: an empty `runout_gcode` is none, and no dock calibration in a print (host-side, NO
   reflash; issues #209, #189).** `machine.cfg` sets `runout_gcode: M600`; a later section with an
   empty `runout_gcode:`, the way to take that away without editing the file, made a script that

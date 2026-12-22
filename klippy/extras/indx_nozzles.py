@@ -357,27 +357,39 @@ class IndxNozzles:
         return needs
     # For a spool join (indx_tool_mapping.py): may this tool take over
     # the tool of the file that old_tool printed for?  What M862.1 asked
-    # of that tool holds for it as well, with the same check.  False:
-    # it may not, nothing has been done yet.
+    # of that tool holds for it as well, with the same checks: its
+    # nozzle (check) and offsets measured with that nozzle
+    # (stale_offsets, #263).  False: it may not, nothing has been done
+    # yet.
     def check_join(self, gcode_tool, old_tool, tool):
         required = self.required.get(gcode_tool)
-        if (required is None or self.check == 'off'
-            or not 0 <= tool < len(self.nozzles)):
+        if required is None or not 0 <= tool < len(self.nozzles):
             return True
         nozzle = self.nozzles[tool]
+        found = []
         needs = self._needs(nozzle, required)
-        if not needs:
-            return True
-        msg = ("Tool %d nozzle mismatch: the file needs %s; installed is %s."
-               % (tool, ", ".join(needs), nozzle.describe()))
-        if self.check == 'error':
-            self.gcode.respond_info(
-                "%s It can't take over for tool %d. If the nozzle was"
-                " changed, set it with SET_NOZZLE." % (msg, old_tool))
-            return False
-        self.gcode.respond_info("Warning: %s It takes over for tool %d"
-                                " anyway." % (msg, old_tool))
-        return True
+        if needs and self.check != 'off':
+            found.append((self.check,
+                          "Tool %d nozzle mismatch: the file needs %s;"
+                          " installed is %s." % (tool, ", ".join(needs),
+                                                 nozzle.describe()),
+                          " If the nozzle was changed, set it with"
+                          " SET_NOZZLE."))
+        if self.is_stale(tool) and self.stale_check != 'off':
+            found.append((self.stale_check,
+                          "Tool %d: %s." % (tool, self._why_stale(tool)),
+                          " Measure them (INDX_TOOL_OFFSET_CALIBRATE"
+                          " STALE=1) and SAVE_CONFIG."))
+        declined = False
+        for action, msg, hint in found:
+            if action == 'error':
+                declined = True
+                self.gcode.respond_info("%s It can't take over for tool"
+                                        " %d.%s" % (msg, old_tool, hint))
+            else:
+                self.gcode.respond_info("Warning: %s It takes over for"
+                                        " tool %d anyway." % (msg, old_tool))
+        return not declined
     def _report(self, gcmd, action, msg):
         if action == 'error':
             raise gcmd.error(msg)
