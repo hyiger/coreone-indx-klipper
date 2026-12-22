@@ -756,7 +756,12 @@ a load, an unload, a change, a purge (`LOAD_FILAMENT`, `UNLOAD_FILAMENT`,
 `CHANGE_FILAMENT`, `PURGE_FILAMENT`, `LOAD_ALL`, `UNLOAD_ALL`, `CHANGE_ALL`) and a cold pull do not
 begin then, and a question of theirs that is still on a screen is
 refused - nothing homes, changes the tool, heats or cools, saves or restarts, and the same button
-works once the print is over. An abort leaves the heaters of the print alone. The cleanup a second
+works once the print is over. A refused button also leaves the change as it was: the prompt stays
+open, the change still waits, the tools of a `CHANGE_ALL` all stay queued, and a refused
+`LOAD_ALL` queues nothing. An abort leaves the heaters of the print alone. Each button of a load
+carries the number of that load (`_LOAD_FILAMENT_RUN LOAD=<n>`): a button of an earlier load that
+another screen still shows is refused and changes nothing, so it cannot feed or heat the tool of a
+later load. The same command typed without `LOAD` answers the current load. The cleanup a second
 after a cancel (`cancel.cfg`: the bed down, the vent closed, the head parked) moves nothing when
 another print runs or is paused by then, or a load, a filament change, a cold pull, a calibration
 or a self-test waits for an answer: the console says so, and that the vent stays open (`M870 C`

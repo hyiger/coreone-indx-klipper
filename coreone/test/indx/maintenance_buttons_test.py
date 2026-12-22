@@ -145,15 +145,170 @@ def test_load_abort():
         check("SET_INDX_TOOL_TEMPERATURE TOOL=1 TARGET=0" in printer.ran,
               "Abort without a print: %s" % (printer.ran,))
 
+# A printer whose tools can be unloaded too
+def unload_printer():
+    printer = make()
+    printer.status['indx_auto_retract'] = runner.Status(
+        retracted=[1.] * 8, auto=[False] * 8)
+    printer.status['indx_model'].update(pause_park=[125., 190.])
+    return printer
+
+# The buttons of the last prompt: {label: command}
+def buttons(printer):
+    found = {}
+    for line in printer.ran:
+        m = re.search(r'prompt_footer_button ([^|]+)\|([^|]+)\|', line)
+        if m:
+            found[m.group(1)] = m.group(2)
+    return found
+
+# What a button may not change when it is refused
+def state(printer):
+    return [dict(printer.status["gcode_macro " + name]) for name in (
+        "LOAD_FILAMENT", "CHANGE_FILAMENT", "_FILAMENT_QUEUE")] + [
+        printer.status['indx_toolchanger'].tool,
+        dict(printer.status['indx_nozzle_cleaner'])]
+
+# A button that is refused before anything is done: not even its prompt
+# is closed
+def untouched(printer, command, what, want):
+    before = state(printer)
+    printer.ran = []
+    try:
+        printer.run(command)
+    except runner.Refused as e:
+        check(want in str(e) and not printer.ran
+              and state(printer) == before,
+              "%s: %s, %s" % (what, e, printer.ran))
+        return
+    check(False, "%s was taken: %s" % (what, printer.ran))
+
+# The buttons of an earlier load that a second screen still shows, for
+# another tool or for the same one: nothing is done, and the prompt of
+# the current load stays (#279).  Typed without LOAD they answer the
+# current load.
+def test_stale_load_buttons():
+    old = "an earlier load"
+    # Another tool
+    printer = make()
+    printer.run("LOAD_FILAMENT TOOL=1")
+    first = buttons(printer)
+    check(first["Continue"].startswith("_LOAD_FILAMENT_RUN LOAD=")
+          and first["Abort"].startswith("_LOAD_FILAMENT_ABORT LOAD="),
+          "the buttons of a load: %s" % (first,))
+    printer.run("_LOAD_FILAMENT_ABORT")
+    printer.run("LOAD_FILAMENT TOOL=2")
+    second = buttons(printer)
+    check(second["Continue"] != first["Continue"], "the same buttons: %s"
+          % (second,))
+    for label in ("Continue", "Abort"):
+        untouched(printer, first[label], "%s of T1 at the load of T2"
+                  % (label,), old)
+    printer.ran = []
+    printer.run(second["Continue"])
+    check("G12 S20" in printer.ran
+          and printer.status['indx_toolchanger'].tool == 2,
+          "Continue of T2: %s" % (printer.ran,))
+    for label in ("Continue", "Abort"):
+        untouched(printer, first[label], "%s of T1 at the question of T2"
+                  % (label,), old)
+    # The same tool, loaded twice: the question of the first load
+    printer = make()
+    printer.run("LOAD_FILAMENT TOOL=1")
+    first = buttons(printer)
+    printer.run(first["Continue"])
+    asked = buttons(printer)
+    check(asked["Yes"].startswith("_LOAD_FILAMENT_DONE LOAD=")
+          and asked["Feed again"].startswith("_LOAD_FILAMENT_AGAIN LOAD="),
+          "the buttons of the question: %s" % (asked,))
+    printer.run("_LOAD_FILAMENT_ABORT")
+    printer.run("LOAD_FILAMENT TOOL=1")
+    second = buttons(printer)
+    for command in list(first.values()) + list(asked.values()):
+        untouched(printer, command, "%s at the next load of T1"
+                  % (command,), old)
+    printer.run(second["Continue"])
+    again = buttons(printer)
+    for command in list(first.values()) + list(asked.values()):
+        untouched(printer, command, "%s at the next question of T1"
+                  % (command,), old)
+    printer.ran = []
+    printer.run(again["Yes"])
+    check("G12 S91" in printer.ran
+          and not printer.status["gcode_macro LOAD_FILAMENT"].active,
+          "Yes of the next load: %s" % (printer.ran,))
+    # A load of a row has a number of its own
+    printer = make()
+    printer.run("LOAD_ALL TOOLS=1,2")
+    first = buttons(printer)
+    printer.run(first["Continue"])
+    printer.run(buttons(printer)["Yes"])
+    check(printer.status['indx_toolchanger'].tool == 2,
+          "the next load of the row: %s" % (printer.ran,))
+    for command in first.values():
+        untouched(printer, command, "%s of T1 in the row" % (command,), old)
+
+# A filament change that is refused in the print of a host keeps its
+# prompt, its step and its row; the same button works once the print is
+# over (#280)
+def test_refused_change_keeps_its_step():
+    t1, t2 = "TOOL=1 FILAMENT=PLA", "TOOL=2 FILAMENT=PLA"
+    for print_state in ("printing", "paused"):
+        what = "a host's print is %s" % (print_state,)
+        # One tool
+        printer = unload_printer()
+        printer.run("CHANGE_FILAMENT TOOL=1")
+        host(printer, print_state)
+        untouched(printer, "_CHANGE_FILAMENT_LOAD", "a change, " + what,
+                  "print")
+        check(printer.status["gcode_macro CHANGE_FILAMENT"].waiting,
+              "the change waits no more")
+        runner.idle(printer)
+        printer.run("_CHANGE_FILAMENT_LOAD")
+        check("INDX_PICK_TOOL TOOL=1 S=1" in printer.ran
+              and printer.status["gcode_macro LOAD_FILAMENT"].waiting,
+              "Continue of a change after it: %s" % (printer.ran,))
+        # Several tools
+        printer = unload_printer()
+        printer.run("CHANGE_ALL TOOLS=1,2")
+        host(printer, print_state)
+        untouched(printer, "_CHANGE_ALL_LOAD", "a change of tools, " + what,
+                  "print")
+        q = printer.status["gcode_macro _FILAMENT_QUEUE"]
+        check(q.waiting and q.loads == [t1, t2], "the row: %s" % (q,))
+        runner.idle(printer)
+        printer.run("_CHANGE_ALL_LOAD")
+        check("INDX_PICK_TOOL TOOL=1 S=1" in printer.ran
+              and not q.waiting and q.loads == [t2]
+              and printer.status["gcode_macro LOAD_FILAMENT"].waiting,
+              "Continue of a change of tools after it: %s, %s"
+              % (q, printer.ran))
+        # A row of loads: none is queued
+        printer = make()
+        host(printer, print_state)
+        untouched(printer, "LOAD_ALL TOOLS=1,2", "LOAD_ALL, " + what,
+                  "print")
+        q = printer.status["gcode_macro _FILAMENT_QUEUE"]
+        check(not q.waiting and q.loads == [], "the row: %s" % (q,))
+        runner.idle(printer)
+        printer.run("LOAD_ALL TOOLS=1,2")
+        check("INDX_PICK_TOOL TOOL=1 S=1" in printer.ran
+              and q.loads == [t2], "LOAD_ALL after it: %s, %s"
+              % (q, printer.ran))
+    # The next load of a row that is refused stays in the row
+    printer = make()
+    printer.status["gcode_macro _FILAMENT_QUEUE"]['loads'] = [t1, t2]
+    printer.status["gcode_macro COLD_PULL"].update(step="flush", tool=0)
+    try:
+        printer.run("_FILAMENT_QUEUE_NEXT")
+    except runner.Refused:
+        pass
+    q = printer.status["gcode_macro _FILAMENT_QUEUE"]
+    check(q.loads == [t1, t2], "a refused load left the row: %s" % (q,))
+
 # The other filament commands: not in the print of a host either, before
 # they pick, heat or move anything (#256); idle, they run
 def test_other_filament_commands():
-    def unload_printer():
-        printer = make()
-        printer.status['indx_auto_retract'] = runner.Status(
-            retracted=[1.] * 8, auto=[False] * 8)
-        printer.status['indx_model'].update(pause_park=[125., 190.])
-        return printer
     for command in ("UNLOAD_FILAMENT TOOL=0", "CHANGE_FILAMENT TOOL=0",
                     "PURGE_FILAMENT TOOL=0", "UNLOAD_ALL TOOLS=0",
                     "CHANGE_ALL TOOLS=0"):

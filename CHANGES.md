@@ -3248,6 +3248,23 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   before it, and how to take away the cancel hook of `client.cfg` without `cancel.cfg`.
   — 2026-12-21
 
+- **Load buttons of an earlier load do nothing, and a refused change keeps its step (macros, NO
+  reflash).** A Continue or Abort of a `LOAD_FILAMENT` prompt that a second screen still showed
+  acted on a later load, also of another tool: it fed and heated that tool without its own
+  prompt being answered (issue #279). `LOAD_FILAMENT` now numbers each load, also each load of a
+  `LOAD_ALL` or `CHANGE_ALL` row, and every button of its prompts carries that number
+  (`_LOAD_FILAMENT_RUN LOAD=<n>`, and so Abort, Yes and Feed again). A button of another load is
+  refused before anything is done: no prompt closes, nothing heats or moves. The commands typed
+  without `LOAD` answer the current load, as before. `_CHANGE_FILAMENT_LOAD` and
+  `_CHANGE_ALL_LOAD` in the print of a host closed their prompt and let go of the change before
+  the load refused, and `LOAD_ALL` looked only at `print_stats`, so it left the rest of its row
+  queued, which held back a delayed print (issue #280). All three now look at the print first, as
+  the other filament commands do, and a load of a row leaves the row only once it has begun: the
+  same button works when the print is over. `coreone/docs/INDX.md` says so.
+  `coreone/test/indx/maintenance_buttons_test.py`: the buttons of an earlier load of another tool
+  and of the same tool, at each step, and of a row; each change refused in a host's print and
+  retried at idle, with the whole row checked. — 2026-12-22
+
 - **Docs: what the cold pull and a delayed print need, and the retraction of a load and an unload
   (documentation and a test; issues #233, #234).** `coreone/macros/README.md`: `cold_pull.cfg`
   needs `filament.cfg` before it (`_MACHINE_BEGIN`, `_MACHINE_END`), `print_delay.cfg` reads
