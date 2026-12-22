@@ -704,7 +704,9 @@ end with an error when the heater is turned off while they heat the nozzle.
 `printer.indx_toolchanger.print_active` is true while such a print runs or is paused, of a file or
 of a host (`print_stats` stays at `standby` for a host's print, also in its pause). The macros of
 `coreone/macros` take it for a print: the calibration, the self-test, the setup and its restart,
-a load and a cold pull do not begin then, and a question of theirs that is still on a screen is
+a load, an unload, a change, a purge (`LOAD_FILAMENT`, `UNLOAD_FILAMENT`,
+`CHANGE_FILAMENT`, `PURGE_FILAMENT`, `LOAD_ALL`, `UNLOAD_ALL`, `CHANGE_ALL`) and a cold pull do not
+begin then, and a question of theirs that is still on a screen is
 refused - nothing homes, changes the tool, heats or cools, saves or restarts, and the same button
 works once the print is over. An abort leaves the heaters of the print alone. The cleanup a second
 after a cancel (`cancel.cfg`: the bed down, the vent closed, the head parked) moves nothing when

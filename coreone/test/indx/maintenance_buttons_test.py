@@ -139,6 +139,31 @@ def test_load_abort():
         check("SET_INDX_TOOL_TEMPERATURE TOOL=1 TARGET=0" in printer.ran,
               "Abort without a print: %s" % (printer.ran,))
 
+# The other filament commands: not in the print of a host either, before
+# they pick, heat or move anything (#256); idle, they run
+def test_other_filament_commands():
+    def unload_printer():
+        printer = make()
+        printer.status['indx_auto_retract'] = runner.Status(
+            retracted=[1.] * 8, auto=[False] * 8)
+        printer.status['indx_model'].update(pause_park=[125., 190.])
+        return printer
+    for command in ("UNLOAD_FILAMENT TOOL=0", "CHANGE_FILAMENT TOOL=0",
+                    "PURGE_FILAMENT TOOL=0", "UNLOAD_ALL TOOLS=0",
+                    "CHANGE_ALL TOOLS=0"):
+        for state in ("printing", "paused"):
+            printer = unload_printer()
+            host(printer, state)
+            refused(printer, command, "%s, a host's print is %s"
+                    % (command, state))
+            check(printer.status['indx_toolchanger'].tool == 0,
+                  "%s: the tool changed" % (command,))
+        printer = unload_printer()
+        printer.ran = []
+        printer.run(command)
+        check("G12 S90" in printer.ran, "%s without a print: %s"
+              % (command, printer.ran))
+
 def test_cold_pull():
     for state in ("printing", "paused"):
         what = "a host's print is %s" % (state,)
