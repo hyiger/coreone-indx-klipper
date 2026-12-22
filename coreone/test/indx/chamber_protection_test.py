@@ -574,11 +574,47 @@ def test_host_print():
           and "action:cancel" not in gcode.said,
           "without a tool changer: ran %s" % (gcode.ran,))
 
+# HOST_PRINT of a host, as its own scripts send it
+class FakeStateGcmd(FakeGcmd):
+    def __init__(self, gcode, state):
+        FakeGcmd.__init__(self, gcode)
+        self.state = state
+    def get(self, name, default=None):
+        return self.state
+
+# Two prints of a host, one right after the other, in one critical spell
+# (#272): the second is told to stop as well, and each of them once
+def test_host_jobs():
+    printer, guard, tc = host_machine()
+    gcode, idle = printer.objects['gcode'], printer.objects['idle_timeout']
+    sensor = printer.objects['temperature_sensor chamber']
+    def host_print(state):
+        tc.cmd_HOST_PRINT(FakeStateGcmd(gcode, state))
+    def step():
+        sensor.temp = 67.
+        guard._step(0.)
+    host_print('start')
+    idle.status['state'] = "Printing"
+    step()
+    check(gcode.said.count("action:cancel") == 1, "the first print: %s"
+          % (gcode.said,))
+    step()
+    # (the end of one and the start of the next between two checks)
+    host_print('end')
+    host_print('start')
+    for i in range(3):
+        step()
+    check(tc.host_prints == 2 and gcode.said.count("action:cancel") == 2,
+          "the next print of the host, in the same second: %d prints, %s"
+          % (tc.host_prints, gcode.said))
+
 def run_all():
     main()
     print("ok   the fans and the heaters")
     test_host_print()
     print("ok   a print of a host")
+    test_host_jobs()
+    print("ok   two prints of a host in one critical spell")
     print("PASSED")
 
 if __name__ == "__main__":
