@@ -1584,8 +1584,10 @@ only waits for the temperature.
   [`[indx_nozzles]`](#the-nozzle-of-each-tool): what `M862.1` asked of the g-code tool at the
   start of the file is held against the nozzle of the tool that would take over, with the same
   `check` (`error`: the join is declined before anything moves or is heated, and says why;
-  `warn`: it goes on with a warning; `off`: no check). In a chain, each tool is held against
-  what the file asked of the g-code tool it takes over.
+  `warn`: it goes on with a warning; `off`: no check). A tool whose nozzle was changed since its
+  offsets were measured is held to `stale_offsets` the same way, as the file's own `M862.1` for
+  it would be. In a chain, each tool is held against what the file asked of the g-code tool it
+  takes over.
 - `INDX_TOOL_MAPPING KEEP=1` notes the mapping and the joins as they are, `RESTORE=1` puts back
   what was noted, once. For a print that starts later (`PRINT_AFTER` of
   [coreone/macros](../macros/README.md)): it prints with the tools that were chosen for it,
