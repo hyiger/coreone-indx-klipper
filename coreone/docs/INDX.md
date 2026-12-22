@@ -852,6 +852,15 @@ tool again), `targets`, `docks`, `offsets`, `calibrating`, and for a record of h
   start of Klipper. The difference between
   two readings with the same `extruded_id` is what the tools used in between: for a print, also
   with a tool mapping, a spool join, its purges, or a cancel.
+- `print_active` — a print runs or is paused: a file, or a print that a host streams to the
+  pseudo-terminal (see above), which `print_stats` does not see. It is up to date when it is
+  read: a host that began to print since the last five-second check counts, and the read
+  leaves that check as it was. G-code of the API moves the printer but is no print.
+- `host_prints` — how many prints of such a host there were since Klipper started, each counted
+  once, also one that was over before anybody looked. `print_stats.job_count` counts those of
+  files. A print that starts later (`PRINT_AFTER` of [coreone/macros](../macros/README.md))
+  compares the sum of the two with the sum when it was set and when "Is the plate clear?" was
+  shown: after a print of a host it asks again, also for an answer given before that print.
 
 With a `[filaments]` section, the filament of the printer is the one of the tool in the head:
 `printer.filaments.active_tool` follows the tool changer (-1 for an empty head or an unknown
