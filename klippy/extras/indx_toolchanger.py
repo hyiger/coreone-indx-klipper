@@ -502,14 +502,15 @@ class IndxToolchanger:
                     or getattr(gcode_io, 'is_processing_data', False))
         self._note_host_print(streamed)
         return streamed
-    # The same without a change to what the next check finds: what came
-    # since the last check, and what that check saw.  (A print that a
-    # host has just begun is not up to five seconds late for a print
+    # The same without a change to what the next check finds: what that
+    # check saw, and (fresh) what came since or runs now.  (A print that
+    # a host has just begun is not up to five seconds late for a print
     # that is due now.)
-    def _peek_stream(self):
+    def _peek_stream(self, fresh=True):
+        if self.streamed or not fresh:
+            return self.streamed
         gcode_io = self.printer.lookup_object('gcode_io', None)
-        return (self.streamed
-                or getattr(gcode_io, 'bytes_read', 0) != self.stream_count
+        return (getattr(gcode_io, 'bytes_read', 0) != self.stream_count
                 or getattr(gcode_io, 'is_processing_data', False))
     # Whether a host prints now: it streams to the pseudo-terminal while
     # the printer is moving.  Each print of a host is counted once, also
@@ -563,12 +564,6 @@ class IndxToolchanger:
         pause_resume = self.printer.lookup_object('pause_resume', None)
         return (pause_resume is not None
                 and pause_resume.get_status(eventtime)['is_paused'])
-    # Whether g-code of such a host arrived since the last check, or runs
-    # now (without counting it as checked)
-    def _new_stream(self):
-        gcode_io = self.printer.lookup_object('gcode_io', None)
-        return (getattr(gcode_io, 'bytes_read', 0) != self.stream_count
-                or getattr(gcode_io, 'is_processing_data', False))
     # For other sections, which have to know of a print that a host
     # streams line by line as well: print_stats says "standby" for that.
     # (They may look more often than this checks the stream.)  fresh:
@@ -577,10 +572,7 @@ class IndxToolchanger:
     # itself, typed in the terminal of such a host, and its own line, or
     # the G28 before it, is no print.  What the last check saw counts.
     def print_or_pause(self, fresh=True):
-        streamed = self.streamed
-        if fresh:
-            streamed = streamed or self._new_stream()
-        return self._print_or_pause(streamed)
+        return self._print_or_pause(self._peek_stream(fresh))
     def _lost_tool_event(self, eventtime):
         self.streamed = self._check_stream()
         if (self.busy or not self.get_held_tool()[0]
