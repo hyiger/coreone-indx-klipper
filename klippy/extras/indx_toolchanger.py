@@ -77,6 +77,10 @@ class PrintJob:
         # file print_stats had begun at the last look.
         self.key = None
         self.file_count = None
+        # The print of a host whose job ended last: a file that it
+        # handed its print to ended it, and what is left of it after the
+        # file (until its host says that it ended) is no other print
+        self.ended_host = None
         self.changing = self.again = False
     def _set(self, state):
         prev, self.state = self.state, state
@@ -108,6 +112,8 @@ class PrintJob:
         finally:
             self.changing = False
     def _observe(self, key, state, file_count):
+        if key is not None and key == self.ended_host:
+            key, state = None, "none"
         # (prints of a file that began and ended since the last look)
         missed = 0
         if file_count is not None and self.file_count is not None:
@@ -117,6 +123,10 @@ class PrintJob:
         if file_count is not None:
             self.file_count = file_count
         if key != self.key or missed > 0:
+            if self.key is not None and self.key[0] == "host":
+                self.ended_host = self.key
+                if key == self.key:
+                    key, state = None, "none"
             self.key = key
             self._end()
             for i in range(missed):
@@ -764,12 +774,14 @@ class IndxToolchanger:
     def is_printing(self):
         self._update_job()
         return self._is_printing()
-    # A print that runs or is paused: of a file, or of a host.  And a
-    # pause of klippy with neither (bare_pause): PAUSE typed at idle, or
-    # one that is left of a print that a host cancelled.  That holds the
-    # place to go back to, but it is no print (#262).
+    # A print that runs or is paused: of a file, or of a host - also
+    # what is left of a host's print after the file that it handed it
+    # to, which is no job of its own, until its host says that it ended.
+    # And a pause of klippy with neither (bare_pause): PAUSE typed at
+    # idle, or one that is left of a print that a host cancelled.  That
+    # holds the place to go back to, but it is no print (#262).
     def _print_or_pause(self, bare_pause=True):
-        if self.print_job.state != "none":
+        if self.print_job.state != "none" or self.from_host is not None:
             return True
         return bare_pause and self._klippy_paused(self.reactor.monotonic())
     # For other sections, which have to know of a print that a host
@@ -779,13 +791,13 @@ class IndxToolchanger:
     def print_or_pause(self, fresh=True, bare_pause=True):
         self._look(fresh)
         return self._print_or_pause(bare_pause)
-    # What a refusal "while a print is running or paused" adds for a
-    # pause with no print: how to end it
-    def pause_hint(self, fresh=True):
+    # A pause of klippy with no print, and what a refusal "while a print
+    # is running or paused" adds for it: how to end it
+    def pause_without_print(self, fresh=True):
         self._look(fresh)
-        if self._print_or_pause(False) or not self._print_or_pause():
-            return ""
-        return PAUSE_HINT
+        return self._print_or_pause() and not self._print_or_pause(False)
+    def pause_hint(self, fresh=True):
+        return PAUSE_HINT if self.pause_without_print(fresh) else ""
     # Whether a print of a host runs or is paused, for a print of the
     # virtual SD card that is to start or go on: that would be a second
     # job (#273).  None, "running" or "paused".  handoff (M24): a host

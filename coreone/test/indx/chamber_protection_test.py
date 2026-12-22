@@ -110,8 +110,13 @@ class FakeGcode:
 class FakePrintStats:
     def __init__(self):
         self.state = "standby"
+        self.job_count = 0
     def get_status(self, eventtime):
-        return {'state': self.state}
+        return {'state': self.state, 'job_count': self.job_count}
+    # (a print begins, as print_stats.note_start has it)
+    def start(self):
+        self.state = "printing"
+        self.job_count += 1
 
 class FakeSdcard:
     def __init__(self, printer):
@@ -611,6 +616,51 @@ def test_host_jobs():
           "the next print of the host, in the same second: %d prints, %s"
           % (tc.host_prints, gcode.said))
 
+# A host that hands its print to the SD card (OctoPrint's Print from SD)
+# in a critical chamber: that print is told to stop once.  What is left
+# of the host's print after the file, until its HOST_PRINT STATE=end, is
+# no other print; the next print of the host is.
+def test_host_handoff():
+    printer, guard, tc = host_machine()
+    gcode, idle = printer.objects['gcode'], printer.objects['idle_timeout']
+    stats = printer.objects['print_stats']
+    sensor = printer.objects['temperature_sensor chamber']
+    def host_print(state):
+        tc.cmd_HOST_PRINT(FakeStateGcmd(gcode, state))
+    def step(temp=67.):
+        sensor.temp = temp
+        guard._step(0.)
+    def cancels():
+        return gcode.ran.count("CANCEL_PRINT")
+    host_print('start')
+    stats.start()
+    idle.status['state'] = "Printing"
+    step()
+    check(cancels() == 1 and stats.state == "cancelled",
+          "the file of the hand-off: %d, '%s'" % (cancels(), stats.state))
+    # (the host's cancel script comes later)
+    idle.status['state'] = "Ready"
+    for i in range(5):
+        step()
+    check(cancels() == 1 and tc.print_job.number == 2,
+          "after the file of the hand-off: %d, job %d"
+          % (cancels(), tc.print_job.number))
+    host_print('end')
+    step(50.)
+    # ... the same with a file that ended before the chamber was critical
+    host_print('start')
+    stats.start()
+    step(50.)
+    stats.state = "complete"
+    for i in range(3):
+        step()
+    check(cancels() == 1, "after a file that ended: %d" % (cancels(),))
+    host_print('end')
+    # The next print of the host is another print
+    host_print('start')
+    step()
+    check(cancels() == 2, "the next print of the host: %d" % (cancels(),))
+
 def run_all():
     main()
     print("ok   the fans and the heaters")
@@ -618,6 +668,8 @@ def run_all():
     print("ok   a print of a host")
     test_host_jobs()
     print("ok   two prints of a host in one critical spell")
+    test_host_handoff()
+    print("ok   a host's print handed to the SD card")
     print("PASSED")
 
 if __name__ == "__main__":

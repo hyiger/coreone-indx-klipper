@@ -299,7 +299,8 @@ def test_files():
 # A host hands its print to the SD card (OctoPrint's Print from SD: its
 # start script, then M23 and M24): the file is the next job.  What is
 # left of the host's print after the file, until the host says that it
-# ended, is one more.
+# ended, is no other job (still a print for print_active, as before).
+# The next print of the host is.
 def test_handoff():
     m = Machine()
     stats = m.objects['print_stats']
@@ -318,12 +319,46 @@ def test_handoff():
     check(st['job_source'] == "file" and st['host_print'],
           "the status in the hand-off: %s" % (st,))
     stats.state = "complete"
+    m.host_streams(0)
+    for i in range(3):
+        m.poll()
+    st = m.status()
+    expect(m, [(2, "file", "none", "printing")], "the end of the file")
+    check(st['job'] == 2 and st['job_state'] == "none"
+          and st['print_active'] and not st['pause_without_print']
+          and st['host_print'] and st['host_prints'] == 1,
+          "the status after the file: %s" % (st,))
+    check(m.changer.host_job() == "running", "an SD start after the file")
+    m.host_print('pause')
+    m.host_print('resume')
+    m.objects['pause_resume'].is_paused = True
     m.status()
+    m.objects['pause_resume'].is_paused = False
     m.host_print('end')
-    expect(m, [(2, "file", "none", "printing"),
-               (3, "host", "printing", "none"),
-               (3, "host", "none", "printing")],
-           "the file, then the end")
+    expect(m, [], "the rest of the host's print")
+    check(not m.status()['print_active'], "the host's print after its end")
+    # The next print of the host, and a file it hands that one to
+    m.host_print('start')
+    stats.start()
+    m.status()
+    expect(m, [(3, "host", "printing", "none"),
+               (3, "host", "none", "printing"),
+               (4, "file", "printing", "none")], "the next print")
+    # A file that began and ended between two looks, in a hand-off
+    stats.state = "complete"
+    m.host_print('end')
+    m.host_print('start')
+    stats.start()
+    stats.state = "complete"
+    m.status()
+    expect(m, [(4, "file", "none", "printing"),
+               (5, "host", "printing", "none"),
+               (5, "host", "none", "printing"),
+               (6, "file", "printing", "none"),
+               (6, "file", "none", "printing")],
+           "a whole file in a hand-off")
+    m.host_print('end')
+    expect(m, [], "its end")
 
 # Pauses of a host's print: its own (HOST_PRINT), one of klippy (PAUSE,
 # M600), and the idle timeout in its own, which ends nothing
@@ -435,12 +470,10 @@ def test_once():
     expect(m, [(1, "host", "printing", "none"),
                (1, "host", "none", "printing"),
                (2, "file", "printing", "none"),
-               (2, "file", "none", "printing"),
-               (3, "host", "printing", "none"),
-               (3, "host", "none", "printing")],
+               (2, "file", "none", "printing")],
            "with sections that look")
-    check(seen == ["printing", "none", "printing", "none", "printing",
-                   "none"], "what they read: %s" % (seen,))
+    check(seen == ["printing", "none", "printing", "none"],
+          "what they read: %s" % (seen,))
     # A look of such a section that sees a change itself (a host that
     # began to stream): it is sent once the change before it is
     def streams():
@@ -453,9 +486,9 @@ def test_once():
     m.on_event = streams
     stats.state = "complete"
     m.look()
-    expect(m, [(4, "file", "none", "printing"),
-               (5, "host", "printing", "none")], "a change in a change")
-    check(m.look() == (5, "host", "printing"), "the record: %s"
+    expect(m, [(3, "file", "none", "printing"),
+               (4, "host", "printing", "none")], "a change in a change")
+    check(m.look() == (4, "host", "printing"), "the record: %s"
           % (m.look(),))
 
 # A restart of klippy in a host's print: the job of the klippy that

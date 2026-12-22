@@ -3360,7 +3360,9 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   host, its source and its state (`printing`, `paused`, `none`). It sends
   `indx_toolchanger:job` once for each change, as it sees it (at its check, a status read, the
   end of a busy spell, `HOST_PRINT`), and an end before the next start. A file that began and
-  ended between two looks is counted. The status has `job`, `job_source` and `job_state`;
+  ended between two looks is counted. A host that hands its print to the SD card (OctoPrint's
+  Print from SD) ends its job, the file is the next one, and what is left of the host's print
+  after the file is no new job. The status has `job`, `job_source` and `job_state`;
   `print_active`, `pause_without_print`, `pause_hint`, `host_print`, `host_prints` and
   `host_paused` are kept, made from the record. The host's own print is one object instead of
   six flags; the rules that find it are unchanged. Chamber cooling, filtration and protection

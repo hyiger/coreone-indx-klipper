@@ -948,8 +948,9 @@ tool again), `targets`, `docks`, `offsets`, `calibrating`, and for a record of h
   when there is no print. `job_state` is `printing`, `paused` (a pause of `print_stats`, a
   `HOST_PRINT STATE=pause`, or a `PAUSE` of Klipper in a host's print) or `none` (over,
   cancelled, or no print yet; a pause with no print is `none` as well). When a host hands its
-  print to the SD card, the file is the next job, and what is left of the host's print after
-  the file, until its `HOST_PRINT STATE=end`, is one more. Klipper sections get each change
+  print to the SD card, the file is the next job. What is left of the host's print after the
+  file, until its `HOST_PRINT STATE=end`, is no job of its own (`job_state` is `none`), but it
+  is still a print for `print_active` and `host_print`, as before. Klipper sections get each change
   once, as the tool changer sees it, with the event `indx_toolchanger:job` (number, source,
   state, state before). Chamber cooling, filtration and protection tell one print from the
   next by this number.
