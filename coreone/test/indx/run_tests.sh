@@ -138,6 +138,8 @@ echo "=== SWD image check unit test"
 
 echo "=== printer models of the simulated machine unit test"
 "$PYTHON" "$TEST_DIR/machine_sim_model_test.py"
+echo "=== a blob on a nozzle of the simulated machine, unit test"
+"$PYTHON" "$TEST_DIR/machine_sim_blob_test.py"
 echo "=== reads of a log that rotates, unit test"
 "$PYTHON" "$TEST_DIR/read_log_test.py"
 

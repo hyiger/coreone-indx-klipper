@@ -3234,6 +3234,21 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `coreone/test/indx/wastebin_macros_test.py` (the real macros): a purge before the first look,
   a look with nothing new, a start with nothing done, a bin emptied. — 2026-12-21
 
+- **INDX: a soft blob that is pressed onto the bed does not set below the nozzle (tests only).**
+  `run_macro_filament_test.py` stopped now and then in `test_cold_pull_renamed` with the nozzle
+  0.78mm in the bed at the Z probing point (issue #275). The home was not late: the head was never
+  kept waiting for more than 2ms, and a probe that far in would have ended the home with
+  `RAW_RANGE`. Tool 0 had just been unloaded at 215C (`CHANGE_ALL TOOLS=0` of `test_aborts`), and Z
+  homed with it while it cooled, its blob still soft. When the nozzle cooled below the soft
+  temperature of its filament while it was on the bed, `machine_sim.py` had the whole blob set
+  below the tip: 0.75mm more (the largest blob), plus the depth of the probe. A soft blob is now
+  squeezed away by a nozzle that is pressed onto the bed; a blob that sets in the air is still what
+  the bed is probed with. The report of a nozzle in the bed now gives the load cell samples of the
+  approach (the longest time between two by the real clock and by the micro-controller's, how late
+  one was made) and the temperature and blob of the nozzle, and the test checks for violations
+  after its first home and after each offset. New `coreone/test/indx/machine_sim_blob_test.py`.
+  — 2026-12-22
+
 - **The runout, the macro files and the commands of a sliced file as the stock configuration has
   them (documentation; issues #199, #202, #205).** `coreone/docs/INDX.md`: a runout runs the
   `runout_gcode: M600` of `machine.cfg` first, the guided change of the macros, and joins no

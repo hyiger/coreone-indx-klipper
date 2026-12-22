@@ -738,6 +738,8 @@ class Tests(run_print_test.Tests):
     def test_cold_pull_renamed(self):
         api = self.session.api
         api.gcode_ok("G28", 300.)
+        # (what goes wrong is told by the step: #275)
+        self.check_clean()
         # (what is run, the place of the head in its names after the park,
         # and the SET_GCODE_OFFSET of X and Y)
         for shift, names, offset in (
@@ -749,6 +751,7 @@ class Tests(run_print_test.Tests):
             what = "a cold pull after %s" % (shift.replace("\n", ", "),)
             api.gcode_ok("G90\nG1 Z10 F600\nG1 X135 Y140.5 F6000\nM400", 60.)
             api.gcode_ok(shift + "\nM221 S150\nM220 S150")
+            self.check_clean()
             api.gcode_ok("COLD_PULL TOOL=1", 60.)
             api.gcode_ok("_COLD_PULL_PICK", 400.)
             self.check_head_at((125., 105.), what, 0.3)

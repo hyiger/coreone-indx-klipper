@@ -195,6 +195,9 @@ MAX_NOZZLE_DRAG = 1.
 # The load cell: counts per mm that a nozzle is pushed into something
 NOZZLE_STIFFNESS = 300000.
 MAX_NOZZLE_PUSH = 0.6
+# For the report of a nozzle that was pushed too far: the load cell
+# samples of the approach, from this far above what is below (mm)
+APPROACH_HEIGHT = 1.
 # The waste bin (see MODELS).  The nozzle is as wide there as Prusa takes
 # it to be, and the wall gives as it did on the first printer (1.3 kg for
 # a millimetre; the load cell of head_sim.py counts 100 to a gram).
@@ -344,6 +347,12 @@ class MachineSim:
         self.bed_edges = None
         self.drag_from = None
         self.dragged = self.empty_hit = False
+        # The load cell samples since the nozzle came within
+        # APPROACH_HEIGHT of what is below (None: it is not): when the
+        # last one was made and how far the micro-controller's clock was
+        # behind then, the longest time between two of them by the real
+        # clock and by that one, and how late one was made
+        self.approach = None
         # The deepest that a nozzle was in a wall of the waste bin (mm;
         # a test sets it back)
         self.max_wall_push = 0.
@@ -558,9 +567,53 @@ class MachineSim:
         if self.bed_shape is not None:
             floor += self.bed_shape(x, y)
         return floor
+    # A load cell sample is made (head_sim.sample_time: when it was due)
+    def _note_sample(self, nozzle):
+        if nozzle is None or nozzle[2] >= APPROACH_HEIGHT:
+            self.approach = None
+            return
+        now, lag = time.monotonic(), self.clock_lag()
+        due = getattr(self.head_sim, 'sample_time', None)
+        late = 0. if due is None else max(0., now - due)
+        last = self.approach
+        if last is None:
+            self.approach = [now, lag, 0., 0., late]
+            return
+        gap = now - last[0]
+        last[2] = max(last[2], gap)
+        last[3] = max(last[3], gap - (lag - last[1]))
+        last[4] = max(last[4], late)
+        last[0], last[1] = now, lag
+    def _approach_report(self):
+        res = []
+        if self.approach is not None:
+            gap, mcu_gap, late = self.approach[2:]
+            res.append("load cell samples up to %.1fms apart within %.0fmm,"
+                       " %.1fms by the micro-controller's clock, made up to"
+                       " %.1fms late" % (gap * 1e3, APPROACH_HEIGHT,
+                                         mcu_gap * 1e3, late * 1e3))
+        filament = self.filaments.get(self.head_nozzle)
+        if filament is not None:
+            res.append("nozzle %.0fC, a blob of %.2fmm, %s" % (
+                self.head_sim.temp, filament.blob,
+                "soft" if self.head_sim.temp >= filament.soft_temp
+                else "set"))
+        return "".join(["; " + r for r in res])
+    # A nozzle that is pressed onto the bed while what hangs on it is
+    # soft squeezes that away: it does not set below the tip (it did, in
+    # a nozzle that cooled on the bed after a probe, #275)
+    def _squash_blob(self):
+        filament = self.filaments.get(self.head_nozzle)
+        if (filament is None or not filament.blob
+            or self.head_sim.temp < filament.soft_temp):
+            return
+        nozzle = self.nozzle_position()
+        if nozzle is not None and nozzle[2] < 0.:
+            filament.blob = 0.
     # What the load cell of the head sees (for head_sim.force_func)
     def nozzle_force(self):
         nozzle = self.nozzle_position()
+        self._note_sample(nozzle)
         if nozzle is None:
             # An empty head feels nothing - and a bed that comes up to
             # where a nozzle would be does not stop for it
@@ -589,8 +642,9 @@ class MachineSim:
         if nozzle[2] < -MAX_NOZZLE_PUSH and not self.pushed:
             self.pushed = True
             self._violation("the nozzle was pushed %.2fmm into the bed at"
-                            " %.1f, %.1f" % (-nozzle[2], nozzle[0],
-                                             nozzle[1]))
+                            " %.1f, %.1f%s" % (-nozzle[2], nozzle[0],
+                                               nozzle[1],
+                                               self._approach_report()))
         return -nozzle[2] * NOZZLE_STIFFNESS + side
     # How far the nozzle is pushed into a wall of the waste bin (mm; 0
     # if it meets none), and what the load cell sees of that.  Only a
@@ -906,6 +960,7 @@ class MachineSim:
         delta_e = (e - self.last_e) / E_STEPS
         self.last_e = e
         self.e_peak = max(self.e_peak, e / E_STEPS)
+        self._squash_blob()
         self._update_cleaner(delta_e)
         dock = depth = None
         for i, (dock_x, dock_y) in enumerate(self.docks):

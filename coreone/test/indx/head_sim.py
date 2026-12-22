@@ -83,6 +83,7 @@ class HeadSim:
         # it read before that, and when it changed (time.monotonic())
         self._force_counts = self._last_force_counts = 0
         self._force_time = 0.
+        self.sample_time = None
         self.force_func = None      # what presses on the nozzle (counts)
         # ... and what did at a time (time.monotonic()) that is given:
         # for a force that is to be right to the millisecond
@@ -242,12 +243,15 @@ class HeadSim:
             force = self._force_counts
             if sample_us < force_us:
                 force = self._last_force_counts
+            # (when the sample was due, time.monotonic(): it is made
+            # now, for force_func)
+            self.sample_time = (self.start_time
+                                + (sample_us - self.clock_offset_us)
+                                / (1e6 * self.clock_scale))
             if self.force_func is not None:
                 force += self.force_func()
             if self.force_at_func is not None:
-                force += self.force_at_func(
-                    self.start_time + (sample_us - self.clock_offset_us)
-                    / (1e6 * self.clock_scale))
+                force += self.force_at_func(self.sample_time)
             raw = int(force + random.gauss(0., 20.))
             self.loadcell_queue.append((int(sample_us) & 0xffffffff, raw))
 
