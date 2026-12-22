@@ -3352,6 +3352,21 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `test_z_only` in `run_tool_offset_test.py`. — 2026-12-10
 
 ## Printing / SD card
+- **One print-job record for files and hosts (host-side, NO reflash).** Each fix for prints of a
+  host (#222 to #284: #272, #273, #274, #276, #277, #278 among them) added a flag or a counter
+  to `indx_toolchanger.py`, and each section sampled them in its own way, so two prints back to
+  back between two checks, or a change that nobody sampled, were missed. The tool changer now
+  keeps one record of the print job (`PrintJob`): a number for every print of a file or of a
+  host, its source and its state (`printing`, `paused`, `none`). It sends
+  `indx_toolchanger:job` once for each change, as it sees it (at its check, a status read, the
+  end of a busy spell, `HOST_PRINT`), and an end before the next start. A file that began and
+  ended between two looks is counted. The status has `job`, `job_source` and `job_state`;
+  `print_active`, `pause_without_print`, `pause_hint`, `host_print`, `host_prints` and
+  `host_paused` are kept, made from the record. The host's own print is one object instead of
+  six flags; the rules that find it are unchanged. Chamber cooling, filtration and protection
+  and the soft abort key on the job number. Macros still read the old fields.
+  `print_job_test.py` (new) has the edge cases with the exact events. — 2026-12-22
+
 - **No SD print on top of a host's print (host-side, NO reflash).** A print that a host streams to
   the pseudo-terminal (OctoPrint) leaves the SD worker and `print_stats` idle, so
   `SDCARD_PRINT_FILE`, and `M24` of a file selected with `M23`, started a second job during it, also

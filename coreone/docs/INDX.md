@@ -940,6 +940,19 @@ tool again), `targets`, `docks`, `offsets`, `calibrating`, and for a record of h
   files. A print that starts later (`PRINT_AFTER` of [coreone/macros](../macros/README.md))
   compares the sum of the two with the sum when it was set and when "Is the plate clear?" was
   shown: after a print of a host it asks again, also for an answer given before that print.
+- `job`, `job_source`, `job_state` — the print job: one record of the print that runs or is
+  paused, of a file or of a host. `job` is a number that goes up by one for every print of
+  either source and is never used again while Klipper runs (it starts at 0 with Klipper, as
+  `print_stats.job_count` does). A print that began and ended between two looks gets its
+  number too, and two prints back to back are two. `job_source` is `file`, `host`, or `None`
+  when there is no print. `job_state` is `printing`, `paused` (a pause of `print_stats`, a
+  `HOST_PRINT STATE=pause`, or a `PAUSE` of Klipper in a host's print) or `none` (over,
+  cancelled, or no print yet; a pause with no print is `none` as well). When a host hands its
+  print to the SD card, the file is the next job, and what is left of the host's print after
+  the file, until its `HOST_PRINT STATE=end`, is one more. Klipper sections get each change
+  once, as the tool changer sees it, with the event `indx_toolchanger:job` (number, source,
+  state, state before). Chamber cooling, filtration and protection tell one print from the
+  next by this number.
 
 With a `[filaments]` section, the filament of the printer is the one of the tool in the head:
 `printer.filaments.active_tool` follows the tool changer (-1 for an empty head or an unknown
