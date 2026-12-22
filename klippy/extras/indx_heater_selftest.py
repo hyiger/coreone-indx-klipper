@@ -433,6 +433,17 @@ class IndxHeaterSelftest:
             return pheaters.lookup_heater(self.bed_heater_name)
         except self.printer.config_error as e:
             return None
+    # A print that runs or is paused: of a file, or one that a host
+    # streams line by line, which the tool changer knows of (print_stats
+    # says "standby" for that).  (Not the line of this command itself,
+    # which may come from the terminal of such a host.)
+    def _print_or_pause(self):
+        changer = self.printer.lookup_object('indx_toolchanger', None)
+        if changer is not None:
+            return changer.print_or_pause(fresh=False)
+        print_stats = self.printer.lookup_object('print_stats', None)
+        return (print_stats is not None and print_stats.get_status(
+            self.reactor.monotonic())['state'] in ("printing", "paused"))
     def _pause(self, delay):
         self.reactor.pause(self.reactor.monotonic() + delay)
 
@@ -487,10 +498,12 @@ class IndxHeaterSelftest:
     def cmd_INDX_HEATER_SELFTEST(self, gcmd):
         if self.running:
             raise gcmd.error("The heater self-test is running")
-        print_stats = self.printer.lookup_object('print_stats', None)
-        if (print_stats is not None and print_stats.get_status(
-                self.reactor.monotonic())['state'] == "printing"):
-            raise gcmd.error("Not available while printing")
+        # Not in a print, and not in a pause of one either: the test
+        # turns the bed off and parks the tool, which a print that is
+        # resumed needs as they were
+        if self._print_or_pause():
+            raise gcmd.error("Not available while a print is running or"
+                             " paused")
         bed = self._lookup_bed()
         test_nozzle = gcmd.get_int('NOZZLE', 1, minval=0, maxval=1)
         test_bed = gcmd.get_int('BED', int(bed is not None), minval=0,

@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
 # The next print after one that stopped with an error: what the message of
 # [virtual_sdcard] tells the user to do has to work with the CANCEL_PRINT
-# of [pause_resume] (klippy/extras/virtual_sdcard.py, pause_resume.py)
+# of [pause_resume] (klippy/extras/virtual_sdcard.py, pause_resume.py).
+# And a print that M25 paused: a PAUSE in it (M600), and the idle timeout
+# (coreone/macros/idle_timeout.cfg) in it and in one that PAUSE paused.
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import os, sys, tempfile
+import collections, os, re, sys, tempfile
 
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
 sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
 from extras import virtual_sdcard, pause_resume, print_stats
+# (the stand-in for klippy that runs the real macros)
+import calibration_buttons_test as harness
 
 def check(cond, what):
     if not cond:
@@ -456,10 +460,279 @@ def test_job_count(m):
     m.cancel()
     check(count() == 3, "jobs after a failed one: %d" % (count(),))
 
+# The macros of a print (Mainsail's PAUSE and RESUME, client.cfg, M600 of
+# filament.cfg, idle_timeout.cfg) run by the stand-in of
+# calibration_buttons_test.py, against the pause_resume and the virtual
+# sdcard of a Machine.  What is no macro is written down, and changes what
+# the macros read: the heaters, the motors, the waste bin.
+Coord = collections.namedtuple('Coord', ('x', 'y', 'z', 'e'))
+MACRO_FILES = [harness.macros_test.MAINSAIL_CFG] + [
+    os.path.join(harness.macros_test.MACRO_DIR, name)
+    for name in ("client.cfg", "filament.cfg", "idle_timeout.cfg")]
+
+class Macros(harness.Printer):
+    def __init__(self, m):
+        self.m = m
+        harness.Printer.__init__(self, configs=MACRO_FILES, on={
+            "PAUSE_BASE": lambda p: m.pr.cmd_PAUSE(m.gcmd()),
+            "RESUME_BASE": self._resume, "M24.1": self._m24,
+            "M104": self._heat, "M109": self._heat,
+            "TURN_OFF_HEATERS": self._off, "M84": self._motors_off,
+            "G12": self._cleaner})
+        Status = harness.Status
+        self.status.update({
+            'toolhead': Status(homed_axes="xyz", extruder="extruder",
+                               axis_maximum=Coord(250., 220., 270., 0.)),
+            'extruder': Status(target=215., can_extrude=True),
+            'heater_bed': Status(target=60.),
+            'gcode_move': Status(position=Coord(80., 90., 5., 0.),
+                                 homing_origin=Coord(0., 0., 0., 0.),
+                                 gcode_position=Coord(80., 90., 5., 0.),
+                                 absolute_coordinates=True,
+                                 absolute_extrude=False),
+            'indx_toolchanger': Status(tool=0, tool_count=8, state="ready"),
+            'indx_nozzle_cleaner': Status(in_cleaner=False),
+            'filaments': Status(known=True, nozzle=215.),
+            'indx_auto_retract': Status(retracted=[None] * 8,
+                                        auto=[False] * 8),
+            'idle_timeout': Status(state="Ready"),
+            'configfile': Status(settings={
+                'extruder': {'min_extrude_temp': 170.},
+                'pause_resume': {'recover_velocity': 50.},
+                'idle_timeout': {'timeout': 600.},
+                'printer': {'kinematics': "corexy"}})})
+    # (what the macros read of the Machine, as it is at each command)
+    def _command(self, line):
+        Status = harness.Status
+        self.status['pause_resume'] = Status(self.m.pr.get_status(0.))
+        self.status['print_stats'] = Status(
+            state=self.m.stats.state, job_count=self.m.stats.job_count)
+        harness.Printer._command(self, line)
+    def _resume(self, p):
+        velocity = re.search(r'VELOCITY=(\S+)', self.ran[-1]).group(1)
+        self.m.pr.cmd_RESUME(self.m.gcmd(VELOCITY=velocity))
+    def _m24(self, p):
+        self.m.sd.cmd_M24(self.m.gcmd())
+    def _heat(self, p):
+        self.status['extruder']['target'] = float(
+            re.search(r'S(\S+)', self.ran[-1]).group(1))
+    def _off(self, p):
+        self.status['extruder']['target'] = 0.
+        self.status['heater_bed']['target'] = 0.
+    def _motors_off(self, p):
+        self.status['toolhead']['homed_axes'] = ""
+    def _cleaner(self, p):
+        if self.ran[-1] in ("G12 S90", "G12 S91"):
+            self.status['indx_nozzle_cleaner']['in_cleaner'] = (
+                self.ran[-1] == "G12 S90")
+    # Nothing has happened for the timeout
+    def idle(self):
+        self.status['idle_timeout']['state'] = "Idle"
+        del self.ran[:]
+        self.run("[IDLE_TIMEOUT]")
+        self.status['idle_timeout']['state'] = "Ready"
+        return [l for l in self.ran if not l.startswith("RESPOND")]
+
+# A file that pauses itself with M25, as a print that is paused from the
+# console does
+def start_m25(m):
+    m.gcode.on_line = lambda script: (
+        script == "M25" and m.sd.cmd_M25(m.gcmd()))
+    m.start("m25.gcode")
+    m.gcode.on_line = None
+    check(m.stats.state == 'paused' and not m.pr.is_paused
+          and not m.sd.is_active() and m.gcode.ran[-2:] == ["G1 X5", "M25"],
+          "M25 in a print: %s, %s" % (m.stats.state, m.gcode.ran))
+    del m.gcode.ran[:], m.gcode.responses[:]
+
+# The rest of that file ran once, and the print is over
+def ran_rest(m, what, before=()):
+    ran = [r for r in m.gcode.ran if r != "SAVE_GCODE_STATE NAME=PAUSE_STATE"]
+    check(ran == list(before) + ["G1 X80 Y90"] and m.stats.state == 'complete'
+          and not m.pr.is_paused and not m.sd.is_active(),
+          "%s: ran %s, %s" % (what, m.gcode.ran, m.stats.state))
+
+def test_m600_after_m25(m):
+    # (#221) The filament change in a print that M25 paused: its PAUSE is
+    # the print's.  M24 does not start the file in the change, and the end
+    # of the change brings the head back and goes on with it, once.
+    p = Macros(m)
+    start_m25(m)
+    p.run("M600")
+    check(p.status["gcode_macro M600"].step == "unloaded"
+          and m.pr.is_paused and m.pr.sd_paused
+          and "PAUSE_BASE" in p.ran and "action:paused" not in
+          m.gcode.responses, "M600 after M25: %s, %s, %s"
+          % (p.status["gcode_macro M600"].step, m.pr.get_status(0.),
+             m.gcode.responses))
+    for step in ("_PRINT_CHANGE_LOAD", "_PRINT_CHANGE_RESUME"):
+        msg = refused(p.run, "M24")
+        m.reactor.run()
+        check(msg is not None and "RESUME" in msg
+              and "G1 X80 Y90" not in m.gcode.ran
+              and m.stats.state == 'paused', "M24 in the change: %s, %s"
+              % (msg, m.gcode.ran))
+        p.run(step)
+    m.reactor.run()
+    ran_rest(m, "the end of the change", [
+        "RESTORE_GCODE_STATE NAME=PAUSE_STATE MOVE=1 MOVE_SPEED=50.0000"])
+    check(p.ran[-1] == "RESUME_BASE VELOCITY=50.0", "the change ended with"
+          " %s" % (p.ran[-3:],))
+    # Nothing more after that
+    del m.gcode.ran[:]
+    p.run("M24")
+    m.reactor.run()
+    check(not m.gcode.ran and m.stats.state == 'complete', "M24 after the"
+          " print: %s" % (m.gcode.ran,))
+
+def test_pause_after_m25(m):
+    # The same with PAUSE and RESUME of pause_resume, also while the PAUSE
+    # that was asked for has not run yet (a sensor)
+    start_m25(m)
+    m.pr.send_pause_command()
+    check(m.pr.sd_paused and refused(m.sd.cmd_M24, m.gcmd()) is not None,
+          "M24 before the PAUSE")
+    m.pr.cmd_PAUSE(m.gcmd())
+    check(refused(m.sd.cmd_M24, m.gcmd()) is not None, "M24 after the PAUSE")
+    m.reactor.run()
+    check(m.stats.state == 'paused' and "action:paused"
+          not in m.gcode.responses, "PAUSE after M25: %s, %s"
+          % (m.stats.state, m.gcode.responses))
+    m.pr.cmd_RESUME(m.gcmd())
+    m.reactor.run()
+    ran_rest(m, "RESUME", [
+        "RESTORE_GCODE_STATE NAME=PAUSE_STATE MOVE=1 MOVE_SPEED=50.0000"])
+    check("action:resumed" not in m.gcode.responses, "a host was told")
+    # ... and CANCEL_PRINT of such a pause cancels the print
+    start_m25(m)
+    m.pr.cmd_PAUSE(m.gcmd())
+    m.cancel()
+    check(m.stats.state == 'cancelled' and m.sd.current_file is None
+          and not m.pr.is_paused, "CANCEL_PRINT: %s" % (m.stats.state,))
+    m.sd.cmd_M24(m.gcmd())
+    m.reactor.run()
+    check("G1 X80 Y90" not in m.gcode.ran, "M24 after the cancel")
+
+def test_host_pause(m):
+    # A print that a host streams is paused by the host, also while a file
+    # is loaded that is not printed (selected, finished, failed)
+    def host(what):
+        del m.gcode.responses[:], m.gcode.ran[:]
+        m.pr.cmd_PAUSE(m.gcmd())
+        check(m.pr.is_paused and not m.pr.sd_paused
+              and m.gcode.responses == ["action:paused"]
+              and not m.pr.is_sd_paused(),
+              "PAUSE of a host's print %s: %s" % (what, m.gcode.responses))
+        m.pr.cmd_RESUME(m.gcmd())
+        m.reactor.run()
+        check("action:resumed" in m.gcode.responses and not m.pr.is_paused
+              and not [r for r in m.gcode.ran if r.startswith("G1")],
+              "RESUME of a host's print %s: %s, ran %s"
+              % (what, m.gcode.responses, m.gcode.ran))
+    host("without a file")
+    m.sd.cmd_M23(m.gcmd(raw="good.gcode"))
+    host("with a file that is selected")
+    m.start("good.gcode")
+    host("after a print")
+    m.cancel()
+    m.start("bad.gcode")
+    host("after a failed print")
+
+def test_idle_timeout(m):
+    # (#240) A print that is paused, by PAUSE or by M25, keeps the bed and
+    # the motors when nothing happens for long; only the nozzle goes off,
+    # and is heated again before the print goes on
+    p = Macros(m)
+    def kept(what, ran, resume):
+        check(ran == ["SET_GCODE_VARIABLE MACRO=%s VARIABLE=%s" % (
+                  resume, "idle_state VALUE=True" if resume == "RESUME"
+                  else "temp VALUE=215.0")] + ran[1:]
+              and ran[-1] == "M104 S0" and "TURN_OFF_HEATERS" not in ran
+              and "M84" not in ran
+              and p.status['heater_bed'].target == 60.
+              and p.status['toolhead'].homed_axes == "xyz"
+              and p.status['extruder'].target == 0., "the idle timeout %s:"
+              " %s" % (what, ran))
+    # PAUSE (Mainsail's), and RESUME
+    m.gcode.on_line = lambda script: script == "G1 X5" and p.run("PAUSE")
+    m.start("m25.gcode")
+    m.gcode.on_line = None
+    check(m.pr.is_paused and m.stats.state == 'paused', "PAUSE")
+    kept("after PAUSE", p.idle(), "RESUME")
+    del m.gcode.ran[:], p.ran[:]
+    check(refused(p.run, "M24") is not None and "M109" not in str(p.ran),
+          "M24 after PAUSE: %s" % (p.ran,))
+    p.run("RESUME")
+    m.reactor.run()
+    check("M109 S215.0" in p.ran, "RESUME heated %s" % (p.ran,))
+    ran_rest(m, "RESUME after the idle timeout", [
+        "RESTORE_GCODE_STATE NAME=PAUSE_STATE MOVE=1 MOVE_SPEED=50.0000",
+        "M25"])
+    # M25, and M24; also after a second timeout, which finds the nozzle off
+    for count in (1, 2):
+        start_m25(m)
+        kept("after M25", p.idle(), "M24")
+        if count == 2:
+            ran = p.idle()
+            check(ran == ["M104 S0"]
+                  and p.status["gcode_macro M24"].temp == 215.,
+                  "the second timeout: %s, %s"
+                  % (ran, p.status["gcode_macro M24"]))
+        del p.ran[:]
+        p.run("M24")
+        m.reactor.run()
+        heat = [l for l in p.ran if l.startswith(("M10", "M24"))]
+        check(heat == ["M109 S215.0", "M24.1"]
+              and p.status["gcode_macro M24"].temp == 0, "M24 after the idle"
+              " timeout: %s" % (p.ran,))
+        ran_rest(m, "M24 after the idle timeout")
+    # M25 and M24 without a timeout, of another print, and after a PAUSE
+    # (M600) since: nothing is heated
+    start_m25(m)
+    p.idle()
+    m.cancel()
+    start_m25(m)
+    p.status['extruder']['target'] = 215.
+    del p.ran[:]
+    p.run("M24")
+    m.reactor.run()
+    check(p.ran == ["M24.1"], "M24 of another print: %s" % (p.ran,))
+    ran_rest(m, "M24 of another print")
+    start_m25(m)
+    p.idle()
+    m.pr.cmd_PAUSE(m.gcmd())
+    p.run("M109 S215")
+    p.run("RESUME")
+    m.gcode.on_line = lambda script: (
+        script == "G1 X80 Y90" and m.sd.cmd_M25(m.gcmd()))
+    m.reactor.run()
+    m.gcode.on_line = None
+    del p.ran[:]
+    p.run("M24")
+    m.reactor.run()
+    check(p.ran == ["M24.1"] and m.stats.state == 'complete',
+          "M24 after a PAUSE: %s, %s" % (p.ran, m.stats.state))
+    # Without a paused print: the heaters and the motors off
+    for what in ("after the print", "after a cancel", "with nothing"):
+        if what == "after a cancel":
+            start_m25(m)
+            m.cancel()
+        elif what == "with nothing":
+            m.sd.cmd_SDCARD_RESET_FILE(m.gcmd())
+        p.status['extruder']['target'] = 215.
+        p.status['heater_bed']['target'] = 60.
+        p.status['toolhead']['homed_axes'] = "xyz"
+        ran = p.idle()
+        check(ran == ["TURN_OFF_HEATERS", "M84"]
+              and p.status['heater_bed'].target == 0.
+              and p.status['toolhead'].homed_axes == "", "idle %s (%s): %s"
+              % (what, m.stats.state, ran))
+
 def main():
     with tempfile.TemporaryDirectory() as sd_dir:
         for name, text in (("bad.gcode", "G1 X1\nFAIL\nG1 X9\n"),
-                           ("good.gcode", "G1 X2\nG1 X3\n")):
+                           ("good.gcode", "G1 X2\nG1 X3\n"),
+                           ("m25.gcode", "G1 X5\nM25\nG1 X80 Y90\n")):
             with open(os.path.join(sd_dir, name), "w") as f:
                 f.write(text)
         for name, func in sorted(globals().items()):

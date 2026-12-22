@@ -60,6 +60,11 @@ def build_config(cfg):
         extra += "[respond]\n"
     return cfg + extra
 
+# What a button of an M600 prompt sends: the command, and the pause of the
+# change that showed it (#227)
+def button(api, name):
+    return "%s PAUSE=%d" % (name, api.query("gcode_macro M600")['pause'])
+
 class AutoloadSession(Session):
     def read_config(self):
         return build_config(Session.read_config(self))
@@ -667,16 +672,16 @@ class Tests(run_filament_sensor_test.Tests):
         self.check_clean()
         had = self.loaded()[0]
         # Without filament the load is refused
-        err = api.gcode("_PRINT_CHANGE_LOAD", 60.)
+        err = api.gcode(button(api, "_PRINT_CHANGE_LOAD"), 60.)
         check(err is not None and "sees no filament" in err,
               "a load without filament: %s" % (err,))
         self.set_filament(0, True)
         self.wait_sensors(["has_filament"] * 8)
         pos = api.output_pos()
-        api.gcode_ok("_PRINT_CHANGE_LOAD", 500.)
+        api.gcode_ok(button(api, "_PRINT_CHANGE_LOAD"), 500.)
         check(m600()['step'] == "loaded", "after the load: %s" % (m600(),))
         self.check_clean()
-        api.gcode_ok("_PRINT_CHANGE_RESUME", 120.)
+        api.gcode_ok(button(api, "_PRINT_CHANGE_RESUME"), 120.)
         wait_for(lambda: self.print_state() not in ("printing", "paused"),
                  PRINT_TIME + 60., "the print to end")
         out = api.output_since(pos)

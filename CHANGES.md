@@ -2820,6 +2820,25 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   heaters on and no word. And the bed goes down after `CANCEL_PRINT` has ended, by how far it is from the
   nozzle on the machine: after a `G92 Z` that move could fail, and the print went on with cold heaters
   (`cancel.cfg`). Found by a review; `sd_error_cancel_test.py`, `run_macro_cancel_test.py`. — 2026-12-16
+- **Virtual SD: a print that `M25` paused, in a filament change and over the idle timeout
+  (host-side, NO reflash; ⚠ SIMULATED ONLY).** `M25` stops the worker of the virtual SD card
+  directly, and `pause_resume` did not know of it. (1) A `PAUSE` in such a print, as the
+  `M600` of `filament.cfg` runs, was taken for one of a host's print: `M24` then ran the rest
+  of the file while the nozzle was in the waste bin, and the `RESUME` at the end of the
+  change told a host and left the file stopped. Such a `PAUSE` now belongs to the paused file
+  (`pause_resume.py`, `virtual_sdcard.py`): `M24` is refused while it is asked for or
+  active, and `RESUME` brings the head back and goes on with the file, once. `M25` then
+  `M24`, and the pause of a print that a host streams, are as before (issue 221). (2) The
+  idle timeout only looked at `pause_resume.is_paused` and turned the bed and the motors off
+  in such a pause. It now keeps them for every paused print and switches only the nozzle
+  off; after `M25` it notes the nozzle's target, and `M24` (a macro of `idle_timeout.cfg`
+  now, around klippy's, which is `M24.1`) heats the nozzle to it again and waits before the
+  print goes on, in that pause of that print only. A printer without a paused print still
+  turns its heaters and motors off (issue 240). Found by a review; `sd_error_cancel_test.py`
+  (new: `M600` after `M25`, `PAUSE` after `M25`, a host's pause, the idle timeout after
+  `PAUSE`, after `M25` and with no paused print, with the real macros run by the stand-in
+  of `calibration_buttons_test.py`, which now also runs `[idle_timeout]` and gives a
+  macro its own variables). — 2026-12-21
 - **Virtual SD: `CANCEL_PRINT` clears a print that stopped with an error (host-side, no
   reflash).** A finding of a review of the repository. After an SD print stops with a command
   error, loading another file is refused with "Use SDCARD_RESET_FILE (or CANCEL_PRINT)
@@ -2847,6 +2866,33 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `KLIPPER_DIR` is the root of a checkout. Built in a container from a normal checkout and
   from a linked worktree: H503 no-boot and puppy, F427 no-boot and Katapult; no tracked
   file changed; a subdirectory and a directory without git are refused. — 2026-12-12
+- **INDX: a print that a host streams line by line counts for the chamber, the soft abort, the
+  heater self-test and `INDX_CLEAN_TOOLS` (host-side, NO reflash; ⚠ SIMULATED ONLY).** A host
+  that streams its print, as OctoPrint does, leaves `print_stats` at `standby`, and five places
+  looked at `print_stats` alone (#223, #239, #236, #235). The tool changer has a public
+  `print_or_pause()` now (a print of a file or of a host, running or paused; g-code that arrived
+  since its last look at the stream counts at once), and those places ask it where there is a
+  tool changer - without one they are as before. (1) `[chamber_protection]`: a critical chamber
+  cancels such a print too, with `CANCEL_PRINT` (`[pause_resume]` sends `action:cancel` and ends
+  a pause), or with `action:cancel` alone where there is no such command - once, and again only
+  for a print that the host starts after that one; the heaters still go off at once, without
+  waiting for g-code, and a print of a file is cancelled as before. (2) `[soft_cancel]`: whether
+  an abort is one of such a print is noted when it is asked for, before the wait that it ends
+  unwinds; its cleanup is then `CANCEL_PRINT` once, as for a file, and a macro without a print
+  still gets `TURN_OFF_HEATERS` alone. (3) `INDX_HEATER_SELFTEST` and `INDX_CLEAN_TOOLS` are
+  refused in a print and in a pause of one (of a file, also one that is paused, or of a host)
+  before they change anything: the test turned the bed of a paused print off, the cleaning
+  parked its tool cold. A host's print is what the tool changer's last look at the stream saw,
+  not the line of the command itself: typed in the terminal of a host after a `G28`, it is no
+  print (so also for `M141`, `M147` and `M148` below). (4) `M147`, `M148` (`[chamber_filtration]`) and `M141`
+  (`[chamber_cooling]`) given in a print of a host are that print's and end with it; a print of
+  a file that follows one of a host at once is another print; given without a print they are
+  still for the next one. A pause that the printer does not know of (one of the host alone)
+  is not seen. Tests: `chamber_protection_test.py` (`test_host_print`, with the real check of
+  the tool changer and the `CANCEL_PRINT` of `[pause_resume]`), `abort_wait_test.py`
+  (`test_soft_abort_host`), `heater_selftest_test.py` (`test_refused_in_print`),
+  `tool_commands_test.py` (`test_clean_tools_in_print`), `chamber_filtration_test.py`
+  (`test_host`). — 2026-12-21
 - **INDX: the printer model as an option, and the numbers of the Core One that were in the code and
   the macros as options (host-side, NO reflash; nothing changes on a Core One).** The first step
   towards a Core One L with INDX, which has the same boards, head and docks but other numbers. New
@@ -2864,6 +2910,29 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `correction_gain` and `correction_chamber_max` (Prusa's `chamber.cpp`: 6 and 60 on a Core One,
   8 and 65 on the L). The defaults are the numbers that were there. New `indx_model_test.py`.
   — 2026-12-20
+- **Old prompts and the cleanup after a cancel wait for a host's print too (macros, NO
+  reflash; ⚠ SIMULATED ONLY).** A print that a host streams line by line leaves
+  `print_stats` at `standby`, also while it is paused, and the guards of the macros only asked
+  `print_stats`: a question that was still on a screen could home (`_CAL_HOME_FIND`), save
+  and restart (`_CAL_SKIP`, `_SETUP_RESTART`) or pick another tool (`LOAD_FILAMENT`) under
+  such a print (#224). The guard of the calibration (`_CAL_FREE`, which every answer that
+  moves or saves passes, and what `_CAL_STOP` and `_CAL_WATCHED` leave alone in a print), of
+  the self-test and the setup (`_ST_FREE`, `_SETUP_RESTART`, the offer after a start), of a
+  load (`LOAD_FILAMENT`, Continue, Feed again, Yes, and Abort, which leaves the heaters alone)
+  and of a cold pull (`COLD_PULL`, each step, Abort) now also take
+  `printer.indx_toolchanger.print_active` (a print of a file or a host that runs or is paused)
+  for a print; without `[indx_toolchanger]` they are as before. The cleanup a second after a
+  cancel (`cancel.cfg`: the bed down, the vent closed and the head parked) looks at the moment it
+  runs, in the new `_AFTER_CANCEL_CLEANUP`: when another print (also a host's) runs or is
+  paused, or a load, a filament change, a cold pull, a calibration, a dock measured by hand or
+  a self-test waits, nothing moves and the console says why, and that the vent stays open
+  (#238). `calibration_buttons_test.py` presses every button also while a host prints and while
+  it has paused, `test_home_in_a_host_print` and `test_leave_out` press them again after it;
+  `setup_macros_test.py` covers the restart, the setup's buttons and the offer; new
+  `maintenance_buttons_test.py`: a load, its abort and a cold pull in a host's print and after
+  it, and the cleanup after a cancel behind a load (with and without a vent), behind a host's
+  print, a print of a file, a cold pull, a filament change and a calibration, and after an
+  ordinary cancel. — 2026-12-21
 - **INDX stock extension board: its fans and leds can be changed while Klipper runs (host-side,
   no reflash).** `[stock_extension]` wrote the outputs of the board once, at the start, and
   offered nothing that another section could use: a fan of the chamber ran at one speed for a
@@ -2892,6 +2961,25 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   what the sources of the board's firmware say: the two cooling fans of the chamber share a
   pwm signal that the board sets from `fan1` and then from `fan2`, and `fan3` is the
   filtration fan. — 2026-12-13
+- **Macros: the park of a pause and of a cold pull, and the way of load and unload to the docks,
+  are places of the machine also after a SET_GCODE_OFFSET (macros, NO reflash; ⚠ SIMULATED ONLY;
+  issues #226, #232).** `_MACHINE_PLACES` of `filament.cfg` undid a G92 but kept the offset of
+  `SET_GCODE_OFFSET`, and the park of a pause (`_PAUSE_AT_BIN_FIRST` and Mainsail's park at
+  X125 Y190) went to where that offset put it: after `SET_GCODE_OFFSET X=135 Y=-60`, X260 Y130,
+  through the wall of the waste bin. X and Y are now those of the machine whatever a G92 or a
+  `SET_GCODE_OFFSET` made of them (Z keeps the offset of `SET_GCODE_OFFSET`, as before), for
+  everything that uses `_MACHINE_BEGIN` / `_MACHINE_END` (the cold pull's park, the step back of
+  the filament macros, the park after a cancel) and for the pause; `RESUME` goes back to where the
+  print was and gives it its G92, its offset and its mode back. And the way of the nozzle from
+  the waste bin to the line in front of the docks, `G1 Y2` after `G12 S91` in `_FILAMENT_LEAVE`
+  (unload, the end of a load, a purge, a change) and in `_COLD_PULL_DOCK`, was made in the names
+  of the caller: after `G92 Y120` Y2 was the machine's Y-18, past the front of the docks between
+  their lanes. It goes to the machine's Y2 now, with the caller's state kept and brought back.
+  `run_macro_cancel_test.py`: `test_pause_offset`; `run_macro_filament_test.py`:
+  `test_cold_pull_renamed` (also with a `SET_GCODE_OFFSET`, alone and after a G92),
+  `test_filament_renamed` (unload and load after `G92 Y120`, `SET_GCODE_OFFSET Y=-20` and both,
+  the way down the cleaner's lane to Y2 checked on the simulated machine); `machine_sim.py` keeps
+  the path of the head for a test that asks. — 2026-12-21
 - **The machine in two files: what Prusa's printers with INDX share, and the numbers of a Core One
   (configuration only, NO reflash; nothing changes on a Core One).** The second step towards a Core
   One L with INDX. New `coreone/config/machine-common.cfg`: the pins of the xBuddy, the extension
@@ -2905,6 +2993,24 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   and sends the board the same commands; only the order in which it creates the bed heater, and with
   it the checksum of the board's configuration and when two of its queries start, changed.
   `printer_config_test.py` knows the new file. — 2026-12-20
+- **INDX: M600 in a print that a host sends, and old buttons of its prompts (macros, NO reflash;
+  ⚠ SIMULATED ONLY).** `M600` of `filament.cfg` took only `print_stats` for a print, which stays at
+  `standby` while a host sends its g-code line by line: a color change of the slicer failed there,
+  and a runout (`runout_gcode: M600` of the stock configuration) only paused the print, without
+  the guided change; `M600` again in that pause failed too (#225). It takes
+  `printer.indx_toolchanger.print_active` as well now (a print of the virtual SD card or of a
+  host, running or paused), so the change starts and `M600` at the same pause shows its prompt
+  again. A printer that prints nothing still refuses it. The buttons of the prompts (Continue,
+  Purge more, Resume print) carry the pause of their change (`_PRINT_CHANGE_LOAD PAUSE=<n>` …), and
+  `_PRINT_CHANGE_CHECK` refuses one of another change before it moves, heats or feeds anything: a
+  screen that still showed the prompt of an earlier change could resume a later one, of another
+  tool, once that one waited at the same step (#227). The checks of the step, the tool, the axes
+  and the waste bin stay. New `print_change_test.py` (the real runout handler of
+  `indx_filament_sensors.py` with the stock script and a host that sends, `M600` again at the
+  pause, a printer that prints nothing, a print of the virtual SD card, old buttons of an earlier
+  change at the same step of a later one); `run_macro_filament_test.py`,
+  `run_macro_cancel_test.py` and `run_macro_autoload_test.py` press the buttons as the prompts
+  have them. — 2026-12-21
 - **INDX: filament in the simulated machine (tests only).** `machine_sim.py` has filament in a
   nozzle: it flows only from a hot one, what comes out is in the waste bin, on the print or
   spilled, a hot nozzle oozes unless the filament is pulled back, a blob stays on the nozzle
@@ -2912,6 +3018,19 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   with. New `coreone/test/indx/run_filament_test.py` (`run_tests.sh --sim`): purge, wipe, ooze,
   a spill, and Z homed with a dirty nozzle and with one that was cleaned for probing. No change
   to the port came out of it. — 2026-12-10
+
+- **Filament DB: nothing is sent once the record of prints is off, and a print history that can
+  not be read rules nothing out (host-side, NO reflash; issues #229, #230).**
+  `coreone/host/filament_db_bridge.py`: the loop that sends the prints that wait checked
+  `record` at its top only; a `record` switched off while it waited for Moonraker to keep a try,
+  or for the print history, still sent that print. It looks again after each wait and right
+  before the POST: the print waits, its try kept, and goes once when `record` is on again (it is
+  looked up in the print history first). `_already_there` took an answer of the print history
+  that is no list of records (`{}`, `null`, `{"error": ...}`, `[null]`, a dict with two lists)
+  as an empty history and sent a print that Filament DB may have taken already a second time:
+  such an answer is now read as no answer, and the print waits for the next look.
+  `coreone/test/filament_db_bridge_test.py`: `test_record_off_while_its_try_is_kept`,
+  `test_record_off_while_the_history_is_read`, `test_history_of_another_shape`. — 2026-12-21
 
 - **Filament DB: a spool that is changed in a print is not charged for the new one (host-side and
   configuration, no reflash; issue #197).** `M600` (also a runout's) forgets the spool of the tool
@@ -2960,6 +3079,20 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   for the board, where the head waited at most 5.6ms for its turn, as it does for its own
   status). See "Filament sensors" in `coreone/docs/INDX.md`. — 2026-12-10
 
+- **INDX: a spool join holds the new tool against the nozzles of the file (host-side, NO
+  reflash; ⚠ SIMULATED ONLY; issue #231).** `M862.1` checked the nozzles at the start of a file
+  only, and a join (`do_join` of `indx_tool_mapping.py`) could then map a g-code tool to a tool
+  with another diameter, a plain nozzle for a high flow file or a soft one for an abrasive
+  filament, and print on with it. `indx_nozzles.py` now remembers what `M862.1 T<n>` asked of
+  each g-code tool until the next file is loaded (`virtual_sdcard:reset_file`), and `do_join`
+  holds the tool that would take over against it (`check_join`) before anything moves or a
+  heater target changes, with the configured `check`: `error` declines the join and says why
+  (the runout goes to `no_join_gcode`, or `INDX_SPOOL_JOIN` is an error and the runout pauses),
+  `warn` goes on with a warning, `off` checks nothing. Each link of a chain is held against what
+  the file asked of the g-code tool it takes over. `tool_mapping_test.py`: `test_join_nozzles`
+  (with the fakes of `nozzles_test.py`: a 0.25 mm nozzle for a 0.40 mm file, high flow and
+  hardened, `warn` and `off`, a compatible spare, a file that asked nothing or was replaced, an
+  incompatible second link of a chain, a mapping that was there before). — 2026-12-21
 - **INDX: an empty `runout_gcode` is none, and no dock calibration in a print (host-side, NO
   reflash; issues #209, #189).** `machine.cfg` sets `runout_gcode: M600`; a later section with an
   empty `runout_gcode:`, the way to take that away without editing the file, made a script that

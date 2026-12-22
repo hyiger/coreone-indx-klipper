@@ -24,6 +24,7 @@ sys.path.insert(0, TEST_DIR)
 import run_filament_test, run_print_test, run_toolchanger_test
 from run_tool_offset_test import LATE_GAP
 from run_sim_test import Session, check, wait_for
+from run_toolchanger_test import near
 from run_filament_test import MELT_TEMP, SOFT_TEMP
 from run_print_test import PRINT_FILE, PRINT_TOOLS, BOX_SIZE, PRINT_CENTER
 
@@ -72,6 +73,11 @@ def build_config(cfg):
           and "[gcode_macro _CLIENT_VARIABLE]" in extra,
           "a macro is missing")
     return cfg + "\n" + extra
+
+# What a button of an M600 prompt sends: the command, and the pause of the
+# change that showed it (#227)
+def button(api, name):
+    return "%s PAUSE=%d" % (name, api.query("gcode_macro M600")['pause'])
 
 class M600Session(Session):
     def read_config(self):
@@ -315,7 +321,8 @@ class Tests(run_print_test.Tests):
               "after M600: print '%s', %s" % (self.print_state(), m))
         self.check_clean()
         out = api.output_since(pos)
-        check("action:prompt_show" in out and "_PRINT_CHANGE_LOAD" in out
+        check("action:prompt_show" in out
+              and "|_PRINT_CHANGE_LOAD PAUSE=%d|" % (m['pause'],) in out
               and "!!" not in out and "Unknown command" not in out, "the prompt of the unload:\n%s"
               % (out[-1500:],))
         filament = machine.get_filament(tool)
@@ -365,7 +372,7 @@ class Tests(run_print_test.Tests):
         api.gcode_ok("SET_FILAMENT_SPOOL TOOL=%d SPOOL_ID=old-spool" % (tool,))
         material = api.query("filaments")['slots'][tool]['material']
         changes = api.query("filaments")['slots'][tool]['changes']
-        api.gcode_ok("_PRINT_CHANGE_LOAD", 400.)
+        api.gcode_ok(button(api, "_PRINT_CHANGE_LOAD"), 400.)
         m = self.m600()
         filament = machine.get_filament(tool)
         now = api.query("filaments")['slots'][tool]
@@ -380,14 +387,14 @@ class Tests(run_print_test.Tests):
         loaded_bin = machine.bin_fill
         check(abs(loaded_bin - bin_after_unload - 25.) < 0.5,
               "the load purged %.1fmm" % (loaded_bin - bin_after_unload,))
-        api.gcode_ok("_PRINT_CHANGE_PURGE", 120.)
+        api.gcode_ok(button(api, "_PRINT_CHANGE_PURGE"), 120.)
         check(self.m600()['step'] == "loaded"
               and abs(machine.bin_fill - loaded_bin - 25.) < 0.5,
               "a purge more: %s, %.1fmm"
               % (self.m600(), machine.bin_fill - loaded_bin))
         self.check_clean()
         back = m['back']
-        api.gcode_ok("_PRINT_CHANGE_RESUME", 120.)
+        api.gcode_ok(button(api, "_PRINT_CHANGE_RESUME"), 120.)
         check(self.m600()['step'] == "", "after the resume: %s"
               % (self.m600(),))
         wait_for(lambda: self.print_state() != "paused", 30.,
@@ -529,18 +536,19 @@ class Tests(run_print_test.Tests):
         # back
         api.gcode_ok("G12 S91\nG1 X125 Y105 F6000\nM400", 60.)
         self.push_filament(tool)
-        self.gcode_error("_PRINT_CHANGE_LOAD", "not in the waste bin")
+        self.gcode_error(button(api, "_PRINT_CHANGE_LOAD"),
+                         "not in the waste bin")
         api.gcode_ok("M600", 400.)
         self.check_head_at(place, "M600 after the nozzle was taken out", 0.1)
         self.check_clean()
         # (what follows is looked at from here: those errors were wanted)
         pos = api.output_pos()
         self.push_filament(tool)
-        api.gcode_ok("_PRINT_CHANGE_LOAD", 400.)
+        api.gcode_ok(button(api, "_PRINT_CHANGE_LOAD"), 400.)
         check(self.m600()['step'] == "loaded", "after the load: %s"
               % (self.m600(),))
         self.check_clean()
-        api.gcode_ok("_PRINT_CHANGE_RESUME", 120.)
+        api.gcode_ok(button(api, "_PRINT_CHANGE_RESUME"), 120.)
         wait_for(lambda: self.print_state() not in ("printing", "paused"),
                  1200., "the print to end")
         out = api.output_since(pos)
@@ -723,29 +731,107 @@ class Tests(run_print_test.Tests):
     # The cold pull goes to the middle of the bed by the machine after a
     # G92 that calls the place of the head X0 Y105 (a straight way to
     # "X125 Y105" from there would cross the wall of the waste bin, #194),
-    # and leaves the G92 and the flow as they were
+    # after a SET_GCODE_OFFSET that does the same, and after both (#226),
+    # and leaves the names and the flow as they were
     def test_cold_pull_renamed(self):
         api = self.session.api
         api.gcode_ok("G28", 300.)
-        api.gcode_ok("G90\nG1 Z10 F600\nG1 X135 Y140.5 F6000\nM400", 60.)
-        api.gcode_ok("G92 X0 Y105\nM221 S150\nM220 S150")
-        api.gcode_ok("COLD_PULL TOOL=1", 60.)
-        api.gcode_ok("_COLD_PULL_PICK", 400.)
-        self.check_head_at((125., 105.), "a cold pull after G92", 0.3)
+        # (what is run, the place of the head in its names after the park,
+        # and the SET_GCODE_OFFSET of X and Y)
+        for shift, names, offset in (
+                ("G92 X0 Y105", (125. - 135., 105. - 35.5), (0., 0.)),
+                ("SET_GCODE_OFFSET X=135 Y=35.5", (125. - 135., 105. - 35.5),
+                 (135., 35.5)),
+                ("G92 X0 Y105\nSET_GCODE_OFFSET X=135 Y=35.5",
+                 (125. - 270., 105. - 71.), (135., 35.5))):
+            what = "a cold pull after %s" % (shift.replace("\n", ", "),)
+            api.gcode_ok("G90\nG1 Z10 F600\nG1 X135 Y140.5 F6000\nM400", 60.)
+            api.gcode_ok(shift + "\nM221 S150\nM220 S150")
+            api.gcode_ok("COLD_PULL TOOL=1", 60.)
+            api.gcode_ok("_COLD_PULL_PICK", 400.)
+            self.check_head_at((125., 105.), what, 0.3)
+            self.check_clean()
+            move = api.query("gcode_move")
+            check(near(move['gcode_position'][:2], names, 0.1)
+                  and near(move['homing_origin'][:2], offset, 0.001)
+                  and abs(move['extrude_factor'] - 1.5) < 0.001
+                  and abs(move['speed_factor'] - 1.5) < 0.001,
+                  "%s, after the park: %s" % (what, move))
+            api.gcode_ok("_COLD_PULL_ABORT", 60.)
+            api.gcode_ok("M221 S100\nM220 S100\nP0", 120.)
+            api.gcode_ok("SET_GCODE_OFFSET X=0 Y=0\nG28 X Y", 120.)
+            move = api.query("gcode_move")
+            check(near(move['gcode_position'][:2], move['position'][:2], 0.01),
+                  "a G92 or an offset is left: %s" % (move,))
+            self.check_clean()
+    # Unload and load leave the bin down the lane of the cleaner to Y2 of
+    # the machine before the tool goes to its dock, whatever a G92 or a
+    # SET_GCODE_OFFSET calls that place (Y2 of those names was past the
+    # front of the docks, between their lanes, #232), and leave the names
+    # and the mode of the coordinates as they were
+    def test_filament_renamed(self):
+        api, machine = self.session.api, self.machine
+        tool = 0
+        # (what is run; X and Y of the machine less those of the names, the
+        # SET_GCODE_OFFSET of X and Y, and whether the coordinates are
+        # absolute)
+        for shift, base, offset, absolute in (
+                ("G92 Y120", (0., -20.), (0., 0.), True),
+                ("SET_GCODE_OFFSET Y=-20", (0., -20.), (0., -20.), True),
+                ("G92 X0 Y110\nSET_GCODE_OFFSET X=10 Y=-10\nG91",
+                 (130., -20.), (10., -10.), False)):
+            for step in ("unload", "load"):
+                what = "the %s of tool %d after %s" % (
+                    step, tool, shift.replace("\n", ", "))
+                if step == "unload":
+                    api.gcode_ok("SET_GCODE_OFFSET X=0 Y=0\nG28 X Y", 120.)
+                    api.gcode_ok("INDX_PICK_TOOL TOOL=%d" % (tool,), 120.)
+                    api.gcode_ok("G90\nG1 X120 Y100 F6000\nM400", 60.)
+                    self.check_head_at((120., 100.), what, 0.3)
+                    api.gcode_ok(shift)
+                self.check_clean()
+                with machine.lock:
+                    machine.path = []
+                if step == "unload":
+                    api.gcode_ok("UNLOAD_FILAMENT TOOL=%d" % (tool,), 600.)
+                else:
+                    api.gcode_ok("LOAD_FILAMENT TOOL=%d" % (tool,), 400.)
+                    self.push_filament(tool)
+                    api.gcode_ok("_LOAD_FILAMENT_RUN", 500.)
+                    check(self.waiting()['check'], "%s does not ask: %s"
+                          % (what, self.waiting()))
+                    api.gcode_ok("_LOAD_FILAMENT_DONE", 300.)
+                with machine.lock:
+                    path, machine.path = machine.path, None
+                self.check_clean()
+                check(self.changer()['tool'] == -1, "%s: tool %s is in the"
+                      " head" % (what, self.changer()['tool']))
+                self.check_dock_approach(path, tool, what)
+                move = api.query("gcode_move")
+                got = [p - n for p, n in zip(move['position'][:2],
+                                             move['gcode_position'][:2])]
+                check(near(got, base, 0.01)
+                      and near(move['homing_origin'][:2], offset, 0.001)
+                      and move['absolute_coordinates'] == absolute,
+                      "%s: the names are not as they were: %s" % (what, move))
+        api.gcode_ok("SET_GCODE_OFFSET X=0 Y=0\nG90\nG28 X Y", 120.)
         self.check_clean()
-        move = api.query("gcode_move")
-        check(abs(move['gcode_position'][0] - (125. - 135.)) < 0.1
-              and abs(move['gcode_position'][1] - (105. - 35.5)) < 0.1
-              and abs(move['extrude_factor'] - 1.5) < 0.001
-              and abs(move['speed_factor'] - 1.5) < 0.001,
-              "after the cold pull's park: %s" % (move,))
-        api.gcode_ok("_COLD_PULL_ABORT", 60.)
-        api.gcode_ok("M221 S100\nM220 S100\nP0", 120.)
-        api.gcode_ok("G28 X Y", 120.)
-        check(abs(api.query("gcode_move")['gcode_position'][0]
-                  - api.query("gcode_move")['position'][0]) < 0.01,
-              "a G92 is left")
-        self.check_clean()
+    # From the cleaner's exit, at the back of the bin, the head went down
+    # the lane beside the bin to Y2 of the machine, the line in front of
+    # the docks, and no further (path: of MachineSim, where the head is;
+    # the nozzle of the tool is that much off it)
+    def check_dock_approach(self, path, tool, what):
+        api = self.session.api
+        off = api.query("indx_toolchanger")['offsets'][tool]
+        lane = api.query("indx_nozzle_cleaner")['origin'][0] - 12. - off[0]
+        line = 2. - off[1]
+        out = [i for i, p in enumerate(path) if p[1] > 150.]
+        check(out, "%s: the head was not at the back of the bin" % (what,))
+        down = [p[1] for p in path[out[-1]:] if abs(p[0] - lane) < 0.5]
+        check(down and abs(min(down) - line) < 0.2,
+              "%s: from the cleaner's exit the head went down X%.2f to %s,"
+              " and not to Y%.2f" % (what, lane, "Y%.2f" % (min(down),)
+                                     if down else "nowhere", line))
     # The cold pull, from its first prompt to the tool in its dock
     def test_cold_pull(self):
         api, machine, sim = self.session.api, self.machine, self.sim
@@ -804,7 +890,7 @@ class Tests(run_print_test.Tests):
         return [self.test_startup, self.test_filament_macros, self.test_m600,
                 self.test_colour_change, self.test_small_nozzle,
                 self.test_aborts, self.test_cold_pull_renamed,
-                self.test_cold_pull]
+                self.test_filament_renamed, self.test_cold_pull]
 
 if __name__ == "__main__":
     sys.setswitchinterval(0.0005)

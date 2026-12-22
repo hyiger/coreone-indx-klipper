@@ -81,7 +81,7 @@ Then add what you want, with what it needs before it. Each file names that at it
 | `cancel.cfg` | `mainsail.cfg`, `client.cfg`, `filament.cfg` | the INDX sections; `[indx_chamber_vent]` if there is one (without it the bed goes down and that is all) |
 | `autoload.cfg` | `filament.cfg` | `[respond]`, `[indx_filament_sensors]`, `[filaments]` |
 | `cold_pull.cfg` | - | as `filament.cfg` |
-| `idle_timeout.cfg` | `mainsail.cfg` (its `RESUME` heats the nozzle again) | `[respond]` |
+| `idle_timeout.cfg` | `mainsail.cfg` (its `RESUME` heats the nozzle again) | `[respond]`, `[virtual_sdcard]` (its `M24` is wrapped) |
 | `wastebin.cfg` | - | `[respond]`, `[save_variables]`, `[indx_toolchanger]`, `[indx_nozzle_cleaner]` |
 | `print_delay.cfg` | - | `[respond]`, `[virtual_sdcard]`; `[indx_tool_mapping]` if there is one |
 | `screen.cfg` | `filament.cfg`, `cold_pull.cfg` | the INDX sections |
@@ -105,7 +105,7 @@ file waits, it does without that file: the table has the files whose macros are 
 | `cold_pull.cfg` | `COLD_PULL TOOL=<n>`: a guided cold pull | yes |
 | `autoload.cfg` | Filament that is pushed into an empty tool is offered to be loaded. `AUTOLOAD ENABLE=0` turns it off | yes |
 | `wastebin.cfg` | `WASTEBIN`: how full the waste bin is, by count. `WASTEBIN BIN=EXTENDED` once on a printer with the extended bin (150000 pellets and not 3000, as in Prusa's firmware), `WASTEBIN EMPTIED=1` after it was emptied | yes |
-| `idle_timeout.cfg` | A print that is paused for long keeps the bed and the motors on, and only the nozzle goes off | simulated only |
+| `idle_timeout.cfg` | A print that is paused for long, by `PAUSE` or by `M25`, keeps the bed and the motors on, and only the nozzle goes off. `M24` heats it again after `M25`, as `RESUME` does after `PAUSE` | simulated only |
 | `cancel.cfg` | After a cancelled print the bed goes down and the vent of the chamber is closed | simulated only |
 | `print_delay.cfg` | `PRINT_AFTER FILE=<name> HOURS=<h>`: a print that starts later, with the tool mapping and the spool joins that it was set with. If another print ran since (also one that a host streamed), it asks whether the plate is clear | simulated only |
 | `screen.cfg` | `SCREEN_HOME`, `SCREEN_PICK`, `SCREEN_PARK`, `SCREEN_MOVE`: what a touchscreen may send without knowing where the head is. `SCREEN_FEED`: a few mm of filament by hand | simulated only |

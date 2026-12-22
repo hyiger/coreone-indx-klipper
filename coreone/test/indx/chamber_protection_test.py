@@ -15,7 +15,8 @@ import os, sys
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
 sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
-from extras import chamber_protection, stock_extension
+from extras import (chamber_protection, indx_toolchanger, pause_resume,
+                    stock_extension)
 
 def check(cond, what):
     if not cond:
@@ -394,7 +395,169 @@ def main():
     sensor.sensor = object()
     check(at(99999.)[0] == "ok" and guard.reading_age is None,
           "a sensor without times: %s" % (guard.state,))
+
+# A print that a host streams line by line (#223): print_stats says
+# "standby" for it, the tool changer knows of it.  CANCEL_PRINT is that of
+# [pause_resume], which tells the host.
+class FakeStatus:
+    def __init__(self, **status):
+        self.status = status
+    def get_status(self, eventtime):
+        return dict(self.status)
+
+class FakeGcodeIO:
+    bytes_read = 0
+    is_processing_data = False
+
+class FakeGcmd:
+    def __init__(self, gcode):
+        self.gcode = gcode
+    def respond_info(self, msg):
+        self.gcode.said.append(msg)
+
+def host_machine(changer=True, command=True):
+    printer = FakePrinter()
+    gcode = printer.objects['gcode']
+    printer.objects.update({
+        'idle_timeout': FakeStatus(state="Ready"),
+        'gcode_io': FakeGcodeIO()})
+    resume = object.__new__(pause_resume.PauseResume)
+    resume.gcode, resume.v_sd = gcode, None
+    resume.is_paused = resume.sd_paused = resume.pause_command_sent = False
+    resume.pause_count = 0
+    printer.objects['pause_resume'] = resume
+    tc = None
+    if changer:
+        tc = object.__new__(indx_toolchanger.IndxToolchanger)
+        tc.printer, tc.reactor = printer, FakeReactor()
+        tc.streamed, tc.stream_count = False, 0
+        printer.objects['indx_toolchanger'] = tc
+    if command:
+        gcode.ready_gcode_handlers = {'CANCEL_PRINT': None}
+    run = gcode.run_script_from_command
+    def run_script(script):
+        if script == "CANCEL_PRINT":
+            gcode.ran.append(script)
+            resume.cmd_CANCEL_PRINT(FakeGcmd(gcode))
+            return
+        run(script)
+    gcode.run_script_from_command = run_script
+    guard = chamber_protection.ChamberProtection(FakeConfig(printer))
+    guard._handle_connect()
+    return printer, guard, tc
+
+def test_host_print():
+    printer, guard, tc = host_machine()
+    gcode, resume = printer.objects['gcode'], printer.objects['pause_resume']
+    idle, nozzle = (printer.objects['idle_timeout'],
+                    printer.objects['heaters'].heaters['extruder'])
+    gcode_io = printer.objects['gcode_io']
+    sensor = printer.objects['temperature_sensor chamber']
+    def step(temp):
+        sensor.temp = temp
+        guard._step(0.)
+    def stream(on):
+        tc.streamed = on
+        idle.status['state'] = "Printing" if on else "Ready"
+    def cancels():
+        return (gcode.ran.count("CANCEL_PRINT"),
+                gcode.said.count("action:cancel"))
+    # A host that streams: told to stop once, the heaters off at once
+    stream(True)
+    nozzle.set_temp(220.)
+    step(67.)
+    check(guard.state == "critical" and nozzle.target == 0.
+          and cancels() == (1, 1)
+          and "the print is stopped" in gcode.said[-2],
+          "a print of a host in a critical chamber: target %s, %s, %s"
+          % (nozzle.target, cancels(), gcode.said))
+    # ... and not again every second while it goes on; a heater that it
+    # sets is turned off again
+    for i in range(5):
+        nozzle.set_temp(220.)
+        step(67.)
+    check(cancels() == (1, 1) and nozzle.target == 0.
+          and "is turned off again" in gcode.said[-1],
+          "a host that goes on: %s, target %s" % (cancels(), nozzle.target))
+    # A print that it starts after that one is told as well
+    stream(False)
+    step(67.)
+    stream(True)
+    step(67.)
+    check(cancels() == (2, 2), "the next print of the host: %s"
+          % (cancels(),))
+    stream(False)
+    step(50.)
+    check(guard.state == "ok", "cool again: %s" % (guard.state,))
+    # A stream that starts while the chamber is critical: g-code that
+    # arrived since the tool changer last looked counts at once
+    step(67.)
+    check(cancels() == (2, 2), "critical without a print: %s"
+          % (cancels(),))
+    idle.status['state'] = "Printing"
+    gcode_io.bytes_read += 100
+    step(67.)
+    check(cancels() == (3, 3), "a stream that starts in a critical"
+          " chamber: %s" % (cancels(),))
+    step(67.)
+    check(cancels() == (3, 3), "... once: %s" % (cancels(),))
+    tc.stream_count = gcode_io.bytes_read
+    stream(False)
+    step(50.)
+    # A paused print of a host: told to stop, and the pause is over
+    resume.is_paused = True
+    step(67.)
+    check(cancels() == (4, 4) and not resume.is_paused,
+          "a paused print of a host: %s, paused %s"
+          % (cancels(), resume.is_paused))
+    step(50.)
+    # Commands of a console (not the stream of a host) are no print
+    idle.status['state'] = "Printing"
+    step(67.)
+    step(67.)
+    check(cancels() == (4, 4), "a console command: %s" % (cancels(),))
+    idle.status['state'] = "Ready"
+    step(50.)
+    # A print of a file is as it was: CANCEL_PRINT, and directly where
+    # that leaves it running
+    stats, sdcard = printer.objects['print_stats'], printer.objects[
+        'virtual_sdcard']
+    stats.state = "printing"
+    step(67.)
+    check(stats.state == "cancelled" and sdcard.cancels == 1
+          and cancels() == (5, 5),
+          "a print of a file: '%s', %d direct, %s"
+          % (stats.state, sdcard.cancels, cancels()))
+    step(50.)
+    # Without CANCEL_PRINT the host is told directly
+    printer, guard, tc = host_machine(command=False)
+    gcode, idle = printer.objects['gcode'], printer.objects['idle_timeout']
+    sensor = printer.objects['temperature_sensor chamber']
+    tc.streamed, idle.status['state'] = True, "Printing"
+    for i in range(3):
+        sensor.temp = 67.
+        guard._step(0.)
+    check(gcode.said.count("action:cancel") == 1
+          and "CANCEL_PRINT" not in gcode.ran,
+          "no CANCEL_PRINT: %s, ran %s" % (gcode.said, gcode.ran))
+    # Without a tool changer nothing knows of the host's print
+    printer, guard, tc = host_machine(changer=False)
+    gcode, idle = printer.objects['gcode'], printer.objects['idle_timeout']
+    sensor = printer.objects['temperature_sensor chamber']
+    idle.status['state'] = "Printing"
+    printer.objects['gcode_io'].bytes_read = 100
+    sensor.temp = 67.
+    guard._step(0.)
+    check("CANCEL_PRINT" not in gcode.ran
+          and "action:cancel" not in gcode.said,
+          "without a tool changer: ran %s" % (gcode.ran,))
+
+def run_all():
+    main()
+    print("ok   the fans and the heaters")
+    test_host_print()
+    print("ok   a print of a host")
     print("PASSED")
 
 if __name__ == "__main__":
-    main()
+    run_all()

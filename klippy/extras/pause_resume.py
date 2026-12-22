@@ -60,6 +60,11 @@ class PauseResume:
                 # Printing from virtual sd, run pause command
                 self.sd_paused = True
                 self.v_sd.do_pause()
+            elif self.v_sd is not None and self.v_sd.is_job_paused():
+                # A print from the virtual sd that M25 has paused: this
+                # pause is the print's, M24 waits for its RESUME, and
+                # RESUME goes on with the print (not a host's)
+                self.sd_paused = True
             else:
                 self.sd_paused = False
                 self.gcode.respond_info("action:paused")

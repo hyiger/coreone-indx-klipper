@@ -1,0 +1,279 @@
+#!/usr/bin/env python3
+# M600, the filament change of a print (coreone/macros/filament.cfg), run
+# by the stand-in for klippy of calibration_buttons_test.py:
+#
+# - a host that sends its g-code line by line prints as much as a file of
+#   the printer does: the runout of the stock configuration (the real
+#   script, from the real handler of indx_filament_sensors.py) starts the
+#   change, and M600 at the same pause shows its prompt again (#225).  A
+#   printer that prints nothing refuses M600.
+# - a button of the prompt of an earlier change does nothing in a later
+#   one, also when that one waits at the same step (#227).
+#
+# Whether a print runs is what IndxToolchanger._print_or_pause() of
+# indx_toolchanger.py makes of the objects here.
+#
+# This file may be distributed under the terms of the GNU GPLv3 license.
+import os, re, sys
+import jinja2
+import macros_test
+import calibration_buttons_test as runner
+
+REPO_DIR = os.path.normpath(os.path.join(macros_test.TEST_DIR, "..", "..",
+                                         ".."))
+sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
+from extras import indx_filament_sensors, indx_toolchanger
+
+CONFIG = os.path.join(macros_test.MACRO_DIR, "filament.cfg")
+MACHINE = os.path.join(REPO_DIR, "coreone", "config", "machine-common.cfg")
+M600 = "gcode_macro M600"
+BUTTON = re.compile(r'action:prompt_(?:footer_)?button [^|]*\|([^|"]+)\|')
+check = runner.check
+
+class Status:
+    def __init__(self, get):
+        self.get = get
+    def get_status(self, eventtime):
+        return self.get()
+
+# What klippy has of a print: print_stats (a file of the virtual SD card),
+# pause_resume, idle_timeout, and what the tool changer saw of a host
+class Machine:
+    def __init__(self, state="standby", streamed=False, idle="Idle"):
+        self.state, self.streamed, self.idle = state, streamed, idle
+        self.paused, self.count, self.tool = False, 3, 0
+        self.busy = False
+        self.objects = {
+            'print_stats': Status(lambda: {'state': self.state}),
+            'idle_timeout': Status(lambda: {'state': self.idle}),
+            'pause_resume': Status(lambda: {'is_paused': self.paused,
+                                            'pause_count': self.count})}
+        self.objects['pause_resume'].send_pause_command = lambda: None
+        self.reactor = self
+        self.printer = self
+    def monotonic(self):
+        return 0.
+    def is_shutdown(self):
+        return False
+    def lookup_object(self, name, default=None):
+        return self.objects.get(name, default)
+    # The tool changer's own
+    is_printing = indx_toolchanger.IndxToolchanger.is_printing
+    _is_printing = indx_toolchanger.IndxToolchanger._is_printing
+    _print_or_pause = indx_toolchanger.IndxToolchanger._print_or_pause
+
+class Printer(runner.Printer):
+    def __init__(self, machine):
+        self.machine = machine
+        # (calibration.cfg: the stand-in wants it)
+        runner.Printer.__init__(self, configs=(CONFIG, runner.CONFIG), on={
+            'PAUSE': self._pause, 'RESUME': self._resume,
+            'G12': self._cleaner})
+        self.status.update({
+            'extruder': runner.Status(target=215.),
+            'configfile': runner.Status(settings={
+                'extruder': {'min_extrude_temp': 170.}}),
+            'filaments': runner.Status(known=True, nozzle=215,
+                                       loaded=["PLA"] * 8),
+            'indx_auto_retract': runner.Status(retracted=[1.] * 8,
+                                               auto=[False] * 8)})
+    def _pause(self, printer):
+        if not self.machine.paused:
+            self.machine.paused = True
+            self.machine.count += 1
+    def _resume(self, printer):
+        self.machine.paused = False
+    def _cleaner(self, printer):
+        self.status['indx_nozzle_cleaner']['in_cleaner'] = (
+            self.ran[-1].split()[1] != "S91")
+    def _command(self, line):
+        m = self.machine
+        self.status['print_stats']['state'] = m.state
+        self.status['pause_resume'] = runner.Status(
+            is_paused=m.paused, pause_count=m.count)
+        self.status['indx_toolchanger'].update(
+            tool=m.tool, print_active=m._print_or_pause())
+        runner.Printer._command(self, line)
+    def m600(self):
+        return self.status[M600]
+    # What the buttons of the prompt that shows now send
+    def buttons(self):
+        begin = max([i for i, line in enumerate(self.ran)
+                     if "action:prompt_begin" in line] or [0])
+        found = {}
+        for line in self.ran[begin:]:
+            m = BUTTON.search(line)
+            if m:
+                found[m.group(1).split()[0]] = m.group(1)
+        return found
+    # Run it: None, or the error that refused it
+    def press(self, script):
+        self.ran = []
+        try:
+            self.run(script)
+        except runner.Refused as e:
+            return str(e)
+        return None
+
+# The runout of the stock configuration, as indx_filament_sensors.py runs
+# it for the tool in the head
+def runout(printer, tool):
+    parser = macros_test.read(MACHINE)
+    script = parser.get("indx_filament_sensors", "runout_gcode").strip()
+    env = jinja2.Environment('{%', '%}', '{', '}')
+    machine, ran = printer.machine, []
+    class Template:
+        def create_template_context(self):
+            return {'printer': printer.status}
+        def render(self, context):
+            return env.from_string(script).render(context)
+    class Gcode:
+        def respond_info(self, msg):
+            pass
+        def run_script_from_command(self, text):
+            ran.append(text)
+            printer.ran = []
+            printer.run(text)
+    sensors = indx_filament_sensors.IndxFilamentSensors.__new__(
+        indx_filament_sensors.IndxFilamentSensors)
+    sensors.name = "indx_filament_sensors"
+    sensors.printer, sensors.reactor, sensors.gcode = machine, machine, Gcode()
+    sensors.sensors = [type("Sensor", (), {'state': "no_filament",
+                                           'enabled': True, 'tool': t})()
+                       for t in range(8)]
+    sensors.runout_gcode, sensors.runout_pause = Template(), True
+    sensors.handled = set()
+    machine.objects['indx_toolchanger'] = machine
+    machine.tool = tool
+    sensors._handle_runout(tool)
+    return ran
+
+def unloaded(printer, what):
+    m = printer.m600()
+    check(m['step'] == "unloaded" and m['pause'] == printer.machine.count
+          and m['tool'] == printer.machine.tool
+          and printer.machine.paused,
+          "%s: %s, paused %s" % (what, m, printer.machine.paused))
+    load = printer.buttons().get("_PRINT_CHANGE_LOAD")
+    check(load == "_PRINT_CHANGE_LOAD PAUSE=%d" % (m['pause'],),
+          "%s: the prompt has %s" % (what, printer.buttons()))
+    return load
+
+def test_host_runout():
+    machine = Machine(streamed=True, idle="Printing")
+    printer = Printer(machine)
+    ran = runout(printer, 0)
+    check(ran == ["M600\nM400"], "the runout ran %s" % (ran,))
+    check("PAUSE" in printer.ran and "G12 S90" in printer.ran,
+          "the runout of a host's print: %s" % (printer.ran,))
+    unloaded(printer, "the runout of a host's print")
+    # The host stops sending, and M600 again shows the prompt again
+    machine.streamed, machine.idle = False, "Ready"
+    for script in ("M600", "M600 TOOL=0"):
+        error = printer.press(script)
+        check(error is None and "PAUSE" not in printer.ran
+              and "G1 E-20 F2100" not in printer.ran,
+              "%s at the pause: %s, %s" % (script, error, printer.ran))
+        unloaded(printer, "%s at the pause" % (script,))
+    print("ok   a runout in a host's print, and M600 again")
+
+def test_host_colour_change():
+    machine = Machine(streamed=True, idle="Printing")
+    printer = Printer(machine)
+    check(printer.press("M600") is None, "M600 of a host: %s"
+          % (printer.ran,))
+    load = unloaded(printer, "M600 in the g-code of a host")
+    machine.streamed, machine.idle = False, "Ready"
+    check(printer.press(load) is None
+          and printer.m600()['step'] == "loaded",
+          "Continue: %s" % (printer.ran,))
+    resume = printer.buttons()["_PRINT_CHANGE_RESUME"]
+    check(printer.press(resume) is None and "RESUME" in printer.ran
+          and not machine.paused and printer.m600()['step'] == "",
+          "Resume print: %s" % (printer.ran,))
+    print("ok   a colour change in a host's print")
+
+def test_idle_refused():
+    # Nothing prints; g-code typed into a console is no print
+    for streamed, idle in ((False, "Idle"), (False, "Ready"),
+                           (True, "Ready")):
+        machine = Machine(streamed=streamed, idle=idle)
+        printer = Printer(machine)
+        error = printer.press("M600")
+        check("Without a print" in (error or "") and not printer.ran
+              and not machine.paused and printer.m600()['step'] == "",
+              "M600 when idle (%s, %s): %s, %s"
+              % (streamed, idle, error, printer.ran))
+    print("ok   M600 without a print is refused")
+
+def test_sd_print():
+    machine = Machine(state="printing", idle="Printing")
+    printer = Printer(machine)
+    check(printer.press("M600") is None, "M600 of a file: %s"
+          % (printer.ran,))
+    unloaded(printer, "M600 in a file")
+    machine.state, machine.idle = "paused", "Ready"
+    check(printer.press("M600") is None and "PAUSE" not in printer.ran,
+          "M600 again in a file: %s" % (printer.ran,))
+    unloaded(printer, "M600 again in a file")
+    print("ok   M600 in a file of the printer")
+
+# Prompts of a change at pause 4, of tool 0, and of one at pause 5, of
+# tool 1, at the same step: only the buttons of the second work then
+def test_old_buttons():
+    machine = Machine(streamed=True, idle="Printing")
+    printer = Printer(machine)
+    printer.press("M600")
+    old_load = unloaded(printer, "the first change")
+    printer.press(old_load)
+    old = printer.buttons()
+    check(sorted(old) == ["_PRINT_CHANGE_PURGE", "_PRINT_CHANGE_RESUME"]
+          and printer.m600()['step'] == "loaded",
+          "the first change: %s" % (old,))
+    check(printer.press(old["_PRINT_CHANGE_RESUME"]) is None
+          and not machine.paused, "the first change: %s" % (printer.ran,))
+    # A tool change of the print, then the next change
+    machine.tool = 1
+    printer.press("M600")
+    load = unloaded(printer, "the second change")
+    check(load != old_load, "the same button twice: %s" % (load,))
+    def refused(command, step):
+        before = dict(printer.m600())
+        error = printer.press(command)
+        check(error is not None and not printer.effects()
+              and dict(printer.m600()) == before and machine.paused
+              and printer.m600()['step'] == step,
+              "%s at '%s': %s, %s" % (command, step, error, printer.ran))
+        return error
+    bare = ["_PRINT_CHANGE_LOAD", "_PRINT_CHANGE_PURGE",
+            "_PRINT_CHANGE_RESUME"]
+    for command in [old_load, "_PRINT_CHANGE_LOAD PAUSE=99"] + bare:
+        refused(command, "unloaded")
+    check("another filament change" in refused(old_load, "unloaded"),
+          "the old Continue")
+    check(printer.press(load) is None
+          and printer.m600()['step'] == "loaded",
+          "Continue of the second change: %s" % (printer.ran,))
+    fresh = printer.buttons()
+    # The step is the same as that of the old buttons now
+    for command in list(old.values()) + bare + [old_load, load]:
+        refused(command, "loaded")
+    check(printer.press(fresh["_PRINT_CHANGE_PURGE"]) is None
+          and "G750 E25.0 F4 L" in printer.ran
+          and printer.m600()['step'] == "loaded",
+          "Purge more: %s" % (printer.ran,))
+    for command in old.values():
+        refused(command, "loaded")
+    check(printer.press(fresh["_PRINT_CHANGE_RESUME"]) is None
+          and "RESUME" in printer.ran and not machine.paused,
+          "Resume print of the second change: %s" % (printer.ran,))
+    print("ok   old buttons in a later change at the same step")
+
+def main():
+    for name, func in sorted(globals().items()):
+        if name.startswith("test_"):
+            func()
+    print("PASSED")
+
+if __name__ == "__main__":
+    main()

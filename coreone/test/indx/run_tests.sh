@@ -164,6 +164,9 @@ echo "=== refused pressure advance pattern unit test"
 echo "=== the script of a runout unit test"
 "$PYTHON" "$TEST_DIR/runout_gcode_test.py"
 
+echo "=== M600 in a host's print, and old buttons of its prompts unit test"
+"$PYTHON" "$TEST_DIR/print_change_test.py"
+
 echo "=== delayed g-code unit test"
 "$PYTHON" "$TEST_DIR/delayed_gcode_test.py"
 
@@ -172,6 +175,8 @@ echo "=== old buttons of the calibration unit test"
 
 echo "=== delayed print beside a host's print unit test"
 "$PYTHON" "$TEST_DIR/print_after_host_test.py"
+echo "=== old buttons of loads, cold pulls and the cleanup of a cancel"
+"$PYTHON" "$TEST_DIR/maintenance_buttons_test.py"
 echo "=== waste bin count unit test"
 "$PYTHON" "$TEST_DIR/wastebin_macros_test.py"
 

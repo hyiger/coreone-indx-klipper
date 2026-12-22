@@ -113,6 +113,11 @@ class VirtualSD:
             return 0.
     def is_active(self):
         return self.work_timer is not None
+    def is_job_paused(self):
+        # A print that is loaded and stopped, without an error and before
+        # its end: one that M25 (or PAUSE) paused
+        return (self.work_timer is None and self.current_file is not None
+                and self.print_stats.state == 'paused')
     def do_pause(self):
         if self.work_timer is not None:
             self.must_pause_work = True
@@ -237,7 +242,8 @@ class VirtualSD:
         # Start/resume SD print
         pause_resume = self.printer.lookup_object('pause_resume', None)
         if pause_resume is not None and pause_resume.is_sd_paused():
-            # (the head is somewhere else, and may be in somebody's hands)
+            # (the head is somewhere else, and may be in somebody's hands;
+            # also after a PAUSE, as of M600, in a print that M25 paused)
             raise gcmd.error(
                 "The print was paused with PAUSE: RESUME goes on with it, from"
                 " where it was")
