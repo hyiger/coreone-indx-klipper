@@ -1,0 +1,485 @@
+#!/usr/bin/env python3
+# The print job of the INDX tool changer (klippy/extras/indx_toolchanger.py:
+# PrintJob): one record of the print that runs or is paused, of a file
+# (print_stats) or of a host that streams it to the pseudo-terminal, with
+# a number for each print and one event for each change.  The edge cases
+# of its life, each with the exact events that it sends:
+#
+# - a host that says when its print starts and ends (HOST_PRINT), and one
+#   that is seen by its moves; polls and a jog are no print
+# - a whole print of a host between two checks, and the end of one and
+#   the start of the next between two checks
+# - two prints of files back to back, and one that began and ended
+#   between two looks
+# - a host that hands its print to the virtual SD card (OctoPrint's Print
+#   from SD)
+# - a pause of the host, a PAUSE of klippy in a host's print, the idle
+#   timeout in a host's pause, and the resume; a pause of a file
+# - a cancel, the motors turned off, and a restart of klippy in a print
+#
+# This file may be distributed under the terms of the GNU GPLv3 license.
+import os, sys
+
+TEST_DIR = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(TEST_DIR, "..", "..", "..", "klippy"))
+from extras import indx_toolchanger
+
+JOB = indx_toolchanger.JOB_EVENT
+
+def check(cond, what):
+    if not cond:
+        raise SystemExit("FAIL %s" % (what,))
+
+class Reactor:
+    now = 1000.
+    def monotonic(self):
+        return self.now
+
+# The pseudo-terminal: the moves that a host sent to it, and that ran
+class GcodeIO:
+    moves_read = moves_run = 0
+    is_dispatching = False
+
+class IdleTimeout:
+    state = "Idle"
+    def get_status(self, eventtime):
+        return {'state': self.state}
+
+class PrintStats:
+    state = "standby"
+    job_count = 0
+    def get_status(self, eventtime):
+        return {'state': self.state, 'job_count': self.job_count}
+    # (as print_stats.note_start of a new print)
+    def start(self):
+        self.state = "printing"
+        self.job_count += 1
+
+class PauseResume:
+    is_paused = False
+    def get_status(self, eventtime):
+        return {'is_paused': self.is_paused}
+
+class Toolhead:
+    homed_axes = "xyz"
+    def get_status(self, eventtime):
+        return {'homed_axes': self.homed_axes}
+
+class Heater:
+    def __init__(self, target):
+        self.target = target
+    def get_temp(self, eventtime):
+        return self.target, self.target
+
+class Heaters:
+    def __init__(self, *heaters):
+        self.heaters = dict(("heater%d" % (i,), h)
+                            for i, h in enumerate(heaters))
+
+class Gcmd:
+    def __init__(self, **params):
+        self.params = params
+    def get(self, name, default=None):
+        return self.params.get(name, default)
+    def get_float(self, name, default=None, minval=None):
+        return float(self.params.get(name, default))
+    def respond_info(self, msg):
+        pass
+    def error(self, msg):
+        return Exception(msg)
+
+class Machine:
+    def __init__(self):
+        self.reactor = Reactor()
+        self.nozzle = Heater(215.)
+        self.objects = {
+            'gcode_io': GcodeIO(), 'idle_timeout': IdleTimeout(),
+            'print_stats': PrintStats(), 'pause_resume': PauseResume(),
+            'toolhead': Toolhead(), 'heaters': Heaters(self.nozzle)}
+        self.events = []
+        # What a section that is sent the event reads then (None: nothing)
+        self.on_event = None
+        self.ran = []
+        self.changer = self.start_klippy()
+    # The tool changer of a klippy that starts
+    def start_klippy(self):
+        c = indx_toolchanger.IndxToolchanger.__new__(
+            indx_toolchanger.IndxToolchanger)
+        c.printer, c.reactor = self, self.reactor
+        c.tool, c.tool_count = 0, 4
+        c.verified = True
+        c.unknown_nozzle = c.head_open = c.busy = False
+        c.notice = c.calibrating = None
+        c.finish_lock = 0.
+        c.counts, c.last_change = {}, {}
+        c.targets, c.docks = [0.] * 4, [None] * 4
+        c.offsets = [(0., 0., 0.)] * 4
+        c.extruded, c.extruded_id = [0.] * 4, "0000abcd"
+        c.lost_count = 0
+        c.heater = self.nozzle
+        machine = self
+        class Gcode:
+            def run_script_from_command(gcode, script):
+                machine.ran.append(script)
+        c.gcode = Gcode()
+        c._init_stream()
+        return c
+    def lookup_object(self, name, default=None):
+        return self.objects.get(name, default)
+    def send_event(self, event, *params):
+        if event != JOB:
+            return
+        self.events.append(params)
+        if self.on_event is not None:
+            self.on_event()
+    # The events since this was last asked
+    def took(self):
+        events, self.events = self.events, []
+        return events
+    # The check of the tool changer, every five seconds
+    def poll(self):
+        self.reactor.now += indx_toolchanger.LOST_TOOL_CHECK_TIME
+        self.changer._check_stream()
+    # A host streams moves, and the printer is busy with them
+    def host_streams(self, moves=50):
+        self.objects['gcode_io'].moves_read += moves
+        self.objects['gcode_io'].moves_run += moves
+        self.objects['idle_timeout'].state = "Printing"
+    # ... the printer is no longer busy ([idle_timeout] tells it)
+    def stops(self):
+        idle_timeout = self.objects['idle_timeout']
+        if idle_timeout.state == "Printing":
+            idle_timeout.state = "Ready"
+            self.changer._handle_not_busy(0.)
+    def host_print(self, state, **params):
+        self.changer.cmd_HOST_PRINT(Gcmd(STATE=state, **params))
+    def status(self):
+        return self.changer.get_status(self.reactor.now)
+    def look(self):
+        return self.changer.current_job(fresh=False)
+
+def expect(m, events, what):
+    got = m.took()
+    check(got == events, "%s: %s, not %s" % (what, got, events))
+
+# HOST_PRINT: the print is a job from its start on, until its end
+def test_host_markers():
+    m = Machine()
+    check(m.look() == (0, None, "none") and m.status()['job'] == 0,
+          "before any print: %s" % (m.look(),))
+    m.host_print('start')
+    expect(m, [(1, "host", "printing", "none")], "start")
+    st = m.status()
+    check((st['job'], st['job_source'], st['job_state']) == (1, "host",
+                                                             "printing")
+          and st['host_print'] and st['print_active']
+          and st['host_prints'] == 1, "the status: %s" % (st,))
+    # (looks and checks that find the same send nothing)
+    m.host_streams()
+    for i in range(3):
+        m.poll()
+        m.status()
+    expect(m, [], "the same print")
+    m.host_print('end')
+    expect(m, [(1, "host", "none", "printing")], "end")
+    st = m.status()
+    check((st['job'], st['job_source'], st['job_state']) == (1, None, "none")
+          and not st['host_print'] and not st['print_active'],
+          "the status after it: %s" % (st,))
+    # (the moves of its end are no run of the next one)
+    m.stops()
+    m.poll()
+    expect(m, [], "after the end")
+
+# A host seen by its moves: a run of them while the printer is busy, up
+# to date at a status read; polls and a jog are none.  Its end: the
+# motors off after it homed.
+def test_inferred():
+    m = Machine()
+    gcode_io = m.objects['gcode_io']
+    # A jog, and a few typed lines
+    m.host_streams(2)
+    m.poll()
+    m.stops()
+    m.poll()
+    expect(m, [], "a jog")
+    m.host_streams(indx_toolchanger.HOST_PRINT_MOVES)
+    st = m.status()
+    expect(m, [(1, "host", "printing", "none")], "seen at a status read")
+    check(st['job'] == 1 and st['job_state'] == "printing",
+          "the status: %s" % (st,))
+    # ... and the check that follows finds it as it is
+    m.poll()
+    expect(m, [], "the next check")
+    # (a heater wait: nothing is sent, the nozzle is on)
+    m.stops()
+    for i in range(4):
+        m.poll()
+    expect(m, [], "a wait in the print")
+    m.host_streams()
+    m.poll()
+    m.objects['toolhead'].homed_axes = ""
+    m.stops()
+    m.poll()
+    expect(m, [(1, "host", "none", "printing")], "the motors off")
+    check(gcode_io.moves_read > 0 and m.status()['host_prints'] == 1,
+          "counted: %s" % (m.status(),))
+
+# A print of a host that it sent all between two checks: begun when the
+# printer is no longer busy, over at the next check (#278)
+def test_host_between_checks():
+    m = Machine()
+    m.poll()
+    m.host_streams()
+    m.stops()
+    expect(m, [(1, "host", "printing", "none")], "the run of moves")
+    m.nozzle.target = 0.
+    m.poll()
+    expect(m, [(1, "host", "none", "printing")], "its end")
+    # The end of one and the start of the next between two checks: two
+    m.host_print('start')
+    m.host_streams()
+    m.host_print('end')
+    m.host_print('start')
+    m.poll()
+    expect(m, [(2, "host", "printing", "none"),
+               (2, "host", "none", "printing"),
+               (3, "host", "printing", "none")],
+           "end, then start")
+    # ... also a start with no end before it
+    m.host_print('start')
+    expect(m, [(3, "host", "none", "printing"),
+               (4, "host", "printing", "none")], "a start in a print")
+
+# Prints of files: back to back between two looks, and one that began and
+# ended between two looks, are each a job
+def test_files():
+    m = Machine()
+    stats = m.objects['print_stats']
+    stats.start()
+    m.look()
+    expect(m, [(1, "file", "printing", "none")], "the first file")
+    # (complete, and the next one at once)
+    stats.start()
+    m.look()
+    expect(m, [(1, "file", "none", "printing"),
+               (2, "file", "printing", "none")], "back to back")
+    # One more back to back, and it is over before the next look
+    stats.start()
+    stats.state = "complete"
+    m.look()
+    expect(m, [(2, "file", "none", "printing"),
+               (3, "file", "printing", "none"),
+               (3, "file", "none", "printing")],
+           "a whole file between looks")
+    m.look()
+    expect(m, [], "nothing new")
+    # A pause and its resume
+    stats.start()
+    m.look()
+    stats.state = "paused"
+    m.look()
+    stats.state = "printing"
+    m.look()
+    expect(m, [(4, "file", "printing", "none"),
+               (4, "file", "paused", "printing"),
+               (4, "file", "printing", "paused")], "a pause of a file")
+    # A cancel, also in a pause
+    stats.state = "cancelled"
+    m.poll()
+    stats.start()
+    stats.state = "paused"
+    m.status()
+    stats.state = "cancelled"
+    m.status()
+    expect(m, [(4, "file", "none", "printing"),
+               (5, "file", "paused", "none"),
+               (5, "file", "none", "paused")], "cancels")
+
+# A host hands its print to the SD card (OctoPrint's Print from SD: its
+# start script, then M23 and M24): the file is the next job.  What is
+# left of the host's print after the file, until the host says that it
+# ended, is one more.
+def test_handoff():
+    m = Machine()
+    stats = m.objects['print_stats']
+    m.host_print('start')
+    m.objects['gcode_io'].is_dispatching = True
+    check(m.changer.host_job(handoff=True) is None, "the hand-off refused")
+    m.objects['gcode_io'].is_dispatching = False
+    stats.start()
+    m.host_streams(0)
+    m.poll()
+    expect(m, [(1, "host", "printing", "none"),
+               (1, "host", "none", "printing"),
+               (2, "file", "printing", "none")],
+           "the hand-off")
+    st = m.status()
+    check(st['job_source'] == "file" and st['host_print'],
+          "the status in the hand-off: %s" % (st,))
+    stats.state = "complete"
+    m.status()
+    m.host_print('end')
+    expect(m, [(2, "file", "none", "printing"),
+               (3, "host", "printing", "none"),
+               (3, "host", "none", "printing")],
+           "the file, then the end")
+
+# Pauses of a host's print: its own (HOST_PRINT), one of klippy (PAUSE,
+# M600), and the idle timeout in its own, which ends nothing
+def test_host_pauses():
+    m = Machine()
+    pause_resume = m.objects['pause_resume']
+    m.host_print('start')
+    m.host_streams()
+    m.poll()
+    m.host_print('pause')
+    m.stops()
+    for i in range(3):
+        m.poll()
+    expect(m, [(1, "host", "printing", "none"),
+               (1, "host", "paused", "printing")], "the host's pause")
+    st = m.status()
+    check(st['job_state'] == "paused" and st['host_paused']
+          and st['print_active'] and not st['pause_without_print'],
+          "the status in the pause: %s" % (st,))
+    # The idle timeout: the nozzle off, its target noted
+    m.objects['idle_timeout'].state = "Printing"
+    m.host_print('pause', TEMP="215")
+    m.nozzle.target = 0.
+    m.objects['idle_timeout'].state = "Idle"
+    for i in range(3):
+        m.poll()
+    expect(m, [], "the idle timeout in the pause")
+    m.host_print('resume')
+    check(m.ran == ["M109 S215.0"], "the resume heated: %s" % (m.ran,))
+    m.nozzle.target = 215.
+    expect(m, [(1, "host", "printing", "paused")], "the resume")
+    # PAUSE of klippy in the host's print, then its RESUME
+    m.host_streams()
+    pause_resume.is_paused = True
+    m.stops()
+    m.poll()
+    st = m.status()
+    check(st['job_state'] == "paused" and not st['host_paused']
+          and not st['pause_without_print'],
+          "the status in klippy's pause: %s" % (st,))
+    pause_resume.is_paused = False
+    m.status()
+    expect(m, [(1, "host", "paused", "printing"),
+               (1, "host", "printing", "paused")], "klippy's pause")
+    # The same in a print that is only seen by its moves
+    m.host_print('end')
+    m.took()
+    m.host_streams()
+    m.poll()
+    pause_resume.is_paused = True
+    m.stops()
+    m.nozzle.target = 0.
+    for i in range(3):
+        m.poll()
+    pause_resume.is_paused = False
+    m.objects['toolhead'].homed_axes = ""
+    m.poll()
+    expect(m, [(2, "host", "printing", "none"),
+               (2, "host", "paused", "printing"),
+               (2, "host", "none", "paused")], "a pause, then a cancel")
+
+# A pause of klippy with no print is no job (#262)
+def test_bare_pause():
+    m = Machine()
+    m.objects['pause_resume'].is_paused = True
+    st = m.status()
+    check(st['job_state'] == "none" and st['print_active']
+          and st['pause_without_print'] and st['pause_hint'],
+          "a pause with no print: %s" % (st,))
+    check(m.changer.print_or_pause()
+          and not m.changer.print_or_pause(bare_pause=False),
+          "print_or_pause in a pause with no print")
+    expect(m, [], "a pause with no print")
+
+# A host that announced its print, before its home: motors that are off
+# do not end it.  They do once it has homed.
+def test_motors_off():
+    m = Machine()
+    m.objects['toolhead'].homed_axes = ""
+    m.host_print('start')
+    for i in range(3):
+        m.poll()
+    expect(m, [(1, "host", "printing", "none")], "before the home")
+    m.objects['toolhead'].homed_axes = "xyz"
+    m.host_streams()
+    m.poll()
+    m.stops()
+    m.poll()
+    m.objects['toolhead'].homed_axes = ""
+    m.poll()
+    expect(m, [(1, "host", "none", "printing")], "the motors off")
+
+# Each change is sent once: also when a section that is sent it looks
+# again then
+def test_once():
+    m = Machine()
+    stats = m.objects['print_stats']
+    seen = []
+    def reads():
+        seen.append(m.status()['job_state'])
+        m.changer.print_or_pause()
+    m.on_event = reads
+    m.host_print('start')
+    stats.start()
+    m.status()
+    stats.state = "complete"
+    m.status()
+    m.host_print('end')
+    expect(m, [(1, "host", "printing", "none"),
+               (1, "host", "none", "printing"),
+               (2, "file", "printing", "none"),
+               (2, "file", "none", "printing"),
+               (3, "host", "printing", "none"),
+               (3, "host", "none", "printing")],
+           "with sections that look")
+    check(seen == ["printing", "none", "printing", "none", "printing",
+                   "none"], "what they read: %s" % (seen,))
+    # A look of such a section that sees a change itself (a host that
+    # began to stream): it is sent once the change before it is
+    def streams():
+        m.on_event = None
+        m.host_streams()
+        m.status()
+    stats.start()
+    m.look()
+    m.took()
+    m.on_event = streams
+    stats.state = "complete"
+    m.look()
+    expect(m, [(4, "file", "none", "printing"),
+               (5, "host", "printing", "none")], "a change in a change")
+    check(m.look() == (5, "host", "printing"), "the record: %s"
+          % (m.look(),))
+
+# A restart of klippy in a host's print: the job of the klippy that
+# starts is new, and its numbers start over (as print_stats.job_count)
+def test_restart():
+    m = Machine()
+    m.host_print('start')
+    m.host_streams()
+    m.poll()
+    expect(m, [(1, "host", "printing", "none")], "before the restart")
+    m.changer = m.start_klippy()
+    m.objects['gcode_io'] = GcodeIO()
+    check(m.look() == (0, None, "none"), "after the restart: %s"
+          % (m.look(),))
+    m.host_streams()
+    m.poll()
+    expect(m, [(1, "host", "printing", "none")], "the print goes on")
+
+def main():
+    for name, func in sorted(globals().items()):
+        if name.startswith("test_"):
+            func()
+            print("ok   %s" % (name,))
+    print("PASSED")
+
+if __name__ == "__main__":
+    main()

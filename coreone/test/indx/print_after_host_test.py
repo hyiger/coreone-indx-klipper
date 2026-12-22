@@ -394,7 +394,7 @@ def test_host_says():
     m.run("G28")
     c.cmd_HOST_PRINT(Gcmd(STATE="start"))
     check(c.get_status(m.reactor.now)['print_active']
-          and c.host_prints == 1 and c.host_marked
+          and c.host_prints == 1 and c.from_host.marked
           and m.events[-1] == ("indx_toolchanger:host_print", "start",
                                True), "start: %s" % (m.events,))
     m.host_streams()
@@ -427,14 +427,14 @@ def test_host_says():
             m.poll()
         st = c.get_status(m.reactor.now)
         check(st['print_active'] and st['host_paused'] and st['host_print']
-              and c.host_prints == 1 and c.host_pause_temp == 215.,
+              and c.host_prints == 1 and c.from_host.pause_temp == 215.,
               "after the idle timeout %d: %s" % (count, st))
     check(STARTED not in m.fire(), "started after the idle timeout")
     # Its resume heats the nozzle again, and waits, before the host goes on
     out = m.run("HOST_PRINT STATE=resume")
     check(out == ["HOST_PRINT STATE=resume", "M109 S215.0"]
-          and m.nozzle.target == 215. and not c.host_paused
-          and c.host_pause_temp == 0., "resume: %s" % (out,))
+          and m.nozzle.target == 215. and not c.from_host.paused
+          and c.from_host.pause_temp == 0., "resume: %s" % (out,))
     m.host_streams()
     m.poll()
     check(c.is_printing() and c.host_prints == 1, "resume: %d"
@@ -568,7 +568,8 @@ def test_host_says_before_home():
     c.cmd_HOST_PRINT(Gcmd(STATE="start"))
     for i in range(3):
         m.poll()
-    check(c.get_status(m.reactor.now)['print_active'] and c.host_printing
+    check(c.get_status(m.reactor.now)['print_active']
+          and c.print_job.source == "host"
           and m.events[-1][1] == "start",
           "a print that its host began, before its home: %s" % (m.events,))
     toolhead.homed_axes = "xyz"
@@ -576,11 +577,11 @@ def test_host_says_before_home():
     m.poll()
     m.stops()
     m.poll()
-    check(c.host_printing, "a pause after the home ended it")
+    check(c.print_job.source == "host", "a pause after the home ended it")
     # The end g-code turns the motors off: that is the end
     toolhead.homed_axes = ""
     m.poll()
-    check(not c.host_printing and m.events[-1][1] == "end",
+    check(c.print_job.state == "none" and m.events[-1][1] == "end",
           "the motors off after the home: %s" % (m.events,))
 
 def main():

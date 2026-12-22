@@ -872,7 +872,8 @@ def sd_pause(m, how):
 def chamber_cancel(printer, guard, tc):
     gcode = printer.objects['gcode']
     del gcode.said[:], gcode.ran[:]
-    tc.streamed = True
+    # (what the last check of the stream saw)
+    tc._start_host_print(False)
     printer.objects['idle_timeout'].status['state'] = "Printing"
     printer.objects['heaters'].heaters['extruder'].set_temp(220.)
     printer.objects['temperature_sensor chamber'].temp = 67.
@@ -899,13 +900,12 @@ def soft_abort_cancel(m):
                                'pause_resume': m.pr})
     tc = object.__new__(indx_toolchanger.IndxToolchanger)
     tc.printer, tc.reactor = am.printer, am.reactor
-    # (the state of its look at the stream, where the tool changer has a
-    # way to set it up)
-    getattr(tc, '_init_stream', lambda: None)()
-    tc.streamed, tc.stream_count = True, 0
+    # (what the last check of the stream saw)
+    tc._init_stream()
+    tc._start_host_print(False)
     am.printer.objects['indx_toolchanger'] = tc
     am.cancel._do_abort("webhook")
-    tc.streamed, idle.status['state'] = False, "Ready"
+    idle.status['state'] = "Ready"
     callbacks, am.reactor.callbacks = am.reactor.callbacks, []
     for callback in callbacks:
         callback(am.reactor.now)
@@ -1019,7 +1019,8 @@ def test_host_print_sd_start(m):
     idle.status['state'] = "Ready"
     m.printer.objects['toolhead'].status['homed_axes'] = ""
     m.start("good.gcode")
-    check(m.stats.state == 'complete' and not tc.host_printing,
+    check(m.stats.state == 'complete'
+          and tc.current_job(fresh=False)[2] == "none",
           "the file after the motors went off: %s" % (m.stats.state,))
     m.printer.objects['toolhead'].status['homed_axes'] = "xyz"
 
@@ -1075,7 +1076,8 @@ def test_host_hands_print_to_sd(m):
     m.reactor.run()
     ran_rest(m, "the host's M24 after its resume")
     host_print(m, tc, "end")
-    check(not tc.host_printing, "the host's print after its end")
+    check(tc.current_job(fresh=False)[2] == "none",
+          "the host's print after its end")
 
 # The same with the input handler of klippy (klippy/gcode.py), which
 # reads a block of lines before it runs them, and runs them holding the

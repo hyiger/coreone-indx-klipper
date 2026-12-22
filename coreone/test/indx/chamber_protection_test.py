@@ -459,7 +459,9 @@ def test_host_print():
         sensor.temp = temp
         guard._step(0.)
     def stream(on):
-        tc.streamed = on
+        # (what the last check of the stream saw)
+        if on and tc.from_host is None:
+            tc._start_host_print(False)
         idle.status['state'] = "Printing" if on else "Ready"
     def cancels():
         return (gcode.ran.count("CANCEL_PRINT"),
@@ -508,8 +510,8 @@ def test_host_print():
     # changer see the printer idle with its heaters off)
     stream(False)
     for i in range(2):
-        tc.streamed = tc._check_stream()
-    check(not tc.host_printing, "the host's print is not over")
+        tc._check_stream()
+    check(tc.print_job.state == "none", "the host's print is not over")
     step(50.)
     # A paused print of a host: told to stop, and the pause is over
     resume.is_paused = True
@@ -531,7 +533,7 @@ def test_host_print():
     step(67.)
     gcode_io.is_processing_data = False
     idle.status['state'] = "Ready"
-    tc.streamed = tc._check_stream()
+    tc._check_stream()
     step(67.)
     idle.status['state'] = "Printing"
     gcode_io.bytes_read += 5
@@ -555,7 +557,8 @@ def test_host_print():
     printer, guard, tc = host_machine(command=False)
     gcode, idle = printer.objects['gcode'], printer.objects['idle_timeout']
     sensor = printer.objects['temperature_sensor chamber']
-    tc.streamed, idle.status['state'] = True, "Printing"
+    tc._start_host_print(False)
+    idle.status['state'] = "Printing"
     for i in range(3):
         sensor.temp = 67.
         guard._step(0.)
