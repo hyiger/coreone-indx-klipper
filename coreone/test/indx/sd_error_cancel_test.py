@@ -3,7 +3,8 @@
 # [virtual_sdcard] tells the user to do has to work with the CANCEL_PRINT
 # of [pause_resume] (klippy/extras/virtual_sdcard.py, pause_resume.py).
 # And a print that M25 paused: a PAUSE in it (M600), and the idle timeout
-# (coreone/macros/idle_timeout.cfg) in it and in one that PAUSE paused.
+# (coreone/macros/idle_timeout.cfg) in it and in one that PAUSE paused,
+# and the cancel of a host's print after an SD print that was paused.
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import collections, os, re, sys, tempfile
@@ -11,9 +12,13 @@ import collections, os, re, sys, tempfile
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
 sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
-from extras import virtual_sdcard, pause_resume, print_stats
+from extras import (indx_toolchanger, virtual_sdcard, pause_resume,
+                    print_stats)
 # (the stand-in for klippy that runs the real macros)
 import calibration_buttons_test as harness
+# (a critical chamber and SOFT_ABORT, which cancel a print of a host)
+import chamber_protection_test as chamber_test
+import abort_wait_test as abort_test
 
 def check(cond, what):
     if not cond:
@@ -728,6 +733,202 @@ def test_idle_timeout(m):
               and p.status['heater_bed'].target == 0.
               and p.status['toolhead'].homed_axes == "", "idle %s (%s): %s"
               % (what, m.stats.state, ran))
+
+def test_pause_after_m25_idle(m):
+    # (#258) After M25 and the idle timeout the nozzle is off, and what it
+    # was set to is noted in M24.  A PAUSE in that pause (M600, or PAUSE)
+    # goes on at that temperature, also after a second timeout in it, and
+    # the change of M600 runs at it, not at that of [filaments].
+    p = Macros(m)
+    p.status['filaments'] = harness.Status(known=False, nozzle=0.)
+    resume = lambda: p.status["gcode_macro RESUME"]
+    heated = []
+    def note():
+        heated.extend([l for l in p.ran if l.startswith(("M104", "M109"))])
+        del p.ran[:]
+    for path, timeouts, temp in (("M600", 2, 215.), ("PAUSE", 2, 215.),
+                                 ("M600", 1, 250.), ("PAUSE", 1, 250.)):
+        what = "%s after M25 and %d timeouts at %d C" % (path, timeouts,
+                                                          temp)
+        del heated[:]
+        p.status['extruder']['target'] = temp
+        start_m25(m)
+        p.idle()
+        check(p.status['extruder'].target == 0.
+              and p.status["gcode_macro M24"].temp == temp,
+              "%s: the timeout noted %s" % (what, p.status["gcode_macro M24"]))
+        del p.ran[:]
+        if path == "M600":
+            p.run("M600")
+            change = p.status["gcode_macro M600"]
+            pause = change.pause
+            check(change.temp == temp, "%s: the change is made at %s C"
+                  % (what, change.temp))
+            p.run("_PRINT_CHANGE_LOAD PAUSE=%d" % (pause,))
+        else:
+            p.run("PAUSE")
+        last = resume().last_extruder_temp
+        check(last['restore'] and last['temp'] == temp and resume().idle_state,
+              "%s: RESUME restores %s, idle_state %s"
+              % (what, last, resume().idle_state))
+        note()
+        if timeouts == 2:
+            p.idle()
+            del p.ran[:]
+        if path == "M600":
+            p.run("_PRINT_CHANGE_RESUME PAUSE=%d" % (pause,))
+        else:
+            p.run("RESUME")
+        m.reactor.run()
+        note()
+        check(heated and set(heated) == set(["M109 S%.1f" % (temp,)])
+              and p.status['extruder'].target == temp,
+              "%s: heated %s, the print went on at %s C"
+              % (what, heated, p.status['extruder'].target))
+        ran_rest(m, what, [
+            "RESTORE_GCODE_STATE NAME=PAUSE_STATE MOVE=1 MOVE_SPEED=50.0000"])
+    # M600 finds the note itself, also with a user_pause_macro of its own
+    client = p.status["gcode_macro _CLIENT_VARIABLE"]
+    client['user_pause_macro'] = ""
+    start_m25(m)
+    p.idle()
+    p.run("M600")
+    check(p.status["gcode_macro M600"].temp == 250., "M600 without"
+          " _PAUSE_AT_BIN: %s C" % (p.status["gcode_macro M600"].temp,))
+    m.cancel()
+    client['user_pause_macro'] = "_PAUSE_AT_BIN"
+    # The note of a print that was cancelled is not that of a host's print
+    # after it
+    p.status['extruder']['target'] = 215.
+    start_m25(m)
+    p.idle()
+    m.cancel()
+    p.status['extruder']['target'] = 200.
+    p.run("PAUSE")
+    check(resume().last_extruder_temp['temp'] == 200.
+          and not resume().idle_state and "action:paused" in
+          m.gcode.responses, "PAUSE of a host after a cancelled print: %s,"
+          " idle_state %s" % (resume().last_extruder_temp,
+                              resume().idle_state))
+    p.run("RESUME")
+    check(not m.pr.is_paused and p.status['extruder'].target == 200.,
+          "RESUME of the host's print")
+
+def test_resume_cold(m):
+    # (#258) A print does not go on with the nozzle off: RESUME after a
+    # timeout "restores" what the nozzle was set to at the PAUSE, and that
+    # was 0 here (switched off by hand after M25)
+    p = Macros(m)
+    start_m25(m)
+    p.run("M104 S0")
+    p.run("PAUSE")
+    p.idle()
+    del p.ran[:]
+    msg = None
+    try:
+        p.run("RESUME")
+    except harness.Refused as e:
+        msg = str(e)
+    m.reactor.run()
+    check(msg is not None and "below the 170 C" in msg
+          and "RESUME_BASE" not in str(p.ran) and m.pr.is_paused
+          and "G1 X80 Y90" not in m.gcode.ran and m.stats.state == 'paused',
+          "RESUME with the nozzle off: '%s', ran %s" % (msg, p.ran))
+    # ... and goes on once it is heated
+    p.run("M109 S215")
+    p.run("RESUME")
+    m.reactor.run()
+    ran_rest(m, "RESUME after the nozzle was heated", [
+        "RESTORE_GCODE_STATE NAME=PAUSE_STATE MOVE=1 MOVE_SPEED=50.0000"])
+
+# (#259) An SD print that was paused and then cancelled, or whose pause
+# was cleared, leaves nothing behind that keeps a later CANCEL_PRINT of a
+# host's print from telling the host: that of the console, that of a
+# critical chamber, and that of SOFT_ABORT
+def sd_pause(m, how):
+    pause = lambda script: script == "G1 X2" and m.pr.cmd_PAUSE(m.gcmd())
+    if how == "M25 and PAUSE":
+        start_m25(m)
+        m.pr.cmd_PAUSE(m.gcmd())
+        m.cancel()
+        return
+    m.gcode.on_line = pause
+    m.start("good.gcode")
+    m.gcode.on_line = None
+    check(m.pr.sd_paused and m.stats.state == 'paused', "%s" % (how,))
+    if how == "CLEAR_PAUSE":
+        m.pr.cmd_CLEAR_PAUSE(m.gcmd())
+        m.sd.cmd_M24(m.gcmd())
+        m.reactor.run()
+        check(m.stats.state == 'complete', "M24 after CLEAR_PAUSE")
+    else:
+        m.cancel()
+
+def chamber_cancel(printer, guard, tc):
+    gcode = printer.objects['gcode']
+    del gcode.said[:], gcode.ran[:]
+    tc.streamed = True
+    printer.objects['idle_timeout'].status['state'] = "Printing"
+    printer.objects['heaters'].heaters['extruder'].set_temp(220.)
+    printer.objects['temperature_sensor chamber'].temp = 67.
+    guard._step(0.)
+    check(guard.state == "critical" and gcode.ran.count("CANCEL_PRINT") == 1,
+          "a critical chamber: %s, ran %s" % (guard.state, gcode.ran))
+    return [s for s in gcode.said if s.startswith("action:")]
+
+def soft_abort_cancel(m):
+    class Gcode:
+        def __init__(self):
+            self.ran, self.said = [], []
+            self.ready_gcode_handlers = {'CANCEL_PRINT': None}
+        def respond_info(self, msg, log=True):
+            self.said.append(msg)
+        def run_script(self, script):
+            self.ran.append(script)
+            if script == "CANCEL_PRINT":
+                m.pr.cmd_CANCEL_PRINT(self)
+    am = abort_test.Machine()
+    gcode = am.cancel.gcode = Gcode()
+    idle = chamber_test.FakeStatus(state="Printing")
+    am.printer.objects.update({'print_stats': m.stats, 'idle_timeout': idle,
+                               'pause_resume': m.pr})
+    tc = object.__new__(indx_toolchanger.IndxToolchanger)
+    tc.printer, tc.reactor = am.printer, am.reactor
+    tc.streamed, tc.stream_count = True, 0
+    am.printer.objects['indx_toolchanger'] = tc
+    am.cancel._do_abort("webhook")
+    tc.streamed, idle.status['state'] = False, "Ready"
+    callbacks, am.reactor.callbacks = am.reactor.callbacks, []
+    for callback in callbacks:
+        callback(am.reactor.now)
+    check(gcode.ran == ["CANCEL_PRINT"], "SOFT_ABORT ran %s" % (gcode.ran,))
+    return [s for s in gcode.said if s.startswith("action:")]
+
+def test_host_cancel_after_sd_pause(m):
+    for by in ("CANCEL_PRINT", "chamber", "SOFT_ABORT"):
+        for how in ("PAUSE", "M25 and PAUSE", "CLEAR_PAUSE"):
+            m = Machine(m.sd.sdcard_dirname)
+            if by == "chamber":
+                printer, guard, tc = chamber_test.host_machine()
+                pr = printer.objects['pause_resume']
+                pr.printer, pr.v_sd, pr.recover_velocity = (
+                    m.printer, m.sd, 50.)
+                m.pr = m.printer.objects['pause_resume'] = pr
+            sd_pause(m, how)
+            state = m.stats.state
+            check(not m.pr.is_paused, "paused after %s" % (how,))
+            if by == "CANCEL_PRINT":
+                del m.gcode.responses[:]
+                m.cancel()
+                told = m.gcode.responses
+            elif by == "chamber":
+                told = chamber_cancel(printer, guard, tc)
+            else:
+                told = soft_abort_cancel(m)
+            check(told == ["action:cancel"] and m.stats.state == state,
+                  "%s of a host's print after an SD print with %s: told"
+                  " %s, the SD print is '%s' (was '%s')"
+                  % (by, how, told, m.stats.state, state))
 
 def main():
     with tempfile.TemporaryDirectory() as sd_dir:

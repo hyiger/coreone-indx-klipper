@@ -100,7 +100,9 @@ class PauseResume:
     cmd_CLEAR_PAUSE_help = (
         "Clears the current paused state without resuming the print")
     def cmd_CLEAR_PAUSE(self, gcmd):
-        self.is_paused = self.pause_command_sent = False
+        # (also the pause of a print from the virtual sdcard: else the
+        # CANCEL_PRINT of a later print of a host would not tell it)
+        self.is_paused = self.pause_command_sent = self.sd_paused = False
     cmd_CANCEL_PRINT_help = ("Cancel the current print")
     def cmd_CANCEL_PRINT(self, gcmd):
         if self.is_sd_active() or self.sd_paused:
