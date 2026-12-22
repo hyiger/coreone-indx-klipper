@@ -3032,6 +3032,15 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `coreone/test/filament_db_bridge_test.py`: `test_record_off_while_its_try_is_kept`,
   `test_record_off_while_the_history_is_read`, `test_history_of_another_shape`. — 2026-12-21
 
+- **Filament DB: a print that may be recorded is not dropped as "not recorded" after a week
+  (host-side, NO reflash; issue #264).** `coreone/host/filament_db_bridge.py` dropped every print
+  that waited for more than a week with "Filament DB did not answer for a week: not recorded",
+  also one whose try had gone out (`attempts` above 0) and whose answer was lost: Filament DB may
+  hold it, and its grams entered again by hand would be taken off twice. Such a print now ends
+  as "unsure" ("... and it may have this print already: look at the weights of its spools"), as
+  one does whose print history does not tell; only a print that never went out says "not
+  recorded". `coreone/test/filament_db_bridge_test.py`: `test_a_week_after_a_try`. — 2026-12-21
+
 - **Filament DB: a spool that is changed in a print is not charged for the new one (host-side and
   configuration, no reflash; issue #197).** `M600` (also a runout's) forgets the spool of the tool
   when the new filament goes in (`SET_FILAMENT_SPOOL TOOL=<n>`, the material stays), so the record
