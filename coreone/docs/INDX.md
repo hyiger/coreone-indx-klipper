@@ -701,6 +701,17 @@ leave the next one "already paused". An `M109` that waits for that
 nozzle ends, so that the print can be paused; the nozzle cleaner and the tool offset calibration
 end with an error when the heater is turned off while they heat the nozzle.
 
+`printer.indx_toolchanger.print_active` is true while such a print runs or is paused, of a file or
+of a host (`print_stats` stays at `standby` for a host's print, also in its pause). The macros of
+`coreone/macros` take it for a print: the calibration, the self-test, the setup and its restart,
+a load and a cold pull do not begin then, and a question of theirs that is still on a screen is
+refused - nothing homes, changes the tool, heats or cools, saves or restarts, and the same button
+works once the print is over. An abort leaves the heaters of the print alone. The cleanup a second
+after a cancel (`cancel.cfg`: the bed down, the vent closed, the head parked) moves nothing when
+another print runs or is paused by then, or a load, a filament change, a cold pull, a calibration
+or a self-test waits for an answer: the console says so, and that the vent stays open (`M870 C`
+closes it).
+
 **Temperatures** belong to tools. `M104`/`M109` with `T<n>` set the target of tool *n*; without `T`
 they mean the tool in the head. Only that one is heated — a parked nozzle is cold, and the target
 of a tool is applied when it is picked. `M109` for a parked tool does not wait.

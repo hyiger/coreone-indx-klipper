@@ -107,6 +107,8 @@ def test_offer():
                 state="printing")),
             ("a print is paused", lambda p: p.status['print_stats'].update(
                 state="paused")),
+            ("a host prints", lambda p: p.status['indx_toolchanger'].update(
+                print_active=True)),
             ("the self-test runs", lambda p: p.status.update(
                 indx_selftest=selftest.selftest(running=True))),
             # (their question would be gone, and they would still wait)
@@ -252,6 +254,26 @@ def test_parts():
         pass
     check("RESTART" not in printer.ran and not printer.variables,
           "in a print: %s" % (printer.ran,))
+    # ... nor while a host prints or has paused, which print_stats does not
+    # see (#224): the same button restarts once that is over
+    for host in ("printing", "paused"):
+        printer = at_parts(has=parts("absent", "found"))
+        selftest.press(printer, "Enable filter")
+        printer.status['indx_toolchanger']['print_active'] = True
+        printer.status['pause_resume']['is_paused'] = host == "paused"
+        printer.ran = []
+        try:
+            printer.run("_SETUP_RESTART")
+            check(False, "a restart while a host's print is %s" % (host,))
+        except runner.Refused as e:
+            check("print" in str(e), str(e))
+        check(not printer.ran and not printer.variables,
+              "a host's print is %s: %s" % (host, printer.ran))
+        runner.idle(printer)
+        printer.run("_SETUP_RESTART")
+        check(printer.ran[-1] == "RESTART"
+              and printer.variables == {'setup_resume': "calibrate"},
+              "after a host's print: %s" % (printer.ran,))
     # A printer.cfg of another make has no line to switch
     printer = at_parts(has=parts("ready", "found"))
     printer.status['indx_setup'].parts.update(
@@ -356,9 +378,9 @@ def test_flow():
           "a calibrated printer: %s" % ((text, buttons),))
 
 def test_refused():
-    for state in ("printing", "paused"):
+    for state, host in runner.PRINTS:
         for command in ("SETUP_PRINTER", "_SETUP_START", "_SETUP_CALIBRATE"):
-            printer = make(print_state=state)
+            printer = make(print_state=state, host=host)
             try:
                 printer.run(command)
                 check(False, "%s while %s" % (command, state))
