@@ -346,7 +346,8 @@ def test_soft_abort_host():
         if changer:
             tc = object.__new__(indx_toolchanger.IndxToolchanger)
             tc.printer, tc.reactor = m.printer, m.reactor
-            tc.streamed, tc.stream_count = streamed, 0
+            tc._init_stream()
+            tc.streamed = streamed
             m.printer.objects['indx_toolchanger'] = tc
         return m, gcode
     def abort(m, unwind=None):
@@ -399,6 +400,17 @@ def test_soft_abort_host():
         check(gcode.ran == ["TURN_OFF_HEATERS"] and not gcode.said,
               "no print, %s: ran %s, said %s"
               % (kwargs, gcode.ran, gcode.said))
+    # ... also beside an idle host that polls (M105), whose poll waits
+    # for the mutex that the M109 of the console holds (#257)
+    class GcodeIO:
+        bytes_read, moves_read, is_processing_data = 0, 0, False
+    m, gcode = machine(idle="Printing")
+    io = m.printer.objects['gcode_io'] = GcodeIO()
+    io.bytes_read += len("M105\n")
+    io.is_processing_data = True
+    abort(m)
+    check(gcode.ran == ["TURN_OFF_HEATERS"] and not gcode.said,
+          "no print, a host polls: ran %s, said %s" % (gcode.ran, gcode.said))
 
 def main():
     for name, func in sorted(globals().items()):

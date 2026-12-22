@@ -1636,6 +1636,8 @@ class Tests:
         # user types it): nothing is paused.  (A pause that no print
         # ends would have the next one "already paused".)
         paused = lambda: api.query("pause_resume")['is_paused']
+        # (a print of a host is a run of moves: short ones, many to the
+        # five seconds of a look)
         def lose_nozzle(send, done, what):
             machine.set_dock_nozzle(1, 1)
             api.gcode_ok("T1", 60.)
@@ -1644,7 +1646,7 @@ class Tests:
             while not done():
                 check(time.monotonic() < deadline, what)
                 send("G1 X100 Y100 F1200")
-                send("G1 X120 Y100 F1200")
+                send("G1 X102 Y100 F1200")
         check(not paused(), "paused before")
         lose_nozzle(api.gcode_ok, lambda: self.changer()['tool'] == -1,
                     "the lost nozzle was not noticed")
@@ -1684,6 +1686,9 @@ class Tests:
             os.close(fd)
         api.gcode_ok("CLEAR_PAUSE")
         check(not paused(), "the pause stays")
+        # (the host's print is over: its host says so)
+        api.gcode_ok("HOST_PRINT STATE=end")
+        check(not self.changer()['print_active'], "the host's print stays")
         self.wait_idle()
         self.gcode_error("M104 S200", "no nozzle")
         # (g-code is taken for that of such a host for two more looks

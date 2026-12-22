@@ -11,6 +11,7 @@ TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
 sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
 from extras import chamber_cooling, chamber_filtration, filaments
+from extras import indx_toolchanger
 
 FILTER_FAN = 'fan_generic filtration_fan'
 
@@ -33,13 +34,14 @@ class FakeFanSection:
 class FakeSensor:
     measured_min = 20.
     def __init__(self):
-        self.temp = 25.
+        self.temp, self.target = 25., 0.
     def get_temp(self, eventtime):
-        return self.temp, 0.
+        return self.temp, self.target
 
 class FakeHeaters:
     def __init__(self, nozzle):
         self.nozzle = nozzle
+        self.heaters = {'extruder': nozzle}
     def lookup_heater(self, name):
         check(name == 'extruder', "the heater '%s'" % (name,))
         return self.nozzle
@@ -67,10 +69,12 @@ class FakeChanger:
     # host: a print of a host that the last look at the stream saw.
     # typed: g-code that came since, as a line typed in the terminal of
     # a host is, which only a fresh look sees
+    # bare: a pause of klippy with no print (#262)
     def __init__(self):
-        self.host = self.typed = False
-    def print_or_pause(self, fresh=True):
-        return self.host or (fresh and self.typed)
+        self.host = self.typed = self.bare = False
+    def print_or_pause(self, fresh=True, bare_pause=True):
+        return (self.host or (fresh and self.typed)
+                or (bare_pause and self.bare))
 
 class FakeSaveVariables:
     def __init__(self):
@@ -127,6 +131,8 @@ class FakePrinter:
     def lookup_object(self, name, default=None):
         return self.objects.get(name, default)
     def register_event_handler(self, event, callback):
+        pass
+    def send_event(self, event, *params):
         pass
     def is_shutdown(self):
         return False
@@ -547,6 +553,138 @@ def test_host():
           "typed in a terminal: %s, %s" % (m.cooling.target,
                                            m.rule.override))
 
+# The real tool changer, and what it has of a host: the moves and other
+# lines that came to the pseudo-terminal, how busy the printer is, and a
+# pause of klippy
+class FakeGcodeIO:
+    bytes_read = moves_read = 0
+    is_processing_data = False
+
+class FakeStatus:
+    def __init__(self, **status):
+        self.status = status
+    def get_status(self, eventtime):
+        return dict(self.status)
+
+def real_changer(m):
+    p = m.printer
+    p.objects.update({'gcode_io': FakeGcodeIO(),
+                      'idle_timeout': FakeStatus(state="Ready"),
+                      'pause_resume': FakeStatus(is_paused=False)})
+    c = indx_toolchanger.IndxToolchanger.__new__(
+        indx_toolchanger.IndxToolchanger)
+    c.printer, c.reactor = p, p.reactor
+    c._init_stream()
+    c.busy, c.verified, c.tool, c.unknown_nozzle = False, True, None, False
+    c.lost_count = 0
+    p.objects['indx_toolchanger'] = m.changer = c
+    return c
+
+# Seconds of a printer with a host on its pseudo-terminal, which polls
+# (M105) every five seconds, as an idle OctoPrint does, and sends moves
+# while it prints; the tool changer checks the stream every five seconds
+def host_run(m, seconds, moves=0, polls=True):
+    io = m.printer.objects['gcode_io']
+    for i in range(int(seconds)):
+        io.moves_read += moves
+        io.bytes_read += 30 * moves
+        if int(m.printer.reactor.now) % 5 == 0:
+            if polls:
+                io.bytes_read += len("M105\n")
+            m.changer._lost_tool_event(m.printer.reactor.now)
+        m.run(1)
+
+# An idle host's polls, also one that waits behind a console macro, are
+# no print (#257): M141 and M148 for the next print are kept through a
+# console G28
+def test_host_polls():
+    m = Machine(cooling=True)
+    changer = real_changer(m)
+    io = m.printer.objects['gcode_io']
+    idle = m.printer.objects['idle_timeout']
+    m.chamber.temp = 30.
+    host_run(m, 10)
+    m.command('M141', S=20)
+    m.command('M148')
+    host_run(m, 5)
+    # A G28 of the console, behind which a poll waits for the mutex
+    idle.status['state'] = "Printing"
+    io.is_processing_data = True
+    host_run(m, 20)
+    io.is_processing_data = False
+    idle.status['state'] = "Ready"
+    host_run(m, 10)
+    check(m.cooling.target == 20. and m.rule.override is False
+          and changer.host_prints == 0
+          and not [s for s in m.gcode.said if "over" in s],
+          "a console G28 beside a host that polls: %s, %s, %d, %s"
+          % (m.cooling.target, m.rule.override, changer.host_prints,
+             m.gcode.said))
+
+# A pause in OctoPrint alone (the stream stops, klippy is not told) is
+# still the host's print (#261): its M141 and M147 are kept, and after
+# Resume it is the same print.  It is over when the printer is idle
+# with no heater on.
+def test_host_pause():
+    m = Machine(cooling=True)
+    changer = real_changer(m)
+    idle = m.printer.objects['idle_timeout']
+    m.chamber.temp = 30.
+    m.filaments.tool = 1
+    m.nozzle(260.)
+    m.printer.nozzle.target = 260.
+    idle.status['state'] = "Printing"
+    host_run(m, 10, moves=10)
+    m.command('M141', S=20)
+    m.command('M147')
+    host_run(m, 20, moves=10)
+    job = m.rule.job_count
+    check(m.cooling.target == 20. and m.rule.override is True
+          and changer.host_prints == 1,
+          "the host's print: %s, %s, %d" % (m.cooling.target,
+                                            m.rule.override,
+                                            changer.host_prints))
+    idle.status['state'] = "Ready"
+    host_run(m, 60)
+    check(m.cooling.target == 20. and m.rule.override is True
+          and changer.print_or_pause(),
+          "a pause in OctoPrint: %s, %s" % (m.cooling.target,
+                                            m.rule.override))
+    idle.status['state'] = "Printing"
+    host_run(m, 20, moves=10)
+    check(m.cooling.target == 20. and m.rule.override is True
+          and m.rule.job_count == job and changer.host_prints == 1,
+          "after Resume: %s, %s, job %d of %d, %d"
+          % (m.cooling.target, m.rule.override, m.rule.job_count, job,
+             changer.host_prints))
+    # The end g-code: the heaters off, and the printer idle
+    m.printer.nozzle.target = 0.
+    idle.status['state'] = "Ready"
+    host_run(m, 10)
+    check(m.cooling.target is None and m.rule.override is None
+          and not changer.print_or_pause(),
+          "after the print: %s, %s" % (m.cooling.target, m.rule.override))
+
+# A pause of klippy with no print (PAUSE typed at idle) is no print for
+# the chamber (#262): M141 and M148 for the next print outlast it
+def test_bare_pause():
+    m = Machine(cooling=True)
+    changer = real_changer(m)
+    resume = m.printer.objects['pause_resume']
+    m.chamber.temp = 30.
+    resume.status['is_paused'] = True
+    host_run(m, 5)
+    m.command('M141', S=20)
+    m.command('M148')
+    host_run(m, 5)
+    check(changer.print_or_pause() and not changer.print_or_pause(
+        bare_pause=False), "the pause")
+    resume.status['is_paused'] = False
+    host_run(m, 10)
+    check(m.cooling.target == 20. and m.rule.override is False,
+          "after a pause with no print: %s, %s"
+          % (m.cooling.target, m.rule.override))
+
 def test_filter():
     hour = 3600.
     for used, state, words in ((499., "ok", None),
@@ -571,6 +709,7 @@ def test_filter():
 def main():
     for test in (test_need, test_print, test_jobs, test_override,
                  test_override_after, test_shared, test_host,
+                 test_host_polls, test_host_pause, test_bare_pause,
                  test_filter):
         test()
         print("ok   %s" % (test.__name__,))

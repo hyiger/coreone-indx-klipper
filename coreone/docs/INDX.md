@@ -404,7 +404,8 @@ fans: fan_generic chamber_fans
 - Without a target the fans are off and left alone (`SET_FAN_SPEED` is yours). A print that
   ends leaves no target - of a file, or one that a host streams line by line, paused or not,
   also when another print follows it at once. A target that is set without a print is for
-  the next one. With a target the fans are this section's: what is set by hand is
+  the next one. (When a print of a host ends, and what a pause made in the host alone is: see
+  "A print of a host" under the tool changer. A pause with no print is no print here.) With a target the fans are this section's: what is set by hand is
   overwritten within a second.
 - `M141 S<temperature>` sets the target (`S0`: none), at most `max_target` - 55 °C on a
   Core One, 5 below where the protection begins. `M191 S`, `R` or `C` sets it and waits for
@@ -453,7 +454,8 @@ fans: fan_generic filtration_fan
   the rest of it: the fan stops at once, unless the ten minutes after an earlier print still
   run. (In Prusa's firmware it goes on for ten minutes after an `M148` as well.) Both are for
   the print that runs or is paused - of a file, or one that a host streams line by line, as
-  OctoPrint does - and end with it; given without a print, they are for the next one.
+  OctoPrint does, also through a pause made in OctoPrint alone - and end with it; given without
+  a print, or in a pause with no print, they are for the next one.
   Without the section both do nothing.
 - While it filters, the fan is this section's: what is set by hand is overwritten within a
   second. When it does not, the fan is left alone.
@@ -694,15 +696,55 @@ While a tool is selected the head is checked every five seconds; a nozzle that i
 checks in a row turns the heater off, clears the tool and pauses a running print (with
 `[pause_resume]` configured). A print is a file that the printer prints (`[virtual_sdcard]`), or
 one that a host prints itself by sending its g-code to the pseudo-terminal of Klipper (OctoPrint):
-that host is told to stop (`action:paused`). Such a host is taken to print while its g-code moves
-the printer, which is how a filament sensor of Klipper takes it. G-code of the API that is no print
+that host is told to stop (`action:paused`). G-code of the API that is no print
 (typed in Mainsail or Fluidd, a macro of a screen) pauses nothing: a pause that no print ends would
 leave the next one "already paused". An `M109` that waits for that
 nozzle ends, so that the print can be paused; the nozzle cleaner and the tool offset calibration
 end with an error when the heater is turned off while they heat the nozzle.
 
+**A print of a host** is seen in one of two ways:
+
+- **By its moves.** A host prints when it sends a run of at least 20 moves (`G0` to `G3`) to the
+  pseudo-terminal while the printer stays busy (`idle_timeout` "Printing"). Other lines don't
+  count: an idle OctoPrint still sends `M105` every few seconds, and a command typed in its
+  terminal, or a jog of its control tab, is a line or two. So the line of a macro typed there is
+  no print either, while it runs and after it has moved the head. The print is counted once
+  (`host_prints`) and stays the same print through a long move, a heater wait, or a pause made in
+  the host alone (OctoPrint's Pause just stops sending). It is over when the printer is idle with
+  the X and Y motors off (the end g-code's `M84`, OctoPrint's cancel script, or the idle timeout),
+  or idle with no heater on while Klipper has not paused it. A pause in OctoPrint keeps the
+  heaters on, so it is not taken for the end. What this can't see: a pause in OctoPrint whose own
+  script turns the heaters off counts as the end of the print, and the print after Resume is a new
+  one. A print whose end g-code leaves a heater on and the motors on stays a print until the idle
+  timeout turns them off.
+- **By what the host says**, which is better: `HOST_PRINT STATE=start|pause|resume|end`. After
+  `start` the print is known from its first line on, before any move, and it is over only on
+  `end`, a `CANCEL_PRINT`, or when the X and Y motors are turned off. A `pause` is still a print
+  (its chamber settings stay, maintenance commands are refused), but not one that runs: a filament
+  sensor or a lost nozzle doesn't pause it again. For OctoPrint, put the lines in its GCODE
+  scripts (Settings > GCODE Scripts):
+
+  | Script | Line |
+  |---|---|
+  | Before print job starts | `HOST_PRINT STATE=start` |
+  | After print job is paused | `HOST_PRINT STATE=pause` |
+  | Before print job is resumed | `HOST_PRINT STATE=resume` |
+  | After print job completes | `HOST_PRINT STATE=end` |
+  | After print job is cancelled | `HOST_PRINT STATE=end` |
+
+  Keep what these scripts already have (the cancel script turns the heaters and the motors off) and
+  add the line to it.
+
+A pause of Klipper with no print (`pause_resume` paused, no file printing or paused, and no print
+of a host seen) is **a pause with no print**: `PAUSE` typed at idle, or the pause that is left when
+a host's print that Klipper had paused (`M600`) is cancelled in the host. It holds the place that
+`RESUME` drives back to, so the commands that move the head are still refused, but the refusal says
+how to get out: "a pause with no print: CANCEL_PRINT or CLEAR_PAUSE ends it". It is no print for
+`M600`, chamber cooling or filtration.
+
 `printer.indx_toolchanger.print_active` is true while such a print runs or is paused, of a file or
-of a host (`print_stats` stays at `standby` for a host's print, also in its pause). The macros of
+of a host (`print_stats` stays at `standby` for a host's print, also in its pause), and in a pause
+with no print. The macros of
 `coreone/macros` take it for a print: the calibration, the self-test, the setup and its restart,
 a load, an unload, a change, a purge (`LOAD_FILAMENT`, `UNLOAD_FILAMENT`,
 `CHANGE_FILAMENT`, `PURGE_FILAMENT`, `LOAD_ALL`, `UNLOAD_ALL`, `CHANGE_ALL`) and a cold pull do not
@@ -712,7 +754,11 @@ works once the print is over. An abort leaves the heaters of the print alone. Th
 after a cancel (`cancel.cfg`: the bed down, the vent closed, the head parked) moves nothing when
 another print runs or is paused by then, or a load, a filament change, a cold pull, a calibration
 or a self-test waits for an answer: the console says so, and that the vent stays open (`M870 C`
-closes it).
+closes it). Another print is a print of a file that runs or is paused, or one that began, or a pause
+that came, since the cancel (`_AFTER_CANCEL` notes `print_stats.job_count` plus `host_prints`, and
+`pause_resume.pause_count`): the print that was cancelled still runs out its last moves in that
+second. A cancelled print of a host is over for the tool changer at once (`_AFTER_CANCEL` sends
+`HOST_PRINT STATE=end`).
 
 **Temperatures** belong to tools. `M104`/`M109` with `T<n>` set the target of tool *n*; without `T`
 they mean the tool in the head. Only that one is heated — a parked nozzle is cold, and the target
@@ -855,9 +901,14 @@ tool again), `targets`, `docks`, `offsets`, `calibrating`, and for a record of h
   two readings with the same `extruded_id` is what the tools used in between: for a print, also
   with a tool mapping, a spool join, its purges, or a cancel.
 - `print_active` — a print runs or is paused: a file, or a print that a host streams to the
-  pseudo-terminal (see above), which `print_stats` does not see. It is up to date when it is
-  read: a host that began to print since the last five-second check counts, and the read
-  leaves that check as it was. G-code of the API moves the printer but is no print.
+  pseudo-terminal (see above), which `print_stats` does not see; and a pause with no print. It
+  is up to date when it is read: a host that began to print since the last five-second check
+  counts, and the read leaves that check as it was. G-code of the API moves the printer but is
+  no print, and so is a line typed in the terminal of a host.
+- `pause_without_print` — `print_active` is only a pause with no print (see above);
+  `pause_hint` is then what a refusal adds: " (a pause with no print: CANCEL_PRINT or
+  CLEAR_PAUSE ends it)", and empty otherwise.
+- `host_print` — a print of a host runs or is paused.
 - `host_prints` — how many prints of such a host there were since Klipper started, each counted
   once, also one that was over before anybody looked. `print_stats.job_count` counts those of
   files. A print that starts later (`PRINT_AFTER` of [coreone/macros](../macros/README.md))
@@ -1680,7 +1731,8 @@ to stop: `action:paused`); g-code that a user types is none, and a tool without 
 moved about.
 
 `M600` of the macros takes a print the same way (`printer.indx_toolchanger.print_active`: a
-print of the virtual SD card or of a host, running or paused), so the guided change also runs in a
+print of the virtual SD card or of a host, running or paused, but not a pause with no print), so
+the guided change also runs in a
 print that a host sends, after a runout or for a color change of the slicer, and `M600` again
 in its pause shows the prompt again. A printer that prints nothing refuses `M600`
 (`CHANGE_FILAMENT` is the change without a print). The buttons of the prompts carry the pause
@@ -2937,7 +2989,9 @@ nozzles for plain ones.
   g-code sends it for every tool of a print: the diameter it was sliced for, an abrasive
   filament (`A1`: the nozzle has to be hardened), a high flow nozzle (`F1`). A file for a
   plain nozzle is fine on a high flow one. `M862.1 Q` reports the nozzle. What a file asks
-  with `T` is remembered for that g-code tool until the next file is loaded: a
+  with `T` is remembered for that g-code tool until the next file is loaded, or until a print
+  of a host ends; a host that says `HOST_PRINT STATE=start` drops it as its print begins, and a
+  file that is loaded while a host prints leaves that print's own (see "A print of a host"): a
   [spool join](#tool-mapping-and-spool-join) holds the tool that takes over against it, with
   the same `check`.
 - `INDX_TOOL_OFFSET_CALIBRATE STALE=1 [TOOLS=<n>,...]` — measure the tools that are not

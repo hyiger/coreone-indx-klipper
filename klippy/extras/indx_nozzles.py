@@ -82,12 +82,16 @@ class IndxNozzles:
         # None, high flow, abrasive).  A spool join holds the tool that
         # takes over against it.
         self.required = {}
+        self.host_printing = False
         self.save_variables = None
         printer.register_event_handler("klippy:connect",
                                        self._handle_connect)
-        # (a file that is loaded for a print asks anew)
+        # (a file that is loaded for a print asks anew, and so does a
+        # print that a host streams: #265)
         printer.register_event_handler("virtual_sdcard:reset_file",
-                                       self.required.clear)
+                                       self._handle_reset_file)
+        printer.register_event_handler("indx_toolchanger:host_print",
+                                       self._handle_host_print)
         printer.register_event_handler("indx_tool_offset:calibrated",
                                        self._handle_calibrated)
         printer.register_event_handler("indx_toolchanger:offset_set",
@@ -135,6 +139,18 @@ class IndxNozzles:
             self.changed_z[tool] = bool(changed_z)
             self.measured[tool] = measured
             self.told[tool] = True
+    # (not while a host prints: its own M862.1 lines are kept)
+    def _handle_reset_file(self):
+        if not self.host_printing:
+            self.required.clear()
+    # A print of a host begins or ends.  One that its host announced
+    # (HOST_PRINT) begins before its first line; one that is only seen
+    # by its moves is seen after the M862.1 lines of its start g-code,
+    # which are kept.
+    def _handle_host_print(self, state, marked=False):
+        self.host_printing = state == "start"
+        if state == "end" or marked:
+            self.required.clear()
     def _persist(self, tool):
         if self.save_variables is None:
             return

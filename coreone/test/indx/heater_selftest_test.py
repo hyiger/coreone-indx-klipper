@@ -358,7 +358,8 @@ def test_refused_in_print():
         if changer:
             tc = object.__new__(indx_toolchanger.IndxToolchanger)
             tc.printer, tc.reactor = printer, Reactor()
-            tc.streamed, tc.stream_count = streamed, 0
+            tc._init_stream()
+            tc.streamed = streamed
             printer.objects['indx_toolchanger'] = tc
         obj = object.__new__(hs.IndxHeaterSelftest)
         obj.printer, obj.reactor, obj.running = printer, Reactor(), False

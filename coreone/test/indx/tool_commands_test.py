@@ -333,6 +333,7 @@ def test_dock_calibrate_in_print():
             indx_toolchanger.IndxToolchanger)
         tc.printer, tc.tool_count = printer, 8
         tc.reactor = FakeReactor(FakeHeater())
+        tc._init_stream()
         tc.streamed = streamed
         def started():
             raise Started()
@@ -341,6 +342,9 @@ def test_dock_calibrate_in_print():
             tc.cmd_INDX_DOCK_CALIBRATE(FakeGcmd(DOCK=2))
         except CommandError as e:
             check("print is running or paused" in str(e), "error %s" % (e,))
+            # (a pause with no print says how to end it, #262)
+            check(("CLEAR_PAUSE" in str(e)) == (paused and state not in (
+                "printing", "paused") and not streamed), "error %s" % (e,))
             return False
         except Started:
             return True
@@ -382,7 +386,8 @@ def test_clean_tools_in_print():
         heater = FakeHeater(215., 215.)
         tc = object.__new__(indx_toolchanger.IndxToolchanger)
         tc.printer, tc.reactor = printer, FakeReactor(heater)
-        tc.streamed, tc.stream_count = streamed, 0
+        tc._init_stream()
+        tc.streamed = streamed
         tc.tool, tc.tool_count, tc.heater, tc.head = 0, 8, heater, Head()
         tc.targets = [215.] + [0.] * 7
         obj = object.__new__(indx_nozzle_cleaner.IndxNozzleCleaner)

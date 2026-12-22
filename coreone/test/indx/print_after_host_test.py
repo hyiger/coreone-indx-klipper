@@ -31,9 +31,9 @@ class Reactor:
     def monotonic(self):
         return self.now
 
-# The pseudo-terminal: what a host sent to it
+# The pseudo-terminal: what a host sent to it, and the moves of that
 class GcodeIO:
-    bytes_read = 0
+    bytes_read = moves_read = 0
     is_processing_data = False
 
 class IdleTimeout:
@@ -64,9 +64,10 @@ class Machine:
         c.targets, c.docks = [0.] * 4, [None] * 4
         c.offsets = [(0., 0., 0.)] * 4
         c.extruded, c.extruded_id = [0.] * 4, "0000abcd"
-        c.lost_count = c.stream_count = c.host_prints = 0
-        c.streamed = c.host_printing = False
+        c.lost_count = 0
+        c._init_stream()
         self.changer = c
+        self.events = []
         # The macros: what they read is that of the moment, as in klippy
         # each template reads the status when it is rendered
         machine = self
@@ -80,6 +81,8 @@ class Machine:
         self.refresh()
     def lookup_object(self, name, default=None):
         return self.objects.get(name, default)
+    def send_event(self, event, *params):
+        self.events.append((event,) + params)
     def refresh(self):
         stats = self.objects['print_stats']
         self.printer.status['print_stats'] = Status(
@@ -93,7 +96,11 @@ class Machine:
     # A host sends g-code, and the printer moves
     def host_streams(self, count=200):
         self.objects['gcode_io'].bytes_read += count
+        self.objects['gcode_io'].moves_read += count // 4
         self.moving()
+    # ... an idle one polls (M105, every few seconds)
+    def host_polls(self):
+        self.objects['gcode_io'].bytes_read += len("M105\n")
     def moving(self, printer=None):
         self.objects['idle_timeout'].state = "Printing"
     def stops(self):
@@ -243,6 +250,212 @@ def test_counted_once():
     m.poll()
     check(m.changer.host_prints == 2, "a gap in the stream: %d"
           % (m.changer.host_prints,))
+
+# An idle host that polls (M105) is no print, also when a poll waits for
+# the mutex behind a command of the API (#257): a G28 of the console runs
+# as the time comes, and the delayed print starts without a question
+def test_polls_no_print():
+    m = Machine()
+    m.schedule()
+    for i in range(3):
+        m.host_polls()
+        m.poll()
+    io = m.objects['gcode_io']
+    m.run("G28")
+    m.host_polls()
+    io.is_processing_data = True
+    st = m.changer.get_status(m.reactor.now)
+    check(not st['print_active'] and st['host_prints'] == 0,
+          "polls and a G28 of the API: %s" % (st,))
+    m.poll()
+    io.is_processing_data = False
+    m.stops()
+    for i in range(3):
+        m.host_polls()
+        m.poll()
+    check(m.changer.host_prints == 0, "polls counted as a print")
+    out = m.fire()
+    check(STARTED in out and not asked(out),
+          "a host that polls kept the delayed print: %s" % (out,))
+
+# A command typed in the terminal of such a host (review of #257): its
+# own line, while it runs and after it has moved the head, is no print
+def test_typed_command():
+    for line, moves in (("_LOAD_FILAMENT_DONE", 0), ("G1 X10 F6000", 1),
+                        ("G28", 0)):
+        m = Machine()
+        io = m.objects['gcode_io']
+        m.stops()
+        m.poll()
+        io.bytes_read += len(line) + 1
+        io.moves_read += moves
+        io.is_processing_data = True
+        m.moving()
+        st = m.changer.get_status(m.reactor.now)
+        check(not st['print_active'] and st['host_prints'] == 0
+              and not m.changer.print_or_pause(),
+              "%s typed in the terminal of a host: %s" % (line, st))
+        m.poll()
+        check(not m.changer.get_status(m.reactor.now)['print_active']
+              and m.changer.host_prints == 0,
+              "%s at the next check" % (line,))
+
+# A host that says what its print does (HOST_PRINT, #257): the print is
+# known from its first line on, a pause in the host alone keeps it, and
+# it is counted once; it is over when the host says so
+def test_host_says():
+    m = Machine()
+    m.schedule()
+    c = m.changer
+    m.run("G28")
+    c.cmd_HOST_PRINT(Gcmd(STATE="start"))
+    check(c.get_status(m.reactor.now)['print_active']
+          and c.host_prints == 1 and c.host_marked
+          and m.events[-1] == ("indx_toolchanger:host_print", "start",
+                               True), "start: %s" % (m.events,))
+    m.host_streams()
+    m.poll()
+    c.cmd_HOST_PRINT(Gcmd(STATE="pause"))
+    m.stops()
+    for i in range(20):
+        m.poll()
+    check(c.print_or_pause() and not c.is_printing()
+          and c.get_status(m.reactor.now)['print_active'],
+          "a pause that the host says")
+    out = m.fire()
+    check(STARTED not in out and any(BUSY in line for line in out),
+          "started in the pause of a host: %s" % (out,))
+    c.cmd_HOST_PRINT(Gcmd(STATE="resume"))
+    m.host_streams()
+    m.poll()
+    check(c.is_printing() and c.host_prints == 1, "resume: %d"
+          % (c.host_prints,))
+    c.cmd_HOST_PRINT(Gcmd(STATE="end"))
+    check(not c.get_status(m.reactor.now)['print_active']
+          and m.events[-1][:2] == ("indx_toolchanger:host_print", "end"),
+          "end: %s" % (m.events,))
+    m.stops()
+    m.poll()
+    check(c.host_prints == 1, "counted again: %d" % (c.host_prints,))
+    m.schedule()
+    check(STARTED in m.fire(), "not started after the host's print")
+    try:
+        c.cmd_HOST_PRINT(Gcmd(STATE="over"))
+    except Exception as e:
+        check("HOST_PRINT STATE" in str(e), "the error: %s" % (e,))
+    else:
+        check(False, "STATE=over was taken")
+
+# A pause in the host alone (OctoPrint's Pause: the stream stops, klippy
+# is not told) is still a print, as long as the heaters are on (#261)
+def test_host_pause_unsaid():
+    m = Machine()
+    m.schedule()
+    heater = Heater(215.)
+    m.objects['heaters'] = Heaters(heater)
+    m.host_streams()
+    m.poll()
+    m.stops()
+    for i in range(12):
+        m.host_polls()
+        m.poll()
+    check(m.changer.get_status(m.reactor.now)['print_active'],
+          "a pause in OctoPrint is no print")
+    out = m.fire()
+    check(STARTED not in out and any(BUSY in line for line in out),
+          "started in a pause in OctoPrint: %s" % (out,))
+    m.host_streams()
+    m.poll()
+    check(m.changer.host_prints == 1, "after Resume: %d"
+          % (m.changer.host_prints,))
+    # Its end: the heaters off, the printer idle
+    heater.target = 0.
+    m.stops()
+    m.poll()
+    check(not m.changer.get_status(m.reactor.now)['print_active'],
+          "the host's print is not over")
+    m.schedule()
+    check(STARTED in m.fire(), "not started after the host's print")
+
+# A pause of klippy with no print (PAUSE at idle) holds the place to go
+# back to, and so the commands that move the head are refused, with how
+# to end it (#262)
+def test_bare_pause():
+    m = Machine()
+    resume = PauseResume()
+    m.objects['pause_resume'] = resume
+    st = m.changer.get_status(m.reactor.now)
+    check(not st['print_active'] and not st['pause_without_print']
+          and st['pause_hint'] == "", "no pause: %s" % (st,))
+    resume.paused = True
+    st = m.changer.get_status(m.reactor.now)
+    check(st['print_active'] and st['pause_without_print']
+          and "CLEAR_PAUSE" in st['pause_hint']
+          and m.changer.print_or_pause()
+          and not m.changer.print_or_pause(bare_pause=False),
+          "a pause with no print: %s" % (st,))
+    # ... and in a print of a host that klippy paused, it is a print
+    m.host_streams()
+    m.poll()
+    m.stops()
+    m.poll()
+    st = m.changer.get_status(m.reactor.now)
+    check(st['print_active'] and not st['pause_without_print']
+          and m.changer.print_or_pause(bare_pause=False),
+          "the pause of a host's print: %s" % (st,))
+
+class Gcmd:
+    def __init__(self, **params):
+        self.params = params
+    def get(self, name, default=None):
+        return self.params.get(name, default)
+    def error(self, msg):
+        return Exception(msg)
+
+class Heater:
+    def __init__(self, target):
+        self.target = target
+    def get_temp(self, eventtime):
+        return self.target, self.target
+
+class Heaters:
+    def __init__(self, *heaters):
+        self.heaters = dict(("heater%d" % (i,), h)
+                            for i, h in enumerate(heaters))
+
+class PauseResume:
+    paused = False
+    def get_status(self, eventtime):
+        return {'is_paused': self.paused}
+
+# A host says that its print begins before its G28 (OctoPrint's "Before
+# print job starts"): motors that are off then are not its end, only once
+# it has homed (the review of #270)
+def test_host_says_before_home():
+    class Toolhead:
+        homed_axes = ""
+        def get_status(self, eventtime):
+            return {'homed_axes': self.homed_axes}
+    m = Machine()
+    c = m.changer
+    toolhead = m.objects['toolhead'] = Toolhead()
+    c.cmd_HOST_PRINT(Gcmd(STATE="start"))
+    for i in range(3):
+        m.poll()
+    check(c.get_status(m.reactor.now)['print_active'] and c.host_printing
+          and m.events[-1][1] == "start",
+          "a print that its host began, before its home: %s" % (m.events,))
+    toolhead.homed_axes = "xyz"
+    m.host_streams()
+    m.poll()
+    m.stops()
+    m.poll()
+    check(c.host_printing, "a pause after the home ended it")
+    # The end g-code turns the motors off: that is the end
+    toolhead.homed_axes = ""
+    m.poll()
+    check(not c.host_printing and m.events[-1][1] == "end",
+          "the motors off after the home: %s" % (m.events,))
 
 def main():
     for name, func in sorted(globals().items()):
