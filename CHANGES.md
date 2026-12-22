@@ -3040,6 +3040,20 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   for the board, where the head waited at most 5.6ms for its turn, as it does for its own
   status). See "Filament sensors" in `coreone/docs/INDX.md`. — 2026-12-10
 
+- **INDX: a spool join holds the new tool against the nozzles of the file (host-side, NO
+  reflash; ⚠ SIMULATED ONLY; issue #231).** `M862.1` checked the nozzles at the start of a file
+  only, and a join (`do_join` of `indx_tool_mapping.py`) could then map a g-code tool to a tool
+  with another diameter, a plain nozzle for a high flow file or a soft one for an abrasive
+  filament, and print on with it. `indx_nozzles.py` now remembers what `M862.1 T<n>` asked of
+  each g-code tool until the next file is loaded (`virtual_sdcard:reset_file`), and `do_join`
+  holds the tool that would take over against it (`check_join`) before anything moves or a
+  heater target changes, with the configured `check`: `error` declines the join and says why
+  (the runout goes to `no_join_gcode`, or `INDX_SPOOL_JOIN` is an error and the runout pauses),
+  `warn` goes on with a warning, `off` checks nothing. Each link of a chain is held against what
+  the file asked of the g-code tool it takes over. `tool_mapping_test.py`: `test_join_nozzles`
+  (with the fakes of `nozzles_test.py`: a 0.25 mm nozzle for a 0.40 mm file, high flow and
+  hardened, `warn` and `off`, a compatible spare, a file that asked nothing or was replaced, an
+  incompatible second link of a chain, a mapping that was there before). — 2026-12-21
 - **INDX: an empty `runout_gcode` is none, and no dock calibration in a print (host-side, NO
   reflash; issues #209, #189).** `machine.cfg` sets `runout_gcode: M600`; a later section with an
   empty `runout_gcode:`, the way to take that away without editing the file, made a script that

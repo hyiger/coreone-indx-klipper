@@ -354,6 +354,135 @@ def test_join_exchanged():
     check(test.join() is False and test.state() == test.before
           and not test.ran, "a tool without a join")
 
+# A join and the nozzles that the file asked for (M862.1,
+# klippy/extras/indx_nozzles.py): the tool that takes over is held
+# against what its tool of the file needs
+import nozzles_test
+
+def join_with_nozzles(options=None, enabled=False, fail=None):
+    printer, nozzles, changer = nozzles_test.make(options)
+    test = JoinTest(fail, enabled)
+    # M862.1 maps through the mapping of the join
+    changer.mapping = test.mapping
+    test.mapping.printer.objects['indx_nozzles'] = nozzles
+    test.nozzle_printer = printer
+    test.run = lambda command, **params: nozzles_test.run(
+        printer, command, **params)
+    # (the offsets are of these nozzles: no warnings about them)
+    test.set_nozzle = lambda tool, **params: test.run(
+        "SET_NOZZLE", TOOL=tool, KEEP_OFFSET=1, **params)
+    return test
+
+def said(test):
+    return "\n".join(test.nozzle_printer.objects['gcode'].messages)
+
+def check_declined(test, what, text):
+    check(test.join() is False, what + ": not declined")
+    check(test.ran == [], "%s: ran %s" % (what, test.ran))
+    check(test.state() == test.before, "%s: %s, was %s"
+          % (what, test.state(), test.before))
+    check(test.mapping.join_count == 0 and test.mapping.changer.tool == 0,
+          what + ": counted, or tool %s" % (test.mapping.changer.tool,))
+    check(text in said(test), "%s said '%s'" % (what, said(test)))
+
+def test_join_nozzles():
+    joined = (True, [1, None, 2, 3, 4, 5, 6, 7], [0., 205.] + [0.] * 6)
+    mismatch = ("Tool 1 nozzle mismatch: the file needs 0.40 mm; installed"
+                " is 0.25 mm. It can't take over for tool 0.")
+    # Tool 0 has a 0.40 mm nozzle, tool 1 a 0.25 mm one: the file that
+    # T0 is checked for at its start does not go on with tool 1.  Nothing
+    # moves, nothing is heated, T0 is still tool 0.
+    test = join_with_nozzles()
+    test.set_nozzle(1, DIAMETER=0.25)
+    check(test.run("M862.1", T=0, P=0.4) == "", "the start of the file")
+    check_declined(test, "a join to a 0.25 mm nozzle", mismatch)
+    check(test.mapping.map_tool(0) == 0, "T0 after a declined join")
+    # ... and the runout is left to no_join_gcode, or it is an error (and
+    # the runout pauses)
+    gcmd = nozzles_test.FakeGcmd("INDX_SPOOL_JOIN")
+    try:
+        test.mapping.cmd_INDX_SPOOL_JOIN(gcmd)
+        check(False, "a declined join is no error")
+    except nozzles_test.CommandError as e:
+        check(str(e) == "Tool 1 can't take over for tool 0", str(e))
+    check(test.ran == [], "a declined INDX_SPOOL_JOIN ran %s" % (test.ran,))
+    test.mapping.no_join_gcode = FakeTemplate("M600")
+    test.mapping.cmd_INDX_SPOOL_JOIN(gcmd)
+    check(test.ran == ["M600"] and gcmd.messages
+          == ["Tool 1 can't take over for tool 0"],
+          "no_join_gcode: %s, %s" % (test.ran, gcmd.messages))
+    check(test.state() == test.before, "after no_join_gcode")
+    # With "check: warn" it goes on, and says so; "off" says nothing
+    for options, text in (({'check': 'warn'}, "Warning: Tool 1 nozzle"
+                           " mismatch: the file needs 0.40 mm; installed is"
+                           " 0.25 mm. It takes over for tool 0 anyway."),
+                          ({'check': 'off'}, "")):
+        test = join_with_nozzles(options)
+        test.set_nozzle(1, DIAMETER=0.25)
+        test.run("M862.1", T=0, P=0.4)
+        check(test.join() is True and test.state() == joined,
+              "a join with %s: %s" % (options, test.state()))
+        check(said(test).endswith(text) and (text or "mismatch"
+                                             not in said(test)),
+              "a join with %s said '%s'" % (options, said(test)))
+    # High flow and an abrasive filament, as the diameter
+    test = join_with_nozzles()
+    test.set_nozzle(0, HIGH_FLOW=1, HARDENED=1)
+    test.run("M862.1", T=0, P=0.4, F=1, A=1)
+    check_declined(test, "a join to a plain nozzle", "Tool 1 nozzle mismatch:"
+                   " the file needs high flow, hardened (abrasive"
+                   " filament); installed is 0.40 mm.")
+    # A spare that fits takes over; so does any tool when the file did not
+    # say what it needs, or when a new file is loaded
+    for setup in ("fits", "not asked", "new file"):
+        test = join_with_nozzles()
+        if setup == "fits":
+            test.set_nozzle(0, DIAMETER=0.6, HARDENED=1)
+            test.set_nozzle(1, DIAMETER=0.6, HARDENED=1, HIGH_FLOW=1)
+            test.run("M862.1", T=0, P=0.6, A=1)
+        else:
+            test.set_nozzle(1, DIAMETER=0.25)
+            # (what the file asked of tool 1 is not what T0 needs)
+            test.run("M862.1", T=1, P=0.25)
+        if setup == "new file":
+            test.run("M862.1", T=0, P=0.4)
+            test.nozzle_printer.send_event("virtual_sdcard:reset_file")
+        check(test.join() is True and test.state() == joined
+              and "mismatch" not in said(test),
+              "a join (%s): %s, '%s'" % (setup, test.state(), said(test)))
+    # A chain 0 -> 1 -> 2: tool 1 fits, tool 2 does not.  T0 goes on with
+    # tool 1, and when that runs out as well what T0 needs holds for 2.
+    test = join_with_nozzles()
+    check(test.mapping.joins.add_join(1, 2), "the second join")
+    test.set_nozzle(2, DIAMETER=0.6)
+    test.run("M862.1", T=0, P=0.4)
+    check(test.join() is True and test.state() == joined, "the first join")
+    ran = list(test.ran)
+    check(test.join() is False and test.ran == ran
+          and test.state() == joined and test.mapping.join_count == 1
+          and test.mapping.changer.tool == 1, "the second join: %s, %s"
+          % (test.state(), test.ran[len(ran):]))
+    check("Tool 2 nozzle mismatch: the file needs 0.40 mm; installed is"
+          " 0.60 mm. It can't take over for tool 1." in said(test),
+          "the second join said '%s'" % (said(test),))
+    # A mapping that was there before: g-code tool 3 prints with tool 0,
+    # 5 with tool 1.  What the file asked of T3, not of T5, holds for
+    # tool 1 when it takes over for T3.
+    test = join_with_nozzles(enabled=True)
+    test.set_nozzle(1, DIAMETER=0.25)
+    check(test.run("M862.1", T=3, P=0.4) == ""
+          and test.run("M862.1", T=5, P=0.25) == "", "a mapped file")
+    check_declined(test, "a join with a mapping", mismatch)
+    test = join_with_nozzles(enabled=True)
+    test.set_nozzle(0, DIAMETER=0.25)
+    test.set_nozzle(1, DIAMETER=0.25)
+    test.run("M862.1", T=3, P=0.25)
+    test.run("M862.1", T=5, P=0.25)
+    check(test.join() is True and test.state()
+          == (True, [None, None, 2, 1, 4, None, 6, 7], [0., 205.] + [0.] * 6)
+          and "mismatch" not in said(test),
+          "a join with a mapping: %s, '%s'" % (test.state(), said(test)))
+
 if __name__ == "__main__":
     test_mapper()
     print("ok   tool mapping")
@@ -365,3 +494,5 @@ if __name__ == "__main__":
     print("ok   a spool join that fails before the new tool is in the head")
     test_join_exchanged()
     print("ok   a spool join, and one that fails after the exchange")
+    test_join_nozzles()
+    print("ok   a spool join holds the new tool against the file's nozzles")
