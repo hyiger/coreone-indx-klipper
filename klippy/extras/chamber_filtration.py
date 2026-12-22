@@ -143,10 +143,12 @@ class ChamberFiltration:
         self.speed = 0.
         self.active = False
         # Prints: what there was at the last check ("file", "host" or
-        # None), when it was started, and a number for each
+        # None), when it was started, and a number for each.  (And which
+        # print of the host that was: the tool changer counts them.)
         self.was_printing = None
         self.job_start = 0.
         self.job_count = 0
+        self.host_job = None
         # The filter: how long it has run, and what of that is not saved
         self.used = self.unsaved = 0.
         self.last_check = None
@@ -222,17 +224,20 @@ class ChamberFiltration:
     def _job(self, eventtime):
         printing, status = self._printing(eventtime)
         start = self.job_start
+        new = printing != self.was_printing
         if printing == "file":
             # (total_duration counts pauses as well: this stays the same
             # for all of a print)
             start = eventtime - status['total_duration']
         elif printing == "host":
-            # (one of a host from when it was seen first)
-            if self.was_printing != "host":
+            # (one of a host from when it was seen first, #276)
+            host_job = self._host_job()
+            new = new or host_job != self.host_job
+            self.host_job = host_job
+            if new:
                 start = eventtime
         if printing is not None:
-            if (printing != self.was_printing
-                or start > self.job_start + 0.1):
+            if new or start > self.job_start + 0.1:
                 self.job_count += 1
                 self.job_start = start
                 self._check_filter()
@@ -240,6 +245,9 @@ class ChamberFiltration:
             self._check_filter()
         self.was_printing = printing
         return self.job_count if printing is not None else None
+    def _host_job(self):
+        changer = self.printer.lookup_object('indx_toolchanger', None)
+        return getattr(changer, 'host_prints', 0)
     def _check(self, eventtime):
         if self.printer.is_shutdown():
             return eventtime + CHECK_INTERVAL

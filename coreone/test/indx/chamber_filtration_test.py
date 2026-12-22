@@ -59,9 +59,11 @@ class FakeFilaments:
 class FakePrintStats:
     def __init__(self):
         self.state, self.start = "standby", 0.
+        self.job_count = 0
     def get_status(self, eventtime):
         return {'state': self.state, 'total_duration':
-                eventtime - self.start if self.state != "standby" else 0.}
+                eventtime - self.start if self.state != "standby" else 0.,
+                'job_count': self.job_count}
 
 # What the tool changer knows of a print that a host streams line by
 # line (print_stats says "standby" for it): running or paused
@@ -186,6 +188,7 @@ class Machine:
     def start_print(self):
         self.stats.state = "printing"
         self.stats.start = self.printer.reactor.now
+        self.stats.job_count += 1
     def saved(self):
         return self.printer.objects['save_variables'].allVariables[
             chamber_filtration.VARIABLE]
@@ -685,6 +688,74 @@ def test_bare_pause():
           "after a pause with no print: %s, %s"
           % (m.cooling.target, m.rule.override))
 
+# HOST_PRINT of a host, as its own scripts send it
+class FakeStateGcmd:
+    def __init__(self, state):
+        self.state = state
+    def get(self, name, default=None):
+        return self.state
+
+# Two prints that follow each other with no check between them, of the
+# same source (#276): M148 and M141 of the first are not the second's
+def test_same_source():
+    m = Machine(cooling=True)
+    changer = real_changer(m)
+    def host_print(state):
+        changer.cmd_HOST_PRINT(FakeStateGcmd(state))
+    m.chamber.temp = 30.
+    host_print('start')
+    m.command('M148')
+    m.command('M141', S=40)
+    m.run(4)
+    host_print('end')
+    host_print('start')
+    m.filaments.tool = 1
+    m.nozzle(260.)
+    m.run(11)
+    check(changer.host_prints == 2 and m.rule.override is None
+          and m.cooling.target is None and m.fan.speed == 0.4,
+          "the next print of the host: %d prints, %s, %s, %s"
+          % (changer.host_prints, m.rule.override, m.cooling.target,
+             m.fan.speed))
+    # ... an M141 without a print is still for the next one
+    host_print('end')
+    m.run(2)
+    m.command('M141', S=40)
+    m.run(2)
+    host_print('start')
+    m.run(5)
+    check(m.cooling.target == 40., "M141 before the print of the host: %s"
+          % (m.cooling.target,))
+    host_print('end')
+    host_print('start')
+    m.run(2)
+    check(m.cooling.target is None, "... and not in the one after it: %s"
+          % (m.cooling.target,))
+    # Two files
+    m = Machine(cooling=True)
+    m.chamber.temp = 30.
+    m.start_print()
+    m.command('M148')
+    m.command('M141', S=40)
+    m.run(4)
+    m.start_print()
+    m.run(2)
+    check(m.rule.override is None and m.cooling.target is None,
+          "the next file: %s, %s" % (m.rule.override, m.cooling.target))
+    # ... with an M141 for the next one
+    m.stats.state = "complete"
+    m.run(2)
+    m.command('M141', S=40)
+    m.run(2)
+    m.start_print()
+    m.run(5)
+    check(m.cooling.target == 40., "M141 before the file: %s"
+          % (m.cooling.target,))
+    m.start_print()
+    m.run(2)
+    check(m.cooling.target is None, "... and not in the one after it: %s"
+          % (m.cooling.target,))
+
 def test_filter():
     hour = 3600.
     for used, state, words in ((499., "ok", None),
@@ -710,7 +781,7 @@ def main():
     for test in (test_need, test_print, test_jobs, test_override,
                  test_override_after, test_shared, test_host,
                  test_host_polls, test_host_pause, test_bare_pause,
-                 test_filter):
+                 test_same_source, test_filter):
         test()
         print("ok   %s" % (test.__name__,))
     print("PASSED")

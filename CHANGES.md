@@ -3119,6 +3119,17 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `test_api_commands`, `test_counted_once`; `run_macro_autoload_test.py`: `test_stale_answers`
   counts both. — 2026-12-21
 
+- **Chamber: the next print of the same source is a print of its own (host-side, NO
+  reflash).** Issues #272 and #276: a host's print that ended and a new one that started
+  between two one-second checks were taken for one. In a critical chamber the second one was
+  not told to stop (`chamber_protection` kept only that a host had been sent `action:cancel`),
+  and `M148` and `M141` of the first print stayed for the second (`chamber_filtration` and
+  `chamber_cooling`; for cooling also with two files in a row). The three now tell prints
+  apart by their number: `host_prints` of the tool changer for a host, `job_count` of
+  `print_stats` for a file. Each print of a host is still told once, and an `M141` or `M148`
+  given without a print is still for the next one. `chamber_protection_test.py`:
+  `test_host_jobs`; `chamber_filtration_test.py`: `test_same_source`. — 2026-12-22
+
 - **INDX: the filament sensors of the tools (MCU + host; ⚠ REFLASH of the xBuddy needed to read
   them during a print; SIMULATED AND EMULATED ONLY).** The eight sensors hang on the extension
   board, which reports them in a register of its status; the bus to that board is the one the
