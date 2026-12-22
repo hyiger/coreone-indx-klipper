@@ -512,6 +512,10 @@ class IndxToolchanger:
         # What its host said with HOST_PRINT: that it began (it ends when
         # the host says so), and that it is paused
         self.host_marked = self.host_paused = False
+        # Whether X and Y were homed in that print: only then are motors
+        # that are off its end (a host says that it begins before its
+        # G28)
+        self.host_homed = False
     def _stream_moves(self):
         gcode_io = self.printer.lookup_object('gcode_io', None)
         return getattr(gcode_io, 'moves_read', 0)
@@ -547,6 +551,8 @@ class IndxToolchanger:
         if keep:
             self.stream_run = run
         printing = busy and moves > 0 and run >= HOST_PRINT_MOVES
+        if self.host_printing and self._xy_homed(eventtime):
+            self.host_homed = True
         if printing and not self.host_printing:
             self._start_host_print(False)
         elif (self.host_printing and not busy
@@ -559,11 +565,10 @@ class IndxToolchanger:
     # that it began - klippy has not paused it and no heater is on.  (A
     # pause in the host alone keeps the heaters on.)
     def _host_print_over(self, eventtime):
-        toolhead = self.printer.lookup_object('toolhead', None)
-        if toolhead is not None:
-            homed = toolhead.get_status(eventtime)['homed_axes']
-            if 'x' not in homed or 'y' not in homed:
-                return True
+        if not self._xy_homed(eventtime):
+            # (motors off after the print homed; not yet homed, a print
+            # that its host said began is still to come)
+            return self.host_homed or not self.host_marked
         if self.host_marked:
             return False
         pause_resume = self.printer.lookup_object('pause_resume', None)
@@ -575,6 +580,12 @@ class IndxToolchanger:
             return True
         return not any([heater.get_temp(eventtime)[1] > 0.
                         for heater in pheaters.heaters.values()])
+    def _xy_homed(self, eventtime):
+        toolhead = self.printer.lookup_object('toolhead', None)
+        if toolhead is None:
+            return True
+        homed = toolhead.get_status(eventtime)['homed_axes']
+        return 'x' in homed and 'y' in homed
     # (marked: its host said so with HOST_PRINT)
     def _start_host_print(self, marked):
         if self.host_printing:
@@ -583,6 +594,7 @@ class IndxToolchanger:
         self.host_printing = True
         self.host_marked = marked
         self.host_paused = False
+        self.host_homed = self._xy_homed(self.reactor.monotonic())
         self.printer.send_event("indx_toolchanger:host_print", "start",
                                 marked)
     def _end_host_print(self):

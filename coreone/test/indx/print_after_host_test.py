@@ -428,6 +428,35 @@ class PauseResume:
     def get_status(self, eventtime):
         return {'is_paused': self.paused}
 
+# A host says that its print begins before its G28 (OctoPrint's "Before
+# print job starts"): motors that are off then are not its end, only once
+# it has homed (the review of #270)
+def test_host_says_before_home():
+    class Toolhead:
+        homed_axes = ""
+        def get_status(self, eventtime):
+            return {'homed_axes': self.homed_axes}
+    m = Machine()
+    c = m.changer
+    toolhead = m.objects['toolhead'] = Toolhead()
+    c.cmd_HOST_PRINT(Gcmd(STATE="start"))
+    for i in range(3):
+        m.poll()
+    check(c.get_status(m.reactor.now)['print_active'] and c.host_printing
+          and m.events[-1][1] == "start",
+          "a print that its host began, before its home: %s" % (m.events,))
+    toolhead.homed_axes = "xyz"
+    m.host_streams()
+    m.poll()
+    m.stops()
+    m.poll()
+    check(c.host_printing, "a pause after the home ended it")
+    # The end g-code turns the motors off: that is the end
+    toolhead.homed_axes = ""
+    m.poll()
+    check(not c.host_printing and m.events[-1][1] == "end",
+          "the motors off after the home: %s" % (m.events,))
+
 def main():
     for name, func in sorted(globals().items()):
         if name.startswith("test_"):
