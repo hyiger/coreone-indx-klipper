@@ -5,6 +5,7 @@
 # And a print that M25 paused: a PAUSE in it (M600), and the idle timeout
 # (coreone/macros/idle_timeout.cfg) in it and in one that PAUSE paused,
 # and the cancel of a host's print after an SD print that was paused.
+# And no SD print on top of a host's print (#273).
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import collections, os, re, sys, tempfile
@@ -14,6 +15,7 @@ REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
 sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
 from extras import (indx_toolchanger, virtual_sdcard, pause_resume,
                     print_stats)
+import gcode as klippy_gcode
 # (the stand-in for klippy that runs the real macros)
 import calibration_buttons_test as harness
 # (a critical chamber and SOFT_ABORT, which cancel a print of a host)
@@ -61,8 +63,11 @@ class FakeGcmd:
         self.gcode, self.raw, self.params = gcode, raw, params
     def get(self, name, default=None):
         return self.params.get(name, default)
-    def get_float(self, name, default=None):
-        return float(self.params.get(name, default))
+    def get_float(self, name, default=None, minval=None, **kw):
+        value = float(self.params.get(name, default))
+        if minval is not None and value < minval:
+            raise ValueError("%s below %s" % (name, minval))
+        return value
     def get_raw_command_parameters(self):
         return self.raw
     def respond_raw(self, msg):
@@ -932,6 +937,249 @@ def test_host_cancel_after_sd_pause(m):
                   "%s of a host's print after an SD print with %s: told"
                   " %s, the SD print is '%s' (was '%s')"
                   % (by, how, told, m.stats.state, state))
+
+# (#273) A print that a host streams, with the INDX tool changer that
+# knows of it: no SD print starts on top of it or in its pause, by
+# SDCARD_PRINT_FILE or by M24 of a file selected before, and the same
+# file starts after it.  A host that hands its print to the SD card
+# (OctoPrint's Print from SD: its start script, then M23 and M24 on the
+# pseudo-terminal) starts it, and goes on with it after its pause.
+class FakeStatus:
+    def __init__(self, **status):
+        self.status = status
+    def get_status(self, eventtime):
+        return dict(self.status)
+
+# (the moves that were read, those that ran, and whether a line of the
+# pseudo-terminal runs)
+class FakeGcodeIO:
+    moves_read = moves_run = 0
+    is_dispatching = False
+
+def host_changer(m):
+    objects = m.printer.objects
+    objects['gcode_io'] = FakeGcodeIO()
+    objects['idle_timeout'] = FakeStatus(state="Ready")
+    objects['toolhead'] = FakeStatus(homed_axes="xyz")
+    tc = object.__new__(indx_toolchanger.IndxToolchanger)
+    tc.printer, tc.reactor = m.printer, m.reactor
+    tc._init_stream()
+    objects['indx_toolchanger'] = tc
+    return tc
+
+def host_print(m, tc, state):
+    tc.cmd_HOST_PRINT(m.gcmd(STATE=state))
+
+# A start that is refused: nothing is loaded, reset or run
+def sd_refused(m, func, what, *words):
+    stats = (m.stats.state, m.stats.filename, m.stats.job_count)
+    del m.gcode.ran[:]
+    msg = refused(func, m.gcmd(FILENAME="good.gcode"))
+    m.reactor.run()
+    check(msg is not None and all([w in msg for w in words])
+          and not m.gcode.ran and not m.sd.is_active()
+          and (m.stats.state, m.stats.filename, m.stats.job_count) == stats,
+          "%s: '%s', ran %s, %s" % (what, msg, m.gcode.ran, m.stats.state))
+
+def test_host_print_sd_start(m):
+    tc = host_changer(m)
+    gcode_io = m.printer.objects['gcode_io']
+    idle = m.printer.objects['idle_timeout']
+    # A print that its host announced, not yet moving
+    host_print(m, tc, "start")
+    check(tc.print_or_pause() and m.stats.state == 'standby', "host print")
+    sd_refused(m, m.sd.cmd_SDCARD_PRINT_FILE, "SDCARD_PRINT_FILE in a host's"
+               " print", "streamed by a host", "running")
+    # ... and moving: also from its pseudo-terminal
+    idle.status['state'] = "Printing"
+    gcode_io.moves_read += 30
+    gcode_io.is_dispatching = True
+    sd_refused(m, m.sd.cmd_SDCARD_PRINT_FILE, "SDCARD_PRINT_FILE in a host's"
+               " print from its terminal", "running")
+    gcode_io.is_dispatching = False
+    # In its pause (M600: PAUSE, and the host's pause script)
+    m.pr.cmd_PAUSE(m.gcmd())
+    idle.status['state'] = "Ready"
+    host_print(m, tc, "pause")
+    sd_refused(m, m.sd.cmd_SDCARD_PRINT_FILE, "SDCARD_PRINT_FILE in a host's"
+               " pause", "paused")
+    check(m.pr.is_paused and not m.pr.sd_paused, "the host's pause is kept")
+    m.pr.cmd_CLEAR_PAUSE(m.gcmd())
+    host_print(m, tc, "end")
+    # The same file after the end
+    m.start("good.gcode")
+    check(m.gcode.ran == ["G1 X2", "G1 X3"] and m.stats.state == 'complete',
+          "the file after the host's print: %s, %s"
+          % (m.gcode.ran, m.stats.state))
+    # A print seen only by its moves, which ends with the motors off
+    idle.status['state'] = "Printing"
+    gcode_io.moves_read += 30
+    sd_refused(m, m.sd.cmd_SDCARD_PRINT_FILE, "SDCARD_PRINT_FILE in a host's"
+               " streamed print", "running")
+    idle.status['state'] = "Ready"
+    m.printer.objects['toolhead'].status['homed_axes'] = ""
+    m.start("good.gcode")
+    check(m.stats.state == 'complete' and not tc.host_printing,
+          "the file after the motors went off: %s" % (m.stats.state,))
+    m.printer.objects['toolhead'].status['homed_axes'] = "xyz"
+
+def test_host_print_m24(m):
+    tc = host_changer(m)
+    gcode_io = m.printer.objects['gcode_io']
+    # A file selected before the host's print, and M24 in that print: from
+    # the API, and from the host once it has moved
+    m.sd.cmd_M23(m.gcmd(raw="good.gcode"))
+    host_print(m, tc, "start")
+    sd_refused(m, m.sd.cmd_M24, "M24 of the API in a host's print",
+               "running")
+    gcode_io.moves_read += 1
+    gcode_io.moves_run += 1
+    gcode_io.is_dispatching = True
+    sd_refused(m, m.sd.cmd_M24, "M24 of the host after a move", "running")
+    host_print(m, tc, "pause")
+    sd_refused(m, m.sd.cmd_M24, "M24 in the host's pause", "paused")
+    gcode_io.is_dispatching = False
+    host_print(m, tc, "end")
+    m.sd.cmd_M24(m.gcmd())
+    m.reactor.run()
+    check(m.gcode.ran == ["G1 X2", "G1 X3"] and m.stats.state == 'complete',
+          "M24 after the host's print: %s, %s" % (m.gcode.ran, m.stats.state))
+    # An SD print that M25 paused goes on with M24, with the tool changer
+    start_m25(m)
+    m.sd.cmd_M24(m.gcmd())
+    m.reactor.run()
+    ran_rest(m, "M24 after M25 with the tool changer")
+
+def test_host_hands_print_to_sd(m):
+    # OctoPrint's Print from SD with the scripts of INDX.md: HOST_PRINT
+    # STATE=start, M23, M24; M25 and STATE=pause; STATE=resume and M24;
+    # STATE=end.  All of it on its pseudo-terminal.
+    tc = host_changer(m)
+    gcode_io = m.printer.objects['gcode_io']
+    gcode_io.is_dispatching = True
+    host_print(m, tc, "start")
+    m.sd.cmd_M23(m.gcmd(raw="m25.gcode"))
+    m.gcode.on_line = lambda script: (
+        script == "M25" and m.sd.cmd_M25(m.gcmd()))
+    msg = refused(m.sd.cmd_M24, m.gcmd())
+    m.reactor.run()
+    m.gcode.on_line = None
+    check(msg is None and m.gcode.ran == ["G1 X5", "M25"]
+          and m.stats.state == 'paused', "the host's M24 of its SD print:"
+          " '%s', ran %s, %s" % (msg, m.gcode.ran, m.stats.state))
+    host_print(m, tc, "pause")
+    sd_refused(m, m.sd.cmd_M24, "M24 before the host's resume", "paused")
+    host_print(m, tc, "resume")
+    del m.gcode.ran[:]
+    m.sd.cmd_M24(m.gcmd())
+    m.reactor.run()
+    ran_rest(m, "the host's M24 after its resume")
+    host_print(m, tc, "end")
+    check(not tc.host_printing, "the host's print after its end")
+
+# The same with the input handler of klippy (klippy/gcode.py), which
+# reads a block of lines before it runs them, and runs them holding the
+# mutex of the g-code: what a command of the API waits for
+class PtyMutex:
+    # (what runs while the API holds the mutex: before the input gets it)
+    on_wait = None
+    def __enter__(self):
+        on_wait, self.on_wait = self.on_wait, None
+        if on_wait is not None:
+            on_wait()
+    def __exit__(self, *args):
+        pass
+
+class PtyDispatch:
+    def __init__(self, m, tc):
+        self.m, self.tc = m, tc
+        self.mutex = PtyMutex()
+        self.errors = []
+    def get_mutex(self):
+        return self.mutex
+    def register_output_handler(self, callback):
+        pass
+    def _process_commands(self, lines, need_ack=True):
+        m = self.m
+        for line in lines:
+            words = line.split(None, 1) + [""]
+            cmd, rest = words[0].upper(), words[1]
+            try:
+                if cmd == "HOST_PRINT":
+                    self.tc.cmd_HOST_PRINT(m.gcmd(STATE=rest.split("=")[1]))
+                elif cmd == "M23":
+                    m.sd.cmd_M23(m.gcmd(raw=rest))
+                elif cmd == "M24":
+                    m.sd.cmd_M24(m.gcmd())
+            except CommandError as e:
+                self.errors.append("%s: %s" % (cmd, e))
+
+class PtyPrinter:
+    def __init__(self, gcode, fd):
+        self.gcode, self.fd = gcode, fd
+    def lookup_object(self, name):
+        return self.gcode
+    def get_start_args(self):
+        return {'gcode_fd': self.fd}
+    def get_reactor(self):
+        return self
+    def register_fd(self, fd, callback):
+        return callback
+    def unregister_fd(self, handle):
+        pass
+    def register_event_handler(self, event, callback):
+        pass
+
+def test_host_hands_print_on_pty(m):
+    tc = host_changer(m)
+    dispatch = PtyDispatch(m, tc)
+    rfd, wfd = os.pipe()
+    try:
+        io = klippy_gcode.GCodeIO(PtyPrinter(dispatch, rfd))
+        m.printer.objects['gcode_io'] = io
+        def send(data):
+            del dispatch.errors[:]
+            os.write(wfd, data.encode())
+            io._process_data(0.)
+            m.reactor.run()
+        # OctoPrint's Print from SD
+        send("HOST_PRINT STATE=start\nM23 good.gcode\nM24\n")
+        check(not dispatch.errors and m.gcode.ran == ["G1 X2", "G1 X3"]
+              and m.stats.state == 'complete', "Print from SD on the"
+              " pseudo-terminal: %s, ran %s" % (dispatch.errors, m.gcode.ran))
+        send("HOST_PRINT STATE=end\n")
+        # A move read in the same block as the start and the M24 has run
+        # before the M24
+        del m.gcode.ran[:]
+        m.sd.cmd_M23(m.gcmd(raw="good.gcode"))
+        send("HOST_PRINT STATE=start\nG1 X10\nM24\n")
+        check(len(dispatch.errors) == 1 and "running" in dispatch.errors[0]
+              and not m.gcode.ran and not m.sd.is_active(), "M24 after a"
+              " move in the same block: %s, ran %s"
+              % (dispatch.errors, m.gcode.ran))
+        send("HOST_PRINT STATE=end\n")
+        # An M24 of the API while a line of the host waits for the mutex
+        send("HOST_PRINT STATE=start\n")
+        msgs = []
+        dispatch.mutex.on_wait = lambda: msgs.append(
+            refused(m.sd.cmd_M24, m.gcmd()))
+        send("M105\n")
+        check(len(msgs) == 1 and msgs[0] is not None and "running" in msgs[0]
+              and not m.gcode.ran and not m.sd.is_active(), "M24 of the API"
+              " while the host's M105 waits: %s, ran %s" % (msgs, m.gcode.ran))
+        send("HOST_PRINT STATE=end\n")
+        m.sd.cmd_M24(m.gcmd())
+        m.reactor.run()
+        check(m.gcode.ran == ["G1 X2", "G1 X3"], "M24 after the end")
+    finally:
+        os.close(rfd)
+        os.close(wfd)
+
+def test_no_changer_sd_start(m):
+    # Without the INDX tool changer nothing knows of a host's print: the
+    # file starts as it always did
+    m.start("good.gcode")
+    check(m.stats.state == 'complete', "without INDX: %s" % (m.stats.state,))
 
 def main():
     with tempfile.TemporaryDirectory() as sd_dir:

@@ -514,6 +514,9 @@ class IndxToolchanger:
         # What its host said with HOST_PRINT: that it began (it ends when
         # the host says so), and that it is paused
         self.host_marked = self.host_paused = False
+        # The moves that had run from the pseudo-terminal at its last
+        # HOST_PRINT start or resume
+        self.host_mark_moves = 0
         # What the nozzle was heated to in that pause, when [idle_timeout]
         # switched it off (idle_timeout.cfg): resume heats it again (#277)
         self.host_pause_temp = 0.
@@ -670,6 +673,26 @@ class IndxToolchanger:
             or not self._print_or_pause(streamed)):
             return ""
         return PAUSE_HINT
+    # Whether a print of a host runs or is paused, for a print of the
+    # virtual SD card that is to start or go on: that would be a second
+    # job (#273).  None, "running" or "paused".  handoff (M24): a host
+    # that announced its print and has sent no move since, and that
+    # sends the M24 itself, hands its print to the SD card (OctoPrint's
+    # Print from SD: its start script, then M23 and M24).
+    def host_job(self, handoff=False):
+        if not (self._peek_stream() or self.host_printing):
+            return None
+        if self.host_paused:
+            return "paused"
+        # (moves that ran, not that were read: a move read with the M24
+        # has run before it; and the M24 is a line of the pseudo-terminal
+        # itself, not one of the API while such a line waits)
+        gcode_io = self.printer.lookup_object('gcode_io', None)
+        if (handoff and self.host_marked
+            and getattr(gcode_io, 'moves_run', 0) == self.host_mark_moves
+            and getattr(gcode_io, 'is_dispatching', False)):
+            return None
+        return "running"
     # A host that streams a print may say when it starts, is paused,
     # resumed and ends (its own scripts, as OctoPrint's GCODE scripts):
     # then the print is known from its first line on, also through a
@@ -683,6 +706,9 @@ class IndxToolchanger:
         if state not in HOST_PRINT_STATES:
             raise gcmd.error("HOST_PRINT STATE=<state>: one of %s"
                              % (", ".join(HOST_PRINT_STATES),))
+        if state in ('start', 'resume'):
+            gcode_io = self.printer.lookup_object('gcode_io', None)
+            self.host_mark_moves = getattr(gcode_io, 'moves_run', 0)
         if state == 'start':
             self._start_host_print(True)
         elif state == 'end':

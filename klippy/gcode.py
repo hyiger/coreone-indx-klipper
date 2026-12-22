@@ -407,6 +407,10 @@ class GCodeIO:
         self.pending_commands = []
         self.bytes_read = 0
         self.moves_read = 0
+        # The moves that ran, and whether a line of this input runs now
+        # (it holds the mutex: no command of the API runs meanwhile)
+        self.moves_run = 0
+        self.is_dispatching = False
         self.input_log = collections.deque([], 50)
         # Register event handlers
         printer.register_event_handler("klippy:ready", self._handle_ready)
@@ -472,7 +476,14 @@ class GCodeIO:
         while pending_commands:
             self.pending_commands = []
             with self.gcode_mutex:
-                self.gcode._process_commands(pending_commands)
+                self.is_dispatching = True
+                try:
+                    for line in pending_commands:
+                        if self.move_r.match(line):
+                            self.moves_run += 1
+                        self.gcode._process_commands([line])
+                finally:
+                    self.is_dispatching = False
             pending_commands = self.pending_commands
         self.is_processing_data = False
         if self.fd_handle is None:
