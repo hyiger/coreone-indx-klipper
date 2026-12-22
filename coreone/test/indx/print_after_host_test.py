@@ -8,7 +8,8 @@
 #
 # The macros are the real ones, run by the stand-in for klippy of
 # calibration_buttons_test, and what they read of indx_toolchanger is
-# what its real checks of the stream report.
+# what its real checks of the stream report.  So is the idle timeout
+# (idle_timeout.cfg) in the pause of a host (#277).
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import os, re, sys
@@ -20,6 +21,8 @@ sys.path.insert(0, os.path.join(TEST_DIR, "..", "..", "..", "klippy"))
 from extras import indx_toolchanger
 
 CONFIG = os.path.join(harness.macros_test.MACRO_DIR, "print_delay.cfg")
+IDLE_CONFIG = os.path.join(harness.macros_test.MACRO_DIR,
+                           "idle_timeout.cfg")
 PA = "gcode_macro PRINT_AFTER"
 FILE = "later.gcode"
 STARTED = 'SDCARD_PRINT_FILE FILENAME="%s"' % (FILE,)
@@ -47,11 +50,19 @@ class PrintStats:
     def get_status(self, eventtime):
         return {'state': self.state, 'job_count': self.job_count}
 
+class Toolhead:
+    def __init__(self, homed_axes="xyz"):
+        self.homed_axes = homed_axes
+    def get_status(self, eventtime):
+        return {'homed_axes': self.homed_axes}
+
 class Machine:
     def __init__(self):
         self.reactor = Reactor()
         self.objects = {'gcode_io': GcodeIO(), 'idle_timeout': IdleTimeout(),
-                        'print_stats': PrintStats()}
+                        'print_stats': PrintStats(), 'toolhead': Toolhead()}
+        # (what the idle timeout and HOST_PRINT heat and switch off)
+        self.nozzle, self.bed = Heater(215.), Heater(60.)
         c = indx_toolchanger.IndxToolchanger.__new__(
             indx_toolchanger.IndxToolchanger)
         c.printer, c.reactor = self, self.reactor
@@ -65,6 +76,7 @@ class Machine:
         c.offsets = [(0., 0., 0.)] * 4
         c.extruded, c.extruded_id = [0.] * 4, "0000abcd"
         c.lost_count = 0
+        c.heater = self.nozzle
         c._init_stream()
         self.changer = c
         self.events = []
@@ -76,8 +88,19 @@ class Machine:
                 machine.refresh()
                 harness.Printer._command(self, line)
         # (with the calibration, which the delayed print waits for)
-        self.printer = Printer(configs=(harness.CONFIG, CONFIG), on={
-            'G28': self.moving, 'G1': self.moving})
+        self.printer = Printer(configs=(harness.CONFIG, CONFIG, IDLE_CONFIG),
+                               on={'G28': self.moving, 'G1': self.moving,
+                                   'M104': self._heat, 'M109': self._heat,
+                                   'TURN_OFF_HEATERS': self._heaters_off,
+                                   'M84': self._motors_off,
+                                   'HOST_PRINT': self._host_print})
+        self.printer.status['configfile']['settings']['idle_timeout'] = {
+            'timeout': 600.}
+        # (the g-code that the tool changer runs itself)
+        class Gcode:
+            def run_script_from_command(gcode, script):
+                self.printer.run(script)
+        c.gcode = Gcode()
         self.refresh()
     def lookup_object(self, name, default=None):
         return self.objects.get(name, default)
@@ -89,6 +112,11 @@ class Machine:
             state=stats.state, job_count=stats.job_count)
         self.printer.status['indx_toolchanger'] = Status(
             self.changer.get_status(self.reactor.now))
+        self.printer.status['toolhead'] = Status(
+            homed_axes=self.objects['toolhead'].homed_axes,
+            extruder="extruder")
+        self.printer.status['extruder'] = Status(target=self.nozzle.target)
+        self.printer.status['heater_bed'] = Status(target=self.bed.target)
     # The check of indx_toolchanger, every five seconds
     def poll(self):
         self.reactor.now += indx_toolchanger.LOST_TOOL_CHECK_TIME
@@ -103,8 +131,32 @@ class Machine:
         self.objects['gcode_io'].bytes_read += len("M105\n")
     def moving(self, printer=None):
         self.objects['idle_timeout'].state = "Printing"
+    # (klippy's [idle_timeout] tells when it is no longer busy)
     def stops(self):
-        self.objects['idle_timeout'].state = "Ready"
+        idle_timeout = self.objects['idle_timeout']
+        if idle_timeout.state == "Printing":
+            idle_timeout.state = "Ready"
+            self.changer._handle_not_busy(0.)
+        idle_timeout.state = "Ready"
+    # Nothing has happened for the time of [idle_timeout]: what its
+    # g-code ran, but what only talks
+    def idle(self):
+        idle_timeout = self.objects['idle_timeout']
+        idle_timeout.state = "Printing"
+        out = [l for l in self.run("[IDLE_TIMEOUT]")
+               if not l.startswith("RESPOND")]
+        idle_timeout.state = "Idle"
+        return out
+    def _heat(self, printer):
+        self.nozzle.target = float(
+            re.search(r'S(\S+)', printer.ran[-1]).group(1))
+    def _heaters_off(self, printer):
+        self.nozzle.target = self.bed.target = 0.
+    def _motors_off(self, printer):
+        self.objects['toolhead'].homed_axes = ""
+    def _host_print(self, printer):
+        params = dict(w.split("=", 1) for w in printer.ran[-1].split()[1:])
+        self.changer.cmd_HOST_PRINT(Gcmd(**params))
     def run(self, script):
         del self.printer.ran[:]
         self.printer.run(script)
@@ -177,6 +229,38 @@ def test_host_print_over():
         # ... and once somebody says that the plate is clear, it starts
         out = m.run(m.clear_button(out))
         check(STARTED in out, "not started on a clear plate: %s" % (out,))
+
+# ... also when all of it came between two checks, and nobody looked at
+# the status in the meantime: the printer that is no longer busy tells of
+# it (#278).  With a heater on it may be a pause in the host: not started;
+# with none it is over, and it asks for a clear plate.  A jog typed in the
+# terminal of a host is still no print.
+def test_host_print_between_checks():
+    for heated in (True, False):
+        m = Machine()
+        m.schedule()
+        if heated:
+            m.objects['heaters'] = Heaters(Heater(215.))
+        m.host_streams(200)
+        m.stops()
+        m.poll()
+        m.poll()
+        out = m.fire()
+        check(m.changer.host_prints == 1 and STARTED not in out
+              and (any(BUSY in line for line in out) if heated
+                   else asked(out)),
+              "a host print between two checks, heater %s: %d, %s"
+              % ("on" if heated else "off", m.changer.host_prints, out))
+    m = Machine()
+    m.schedule()
+    m.poll()
+    m.objects['gcode_io'].moves_read += 1
+    m.moving()
+    m.stops()
+    m.poll()
+    out = m.fire()
+    check(m.changer.host_prints == 0 and STARTED in out and not asked(out),
+          "a jog of a host: %d, %s" % (m.changer.host_prints, out))
 
 # An answer from before a print of a host: it asks again
 def test_answer_before_a_host_print():
@@ -325,15 +409,50 @@ def test_host_says():
     out = m.fire()
     check(STARTED not in out and any(BUSY in line for line in out),
           "started in the pause of a host: %s" % (out,))
-    c.cmd_HOST_PRINT(Gcmd(STATE="resume"))
+    # Nothing happens for the idle timeout (#277): only the nozzle goes
+    # off, and what it was heated to is noted.  The bed stays on, the
+    # motors too, and so it is the same print, still paused; also after a
+    # second timeout, which keeps what was noted.
+    check(c.get_status(m.reactor.now)['host_paused'],
+          "the pause is not in the status")
+    toolhead = m.objects['toolhead']
+    for count in (1, 2):
+        out = m.idle()
+        check(out == (["HOST_PRINT STATE=pause TEMP=215.0"]
+                      if count == 1 else []) + ["M104 S0"]
+              and m.nozzle.target == 0. and m.bed.target == 60.
+              and toolhead.homed_axes == "xyz",
+              "the idle timeout %d in the pause of a host: %s" % (count, out))
+        for i in range(3):
+            m.poll()
+        st = c.get_status(m.reactor.now)
+        check(st['print_active'] and st['host_paused'] and st['host_print']
+              and c.host_prints == 1 and c.host_pause_temp == 215.,
+              "after the idle timeout %d: %s" % (count, st))
+    check(STARTED not in m.fire(), "started after the idle timeout")
+    # Its resume heats the nozzle again, and waits, before the host goes on
+    out = m.run("HOST_PRINT STATE=resume")
+    check(out == ["HOST_PRINT STATE=resume", "M109 S215.0"]
+          and m.nozzle.target == 215. and not c.host_paused
+          and c.host_pause_temp == 0., "resume: %s" % (out,))
     m.host_streams()
     m.poll()
     check(c.is_printing() and c.host_prints == 1, "resume: %d"
           % (c.host_prints,))
+    # ... once: a pause without the timeout does not heat
+    m.run("HOST_PRINT STATE=pause")
+    check(m.run("HOST_PRINT STATE=resume") == ["HOST_PRINT STATE=resume"],
+          "resume without the idle timeout heated")
     c.cmd_HOST_PRINT(Gcmd(STATE="end"))
     check(not c.get_status(m.reactor.now)['print_active']
           and m.events[-1][:2] == ("indx_toolchanger:host_print", "end"),
           "end: %s" % (m.events,))
+    # After its end the idle timeout switches off what is on, as always
+    out = m.idle()
+    check(out == ["TURN_OFF_HEATERS", "M84"] and m.bed.target == 0.
+          and toolhead.homed_axes == "", "the idle timeout after the end:"
+          " %s" % (out,))
+    toolhead.homed_axes = "xyz"
     m.stops()
     m.poll()
     check(c.host_prints == 1, "counted again: %d" % (c.host_prints,))
@@ -409,6 +528,13 @@ class Gcmd:
         self.params = params
     def get(self, name, default=None):
         return self.params.get(name, default)
+    def get_float(self, name, default=None, minval=None):
+        value = float(self.params.get(name, default))
+        if minval is not None and value < minval:
+            raise self.error("%s below %s" % (name, minval))
+        return value
+    def respond_info(self, msg):
+        pass
     def error(self, msg):
         return Exception(msg)
 
