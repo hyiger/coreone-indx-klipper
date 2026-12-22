@@ -2497,6 +2497,20 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   with `Trigger analog error: MONITOR` while the simulated head was kept waiting for 6 ms or more
   and has no fault - as the probes of the tool offset tests already do; klippy's check of the
   samples is as it was. — 2026-12-21
+- **The image and `dockside-web.sh` get Dockside as it is on 2026-12-21 (host-side, no
+  reflash).** `DOCKSIDE_COMMIT` in `coreone/host/dockside-web.sh` names `ccab0dc` of
+  hyiger/dockside (was `1c3b32b`). That brings Dockside's pull requests 89 to 101: a
+  temperature to the degree, a layout for a phone on every page, spools from Filament DB
+  through the printer's bridge, your own filaments from the OpenPrintTag catalogue, the live
+  camera through go2rtc, plain American English for the screen's own text, vendor and color
+  for filament pushed into an empty tool (it answers the printer's `_AUTOLOAD_LOAD` and
+  `_AUTOLOAD_DISMISS`, which `coreone/macros/autoload.cfg` has), and a tour with pictures.
+  Before this, running `install.sh` again on a printer whose Dockside had been updated by hand
+  put the older Dockside back. Under `pi/` of Dockside only `pi/test_kiosk.py` changed, so on
+  the next update the installer runs the display's installer again (with sudo). Known gaps:
+  the port installs no go2rtc, so without one Dockside shows still pictures of the camera; with
+  no Filament DB bridge it shows no spools. This version has not run on a real printer's
+  display; the first printer runs `5473d57` (pull request 98). — 2026-12-21
 - **Image scripts: an unmount that is busy for a moment is tried again (tooling).** The check
   of a built image passed every point for one pull request on 2026-12-20 and then failed its
   job with `umount: ... target is busy` (exit 32): a program that had just ended in the chroot
