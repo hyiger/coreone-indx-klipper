@@ -3043,6 +3043,22 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `filament_db_bridge_test.py`: `test_spool_changed_and_back`; `run_macro_filament_test.py`:
   `test_m600`. — 2026-12-21
 
+- **Macros: a print that starts later sees a host's print that began or ended since the last
+  check (host-side, NO reflash; ⚠ SIMULATED ONLY).** Issue #222: `PRINT_AFTER` started its file
+  on a plate that a host's print could still be on: when the host began to stream its g-code to
+  the pseudo-terminal after the last five-second check of `indx_toolchanger`, and when the host's
+  print was over before the time came, since `print_stats` counts only prints of files.
+  `printer.indx_toolchanger.print_active` now also looks at what came to the pseudo-terminal since
+  that check, without taking it from the next one, and the new `host_prints` counts the prints of
+  a host, each once. `PRINT_AFTER`, its time and "Clear, start" go by the prints of files and of a
+  host together: after a host's print the delayed print asks whether the plate is clear, also
+  when the answer was given before it. Commands sent to the API move the printer but stream
+  nothing, and leave the delayed print alone. New `print_after_host_test.py` (the macros of
+  `print_delay.cfg` with the real checks of the stream): `test_host_began_before_the_check`,
+  `test_host_seen_by_the_check`, `test_host_print_over`, `test_answer_before_a_host_print`,
+  `test_api_commands`, `test_counted_once`; `run_macro_autoload_test.py`: `test_stale_answers`
+  counts both. — 2026-12-21
+
 - **INDX: the filament sensors of the tools (MCU + host; ⚠ REFLASH of the xBuddy needed to read
   them during a print; SIMULATED AND EMULATED ONLY).** The eight sensors hang on the extension
   board, which reports them in a register of its status; the bus to that board is the one the
