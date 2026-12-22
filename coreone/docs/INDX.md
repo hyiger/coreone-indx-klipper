@@ -2565,8 +2565,11 @@ a purge is a lot of filament on a short way.
   its `RESUME` has brought the head back and goes on with the file. When nothing happens for
   the idle timeout (10 minutes) in either pause, the bed and the motors stay on and only the
   nozzle is switched off (`idle_timeout.cfg` of `coreone/macros`): `RESUME`, or `M24` after
-  `M25`, heats it again and waits before the print goes on. Without a paused print the idle
-  timeout turns the heaters and the motors off. (Simulated only.)
+  `M25`, heats it again and waits before the print goes on. A `PAUSE` (or `M600`) after such
+  a timeout in an `M25` pause heats to the temperature the nozzle had before the timeout.
+  `RESUME` does not go on while the nozzle is set below `min_extrude_temp`: heat it, then
+  `RESUME` again. Without a paused print the idle timeout turns the heaters and the motors
+  off. (Simulated only.)
 - What a file asks of the chamber (`M141`, `M191`) and of its nozzles (`M862.1`) is done where the
   configuration has the section for it, as that of `coreone/config` does; the filtration (`M147`,
   `M148`) is an optional part of it (`filtration.cfg`). The check of the printer model

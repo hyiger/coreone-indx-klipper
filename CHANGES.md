@@ -2812,6 +2812,23 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   this repository its nightly run failed (no Python 3.8 on the runner) and its push trigger
   names a branch that is not here. It now runs for `Klipper3d/klipper` only, as the other
   inherited workflows do. — 2026-12-12
+- **Virtual SD: a `PAUSE` after `M25` and the idle timeout goes on hot, and a host is told
+  of its cancel after an SD pause (host-side, NO reflash; ⚠ SIMULATED ONLY).** Two findings
+  of a review. (1) After `M25` the idle timeout switches the nozzle off and notes its
+  target in `M24`. A `PAUSE` in that pause (also the one of `M600`) took the nozzle as it was
+  then: off. Mainsail's `RESUME` restored 0 °C after a second timeout and the file went on with
+  the nozzle off, and `M600` heated to the `[filaments]` temperature or 215 °C instead of the
+  print's. Now `_PAUSE_AT_BIN_FIRST` (`client.cfg`) takes the note for `RESUME`, when it is
+  of this print and of the `M25` right before this pause, and marks its `idle_state`, so
+  `RESUME` heats again. `M600` reads the note too before it falls back to `[filaments]`
+  (`filament.cfg`). `_RESUME_AT_BIN` refuses to go on while the nozzle is set below
+  `min_extrude_temp`, whatever `RESUME` restored (issue 258). (2) `pause_resume` kept
+  `sd_paused` after an SD print was paused and then cancelled, or its pause cleared. A later
+  `CANCEL_PRINT` of a host's print, as a critical chamber and `SOFT_ABORT` send it, then sent
+  no `action:cancel`, and the host went on streaming. `CLEAR_PAUSE`, which `CANCEL_PRINT`
+  runs, now resets it (`pause_resume.py`, issue 259). `sd_error_cancel_test.py` (new:
+  `test_pause_after_m25_idle`, `test_resume_cold`, `test_host_cancel_after_sd_pause`, the
+  last through `CANCEL_PRINT`, `chamber_protection` and `soft_cancel`). — 2026-12-21
 - **Virtual SD: `M24` after `PAUSE`, a file that can not be read, and the bed after a cancel (host-side,
   no reflash).** `M24` went on with a print that `PAUSE` had paused, without the way back to where it was
   and also while the filament of an `M600` was in somebody's hands: it is refused now, `RESUME` is the way
