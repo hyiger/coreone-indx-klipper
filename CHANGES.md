@@ -3233,10 +3233,12 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   and homed, a saved Continue, Purge more or Resume print button reheated the nozzle, fed and
   purged filament, and Resume print drove out of the cleaner and called `RESUME`. The check now
   refuses without a print, by the same test as `M600`, and a change stores its print
-  (`print_stats.job_count` plus `indx_toolchanger.host_prints`): a button, and `M600`'s "same
-  change" test, of another print do nothing. A pause the host announced keeps the prompt working.
-  `print_change_test.py`: `test_job_over` (end, cancel and a new start, at both prompts),
-  `test_host_pause`, and the buttons of an SD print's change in `test_sd_print`. — 2026-12-22
+  (`print_stats.job_count` plus `indx_toolchanger.host_prints`), which its buttons carry
+  (`JOB=<j>` beside `PAUSE=<n>`): a button, and `M600`'s "same change" test, of another print do
+  nothing, also after `M600` has started a change of a print that a host began in the same pause.
+  A pause the host announced keeps the prompt working. `print_change_test.py`: `test_job_over`
+  (end, cancel and a new start, at both prompts), `test_new_print_in_pause`, `test_host_pause`,
+  and the buttons of an SD print's change in `test_sd_print`. — 2026-12-22
 
 - **Macros: an unload, a change and a purge wait for the print of a host as well (macros, NO
   reflash; ⚠ SIMULATED ONLY; issue #256).** The guard of #224 covered `LOAD_FILAMENT` (and

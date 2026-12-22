@@ -74,10 +74,11 @@ def build_config(cfg):
           "a macro is missing")
     return cfg + "\n" + extra
 
-# What a button of an M600 prompt sends: the command, and the pause of the
-# change that showed it (#227)
+# What a button of an M600 prompt sends: the command, and the pause and
+# the print of the change that showed it (#227, #274)
 def button(api, name):
-    return "%s PAUSE=%d" % (name, api.query("gcode_macro M600")['pause'])
+    m = api.query("gcode_macro M600")
+    return "%s PAUSE=%d JOB=%d" % (name, m['pause'], m['job'])
 
 class M600Session(Session):
     def read_config(self):
@@ -322,7 +323,8 @@ class Tests(run_print_test.Tests):
         self.check_clean()
         out = api.output_since(pos)
         check("action:prompt_show" in out
-              and "|_PRINT_CHANGE_LOAD PAUSE=%d|" % (m['pause'],) in out
+              and "|_PRINT_CHANGE_LOAD PAUSE=%d JOB=%d|"
+                  % (m['pause'], m['job']) in out
               and "!!" not in out and "Unknown command" not in out, "the prompt of the unload:\n%s"
               % (out[-1500:],))
         filament = machine.get_filament(tool)
