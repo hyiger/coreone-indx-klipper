@@ -252,15 +252,12 @@ class SoftCancel:
 
     # A print that a host streams line by line (as OctoPrint does), and
     # that runs or is paused: print_stats says "standby" for it, the tool
-    # changer knows of it.  (Without one there is none.)
+    # changer knows of it.  (Without one there is none.)  Or a pause of
+    # klippy with no print, which CANCEL_PRINT ends as well.
     def _host_printing(self):
-        eventtime = self.reactor.monotonic()
-        ps = self.printer.lookup_object('print_stats', None)
-        if ps is not None and ps.get_status(eventtime).get('state') in (
-                'printing', 'paused'):
-            return False
         changer = self.printer.lookup_object('indx_toolchanger', None)
-        return changer is not None and changer.print_or_pause()
+        return (changer is not None and changer.print_or_pause()
+                and changer.current_job(fresh=False)[1] != "file")
 
     def _do_abort(self, source):
         if self.aborting:

@@ -199,11 +199,14 @@ class ChamberProtection:
             return False
         changer = self.printer.lookup_object('indx_toolchanger', None)
         return changer is not None and changer.print_or_pause()
-    # Which print of a host it is: the tool changer counts them, also two
-    # that follow each other between two checks (#272)
+    # Which print it is: the number of the tool changer's print job,
+    # another one also for two that follow each other between two checks
+    # (#272)
     def _host_job(self):
         changer = self.printer.lookup_object('indx_toolchanger', None)
-        return getattr(changer, 'host_prints', 0)
+        if changer is None:
+            return 0
+        return changer.current_job(fresh=False)[0]
     # A print that is to be stopped: not that of a host that was told so
     # already
     def _is_printing(self, eventtime):

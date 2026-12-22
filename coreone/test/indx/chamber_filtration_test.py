@@ -66,17 +66,26 @@ class FakePrintStats:
                 'job_count': self.job_count}
 
 # What the tool changer knows of a print that a host streams line by
-# line (print_stats says "standby" for it): running or paused
-class FakeChanger:
+# line (print_stats says "standby" for it): running or paused.  Its print
+# job is the real one.
+class FakeChanger(indx_toolchanger.IndxToolchanger):
     # host: a print of a host that the last look at the stream saw.
     # typed: g-code that came since, as a line typed in the terminal of
     # a host is, which only a fresh look sees
     # bare: a pause of klippy with no print (#262)
-    def __init__(self):
+    def __init__(self, printer):
+        self.printer, self.reactor = printer, printer.reactor
+        self._init_stream()
         self.host = self.typed = self.bare = False
-    def print_or_pause(self, fresh=True, bare_pause=True):
-        return (self.host or (fresh and self.typed)
-                or (bare_pause and self.bare))
+    def _look(self, fresh=True):
+        seen = self.host or (fresh and self.typed)
+        if seen and self.from_host is None:
+            self._start_host_print(False)
+        elif not seen and self.from_host is not None:
+            self._end_host_print()
+        self._update_job()
+    def _klippy_paused(self, eventtime):
+        return self.bare
 
 class FakeSaveVariables:
     def __init__(self):
@@ -123,11 +132,11 @@ class FakePrinter:
         self.objects = {
             'heaters': FakeHeaters(self.nozzle), 'filaments': FakeFilaments(),
             'print_stats': FakePrintStats(),
-            'indx_toolchanger': FakeChanger(),
             'save_variables': FakeSaveVariables(),
             'temperature_sensor chamber': FakeSensor(),
             FILTER_FAN: FakeFanSection()}
         self.objects['gcode'] = FakeGcode(self)
+        self.objects['indx_toolchanger'] = FakeChanger(self)
     def get_reactor(self):
         return self.reactor
     def lookup_object(self, name, default=None):
