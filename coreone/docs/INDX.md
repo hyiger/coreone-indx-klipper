@@ -1639,8 +1639,9 @@ only waits for the temperature.
   `check` (`error`: the join is declined before anything moves or is heated, and says why;
   `warn`: it goes on with a warning; `off`: no check). A tool whose nozzle was changed since its
   offsets were measured is held to `stale_offsets` the same way, as the file's own `M862.1` for
-  it would be. In a chain, each tool is held against what the file asked of the g-code tool it
-  takes over.
+  it would be. When one check declines the join and the other only warns, the join is declined
+  and both reasons are reported; the warning then does not say that the tool takes over. In a
+  chain, each tool is held against what the file asked of the g-code tool it takes over.
 - `INDX_TOOL_MAPPING KEEP=1` notes the mapping and the joins as they are, `RESTORE=1` puts back
   what was noted, once. For a print that starts later (`PRINT_AFTER` of
   [coreone/macros](../macros/README.md)): it prints with the tools that were chosen for it,

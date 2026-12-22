@@ -3153,6 +3153,15 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   (with the fakes of `nozzles_test.py`: a 0.25 mm nozzle for a 0.40 mm file, high flow and
   hardened, `warn` and `off`, a compatible spare, a file that asked nothing or was replaced, an
   incompatible second link of a chain, a mapping that was there before). — 2026-12-21
+- **INDX: a declined spool join no longer says that the new tool takes over (host-side, NO
+  reflash; issue #283).** `check_join` in `klippy/extras/indx_nozzles.py` reported an outcome
+  per check: with a nozzle that did not fit (`check: error`) and stale offsets
+  (`stale_offsets: warn`) on the same tool, it declined the join and said "It can't take over
+  for tool 0", then warned "It takes over for tool 0 anyway". It now decides first and reports
+  after: an error still says the tool can't take over, and a warning on a declined join keeps
+  its reason and its hint but says "takes over anyway" only when the join goes ahead.
+  `tool_mapping_test.py`: a mismatch and stale offsets together in `test_join_stale_offsets`.
+  — 2026-12-22
 - **INDX: a spool join also holds the new tool against offsets of another nozzle (host-side,
   NO reflash; ⚠ SIMULATED ONLY; issue #263).** The check of #231 held the tool that takes over
   against the diameter, high flow and hardened nozzle that the file asked for, but not against
