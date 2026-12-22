@@ -509,6 +509,17 @@ def test_join_stale_offsets():
         check((text in said(test)) if text else
               "offsets were measured" not in said(test),
               "%s said '%s'" % (options, said(test)))
+    # A nozzle that does not fit (error) on a tool that is stale as well
+    # (warn): declined, and the warning does not say that it takes over
+    # anyway (#283)
+    test = join_with_nozzles()
+    test.run("SET_NOZZLE", TOOL=1, DIAMETER=0.25)
+    test.run("M862.1", T=0, P=0.4)
+    check_declined(test, "a join to a stale tool that does not fit",
+                   "Warning: " + why + " Measure them")
+    check("It can't take over for tool 0" in said(test)
+          and "anyway" not in said(test),
+          "a stale tool that does not fit said '%s'" % (said(test),))
     # A file that asked nothing of its tool (no M862.1): nothing is held
     # against the tool that takes over
     test = join_with_nozzles({'stale_offsets': 'error'})

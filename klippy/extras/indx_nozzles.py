@@ -380,12 +380,15 @@ class IndxNozzles:
                           "Tool %d: %s." % (tool, self._why_stale(tool)),
                           " Measure them (INDX_TOOL_OFFSET_CALIBRATE"
                           " STALE=1) and SAVE_CONFIG."))
-        declined = False
+        # (one error declines the join: a warning then does not say
+        # that the tool takes over, #283)
+        declined = any(action == 'error' for action, msg, hint in found)
         for action, msg, hint in found:
             if action == 'error':
-                declined = True
                 self.gcode.respond_info("%s It can't take over for tool"
                                         " %d.%s" % (msg, old_tool, hint))
+            elif declined:
+                self.gcode.respond_info("Warning: %s%s" % (msg, hint))
             else:
                 self.gcode.respond_info("Warning: %s It takes over for"
                                         " tool %d anyway." % (msg, old_tool))

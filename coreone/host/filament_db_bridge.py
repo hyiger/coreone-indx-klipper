@@ -216,6 +216,15 @@ def _time_of(text):
     return t.timestamp()
 
 
+def _history_row(r):
+    """Whether r is a record of Filament DB's print history: what the lookup
+    of a record reads, and what every record has (notes may be missing)."""
+    return (isinstance(r, dict) and isinstance(r.get("_id"), str)
+            and isinstance(r.get("startedAt"), str)
+            and isinstance(r.get("usage"), list)
+            and isinstance(r.get("notes", ""), (str, type(None))))
+
+
 def record_mark(job, printer):
     """What a record of this printer starts with: Moonraker's job ids are of
     one printer, and printers can share a Filament DB."""
@@ -429,6 +438,9 @@ class Bridge:
         # (until what is kept of the record was read: nothing of it is
         # changed, nor written over in Moonraker's database)
         self.record_loaded = False
+        # (counts the turns of the record switch: a print start whose Klipper
+        # reading began before one is not used, #281)
+        self.record_turn = 0
         self.recording = asyncio.Lock()
         # (the notifications of prints, one at a time and in the order they
         # came: a short print does not end before its start was read)
@@ -530,6 +542,8 @@ class Bridge:
             if not self.record_loaded:
                 raise BridgeError("the record of prints is not read from Moonraker "
                                   "yet: try again in a moment")
+            if p["on"] != self.rec["on"]:
+                self.record_turn += 1
             self.rec["on"] = p["on"]
             if not p["on"]:
                 self.rec["started"] = None
@@ -802,7 +816,14 @@ class Bridge:
     async def _print_started(self, job):
         if not self.rec["on"]:
             return []
+        turn = self.record_turn
         k = await self._klipper()
+        if turn != self.record_turn:
+            # (the record was switched off while Klipper was read, and maybe
+            # on again: this print is not counted, #281)
+            logging.info("print %s started: not counted, the record was "
+                         "switched meanwhile", job["job_id"])
+            return []
         if k["id"] is None or not isinstance(k["extruded"], list):
             self._last(job, "nothing", "this Klipper does not count the "
                        "filament per tool (printer.indx_toolchanger.extruded)")
@@ -903,12 +924,10 @@ class Bridge:
         raises HistoryUnreadable: it rules nothing out."""
         rows = self._get(f"/api/print-history?limit={HISTORY_LIMIT}&filamentId="
                          + urllib.parse.quote(rec["usage"][0]["filamentId"]))
-        if isinstance(rows, dict):
-            lists = [v for v in rows.values() if isinstance(v, list)]
-            rows = lists[0] if len(lists) == 1 else None
-        if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+        if not isinstance(rows, list) or not all(map(_history_row, rows)):
             # (an answer of another shape tells nothing, also not that the
-            # print is not there: it is asked again later)
+            # print is not there: it is asked again later; Filament DB
+            # answers a list of records, and an error as an object, #282)
             raise HistoryUnreadable("the print history has an answer of "
                                     "another shape")
         mark = record_mark(rec["job"], self.rec["printer"])

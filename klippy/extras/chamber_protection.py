@@ -117,9 +117,10 @@ class ChamberProtection:
         self.fan_set = {}
         self.asked = set()
         # (what a critical chamber is answered with is under way; the
-        # print of a host that was told to stop)
+        # print of a host that was told to stop: the number that the tool
+        # changer gave it, or None)
         self.acting = False
-        self.host_cancelled = False
+        self.host_cancelled = None
         self.timer = None
         self.printer.register_event_handler("klippy:connect",
                                             self._handle_connect)
@@ -198,12 +199,17 @@ class ChamberProtection:
             return False
         changer = self.printer.lookup_object('indx_toolchanger', None)
         return changer is not None and changer.print_or_pause()
+    # Which print of a host it is: the tool changer counts them, also two
+    # that follow each other between two checks (#272)
+    def _host_job(self):
+        changer = self.printer.lookup_object('indx_toolchanger', None)
+        return getattr(changer, 'host_prints', 0)
     # A print that is to be stopped: not that of a host that was told so
     # already
     def _is_printing(self, eventtime):
         return (self._sd_printing(eventtime)
                 or (self._host_printing(eventtime)
-                    and not self.host_cancelled))
+                    and self.host_cancelled != self._host_job()))
     def _check(self, eventtime):
         if self.printer.is_shutdown():
             return eventtime + CHECK_INTERVAL
@@ -260,7 +266,7 @@ class ChamberProtection:
             # another print, is told again: for the next critical
             # chamber, or for that print)
             if entering or not self._host_printing(eventtime):
-                self.host_cancelled = False
+                self.host_cancelled = None
             printing = self._is_printing(eventtime)
             # No heater is on in a critical chamber: not the ones that
             # were, and not one that is set while it is
@@ -376,7 +382,7 @@ class ChamberProtection:
             return
         handlers = getattr(self.gcode, 'ready_gcode_handlers', {})
         if not self._sd_printing(eventtime):
-            self.host_cancelled = True
+            self.host_cancelled = self._host_job()
             if 'CANCEL_PRINT' not in handlers:
                 self.gcode.respond_info("action:cancel")
                 return

@@ -801,6 +801,52 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.fdb.posted), 1)
         self.assertEqual(self.bridge.rec["last"]["result"], "recorded")
 
+    async def test_record_off_while_a_start_is_read(self):
+        # (#281) switched off while Klipper is read at a print's start, and on
+        # again before it ends (after the reading, or during it): that print
+        # is not counted, and the next one is
+        await self.record_on()
+        self.klipper("k1", [0., 0., 0.], ["s1", None, None])
+        read, held = self.bridge._klipper, asyncio.Event()
+        async def klipper():
+            k = await read()
+            await held.wait()
+            return k
+        self.bridge._klipper = klipper
+        for job_id, cycle in (("000045", False), ("000046", True)):
+            held.clear()
+            job = {"job_id": job_id, "filename": "parts/bracket.gcode",
+                   "start_time": 1766145600.0, "status": "in_progress"}
+            self.mr.klipper["indx_toolchanger"]["extruded"] = [0., 0., 0.]
+            await self.mr.notify("notify_history_changed",
+                                 {"action": "added", "job": job})
+            await until(self.bridge.lifecycle.locked, "the start is read")
+            st = await self.bridge.handle("record", {"on": False})
+            self.assertEqual((st["record"]["on"], st["record"]["printing"]),
+                             (False, False))
+            if cycle:
+                await self.bridge.handle("record", {"on": True})
+            held.set()
+            await until(lambda: not self.bridge.lifecycle.locked(), "read")
+            st = await self.bridge.handle("record", {"on": True})
+            self.assertFalse(st["record"]["printing"], job_id)
+            self.mr.klipper["indx_toolchanger"]["extruded"] = [1000., 0., 0.]
+            await self.mr.notify("notify_history_changed", {
+                "action": "finished", "job": dict(job, status="completed")})
+            await until(lambda: (self.bridge.rec["last"] or {}).get("job")
+                        == job_id, "its end")
+            self.assertEqual(self.bridge.rec["last"]["result"], "nothing")
+            self.assertEqual((self.fdb.posted, self.bridge.rec["pending"]),
+                             ([], []), job_id)
+        # The next print, with the record on: counted and sent
+        self.bridge._klipper = read
+        self.mr.klipper["indx_toolchanger"]["extruded"] = [0., 0., 0.]
+        await self.a_print("000047", [1000., 0., 0.])
+        await until(lambda: (self.bridge.rec["last"] or {}).get("result")
+                    == "recorded", "recorded")
+        self.assertEqual(len(self.fdb.posted), 1)
+        self.assertIn("(Moonraker job 000047)", self.fdb.posted[0]["notes"])
+
     async def test_history_of_another_shape(self):
         # (#230) taken, its answer lost, and the print history answers 200 in
         # a shape that tells nothing: it is not sent again, but waits
@@ -812,7 +858,11 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         await until(lambda: not self.bridge.recording.locked(), "after the first try")
         self.fdb.post_mode = "ok"
         for body in (b"{}", b"null", b'{"error":"busy"}', b"[null]",
-                     b'{"a":[],"b":[]}'):
+                     b'{"a":[],"b":[]}', b'{"errors":[]}',
+                     b'[{"error":"busy"}]', b"[{}]",
+                     b'{"results":[],"error":"busy"}',
+                     b'{"data":[],"total":0}',
+                     b'[{"_id":"ph9","startedAt":null,"usage":[]}]'):
             self.fdb.history_body = body
             looked = sum(g.startswith("/api/print-history?") for g in self.fdb.gets)
             await until(lambda: sum(g.startswith("/api/print-history?")

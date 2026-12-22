@@ -708,7 +708,9 @@ end with an error when the heater is turned off while they heat the nozzle.
   pseudo-terminal while the printer stays busy (`idle_timeout` "Printing"). Other lines don't
   count: an idle OctoPrint still sends `M105` every few seconds, and a command typed in its
   terminal, or a jog of its control tab, is a line or two. So the line of a macro typed there is
-  no print either, while it runs and after it has moved the head. The print is counted once
+  no print either, while it runs and after it has moved the head. A run that the host sent all
+  between two of the five-second checks counts too: Klipper tells when the printer is no longer
+  busy, and the moves since the last check count then. The print is counted once
   (`host_prints`) and stays the same print through a long move, a heater wait, or a pause made in
   the host alone (OctoPrint's Pause just stops sending). It is over when the printer is idle with
   the X and Y motors off (the end g-code's `M84`, OctoPrint's cancel script, or the idle timeout),
@@ -721,8 +723,12 @@ end with an error when the heater is turned off while they heat the nozzle.
   `start` the print is known from its first line on, before any move, and it is over only on
   `end`, a `CANCEL_PRINT`, or when the X and Y motors are turned off. A `pause` is still a print
   (its chamber settings stay, maintenance commands are refused), but not one that runs: a filament
-  sensor or a lost nozzle doesn't pause it again. For OctoPrint, put the lines in its GCODE
-  scripts (Settings > GCODE Scripts):
+  sensor or a lost nozzle doesn't pause it again. When nothing happens for the idle timeout
+  (10 minutes) in such a pause, the bed and the motors stay on and only the nozzle is switched
+  off (`idle_timeout.cfg` of `coreone/macros`); `HOST_PRINT STATE=resume` then heats it to its
+  temperature from before and waits before the host goes on. (The idle timeout notes that
+  temperature with `HOST_PRINT STATE=pause TEMP=<target>`.) For OctoPrint, put the lines in its
+  GCODE scripts (Settings > GCODE Scripts):
 
   | Script | Line |
   |---|---|
@@ -764,7 +770,12 @@ a load, an unload, a change, a purge (`LOAD_FILAMENT`, `UNLOAD_FILAMENT`,
 `CHANGE_FILAMENT`, `PURGE_FILAMENT`, `LOAD_ALL`, `UNLOAD_ALL`, `CHANGE_ALL`) and a cold pull do not
 begin then, and a question of theirs that is still on a screen is
 refused - nothing homes, changes the tool, heats or cools, saves or restarts, and the same button
-works once the print is over. An abort leaves the heaters of the print alone. The cleanup a second
+works once the print is over. A refused button also leaves the change as it was: the prompt stays
+open, the change still waits, the tools of a `CHANGE_ALL` all stay queued, and a refused
+`LOAD_ALL` queues nothing. An abort leaves the heaters of the print alone. Each button of a load
+carries the number of that load (`_LOAD_FILAMENT_RUN LOAD=<n>`): a button of an earlier load that
+another screen still shows is refused and changes nothing, so it cannot feed or heat the tool of a
+later load. The same command typed without `LOAD` answers the current load. The cleanup a second
 after a cancel (`cancel.cfg`: the bed down, the vent closed, the head parked) moves nothing when
 another print runs or is paused by then, or a load, a filament change, a cold pull, a calibration
 or a self-test waits for an answer: the console says so, and that the vent stays open (`M870 C`
@@ -923,6 +934,7 @@ tool again), `targets`, `docks`, `offsets`, `calibrating`, and for a record of h
   `pause_hint` is then what a refusal adds: " (a pause with no print: CANCEL_PRINT or
   CLEAR_PAUSE ends it)", and empty otherwise.
 - `host_print` — a print of a host runs or is paused.
+- `host_paused` — that print is paused, as its host said with `HOST_PRINT STATE=pause`.
 - `host_prints` — how many prints of such a host there were since Klipper started, each counted
   once, also one that was over before anybody looked. `print_stats.job_count` counts those of
   files. A print that starts later (`PRINT_AFTER` of [coreone/macros](../macros/README.md))
@@ -1653,8 +1665,9 @@ only waits for the temperature.
   `check` (`error`: the join is declined before anything moves or is heated, and says why;
   `warn`: it goes on with a warning; `off`: no check). A tool whose nozzle was changed since its
   offsets were measured is held to `stale_offsets` the same way, as the file's own `M862.1` for
-  it would be. In a chain, each tool is held against what the file asked of the g-code tool it
-  takes over.
+  it would be. When one check declines the join and the other only warns, the join is declined
+  and both reasons are reported; the warning then does not say that the tool takes over. In a
+  chain, each tool is held against what the file asked of the g-code tool it takes over.
 - `INDX_TOOL_MAPPING KEEP=1` notes the mapping and the joins as they are, `RESTORE=1` puts back
   what was noted, once. For a print that starts later (`PRINT_AFTER` of
   [coreone/macros](../macros/README.md)): it prints with the tools that were chosen for it,

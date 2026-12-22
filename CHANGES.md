@@ -3092,6 +3092,21 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   one does whose print history does not tell; only a print that never went out says "not
   recorded". `coreone/test/filament_db_bridge_test.py`: `test_a_week_after_a_try`. — 2026-12-21
 
+- **Filament DB: a print started while recording was turned off is not counted, and only a real
+  print history rules a print out (host-side, NO reflash; issues #281, #282).**
+  `coreone/host/filament_db_bridge.py`: turning recording off while the bridge read Klipper at the
+  start of a print cleared that print only until Klipper answered, and the late answer started
+  counting it again; with recording turned back on before the print ended, its whole usage was
+  sent. Each turn of the recording switch now counts up, and a start whose reading began before
+  a turn is dropped, also after an off and on during the same reading. `_already_there` took the
+  only list in any object as the print history and any object as a record, so `{"errors":[]}`,
+  `[{"error":"busy"}]`, `[{}]`, `{"results":[],"error":"busy"}` or `{"data":[],"total":0}` read as
+  "not recorded" and a print whose answer was lost went a second time. Only a bare list of
+  records, each with a string `_id` and `startedAt` and a `usage` list, as Filament DB answers,
+  is read now; anything else leaves the print waiting for the next look.
+  `coreone/test/filament_db_bridge_test.py`: `test_record_off_while_a_start_is_read`, and more
+  bodies in `test_history_of_another_shape`. — 2026-12-22
+
 - **Filament DB: a spool that is changed in a print is not charged for the new one (host-side and
   configuration, no reflash; issue #197).** `M600` (also a runout's) forgets the spool of the tool
   when the new filament goes in (`SET_FILAMENT_SPOOL TOOL=<n>`, the material stays), so the record
@@ -3102,6 +3117,21 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   back is not charged with what the other one fed. `filament_spool_test.py`: `test_changes`;
   `filament_db_bridge_test.py`: `test_spool_changed_and_back`; `run_macro_filament_test.py`:
   `test_m600`. — 2026-12-21
+
+- **Host prints: a host's pause keeps its bed and motors at the idle timeout, and a run between
+  two checks counts (host-side and macros, NO reflash; ⚠ SIMULATED ONLY).** Issue #277: in a pause
+  that a host said (`HOST_PRINT STATE=pause`) neither `pause_resume` nor `print_stats` is paused,
+  so after 10 minutes `idle_timeout.cfg` turned the heaters and the motors off, and the next check
+  took the motors off for the end of the print: the part could come off the sheet, the position
+  was lost, and the resume began a second print. The changer now reports `host_paused`, and the
+  idle timeout keeps the bed and the motors in that pause and only switches the nozzle off, noting
+  its target (`HOST_PRINT STATE=pause TEMP=<target>`); `HOST_PRINT STATE=resume` heats it to that
+  again with `M109` before the host goes on. Issue #278: a host that sent all of its moves between
+  two five-second checks was not seen, because the check found the printer Ready and dropped the
+  run, so `PRINT_AFTER` could start during its pause or skip the clear-plate question. The changer
+  now counts the moves since the last check when `idle_timeout` reports Ready. Idle polls and a
+  single jog still don't count. `print_after_host_test.py`: `test_host_says` (through two idle
+  timeouts, the resume and the end), `test_host_print_between_checks`. — 2026-12-22
 
 - **Macros: a print that starts later sees a host's print that began or ended since the last
   check (host-side, NO reflash; ⚠ SIMULATED ONLY).** Issue #222: `PRINT_AFTER` started its file
@@ -3118,6 +3148,17 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `test_host_seen_by_the_check`, `test_host_print_over`, `test_answer_before_a_host_print`,
   `test_api_commands`, `test_counted_once`; `run_macro_autoload_test.py`: `test_stale_answers`
   counts both. — 2026-12-21
+
+- **Chamber: the next print of the same source is a print of its own (host-side, NO
+  reflash).** Issues #272 and #276: a host's print that ended and a new one that started
+  between two one-second checks were taken for one. In a critical chamber the second one was
+  not told to stop (`chamber_protection` kept only that a host had been sent `action:cancel`),
+  and `M148` and `M141` of the first print stayed for the second (`chamber_filtration` and
+  `chamber_cooling`; for cooling also with two files in a row). The three now tell prints
+  apart by their number: `host_prints` of the tool changer for a host, `job_count` of
+  `print_stats` for a file. Each print of a host is still told once, and an `M141` or `M148`
+  given without a print is still for the next one. `chamber_protection_test.py`:
+  `test_host_jobs`; `chamber_filtration_test.py`: `test_same_source`. — 2026-12-22
 
 - **INDX: the filament sensors of the tools (MCU + host; ⚠ REFLASH of the xBuddy needed to read
   them during a print; SIMULATED AND EMULATED ONLY).** The eight sensors hang on the extension
@@ -3153,6 +3194,15 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   (with the fakes of `nozzles_test.py`: a 0.25 mm nozzle for a 0.40 mm file, high flow and
   hardened, `warn` and `off`, a compatible spare, a file that asked nothing or was replaced, an
   incompatible second link of a chain, a mapping that was there before). — 2026-12-21
+- **INDX: a declined spool join no longer says that the new tool takes over (host-side, NO
+  reflash; issue #283).** `check_join` in `klippy/extras/indx_nozzles.py` reported an outcome
+  per check: with a nozzle that did not fit (`check: error`) and stale offsets
+  (`stale_offsets: warn`) on the same tool, it declined the join and said "It can't take over
+  for tool 0", then warned "It takes over for tool 0 anyway". It now decides first and reports
+  after: an error still says the tool can't take over, and a warning on a declined join keeps
+  its reason and its hint but says "takes over anyway" only when the join goes ahead.
+  `tool_mapping_test.py`: a mismatch and stale offsets together in `test_join_stale_offsets`.
+  — 2026-12-22
 - **INDX: a spool join also holds the new tool against offsets of another nozzle (host-side,
   NO reflash; ⚠ SIMULATED ONLY; issue #263).** The check of #231 held the tool that takes over
   against the diameter, high flow and hardened nozzle that the file asked for, but not against
@@ -3197,6 +3247,23 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   ignored. `coreone/macros/README.md`: the least set of files that works, what each file needs
   before it, and how to take away the cancel hook of `client.cfg` without `cancel.cfg`.
   — 2026-12-21
+
+- **Load buttons of an earlier load do nothing, and a refused change keeps its step (macros, NO
+  reflash).** A Continue or Abort of a `LOAD_FILAMENT` prompt that a second screen still showed
+  acted on a later load, also of another tool: it fed and heated that tool without its own
+  prompt being answered (issue #279). `LOAD_FILAMENT` now numbers each load, also each load of a
+  `LOAD_ALL` or `CHANGE_ALL` row, and every button of its prompts carries that number
+  (`_LOAD_FILAMENT_RUN LOAD=<n>`, and so Abort, Yes and Feed again). A button of another load is
+  refused before anything is done: no prompt closes, nothing heats or moves. The commands typed
+  without `LOAD` answer the current load, as before. `_CHANGE_FILAMENT_LOAD` and
+  `_CHANGE_ALL_LOAD` in the print of a host closed their prompt and let go of the change before
+  the load refused, and `LOAD_ALL` looked only at `print_stats`, so it left the rest of its row
+  queued, which held back a delayed print (issue #280). All three now look at the print first, as
+  the other filament commands do, and a load of a row leaves the row only once it has begun: the
+  same button works when the print is over. `coreone/docs/INDX.md` says so.
+  `coreone/test/indx/maintenance_buttons_test.py`: the buttons of an earlier load of another tool
+  and of the same tool, at each step, and of a row; each change refused in a host's print and
+  retried at idle, with the whole row checked. — 2026-12-22
 
 - **Docs: what the cold pull and a delayed print need, and the retraction of a load and an unload
   (documentation and a test; issues #233, #234).** `coreone/macros/README.md`: `cold_pull.cfg`
