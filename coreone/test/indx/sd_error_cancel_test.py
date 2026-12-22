@@ -894,6 +894,9 @@ def soft_abort_cancel(m):
                                'pause_resume': m.pr})
     tc = object.__new__(indx_toolchanger.IndxToolchanger)
     tc.printer, tc.reactor = am.printer, am.reactor
+    # (the state of its look at the stream, where the tool changer has a
+    # way to set it up)
+    getattr(tc, '_init_stream', lambda: None)()
     tc.streamed, tc.stream_count = True, 0
     am.printer.objects['indx_toolchanger'] = tc
     am.cancel._do_abort("webhook")
