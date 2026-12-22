@@ -945,10 +945,19 @@ class Bridge:
                 other = rec.get("db") and rec["db"] != self._db_id()
                 if time.time() - (rec.get("queued") or 0) > RECORD_WAIT:
                     self._drop(rec)
-                    self._last(rec, "dropped", (
-                        "its Filament DB was not connected for a week" if other else
-                        "Filament DB did not answer for a week") + ": not recorded",
-                        usage=rec["usage"])
+                    why = ("its Filament DB was not connected for a week" if other
+                           else "Filament DB did not answer for a week")
+                    if rec.get("attempts"):
+                        # (a try of it went out, and its answer may have been
+                        # lost: Filament DB may have it, #264)
+                        msg = (why + ", and it may have this print already: "
+                               "look at the weights of its spools")
+                        self._last(rec, "unsure", msg, usage=rec["usage"],
+                                   skipped=rec.get("skipped", []))
+                        logging.warning("print %s: %s", rec["job"], msg)
+                    else:
+                        self._last(rec, "dropped", why + ": not recorded",
+                                   usage=rec["usage"])
                     continue
                 if other:
                     # (counted on the spools of another database: it waits for

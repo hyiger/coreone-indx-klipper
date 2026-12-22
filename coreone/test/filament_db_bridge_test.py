@@ -827,6 +827,34 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.fdb.gets.count("POST /api/print-history"), 1)
         self.assertEqual(self.bridge.rec["last"]["result"], "recorded")
 
+    async def test_a_week_after_a_try(self):
+        # (#264) a try went out and its answer was lost; for a week its
+        # lookups tell nothing: Filament DB may have it, so it ends unsure
+        await self.record_on()
+        self.klipper("k1", [0., 0., 0.], ["s1", None, None])
+        self.fdb.post_mode = "lost"
+        await self.a_print("000044", [1000., 0., 0.])
+        await until(lambda: self.fdb.posted, "the first try")
+        await until(lambda: not self.bridge.recording.locked(), "after the first try")
+        self.fdb.post_mode, self.fdb.history_body = "ok", b"{}"
+        self.bridge.rec["pending"][0]["queued"] -= 8 * 86400
+        await until(lambda: not self.bridge.rec["pending"], "dropped", timeout=10)
+        last = self.bridge.rec["last"]
+        self.assertEqual(last["result"], "unsure")
+        self.assertIn("weights of its spools", last["message"])
+        self.assertEqual(self.fdb.gets.count("POST /api/print-history"), 1)
+        # ... and one that never went out is not recorded, and says so
+        self.fdb.mode = "error"
+        await self.a_print("000045", [2000., 0., 0.])
+        await until(lambda: (self.bridge.rec["last"] or {}).get("job") == "000045",
+                    "the end of the print")
+        self.assertEqual(self.bridge.rec["pending"][0]["attempts"], 0)
+        self.bridge.rec["pending"][0]["queued"] -= 8 * 86400
+        self.fdb.mode = "ok"
+        await until(lambda: not self.bridge.rec["pending"], "dropped", timeout=10)
+        self.assertEqual(self.bridge.rec["last"]["result"], "dropped")
+        self.assertIn("not recorded", self.bridge.rec["last"]["message"])
+
     async def test_record_sent_only_after_its_try_is_kept(self):
         await self.record_on()
         self.klipper("k1", [0., 0., 0.], ["s1", None, None])
