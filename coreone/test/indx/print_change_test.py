@@ -9,6 +9,10 @@
 #   printer that prints nothing refuses M600.
 # - a button of the prompt of an earlier change does nothing in a later
 #   one, also when that one waits at the same step (#227).
+# - a button of a change whose print is over, or that is of an earlier
+#   print, does nothing: a host that ended or cancelled its print, or
+#   started the next one, while klippy held the pause (#274); also once
+#   M600 has started a change of that next one in the same pause.
 #
 # Whether a print runs is what IndxToolchanger._print_or_pause() of
 # indx_toolchanger.py makes of the objects here.
@@ -45,6 +49,8 @@ class Machine:
         # is over: through a pause, in which the host sends nothing)
         self.host_printing, self.host_paused = streamed, False
         self.paused, self.count, self.tool = False, 3, 0
+        # How many prints began: of files (print_stats), of hosts
+        self.jobs, self.host_prints = 2, 1 if streamed else 0
         self.busy = False
         self.objects = {
             'print_stats': Status(lambda: {'state': self.state}),
@@ -91,14 +97,15 @@ class Printer(runner.Printer):
             self.ran[-1].split()[1] != "S91")
     def _command(self, line):
         m = self.machine
-        self.status['print_stats']['state'] = m.state
+        self.status['print_stats'].update(state=m.state, job_count=m.jobs)
         self.status['pause_resume'] = runner.Status(
             is_paused=m.paused, pause_count=m.count)
         active = m._print_or_pause()
+        bare = active and not m._print_or_pause(None, False)
         self.status['indx_toolchanger'].update(
-            tool=m.tool, print_active=active,
-            pause_without_print=active and not m._print_or_pause(None,
-                                                                 False))
+            tool=m.tool, print_active=active, pause_without_print=bare,
+            pause_hint=indx_toolchanger.PAUSE_HINT if bare else "",
+            host_print=m.host_printing, host_prints=m.host_prints)
         runner.Printer._command(self, line)
     def m600(self):
         return self.status[M600]
@@ -161,7 +168,8 @@ def unloaded(printer, what):
           and printer.machine.paused,
           "%s: %s, paused %s" % (what, m, printer.machine.paused))
     load = printer.buttons().get("_PRINT_CHANGE_LOAD")
-    check(load == "_PRINT_CHANGE_LOAD PAUSE=%d" % (m['pause'],),
+    check(load == "_PRINT_CHANGE_LOAD PAUSE=%d JOB=%d"
+          % (m['pause'], m['job']),
           "%s: the prompt has %s" % (what, printer.buttons()))
     return load
 
@@ -241,7 +249,122 @@ def test_sd_print():
     check(printer.press("M600") is None and "PAUSE" not in printer.ran,
           "M600 again in a file: %s" % (printer.ran,))
     unloaded(printer, "M600 again in a file")
+    check(printer.press(printer.buttons()["_PRINT_CHANGE_LOAD"]) is None
+          and printer.m600()['step'] == "loaded",
+          "Continue in a file: %s" % (printer.ran,))
+    check(printer.press(printer.buttons()["_PRINT_CHANGE_RESUME"]) is None
+          and "RESUME" in printer.ran and not machine.paused,
+          "Resume print in a file: %s" % (printer.ran,))
     print("ok   M600 in a file of the printer")
+
+# The buttons of a change in a host's print, at both of its prompts, after
+# the host ended the print, cancelled it (its script turns the heaters
+# off, not the motors), or started the next one, with klippy still paused
+# and homed: none heats or moves anything (#274)
+def test_job_over():
+    def end(machine, printer):
+        machine.host_printing, machine.streamed = False, False
+        machine.idle = "Ready"
+    def cancel(machine, printer):
+        end(machine, printer)
+        printer.status['extruder']['target'] = 0.
+    def start(machine, printer):
+        machine.host_prints += 1
+        machine.host_printing, machine.streamed = True, True
+        machine.idle = "Printing"
+    for how, func, want in (("end", end, "is over"),
+                            ("cancel", cancel, "is over"),
+                            ("a new start", start, "earlier print")):
+        for loaded in (False, True):
+            machine = Machine(streamed=True, idle="Printing")
+            printer = Printer(machine)
+            check(printer.press("M600") is None, "M600: %s" % (printer.ran,))
+            saved = {"_PRINT_CHANGE_LOAD": unloaded(printer, "M600")}
+            if loaded:
+                printer.press(saved["_PRINT_CHANGE_LOAD"])
+                saved = printer.buttons()
+                check(sorted(saved) == ["_PRINT_CHANGE_PURGE",
+                                        "_PRINT_CHANGE_RESUME"],
+                      "the loaded prompt: %s" % (saved,))
+            func(machine, printer)
+            before = dict(printer.m600())
+            for command in saved.values():
+                error = printer.press(command)
+                check(error is not None and want in error
+                      and not printer.ran and machine.paused
+                      and dict(printer.m600()) == before,
+                      "%s after %s: %s, %s"
+                      % (command, how, error, printer.ran))
+            # M600 itself: no print, or a change of the new one
+            error = printer.press("M600")
+            if func is start:
+                check(error is None and "G1 E-20 F2100" in printer.ran
+                      and printer.m600()['job'] == 2 + 2,
+                      "M600 in the new print: %s, %s"
+                      % (error, printer.m600()))
+            else:
+                check(error is not None and "Without a print" in error
+                      and not printer.ran,
+                      "M600 after %s: %s, %s" % (how, error, printer.ran))
+    print("ok   the buttons of a change whose print is over")
+
+# A host starts another print in the pause of a change, and M600 starts
+# a change of that one in the same pause: the buttons of the first
+# change, at both of its prompts, are no buttons of the second (#274)
+def test_new_print_in_pause():
+    machine = Machine(streamed=True, idle="Printing")
+    printer = Printer(machine)
+    printer.press("M600")
+    old = {"load": unloaded(printer, "the first change")}
+    printer.press(old["load"])
+    buttons = printer.buttons()
+    old["resume"] = buttons["_PRINT_CHANGE_RESUME"]
+    old["purge"] = buttons["_PRINT_CHANGE_PURGE"]
+    machine.host_prints += 1
+    check(printer.press("M600") is None
+          and printer.m600()['job'] == 2 + 2,
+          "M600 in the new print: %s" % (printer.m600(),))
+    load = unloaded(printer, "the change of the new print")
+    check(load != old["load"], "the same button twice: %s" % (load,))
+    def refused(command, step):
+        before = dict(printer.m600())
+        error = printer.press(command)
+        check(error is not None and "another filament change" in error
+              and not printer.ran and machine.paused
+              and dict(printer.m600()) == before,
+              "%s at '%s': %s, %s" % (command, step, error, printer.ran))
+    refused(old["load"], "unloaded")
+    check(printer.press(load) is None
+          and printer.m600()['step'] == "loaded",
+          "Continue of the new change: %s" % (printer.ran,))
+    fresh = printer.buttons()
+    for name in ("resume", "purge"):
+        refused(old[name], "loaded")
+    # (typed without JOB: the print of the change now)
+    check(printer.press("_PRINT_CHANGE_PURGE PAUSE=%d"
+                        % (printer.m600()['pause'],)) is None
+          and "G750 E25.0 F4 L" in printer.ran,
+          "Purge more typed without JOB: %s" % (printer.ran,))
+    check(printer.press(fresh["_PRINT_CHANGE_RESUME"]) is None
+          and "RESUME" in printer.ran and not machine.paused,
+          "Resume print of the new change: %s" % (printer.ran,))
+    print("ok   old buttons in a change of a print begun in the pause")
+
+# A pause that the host announced (HOST_PRINT STATE=pause) is still its
+# print: the buttons work
+def test_host_pause():
+    machine = Machine(streamed=True, idle="Printing")
+    printer = Printer(machine)
+    printer.press("M600")
+    load = unloaded(printer, "M600 of a host")
+    machine.host_paused, machine.streamed, machine.idle = True, False, "Ready"
+    check(printer.press(load) is None
+          and printer.m600()['step'] == "loaded",
+          "Continue in a host's pause: %s" % (printer.ran,))
+    check(printer.press(printer.buttons()["_PRINT_CHANGE_RESUME"]) is None
+          and "RESUME" in printer.ran and not machine.paused,
+          "Resume print in a host's pause: %s" % (printer.ran,))
+    print("ok   a change in a pause that the host announced")
 
 # Prompts of a change at pause 4, of tool 0, and of one at pause 5, of
 # tool 1, at the same step: only the buttons of the second work then

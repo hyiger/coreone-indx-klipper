@@ -60,10 +60,11 @@ def build_config(cfg):
         extra += "[respond]\n"
     return cfg + extra
 
-# What a button of an M600 prompt sends: the command, and the pause of the
-# change that showed it (#227)
+# What a button of an M600 prompt sends: the command, and the pause and
+# the print of the change that showed it (#227, #274)
 def button(api, name):
-    return "%s PAUSE=%d" % (name, api.query("gcode_macro M600")['pause'])
+    m = api.query("gcode_macro M600")
+    return "%s PAUSE=%d JOB=%d" % (name, m['pause'], m['job'])
 
 class AutoloadSession(Session):
     def read_config(self):
