@@ -63,8 +63,11 @@ class FakeGcmd:
         self.gcode, self.raw, self.params = gcode, raw, params
     def get(self, name, default=None):
         return self.params.get(name, default)
-    def get_float(self, name, default=None):
-        return float(self.params.get(name, default))
+    def get_float(self, name, default=None, minval=None, **kw):
+        value = float(self.params.get(name, default))
+        if minval is not None and value < minval:
+            raise ValueError("%s below %s" % (name, minval))
+        return value
     def get_raw_command_parameters(self):
         return self.raw
     def respond_raw(self, msg):
