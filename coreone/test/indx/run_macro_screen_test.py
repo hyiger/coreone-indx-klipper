@@ -100,7 +100,15 @@ class Tests(cancel.Tests):
             check(run_toolchanger_test.near(move['homing_origin'][:3],
                                             offset, 0.001)
                   and abs(self.z() - 50.) < 0.01, "%s: %s" % (what, move))
-            self.ok("SET_GCODE_OFFSET X=0 Y=0 Z=0")
+            # (and back to where the tests after this one start: the
+            # cleared offset leaves the head 0.2 mm above Z50)
+            self.ok("SET_GCODE_OFFSET X=0 Y=0 Z=0\nG90\nG1 Z50 F720")
+            move = self.session.api.query("gcode_move")
+            check(run_toolchanger_test.near(move['homing_origin'][:3],
+                                            (0., 0., 0.), 0.001)
+                  and abs(self.z() - 50.) < 0.01,
+                  "%s, the offset cleared: %s" % (what, move))
+            self.check_head_at(MIDDLE, what + ", the offset cleared", 0.3)
             self.check_clean()
     def test_move(self):
         self.ok("SCREEN_MOVE X=10")
