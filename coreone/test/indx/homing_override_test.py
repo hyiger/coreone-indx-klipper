@@ -2,13 +2,15 @@
 # What [homing_override] leaves when its script fails: an axis that the
 # script took for homed (SET_KINEMATIC_POSITION, to get Z out of the way)
 # is not homed after that, and one that was homed before stays it.  And
-# its moves are by the machine, whatever a G92 has called the places of it.
+# its moves are by the machine, whatever a G92 or the X and Y of a
+# SET_GCODE_OFFSET have called the places of it.  And so is the move of
+# SCREEN_HOME (screen.cfg) to the middle of the bed after it.
 #
 # The script is the one of coreone/config/machine.cfg, with the commands
 # that it sends made up here.
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import os, sys
+import os, re, sys
 
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
@@ -94,11 +96,23 @@ def read_script():
         data = f.read()
     return data.split("[homing_override]\n")[1].split("\n[")[0]
 
+# The [gcode_macro] sections of a file of coreone/macros that are named
+def read_macros(name, names):
+    with open(os.path.join(REPO_DIR, "coreone", "macros", name)) as f:
+        parts = re.split(r'(?m)^(?=\[)', f.read())
+    parts = [p for p in parts if p.split("]")[0][1:].split()[-1:]
+             in [[n] for n in names]]
+    check(len(parts) == len(names), "%s: not all of %s" % (name, names))
+    return "".join(parts)
+
 # G28 with one of its commands failing, after a script of g-code.  Returns
 # the axes that are homed after that, whether it failed, what it ran, where
-# it moved to and what the places of the machine are called then.
+# it moved to and what the places of the machine are called then: the
+# base of gcode_move and the offset of SET_GCODE_OFFSET, and that base
+# before.  With macros (sections of g-code macros) and a script to run in
+# place of G28.
 def home(params, homed="", fails=None, before="", calibrating=None,
-         busy=False):
+         busy=False, macros="", script=None, tool=-1):
     printer = Printer()
     toolhead = printer.toolhead
     toolhead.homed.update(homed)
@@ -107,9 +121,11 @@ def home(params, homed="", fails=None, before="", calibrating=None,
     gc = gcode.GCodeDispatch(printer)
     printer.objects.update({
         'gcode': gc, 'toolhead': toolhead, 'homing': None,
-        'indx_toolchanger': Value(tool=-1, calibrating=calibrating,
+        'indx_toolchanger': Value(tool=tool, calibrating=calibrating,
                                   busy=busy),
-        'indx_head': Value(nozzle_present="absent")})
+        'indx_head': Value(nozzle_present="absent"),
+        'indx_nozzle_cleaner': Value(in_cleaner=False),
+        'indx_model': Value(bed_center=[125., 105.])})
     ran = []
     def command(name, axes=""):
         def func(gcmd):
@@ -128,14 +144,19 @@ def home(params, homed="", fails=None, before="", calibrating=None,
         gc.register_command("G1", None)
         gc.register_command("G1", command("G1"))
     gc.register_command("G4", command("G4"))
+    gc.register_command("M400", command("M400"))
     gc.register_command("COREXY_HOME", command("COREXY_HOME", "xy"))
     gc.register_command("INDX_PICK_TOOL", command("INDX_PICK_TOOL"))
     gc.register_command("G28", command("G28", "z"))
     parser = configfile.ConfigFileReader().build_fileconfig(
-        "[homing_override]\n%s\n[force_move]\nenable_force_move: True\n"
-        % (read_script(),), "test.cfg")
+        "[homing_override]\n%s\n[force_move]\nenable_force_move: True\n%s"
+        % (read_script(), macros), "test.cfg")
     printer.objects['gcode_macro'] = gcode_macro.PrinterGCodeMacro(
         configfile.ConfigWrapper(printer, parser, {}, "gcode_macro"))
+    for name in parser.sections():
+        if name.startswith("gcode_macro "):
+            gcode_macro.load_config_prefix(
+                configfile.ConfigWrapper(printer, parser, {}, name))
     for name, module in (("force_move", force_move),
                          ("homing_override", homing_override)):
         config = configfile.ConfigWrapper(printer, parser, {}, name)
@@ -151,14 +172,16 @@ def home(params, homed="", fails=None, before="", calibrating=None,
     gc.gcode_handlers = gc.ready_gcode_handlers
     gc.run_script_from_command(before)
     del toolhead.moved[:]
+    base = gm.base_position[:3]
     failed = False
     try:
-        gc.run_script_from_command("G28" + params)
+        gc.run_script_from_command(script or "G28" + params)
     except gcode.CommandError as e:
         check(fails is not None and fails in str(e), "G28%s: %s" % (params, e))
         failed = True
     return (toolhead.get_status(0.)['homed_axes'], failed, ran,
-            toolhead.moved, gm.base_position[:3])
+            toolhead.moved, gm.base_position[:3], gm.homing_position[:3],
+            base)
 
 # A home of Z with a probe tells that it is over
 def test_probe_home():
@@ -189,26 +212,51 @@ def test_probe_home():
     print("ok   the end of a home with a probe")
 
 # What a G92 or a SET_GCODE_OFFSET before has called the places of the
-# machine does not move the script anywhere else
+# machine does not move the script anywhere else.  The X and Y of a
+# SET_GCODE_OFFSET moved the front corner into the docks (Y=-30) or into
+# the wall of the waste bin (X=248 Y=90), #271.
 def test_names():
-    for params, homed, fails in (
-            (" X Y", "", None), ("", "", None), (" X Y", "z", None),
-            ("", "xyz", None), (" Z", "xyz", None),
-            (" X Y", "", "COREXY_HOME"), ("", "xyz", "INDX_PICK_TOOL")):
-        want = home(params, homed, fails)[3]
-        for before, names in (("G92 X50 Y50 Z32", True),
-                              ("G92 X50 Y50 Z-32", True),
-                              ("G92 X50 Z32\nG91", True),
-                              ("SET_GCODE_OFFSET Z=0.1", False)):
-            got = home(params, homed, fails, before)
-            moved, base = got[3:]
+    for params, homed, fails, tool in (
+            (" X Y", "", None, -1), ("", "", None, -1),
+            (" X Y", "z", None, -1), ("", "xyz", None, -1),
+            # (Z alone after a pickup, and with tool 0 in the head)
+            (" Z", "xyz", None, -1), (" Z", "xyz", None, 0),
+            (" X Y", "", "COREXY_HOME", -1),
+            ("", "xyz", "INDX_PICK_TOOL", -1)):
+        want = home(params, homed, fails, tool=tool)[3]
+        check(fails or ("Z" in params or not params) == ((10., 10.) in [
+            m[:2] for m in want]), "G28%s with '%s' homed moves to %s"
+              % (params, homed, want))
+        for before, names, want_offset in (
+                ("G92 X50 Y50 Z32", True, None),
+                ("G92 X50 Y50 Z-32", True, None),
+                ("G92 X50 Z32\nG91", True, None),
+                ("SET_GCODE_OFFSET Z=0.1", False, [0., 0., 0.1]),
+                ("SET_GCODE_OFFSET X=0.3 Y=-0.2", False, [0.3, -0.2, 0.]),
+                ("SET_GCODE_OFFSET Y=-30", False, [0., -30., 0.]),
+                ("SET_GCODE_OFFSET X=248 Y=90 Z=0.1", False,
+                 [248., 90., 0.1]),
+                ("G92 X50 Y50 Z32\nSET_GCODE_OFFSET X=-5 Y=5 Z=0.1", False,
+                 [-5., 5., 0.1])):
+            got = home(params, homed, fails, before, tool=tool)
+            moved, base, offset, base_before = got[3:]
             if not names:
-                # (that one is meant to count, for the moves of Z)
+                # The Z of an offset is meant to count, for the moves of
+                # Z; its X and Y are not
                 check(len(moved) == len(want) and all(
-                    [m[:2] == w[:2] and round(m[2] - w[2], 6) in (0., 0.1)
-                     for m, w in zip(moved, want)])
-                      and base == [0., 0., 0.1], "G28%s after %s: %s, %s"
-                      % (params, before, moved, base))
+                    [m[:2] == w[:2]
+                     and round(m[2] - w[2], 6) in (0., want_offset[2])
+                     for m, w in zip(moved, want)]),
+                      "G28%s with '%s' homed after '%s' moves to %s, and not"
+                      " to %s" % (params, homed, before, moved, want))
+                # ... and it is there after the home, and what a G92 has
+                # called the axes that were not homed
+                check(offset == want_offset
+                      and base == [offset[i] if a in params or not params
+                                   else base_before[i]
+                                   for i, a in enumerate("XYZ")],
+                      "G28%s after '%s' leaves %s, offset %s (%s before)"
+                      % (params, before, base, offset, base_before))
                 continue
             check(moved == want, "G28%s with '%s' homed after '%s' moves to"
                   " %s, and not to %s" % (params, homed, before, moved, want))
@@ -217,6 +265,41 @@ def test_names():
                 check((base[i] == 0.) == (asked or axis not in before),
                       "G28%s after '%s' leaves %s" % (params, before, base))
     print("ok   the names that G92 gives")
+
+# SCREEN_HOME goes to the middle of the bed of the machine, 50 mm up,
+# whatever the X and Y of a SET_GCODE_OFFSET are (#284: X=129 Y=-5 was
+# the wall of the waste bin, Y=-125 the docks), and leaves the offset as
+# it was
+SCREEN = (read_macros("screen.cfg", ("SCREEN_HOME", "_SCREEN_ASIDE",
+                                     "_SCREEN_ASIDE_RUN"))
+          + read_macros("filament.cfg", ("_MACHINE_BEGIN", "_MACHINE_END",
+                                         "_MACHINE_PLACES"))
+          + "[gcode_macro _SCREEN_CHECK]\ngcode:\n")
+def test_screen_home():
+    for axes in (" AXES=XY", ""):
+        for before, want_offset in (
+                ("", [0., 0., 0.]),
+                ("SET_GCODE_OFFSET X=129 Y=-5", [129., -5., 0.]),
+                ("SET_GCODE_OFFSET Y=-125", [0., -125., 0.]),
+                ("SET_GCODE_OFFSET X=129 Y=-5 Z=0.2", [129., -5., 0.2]),
+                ("G92 X50 Y50\nSET_GCODE_OFFSET X=-20 Y=30 Z=0.2",
+                 [-20., 30., 0.2])):
+            got = home("", "xyz", before=before, macros=SCREEN,
+                       script="SCREEN_HOME" + axes)
+            moved, base, offset, base_before = got[3:]
+            # (up first, then across)
+            z = round(50. + want_offset[2], 6)
+            check(len(moved) > 1
+                  and [round(v, 6) for v in moved[-1]] == [125., 105., z]
+                  and round(moved[-2][2], 6) == z, "SCREEN_HOME%s after '%s'"
+                  " moves to %s" % (axes, before, moved))
+            check(offset == want_offset
+                  and base == [offset[i] if a in "XY" or not axes
+                               else base_before[i]
+                               for i, a in enumerate("XYZ")],
+                  "SCREEN_HOME%s after '%s' leaves %s, offset %s"
+                  % (axes, before, base, offset))
+    print("ok   SCREEN_HOME to the middle of the bed of the machine")
 
 # Not while a dock is calibrated by hand: the head is in somebody's hand.
 # The home of INDX_DOCK_ACCEPT is made while the changer is busy.
@@ -256,6 +339,7 @@ def main():
         print("ok   G28%s, '%s' homed, %s" % (
             params, homed, "%s fails" % (fails,) if fails else "as it goes"))
     test_names()
+    test_screen_home()
     test_calibrating()
     test_probe_home()
     print("PASSED")
