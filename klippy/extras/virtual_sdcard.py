@@ -190,8 +190,27 @@ class VirtualSD:
             raise gcmd.error(
                 "Cannot load a file while the previous print is in state '%s'."
                 " Use SDCARD_RESET_FILE (or CANCEL_PRINT) first." % (state,))
+    def _check_host_job(self, gcmd, handoff=False):
+        # A print that a host streams to the pseudo-terminal (OctoPrint)
+        # leaves the SD worker and print_stats idle: the INDX tool changer
+        # knows of it.  Another job on top of it, or in its pause, would
+        # move the head (#273).
+        changer = self.printer.lookup_object('indx_toolchanger', None)
+        if changer is None:
+            return
+        state = changer.host_job(handoff)
+        if state == "paused":
+            raise gcmd.error(
+                "Cannot start an SD print while a print streamed by a host is"
+                " paused. Resume or cancel it in the host first.")
+        if state is not None:
+            raise gcmd.error(
+                "Cannot start an SD print while a print streamed by a host is"
+                " running. Wait for it to end, or cancel it in the host"
+                " first.")
     def cmd_SDCARD_PRINT_FILE(self, gcmd):
         self._check_can_load(gcmd)
+        self._check_host_job(gcmd)
         self._reset_file()
         filename = gcmd.get("FILENAME")
         if filename[0] == '/':
@@ -247,6 +266,8 @@ class VirtualSD:
             raise gcmd.error(
                 "The print was paused with PAUSE: RESUME goes on with it, from"
                 " where it was")
+        if self.current_file is not None and self.work_timer is None:
+            self._check_host_job(gcmd, handoff=True)
         self.do_resume()
     def cmd_M25(self, gcmd):
         # Pause SD print

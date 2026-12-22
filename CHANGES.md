@@ -3245,6 +3245,18 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `test_z_only` in `run_tool_offset_test.py`. — 2026-12-10
 
 ## Printing / SD card
+- **No SD print on top of a host's print (host-side, NO reflash).** A print that a host streams to
+  the pseudo-terminal (OctoPrint) leaves the SD worker and `print_stats` idle, so
+  `SDCARD_PRINT_FILE`, and `M24` of a file selected with `M23`, started a second job during it, also
+  in its filament-change pause, with the head possibly in somebody's hands (#273).
+  `virtual_sdcard.py` now asks the INDX tool changer (`host_job()` in `indx_toolchanger.py`, when
+  one is loaded) before anything is reset or moved, and refuses while such a print runs or is
+  paused. A host that announced its print with `HOST_PRINT` and sends `M24` itself before any move
+  of its own hands that print to the SD card (OctoPrint's Print from SD with the scripts of
+  INDX.md), and goes on with it after its resume. A resume of an SD print that `M25` paused, and
+  printers without INDX, are unchanged. `sd_error_cancel_test.py`: `test_host_print_sd_start`,
+  `test_host_print_m24`, `test_host_hands_print_to_sd`, `test_no_changer_sd_start`. — 2026-12-22
+
 - **Paused-job SD guard** — loading a new print file over a **paused** job is now refused on both
   klippy load paths (`SDCARD_PRINT_FILE` and `M23`) through a shared `_check_can_load`, which
   allowlists `standby | complete | cancelled` (fails *closed* on an unknown or future state). Upstream
