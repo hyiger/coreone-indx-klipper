@@ -572,7 +572,8 @@ def test_m600_after_m25(m):
               and "G1 X80 Y90" not in m.gcode.ran
               and m.stats.state == 'paused', "M24 in the change: %s, %s"
               % (msg, m.gcode.ran))
-        p.run(step)
+        # (as its button sends it: with the pause of the change, #227)
+        p.run("%s PAUSE=%d" % (step, p.status["gcode_macro M600"].pause))
     m.reactor.run()
     ran_rest(m, "the end of the change", [
         "RESTORE_GCODE_STATE NAME=PAUSE_STATE MOVE=1 MOVE_SPEED=50.0000"])
