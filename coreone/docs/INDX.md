@@ -741,11 +741,13 @@ refused with "Cannot start an SD print while a print streamed by a host is runni
 paused"). Nothing is reset or moved. The same file starts once the host's print is over. A resume
 with `M24` of an SD print that `M25` paused works as before when no host prints. One exception keeps
 OctoPrint's **Print from SD** working with the scripts above: a host that announced its print with
-`HOST_PRINT STATE=start` (or `resume`) and has sent no move since then, and then sends `M24` itself
-on the pseudo-terminal, hands that print to the SD card, and the SD card prints it (it stays the
-host's print until its `HOST_PRINT STATE=end`, so a pause and resume in OctoPrint work). An `M24`
-from the API (Mainsail, Fluidd, a screen), an `M24` after the host has sent a move, and an `M24`
-while the host's print is paused (`HOST_PRINT STATE=pause` without a `resume` since) are refused.
+`HOST_PRINT STATE=start` (or `resume`) and no move of it has run since then, and then sends `M24`
+itself on the pseudo-terminal, hands that print to the SD card, and the SD card prints it (it stays
+the host's print until its `HOST_PRINT STATE=end`, so a pause and resume in OctoPrint work). An
+`M24` from the API (Mainsail, Fluidd, a screen), also one that arrives while the host's own lines
+wait to run, an `M24` after a move of the host has run (even one sent right before the `M24`), and
+an `M24` while the host's print is paused (`HOST_PRINT STATE=pause` without a `resume` since) are
+refused.
 
 A pause of Klipper with no print (`pause_resume` paused, no file printing or paused, and no print
 of a host seen) is **a pause with no print**: `PAUSE` typed at idle, or the pause that is left when

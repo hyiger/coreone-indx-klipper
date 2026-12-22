@@ -512,8 +512,8 @@ class IndxToolchanger:
         # What its host said with HOST_PRINT: that it began (it ends when
         # the host says so), and that it is paused
         self.host_marked = self.host_paused = False
-        # The moves that the pseudo-terminal had at its last HOST_PRINT
-        # start or resume
+        # The moves that had run from the pseudo-terminal at its last
+        # HOST_PRINT start or resume
         self.host_mark_moves = 0
         # Whether X and Y were homed in that print: only then are motors
         # that are off its end (a host says that it begins before its
@@ -669,10 +669,13 @@ class IndxToolchanger:
             return None
         if self.host_paused:
             return "paused"
+        # (moves that ran, not that were read: a move read with the M24
+        # has run before it; and the M24 is a line of the pseudo-terminal
+        # itself, not one of the API while such a line waits)
         gcode_io = self.printer.lookup_object('gcode_io', None)
         if (handoff and self.host_marked
-            and self._stream_moves() == self.host_mark_moves
-            and getattr(gcode_io, 'is_processing_data', False)):
+            and getattr(gcode_io, 'moves_run', 0) == self.host_mark_moves
+            and getattr(gcode_io, 'is_dispatching', False)):
             return None
         return "running"
     # A host that streams a print may say when it starts, is paused,
@@ -687,7 +690,8 @@ class IndxToolchanger:
             raise gcmd.error("HOST_PRINT STATE=<state>: one of %s"
                              % (", ".join(HOST_PRINT_STATES),))
         if state in ('start', 'resume'):
-            self.host_mark_moves = self._stream_moves()
+            gcode_io = self.printer.lookup_object('gcode_io', None)
+            self.host_mark_moves = getattr(gcode_io, 'moves_run', 0)
         if state == 'start':
             self._start_host_print(True)
         elif state == 'end':

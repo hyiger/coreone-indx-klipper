@@ -3253,9 +3253,13 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   one is loaded) before anything is reset or moved, and refuses while such a print runs or is
   paused. A host that announced its print with `HOST_PRINT` and sends `M24` itself before any move
   of its own hands that print to the SD card (OctoPrint's Print from SD with the scripts of
-  INDX.md), and goes on with it after its resume. A resume of an SD print that `M25` paused, and
-  printers without INDX, are unchanged. `sd_error_cancel_test.py`: `test_host_print_sd_start`,
-  `test_host_print_m24`, `test_host_hands_print_to_sd`, `test_no_changer_sd_start`. — 2026-12-22
+  INDX.md), and goes on with it after its resume. For that check `klippy/gcode.py` counts the moves
+  of the pseudo-terminal as they run (`moves_run`, not as they are read) and notes while one of its
+  lines runs (`is_dispatching`, under the g-code mutex), so a move read in the same block as the
+  `M24`, or an `M24` of the API while the host's input waits, is no hand-off. A resume of an SD
+  print that `M25` paused, and printers without INDX, are unchanged. `sd_error_cancel_test.py`:
+  `test_host_print_sd_start`, `test_host_print_m24`, `test_host_hands_print_to_sd`,
+  `test_host_hands_print_on_pty`, `test_no_changer_sd_start`. — 2026-12-22
 
 - **Paused-job SD guard** — loading a new print file over a **paused** job is now refused on both
   klippy load paths (`SDCARD_PRINT_FILE` and `M23`) through a shared `_check_can_load`, which
