@@ -210,6 +210,8 @@ class IndxToolchanger:
                                             self._handle_connect)
         self.printer.register_event_handler("klippy:ready",
                                             self._handle_ready)
+        self.printer.register_event_handler("idle_timeout:ready",
+                                            self._handle_not_busy)
         for i in range(self.tool_count):
             self.gcode.register_command(
                 "T%d" % (i,), (lambda gcmd, tool=i: self.cmd_T(gcmd, tool)),
@@ -512,6 +514,9 @@ class IndxToolchanger:
         # What its host said with HOST_PRINT: that it began (it ends when
         # the host says so), and that it is paused
         self.host_marked = self.host_paused = False
+        # What the nozzle was heated to in that pause, when [idle_timeout]
+        # switched it off (idle_timeout.cfg): resume heats it again (#277)
+        self.host_pause_temp = 0.
         # Whether X and Y were homed in that print: only then are motors
         # that are off its end (a host says that it begins before its
         # G28)
@@ -525,6 +530,13 @@ class IndxToolchanger:
         last_count = self.stream_count
         self.stream_count = self._stream_moves()
         return self._note_host_print(self.stream_count - last_count, True)
+    # The printer is no longer busy (idle_timeout "Ready"): the moves that
+    # came since the last check came while it was.  A host that sent all
+    # of its print between two checks printed too (#278).
+    def _handle_not_busy(self, print_time):
+        last_count = self.stream_count
+        self.stream_count = self._stream_moves()
+        self._note_host_print(self.stream_count - last_count, True, True)
     # The same without a change to what the next check finds: what that
     # check saw, and (fresh) what came since.  (A print that a host has
     # just begun is not up to five seconds late for a print that is due
@@ -542,11 +554,12 @@ class IndxToolchanger:
     # that is slow for a moment, or one that pauses by itself (as
     # OctoPrint's Pause does: it stops sending), sends nothing for a
     # while.
-    def _note_host_print(self, moves, keep=False):
+    def _note_host_print(self, moves, keep=False, busy=None):
         eventtime = self.reactor.monotonic()
-        idle_timeout = self.printer.lookup_object('idle_timeout', None)
-        busy = (idle_timeout is not None and idle_timeout.get_status(
-            eventtime)['state'] == "Printing")
+        if busy is None:
+            idle_timeout = self.printer.lookup_object('idle_timeout', None)
+            busy = (idle_timeout is not None and idle_timeout.get_status(
+                eventtime)['state'] == "Printing")
         run = self.stream_run + moves if busy else 0
         if keep:
             self.stream_run = run
@@ -594,12 +607,14 @@ class IndxToolchanger:
         self.host_printing = True
         self.host_marked = marked
         self.host_paused = False
+        self.host_pause_temp = 0.
         self.host_homed = self._xy_homed(self.reactor.monotonic())
         self.printer.send_event("indx_toolchanger:host_print", "start",
                                 marked)
     def _end_host_print(self):
         marked = self.host_marked
         self.host_printing = self.host_marked = self.host_paused = False
+        self.host_pause_temp = 0.
         self.streamed = False
         self.stream_run = 0
         self.printer.send_event("indx_toolchanger:host_print", "end",
@@ -658,7 +673,9 @@ class IndxToolchanger:
     # A host that streams a print may say when it starts, is paused,
     # resumed and ends (its own scripts, as OctoPrint's GCODE scripts):
     # then the print is known from its first line on, also through a
-    # pause in the host that stops the stream, until it ends
+    # pause in the host that stops the stream, until it ends.  TEMP of a
+    # pause: what the nozzle was heated to before [idle_timeout] switched
+    # it off (idle_timeout.cfg); resume heats it to that again (#277).
     cmd_HOST_PRINT_help = ("Tell the printer that a print which a host"
                            " streams starts, pauses, resumes or ends")
     def cmd_HOST_PRINT(self, gcmd):
@@ -680,6 +697,22 @@ class IndxToolchanger:
             if not self.host_printing:
                 self._start_host_print(True)
             self.host_marked = True
+            if state == 'pause':
+                temp = gcmd.get_float('TEMP', 0., minval=0.)
+                if not math.isfinite(temp):
+                    raise gcmd.error("HOST_PRINT TEMP=%s: not a number"
+                                     % (temp,))
+                if temp > 0.:
+                    self.host_pause_temp = temp
+            elif self.host_pause_temp > 0.:
+                # (a target that was set higher in the pause stays)
+                eventtime = self.reactor.monotonic()
+                temp = max(self.heater.get_temp(eventtime)[1],
+                           self.host_pause_temp)
+                gcmd.respond_info("Heating the nozzle to %d C again before"
+                                  " the print goes on" % (round(temp),))
+                self.gcode.run_script_from_command("M109 S%.1f" % (temp,))
+                self.host_pause_temp = 0.
             self.host_paused = state == 'pause'
     def _lost_tool_event(self, eventtime):
         self.streamed = self._check_stream()
@@ -1645,7 +1678,9 @@ class IndxToolchanger:
                 # many there were since klippy started; print_stats
                 # counts those of files (#222)
                 'host_print': self.host_printing,
-                'host_prints': self.host_prints}
+                'host_prints': self.host_prints,
+                # ... and whether its host said that it is paused (#277)
+                'host_paused': self.host_paused}
 
 def load_config(config):
     return IndxToolchanger(config)

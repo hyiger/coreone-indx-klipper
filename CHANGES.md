@@ -3118,6 +3118,21 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `filament_db_bridge_test.py`: `test_spool_changed_and_back`; `run_macro_filament_test.py`:
   `test_m600`. — 2026-12-21
 
+- **Host prints: a host's pause keeps its bed and motors at the idle timeout, and a run between
+  two checks counts (host-side and macros, NO reflash; ⚠ SIMULATED ONLY).** Issue #277: in a pause
+  that a host said (`HOST_PRINT STATE=pause`) neither `pause_resume` nor `print_stats` is paused,
+  so after 10 minutes `idle_timeout.cfg` turned the heaters and the motors off, and the next check
+  took the motors off for the end of the print: the part could come off the sheet, the position
+  was lost, and the resume began a second print. The changer now reports `host_paused`, and the
+  idle timeout keeps the bed and the motors in that pause and only switches the nozzle off, noting
+  its target (`HOST_PRINT STATE=pause TEMP=<target>`); `HOST_PRINT STATE=resume` heats it to that
+  again with `M109` before the host goes on. Issue #278: a host that sent all of its moves between
+  two five-second checks was not seen, because the check found the printer Ready and dropped the
+  run, so `PRINT_AFTER` could start during its pause or skip the clear-plate question. The changer
+  now counts the moves since the last check when `idle_timeout` reports Ready. Idle polls and a
+  single jog still don't count. `print_after_host_test.py`: `test_host_says` (through two idle
+  timeouts, the resume and the end), `test_host_print_between_checks`. — 2026-12-22
+
 - **Macros: a print that starts later sees a host's print that began or ended since the last
   check (host-side, NO reflash; ⚠ SIMULATED ONLY).** Issue #222: `PRINT_AFTER` started its file
   on a plate that a host's print could still be on: when the host began to stream its g-code to

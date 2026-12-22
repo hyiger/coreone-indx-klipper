@@ -708,7 +708,9 @@ end with an error when the heater is turned off while they heat the nozzle.
   pseudo-terminal while the printer stays busy (`idle_timeout` "Printing"). Other lines don't
   count: an idle OctoPrint still sends `M105` every few seconds, and a command typed in its
   terminal, or a jog of its control tab, is a line or two. So the line of a macro typed there is
-  no print either, while it runs and after it has moved the head. The print is counted once
+  no print either, while it runs and after it has moved the head. A run that the host sent all
+  between two of the five-second checks counts too: Klipper tells when the printer is no longer
+  busy, and the moves since the last check count then. The print is counted once
   (`host_prints`) and stays the same print through a long move, a heater wait, or a pause made in
   the host alone (OctoPrint's Pause just stops sending). It is over when the printer is idle with
   the X and Y motors off (the end g-code's `M84`, OctoPrint's cancel script, or the idle timeout),
@@ -721,8 +723,12 @@ end with an error when the heater is turned off while they heat the nozzle.
   `start` the print is known from its first line on, before any move, and it is over only on
   `end`, a `CANCEL_PRINT`, or when the X and Y motors are turned off. A `pause` is still a print
   (its chamber settings stay, maintenance commands are refused), but not one that runs: a filament
-  sensor or a lost nozzle doesn't pause it again. For OctoPrint, put the lines in its GCODE
-  scripts (Settings > GCODE Scripts):
+  sensor or a lost nozzle doesn't pause it again. When nothing happens for the idle timeout
+  (10 minutes) in such a pause, the bed and the motors stay on and only the nozzle is switched
+  off (`idle_timeout.cfg` of `coreone/macros`); `HOST_PRINT STATE=resume` then heats it to its
+  temperature from before and waits before the host goes on. (The idle timeout notes that
+  temperature with `HOST_PRINT STATE=pause TEMP=<target>`.) For OctoPrint, put the lines in its
+  GCODE scripts (Settings > GCODE Scripts):
 
   | Script | Line |
   |---|---|
@@ -909,6 +915,7 @@ tool again), `targets`, `docks`, `offsets`, `calibrating`, and for a record of h
   `pause_hint` is then what a refusal adds: " (a pause with no print: CANCEL_PRINT or
   CLEAR_PAUSE ends it)", and empty otherwise.
 - `host_print` — a print of a host runs or is paused.
+- `host_paused` — that print is paused, as its host said with `HOST_PRINT STATE=pause`.
 - `host_prints` — how many prints of such a host there were since Klipper started, each counted
   once, also one that was over before anybody looked. `print_stats.job_count` counts those of
   files. A print that starts later (`PRINT_AFTER` of [coreone/macros](../macros/README.md))
