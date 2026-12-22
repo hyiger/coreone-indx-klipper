@@ -41,6 +41,9 @@ class Status:
 class Machine:
     def __init__(self, state="standby", streamed=False, idle="Idle"):
         self.state, self.streamed, self.idle = state, streamed, idle
+        # (a print of a host that the tool changer saw stays one until it
+        # is over: through a pause, in which the host sends nothing)
+        self.host_printing, self.host_paused = streamed, False
         self.paused, self.count, self.tool = False, 3, 0
         self.busy = False
         self.objects = {
@@ -91,8 +94,11 @@ class Printer(runner.Printer):
         self.status['print_stats']['state'] = m.state
         self.status['pause_resume'] = runner.Status(
             is_paused=m.paused, pause_count=m.count)
+        active = m._print_or_pause()
         self.status['indx_toolchanger'].update(
-            tool=m.tool, print_active=m._print_or_pause())
+            tool=m.tool, print_active=active,
+            pause_without_print=active and not m._print_or_pause(None,
+                                                                 False))
         runner.Printer._command(self, line)
     def m600(self):
         return self.status[M600]
@@ -198,6 +204,8 @@ def test_idle_refused():
     for streamed, idle in ((False, "Idle"), (False, "Ready"),
                            (True, "Ready")):
         machine = Machine(streamed=streamed, idle=idle)
+        # (a line typed in the terminal of a host: no print was seen)
+        machine.host_printing = False
         printer = Printer(machine)
         error = printer.press("M600")
         check("Without a print" in (error or "") and not printer.ran
@@ -205,6 +213,23 @@ def test_idle_refused():
               "M600 when idle (%s, %s): %s, %s"
               % (streamed, idle, error, printer.ran))
     print("ok   M600 without a print is refused")
+
+# A pause of klippy with no print (PAUSE typed at idle, or one that is
+# left of a print that its host cancelled) is no print for M600 (#262):
+# its RESUME would drive back to the place of that pause
+def test_bare_pause_refused():
+    machine = Machine(idle="Ready")
+    machine.paused = True
+    printer = Printer(machine)
+    error = printer.press("M600")
+    check("Without a print" in (error or "") and not printer.ran
+          and printer.m600()['step'] == "",
+          "M600 in a pause with no print: %s, %s" % (error, printer.ran))
+    # ... but one of a host's print that klippy paused is (#225)
+    machine.host_printing = True
+    check(printer.press("M600") is None and printer.m600()['step'],
+          "M600 in the pause of a host's print: %s" % (printer.ran,))
+    print("ok   M600 in a pause with no print is refused")
 
 def test_sd_print():
     machine = Machine(state="printing", idle="Printing")

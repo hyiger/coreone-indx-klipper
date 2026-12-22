@@ -412,9 +412,8 @@ class FakePrinter:
             c.extruded = [0.] * tools
             c.extruded_id = "0000abcd"
             # (for print_active: a print of a file or of a host)
-            c.printer, c.reactor, c.streamed = self, self.reactor, False
-            c.stream_count = c.host_prints = 0
-            c.host_printing = False
+            c.printer, c.reactor = self, self.reactor
+            c._init_stream()
             objects['indx_toolchanger'] = c
         # What printer.indx_nozzles reports: (diameter, high flow, stale)
         # for each tool

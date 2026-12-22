@@ -502,8 +502,10 @@ class IndxHeaterSelftest:
         # turns the bed off and parks the tool, which a print that is
         # resumed needs as they were
         if self._print_or_pause():
+            changer = self.printer.lookup_object('indx_toolchanger', None)
+            hint = changer.pause_hint(False) if changer is not None else ""
             raise gcmd.error("Not available while a print is running or"
-                             " paused")
+                             " paused%s" % (hint,))
         bed = self._lookup_bed()
         test_nozzle = gcmd.get_int('NOZZLE', 1, minval=0, maxval=1)
         test_bed = gcmd.get_int('BED', int(bed is not None), minval=0,

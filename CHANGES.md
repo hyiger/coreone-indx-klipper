@@ -2933,6 +2933,40 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   it, and the cleanup after a cancel behind a load (with and without a vent), behind a host's
   print, a print of a file, a cold pull, a filament change and a calibration, and after an
   ordinary cancel. — 2026-12-21
+- **A print of a host is a run of its moves, and the host may say what its print does
+  (host-side, NO reflash; ⚠ SIMULATED ONLY).** The tool changer took any g-code that reached
+  the pseudo-terminal while the printer was busy for a print of a host: the `M105` polls of an
+  idle OctoPrint, one of them waiting for the mutex behind a console macro, and a command typed in
+  OctoPrint's terminal. A console `G28` then dropped the chamber settings for the next print, a
+  critical chamber or `SOFT_ABORT` cancelled a console command, and the next load of `LOAD_ALL`
+  was refused (#257). `GCodeIO` of `klippy/gcode.py` now counts the moves (`G0` to `G3`) that
+  arrive (`moves_read`), and a print of a host is a run of at least 20 of them while the printer
+  stays busy; other lines and `is_processing_data` count for nothing. A host may also say what its
+  print does with the new `HOST_PRINT STATE=start|pause|resume|end`, for OctoPrint's GCODE scripts
+  (`coreone/docs/INDX.md` has them). A print of a host now stays one until it is over: the host
+  says so, or the printer is idle with the X and Y motors off, or (for one that said nothing) idle
+  with no heater on and not paused by Klipper. So a pause made in OctoPrint alone keeps the
+  print's chamber target and filtration override, and the print is not counted again after
+  Resume (#261). A pause of Klipper with no print (`PAUSE` at idle, or one left of a host's print
+  that was cancelled in the host) is no print for chamber cooling, filtration and `M600`, and the
+  refusals of the tool changer, the heater self-test, `INDX_CLEAN_TOOLS` and the macros add "a
+  pause with no print: CANCEL_PRINT or CLEAR_PAUSE ends it" (#262; new `pause_without_print`,
+  `pause_hint` and `host_print` in `printer.indx_toolchanger`). `_AFTER_CANCEL` notes which print
+  it cancelled (`print_stats.job_count` plus `host_prints`, and `pause_count`) and ends a host's
+  print (`HOST_PRINT STATE=end`); the cleanup a second after takes only a different print for
+  another print (#260). `[indx_nozzles]` drops what `M862.1` asked when a print of a host ends,
+  and when one that its host announced begins, and a file reset while a host prints keeps that
+  print's own (#265; the event `indx_toolchanger:host_print`). Tests: `print_after_host_test.py`
+  (an idle host's polls, also behind the mutex, a typed command, `HOST_PRINT`, a pause in
+  OctoPrint, a pause with no print), `chamber_filtration_test.py` (the same with the real tool
+  changer, chamber cooling and filtration), `chamber_protection_test.py`, `abort_wait_test.py`
+  (polls beside a console command), `maintenance_buttons_test.py` (the cleanup after the cancel
+  of a host's print and of a file beside a polling host, a new print within the second, the
+  refusals in a pause with no print), `nozzles_test.py` (two host prints in a row),
+  `print_change_test.py` (`M600` in a pause with no print) and `tool_commands_test.py`. The
+  fakes of the other tests count moves now; `run_filament_sensor_test.py` and
+  `run_toolchanger_test.py` stream shorter moves, many to a check, and end the host's print
+  with `HOST_PRINT STATE=end`. — 2026-12-21
 - **INDX stock extension board: its fans and leds can be changed while Klipper runs (host-side,
   no reflash).** `[stock_extension]` wrote the outputs of the board once, at the start, and
   offered nothing that another section could use: a fan of the chamber ran at one speed for a

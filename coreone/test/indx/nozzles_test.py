@@ -559,10 +559,44 @@ def test_not_a_number():
     check(status(nozzles)['nozzles'][0]['diameter'] == 0.4
           and not status(nozzles)['told'][0], "a kept NaN was taken")
 
+# What M862.1 asked is that of one print, also of one that a host streams
+# (#265), which loads no file: two of them in a row, the nozzles changed
+# between them, and the second one has no M862.1 lines
+def test_host_prints():
+    printer, nozzles, changer = make({'check': 'warn'})
+    HOST = "indx_toolchanger:host_print"
+    # Print A, seen by its moves after the M862.1 of its start g-code
+    run(printer, "M862.1", T=0, P=0.6)
+    printer.send_event(HOST, "start", False)
+    check(0 in nozzles.required, "the start took A's own: %s"
+          % (nozzles.required,))
+    # (a file reset meanwhile, as CANCEL_PRINT has, keeps them)
+    printer.send_event("virtual_sdcard:reset_file")
+    check(0 in nozzles.required, "a file reset in a host's print")
+    printer.send_event(HOST, "end", False)
+    # Print B, on 0.4 mm nozzles: a join to tool 1 is not refused
+    printer.send_event(HOST, "start", False)
+    check(not nozzles.required and nozzles.check_join(0, 0, 1),
+          "print B has A's: %s" % (nozzles.required,))
+    printer.send_event(HOST, "end", False)
+    # A host that says that its print starts (HOST_PRINT): what came
+    # before, as of a file, is of another print
+    run(printer, "M862.1", T=0, P=0.6)
+    printer.send_event(HOST, "start", True)
+    check(not nozzles.required, "a print that a host announced: %s"
+          % (nozzles.required,))
+    run(printer, "M862.1", T=1, P=0.4)
+    printer.send_event(HOST, "end", True)
+    check(not nozzles.required, "after it: %s" % (nozzles.required,))
+    # ... and a file is as it was
+    run(printer, "M862.1", T=0, P=0.6)
+    printer.send_event("virtual_sdcard:reset_file")
+    check(not nozzles.required, "a file reset: %s" % (nozzles.required,))
+
 if __name__ == "__main__":
     for test in (test_defaults, test_set_nozzle, test_stale,
                  test_sensor_moved, test_file_check, test_reference,
-                 test_stale_tools, test_not_a_number):
+                 test_stale_tools, test_not_a_number, test_host_prints):
         test()
         print("ok   %s" % (test.__name__,))
     print("PASSED")

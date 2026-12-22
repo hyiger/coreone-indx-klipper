@@ -48,8 +48,10 @@ def make(tool=0, vent=True, **state):
         'INDX_PICK_TOOL': pick, 'G12': clean}, **state)
     st = printer.status
     st['indx_toolchanger'].update(
-        tool=tool, state="ready", notice="",
-        last_change=runner.Status(id=None, completed=True))
+        tool=tool, state="ready", notice="", host_print=False,
+        host_prints=0, last_change=runner.Status(id=None, completed=True))
+    st['print_stats'].update(job_count=0)
+    st['pause_resume'].update(pause_count=0)
     st['filaments'] = runner.Status(
         available=["PLA", "PETG"], known=True, load_temp=230, nozzle=215,
         loaded=["PLA"] * 8)
@@ -68,8 +70,12 @@ def make(tool=0, vent=True, **state):
 
 # The print of a host begins, or pauses
 def host(printer, state):
-    printer.status['indx_toolchanger']['print_active'] = True
+    changer = printer.status['indx_toolchanger']
+    changer.update(print_active=True, host_print=True,
+                   host_prints=changer['host_prints'] + 1)
     printer.status['pause_resume']['is_paused'] = state == "paused"
+    if state == "paused":
+        printer.status['pause_resume']['pause_count'] += 1
     printer.ran = []
 
 def effects(printer):
@@ -238,6 +244,36 @@ def test_cancel():
         cancel(printer)
         change(printer)
         skipped(printer, "waiting", what)
+    # The print that was cancelled is no other print (#260): one of a
+    # host still runs out its last moves (print_active), or an idle host
+    # polls beside a print of a file that was cancelled.  A print that
+    # begins within that second is another.
+    for what, state in (("a host's print", "standby"),
+                        ("a file, a host polls", "cancelled")):
+        printer = make()
+        host(printer, "printing")
+        printer.status['print_stats']['state'] = (
+            "printing" if state == "cancelled" else "standby")
+        cancel(printer)
+        printer.status['print_stats']['state'] = state
+        printer.run(printer.macros[CLEANUP])
+        check("another print" not in " ".join(printer.ran),
+              "%s, cancelled: %s" % (what, printer.ran))
+        cleaned(printer)
+    printer = make()
+    host(printer, "printing")
+    printer.run("_AFTER_CANCEL")
+    check("HOST_PRINT STATE=end" in printer.ran,
+          "the host's print is not ended: %s" % (printer.ran,))
+    for what, start in (
+            ("of a host", lambda p: host(p, "printing")),
+            ("of a file", lambda p: p.status['print_stats'].update(
+                state="printing", job_count=1))):
+        printer = make()
+        host(printer, "printing")
+        cancel(printer)
+        start(printer)
+        skipped(printer, "another print", "a new print " + what)
     # (a print that stopped with an error: not kept for the next cancel)
     printer = make()
     printer.status["gcode_macro _AFTER_CANCEL"]['failed'] = True
@@ -246,6 +282,30 @@ def test_cancel():
     skipped(printer, "a load", "an error, behind a load")
     check(not printer.status["gcode_macro _AFTER_CANCEL"].failed,
           "the error is kept: %s" % (printer.ran,))
+
+# A pause of klippy with no print (PAUSE at idle, #262): the head is not
+# taken, and the refusal says how to end that pause
+def test_bare_pause():
+    hint = " (a pause with no print: CANCEL_PRINT or CLEAR_PAUSE ends it)"
+    for command in ("LOAD_FILAMENT TOOL=1", "COLD_PULL TOOL=1"):
+        printer = make()
+        printer.status['indx_toolchanger'].update(
+            print_active=True, pause_without_print=True, pause_hint=hint)
+        printer.status['pause_resume']['is_paused'] = True
+        try:
+            printer.run(command)
+        except runner.Refused as e:
+            check(str(e).endswith(hint) and not effects(printer),
+                  "%s: %s" % (command, e))
+        else:
+            check(False, "%s was taken: %s" % (command, printer.ran))
+    # (and in a print, nothing more is said)
+    printer = make()
+    host(printer, "paused")
+    try:
+        printer.run("LOAD_FILAMENT TOOL=1")
+    except runner.Refused as e:
+        check("CLEAR_PAUSE" not in str(e), "a print's pause: %s" % (e,))
 
 def main():
     for name, func in sorted(globals().items()):

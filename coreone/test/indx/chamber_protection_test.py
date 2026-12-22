@@ -160,6 +160,8 @@ class FakePrinter:
         return self.objects[name]
     def register_event_handler(self, event, callback):
         pass
+    def send_event(self, event, *params):
+        pass
     def is_shutdown(self):
         return False
 
@@ -406,7 +408,7 @@ class FakeStatus:
         return dict(self.status)
 
 class FakeGcodeIO:
-    bytes_read = 0
+    bytes_read = moves_read = 0
     is_processing_data = False
 
 class FakeGcmd:
@@ -430,7 +432,7 @@ def host_machine(changer=True, command=True):
     if changer:
         tc = object.__new__(indx_toolchanger.IndxToolchanger)
         tc.printer, tc.reactor = printer, FakeReactor()
-        tc.streamed, tc.stream_count = False, 0
+        tc._init_stream()
         printer.objects['indx_toolchanger'] = tc
     if command:
         gcode.ready_gcode_handlers = {'CANCEL_PRINT': None}
@@ -495,14 +497,19 @@ def test_host_print():
     check(cancels() == (2, 2), "critical without a print: %s"
           % (cancels(),))
     idle.status['state'] = "Printing"
-    gcode_io.bytes_read += 100
+    gcode_io.bytes_read += 400
+    gcode_io.moves_read += 100
     step(67.)
     check(cancels() == (3, 3), "a stream that starts in a critical"
           " chamber: %s" % (cancels(),))
     step(67.)
     check(cancels() == (3, 3), "... once: %s" % (cancels(),))
-    tc.stream_count = gcode_io.bytes_read
+    # (the print is over: the host stops, and the checks of the tool
+    # changer see the printer idle with its heaters off)
     stream(False)
+    for i in range(2):
+        tc.streamed = tc._check_stream()
+    check(not tc.host_printing, "the host's print is not over")
     step(50.)
     # A paused print of a host: told to stop, and the pause is over
     resume.is_paused = True
@@ -516,6 +523,21 @@ def test_host_print():
     step(67.)
     step(67.)
     check(cancels() == (4, 4), "a console command: %s" % (cancels(),))
+    # ... also beside an idle host that polls (M105), one of whose polls
+    # waits for the mutex behind the console command (#257), and a jog
+    # later in the same critical spell
+    gcode_io.bytes_read += 5
+    gcode_io.is_processing_data = True
+    step(67.)
+    gcode_io.is_processing_data = False
+    idle.status['state'] = "Ready"
+    tc.streamed = tc._check_stream()
+    step(67.)
+    idle.status['state'] = "Printing"
+    gcode_io.bytes_read += 5
+    step(67.)
+    check(cancels() == (4, 4), "a console command beside a host that"
+          " polls: %s" % (cancels(),))
     idle.status['state'] = "Ready"
     step(50.)
     # A print of a file is as it was: CANCEL_PRINT, and directly where
@@ -545,7 +567,7 @@ def test_host_print():
     gcode, idle = printer.objects['gcode'], printer.objects['idle_timeout']
     sensor = printer.objects['temperature_sensor chamber']
     idle.status['state'] = "Printing"
-    printer.objects['gcode_io'].bytes_read = 100
+    printer.objects['gcode_io'].moves_read = 100
     sensor.temp = 67.
     guard._step(0.)
     check("CANCEL_PRINT" not in gcode.ran

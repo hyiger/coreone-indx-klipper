@@ -406,6 +406,7 @@ class GCodeIO:
         self.partial_input = ""
         self.pending_commands = []
         self.bytes_read = 0
+        self.moves_read = 0
         self.input_log = collections.deque([], 50)
         # Register event handlers
         printer.register_event_handler("klippy:ready", self._handle_ready)
@@ -430,6 +431,7 @@ class GCodeIO:
         if self.is_fileinput:
             self.printer.request_exit('error_exit')
     m112_r = re.compile(r'^(?:[nN][0-9]+)?\s*[mM]112(?:\s|$)')
+    move_r = re.compile(r'^\s*(?:[nN][0-9]+)?\s*[gG]0*[0-3](?![0-9.])')
     def _process_data(self, eventtime):
         # Read input, separate by newline, and add to pending_commands
         try:
@@ -442,6 +444,7 @@ class GCodeIO:
         lines = data.split('\n')
         lines[0] = self.partial_input + lines[0]
         self.partial_input = lines.pop()
+        self.moves_read += len([l for l in lines if self.move_r.match(l)])
         pending_commands = self.pending_commands
         pending_commands.extend(lines)
         self.pipe_is_active = True

@@ -444,6 +444,9 @@ class Tests(run_bed_test.Tests):
                     answer += read_stream(0.1)
             pos = api.output_pos()
             start, removed = time.monotonic(), None
+            # (a print is a run of moves: short ones here, as a host
+            # sends them, many to the five seconds of a look)
+            stream_moves = ("G1 X100 Y100 F1200", "G1 X102 Y100 F1200")
             while not paused():
                 now = time.monotonic()
                 check(now < start + 40., "the host was not told to stop")
@@ -452,7 +455,7 @@ class Tests(run_bed_test.Tests):
                 if removed is None and now > start + 12.:
                     self.set_filament(tool, False)
                     removed = now
-                for move in moves:
+                for move in stream_moves:
                     send_stream(move)
             check(removed is not None, "paused with filament")
             self.stream_runout_time = time.monotonic() - removed
@@ -468,6 +471,8 @@ class Tests(run_bed_test.Tests):
         self.set_filament(tool, True)
         self.wait_sensors(["has_filament"] * 8)
         api.gcode_ok("CLEAR_PAUSE")
+        # (the host's print is over: its host says so)
+        api.gcode_ok("HOST_PRINT STATE=end")
         api.gcode_ok("M400")
         time.sleep(4 * POLL_INTERVAL)
         check(not paused(), "the pause stays")

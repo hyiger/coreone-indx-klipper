@@ -718,7 +718,7 @@ class IndxNozzleCleaner:
         # terminal of a host.)
         if changer.print_or_pause(fresh=False):
             raise gcmd.error("Not available while a print is running or"
-                             " paused")
+                             " paused%s" % (changer.pause_hint(False),))
         tools = gcmd.get('TOOLS', None)
         if tools is None:
             if changer.tool is None:

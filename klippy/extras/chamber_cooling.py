@@ -206,8 +206,10 @@ class ChamberCooling:
         changer = self.printer.lookup_object('indx_toolchanger', None)
         # (what the stream had at the tool changer's last look: an M141,
         # M147 or M148 typed in the terminal of a host, after a G28, is
-        # no print of that host)
-        if changer is not None and changer.print_or_pause(fresh=False):
+        # no print of that host.  Nor is a pause of klippy with no
+        # print, #262.)
+        if changer is not None and changer.print_or_pause(
+                fresh=False, bare_pause=False):
             return "host"
         return None
     def _check(self, eventtime):
