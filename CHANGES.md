@@ -3156,6 +3156,16 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `tool_mapping_test.py`: `test_join_failures`, `test_join_exchanged`;
   `purge_current_cancel_test.py`. — 2026-12-21
 
+- **Macros: an unload, a change and a purge wait for the print of a host as well (macros, NO
+  reflash; ⚠ SIMULATED ONLY; issue #256).** The guard of #224 covered `LOAD_FILAMENT` (and
+  through it `LOAD_ALL` and the loads of a change), but `UNLOAD_FILAMENT`, `CHANGE_FILAMENT`,
+  `PURGE_FILAMENT`, `UNLOAD_ALL` and `CHANGE_ALL` in `coreone/macros/filament.cfg` looked at
+  `print_stats` alone: during a print that a host streams, or has paused, they picked a tool,
+  heated it, unloaded and parked it, and the changes then lowered the bed and parked the head.
+  They now take `indx_toolchanger.print_active` for a print too, before anything is picked,
+  heated or moved. `maintenance_buttons_test.py`: `test_other_filament_commands` (each of the
+  five refused in a host's print and in its pause, and run without a print). — 2026-12-21
+
 - **INDX: the heights of the nozzles can be measured without the tool offset sensor (host-side,
   NO reflash; ⚠ SIMULATED ONLY).** `INDX_TOOL_OFFSET_CALIBRATE XY=0` in `indx_tool_offset.py`
   probes the bed with each tool, as the full calibration does for Z, and leaves X and Y as they
