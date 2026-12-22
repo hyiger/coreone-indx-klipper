@@ -2910,6 +2910,29 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `correction_gain` and `correction_chamber_max` (Prusa's `chamber.cpp`: 6 and 60 on a Core One,
   8 and 65 on the L). The defaults are the numbers that were there. New `indx_model_test.py`.
   — 2026-12-20
+- **Old prompts and the cleanup after a cancel wait for a host's print too (macros, NO
+  reflash; ⚠ SIMULATED ONLY).** A print that a host streams line by line leaves
+  `print_stats` at `standby`, also while it is paused, and the guards of the macros only asked
+  `print_stats`: a question that was still on a screen could home (`_CAL_HOME_FIND`), save
+  and restart (`_CAL_SKIP`, `_SETUP_RESTART`) or pick another tool (`LOAD_FILAMENT`) under
+  such a print (#224). The guard of the calibration (`_CAL_FREE`, which every answer that
+  moves or saves passes, and what `_CAL_STOP` and `_CAL_WATCHED` leave alone in a print), of
+  the self-test and the setup (`_ST_FREE`, `_SETUP_RESTART`, the offer after a start), of a
+  load (`LOAD_FILAMENT`, Continue, Feed again, Yes, and Abort, which leaves the heaters alone)
+  and of a cold pull (`COLD_PULL`, each step, Abort) now also take
+  `printer.indx_toolchanger.print_active` (a print of a file or a host that runs or is paused)
+  for a print; without `[indx_toolchanger]` they are as before. The cleanup a second after a
+  cancel (`cancel.cfg`: the bed down, the vent closed and the head parked) looks at the moment it
+  runs, in the new `_AFTER_CANCEL_CLEANUP`: when another print (also a host's) runs or is
+  paused, or a load, a filament change, a cold pull, a calibration, a dock measured by hand or
+  a self-test waits, nothing moves and the console says why, and that the vent stays open
+  (#238). `calibration_buttons_test.py` presses every button also while a host prints and while
+  it has paused, `test_home_in_a_host_print` and `test_leave_out` press them again after it;
+  `setup_macros_test.py` covers the restart, the setup's buttons and the offer; new
+  `maintenance_buttons_test.py`: a load, its abort and a cold pull in a host's print and after
+  it, and the cleanup after a cancel behind a load (with and without a vent), behind a host's
+  print, a print of a file, a cold pull, a filament change and a calibration, and after an
+  ordinary cancel. — 2026-12-21
 - **INDX stock extension board: its fans and leds can be changed while Klipper runs (host-side,
   no reflash).** `[stock_extension]` wrote the outputs of the board once, at the start, and
   offered nothing that another section could use: a fan of the chamber ran at one speed for a
@@ -3040,6 +3063,20 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   for the board, where the head waited at most 5.6ms for its turn, as it does for its own
   status). See "Filament sensors" in `coreone/docs/INDX.md`. — 2026-12-10
 
+- **INDX: a spool join holds the new tool against the nozzles of the file (host-side, NO
+  reflash; ⚠ SIMULATED ONLY; issue #231).** `M862.1` checked the nozzles at the start of a file
+  only, and a join (`do_join` of `indx_tool_mapping.py`) could then map a g-code tool to a tool
+  with another diameter, a plain nozzle for a high flow file or a soft one for an abrasive
+  filament, and print on with it. `indx_nozzles.py` now remembers what `M862.1 T<n>` asked of
+  each g-code tool until the next file is loaded (`virtual_sdcard:reset_file`), and `do_join`
+  holds the tool that would take over against it (`check_join`) before anything moves or a
+  heater target changes, with the configured `check`: `error` declines the join and says why
+  (the runout goes to `no_join_gcode`, or `INDX_SPOOL_JOIN` is an error and the runout pauses),
+  `warn` goes on with a warning, `off` checks nothing. Each link of a chain is held against what
+  the file asked of the g-code tool it takes over. `tool_mapping_test.py`: `test_join_nozzles`
+  (with the fakes of `nozzles_test.py`: a 0.25 mm nozzle for a 0.40 mm file, high flow and
+  hardened, `warn` and `off`, a compatible spare, a file that asked nothing or was replaced, an
+  incompatible second link of a chain, a mapping that was there before). — 2026-12-21
 - **INDX: an empty `runout_gcode` is none, and no dock calibration in a print (host-side, NO
   reflash; issues #209, #189).** `machine.cfg` sets `runout_gcode: M600`; a later section with an
   empty `runout_gcode:`, the way to take that away without editing the file, made a script that

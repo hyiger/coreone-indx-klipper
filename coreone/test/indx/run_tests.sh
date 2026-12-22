@@ -175,6 +175,10 @@ echo "=== old buttons of the calibration unit test"
 
 echo "=== the files that each macro file needs before it"
 "$PYTHON" "$TEST_DIR/macro_deps_test.py"
+
+echo "=== old buttons of loads, cold pulls and the cleanup of a cancel"
+"$PYTHON" "$TEST_DIR/maintenance_buttons_test.py"
+
 echo "=== waste bin count unit test"
 "$PYTHON" "$TEST_DIR/wastebin_macros_test.py"
 

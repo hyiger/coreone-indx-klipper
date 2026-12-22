@@ -701,6 +701,17 @@ leave the next one "already paused". An `M109` that waits for that
 nozzle ends, so that the print can be paused; the nozzle cleaner and the tool offset calibration
 end with an error when the heater is turned off while they heat the nozzle.
 
+`printer.indx_toolchanger.print_active` is true while such a print runs or is paused, of a file or
+of a host (`print_stats` stays at `standby` for a host's print, also in its pause). The macros of
+`coreone/macros` take it for a print: the calibration, the self-test, the setup and its restart,
+a load and a cold pull do not begin then, and a question of theirs that is still on a screen is
+refused - nothing homes, changes the tool, heats or cools, saves or restarts, and the same button
+works once the print is over. An abort leaves the heaters of the print alone. The cleanup a second
+after a cancel (`cancel.cfg`: the bed down, the vent closed, the head parked) moves nothing when
+another print runs or is paused by then, or a load, a filament change, a cold pull, a calibration
+or a self-test waits for an answer: the console says so, and that the vent stays open (`M870 C`
+closes it).
+
 **Temperatures** belong to tools. `M104`/`M109` with `T<n>` set the target of tool *n*; without `T`
 they mean the tool in the head. Only that one is heated — a parked nozzle is cold, and the target
 of a tool is applied when it is picked. `M109` for a parked tool does not wait.
@@ -1560,7 +1571,12 @@ only waits for the temperature.
 - `M864 R` — no joins. `M864` alone lists them.
 - `INDX_SPOOL_JOIN` — the filament of the tool in the head ran out: go on with the tool that is
   joined to it. If there is none, `no_join_gcode` runs (a `PAUSE`, for example); without one it
-  is an error.
+  is an error. The same goes for a joined tool whose nozzle is not what the file needs, with
+  [`[indx_nozzles]`](#the-nozzle-of-each-tool): what `M862.1` asked of the g-code tool at the
+  start of the file is held against the nozzle of the tool that would take over, with the same
+  `check` (`error`: the join is declined before anything moves or is heated, and says why;
+  `warn`: it goes on with a warning; `off`: no check). In a chain, each tool is held against
+  what the file asked of the g-code tool it takes over.
 - `INDX_TOOL_MAPPING KEEP=1` notes the mapping and the joins as they are, `RESTORE=1` puts back
   what was noted, once. For a print that starts later (`PRINT_AFTER` of
   [coreone/macros](../macros/README.md)): it prints with the tools that were chosen for it,
@@ -1599,6 +1615,11 @@ only waits for the temperature.
 - The offsets, the filament (`[filaments]`) and the temperature model follow the tool of the
   printer, as they must.
 - The spool join moves Z only if Z is homed, and returns in X and Y before it goes down.
+- A joined tool needs the nozzle that the file was sliced for: with `[indx_nozzles]` and
+  `check: error`, a 0.25 mm nozzle does not take over from a 0.4 mm one, and the runout is left
+  to `no_join_gcode` or a pause. Without `M862.1` in the file (or after a new file was loaded
+  and before its own `M862.1`), nothing is known of what the file needs and any joined tool
+  takes over.
 
 ## Filament sensors
 
@@ -2904,7 +2925,10 @@ nozzles for plain ones.
   (of the file: through the [tool mapping](#tool-mapping-and-spool-join)), as Prusa's start
   g-code sends it for every tool of a print: the diameter it was sliced for, an abrasive
   filament (`A1`: the nozzle has to be hardened), a high flow nozzle (`F1`). A file for a
-  plain nozzle is fine on a high flow one. `M862.1 Q` reports the nozzle.
+  plain nozzle is fine on a high flow one. `M862.1 Q` reports the nozzle. What a file asks
+  with `T` is remembered for that g-code tool until the next file is loaded: a
+  [spool join](#tool-mapping-and-spool-join) holds the tool that takes over against it, with
+  the same `check`.
 - `INDX_TOOL_OFFSET_CALIBRATE STALE=1 [TOOLS=<n>,...]` — measure the tools that are not
   measured, against a tool that is (see [Tool offset calibration](#tool-offset-calibration)).
 - `printer.indx_nozzles` has `nozzles` (`diameter`, `high_flow`, `hardened` by tool), `told`,
@@ -3141,6 +3165,10 @@ Everything below runs without a printer. See `coreone/test/indx/README.md`.
   over HTTP with a server that is away for a while, and a Klipper that restarts.
 - `tool_mapping_test.py` — the tables of the tool mapping and of the spool joins: what a mapping
   does to the one it takes a tool from, chains of joins, loops, a spool taken out of a chain.
+  With `[indx_nozzles]` (`nozzles_test.py`'s fakes): a join to a tool with another nozzle than
+  `M862.1` asked for is declined before anything moves (also the second link of a chain, and
+  with a mapping that was there before), goes on under `check: warn` and `off`, and a spare
+  that fits takes over.
 - `prusa_join_xcheck` — the spool joins against **Prusa's own code**: the functions are cut out
   of `spool_join.cpp`, compiled for the host and given 20000 random operations (add, take a
   spool out, remove a chain, reset) next to the port. After each one the two have to hold the

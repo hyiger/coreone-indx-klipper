@@ -140,6 +140,8 @@ class IndxToolMapping:
         self.no_join_gcode = gcode_macro.load_template(
             config, 'no_join_gcode', '')
         self.join_count = 0
+        # The tool that the last join was declined for (its nozzle)
+        self.declined = None
         # The mapping and the joins that a print which starts later was
         # set with (PRINT_AFTER): mapping on, its table, the joins
         self.kept = None
@@ -208,8 +210,10 @@ class IndxToolMapping:
                            % (spool_1, spool_2))
             gcmd.respond_info("\n".join(msg))
     # Go on with the tool that is joined to the one in the head.  Returns
-    # False if there is none.
+    # False if there is none, or if its nozzle is not the one that the
+    # file needs.
     def do_join(self):
+        self.declined = None
         changer = self.changer
         toolhead = self.printer.lookup_object('toolhead')
         changer._check_usable()
@@ -239,6 +243,17 @@ class IndxToolMapping:
         if not joined.set_mapping(gcode_tool, new_tool):
             return False
         joined.set_enable(True)
+        # The nozzle of the new tool is held against what the file asked
+        # of its tool (M862.1, [indx_nozzles]), before anything moves or
+        # is heated: a join that is declined leaves the runout to
+        # no_join_gcode, or to a pause
+        nozzles = self.printer.lookup_object('indx_nozzles', None)
+        if (nozzles is not None
+            and not nozzles.check_join(gcode_tool, old_tool, new_tool)):
+            logging.info("%s: spool join from %d to %d declined: nozzle",
+                         self.name, old_tool, new_tool)
+            self.declined = new_tool
+            return False
         logging.info("%s: spool join from %d to %d", self.name, old_tool,
                      new_tool)
         self.gcode.respond_info("Joining spools: tool %d goes on for tool %d"
@@ -341,14 +356,22 @@ class IndxToolMapping:
         if self.do_join():
             return
         tool = self.changer.tool
+        if self.declined is not None:
+            # (do_join said why)
+            msg = ("Tool %d can't take over for tool %d"
+                   % (self.declined, tool))
+        else:
+            msg = "No spool is joined to tool %d" % (tool,)
         script = self.no_join_gcode.render(
             self._context({'old_tool': tool, 'new_tool': None,
                            'temperature': self.changer.targets[tool]}))
         if script.strip():
-            gcmd.respond_info("No spool is joined to tool %d" % (tool,))
+            gcmd.respond_info(msg)
             self.gcode.run_script_from_command(script)
             return
-        raise gcmd.error("No spool is joined to tool %d (M864)" % (tool,))
+        if self.declined is None:
+            msg += " (M864)"
+        raise gcmd.error(msg)
     # A print that starts later is to print with the tools that were
     # chosen for it, whatever was mapped or joined in between: KEEP=1
     # notes what there is, RESTORE=1 puts that back, once.  (M863 can not
