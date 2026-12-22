@@ -3092,6 +3092,21 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   one does whose print history does not tell; only a print that never went out says "not
   recorded". `coreone/test/filament_db_bridge_test.py`: `test_a_week_after_a_try`. — 2026-12-21
 
+- **Filament DB: a print started while recording was turned off is not counted, and only a real
+  print history rules a print out (host-side, NO reflash; issues #281, #282).**
+  `coreone/host/filament_db_bridge.py`: turning recording off while the bridge read Klipper at the
+  start of a print cleared that print only until Klipper answered, and the late answer started
+  counting it again; with recording turned back on before the print ended, its whole usage was
+  sent. Each turn of the recording switch now counts up, and a start whose reading began before
+  a turn is dropped, also after an off and on during the same reading. `_already_there` took the
+  only list in any object as the print history and any object as a record, so `{"errors":[]}`,
+  `[{"error":"busy"}]`, `[{}]`, `{"results":[],"error":"busy"}` or `{"data":[],"total":0}` read as
+  "not recorded" and a print whose answer was lost went a second time. Only a bare list of
+  records, each with a string `_id` and `startedAt` and a `usage` list, as Filament DB answers,
+  is read now; anything else leaves the print waiting for the next look.
+  `coreone/test/filament_db_bridge_test.py`: `test_record_off_while_a_start_is_read`, and more
+  bodies in `test_history_of_another_shape`. — 2026-12-22
+
 - **Filament DB: a spool that is changed in a print is not charged for the new one (host-side and
   configuration, no reflash; issue #197).** `M600` (also a runout's) forgets the spool of the tool
   when the new filament goes in (`SET_FILAMENT_SPOOL TOOL=<n>`, the material stays), so the record
