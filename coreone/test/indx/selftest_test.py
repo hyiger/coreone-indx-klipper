@@ -498,9 +498,9 @@ def test_host_print():
     refused("a pause of klippy in a host's print")
     pause_resume.is_paused = False
     host.host_print('end')
-    # ... and one that is seen by its moves
+    # ... and one that is seen by its moves, also before the next check
+    # of the stream (#299)
     host.host_streams()
-    host.poll()
     refused("a stream of moves")
     host.nozzle.target = 0.
     host.stops()
