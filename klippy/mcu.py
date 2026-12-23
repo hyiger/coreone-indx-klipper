@@ -707,6 +707,24 @@ class MCURestartHelper:
         if resmeth == 'rpi_usb' and not os.path.exists(serialport):
             # Try toggling usb power
             self._check_restart("enable power")
+    # A reset that a firmware restart could not send, as the link to the
+    # mcu was lost.  (It is noted for the klippy that starts after this
+    # one: once connected it finds the mcu as it was, and only then can
+    # the reset be sent.  It does that once.)
+    def _get_missed_resets(self):
+        start_args = self._printer.get_start_args()
+        return start_args.setdefault('missed_resets', {})
+    def check_restart_on_missed_reset(self, need_reset):
+        missed = self._get_missed_resets()
+        was_retried = missed.pop(self._name, None)
+        if was_retried is None or was_retried or not need_reset:
+            return
+        missed[self._name] = True
+        logging.info("Attempting automated MCU '%s' restart: the last reset"
+                     " could not be sent", self._name)
+        self._printer.request_exit('firmware_restart')
+        self._reactor.pause(self._reactor.monotonic() + 2.000)
+        raise error("Attempt MCU '%s' restart failed" % (self._name,))
     def lookup_attach_uart_rts(self):
         # Cheetah boards require RTS to be deasserted
         # else a reset will trigger the built-in bootloader.
@@ -740,7 +758,9 @@ class MCURestartHelper:
             or not self._clocksync.is_active()):
             logging.info("Unable to issue reset command on MCU '%s'",
                          self._name)
+            self._get_missed_resets().setdefault(self._name, False)
             return
+        self._get_missed_resets().pop(self._name, None)
         if self._reset_cmd is None:
             # Attempt reset via config_reset command
             logging.info("Attempting MCU '%s' config_reset command", self._name)
@@ -1046,6 +1066,9 @@ class MCUConfigHelper:
         if self._mcu.is_fileoutput():
             return { 'is_config': 0, 'move_count': 500, 'crc': 0 }
         config_params = get_config_cmd.send()
+        restart_helper = self._conn_helper.get_restart_helper()
+        restart_helper.check_restart_on_missed_reset(
+            config_params['is_config'] or config_params['is_shutdown'])
         if self._conn_helper.is_shutdown():
             raise error("MCU '%s' error during config: %s" % (
                 self._name, self._conn_helper.get_shutdown_msg()))
