@@ -3302,6 +3302,21 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `coreone/test/indx/macro_deps_test.py`: each macro that a file runs is of a file that the
   table has before it. — 2026-12-21
 
+- **INDX: what a file asks of the nozzles is not asked of the print after it (host-side, NO
+  reflash).** `[indx_nozzles]` kept what `M862.1` asked until the next file was loaded or a host's
+  print ended. A print that a host streamed after a file, without `HOST_PRINT STATE=start`, had
+  the file's: a spool join to a plain nozzle was declined for an abrasive filament that only the
+  finished file had (issue #308). What was asked now goes when the print job of the file is over
+  (`indx_toolchanger:job`). `M862.1` has the tool changer look at the print job before it notes
+  anything, so the end of the print before, seen late, does not take the start g-code of the
+  next one along. `HOST_PRINT STATE=pause` or `resume` as the first word of a host on its print
+  keeps what that print asked, and the end of a host's print leaves what is asked of a file that
+  still prints after a hand-off. A file that a host hands its print to (`HOST_PRINT STATE=start`,
+  `M23`, `M24`) has what the host asked before, as it did. `coreone/docs/INDX.md` says so.
+  `nozzles_test.py`, with the real print job: a file then a host's print (announced or not, with
+  and without its own `M862.1`), a host's print then a file, two files, two prints of a host, the
+  hand-off, and `M862.1` before a host's print is seen. — 2026-12-22
+
 - **INDX: a spool join that fails leaves the tool mapping alone, and a cancel sets the purge
   current back (host-side, NO reflash; issues #196, #203).** `do_join` of `indx_tool_mapping.py`
   switched the mapping on, mapped the g-code tool of the old tool to the new one and copied the
