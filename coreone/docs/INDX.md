@@ -727,7 +727,8 @@ end with an error when the heater is turned off while they heat the nozzle.
   (10 minutes) in such a pause, the bed and the motors stay on and only the nozzle is switched
   off (`idle_timeout.cfg` of `coreone/macros`); `HOST_PRINT STATE=resume` then heats it to its
   temperature from before and waits before the host goes on. (The idle timeout notes that
-  temperature with `HOST_PRINT STATE=pause TEMP=<target>`.) For OctoPrint, put the lines in its
+  temperature with `HOST_PRINT STATE=pause TEMP=<target>`.) A `HOST_PRINT` with a `STATE` or a
+  `TEMP` that is not valid is refused and changes nothing. For OctoPrint, put the lines in its
   GCODE scripts (Settings > GCODE Scripts):
 
   | Script | Line |
@@ -1013,9 +1014,12 @@ The measurement lets the dock position the head, as Prusa's wizard does:
 1. `INDX_DOCK_CALIBRATE DOCK=<n>` parks the tool if there is one, opens the lock, moves in front
    of where dock *n* is expected and turns the X and Y motors off.
 2. Push the head into the dock by hand until it stops. Until `INDX_DOCK_ACCEPT` or
-   `INDX_DOCK_ABORT`, nothing else moves the head: a `G28`, the screen's commands, a print from
-   the virtual SD card and a delayed print (`PRINT_AFTER`) are refused, and a print that a host
-   streams stops at its first home.
+   `INDX_DOCK_ABORT`, nothing else homes the head: a `G28`, the commands that home without it
+   (`COREXY_HOME`, `COREXY_HOME_CALIBRATE`, `COREXY_HOME_MEASURE`, and those of `[precise_home]`
+   and `[mscnt_home]`), the screen's commands, a print from the virtual SD card and a delayed
+   print (`PRINT_AFTER`) are refused, and a print that a host streams stops at its first home.
+   Klipper's low-level commands check nothing: don't use `FORCE_MOVE`, `STEPPER_BUZZ`,
+   `SET_STEPPER_ENABLE` or `SET_KINEMATIC_POSITION` with a hand on the head.
 3. `INDX_DOCK_ACCEPT` backs off by `calibration_backoff`, pushes `calibration_push` into the dock
    at `calibration_current` and expects the motors to stall there (the Y end stop of the
    configuration, i.e. sensorless homing). It then retreats, finds out where the head is and
@@ -2328,9 +2332,8 @@ the printer configuration has to include the bin.
   `default_wipe_temp`), without moving filament. The last one ends up in its dock, and all of
   them with the heater off. Not while a print runs or is paused (of a file, or one that a host
   streams): nothing would pick the tool of the print again. (The command itself, typed in the
-  terminal of such a host, is no print; g-code that the host streamed until a few seconds
-  before is.) This is what `M1970` does in
-  Prusa's firmware.
+  terminal of such a host, is no print; a run of at least 20 moves that the host sent is, from
+  the last of them on.) This is what `M1970` does in Prusa's firmware.
 
 A sequence that works on the brush first goes into the bin if the nozzle is outside
 (`enter_cleaner`), `enter_cleaner` from inside takes the short way, and `exit_cleaner` from
