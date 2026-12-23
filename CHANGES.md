@@ -3526,6 +3526,21 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `test_hands_on`. The simulator suites of the calibration and of the
   cancel, which started a file in the middle of a procedure, expect the refusal. — 2026-12-22
 
+- **`FIRMWARE_RESTART` works after the micro-controller was lost in a home (host-side, NO reflash).**
+  The USB link of a printer dropped while X homed. Klipper went to "shutdown" and took every
+  `FIRMWARE_RESTART` without running one; only a restart of the Klipper service helped. The cause is
+  in upstream's own code: a query waits for the micro-controller to acknowledge it, without a limit,
+  and that wait only ended when the port was closed, which comes with a restart. The home waited
+  that way for the state of its trigger, and held the g-code mutex that `FIRMWARE_RESTART` needs.
+  "Lost communication with MCU" now ends all such waits with an error, and the ones made after it
+  (`serialhdl.py`, `mcu.py`). A second wait had no end either, with a micro-controller that was still
+  there: a home that a shutdown (`M112`, STOP) met between two of its moves went on to the next one
+  and waited for a trigger that could not come. It ends at once now. The timers that read a CAN bus
+  state (`canbus_stats.py`) and the touch controller (`gt911_touch.py`) stop when the
+  micro-controller is lost under them. If it kept running while the link was gone, it is still shut
+  down after the first `FIRMWARE_RESTART` and Klipper says so: a second one resets it, as before.
+  New `lost_mcu_test.py`. — 2026-12-23
+
 - **Paused-job SD guard** — loading a new print file over a **paused** job is now refused on both
   klippy load paths (`SDCARD_PRINT_FILE` and `M23`) through a shared `_check_can_load`, which
   allowlists `standby | complete | cancelled` (fails *closed* on an unknown or future state). Upstream

@@ -59,7 +59,13 @@ class PrinterCANBusStats:
         prev_retries = self.status['tx_retries']
         if prev_rx is None:
             prev_rx = prev_tx = prev_retries = 0
-        params = self.get_canbus_status_cmd.send()
+        try:
+            params = self.get_canbus_status_cmd.send()
+        except self.printer.command_error:
+            if not self.printer.is_shutdown():
+                raise
+            # (lost communication with the mcu)
+            return self.reactor.NEVER
         rx = prev_rx + ((params['rx_error'] - prev_rx) & 0xffffffff)
         tx = prev_tx + ((params['tx_error'] - prev_tx) & 0xffffffff)
         retries = prev_retries + ((params['tx_retries'] - prev_retries)

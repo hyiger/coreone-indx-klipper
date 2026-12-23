@@ -154,8 +154,13 @@ class GT911Touch:
     def _xfer(self, idx, write, read_len=0):
         if self.mcu.is_fileoutput():
             return None
-        params = self.transfer_cmds[idx].send(
-            [self.devs[idx].get_oid(), write, read_len])
+        try:
+            params = self.transfer_cmds[idx].send(
+                [self.devs[idx].get_oid(), write, read_len])
+        except self.printer.command_error:
+            if not self.printer.is_shutdown():
+                raise
+            return None
         if params['i2c_bus_status'] != STATUS_OK:
             return None
         return bytes(bytearray(params['response']))
