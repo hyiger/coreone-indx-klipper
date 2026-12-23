@@ -3319,6 +3319,19 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `tool_mapping_test.py`: `test_join_failures`, `test_join_exchanged`;
   `purge_current_cancel_test.py`. — 2026-12-21
 
+- **Macros: no filament change for an SD print that is gone, also while its host has not ended it
+  (macros, NO reflash; ⚠ SIMULATED ONLY; issue #300).** After a host handed its print to the SD
+  card (OctoPrint's Print from SD) and that SD print was reset in the pause of an `M600`, the
+  buttons of the prompt still heated, purged and called `RESUME`, and `M600` started another
+  change, until the host sent `HOST_PRINT STATE=end`: both looked at `print_active`, which counts
+  the host's open print. `M600` and `_PRINT_CHANGE_CHECK` in `coreone/macros/filament.cfg` now
+  read the print job of `[indx_toolchanger]`: there has to be one (`job_state`), and it has to be
+  the one of the change (`job`, which is what `JOB=<j>` of the buttons is now). SD prints, also
+  handed over by a host, and a host's own print keep a working prompt, in a pause of the host or
+  of Klipper. `print_active` and the commands that wait for a print to end are unchanged.
+  `print_change_test.py`: `test_handoff`, `test_handoff_over` (after the reset, after the host's
+  end, and in the next file, at both prompts). — 2026-12-22
+
 - **Macros: the buttons of an M600 prompt are refused once its print is over (macros, NO
   reflash; ⚠ SIMULATED ONLY; issue #274).** `_PRINT_CHANGE_CHECK` in
   `coreone/macros/filament.cfg` checked the step, the pause number, the tool, the homing and the
