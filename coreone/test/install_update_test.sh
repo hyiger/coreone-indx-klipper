@@ -4,7 +4,9 @@
 # (the one of origin/main, or of the commit before), a repository to update
 # from, a Dockside, and stand-ins for Moonraker, sudo and systemctl.  The old
 # installer hands over to the new one, which updates Dockside without sudo
-# and checks the installation at its end.  Run it as a user, not as root.
+# and checks the installation at its end.  And no print is interrupted: not
+# one of a file, and not one that a host streams (#303).  Run it as a user,
+# not as root.
 set -eu
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
@@ -75,17 +77,36 @@ HOME_DIR="$H" edit_site add "$TMP/site.new"
 cp "$TMP/site.new" "$SITE"
 cp "$ROOT/coreone/host/99-coreone-indx.rules" "$TMP/udev.rule"
 
-# Moonraker: idle, answers, and writes down what it is told
+# Moonraker: answers, and writes down what it is told.  What Klipper says
+# of its objects is in the file "status": a line for each time that it is
+# asked, the HTTP status and the objects.  The last line stays.
 cat > "$TMP/moonraker.py" <<'EOF'
 import http.server, json, sys
-LOG = sys.argv[1]
+LOG, STATUS = sys.argv[1:3]
+def next_status():
+    with open(STATUS) as f:
+        lines = f.read().splitlines()
+    if len(lines) > 1:
+        with open(STATUS, "w") as f:
+            f.write("\n".join(lines[1:]) + "\n")
+    code, body = lines[0].split(" ", 1)
+    return int(code), body
 class Handler(http.server.BaseHTTPRequestHandler):
     def answer(self, body):
         data = json.dumps(body).encode()
         self.send_response(200); self.end_headers(); self.wfile.write(data)
     def do_GET(self):
-        if self.path.startswith("/printer/objects/query?print_stats"):
-            self.answer({"result": {"status": {"print_stats": {"state": "standby"}}}})
+        if self.path.startswith("/printer/objects/query?"):
+            code, body = next_status()
+            if code == 200 and body.startswith("{"):
+                # (as klippy: the objects that were asked for, and {} for
+                # one that it does not have)
+                there = json.loads(body)
+                body = json.dumps({"result": {"status": {
+                    name: there.get(name, {})
+                    for name in self.path.split("?", 1)[1].split("&")}}})
+            self.send_response(code); self.end_headers()
+            self.wfile.write(body.encode())
         elif self.path == "/server/info":
             self.answer({"result": {}})
         else:
@@ -100,7 +121,11 @@ server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
 print(server.server_address[1], flush=True)
 server.serve_forever()
 EOF
-python3 "$TMP/moonraker.py" "$TMP/moonraker.log" > "$TMP/port" &
+# klipper <line of "status">...
+klipper() { printf '%s\n' "$@" > "$TMP/status"; }
+IDLE='200 {"print_stats": {"state": "standby"}}'
+klipper "$IDLE"
+python3 "$TMP/moonraker.py" "$TMP/moonraker.log" "$TMP/status" > "$TMP/port" &
 SERVER=$!
 disown "$SERVER"
 for _ in $(seq 50); do [ -s "$TMP/port" ] && break; sleep 0.1; done
@@ -215,4 +240,77 @@ run "$H/klipper/coreone/install.sh" --version main || fail "the run ended with a
 ! grep -q "goes on" "$TMP/out" || fail "the installer handed over to itself"
 [ ! -s "$TMP/sudo.log" ] || fail "sudo was asked: $(cat "$TMP/sudo.log")"
 ok "run again: no hand-over, no sudo"
+
+# 6. What Klipper says and whether the installer goes on then: the check
+# alone, out of the script
+{
+  grep -E '^(say|stop)\(\)' "$ROOT/coreone/install.sh"
+  sed -n '/^check_no_print() {$/,/^}$/p' "$ROOT/coreone/install.sh"
+} > "$TMP/check.sh"
+grep -q '^check_no_print()' "$TMP/check.sh" || fail "no check_no_print in install.sh"
+# goes|stops <--unchecked: 0 or 1> <what> <line of "status"> [<in the message>]
+check() {
+  klipper "$2"
+  # shellcheck disable=SC1091,SC2034
+  (MOONRAKER="http://127.0.0.1:$(cat "$TMP/port")" UNCHECKED="$1"
+   . "$TMP/check.sh"; check_no_print) > "$TMP/out" 2>&1
+}
+goes()  { check "$1" "$3" || fail "$2: it does not go on (--unchecked: $1)"; }
+stops() {
+  ! check "$1" "$3" || fail "$2: it goes on (--unchecked: $1)"
+  grep -q "$4" "$TMP/out" || fail "$2: it does not say why"
+}
+HOST='"job": 1, "job_source": "host", "print_active": true, "pause_without_print": false'
+# (what a host's print and its pause are to Klipper)
+HOST_PRINTS="200 {\"print_stats\": {\"state\": \"standby\"}, \"indx_toolchanger\": {$HOST, \"job_state\": \"printing\"}}"
+HOST_PAUSED="200 {\"print_stats\": {\"state\": \"standby\"}, \"indx_toolchanger\": {$HOST, \"job_state\": \"paused\"}}"
+for U in 0 1; do
+  # (a Klipper without the tool changer, one whose tool changer tells of
+  # no print yet, and this one)
+  goes $U "stock Klipper" "$IDLE"
+  goes $U "an older Klipper" '200 {"print_stats": {"state": "complete"}, "indx_toolchanger": {"state": "ready"}}'
+  goes $U "idle" '200 {"print_stats": {"state": "standby"}, "indx_toolchanger": {"job": 3, "job_source": null, "job_state": "none", "print_active": false, "pause_without_print": false}}'
+  goes $U "Klipper does not run" '503 {"error": {"code": 503, "message": "Klippy Host not connected"}}'
+  for S in printing paused; do
+    stops $U "a file, $S" "200 {\"print_stats\": {\"state\": \"$S\"}}" "a print is running.*'$S'"
+    stops $U "a file, $S, of this Klipper" "200 {\"print_stats\": {\"state\": \"$S\"}, \"indx_toolchanger\": {\"job_source\": \"file\", \"job_state\": \"$S\", \"print_active\": true}}" "a print is running.*'$S'"
+  done
+  stops $U "a host prints" "$HOST_PRINTS" "a print of a host is running or paused"
+  stops $U "a host has paused" "$HOST_PAUSED" "a print of a host is running or paused"
+  # (a Klipper that has no print job yet, or no print_stats; and what is
+  # left of a host's print after its file)
+  stops $U "a host, older Klipper" '200 {"print_stats": {"state": "standby"}, "indx_toolchanger": {"print_active": true}}' "a print of a host"
+  stops $U "a host, no print_stats" '200 {"indx_toolchanger": {"print_active": true}}' "a print of a host"
+  stops $U "a host after its file" '200 {"print_stats": {"state": "complete"}, "indx_toolchanger": {"job_state": "none", "print_active": true, "pause_without_print": false}}' "a print of a host"
+  stops $U "a pause with no print" '200 {"print_stats": {"state": "standby"}, "indx_toolchanger": {"job_state": "none", "print_active": true, "pause_without_print": true}}' "CLEAR_PAUSE"
+done
+# No answer that says it: only on the owner's word
+for A in '200 not json' '200 {}' '404 {"error": {}}' '500 {"error": {}}'; do
+  stops 0 "'$A'" "$A" "does not say whether a print runs"
+  goes 1 "'$A'" "$A"
+done
+ok "whether a print runs: of a file, of a host, or not known"
+
+# 7. The installer itself in a print of a host: nothing is fetched, or, for
+# one that began since, Klipper is not stopped.  Also with --unchecked
+for S in "$HOST_PRINTS" "$HOST_PAUSED"; do
+  for OPTION in "" --unchecked; do
+    for FIRST in 0 1; do
+      back
+      BEFORE="$(git -C "$H/klipper" rev-parse HEAD)"
+      if [ "$FIRST" = 1 ]; then klipper "$S"; else klipper "$IDLE" "$S"; fi
+      ! run "$ROOT/coreone/install.sh" --version main ${OPTION:+"$OPTION"} \
+        || fail "it went on in a print of a host"
+      grep -q "a print of a host is running or paused" "$TMP/out" || fail "it does not say why it stops"
+      [ "$(grep -c "Fetching" "$TMP/out")" = "$((1 - FIRST))" ] || fail "it stopped at another place"
+      [ ! -s "$TMP/moonraker.log" ] || fail "Moonraker was told $(cat "$TMP/moonraker.log")"
+      ! grep -q systemctl "$TMP/sudo.log" || fail "sudo was asked: $(cat "$TMP/sudo.log")"
+      [ "$(git -C "$H/klipper" rev-parse HEAD)" = "$BEFORE" ] || fail "Klipper was changed"
+    done
+  done
+done
+klipper "$IDLE"
+run "$ROOT/coreone/install.sh" --version main || fail "the update after the print ended with an error"
+grep -q "services/stop?service=klipper" "$TMP/moonraker.log" || fail "Klipper was not stopped for the update"
+ok "a print of a host, running or paused, also one that began since: Klipper is not stopped"
 echo "PASSED"

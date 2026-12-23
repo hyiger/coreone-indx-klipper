@@ -2732,7 +2732,8 @@ printer before trusting its check.
 moving and without heating. `INDX_SELFTEST [CHECKS=<name>,<name>...]` runs the checks one after the
 other, says what each found, and keeps the results (`printer.indx_selftest`: `results`, `messages`,
 `failed`). A check that fails is no error of the command: the others still run. It is refused while
-a print runs or is paused.
+a print runs or is paused, of a file or of a host that streams it, and in a pause with no print
+(`print_active` of `[indx_toolchanger]`); without a tool changer, only `print_stats` is asked.
 
 | Check | Passes when |
 |---|---|
@@ -2788,9 +2789,11 @@ editor for it:
   that a section uses already is not run. Nothing looks for the GPIO board.
 - `INDX_SETUP_PART PART=<tool_offset_sensor|filtration|gpio_board> ENABLE=<1|0>` takes the `#` of
   that line away, or puts it there, and changes nothing else. The file that was there is kept, with
-  the time in its name, as `SAVE_CONFIG` does it. `RESTART` takes the change into use. It refuses
-  while a print runs, while a calibration is not saved yet, for a `printer.cfg` that has no such
-  line, and for the sensor as long as its firmware file is not there (klippy would not start).
+  the time in its name, as `SAVE_CONFIG` does it; if a file has that name already (two changes in
+  the same second), the name gets a number (`printer-20260102_030405_2.cfg`), so no copy is
+  replaced. The command says which name it took. `RESTART` takes the change into use. It refuses
+  while a calibration is not saved yet, for a `printer.cfg` that has no such line, and for the
+  sensor as long as its firmware file is not there (klippy would not start).
 - `INDX_SETUP_SENSOR_FIRMWARE [FILE=<.bbf>] [UNCHECKED=1]` takes that file out of a `.bbf` of
   Prusa's firmware: one that was uploaded to the configuration files (Mainsail, Machine) or lies
   among the prints (`prusa_firmware_directories`), and writes it to
@@ -2799,6 +2802,9 @@ editor for it:
   fingerprint of their firmware when klippy starts them, and only a `.bbf` whose files give the
   same one is taken. If klippy has started neither since it runs (they were running already),
   switch the printer off and on; `UNCHECKED=1` takes the file without the check.
+
+All three are refused while a print runs or is paused, of a file or of a host that streams it, and
+in a pause with no print, as `INDX_SELFTEST` is: no fan is run and no file is written.
 
 `printer.indx_setup` has `sensor` (`absent`, `unknown`, or what the board says of it: `verify`,
 `flash`, `ready`), `sensor_firmware` (`there`, `missing`), `filter_fan` (`found`, `not found`, `on`,

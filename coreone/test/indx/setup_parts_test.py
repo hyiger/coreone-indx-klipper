@@ -4,12 +4,13 @@
 # offset sensor out of a .bbf.  Against a printer that is made up here.
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import hashlib, io, os, struct, sys, tarfile, tempfile
+import hashlib, io, os, re, struct, sys, tarfile, tempfile, time
 
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
 sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
 from extras import indx_setup as setup
+import print_job_test as job
 
 def check(cond, what):
     if not cond:
@@ -268,7 +269,8 @@ def test_detect():
               and not m.status()['running'], "a failure: %s"
               % (m.extension.requests,))
         m.printer.state = "printing"
-        check("printing" in m.fails('INDX_SETUP_DETECT'), "while printing")
+        check("print is running" in m.fails('INDX_SETUP_DETECT'),
+              "while printing")
 
 def test_part():
     with tempfile.TemporaryDirectory() as tmp:
@@ -310,8 +312,8 @@ def test_part():
         check(failed and "SAVE_CONFIG" in failed, "unsaved: %s" % (failed,))
         m.printer.pending = False
         m.printer.state = "paused"
-        check("printing" in m.fails('INDX_SETUP_PART', PART="gpio_board"),
-              "while printing")
+        check("running or paused" in m.fails(
+            'INDX_SETUP_PART', PART="gpio_board"), "while paused")
     with tempfile.TemporaryDirectory() as tmp:
         m = Machine(tmp, "[include mainsail.cfg]\n[mcu]\nserial: x\n")
         failed = m.fails('INDX_SETUP_PART', PART="filtration")
@@ -319,6 +321,99 @@ def test_part():
               and m.status()['parts']['filtration'] == "no line"
               and not m.status()['restart_needed'],
               "a printer.cfg of another make: %s" % (failed,))
+
+# Changes in the same second, with a file of that name there already: each
+# keeps the file that it replaces, under the name that it says (#306)
+def test_backups():
+    with tempfile.TemporaryDirectory() as tmp:
+        m = Machine(tmp)
+        class Clock:
+            def strftime(self, fmt):
+                return time.strftime(fmt, (2026, 1, 2, 3, 4, 5, 4, 2, 0))
+        setup.time = Clock()
+        try:
+            wanted = []
+            for part, enable in (("filtration", 1), ("gpio_board", 1),
+                                 ("filtration", 0)):
+                before = m.text()
+                said = m.run('INDX_SETUP_PART', PART=part, ENABLE=enable)
+                name = re.search(r"was there is ([^)]*)\)", said).group(1)
+                wanted.append((name, before))
+        finally:
+            setup.time = time
+        check([name for name, text in wanted]
+              == ["printer-20260102_030405.cfg",
+                  "printer-20260102_030405_2.cfg",
+                  "printer-20260102_030405_3.cfg"]
+              and wanted[0][1] == PRINTER_CFG, "the names: %s" % (
+                  [name for name, text in wanted],))
+        for name, text in wanted:
+            with open(os.path.join(m.config_dir, name)) as f:
+                check(f.read() == text, "%s is not what was there" % (name,))
+        check(setup.read_parts(m.text()) == {
+            'tool_offset_sensor': 'off', 'filtration': 'off',
+            'gpio_board': 'on'}, "the changes: %s" % (m.text(),))
+        check(sorted(os.listdir(m.config_dir)) == sorted(
+            ["printer.cfg"] + [name for name, text in wanted]),
+              "other files: %s" % (os.listdir(m.config_dir),))
+
+# A print of a host, for which print_stats says "standby": the real tool
+# changer knows of it, and of its pause (#302)
+def test_host_print():
+    with tempfile.TemporaryDirectory() as tmp:
+        m, host = Machine(tmp), job.Machine()
+        make_bbf(os.path.join(m.config_dir, "last.bbf"),
+                 {"fw-tool_offset_sensor.bin": b"sensor"})
+        m.printer.objects['indx_toolchanger'] = changer = host.changer
+        pause_resume = host.objects['pause_resume']
+        files = sorted(os.listdir(m.config_dir))
+        commands = [('INDX_SETUP_DETECT', {}),
+                    ('INDX_SETUP_PART', {'PART': "filtration"}),
+                    ('INDX_SETUP_SENSOR_FIRMWARE', {'UNCHECKED': 1})]
+        def refused(what, hint=False):
+            check(m.printer.state == "standby", "print_stats")
+            for name, params in commands:
+                failed = m.fails(name, **params)
+                check(failed and "print is running or paused" in failed
+                      and ("CLEAR_PAUSE" in failed) == hint,
+                      "%s with %s: %s" % (name, what, failed))
+            check(m.extension.requests == [] and m.text() == PRINTER_CFG
+                  and sorted(os.listdir(m.config_dir)) == files
+                  and not os.path.exists(m.firmware)
+                  and not m.status()['restart_needed'],
+                  "something was done with %s" % (what,))
+        # One that its host announced
+        host.host_print('start')
+        refused("a host's print")
+        host.host_print('pause')
+        check(changer.current_job() == (1, "host", "paused"), "the pause")
+        refused("a host's pause")
+        host.host_print('resume')
+        pause_resume.is_paused = True
+        refused("a pause of klippy in a host's print")
+        pause_resume.is_paused = False
+        host.host_print('end')
+        # ... and one that is seen by its moves
+        host.host_streams()
+        host.poll()
+        refused("a stream of moves")
+        host.nozzle.target = 0.
+        host.stops()
+        host.poll()
+        # A pause with no print, and how to end it
+        pause_resume.is_paused = True
+        refused("a pause with no print", hint=True)
+        pause_resume.is_paused = False
+        # A print of a file, as the tool changer sees it
+        for state in ("printing", "paused"):
+            host.objects['print_stats'].state = state
+            refused("a file that is %s" % (state,))
+        host.objects['print_stats'].state = "complete"
+        for name, params in commands:
+            check(m.fails(name, **params) is None, "%s after it" % (name,))
+        check(setup.read_parts(m.text())['filtration'] == "on"
+              and len(m.extension.requests) == 2
+              and os.path.exists(m.firmware), "after the prints")
 
 # A .bbf as Prusa packs it: header, firmware, and a tar archive of
 # resources (TLV 9) with /puppies

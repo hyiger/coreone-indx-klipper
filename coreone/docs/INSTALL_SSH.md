@@ -60,7 +60,10 @@ As the guide's [Updating](INSTALL.md#updating) says:
 
 and then the firmware file of that release with the USB stick. The script updates Klipper and
 Dockside, restarts the display if there is one, and ends with the check above. It stops, and
-changes nothing, while a print runs.
+does not touch the Klipper that runs, while a print runs or is paused, also one that a host such
+as OctoPrint streams. `--unchecked` does not change that: it is for when nothing says whether a
+print runs. If Klipper is paused without a print, `CANCEL_PRINT` or `CLEAR_PAUSE` in the console
+ends that first.
 
 The script that runs is the one on the Raspberry Pi. Once it has fetched the new version, it
 hands over to that version's script, which knows what the new version needs. A script from
