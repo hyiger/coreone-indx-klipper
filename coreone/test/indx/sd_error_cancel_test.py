@@ -8,6 +8,8 @@
 # And no SD print on top of a host's print (#273), while klipper holds a
 # pause (#296) or while somebody may have a hand at the tools (#297), and
 # no print of a file without a name (#304).
+# And a RESUME that has nothing to resume (#325), or that comes in a
+# filament change (#328), does nothing.
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import collections, logging, os, re, sys, tempfile
@@ -1466,6 +1468,269 @@ def test_resume_macro(m):
     m.reactor.run()
     ran_rest(m, "RESUME of the SD print of a host", [
         "RESTORE_GCODE_STATE NAME=PAUSE_STATE MOVE=1 MOVE_SPEED=50.0000"])
+
+# A machine with the INDX tool changer, Mainsail's RESUME in klippy's
+# commands, and the macros of a print: a RESUME that one of them runs
+# comes by klippy's as well, and the change of M600 and the tool changer
+# have one print job
+def resume_machine(sd_dir):
+    m = Machine(sd_dir)
+    tc = host_changer(m)
+    p = Macros(m)
+    p.job, p._find_job = tc.print_job, tc._find_job
+    m.printer.objects['print_stats'] = m.stats
+    for section in ("gcode_macro M600", "indx_nozzle_cleaner"):
+        m.printer.objects[section] = FakeMacro(p, section)
+    p.macros["CLIENT"] = p.macros.pop("RESUME")
+    p.sections["CLIENT"] = p.sections.pop("RESUME")
+    client = lambda line: harness.Printer.run(
+        p, line.replace("RESUME", "CLIENT", 1))
+    dispatch = resume_dispatch(m, collections.namedtuple(
+        'Client', 'run')(client))
+    p.on["RESUME"] = lambda p: dispatch.run_script_from_command(p.ran[-1])
+    return m, tc, p, dispatch
+
+# RESUME does nothing: no line of the client's macro runs, and nothing
+# that it keeps changes.  Returns what it said.
+def resume_declined(m, p, dispatch, what, *words):
+    def state():
+        return (sd_state(m), {name: dict(status)
+                              for name, status in p.status.items()
+                              if name.startswith("gcode_macro ")},
+                dict(p.status['extruder']),
+                dict(p.status['indx_nozzle_cleaner']))
+    before = state()
+    del p.ran[:], m.gcode.ran[:], m.gcode.responses[:]
+    msg = None
+    try:
+        dispatch.run_script_from_command("RESUME")
+    except klippy_gcode.CommandError as e:
+        msg = str(e)
+    m.reactor.run()
+    said = " ".join([msg or ""] + m.gcode.responses)
+    check(not p.ran and not m.gcode.ran and state() == before
+          and all([w in said for w in words]),
+          "RESUME %s: '%s', ran %s, %s, target %s"
+          % (what, said, p.ran, m.gcode.ran, p.status['extruder'].target))
+    return msg
+
+# (#325) Without a pause there is nothing to resume, and klippy says so
+# before Mainsail's macro heats, enters the waste bin or feeds.  It is no
+# error, as it was none: "!!" ends the print of a host.
+def test_resume_without_a_pause(m):
+    sd_dir = m.sd.sdcard_dirname
+    def declined(what):
+        msg = resume_declined(m, p, dispatch, what, "Print is not paused")
+        check(msg is None, "RESUME %s is an error: %s" % (what, msg))
+    for idle in (False, True):
+        after = " (the idle timeout ran: %s)" % (idle,)
+        # A stale pause that CLEAR_PAUSE ended, as its refusal says
+        m, tc, p, dispatch = resume_machine(sd_dir)
+        declined("at idle")
+        start_m25(m)
+        p.status['indx_nozzle_cleaner']['in_cleaner'] = True
+        p.run("PAUSE")
+        if idle:
+            p.idle()
+        m.sd.cmd_SDCARD_RESET_FILE(m.gcmd())
+        resume_declined(m, p, dispatch, "without its print" + after, *GONE)
+        m.pr.cmd_CLEAR_PAUSE(m.gcmd())
+        declined("after CLEAR_PAUSE" + after)
+        # After a cancel
+        m, tc, p, dispatch = resume_machine(sd_dir)
+        start_m25(m)
+        p.run("PAUSE")
+        if idle:
+            p.idle()
+        m.cancel()
+        declined("after a cancel" + after)
+        # A second one, while the print goes on and after it
+        m, tc, p, dispatch = resume_machine(sd_dir)
+        start_m25(m)
+        p.run("PAUSE")
+        if idle:
+            p.idle()
+        dispatch.run_script_from_command("RESUME")
+        check(m.sd.is_active() and "G1 E1.0 F2100.0" in p.ran,
+              "RESUME%s: %s, ran %s" % (after, m.stats.state, p.ran))
+        work, m.reactor.timers = m.reactor.timers, []
+        declined("a second time" + after)
+        m.reactor.timers = work
+        m.reactor.run()
+        ran_rest(m, "two RESUMEs" + after)
+        declined("after the print" + after)
+    # What RESUME never went on with: a print that M25 alone paused
+    # (M24 does), and a PAUSE that has not run yet
+    m, tc, p, dispatch = resume_machine(sd_dir)
+    start_m25(m)
+    declined("after M25")
+    m.pr.send_pause_command()
+    declined("before the PAUSE")
+    p.run("PAUSE")
+    dispatch.run_script_from_command("RESUME")
+    m.reactor.run()
+    ran_rest(m, "RESUME after that PAUSE", [
+        "RESTORE_GCODE_STATE NAME=PAUSE_STATE MOVE=1 MOVE_SPEED=50.0000"])
+    # A host that paused its print by itself goes on by itself; a PAUSE of
+    # klippy in that print, also in the host's pause, has its RESUME, once
+    m, tc, p, dispatch = resume_machine(sd_dir)
+    host_print(m, tc, "start")
+    declined("in a host's print")
+    for paused in (False, True):
+        if paused:
+            host_print(m, tc, "pause")
+            declined("in a host's own pause")
+        p.run("PAUSE")
+        del p.ran[:], m.gcode.responses[:]
+        dispatch.run_script_from_command("RESUME")
+        check("RESUME_BASE VELOCITY=50.0" in p.ran and not m.pr.is_paused
+              and "action:resumed" in " ".join(m.gcode.responses),
+              "RESUME of a host's print, paused by it %s: ran %s, %s"
+              % (paused, p.ran, m.gcode.responses))
+        declined("a second time in a host's print")
+
+# (#328) A change of filament (M600) that still needs somebody: RESUME is
+# refused at each of its steps, wherever the nozzle is
+NOT_DONE = ("the filament change is not done", "M600")
+LAST_MOVES = ("last moves", "waste bin", "G12 S91", "RESUME")
+
+# A print that waits at a prompt of M600
+def paused_change(sd_dir, how, step="unloaded"):
+    m, tc, p, dispatch = resume_machine(sd_dir)
+    if how == "a host's print":
+        host_print(m, tc, "start")
+        p.run("M600")
+        # (the host's script for "action:paused")
+        host_print(m, tc, "pause")
+    elif how == "M25":
+        start_m25(m)
+        p.run("M600")
+    else:
+        m.gcode.on_line = lambda script: script == "M25" and p.run("M600")
+        m.start("m25.gcode")
+        m.gcode.on_line = None
+    change = p.status["gcode_macro M600"]
+    if step == "loaded":
+        p.run("_PRINT_CHANGE_LOAD PAUSE=%d" % (change.pause,))
+    check(change.step == step and m.pr.is_paused
+          and p.status['indx_nozzle_cleaner'].in_cleaner,
+          "M600 in %s: %s" % (how, change))
+    return m, tc, p, dispatch, change
+
+# The print goes on, once, from where it was
+def goes_on(m, how, what):
+    m.reactor.run()
+    if how == "a host's print":
+        check("action:resumed" in " ".join(m.gcode.responses)
+              and not m.pr.is_paused, "%s in %s: %s"
+              % (what, how, m.gcode.responses))
+        return
+    ran = [r for r in m.gcode.ran if "STATE" not in r]
+    check(ran == ["G1 X80 Y90"] and m.stats.state == 'complete'
+          and not m.pr.is_paused, "%s in %s: ran %s, %s"
+          % (what, how, m.gcode.ran, m.stats.state))
+
+def test_resume_in_a_filament_change(m):
+    sd_dir = m.sd.sdcard_dirname
+    for how in ("a file", "M25", "a host's print"):
+        for step in ("unloaded", "loaded"):
+            for idle in (False, True):
+                m, tc, p, dispatch, change = paused_change(sd_dir, how, step)
+                what = "at '%s' in %s, idle %s" % (step, how, idle)
+                if idle:
+                    p.idle()
+                check(resume_declined(m, p, dispatch, what, *NOT_DONE)
+                      is not None, "RESUME %s is no error" % (what,))
+                # ... also with the nozzle out of the bin
+                p.run("G12 S91")
+                resume_declined(m, p, dispatch, what + ", out of the bin",
+                                *NOT_DONE)
+                # ... and after a load or an unload that stopped halfway
+                change['step'] = step.replace("ed", "ing")
+                resume_declined(m, p, dispatch, what + ", halfway",
+                                *NOT_DONE)
+                # M600 goes on with it, and the last button of the change
+                # with the print
+                p.run("M600")
+                if change.step == "unloaded":
+                    p.run("_PRINT_CHANGE_LOAD PAUSE=%d" % (change.pause,))
+                del p.ran[:], m.gcode.ran[:], m.gcode.responses[:]
+                p.run("_PRINT_CHANGE_RESUME PAUSE=%d" % (change.pause,))
+                goes_on(m, how, "the end of the change " + what)
+                check(change.step == "" and p.ran[-1].startswith(
+                    "RESUME_BASE"), "the change ended with %s, %s"
+                    % (change, p.ran[-3:]))
+
+# The last moves of a change, after its last question, are interrupted:
+# nobody is needed any more, and RESUME is the way on once the nozzle is
+# out of the bin
+def test_resume_after_interrupted_last_moves(m):
+    sd_dir = m.sd.sdcard_dirname
+    class Interrupted(Exception):
+        pass
+    for how in ("a file", "a host's print"):
+        for at in ("M109", "G12", "G90"):
+            # (a print that was paused in the bin goes on in there)
+            for inside in (False, True):
+                m, tc, p, dispatch, change = paused_change(sd_dir, how,
+                                                           "loaded")
+                p.status["gcode_macro _PAUSE_AT_BIN"]['inside'] = inside
+                on = dict(p.on)
+                def stop(p):
+                    raise Interrupted()
+                p.on[at] = stop
+                try:
+                    p.run("_PRINT_CHANGE_RESUME PAUSE=%d" % (change.pause,))
+                except Interrupted:
+                    pass
+                p.on.clear()
+                p.on.update(on)
+                what = "after last moves that stopped at %s" % (at,)
+                check(change.step == "resuming" and m.pr.is_paused, what)
+                in_bin = p.status['indx_nozzle_cleaner'].in_cleaner
+                check(in_bin == (at != "G90"), "%s: in the bin %s"
+                      % (what, in_bin))
+                if in_bin:
+                    resume_declined(m, p, dispatch, what, *LAST_MOVES)
+                    p.run("M600")
+                    check("G12 S91" in p.ran[-1] and m.pr.is_paused,
+                          "M600 %s: %s" % (what, p.ran))
+                    p.run("G12 S91")
+                del p.ran[:], m.gcode.ran[:], m.gcode.responses[:]
+                dispatch.run_script_from_command("RESUME")
+                goes_on(m, how, "RESUME " + what)
+                check(("G12 S90" in p.ran) == inside, "RESUME %s, paused in"
+                      " the bin %s: %s" % (what, inside, p.ran))
+
+# A change whose print its host ended or cancelled, or that began the next
+# one in the same pause, is answered by nobody (#274): its RESUME would go
+# back to the place of a print that is over.  And what is left of a change
+# in an earlier pause counts for nothing.
+def test_resume_after_the_print_of_a_change(m):
+    sd_dir = m.sd.sdcard_dirname
+    for again in (False, True):
+        for out in (False, True):
+            m, tc, p, dispatch, change = paused_change(sd_dir,
+                                                       "a host's print")
+            host_print(m, tc, "end")
+            if again:
+                host_print(m, tc, "start")
+            if out:
+                p.run("G12 S91")
+            resume_declined(m, p, dispatch, "after the host's end, a new"
+                            " print %s, out of the bin %s" % (again, out),
+                            "is over", "CLEAR_PAUSE")
+            m.pr.cmd_CLEAR_PAUSE(m.gcmd())
+            resume_declined(m, p, dispatch, "after that CLEAR_PAUSE",
+                            "Print is not paused")
+            if not again:
+                host_print(m, tc, "start")
+            p.run("G12 S91")
+            p.run("PAUSE")
+            check(change.step == "unloaded", "the old change: %s" % (change,))
+            del m.gcode.responses[:]
+            dispatch.run_script_from_command("RESUME")
+            goes_on(m, "a host's print", "RESUME in the next pause")
 
 # (#297) No print starts while somebody may have a hand at the tools or at
 # the head: a load, a change or a cold pull that waits for an answer, the

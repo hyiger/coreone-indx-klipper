@@ -871,6 +871,35 @@ class IndxToolchanger:
             return ("dock %d is being calibrated by hand. INDX_DOCK_ACCEPT"
                     " or INDX_DOCK_ABORT ends that" % (self.calibrating,))
         return None
+    # Whether the pause of klippy with this number (pause_count) still
+    # waits for the filament change of its print (M600), wherever the
+    # nozzle is: None, or why and how it goes on, for the refusal of
+    # RESUME (#328).  What is left of a change in another pause counts
+    # for nothing.  (get_hands_on() is not asked: a question from before
+    # a host's print may still be open in that print's pause.)
+    def get_pause_waits(self, pause_count):
+        eventtime = self.reactor.monotonic()
+        macro = self.printer.lookup_object("gcode_macro M600", None)
+        change = macro.get_status(eventtime) if macro is not None else {}
+        step = change.get('step')
+        if not step or change.get('pause') != pause_count:
+            return None
+        number, source, state = self.current_job()
+        if state == "none" or change.get('job') != number:
+            # (a host ended its print, or began the next one, #274)
+            return ("the print of the filament change is over. CLEAR_PAUSE"
+                    " ends the pause")
+        if step != "resuming":
+            return ("the filament change is not done. Answer its prompt, or"
+                    " M600 goes on with it")
+        # The last moves of a change, once its prompt was answered, need
+        # nobody: only the way out of the bin is left, if they stopped
+        cleaner = self._nozzle_cleaner()
+        if cleaner is not None and cleaner.get_status(eventtime)['in_cleaner']:
+            return ("the last moves of the filament change were interrupted,"
+                    " and the nozzle is in the waste bin. G12 S91 takes it"
+                    " out, then RESUME goes on with the print")
+        return None
     # A host that streams a print may say when it starts, is paused,
     # resumed and ends (its own scripts, as OctoPrint's GCODE scripts):
     # then the print is known from its first line on, also through a

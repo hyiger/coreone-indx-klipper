@@ -784,6 +784,20 @@ selected: "The print of this pause is gone. CANCEL_PRINT or CLEAR_PAUSE ends the
 stays where it is, the selected file does not start, and Mainsail's `RESUME` does not heat the nozzle
 or feed filament first.
 
+`RESUME` does nothing at all, and no macro in its place (Mainsail's) heats, moves or feeds, in two
+more cases:
+
+- **Klipper holds no pause**: after `CLEAR_PAUSE`, after a cancel, or a second time. It says "Print
+  is not paused, resume aborted". That is no error, since a host that prints line by line may send
+  one `RESUME` too many. A print that `M25` or the host alone paused goes on with `M24` or in the
+  host, as before.
+- **The filament change of the print (`M600`) is not done**, whether the nozzle is still in the waste
+  bin or not: "Cannot resume the print: the filament change is not done. Answer its prompt, or M600
+  goes on with it." The last button of the change resumes the print. If the moves after that button
+  are interrupted, `G12 S91` takes the nozzle out of the bin, and then `RESUME` goes on with the
+  print; before that it is refused and says so. After a change whose print the host has ended,
+  `CLEAR_PAUSE` ends the pause.
+
 A pause of Klipper with no print (`pause_resume` paused, no file printing or paused, and no print
 of a host seen) is **a pause with no print**: `PAUSE` typed at idle, or the pause that is left when
 a host's print that Klipper had paused (`M600`) is cancelled in the host. It holds the place that
