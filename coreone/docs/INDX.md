@@ -801,7 +801,12 @@ begin then, and a question of theirs that is still on a screen is
 refused - nothing homes, changes the tool, heats or cools, saves or restarts, and the same button
 works once the print is over. A refused button also leaves the change as it was: the prompt stays
 open, the change still waits, the tools of a `CHANGE_ALL` all stay queued, and a refused
-`LOAD_ALL` queues nothing. An abort leaves the heaters of the print alone. Each button of a load,
+`LOAD_ALL` queues nothing. An abort leaves the heaters of the print alone. Without a print, the
+Abort of a load (`_LOAD_FILAMENT_ABORT`) turns the nozzle off, takes it out of the waste bin and
+puts the tool into its dock, so keep clear of the head when you press it; a hot nozzle is wiped
+first. With `DOCK=0` the tool stays in the head, outside the bin. If the prompt waited until the
+idle timeout turned X and Y off, or a step of the load ended with an error and the nozzle is not in
+the bin, nothing is moved, and the message says how to dock the tool. Each button of a load,
 of a change and of a cold pull carries the number of what it was shown for
 (`_LOAD_FILAMENT_RUN LOAD=<n>`, `_CHANGE_FILAMENT_LOAD CHANGE=<n>`, `_CHANGE_ALL_LOAD CHANGE=<n>`,
 `_COLD_PULL_PICK PULL=<n>`, and so their Abort): a button of an earlier one that another screen

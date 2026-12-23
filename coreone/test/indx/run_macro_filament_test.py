@@ -657,14 +657,12 @@ class Tests(run_print_test.Tests):
         api.gcode_ok("LOAD_ALL TOOLS=1", 400.)
         check(self.waiting()['waiting'] and self.changer()['tool'] == 1,
               "the load does not wait: %s" % (self.waiting(),))
-        api.gcode_ok("_LOAD_FILAMENT_ABORT", 60.)
+        # (the tool leaves the waste bin by the way out, and is docked)
+        api.gcode_ok("_LOAD_FILAMENT_ABORT", 120.)
         check(not self.waiting()['waiting'] and not self.queue()['loads']
-              and self.changer()['tool'] == 1 and self.sim.target == 0,
+              and self.changer()['tool'] == -1 and self.sim.target == 0,
               "after the abort of a load: %s, queue %s, tool %s"
               % (self.waiting(), self.queue(), self.changer()['tool']))
-        self.check_clean()
-        # (the tool is in the waste bin: a park leaves it by the way out)
-        api.gcode_ok("P0", 120.)
         self.check_clean()
         # (and at the question whether it came out)
         api.gcode_ok("LOAD_FILAMENT TOOL=1", 400.)
@@ -673,7 +671,8 @@ class Tests(run_print_test.Tests):
         check(self.waiting()['check'], "the load does not ask: %s"
               % (self.waiting(),))
         # (after a step that failed there is no question, and the nozzle is
-        # hot: the abort is for that as well)
+        # hot: the abort is for that as well.  It is not in the bin, and
+        # stays where it is.)
         api.gcode_ok("SET_GCODE_VARIABLE MACRO=_FILAMENT_QUEUE VARIABLE=loads"
                      " VALUE=\"['TOOL=3 FILAMENT=PLA']\"")
         api.gcode_ok("G12 S91", 60.)
@@ -683,14 +682,15 @@ class Tests(run_print_test.Tests):
               and self.sim.target > 0, "after a step that failed: %s"
               % (self.waiting(),))
         api.gcode_ok("_LOAD_FILAMENT_ABORT", 60.)
-        check(not self.waiting()['active'] and not self.queue()['loads'],
-              "after the abort: %s, queue %s" % (self.waiting(),
-                                                 self.queue()))
+        check(not self.waiting()['active'] and not self.queue()['loads']
+              and self.changer()['tool'] == 1,
+              "after the abort: %s, queue %s, tool %s"
+              % (self.waiting(), self.queue(), self.changer()['tool']))
         api.gcode_ok("G12 S90", 60.)
         check(not self.waiting()['waiting'] and not self.waiting()['check']
               and self.sim.target == 0,
               "after the abort of a load that asks: %s" % (self.waiting(),))
-        # The nozzle is in the bin still: a cold pull of that tool, and a
+        # The nozzle is in the bin again: a cold pull of that tool, and a
         # change of another one that has nothing to unload, go out of it
         api.gcode_ok("COLD_PULL TOOL=1", 60.)
         api.gcode_ok("_COLD_PULL_PICK", 400.)

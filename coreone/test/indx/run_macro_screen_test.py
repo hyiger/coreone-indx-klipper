@@ -197,11 +197,10 @@ class Tests(cancel.Tests):
         self.seen()
         self.refused(ALL, "waits for an answer", "a load that asks")
         self.ok("_LOAD_FILAMENT_DONE", 300.)
-        # Aborted: the nozzle stays in the bin
+        # Aborted: the nozzle leaves the bin and is docked
         self.ok("LOAD_FILAMENT TOOL=0 FILAMENT=PLA", 500.)
-        self.ok("_LOAD_FILAMENT_ABORT")
-        x, y = self.settled(self.machine.position)
-        check(x > 255., "an aborted load left the bin: X %.1f" % (x,))
+        self.ok("_LOAD_FILAMENT_ABORT", 120.)
+        check(self.changer()['tool'] == -1, "an aborted load is not docked")
         self.ok("SCREEN_HOME")
         self.check_head_at(MIDDLE, "home after an aborted load", 0.3)
         # A cold pull that waits
