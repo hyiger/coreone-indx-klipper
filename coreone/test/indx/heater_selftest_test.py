@@ -333,7 +333,7 @@ def test_refused_in_print():
         def get_status(self, eventtime):
             return self.status
     class GcodeIO:
-        bytes_read, is_processing_data = 0, False
+        moves_read = 0
     class Reactor:
         def monotonic(self):
             return 0.
@@ -349,10 +349,8 @@ def test_refused_in_print():
         def get_int(self, name, default=None, **limits):
             return {'NOZZLE': 0}.get(name, default)
     def selftest(state="standby", paused=False, streamed=False,
-                 idle="Ready", changer=True, arrived=0):
+                 idle="Ready", changer=True, moves=0):
         gcode_io = GcodeIO()
-        gcode_io.bytes_read = arrived
-        gcode_io.is_processing_data = arrived > 0
         printer = Printer({
             'print_stats': Status(state=state),
             'pause_resume': Status(is_paused=paused),
@@ -365,6 +363,8 @@ def test_refused_in_print():
                 # (what the last check of the stream saw)
                 tc._start_host_print(False)
             printer.objects['indx_toolchanger'] = tc
+        # (what a host sent since then)
+        gcode_io.moves_read += moves
         obj = object.__new__(hs.IndxHeaterSelftest)
         obj.printer, obj.reactor, obj.running = printer, Reactor(), False
         # (the bed is the first thing that it looks at)
@@ -382,13 +382,15 @@ def test_refused_in_print():
         raise SystemExit("FAIL the test did nothing")
     check(selftest() and selftest(idle="Printing")
           and selftest(changer=False), "a test with no print is refused")
-    # Typed in the terminal of a host after a G28 that the last check did
-    # not see: its own line is no print (the review of #248)
-    check(selftest(arrived=40, idle="Printing"), "a test that came from"
+    # Typed in the terminal of a host after a G28 or a few moves that the
+    # last check did not see: that is no print (the review of #248)
+    check(selftest(moves=3, idle="Printing"), "a test that came from"
           " the terminal of a host is refused")
     for kwargs in ({'state': "printing", 'idle': "Printing"},
                    {'state': "paused", 'paused': True}, {'paused': True},
                    {'streamed': True, 'idle': "Printing"},
+                   # (a print that began since the last check, #299)
+                   {'moves': 22, 'idle': "Printing"},
                    {'state': "paused", 'changer': False},
                    {'state': "printing", 'changer': False}):
         check(not selftest(**kwargs), "a test in a print: %s" % (kwargs,))

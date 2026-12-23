@@ -3213,6 +3213,22 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   says so; `off`: nothing), for a file that ran `M862.1` for that tool.
   `tool_mapping_test.py`: `test_join_stale_offsets`. — 2026-12-21
 
+- **INDX: no home while a dock is calibrated by hand, no maintenance in a host's first moves, and
+  a refused `HOST_PRINT` changes nothing (host-side, NO reflash).** While the head is pushed into
+  a dock by hand, `G28` was refused, but `COREXY_HOME`, `COREXY_HOME_CALIBRATE` and
+  `COREXY_HOME_MEASURE` turned the X and Y motors on and moved (issue #295). They now look first,
+  as do the commands of `[precise_home]` and `[mscnt_home]`, which home with `G28.1`; the home of
+  `INDX_DOCK_ACCEPT` itself is let through (`check_not_by_hand` of `indx_toolchanger.py`).
+  `INDX_DOCK_CALIBRATE`, `INDX_CLEAN_TOOLS` and `INDX_HEATER_SELFTEST` took what the last
+  five-second check knew of a host's print, so in the first seconds of one that its host had not
+  announced they went on to park its tool (issue #299); they now count the moves up to then. (They
+  did not because a `G28` typed in the host's terminal counted as a print, which it no longer does
+  since only a run of 20 moves is one.) And `HOST_PRINT STATE=pause TEMP=nan` was refused, but had
+  begun and marked a print by then, which blocked an idle printer (issue #305): the parameters are
+  looked at first. `homing_override_test.py`: `test_calibrating_direct`; `print_job_test.py`:
+  `test_dock_calibrate_between_checks`, `test_refused_host_print`; `tool_commands_test.py`,
+  `heater_selftest_test.py`; the simulated dock calibration (`run_homing_test.py`). — 2026-12-22
+
 - **INDX: an empty `runout_gcode` is none, and no dock calibration in a print (host-side, NO
   reflash; issues #209, #189).** `machine.cfg` sets `runout_gcode: M600`; a later section with an
   empty `runout_gcode:`, the way to take that away without editing the file, made a script that

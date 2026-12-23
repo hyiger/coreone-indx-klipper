@@ -211,6 +211,14 @@ class MscntHome:
             % (self.axis, sign * self.retract, int(self.retract_speed * 60)))
         self.toolhead.wait_moves()
 
+    def _check_entry(self, gcmd):
+        # not while an INDX dock is calibrated by hand (indx_toolchanger.py):
+        # G28.1 bypasses the check of the G28 of the configuration (#295)
+        changer = self.printer.lookup_object('indx_toolchanger', None)
+        if changer is not None:
+            changer.check_not_by_hand()
+        self._refuse_if_phasestep_engaged(gcmd)
+
     def _refuse_if_phasestep_engaged(self, gcmd):
         # sensorless homing/calibration MUST NOT run in phase-stepping direct_mode --
         # StallGuard can't sense the frame stall AND the axis drives the wrong way -> frame ram
@@ -224,7 +232,7 @@ class MscntHome:
                              "-- run PHASE_STEP_OFF first")
 
     def cmd_CALIBRATE(self, gcmd):
-        self._refuse_if_phasestep_engaged(gcmd)
+        self._check_entry(gcmd)
         n = gcmd.get_int('SAMPLES', self.cal_samples, minval=3)
         gcmd.respond_info("MSCNT_HOME_CALIBRATE %s: homing %d times (cold) — "
                           "watching the rotor angle at the frame..." % (self.axis, n))
@@ -292,7 +300,7 @@ class MscntHome:
     # The MSCNT_RESYNC command was removed rather than shipped non-functional.
 
     def cmd_SNAP_CALIBRATE(self, gcmd):
-        self._refuse_if_phasestep_engaged(gcmd)
+        self._check_entry(gcmd)
         # Auto-derive the bounded phase-snap parameters, ALL measured in-Python
         # (read_mscnt is reliable; console scraping is not):
         #   1. dir: move the axis a known amount, watch which way MSCNT travels ->
@@ -376,7 +384,7 @@ class MscntHome:
                 sz.z_hop = saved_zhop
 
     def cmd_MSCNT_HOME(self, gcmd):
-        self._refuse_if_phasestep_engaged(gcmd)
+        self._check_entry(gcmd)
         # Re-home until the home both lands at the calibrated rotor phase (sub-step
         # repeatable) AND covers the expected travel (rejects a hot/noisy premature
         # trip). A clean home passes on the first try; a bad one is rejected + retried.
@@ -533,7 +541,7 @@ class MscntHome:
             "SET_TMC_FIELD STEPPER=%s FIELD=sgt VALUE=%d" % (self.name, sgt))
 
     def cmd_CALIBRATE_SGT(self, gcmd):
-        self._refuse_if_phasestep_engaged(gcmd)
+        self._check_entry(gcmd)
         # Prusa HomingSensitivityCalibration analogue. Sweep driver_SGT low->high; at each
         # value home N times and score on two axes:
         #   - reliability: travel must reach the frame (travel ~ retract). A SHORT travel is

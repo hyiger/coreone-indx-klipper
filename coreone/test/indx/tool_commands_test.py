@@ -315,22 +315,27 @@ def test_clean_for_probing_temperatures():
           "the temperatures of a cleaning")
 
 # INDX_DOCK_CALIBRATE is refused in a print and in a pause of one, of a
-# file or of a host (#189): it would park the tool and turn the motors off
+# file or of a host (#189): it would park the tool and turn the motors off.
+# Also in one of a host that began since the last check of its stream
+# (moves: what came since then, #299).
 def test_dock_calibrate_in_print():
     class Status:
         def __init__(self, **status):
             self.status = status
         def get_status(self, eventtime):
             return self.status
+    class GcodeIO:
+        moves_read = 0
     class Started(Exception):
         pass
     def calibrate(state="standby", paused=False, streamed=False,
-                  idle="Ready"):
+                  idle="Ready", moves=0):
         printer = FakePrinter()
+        gcode_io = GcodeIO()
         printer.objects.update({
             'print_stats': Status(state=state),
             'pause_resume': Status(is_paused=paused),
-            'idle_timeout': Status(state=idle)})
+            'idle_timeout': Status(state=idle), 'gcode_io': gcode_io})
         tc = indx_toolchanger.IndxToolchanger.__new__(
             indx_toolchanger.IndxToolchanger)
         tc.printer, tc.tool_count = printer, 8
@@ -339,6 +344,7 @@ def test_dock_calibrate_in_print():
         if streamed:
             # (what the last check of the stream saw)
             tc._start_host_print(False)
+        gcode_io.moves_read += moves
         def started():
             raise Started()
         tc._check_usable = started
@@ -356,15 +362,22 @@ def test_dock_calibrate_in_print():
     check(calibrate(), "a calibration with no print is refused")
     check(calibrate(idle="Printing"), "a calibration right after a move"
           " (no print) is refused")
+    # Typed in the terminal of a host, after a G28 or a few moves there;
+    # and moves of a print that is over
+    for kwargs in ({'moves': 3, 'idle': "Printing"}, {'moves': 22}):
+        check(calibrate(**kwargs), "a calibration with no print is refused:"
+              " %s" % (kwargs,))
     for kwargs in ({'state': "printing", 'idle': "Printing"},
                    {'state': "paused"}, {'paused': True},
-                   {'streamed': True, 'idle': "Printing"}):
+                   {'streamed': True, 'idle': "Printing"},
+                   {'moves': 22, 'idle': "Printing"}):
         check(not calibrate(**kwargs),
               "a calibration in a print: %s" % (kwargs,))
 
 # INDX_CLEAN_TOOLS is refused in a print and in a pause of one, of a
 # file or of a host (#236), before it changes anything: it parks the
-# tools cold, and nothing picks the one of the print again
+# tools cold, and nothing picks the one of the print again.  (moves: what
+# a host sent since the last check of its stream, #299)
 def test_clean_tools_in_print():
     class Status:
         def __init__(self, **status):
@@ -372,17 +385,16 @@ def test_clean_tools_in_print():
         def get_status(self, eventtime):
             return self.status
     class GcodeIO:
-        bytes_read, is_processing_data = 0, False
+        moves_read = 0
     class Started(Exception):
         pass
     class Head:
         def get_max_target_temp(self):
             return 290.
     def clean(state="standby", paused=False, streamed=False, idle="Ready",
-              arrived=0, **params):
+              moves=0, **params):
         printer = FakePrinter()
         gcode_io = GcodeIO()
-        gcode_io.bytes_read = arrived
         printer.objects.update({
             'print_stats': Status(state=state),
             'pause_resume': Status(is_paused=paused),
@@ -394,6 +406,7 @@ def test_clean_tools_in_print():
         if streamed:
             # (what the last check of the stream saw)
             tc._start_host_print(False)
+        gcode_io.moves_read += moves
         tc.tool, tc.tool_count, tc.heater, tc.head = 0, 8, heater, Head()
         tc.targets = [215.] + [0.] * 7
         obj = object.__new__(indx_nozzle_cleaner.IndxNozzleCleaner)
@@ -416,14 +429,15 @@ def test_clean_tools_in_print():
           " refused")
     check(clean(idle="Printing"), "a cleaning right after a move (no"
           " print) is refused")
-    # Typed in the terminal of a host after a G28 that the last check did
-    # not see: its own bytes are no print (the review of #248)
-    check(clean(arrived=100, idle="Printing"), "a cleaning that came from"
+    # Typed in the terminal of a host after a G28 or a few moves that the
+    # last check did not see: that is no print (the review of #248)
+    check(clean(moves=3, idle="Printing"), "a cleaning that came from"
           " the terminal of a host is refused")
     for kwargs in ({'state': "printing", 'idle': "Printing"},
                    {'state': "paused", 'paused': True}, {'paused': True},
                    {'streamed': True, 'idle': "Printing"},
-                   {'arrived': 100, 'idle': "Printing", 'streamed': True},
+                   {'moves': 100, 'idle': "Printing", 'streamed': True},
+                   {'moves': 22, 'idle': "Printing"},
                    {'state': "paused", 'TOOLS': "0,1"}):
         check(not clean(**kwargs), "a cleaning in a print: %s" % (kwargs,))
 

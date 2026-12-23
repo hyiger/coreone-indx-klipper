@@ -100,6 +100,11 @@ class PreciseHome:
                 "SET_TMC_CURRENT STEPPER=%s CURRENT=%.3f" % (self.name, cur))
 
     def cmd_PRECISE_HOME(self, gcmd):
+        # not while an INDX dock is calibrated by hand (indx_toolchanger.py):
+        # G28.1 bypasses the check of the G28 of the configuration (#295)
+        changer = self.printer.lookup_object('indx_toolchanger', None)
+        if changer is not None:
+            changer.check_not_by_hand()
         # refuse while phase-stepping is engaged -- StallGuard can't sense the frame in
         # direct_mode and the axis can drive the wrong way -> frame ram (same hazard the
         # G28/MSCNT guards prevent; this entry point bypasses the G28 macro via G28.1).

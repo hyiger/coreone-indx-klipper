@@ -714,9 +714,10 @@ class IndxNozzleCleaner:
         changer = self.changer
         # The tools end up in their docks and cold: not in a print, and
         # not in a pause of one either (nothing picks the tool again).
-        # (Not the line of this command itself, which may come from the
-        # terminal of a host.)
-        if changer.print_or_pause(fresh=False):
+        # (The line of this command itself, which may come from the
+        # terminal of a host, is no print; a run of moves is, also since
+        # the last check of the stream, #299.)
+        if changer.print_or_pause():
             raise gcmd.error("Not available while a print is running or"
                              " paused%s" % (changer.pause_hint(False),))
         tools = gcmd.get('TOOLS', None)

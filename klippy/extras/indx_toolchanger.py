@@ -592,6 +592,16 @@ class IndxToolchanger:
             raise self.printer.command_error(
                 "The INDX head holds a nozzle, but it is not known which"
                 " one. " + UNKNOWN_NOZZLE_HELP)
+    # Not while a dock is calibrated by hand: the X and Y motors are off
+    # and the head is in somebody's hand.  For the commands that home
+    # without the G28 of machine.cfg, which checks the same.  (The home
+    # of INDX_DOCK_ACCEPT itself is made while the changer is busy.)
+    def check_not_by_hand(self):
+        if self.calibrating is not None and not self.busy:
+            raise self.printer.command_error(
+                "Not while dock %d is being calibrated by hand:"
+                " INDX_DOCK_ACCEPT or INDX_DOCK_ABORT first"
+                % (self.calibrating,))
     # What is in the head: (there is a nozzle, its tool if that is known)
     def get_held_tool(self):
         has_nozzle = self.verified and (self.tool is not None
@@ -641,9 +651,9 @@ class IndxToolchanger:
     # the moves that came since the last check count too, without a
     # change to what the next check finds.  (A print that a host has
     # just begun is not up to five seconds late for a print that is due
-    # now.)  A command that asks for itself may ask without: it may have
-    # come that way itself, typed in the terminal of such a host.  (Its
-    # own line is no run of moves, though.)
+    # now, or for a command that would park its tool, #299.)  A command
+    # that was typed in the terminal of such a host, after a G28 or a
+    # jog there, is no print by that: only a run of moves is.
     def _look(self, fresh=True):
         if fresh:
             self._note_host_print(self._stream_moves() - self.stream_count)
@@ -833,6 +843,12 @@ class IndxToolchanger:
         if state not in HOST_PRINT_STATES:
             raise gcmd.error("HOST_PRINT STATE=<state>: one of %s"
                              % (", ".join(HOST_PRINT_STATES),))
+        # (before anything changes: a command that is refused begins and
+        # marks no print, #305)
+        pause_temp = gcmd.get_float('TEMP', 0., minval=0.)
+        if not math.isfinite(pause_temp):
+            raise gcmd.error("HOST_PRINT TEMP=%s: not a number"
+                             % (pause_temp,))
         gcode_io = self.printer.lookup_object('gcode_io', None)
         moves_run = getattr(gcode_io, 'moves_run', 0)
         if state == 'start':
@@ -855,12 +871,8 @@ class IndxToolchanger:
             if state == 'resume':
                 host.mark_moves = moves_run
             if state == 'pause':
-                temp = gcmd.get_float('TEMP', 0., minval=0.)
-                if not math.isfinite(temp):
-                    raise gcmd.error("HOST_PRINT TEMP=%s: not a number"
-                                     % (temp,))
-                if temp > 0.:
-                    host.pause_temp = temp
+                if pause_temp > 0.:
+                    host.pause_temp = pause_temp
             elif host.pause_temp > 0.:
                 # (a target that was set higher in the pause stays)
                 eventtime = self.reactor.monotonic()
@@ -1636,8 +1648,9 @@ class IndxToolchanger:
         # Not in a print, and not in a pause of one: the calibration parks
         # the tool and turns the X and Y motors off, and the print can not
         # go on after that.  (A menu that was opened before the print
-        # began still offers it.)
-        if self.print_or_pause(fresh=False):
+        # began still offers it.)  Also not in one that a host began
+        # since the last check of its stream (#299).
+        if self.print_or_pause():
             raise gcmd.error("Not while a print is running or paused:"
                              " cancel it first%s" % (self.pause_hint(False),))
         self._check_usable()

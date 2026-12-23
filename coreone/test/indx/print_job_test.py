@@ -16,6 +16,7 @@
 # - a pause of the host, a PAUSE of klippy in a host's print, the idle
 #   timeout in a host's pause, and the resume; a pause of a file
 # - a cancel, the motors turned off, and a restart of klippy in a print
+# - a HOST_PRINT that is refused, which changes nothing
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import os, sys
@@ -82,7 +83,12 @@ class Gcmd:
     def get(self, name, default=None):
         return self.params.get(name, default)
     def get_float(self, name, default=None, minval=None):
-        return float(self.params.get(name, default))
+        value = float(self.params.get(name, default))
+        if minval is not None and value < minval:
+            raise self.error("%s below %s" % (name, minval))
+        return value
+    def get_int(self, name, default=None, minval=None, maxval=None):
+        return int(self.params.get(name, default))
     def respond_info(self, msg):
         pass
     def error(self, msg):
@@ -506,6 +512,81 @@ def test_restart():
     m.host_streams()
     m.poll()
     expect(m, [(1, "host", "printing", "none")], "the print goes on")
+
+# A HOST_PRINT that is refused changes nothing (#305): no job begins, the
+# one that there is stays as it is, and nothing is sent.  At idle, in a
+# print that is only seen by its moves, and in the pause of a marked one.
+def test_refused_host_print():
+    def record(m):
+        host = m.changer.from_host
+        st = m.status()
+        return ([st[k] for k in ('job', 'job_source', 'job_state',
+                                 'host_prints', 'host_paused',
+                                 'print_active')],
+                None if host is None else dict(vars(host)),
+                m.changer.stream_count, m.changer.stream_run)
+    def idle(m):
+        pass
+    def streams(m):
+        m.host_streams()
+        m.poll()
+        m.host_streams(3)
+    def paused(m):
+        m.host_print('start')
+        m.host_streams()
+        m.host_print('pause', TEMP="215")
+    for begin in (idle, streams, paused):
+        for state in indx_toolchanger.HOST_PRINT_STATES + ("stop",):
+            for temp in ("nan", "inf", "-5", "hot"):
+                m = Machine()
+                begin(m)
+                before = record(m)
+                m.took()
+                what = "HOST_PRINT STATE=%s TEMP=%s, %s" % (
+                    state, temp, begin.__name__)
+                try:
+                    m.host_print(state, TEMP=temp)
+                except Exception:
+                    pass
+                else:
+                    raise SystemExit("FAIL %s is not refused" % (what,))
+                expect(m, [], what)
+                check(record(m) == before and not m.ran,
+                      "%s: %s, not %s, ran %s" % (what, record(m), before,
+                                                  m.ran))
+
+# INDX_DOCK_CALIBRATE between the start of an unannounced print and the
+# next check of the stream: refused at the first look (#299).  An idle
+# host that polls, or a jog of it, keeps nobody from it.
+def test_dock_calibrate_between_checks():
+    class Started(Exception):
+        pass
+    def calibrate(m):
+        def started():
+            raise Started()
+        m.changer._check_usable = started
+        try:
+            m.changer.cmd_INDX_DOCK_CALIBRATE(Gcmd(DOCK="2"))
+        except Started:
+            return True
+        except Exception as e:
+            check("print is running or paused" in str(e), str(e))
+            return False
+        raise SystemExit("FAIL the calibration did nothing")
+    m = Machine()
+    m.poll()
+    m.host_streams(indx_toolchanger.HOST_PRINT_MOVES + 2)
+    check(not calibrate(m), "a calibration in a print that just began")
+    expect(m, [(1, "host", "printing", "none")], "the look of the command")
+    m.poll()
+    expect(m, [], "the check after it")
+    m = Machine()
+    for moves in (0, 2, 0):
+        m.host_streams(moves)
+        check(calibrate(m), "a calibration beside an idle host")
+        m.stops()
+        m.poll()
+    expect(m, [], "an idle host")
 
 def main():
     for name, func in sorted(globals().items()):
