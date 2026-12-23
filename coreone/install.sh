@@ -54,13 +54,16 @@ api() { curl -fsS -m 10 "$@"; }
 # below compares it with the installer of the version that is installed)
 SELF_TEXT="$(cat "${BASH_SOURCE[0]}")"
 
-# Nothing is changed under a print.  (000: no answer, as for some seconds
-# after a restart of Moonraker.  503: Klipper is not running, and so is no
-# print)
+# Nothing is changed under a print, of a file or of a host that streams it
+# (as OctoPrint): print_stats says "standby" for that one, also in its
+# pause, and the tool changer knows of it (#303).  A Klipper without the
+# tool changer answers {} for it, and an older one does not have all of its
+# fields.  (000: no answer, as for some seconds after a restart of
+# Moonraker.  503: Klipper is not running, and so is no print)
 check_no_print() {
   local ANSWER CODE STATE
   for _ in 1 2 3 4 5 6 7 8 9 10; do
-    ANSWER="$(curl -s -m 10 -w '\n%{http_code}' "$MOONRAKER/printer/objects/query?print_stats" || true)"
+    ANSWER="$(curl -s -m 10 -w '\n%{http_code}' "$MOONRAKER/printer/objects/query?print_stats&indx_toolchanger" || true)"
     CODE="${ANSWER##*$'\n'}"
     [ "$CODE" = 000 ] && [ "$UNCHECKED" = 0 ] || break
     sleep 2
@@ -68,12 +71,23 @@ check_no_print() {
   STATE="$(printf '%s' "${ANSWER%$'\n'*}" | python3 -c '
 import json, sys
 try:
-    print(json.load(sys.stdin)["result"]["status"]["print_stats"]["state"])
+    status = json.load(sys.stdin)["result"]["status"]
+    state = (status.get("print_stats") or {}).get("state", "")
+    changer = status.get("indx_toolchanger") or {}
+    if state not in ("printing", "paused"):
+        if changer.get("pause_without_print"):
+            state = "pause"
+        elif (changer.get("print_active")
+              or changer.get("job_state") in ("printing", "paused")):
+            state = "host"
+    print(state)
 except Exception:
     print("")')"
   case "$CODE:$STATE" in
     503:*|200:standby|200:complete|200:cancelled|200:error) ;;
     200:printing|200:paused) stop "a print is running (it is '$STATE')" ;;
+    200:host) stop "a print of a host is running or paused" ;;
+    200:pause) stop "Klipper is paused, without a print. CANCEL_PRINT or CLEAR_PAUSE ends that" ;;
     *) [ "$UNCHECKED" = 1 ] \
          || stop "Moonraker does not say whether a print runs. If none does, use --unchecked" ;;
   esac

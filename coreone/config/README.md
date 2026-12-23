@@ -38,8 +38,8 @@ bash install.sh
   `coreone/host/check-install.sh`, also on its own as `install.sh --check`. Right after the
   installation it says that Klipper can not reach the printer, until the firmware file is
   flashed.
-- It refuses while a print runs, and when something in `~/klipper` or `~/dockside` was changed by
-  hand.
+- It refuses while a print runs or is paused, of a file or of a host that streams it, and when
+  something in `~/klipper` or `~/dockside` was changed by hand.
 
 The parts that not every printer has are switched off in the `printer.cfg`. `SETUP_PRINTER` looks
 for the tool offset sensor and the fan of the filter and switches them on, with questions and

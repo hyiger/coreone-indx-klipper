@@ -111,13 +111,26 @@ class IndxSetup:
             desc=self.cmd_INDX_SETUP_SENSOR_FIRMWARE_help)
     def _pause(self, delay):
         self.reactor.pause(self.reactor.monotonic() + delay)
+    # A print that runs or is paused: of a file, or one that a host
+    # streams line by line, which the tool changer knows of (print_stats
+    # says "standby" for that).  (The line of this command itself, which
+    # may come from the terminal of such a host, is no print; a run of
+    # moves is, also since the last check of the stream, #299.)
+    def _print_or_pause(self):
+        changer = self.printer.lookup_object('indx_toolchanger', None)
+        if changer is not None:
+            return changer.print_or_pause()
+        print_stats = self.printer.lookup_object('print_stats', None)
+        return (print_stats is not None and print_stats.get_status(
+            self.reactor.monotonic())['state'] in ("printing", "paused"))
     def _check_idle(self, gcmd):
         if self.running:
             raise gcmd.error("The setup is looking at the printer")
-        print_stats = self.printer.lookup_object('print_stats', None)
-        if (print_stats is not None and print_stats.get_status(
-                self.reactor.monotonic())['state'] in ("printing", "paused")):
-            raise gcmd.error("Not available while printing")
+        if self._print_or_pause():
+            changer = self.printer.lookup_object('indx_toolchanger', None)
+            hint = changer.pause_hint(False) if changer is not None else ""
+            raise gcmd.error("Not available while a print is running or"
+                             " paused%s" % (hint,))
     def _say(self, gcmd, text):
         self.message = text
         logging.info("%s: %s", self.name, text)
@@ -211,6 +224,22 @@ class IndxSetup:
         self.sensor_firmware_state = (
             "there" if os.path.isfile(self.sensor_firmware) else "missing")
         self.prusa_files = [os.path.basename(n) for n in self._find_bbf()]
+    # Keep the file that is there under a name with the time, as SAVE_CONFIG
+    # does it, and never under one that a file has: the changes of one
+    # second each have a number then (#306)
+    def _backup_config(self):
+        base, ext = os.path.splitext(self.config_file)
+        base += time.strftime("-%Y%m%d_%H%M%S")
+        backup, count = base + ext, 1
+        while 1:
+            try:
+                open(backup, "x").close()
+                break
+            except FileExistsError:
+                count += 1
+                backup = "%s_%d%s" % (base, count, ext)
+        shutil.copy2(self.config_file, backup)
+        return backup
     cmd_INDX_SETUP_PART_help = (
         "Switch a part that not every printer has on or off in printer.cfg")
     def cmd_INDX_SETUP_PART(self, gcmd):
@@ -246,13 +275,9 @@ class IndxSetup:
                 'save_config_pending'):
             raise gcmd.error("A calibration is not saved yet: SAVE_CONFIG"
                              " first (it restarts klippy)")
-        # (as SAVE_CONFIG does it: the file that was there stays)
-        backup = "%s-%s%s" % (os.path.splitext(self.config_file)[0],
-                              time.strftime("%Y%m%d_%H%M%S"),
-                              os.path.splitext(self.config_file)[1])
         temp = self.config_file + ".setup"
         try:
-            shutil.copy2(self.config_file, backup)
+            backup = self._backup_config()
             with open(temp, "w") as f:
                 f.write(changed)
             os.replace(temp, self.config_file)

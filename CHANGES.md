@@ -3291,6 +3291,23 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   and of the same tool, at each step, and of a row; each change refused in a host's print and
   retried at idle, with the whole row checked. — 2026-12-22
 
+- **The self-test, the setup and the installer leave a host's print alone, and the setup keeps
+  every printer.cfg (host-side, NO reflash).** A print that a host streams, and its pause, leave
+  `print_stats` at `standby`, which was all that these looked at. `INDX_SELFTEST` ran the fans in
+  such a print, and `INDX_SETUP_DETECT`, `INDX_SETUP_PART` and `INDX_SETUP_SENSOR_FIRMWARE` ran the
+  fan of the filter, rewrote `printer.cfg` or wrote the firmware file of the sensor (issue #302).
+  All four now ask the tool changer, as the heater self-test does, and are refused in a print or a
+  pause of either kind; a pause with no print is refused as well, and the refusal says how to end
+  it. Without a tool changer, `print_stats` is asked as before. `coreone/install.sh` stopped
+  Klipper in a print of a host (issue #303): both of its checks now ask for the tool changer too,
+  also with `--unchecked`. A Klipper without a tool changer, or with an older one, is updated as
+  before. Two `INDX_SETUP_PART` in one second gave their copies of `printer.cfg` the same name,
+  and the first copy, the original, was lost (issue #306): a name that is taken gets a number, and
+  the command says it. `coreone/docs/INDX.md`, `coreone/docs/INSTALL_SSH.md` and
+  `coreone/config/README.md` say so. Tests: `selftest_test.py` and `setup_parts_test.py` with the
+  real tool changer and a clock that stands still, `coreone/test/install_update_test.sh` with what
+  each Klipper answers and with whole runs of the installer in a host's print. — 2026-12-22
+
 - **Docs: what the cold pull and a delayed print need, and the retraction of a load and an unload
   (documentation and a test; issues #233, #234).** `coreone/macros/README.md`: `cold_pull.cfg`
   needs `filament.cfg` before it (`_MACHINE_BEGIN`, `_MACHINE_END`), `print_delay.cfg` reads

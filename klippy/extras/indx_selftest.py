@@ -353,7 +353,15 @@ class IndxSelftest:
             raise CheckFailed(". ".join(problems))
         return ", ".join(found)
 
-    def _in_print(self):
+    # A print that runs or is paused: of a file, or one that a host
+    # streams line by line, which the tool changer knows of (print_stats
+    # says "standby" for that).  (The line of this command itself, which
+    # may come from the terminal of such a host, is no print; a run of
+    # moves is, also since the last check of the stream, #299.)
+    def _print_or_pause(self):
+        changer = self.printer.lookup_object('indx_toolchanger', None)
+        if changer is not None:
+            return changer.print_or_pause()
         print_stats = self.printer.lookup_object('print_stats', None)
         return (print_stats is not None and print_stats.get_status(
             self.reactor.monotonic())['state'] in ("printing", "paused"))
@@ -362,9 +370,11 @@ class IndxSelftest:
     def cmd_INDX_SELFTEST(self, gcmd):
         if self.running:
             raise gcmd.error("The self-test is running")
-        if self._in_print():
-            raise gcmd.error("Not available while a print runs or is"
-                             " paused")
+        if self._print_or_pause():
+            changer = self.printer.lookup_object('indx_toolchanger', None)
+            hint = changer.pause_hint(False) if changer is not None else ""
+            raise gcmd.error("Not available while a print is running or"
+                             " paused%s" % (hint,))
         names = gcmd.get('CHECKS', None)
         if names is None:
             names = list(CHECKS)

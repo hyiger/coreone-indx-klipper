@@ -10,6 +10,7 @@ TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
 sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
 from extras import indx_selftest as st
+import print_job_test as job
 
 def check(cond, what):
     if not cond:
@@ -467,6 +468,54 @@ def test_command():
           and lines[-1] == "Self-test: 2 of 5 checks failed"
           and status['results']['fans'] == "passed",
           "two failures: %s\n%s" % (status, lines))
+
+# A print of a host, for which print_stats says "standby": the real tool
+# changer knows of it, and of its pause (#302)
+def test_host_print():
+    m, host = Machine(), job.Machine()
+    m.printer.objects['indx_toolchanger'] = changer = host.changer
+    pause_resume = host.objects['pause_resume']
+    def refused(what):
+        check(m.print_stats.status['state'] == "standby", "print_stats")
+        try:
+            m.run(CHECKS="fans")
+        except CommandError as e:
+            check("print is running or paused" in str(e), "%s: %s"
+                  % (what, e))
+            check(all(fan.requests == [] for fan in m.fans.values())
+                  and m.head.modes == [] and m.reactor.now == 0.
+                  and not m.obj.running, "%s: a fan ran" % (what,))
+            return str(e)
+        check(False, "ran with %s" % (what,))
+    # One that its host announced
+    host.host_print('start')
+    refused("a host's print")
+    host.host_print('pause')
+    check(changer.current_job() == (1, "host", "paused"), "the pause")
+    check("CLEAR_PAUSE" not in refused("a host's pause"), "the pause")
+    host.host_print('resume')
+    pause_resume.is_paused = True
+    refused("a pause of klippy in a host's print")
+    pause_resume.is_paused = False
+    host.host_print('end')
+    # ... and one that is seen by its moves, also before the next check
+    # of the stream (#299)
+    host.host_streams()
+    refused("a stream of moves")
+    host.nozzle.target = 0.
+    host.stops()
+    host.poll()
+    # A pause with no print, and how to end it
+    pause_resume.is_paused = True
+    check("CLEAR_PAUSE" in refused("a pause with no print"), "no hint")
+    pause_resume.is_paused = False
+    # A print of a file, as the tool changer sees it
+    for state in ("printing", "paused"):
+        host.objects['print_stats'].state = state
+        refused("a file that is %s" % (state,))
+    host.objects['print_stats'].state = "complete"
+    status, lines = m.run(CHECKS="fans")
+    check(status['results']['fans'] == "passed", "after it: %s" % (lines,))
 
 def main():
     for name, func in sorted(globals().items()):
