@@ -149,6 +149,9 @@ echo "=== safe start of a home unit test"
 "$PYTHON" "$TEST_DIR/home_calibration_test.py"
 "$PYTHON" "$TEST_DIR/touch_rest_test.py"
 
+echo "=== garbage collection unit test"
+"$PYTHON" "$TEST_DIR/gc_pause_test.py"
+
 echo "=== failed home unit test"
 "$PYTHON" "$TEST_DIR/homing_override_test.py"
 
