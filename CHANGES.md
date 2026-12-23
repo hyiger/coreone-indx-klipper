@@ -3469,16 +3469,15 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `test_z_only` in `run_tool_offset_test.py`. — 2026-12-10
 
 ## Host timing
-- **A full garbage collection no longer stops a home or a probe (host-side, NO reflash).** A print
-  on the printer stopped with "Timer too close" in its bed mesh, on a host with nothing else to do.
+- **INDX: `[gc_tune]` is in the configuration of the machine (host-side, NO reflash).** A print on
+  the printer stopped with "Timer too close" in its bed mesh, on a host with nothing else to do.
   klippy runs Python's garbage collection itself when it looks idle, and it also looks idle between
   the steps of a homing or probing move, which are sent only 0.1 s ahead. A full collection looked
   at everything there is: 55 to 86 ms for this configuration on a Raspberry Pi 5, and about 240 ms
-  that time, with the samples that a failed probe had left collecting for 36 minutes. klippy now
-  takes what the configuration has made out of it (`gc.freeze()`) when the printer is ready, and
-  puts it back before a restart, which frees it as before: under 1 ms on the same host. Python
-  before 3.7 does what it did. `gc_pause_test.py`. The probe's samples are a fix of their own.
-  NOT YET RUN ON THE PRINTER. — 2026-12-23
+  that time, with the samples that a failed probe had left collecting for 36 minutes (a fix of
+  their own). `gc_tune.py` has kept such a collection short on this fork's other prints, but
+  `coreone/config/machine-common.cfg` did not load it. A printer with a configuration of its own
+  adds the section itself. `printer_config_test.py`. NOT YET RUN WITH INDX. — 2026-12-23
 
 ## Printing / SD card
 - **One print-job record for files and hosts (host-side, NO reflash).** Each fix for prints of a

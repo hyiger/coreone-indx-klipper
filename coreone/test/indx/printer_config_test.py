@@ -106,6 +106,11 @@ def check_files():
                 check(re.fullmatch(SAVED.get(section, '-'), opt) is None,
                       "%s of [%s] is in %s: SAVE_CONFIG could not save it"
                       % (opt, section, name))
+    # A full garbage collection of all that this configuration makes takes
+    # nearly as long as a homing move has steps for
+    tune = options(read('machine-common.cfg')).get('gc_tune')
+    check(tune is not None and 'enabled' not in tune,
+          "machine-common.cfg keeps the garbage collection short ([gc_tune])")
     data = read('printer.cfg')
     for name in OPTIONAL:
         check("#[include ../../klipper/coreone/config/%s]\n" % (name,)

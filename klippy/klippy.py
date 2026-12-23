@@ -167,15 +167,6 @@ class Printer:
             logging.exception("Unhandled exception during ready callback")
             self.invoke_shutdown("Internal error during ready callback: %s"
                                  % (str(e),))
-            return
-        # What the configuration has made lives until a restart.  A full
-        # garbage collection that looks at all of it holds the host for
-        # nearly as long as a homing or probing move has steps for (0.1s),
-        # and the reactor runs it when it looks idle, also in such a move:
-        # "Timer too close".  From here on it only looks at what is newer.
-        if hasattr(gc, 'freeze'):
-            gc.collect()
-            gc.freeze()
     def run(self):
         systime = time.time()
         monotime = self.reactor.monotonic()
@@ -362,9 +353,6 @@ def main():
         if bglogger is not None:
             bglogger.clear_rollover_info()
             bglogger.set_rollover_info('versions', versions)
-        if hasattr(gc, 'unfreeze'):
-            # (the printer before a restart: see _connect)
-            gc.unfreeze()
         gc.collect()
         main_reactor = reactor.Reactor(gc_checking=True)
         printer = Printer(main_reactor, bglogger, start_args)

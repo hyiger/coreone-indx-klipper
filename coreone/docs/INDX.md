@@ -2655,6 +2655,12 @@ have arc fitting on, and Klipper knows `G2` and `G3` only with that section), a 
 and an `[extruder]` with `max_extrude_cross_section: 50` and `max_extrude_only_distance: 100` —
 a purge is a lot of filament on a short way.
 
+A configuration of your own also wants `[gc_tune]`, which `coreone/config/machine-common.cfg` has.
+Klipper runs Python's garbage collection itself when it looks idle, also between the steps of a
+homing or probing move, and those are sent only 0.1 s ahead. Without the section a full collection
+took 0.055 to 0.09 s on a Raspberry Pi 5, and a print stopped with "Timer too close" in its bed
+mesh when one took 0.24 s. `GC_TUNE_STATUS` says how late the host has been at most.
+
 ### What to keep in mind
 
 - **A file sliced for Prusa's firmware is not a file for this printer**, with or without
