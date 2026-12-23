@@ -3418,6 +3418,10 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   and without its own `M862.1`), a host's print then a file, two files, two prints of a host, the
   hand-off, and `M862.1` before a host's print is seen. — 2026-12-22
 
+- **Docs: tool mapping, spool joins and a runout have run on the printer (no code).** `INDX.md`
+  said that they had not. It now has the runs of 2026-12-15 and 2026-12-23, and that a join leaves
+  the rest of the old filament in the tool. — 2026-12-23
+
 - **INDX: a spool join that fails leaves the tool mapping alone, and a cancel sets the purge
   current back (host-side, NO reflash; issues #196, #203).** `do_join` of `indx_tool_mapping.py`
   switched the mapping on, mapped the g-code tool of the old tool to the new one and copied the

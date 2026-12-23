@@ -30,8 +30,8 @@ All of it runs in simulation. "On the printer" is the first printer, as of 2026-
 | Z homing and bed leveling | Klipper's `[load_cell_probe]` and `[bed_mesh]` with the nozzle as the probe; nothing is probed with an empty head — see [Z homing and bed leveling](#z-homing-and-bed-leveling) | yes |
 | Precise homing | `[corexy_home_refine]`: `COREXY_HOME` homes X and Y against the frame and then finds the place of the head to the microstep, from the phase of the motors — see [Precise homing](#precise-homing) | yes |
 | Tool offset calibration | `[indx_tool_offset]`: `INDX_TOOL_OFFSET_CALIBRATE` / `G427` measure where each nozzle is — Z with the load cell on the bed, X and Y with the tool offset sensor — see [Tool offset calibration](#tool-offset-calibration) | yes, all eight tools (2026-12-18) |
-| Tool mapping, spool join | `[indx_tool_mapping]`: `M863`, `M864` and `INDX_SPOOL_JOIN` — the tools of a g-code file taken from other docks, and a second tool that goes on when the first runs out — see [Tool mapping and spool join](#tool-mapping-and-spool-join) | no |
-| Filament sensors | `[indx_filament_sensors]`: the sensors of the eight tools, read from the extension board while the head is polled; a runout starts the filament change (`M600` of the stock configuration), or joins a spool or pauses the print — see [Filament sensors](#filament-sensors) | read while Klipper runs; a runout has not been tried |
+| Tool mapping, spool join | `[indx_tool_mapping]`: `M863`, `M864` and `INDX_SPOOL_JOIN` — the tools of a g-code file taken from other docks, and a second tool that goes on when the first runs out — see [Tool mapping and spool join](#tool-mapping-and-spool-join) | yes (2026-12-23) |
+| Filament sensors | `[indx_filament_sensors]`: the sensors of the eight tools, read from the extension board while the head is polled; a runout starts the filament change (`M600` of the stock configuration), or joins a spool or pauses the print — see [Filament sensors](#filament-sensors) | yes; a runout with `M600` (2026-12-15) and with a joined spool (2026-12-23) |
 | Printing from PrusaSlicer | `[indx_gcode]`, `G27`, `M109 R`/`C` and a printer profile for Klipper in `coreone/slicer` — see [Printing from PrusaSlicer](#printing-from-prusaslicer) | yes, with up to four tools |
 | Automatic retraction | `[indx_auto_retract]`: the nozzle of a tool that is not printing is kept empty — the filament is pulled back after a purge and a print and before the bed is probed, and pushed forth before the next extrusion — see [Automatic retraction](#automatic-retraction) | yes, in the prints since 2026-12-12 |
 | Nozzle cleaner | `[indx_nozzle_cleaner]`: `G12`, `G750`, `INDX_CLEAN_NOZZLE`, `INDX_CLEAN_TOOLS` — purging into the waste bin, wiping on the brush, and a nozzle that is cleaned before it is measured — see [Nozzle cleaner](#nozzle-cleaner) | yes: the bin, the brush, a purge |
@@ -1819,10 +1819,10 @@ only waits for the temperature.
 
 ## Filament sensors
 
-> On the first printer (since 2026-12-11) the eight sensors are read while Klipper runs, and the
-> sensor of one tool was seen with and without filament. **A runout during a print has not been
-> tried**: that part is simulated only (`run_filament_sensor_test.py`). Reading the sensors
-> during a print needs **the xBuddy flashed** with a firmware built from this revision.
+> On the first printer the eight sensors are read while Klipper runs (since 2026-12-11), and the
+> filament of a tool was cut at the inlet in the middle of a print twice: with `M600`
+> (2026-12-15) and with a joined spool (2026-12-23). Reading the sensors during a print needs
+> **the xBuddy flashed** with a firmware built from this revision.
 
 Each tool has a sensor where its filament goes into the printer (the "side" sensors of Prusa's
 firmware; the head has none). They are wired to the extension board, which reports all eight in
@@ -1949,10 +1949,16 @@ change. (With `pause_on_runout: False` as well, a runout without a join does not
 print goes on without filament.)
 
 The joins are made with `M864 J` - by hand, or in the start g-code - and stay until `M864 R` or
-a restart ([Tool mapping and spool join](#tool-mapping-and-spool-join)). The join and the pause
-of a runout are simulated (`run_filament_sensor_test.py`: a join, a join that fails, a pause);
-`runout_gcode: INDX_SPOOL_JOIN` with `no_join_gcode: M600` has not run yet, neither simulated
-nor on a printer.
+a restart ([Tool mapping and spool join](#tool-mapping-and-spool-join)). The first configuration
+above runs on the first printer: on 2026-12-23 the filament of tool 0 was cut at the inlet in
+layer 9, and 37 s after the sensor had reported it tool 2 was printing the next layer, with
+nobody touching the printer. Simulated only (`run_filament_sensor_test.py`): a join that fails,
+and the pause. A runout of a tool without a joined spool has not run with this configuration.
+
+**What is left of the old filament stays in the tool.** A join parks the tool as it is, and the
+end of its filament is then inside the printer, past the sensor, where there may be nothing to
+hold it by. Unload the tool after the print; if the end does not come out far enough, take the
+tube off at the tool and pull the rest out there.
 
 ### Commands
 
@@ -3729,9 +3735,19 @@ On 2026-12-18 and 19 the same printer ran:
   1.2 to 12 mm/s: see [Z homing and bed leveling](#z-homing-and-bed-leveling).
 - **The search for the parts that not every printer has**: the tool offset sensor was found.
 
-Not run on the printer at all: the hotend temperature model and its runaway check, tool mapping
-and spool join, a filament runout, the telemetry collector, and an extension board on this
-fork's firmware with a head or a tool offset sensor on it. One print stopped when the USB link to the xBuddy dropped (a cable of 3 m); with
+And on 2026-12-15 and 23:
+
+- **A filament runout**, with the filament cut at the inlet in the middle of a print: with `M600`
+  (paused, unloaded and at its question 28 s after the sensor was empty, then loaded by hand and
+  resumed), and with a joined spool.
+- **Tool mapping**: a print with two tools, with the first tool of the file taken from dock 2.
+- **A spool join** in the middle of a layer, by command and by a runout: 34 s each from the
+  start of the join to the end of the purge. See
+  [A spool join on a runout](#a-spool-join-on-a-runout).
+
+Not run on the printer at all: the hotend temperature model and its runaway check, the telemetry
+collector, and an extension board on this fork's firmware with a head or a tool offset sensor on
+it. One print stopped when the USB link to the xBuddy dropped (a cable of 3 m); with
 another cable the same print ran to its end.
 
 What is in neither list stands as it is below.
@@ -3845,23 +3861,21 @@ What is open:
   origin.
 
 Of the tool mapping and the spool join, the tables are Prusa's (and checked against Prusa's
-code); the join itself has only moved a simulated machine:
+code), and a mapped print and two joins with PLA went well on the first printer. Open:
 
-- **That a print goes on well after a join**: where the nozzle comes back to, what the purge
-  leaves on it, and how the seam looks. The return is a straight move over the print at the
-  height of the lift.
-- What starts a join: the [filament sensors](#filament-sensors) do, in the simulation.
+- **How the seam of a join looks up close**: it was only seen on the camera in the chamber, which
+  shows no flaw. The return is a straight move over the print at the height of the lift.
+- **A join that fails** on a printer, and a join with other materials than PLA.
 
-Of the filament sensors, the reading has run on the first printer and the runout has not:
+Of the filament sensors:
 
 - **The register.** The board of the first printer reports the eight sensors where Prusa's
-  sources of 2026 have them. The sensor of one tool was seen with and without filament, the
-  other seven with filament only.
+  sources of 2026 have them.
 - **The request between the requests to the head** (`indx_head_aux_request`) on a real bus:
   it is on the first printer since 2026-12-11, and prints run with it. What the exchange does
   to the load cell samples was not measured.
-- **A runout in a real print**: where the head is when the print pauses, and what the `PAUSE`
-  of the printer configuration does there.
+- **A runout that only pauses** (`PAUSE`, no `runout_gcode`): where the head is then, and what
+  the `PAUSE` of the printer configuration does there.
 
 Of printing from PrusaSlicer, the first printer has printed PLA with up to four tools at
 50 mm/s and 500 mm/s² (see [Printing from PrusaSlicer](#printing-from-prusaslicer)). The
