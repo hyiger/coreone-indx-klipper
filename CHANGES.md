@@ -3335,6 +3335,17 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `wastebin_macros_test.py`: the old buttons at each prompt of a later run, with the same tool and
   another one, the current ones and the typed commands; offers in and after a print. — 2026-12-22
 
+- **The Abort of a filament load docks the tool (macros, NO reflash).** An aborted load left the
+  tool in the head, inside the waste bin, until somebody parked it (seen on the first printer on
+  2026-12-23): after the idle timeout the head stood in the bin with its motors off.
+  `_LOAD_FILAMENT_ABORT` now turns the nozzle off, wipes it if it is hot, leaves the bin and puts
+  the tool into its dock, by the same moves as a load that is done. `DOCK=0` leaves the bin and
+  keeps the tool in the head. Nothing is moved in a print, with another tool in the head, when X and
+  Y are not homed any more, or when a step ended with an error and the nozzle is not in the bin; the
+  message says how to dock the tool then. `coreone/docs/INDX.md` says so. Test:
+  `maintenance_buttons_test.py` `test_load_abort_parks`; the simulator suites `macro_autoload`,
+  `macro_filament` and `macro_screen` expect the tool in its dock. — 2026-12-23
+
 - **Load buttons of an earlier load do nothing, and a refused change keeps its step (macros, NO
   reflash).** A Continue or Abort of a `LOAD_FILAMENT` prompt that a second screen still showed
   acted on a later load, also of another tool: it fed and heated that tool without its own

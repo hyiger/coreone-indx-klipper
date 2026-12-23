@@ -62,6 +62,7 @@ def make(tool=0, vent=True, **state):
         loaded=["PLA"] * 8)
     st['configfile'].settings['extruder'] = {'min_extrude_temp': 170,
                                              'max_temp': 290}
+    st['extruder'] = runner.Status(temperature=25., target=0.)
     st['toolhead'] = runner.Status(homed_axes="xyz",
                                    axis_maximum=runner.Status(z=220.))
     st['gcode_move'] = runner.Status(
@@ -150,6 +151,78 @@ def test_load_abort():
         printer.run("_LOAD_FILAMENT_ABORT")
         check("SET_INDX_TOOL_TEMPERATURE TOOL=1 TARGET=0" in printer.ran,
               "Abort without a print: %s" % (printer.ran,))
+
+# An abort takes the nozzle out of the waste bin and into its dock, as a
+# load that is done does: what is sent, in this order, and what is said.
+# (Dockside goes by "Load aborted. Tool <n>".)
+def test_load_abort_parks():
+    def abort(printer, tool=1):
+        printer.ran = []
+        printer.run("_LOAD_FILAMENT_ABORT")
+        lf = printer.status["gcode_macro LOAD_FILAMENT"]
+        said = [line for line in printer.ran if "Load aborted" in line]
+        check(not (lf.waiting or lf.check or lf.active) and len(said) == 1
+              and '"Load aborted. Tool %d ' % (tool,) in said[0]
+              and "CLEAR_FILAMENT TOOL=%d" % (tool,) in said[0],
+              "Abort: %s" % (printer.ran,))
+        return said[0]
+    def order(printer, *commands):
+        ran = [line for line in printer.ran if line in commands]
+        check(ran == list(commands), "Abort: %s, expected %s"
+              % (printer.ran, commands))
+    MOVES = ("G12 S1", "G12 S91", "G1 Y2 F6000", "P0 S1 L0 D0", "G28 X Y")
+    def no_moves(printer, what):
+        check(not [line for line in printer.ran if line in MOVES],
+              "%s, and it moved: %s" % (what, printer.ran))
+    off = "SET_INDX_TOOL_TEMPERATURE TOOL=1 TARGET=0"
+    # At the question for the filament: the nozzle is cold
+    printer = make()
+    load(printer)
+    check("goes back into its dock" in abort(printer), "what it said")
+    order(printer, off, "G12 S91", "G1 Y2 F6000", "P0 S1 L0 D0")
+    check("G12 S1" not in printer.ran, "a cold nozzle was wiped")
+    # At the question whether it came out: hot, and wiped on its way
+    printer = make()
+    load(printer)
+    printer.run("_LOAD_FILAMENT_RUN")
+    check(printer.status["gcode_macro LOAD_FILAMENT"].check, "no question")
+    printer.status['extruder'].update(temperature=215., target=230.)
+    abort(printer)
+    order(printer, off, "G12 S1", "G12 S91", "G1 Y2 F6000", "P0 S1 L0 D0")
+    # DOCK=0: out of the bin, and the tool stays in the head
+    printer = make()
+    printer.run("LOAD_FILAMENT TOOL=1 DOCK=0")
+    check("stays in the head" in abort(printer), "DOCK=0")
+    order(printer, off, "G12 S91")
+    check("P0 S1 L0 D0" not in printer.ran, "DOCK=0 was docked")
+    # The idle timeout turned X and Y off: nobody knows where the head is
+    printer = make()
+    load(printer)
+    printer.status['toolhead']['homed_axes'] = ""
+    check("G28 X Y, then P0" in abort(printer), "X and Y are not homed")
+    no_moves(printer, "X and Y are not homed")
+    # A step ended with an error, and the nozzle is not in the bin
+    printer = make()
+    load(printer)
+    printer.status["gcode_macro LOAD_FILAMENT"]['waiting'] = False
+    printer.status['indx_nozzle_cleaner']['in_cleaner'] = False
+    check("not in the waste bin" in abort(printer), "not in the bin")
+    no_moves(printer, "the nozzle is not in the bin")
+    # Another tool is in the head by now, or none
+    for tool in (3, None):
+        printer = make()
+        load(printer)
+        printer.status['indx_toolchanger']['tool'] = tool
+        check("not in the head any more" in abort(printer), "tool %s" % tool)
+        no_moves(printer, "tool %s is in the head" % (tool,))
+    # A row of loads ends with it
+    printer = make()
+    printer.run("LOAD_ALL TOOLS=1,2")
+    abort(printer)
+    check(not printer.status["gcode_macro _FILAMENT_QUEUE"].loads
+          and "INDX_PICK_TOOL TOOL=2 S=1" not in printer.ran,
+          "the row went on: %s" % (printer.ran,))
+    order(printer, off, "G12 S91", "G1 Y2 F6000", "P0 S1 L0 D0")
 
 # A printer whose tools can be unloaded too
 def unload_printer():

@@ -213,8 +213,9 @@ class Tests(run_filament_sensor_test.Tests):
               > out.rfind("action:prompt_end")
               and api.query("gcode_macro LOAD_FILAMENT")['waiting'],
               "the prompt of a load that was typed: %s" % (out[-900:],))
-        api.gcode_ok("_LOAD_FILAMENT_ABORT", 60.)
-        api.gcode_ok("P0", 120.)
+        # (the abort leaves the waste bin and docks the tool)
+        api.gcode_ok("_LOAD_FILAMENT_ABORT", 120.)
+        check(self.changer()['tool'] == -1, "an aborted load is not docked")
         self.check_clean()
     def test_wastebin(self):
         api = self.session.api
@@ -721,8 +722,9 @@ class Tests(run_filament_sensor_test.Tests):
         api.gcode_ok("_LOAD_FILAMENT_RUN", 500.)
         check(api.query("gcode_macro LOAD_FILAMENT")['check'],
               "a load with the sensor turned off does not go on")
-        api.gcode_ok("_LOAD_FILAMENT_ABORT", 60.)
-        api.gcode_ok("P0", 120.)
+        # (hot: wiped, out of the waste bin and docked)
+        api.gcode_ok("_LOAD_FILAMENT_ABORT", 120.)
+        check(self.changer()['tool'] == -1, "an aborted load is not docked")
         api.gcode_ok("SET_FILAMENT_SENSOR SENSOR=tool1 ENABLE=1")
         self.check_clean()
     def get_tests(self):
