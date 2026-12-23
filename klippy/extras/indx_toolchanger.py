@@ -50,6 +50,27 @@ HOST_PRINT_MOVES = 20
 PAUSE_HINT = " (a pause with no print: CANCEL_PRINT or CLEAR_PAUSE ends it)"
 HOST_PRINT_STATES = ('start', 'pause', 'resume', 'end')
 
+# The macros (coreone/macros) that wait for an answer while somebody may
+# have a hand at a tool or at the head: the variables that say so (one
+# that is true, that names a step or that has loads left), and what waits
+# and how to end it, for a refusal.  See get_hands_on().
+HANDS_ON_MACROS = (
+    ("LOAD_FILAMENT", ("waiting", "check"),
+     "a filament load waits for an answer. Answer its prompt, or"
+     " _LOAD_FILAMENT_ABORT ends it"),
+    ("CHANGE_FILAMENT", ("waiting",),
+     "a filament change waits for an answer. Answer its prompt, or"
+     " _CHANGE_FILAMENT_ABORT ends it"),
+    ("_FILAMENT_QUEUE", ("waiting", "loads"),
+     "the load of several tools waits for an answer. Answer its prompt, or"
+     " _CHANGE_ALL_ABORT ends it"),
+    ("COLD_PULL", ("step",),
+     "a cold pull waits for an answer. Answer its prompt, or"
+     " _COLD_PULL_ABORT ends it"),
+    ("CALIBRATE_PRINTER", ("step",),
+     "the calibration waits for an answer. CALIBRATE_PRINTER shows its"
+     " question again, _CAL_STOP ends it"))
+
 # The print job: one record of the print that runs or is paused, for the
 # sections and macros that have to know which print it is.  A print of
 # a file (print_stats knows of it) or of a host that streams it line by
@@ -830,6 +851,26 @@ class IndxToolchanger:
             and getattr(gcode_io, 'is_dispatching', False)):
             return None
         return "running"
+    # Whether somebody may have a hand at a tool or at the head: None, or
+    # what waits for them, and how to end it.  No print is to start then
+    # by itself or by mistake: the virtual SD card and PRINT_AFTER ask
+    # here (#297).  (A macro that the configuration does not have waits
+    # for nothing.)
+    def get_hands_on(self):
+        eventtime = self.reactor.monotonic()
+        for name, variables, waits in HANDS_ON_MACROS:
+            macro = self.printer.lookup_object("gcode_macro " + name, None)
+            if macro is None:
+                continue
+            status = macro.get_status(eventtime)
+            for variable in variables:
+                value = status.get(variable)
+                if value and str(value).lower() != "none":
+                    return waits
+        if self.calibrating is not None:
+            return ("dock %d is being calibrated by hand. INDX_DOCK_ACCEPT"
+                    " or INDX_DOCK_ABORT ends that" % (self.calibrating,))
+        return None
     # A host that streams a print may say when it starts, is paused,
     # resumed and ends (its own scripts, as OctoPrint's GCODE scripts):
     # then the print is known from its first line on, also through a
@@ -1832,6 +1873,9 @@ class IndxToolchanger:
                           for d in self.docks],
                 'offsets': [list(o) for o in self.offsets],
                 'calibrating': self.calibrating,
+                # What waits for somebody who may have a hand at the
+                # tools, and how to end it (a text), or None
+                'hands_on': self.get_hands_on(),
                 'stats': dict(self.counts),
                 'last_change': dict(self.last_change),
                 'lock_pending': bool(self.finish_lock),

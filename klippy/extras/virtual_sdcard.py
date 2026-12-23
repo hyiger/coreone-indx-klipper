@@ -208,13 +208,32 @@ class VirtualSD:
                 "Cannot start an SD print while a print streamed by a host is"
                 " running. Wait for it to end, or cancel it in the host"
                 " first.")
+    def _check_can_start(self, gcmd, handoff=False):
+        # Whether a print may start now: asked by every command that
+        # starts one, before anything is reset or moved.  (M24 of a print
+        # that M25 paused starts none: it goes on.)
+        self._check_host_job(gcmd, handoff)
+        # The place that RESUME goes back to is that of another print, or
+        # of none, and somebody may handle the filament (#296)
+        pause_resume = self.printer.lookup_object('pause_resume', None)
+        if pause_resume is not None and pause_resume.is_pause_held():
+            raise gcmd.error(
+                "Cannot start an SD print while Klipper is paused."
+                " CANCEL_PRINT or CLEAR_PAUSE ends the pause.")
+        # Somebody may have a hand at the tools (#297)
+        changer = self.printer.lookup_object('indx_toolchanger', None)
+        waits = changer.get_hands_on() if changer is not None else None
+        if waits is not None:
+            raise gcmd.error("Cannot start an SD print: %s." % (waits,))
     def cmd_SDCARD_PRINT_FILE(self, gcmd):
-        self._check_can_load(gcmd)
-        self._check_host_job(gcmd)
-        self._reset_file()
         filename = gcmd.get("FILENAME")
-        if filename[0] == '/':
+        if filename.startswith('/'):
             filename = filename[1:]
+        if not filename.strip():
+            raise gcmd.error("SDCARD_PRINT_FILE: FILENAME is empty")
+        self._check_can_load(gcmd)
+        self._check_can_start(gcmd)
+        self._reset_file()
         self._load_file(gcmd, filename, check_subdirs=True)
         self.do_resume()
     def cmd_M20(self, gcmd):
@@ -260,14 +279,19 @@ class VirtualSD:
     def cmd_M24(self, gcmd):
         # Start/resume SD print
         pause_resume = self.printer.lookup_object('pause_resume', None)
-        if pause_resume is not None and pause_resume.is_sd_paused():
+        if (pause_resume is not None and pause_resume.is_sd_paused()
+            and not pause_resume.is_sd_print_gone()):
             # (the head is somewhere else, and may be in somebody's hands;
-            # also after a PAUSE, as of M600, in a print that M25 paused)
+            # also after a PAUSE, as of M600, in a print that M25 paused.
+            # A pause whose print is gone is one that no print starts in.)
             raise gcmd.error(
                 "The print was paused with PAUSE: RESUME goes on with it, from"
                 " where it was")
         if self.current_file is not None and self.work_timer is None:
-            self._check_host_job(gcmd, handoff=True)
+            if self.print_stats.state == 'paused':
+                self._check_host_job(gcmd, handoff=True)
+            else:
+                self._check_can_start(gcmd, handoff=True)
         self.do_resume()
     def cmd_M25(self, gcmd):
         # Pause SD print

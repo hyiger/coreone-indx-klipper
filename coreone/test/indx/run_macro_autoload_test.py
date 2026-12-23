@@ -640,6 +640,17 @@ class Tests(run_filament_sensor_test.Tests):
         self.set_filament(0, True)
         self.wait_sensors(["has_filament"] * 8)
         api.gcode_ok("CANCEL_PRINT" if False else "SDCARD_RESET_FILE", 30.)
+        # (RESUME has no print to go on with: refused before Mainsail's
+        # macro does anything, also with that file selected again, #296.
+        # The moves that were queued when the print was paused run first.)
+        api.gcode_ok("M400", 30.)
+        place = self.settled(machine.position)
+        api.gcode_ok("M23 %s" % (PRINT_FILE,))
+        self.gcode_error("RESUME", "The print of this pause is gone")
+        self.check_head_at(place, "RESUME without its print", 0.05)
+        check(self.print_state() == "standby", "RESUME without its print"
+              " started the file that is selected: '%s'"
+              % (self.print_state(),))
         api.gcode_ok("CLEAR_PAUSE")
         api.gcode_ok("SET_FILAMENT TYPE=PLA TOOL=0")
         z = api.query("toolhead")['position'][2]

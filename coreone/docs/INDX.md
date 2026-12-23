@@ -764,6 +764,26 @@ wait to run, an `M24` after a move of the host has run (even one sent right befo
 an `M24` while the host's print is paused (`HOST_PRINT STATE=pause` without a `resume` since) are
 refused.
 
+A print from the virtual SD card (`SDCARD_PRINT_FILE`, or `M24` of a file selected with `M23`, also
+the one that a host hands over) does not start in two more cases, and the selected file, the pause
+and the procedure that waits stay as they were:
+
+- **Klipper holds a pause**, of a print of a host that is over, of an SD print that was unloaded
+  with `SDCARD_RESET_FILE`, or of a `PAUSE` typed at idle: "Cannot start an SD print while Klipper
+  is paused. CANCEL_PRINT or CLEAR_PAUSE ends the pause." This needs no INDX.
+- **Somebody may have a hand at the tools**: a filament load or change, the load of several tools,
+  a cold pull or the guided calibration waits for an answer, or a dock is being calibrated by hand.
+  The message says which one and how to end it, as in "Cannot start an SD print: a cold pull waits
+  for an answer. Answer its prompt, or _COLD_PULL_ABORT ends it." `printer.indx_toolchanger.hands_on`
+  has that text (`None` when nothing waits), and a delayed print (`PRINT_AFTER`) goes by it too.
+
+A paused SD print goes on as before: with `RESUME` after `PAUSE`, with `M24` after `M25`. `RESUME`
+goes on with the print that was paused and with no other. If that print was unloaded since
+(`SDCARD_RESET_FILE`), `RESUME` is refused, also when another file, or the same one again, is
+selected: "The print of this pause is gone. CANCEL_PRINT or CLEAR_PAUSE ends the pause." The head
+stays where it is, the selected file does not start, and Mainsail's `RESUME` does not heat the nozzle
+or feed filament first.
+
 A pause of Klipper with no print (`pause_resume` paused, no file printing or paused, and no print
 of a host seen) is **a pause with no print**: `PAUSE` typed at idle, or the pause that is left when
 a host's print that Klipper had paused (`M600`) is cancelled in the host. It holds the place that
@@ -952,6 +972,9 @@ tool again), `targets`, `docks`, `offsets`, `calibrating`, and for a record of h
 - `pause_without_print` — `print_active` is only a pause with no print (see above);
   `pause_hint` is then what a refusal adds: " (a pause with no print: CANCEL_PRINT or
   CLEAR_PAUSE ends it)", and empty otherwise.
+- `hands_on` — somebody may have a hand at the tools: what waits for an answer (a load, a change, a
+  cold pull, the calibration, a dock calibrated by hand) and how to end it, as a text for a
+  refusal; `None` when nothing waits. No print from the virtual SD card starts then (see above).
 - `host_print` — a print of a host runs or is paused.
 - `host_paused` — that print is paused, as its host said with `HOST_PRINT STATE=pause`.
 - `host_prints` — how many prints of such a host there were since Klipper started, each counted
@@ -1011,10 +1034,10 @@ The measurement lets the dock position the head, as Prusa's wizard does:
 2. Push the head into the dock by hand until it stops. Until `INDX_DOCK_ACCEPT` or
    `INDX_DOCK_ABORT`, nothing else homes the head: a `G28`, the commands that home without it
    (`COREXY_HOME`, `COREXY_HOME_CALIBRATE`, `COREXY_HOME_MEASURE`, and those of `[precise_home]`
-   and `[mscnt_home]`), the screen's commands and a delayed print (`PRINT_AFTER`) are refused, and
-   so is a print started by hand, at its first home. Klipper's low-level commands check nothing:
-   don't use `FORCE_MOVE`, `STEPPER_BUZZ`, `SET_STEPPER_ENABLE` or `SET_KINEMATIC_POSITION` with a
-   hand on the head.
+   and `[mscnt_home]`), the screen's commands, a print from the virtual SD card and a delayed
+   print (`PRINT_AFTER`) are refused, and a print that a host streams stops at its first home.
+   Klipper's low-level commands check nothing: don't use `FORCE_MOVE`, `STEPPER_BUZZ`,
+   `SET_STEPPER_ENABLE` or `SET_KINEMATIC_POSITION` with a hand on the head.
 3. `INDX_DOCK_ACCEPT` backs off by `calibration_backoff`, pushes `calibration_push` into the dock
    at `calibration_current` and expects the motors to stall there (the Y end stop of the
    configuration, i.e. sensorless homing). It then retreats, finds out where the head is and

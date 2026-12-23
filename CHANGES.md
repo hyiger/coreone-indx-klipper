@@ -3491,6 +3491,30 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `test_host_print_sd_start`, `test_host_print_m24`, `test_host_hands_print_to_sd`,
   `test_host_hands_print_on_pty`, `test_no_changer_sd_start`. — 2026-12-22
 
+- **No SD print into a held pause or into somebody's hands, and none without a name (host-side, NO
+  reflash).** `SDCARD_PRINT_FILE`, and `M24` of a file selected with `M23`, looked at the last file
+  and at a host's print only. They started while Klipper still held a pause (a host's print that was
+  over, an SD print unloaded with `SDCARD_RESET_FILE`, `PAUSE` at idle), and the new print moved
+  the head away from the place that `RESUME` goes back to (#296). They also started while a filament
+  load or change, a cold pull, the calibration or a dock calibrated by hand waited, which only
+  `PRINT_AFTER` looked at (#297). One check in `virtual_sdcard.py` (`_check_can_start`) now comes
+  before anything is reset or moved: the host's print, a held pause (`is_pause_held()` of
+  `pause_resume.py`), and `get_hands_on()` of `indx_toolchanger.py`, which has the one list of the
+  macros that wait and says how to end each. `PRINT_AFTER` reads the same as
+  `printer.indx_toolchanger.hands_on`, and names what waits. `RESUME` was another way into the same
+  fault: after `PAUSE`, `SDCARD_RESET_FILE` and `M23` it moved the head back to the place of the
+  print that was gone and started the file selected since. `pause_resume.py` now keeps which file it
+  paused, and refuses `RESUME` once that one was unloaded: before anything moves, and before a
+  client's macro in place of `RESUME` (Mainsail's) heats the nozzle or feeds filament. `RESUME` of a
+  print that is still there, `M24` after `M25`, a host's print and its resume, OctoPrint's Print
+  from SD, and printers without INDX or these macros start and go on as before.
+  And `SDCARD_PRINT_FILE` with an empty `FILENAME` shut Klipper down, and with a missing one cleared
+  the selected file (#304): both are plain errors now, and the selection stays.
+  `sd_error_cancel_test.py`: `test_pause_sd_start`, `test_resume_of_a_print_that_is_gone`,
+  `test_resume_macro`, `test_hands_on_sd_start`, `test_no_filename`; `print_after_host_test.py`:
+  `test_hands_on`. The simulator suites of the calibration and of the
+  cancel, which started a file in the middle of a procedure, expect the refusal. — 2026-12-22
+
 - **Paused-job SD guard** — loading a new print file over a **paused** job is now refused on both
   klippy load paths (`SDCARD_PRINT_FILE` and `M23`) through a shared `_check_can_load`, which
   allowlists `standby | complete | cancelled` (fails *closed* on an unknown or future state). Upstream

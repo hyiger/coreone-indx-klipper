@@ -4,7 +4,8 @@
 # delayed print does not start while the host prints, also when that
 # began after the last check of indx_toolchanger, and asks for a clear
 # plate after it, also when it was over before the time came.  Commands
-# that are sent to the API leave the delayed print alone.
+# that are sent to the API leave the delayed print alone.  Nor does it
+# start while somebody may have a hand at the tools (#297).
 #
 # The macros are the real ones, run by the stand-in for klippy of
 # calibration_buttons_test, and what they read of indx_toolchanger is
@@ -56,6 +57,13 @@ class Toolhead:
     def get_status(self, eventtime):
         return {'homed_axes': self.homed_axes}
 
+# A macro of the configuration: its variables
+class Macro:
+    def __init__(self, variables):
+        self.variables = variables
+    def get_status(self, eventtime):
+        return self.variables
+
 class Machine:
     def __init__(self):
         self.reactor = Reactor()
@@ -103,6 +111,8 @@ class Machine:
         c.gcode = Gcode()
         self.refresh()
     def lookup_object(self, name, default=None):
+        if name.startswith("gcode_macro ") and name in self.printer.status:
+            return Macro(self.printer.status[name])
         return self.objects.get(name, default)
     def send_event(self, event, *params):
         self.events.append((event,) + params)
@@ -522,6 +532,52 @@ def test_bare_pause():
     check(st['print_active'] and not st['pause_without_print']
           and m.changer.print_or_pause(bare_pause=False),
           "the pause of a host's print: %s" % (st,))
+
+# Somebody may have a hand at the tools (#297): the delayed print is
+# dropped, and the console says what waits and how to end it.  With
+# macros that wait for nothing it starts, as without them.
+def test_hands_on():
+    idle = {"LOAD_FILAMENT": {'waiting': False, 'check': False},
+            "CHANGE_FILAMENT": {'waiting': False},
+            "_FILAMENT_QUEUE": {'waiting': False, 'loads': []},
+            "COLD_PULL": {'step': "none"},
+            "CALIBRATE_PRINTER": {'step': "none"}}
+    def machine():
+        m = Machine()
+        for name, variables in idle.items():
+            m.printer.status.setdefault("gcode_macro " + name,
+                                        Status()).update(variables)
+        m.schedule()
+        return m
+    for name, variable, value, want in (
+            ("LOAD_FILAMENT", 'waiting', True, "_LOAD_FILAMENT_ABORT"),
+            ("LOAD_FILAMENT", 'check', True, "_LOAD_FILAMENT_ABORT"),
+            ("CHANGE_FILAMENT", 'waiting', True, "_CHANGE_FILAMENT_ABORT"),
+            ("_FILAMENT_QUEUE", 'waiting', True, "_CHANGE_ALL_ABORT"),
+            ("_FILAMENT_QUEUE", 'loads', ["TOOL=1 FILAMENT=PLA"],
+             "_CHANGE_ALL_ABORT"),
+            ("COLD_PULL", 'step', "filament", "_COLD_PULL_ABORT"),
+            ("CALIBRATE_PRINTER", 'step', "docks", "_CAL_STOP"),
+            (None, None, None, "INDX_DOCK_ABORT")):
+        m = machine()
+        if name is None:
+            m.changer.calibrating = 2
+        else:
+            m.printer.status["gcode_macro " + name][variable] = value
+        out = m.fire()
+        said = "\n".join(out)
+        check(STARTED not in out and "was not started" in said
+              and ("dock 2 is being calibrated by hand" if name is None
+                   else "waits for an answer") in said
+              and want in said and not m.printer.status[PA].file,
+              "%s %s=%s: %s" % (name, variable, value, out))
+    for step in ("none", ""):
+        m = machine()
+        m.printer.status["gcode_macro COLD_PULL"]['step'] = step
+        out = m.fire()
+        check(m.changer.get_status(m.reactor.now)['hands_on'] is None
+              and STARTED in out, "nothing waits, step '%s': %s"
+              % (step, out))
 
 class Gcmd:
     def __init__(self, **params):
