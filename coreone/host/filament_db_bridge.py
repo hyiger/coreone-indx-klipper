@@ -73,6 +73,8 @@ HISTORY_LIMIT = 1000
 # Answers of Filament DB to a record that say "not now": it waits
 RECORD_LATER = (408, 409, 425, 429, 502, 503, 504)
 FILAMENT_DIAMETER = 1.75  # mm, if Klipper does not say
+# A print whose database is not known goes to none (#301)
+NO_DB = "it is not known which Filament DB was connected when it started"
 
 
 # --- the inventory, out of Filament DB's list ------------------------------
@@ -779,14 +781,19 @@ class Bridge:
         # waited for, and what is kept, told, worked out and sent comes after
         # it, as steps, so it does not hold up the reading of the next one)
         after = []
-        async with self.lifecycle:
-            try:
+        try:
+            # (a print belongs to the database that is connected when it
+            # starts: its spools are of that one.  So before the lock and
+            # Klipper are waited for: another one may be connected meanwhile,
+            # #301)
+            db = self._db_id() if action == "added" else None
+            async with self.lifecycle:
                 if action == "added":
-                    after = await self._print_started(job)
+                    after = await self._print_started(job, db)
                 elif action == "finished":
                     after = await self._print_finished(job)
-            except Exception:
-                logging.exception("the record of used filament, at %s", action)
+        except Exception:
+            logging.exception("the record of used filament, at %s", action)
         for step in after or []:
             try:
                 await step()
@@ -813,7 +820,7 @@ class Bridge:
     # a record that is being sent: the tools go on feeding meanwhile.  Both
     # run under self.lifecycle and wait for nothing but Klipper; they give the
     # steps that come after the lock)
-    async def _print_started(self, job):
+    async def _print_started(self, job, db):
         if not self.rec["on"]:
             return []
         turn = self.record_turn
@@ -828,10 +835,8 @@ class Bridge:
             self._last(job, "nothing", "this Klipper does not count the "
                        "filament per tool (printer.indx_toolchanger.extruded)")
             return [self._keep_record]
-        # (a print belongs to the database that is connected when it starts:
-        # its spools are of that one)
         self.rec["started"] = dict(k, job=job["job_id"], file=job.get("filename"),
-                                   started=_num(job.get("start_time")), db=self._db_id())
+                                   started=_num(job.get("start_time")), db=db)
         logging.info("print %s started: counting its filament", job["job_id"])
         return [self._keep_record]
 
@@ -841,6 +846,12 @@ class Bridge:
             return [self._keep_record]
         if start is None or start.get("job") != job["job_id"]:
             self._last(job, "nothing", "the bridge did not see this print start")
+            return self._told(self.rec["last"])
+        if not start.get("db"):
+            # (no connection string then: not on the spools of a database
+            # that was connected later, #301)
+            self._last(job, "nothing", NO_DB)
+            logging.info("print %s is not recorded: %s", job["job_id"], NO_DB)
             return self._told(self.rec["last"])
         try:
             end = await self._klipper()
@@ -858,7 +869,7 @@ class Bridge:
         if self.state != "off":
             await self.read()
         async with self.recording:
-            if not self.fresh or (start.get("db") or self._db_id()) != self._db_id():
+            if not self.fresh or not self._same_connection(start):
                 # (Filament DB does not answer, or what is kept is of before, or
                 # the database connected is not the one of the print's start:
                 # its spools and their filaments are worked out when that one
@@ -867,7 +878,7 @@ class Bridge:
                        "started": start.get("started"), "usage": [], "skipped": [],
                        "counted": {"start": start, "end": end}, "attempts": 0,
                        "status": job.get("status"), "queued": time.time(),
-                       "db": start.get("db") or self._db_id()}
+                       "db": start["db"]}
                 self.rec["pending"] = [p for p in self.rec["pending"]
                                        if p.get("job") != rec["job"]] + [rec]
                 self._last(job, "waiting", "waits for Filament DB")
@@ -884,7 +895,7 @@ class Bridge:
                 rec = {"job": job["job_id"], "file": start.get("file"),
                        "started": start.get("started"), "usage": usage,
                        "skipped": skipped, "attempts": 0, "status": job.get("status"),
-                       "queued": time.time(), "db": start.get("db") or self._db_id()}
+                       "queued": time.time(), "db": start["db"]}
                 self.rec["pending"] = [p for p in self.rec["pending"]
                                        if p.get("job") != rec["job"]] + [rec]
                 self._last(job, "waiting", "waits for Filament DB", usage=usage,
@@ -958,14 +969,24 @@ class Bridge:
                     # (the record or Filament DB switched off while it waited
                     # for the lock: a 500 of a stopping service would drop it)
                     break
+                if self._conn_stamp() != self.conn_stamp:
+                    # (filament-db.sh connect: the inventory here is still of
+                    # the database before, which may not have its spools, #301)
+                    break
                 if rec.get("job") in self.rec["done"]:
                     self._drop(rec)
                     continue
-                other = rec.get("db") and rec["db"] != self._db_id()
-                if time.time() - (rec.get("queued") or 0) > RECORD_WAIT:
+                known = rec.get("db")
+                other = known != self._db_id()
+                if (not known or
+                        time.time() - (rec.get("queued") or 0) > RECORD_WAIT):
                     self._drop(rec)
-                    why = ("its Filament DB was not connected for a week" if other
-                           else "Filament DB did not answer for a week")
+                    if not known:
+                        why = NO_DB
+                    elif other:
+                        why = "its Filament DB was not connected for a week"
+                    else:
+                        why = "Filament DB did not answer for a week"
                     if rec.get("attempts"):
                         # (a try of it went out, and its answer may have been
                         # lost: Filament DB may have it, #264)
@@ -1023,6 +1044,8 @@ class Bridge:
                         break
                     if not self.rec["on"]:
                         break   # (the record was switched off meanwhile: it waits)
+                    if not there and not self._same_connection(rec):
+                        break   # (maybe the history of another database, #301)
                 if there is None:
                     # (it may have gone, and sending it again could take its
                     # grams off twice)
@@ -1139,7 +1162,7 @@ class Bridge:
         inventory through, and of the record's database."""
         if self._conn_stamp() != self.conn_stamp:
             return False
-        return not rec.get("db") or rec["db"] == self._db_id()
+        return rec["db"] == self._db_id()
 
     def _db_id(self):
         """Which database the connection string is: an HMAC of it under a key

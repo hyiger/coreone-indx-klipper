@@ -3203,6 +3203,20 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   its reason and its hint but says "takes over anyway" only when the join goes ahead.
   `tool_mapping_test.py`: a mismatch and stale offsets together in `test_join_stale_offsets`.
   — 2026-12-22
+- **Filament DB: a print stays with the database that was connected when it started (host-side,
+  NO reflash; issue #301).** `coreone/host/filament_db_bridge.py` looked up the connected
+  database only after it had read Klipper at a print's start. Another connection string set
+  during that reading made the print one of the new database, and its grams came off that one's
+  spools. The database is now taken as the notification of the start comes, before anything is
+  waited for; the record waits for that database, as after a change later in the print. A print
+  that starts with no connection string is not recorded, and says so; it went to whichever
+  database was connected by its end. Three smaller cases, all after a `filament-db.sh connect`
+  that the bridge had not seen yet: a waiting print was worked out with the inventory of the
+  database before (and dropped when its spool was not in it), so was one that ended just then,
+  and a print history that did not tell ended a print as unsure although it was another
+  database's. All three wait now. `filament_db_bridge_test.py`: the connection changed during
+  the start reading, during the end reading, while a record waits and while its print history
+  is read, and no connection at the start. — 2026-12-22
 - **INDX: a spool join also holds the new tool against offsets of another nozzle (host-side,
   NO reflash; ⚠ SIMULATED ONLY; issue #263).** The check of #231 held the tool that takes over
   against the diameter, high flow and hardened nozzle that the file asked for, but not against

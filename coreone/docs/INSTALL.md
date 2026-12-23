@@ -203,7 +203,7 @@ and then to correct it. If Filament DB does not answer at the end of a print, or
 now", the record waits and goes when it answers, on the spools it has then. While the record of
 prints is switched off, nothing that waits is sent; switched on again within a week, it goes. A record goes only to the Filament DB that was connected
 when its print started: connected to another one, it waits, and goes when you connect the first one again within the
-week.
+week. A print that starts while there is no connection string is not recorded.
 
 Who may switch it: whatever Moonraker lets control the printer, which by default is every
 device in your home network, may also switch Filament DB on and off, give it a connection string
