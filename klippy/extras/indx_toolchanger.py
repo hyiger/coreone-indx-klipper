@@ -847,9 +847,10 @@ class IndxToolchanger:
             self._update_job()
             return
         else:
-            # (a print that was not seen yet: the host says that it runs)
+            # (a print that was not seen yet: the host says that it runs,
+            # not that it begins now)
             if self.from_host is None:
-                self._start_host_print(True)
+                self._start_host_print(False)
             host = self.from_host
             host.marked = True
             if state == 'resume':

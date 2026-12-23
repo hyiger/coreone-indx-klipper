@@ -10,7 +10,9 @@ import ast, os, sys
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
 sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
+sys.path.insert(0, TEST_DIR)
 from extras import indx_nozzles, indx_tool_mapping, indx_tool_offset
+import print_job_test
 
 def check(cond, what):
     if not cond:
@@ -96,6 +98,9 @@ class FakeChanger:
         self.saved = {}
     def _map_tool(self, gcode_tool):
         return self.mapping.map_tool(gcode_tool)
+    # (no print: JobMachine has the real print job)
+    def current_job(self, fresh=True):
+        return 0, None, "none"
     def set_tool_offset(self, tool, offset, save=True):
         self.offsets[tool] = tuple(offset)
         if save:
@@ -593,10 +598,205 @@ def test_host_prints():
     printer.send_event("virtual_sdcard:reset_file")
     check(not nozzles.required, "a file reset: %s" % (nozzles.required,))
 
+# The nozzles with the real print job of the tool changer
+# (print_job_test.py), prints of files and of a host: tool 0 hardened,
+# tool 1 not
+class JobMachine(print_job_test.Machine):
+    def __init__(self):
+        self.fake = FakePrinter()
+        print_job_test.Machine.__init__(self)
+        self.changer.tool_mapping = None
+        self.fake.objects['indx_toolchanger'] = self.changer
+        self.nozzles = indx_nozzles.IndxNozzles(FakeConfig(self.fake))
+        run(self.fake, "SET_NOZZLE", TOOL=0, HARDENED=1, KEEP_OFFSET=1)
+    def send_event(self, event, *params):
+        self.fake.send_event(event, *params)
+    # What a print asks of tool 0: a hardened nozzle
+    def asks(self):
+        run(self.fake, "M862.1", T=0, P=0.4, A=1)
+    # A file is loaded (M23), begins and is over
+    def loads(self):
+        self.objects['print_stats'].state = "standby"
+        self.send_event("virtual_sdcard:reset_file")
+    def file_starts(self):
+        self.objects['print_stats'].start()
+        self.objects['idle_timeout'].state = "Printing"
+    def file_ends(self):
+        self.objects['print_stats'].state = "complete"
+    # The print of a host that did not say so is seen by its moves...
+    def seen(self):
+        self.host_streams()
+        self.poll()
+        check(self.look()[1:] == ("host", "printing"),
+              "the host's print is not seen: %s" % (self.look(),))
+    # ... and is over: the heaters off, the printer idle
+    def host_stops(self):
+        self.nozzle.target = 0.
+        self.stops()
+    # Whether tool 1 may take over from tool 0
+    def expect(self, joins, what):
+        check(self.nozzles.check_join(0, 0, 1) == joins,
+              "%s: a join to tool 1 is %s (%s)" % (
+                  what, "declined" if joins else "not declined",
+                  self.nozzles.required))
+
+# What a file asked is not asked of the print that a host streams after
+# it (#308), whether the host says that it begins or not, and whether the
+# end of the file was seen before it or not
+def test_file_then_host():
+    for polled in (True, False):
+        for marked in (False, True):
+            for asks in (False, True):
+                what = "after a file (%s, %s, %s)" % (
+                    "polled" if polled else "at once",
+                    "announced" if marked else "seen by its moves",
+                    "M862.1" if asks else "no M862.1")
+                m = JobMachine()
+                m.loads()
+                m.file_starts()
+                m.asks()
+                m.poll()
+                m.expect(False, "the file")
+                m.file_ends()
+                if polled:
+                    m.poll()
+                if marked:
+                    m.host_print('start')
+                # (its start g-code, before its first moves)
+                if asks:
+                    m.asks()
+                m.seen()
+                m.expect(not asks, "a host's print " + what)
+                m.poll()
+                m.expect(not asks, "the same print " + what)
+
+# What a host asked is not asked of the file after it
+def test_host_then_file():
+    for marked in (False, True):
+        m = JobMachine()
+        if marked:
+            m.host_print('start')
+        m.asks()
+        m.seen()
+        m.expect(False, "a host's print")
+        if marked:
+            m.host_print('end')
+        m.host_stops()
+        m.poll()
+        m.loads()
+        m.file_starts()
+        m.poll()
+        m.expect(True, "a file after a host's print")
+
+# Two files, the second one at once
+def test_file_then_file():
+    for asks in (False, True):
+        m = JobMachine()
+        m.loads()
+        m.file_starts()
+        m.asks()
+        m.file_ends()
+        m.loads()
+        m.file_starts()
+        if asks:
+            m.asks()
+        m.poll()
+        m.expect(not asks, "the second file")
+        m.file_ends()
+        m.poll()
+        m.expect(True, "after the second file")
+
+# Two prints of a host.  The start g-code of the second one comes before
+# the first one was seen to be over.
+def test_host_then_host():
+    for marked in (False, True):
+        for asks in (False, True):
+            m = JobMachine()
+            if marked:
+                m.host_print('start')
+            m.asks()
+            m.seen()
+            if marked:
+                m.host_print('end')
+            m.host_stops()
+            if marked:
+                m.host_print('start')
+            if asks:
+                m.asks()
+            m.poll()
+            m.nozzle.target = 215.
+            m.seen()
+            check(m.look()[0] == 2, "not two prints: %s" % (m.look(),))
+            m.expect(not asks, "the host's second print")
+
+# A host that hands its print to the SD card (HOST_PRINT STATE=start, M23,
+# M24): what it asked before is asked of the file.  It is that file's
+# then: also when the host says that its print is over while the file
+# prints, and not of a second file of the same print of the host.
+def test_handoff():
+    # (what is left of a file before it is not)
+    m = JobMachine()
+    m.loads()
+    m.file_starts()
+    m.asks()
+    m.file_ends()
+    m.host_print('start')
+    m.loads()
+    m.file_starts()
+    m.poll()
+    m.expect(True, "the hand-off after another file")
+    for host_ends in (False, True):
+        m = JobMachine()
+        m.host_print('start')
+        m.asks()
+        m.loads()
+        m.expect(False, "the file is loaded")
+        m.file_starts()
+        m.poll()
+        check(m.look() == (2, "file", "printing"), "no hand-off: %s"
+              % (m.look(),))
+        m.expect(False, "the file that a host handed over")
+        if host_ends:
+            m.host_print('end')
+            m.poll()
+            m.expect(False, "the file after the end of the host's print")
+        m.file_ends()
+        m.loads()
+        m.file_starts()
+        m.poll()
+        m.expect(True, "the next file")
+
+# M862.1 of the start g-code of a print that its host did not announce,
+# before anything of it is seen: kept when the print is seen, by its moves
+# or by the host's first word on it, which is a pause
+def test_before_host_seen():
+    m = JobMachine()
+    m.poll()
+    m.asks()
+    for i in range(3):
+        m.poll()
+    m.host_streams(5)
+    m.poll()
+    check(m.look()[2] == "none", "seen too early: %s" % (m.look(),))
+    m.expect(False, "before the print is seen")
+    m.seen()
+    m.expect(False, "once it is seen")
+    m = JobMachine()
+    m.asks()
+    m.host_streams(5)
+    m.host_print('pause')
+    check(m.look() == (1, "host", "paused"), "no pause: %s" % (m.look(),))
+    m.expect(False, "a print that its host pauses first")
+    m.host_print('end')
+    m.expect(True, "after its end")
+
 if __name__ == "__main__":
     for test in (test_defaults, test_set_nozzle, test_stale,
                  test_sensor_moved, test_file_check, test_reference,
-                 test_stale_tools, test_not_a_number, test_host_prints):
+                 test_stale_tools, test_not_a_number, test_host_prints,
+                 test_file_then_host, test_host_then_file,
+                 test_file_then_file, test_host_then_host, test_handoff,
+                 test_before_host_seen):
         test()
         print("ok   %s" % (test.__name__,))
     print("PASSED")

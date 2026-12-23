@@ -77,19 +77,22 @@ class IndxNozzles:
         # The axes that were set by hand since the nozzle was changed
         self.vouched = [set() for i in range(count)]
         self.told = [False] * count
-        # What the file that prints asks of the nozzle of each of its
-        # tools (M862.1 T<n>, by the tool of the file): (diameter or
-        # None, high flow, abrasive).  A spool join holds the tool that
-        # takes over against it.
+        # What the print asks of the nozzle of each of its tools (M862.1
+        # T<n>, by the tool of the file): (diameter or None, high flow,
+        # abrasive).  A spool join holds the tool that takes over
+        # against it.  It is that of one print, of a file or of a host:
+        # the next one starts with nothing (#265, #308).  Only a file
+        # that a host hands its print to (HOST_PRINT, M23, M24) keeps
+        # what the host asked before.
         self.required = {}
         self.host_printing = False
         self.save_variables = None
         printer.register_event_handler("klippy:connect",
                                        self._handle_connect)
-        # (a file that is loaded for a print asks anew, and so does a
-        # print that a host streams: #265)
         printer.register_event_handler("virtual_sdcard:reset_file",
                                        self._handle_reset_file)
+        printer.register_event_handler("indx_toolchanger:job",
+                                       self._handle_job)
         printer.register_event_handler("indx_toolchanger:host_print",
                                        self._handle_host_print)
         printer.register_event_handler("indx_tool_offset:calibrated",
@@ -139,17 +142,28 @@ class IndxNozzles:
             self.changed_z[tool] = bool(changed_z)
             self.measured[tool] = measured
             self.told[tool] = True
-    # (not while a host prints: its own M862.1 lines are kept)
+    # A file is loaded, or unloaded (not while a host prints: its own
+    # M862.1 lines are kept, also for a file that it hands its print to)
     def _handle_reset_file(self):
         if not self.host_printing:
+            self.required.clear()
+    # The print of a file is over.  (The job of a host is also over when
+    # a file takes it over: see _handle_host_print for its print.)
+    def _handle_job(self, number, source, state, prev_state):
+        if source == "file" and state == "none":
             self.required.clear()
     # A print of a host begins or ends.  One that its host announced
     # (HOST_PRINT) begins before its first line; one that is only seen
     # by its moves is seen after the M862.1 lines of its start g-code,
-    # which are kept.
+    # which are kept.  One that ends while the file prints that it was
+    # handed to leaves that file's.
     def _handle_host_print(self, state, marked=False):
         self.host_printing = state == "start"
-        if state == "end" or marked:
+        if self.host_printing:
+            over = marked
+        else:
+            over = self.changer.current_job(fresh=False)[1] != "file"
+        if over:
             self.required.clear()
     def _persist(self, tool):
         if self.save_variables is None:
@@ -332,6 +346,9 @@ class IndxNozzles:
         # tool later; without T it is the one in the head, not known)
         gcode_tool = gcmd.get_int('T', None, minval=0)
         if gcode_tool is not None:
+            # (the end of the print before may not have been seen yet: it
+            # would take this along)
+            self.changer.current_job()
             self.required[gcode_tool] = required
         needs = self._needs(nozzle, required)
         if needs and self.check != 'off':

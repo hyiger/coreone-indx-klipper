@@ -1728,9 +1728,9 @@ only waits for the temperature.
 - The spool join moves Z only if Z is homed, and returns in X and Y before it goes down.
 - A joined tool needs the nozzle that the file was sliced for: with `[indx_nozzles]` and
   `check: error`, a 0.25 mm nozzle does not take over from a 0.4 mm one, and the runout is left
-  to `no_join_gcode` or a pause. Without `M862.1` in the file (or after a new file was loaded
-  and before its own `M862.1`), nothing is known of what the file needs and any joined tool
-  takes over.
+  to `no_join_gcode` or a pause. Without `M862.1` in the print (or before it: what an earlier
+  print asked does not count), nothing is known of what it needs and any joined tool takes
+  over.
 
 ## Filament sensors
 
@@ -3045,12 +3045,14 @@ nozzles for plain ones.
   (of the file: through the [tool mapping](#tool-mapping-and-spool-join)), as Prusa's start
   g-code sends it for every tool of a print: the diameter it was sliced for, an abrasive
   filament (`A1`: the nozzle has to be hardened), a high flow nozzle (`F1`). A file for a
-  plain nozzle is fine on a high flow one. `M862.1 Q` reports the nozzle. What a file asks
-  with `T` is remembered for that g-code tool until the next file is loaded, or until a print
-  of a host ends; a host that says `HOST_PRINT STATE=start` drops it as its print begins, and a
-  file that is loaded while a host prints leaves that print's own (see "A print of a host"): a
+  plain nozzle is fine on a high flow one. `M862.1 Q` reports the nozzle. What a print asks
+  with `T` is remembered for that g-code tool until that print is over: a
   [spool join](#tool-mapping-and-spool-join) holds the tool that takes over against it, with
-  the same `check`.
+  the same `check`. The next print, of a file or of a host, starts with nothing remembered, and
+  so does a file that is loaded and a host that says `HOST_PRINT STATE=start`. Two things are
+  kept (see "A print of a host"): what a host asks in its start g-code before Klipper sees its
+  print by the moves, and what a host asks after `HOST_PRINT STATE=start` and before the `M24`
+  that hands its print to the SD card, which is then asked of that file.
 - `INDX_TOOL_OFFSET_CALIBRATE STALE=1 [TOOLS=<n>,...]` — measure the tools that are not
   measured, against a tool that is (see [Tool offset calibration](#tool-offset-calibration)).
 - `printer.indx_nozzles` has `nozzles` (`diameter`, `high_flow`, `hardened` by tool), `told`,
