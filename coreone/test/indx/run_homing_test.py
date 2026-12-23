@@ -346,6 +346,12 @@ class Tests(run_toolchanger_test.Tests):
         api.gcode_ok("INDX_DOCK_CALIBRATE DOCK=%d" % (dock,), 180.)
         wait_for(lambda: not machine.motors_enabled(), 1.,
                  "the motors to be turned off")
+        # (the head is in somebody's hand: nothing homes, #295)
+        for command in ("COREXY_HOME", "COREXY_HOME_CALIBRATE",
+                        "COREXY_HOME_MEASURE"):
+            self.gcode_error(command, "calibrated by hand")
+        check(not machine.motors_enabled(),
+              "a home that was refused turned the motors on")
         seat = machine.nearest_in_step(*machine.dock_seat(dock))
         x, y = machine.docks[dock]
         dx, dy = machine.dock_seat(dock)

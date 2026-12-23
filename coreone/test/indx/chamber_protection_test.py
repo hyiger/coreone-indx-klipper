@@ -589,6 +589,8 @@ class FakeStateGcmd(FakeGcmd):
         self.state = state
     def get(self, name, default=None):
         return self.state
+    def get_float(self, name, default=None, minval=None):
+        return default
 
 # Two prints of a host, one right after the other, in one critical spell
 # (#272): the second is told to stop as well, and each of them once

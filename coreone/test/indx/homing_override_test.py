@@ -6,6 +6,9 @@
 # SET_GCODE_OFFSET have called the places of it.  And so is the move of
 # SCREEN_HOME (screen.cfg) to the middle of the bed after it.
 #
+# Nothing homes while a dock is calibrated by hand: not that script, and
+# not the commands that home without it.
+#
 # The script is the one of coreone/config/machine.cfg, with the commands
 # that it sends made up here.
 #
@@ -16,8 +19,9 @@ TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
 sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
 import configfile, gcode
-from extras import force_move, gcode_macro, gcode_move, homing
-from extras import homing_override
+from extras import corexy_home_refine, force_move, gcode_macro, gcode_move
+from extras import homing, homing_override, indx_toolchanger, mscnt_home
+from extras import precise_home
 
 def check(cond, what):
     if not cond:
@@ -316,6 +320,191 @@ def test_calibrating():
           "the home of INDX_DOCK_ACCEPT: '%s' homed, ran %s" % (got, ran))
     print("ok   no home while a dock is calibrated by hand")
 
+# The commands that home without G28 look for themselves (#295): those of
+# [corexy_home_refine], and of [precise_home] and [mscnt_home].  With the
+# tool changer as it is, and what they turn on and move noted.
+class WentOn(Exception):
+    pass
+
+class DirectHomes:
+    def __init__(self, homed=""):
+        self.did = did = []
+        self.printer = printer = Printer()
+        printer.lookup_objects = lambda module: []
+        class NotedToolhead(Toolhead):
+            max_accel = 5000.
+            def manual_move(self, pos, speed):
+                did.append("move")
+            def get_max_velocity(self):
+                return 300., 5000.
+            def set_max_velocities(self, *args):
+                did.append("acceleration")
+            def dwell(self, delay):
+                pass
+            wait_moves = flush_step_generation = lambda self: None
+        self.toolhead = toolhead = NotedToolhead()
+        toolhead.homed.update(homed)
+        class StepperEnable:
+            def set_motors_enable(self, names, enable):
+                did.append("motors " + ("on" if enable else "off"))
+        class Homing:
+            def cmd_G28(self, gcmd):
+                did.append("home")
+        class Move:
+            def reset_last_position(self):
+                pass
+        class Config:
+            def set(self, *args):
+                pass
+        class Stepper:
+            def __init__(self, name):
+                self.get_name = lambda: name
+            def get_mcu_position(self):
+                return 0
+            def get_step_dist(self):
+                return .01
+        class Rail:
+            def get_range(self):
+                return -34.5, 206.5
+        steppers = [Stepper('stepper_x'), Stepper('stepper_y')]
+        toolhead.rails = [Rail(), Rail()]
+        toolhead.get_steppers = lambda: steppers
+        toolhead.calc_position = lambda travel: [0., 0., 0.]
+        gc = self.gcode = gcode.GCodeDispatch(printer)
+        printer.objects.update({
+            'gcode': gc, 'toolhead': toolhead, 'homing': Homing(),
+            'stepper_enable': StepperEnable(), 'gcode_move': Move(),
+            'configfile': Config()})
+        # (the G28 of INDX_DOCK_ACCEPT, whose script has COREXY_HOME, and
+        # the one that the older modules home with)
+        def run_script(script):
+            if script == "G28 X Y":
+                self.home("COREXY_HOME")
+            elif script.startswith("G28.1"):
+                did.append("home")
+                raise WentOn()
+        gc.run_script_from_command = run_script
+        tc = self.changer = object.__new__(indx_toolchanger.IndxToolchanger)
+        tc.printer, tc.toolhead, tc.gcode = printer, toolhead, gc
+        tc.name, tc.calibrating, tc.busy = "indx_toolchanger", None, False
+        tc.xy_steppers = steppers
+        tc.nominal_docks, tc.docks = [(37. * i, -29.) for i in range(8)], {}
+        tc.home_clearance_docks, tc.dock_tolerance = (7,), 1.
+        tc.calibration_speed, tc.calibration_current = 50., .35
+        tc.calibration_backoff, tc.calibration_push = 2., 12.
+        tc.calibration_retreat, tc.calibration_y_correction = 30., 1.
+        tc._get_currents = lambda names: {}
+        tc._set_currents = lambda currents, current=None: None
+        tc._stall_move = lambda pos, speed: True
+        printer.objects['indx_toolchanger'] = tc
+        refine = object.__new__(corexy_home_refine.CoreXYHomeRefine)
+        refine.printer, refine.toolhead, refine.gcode = printer, toolhead, gc
+        refine.name, refine.steppers = "corexy_home_refine", steppers
+        refine.accel, refine.speed, refine.settle_time = 1000., 100., 0.
+        refine.safe_start = refine.safe_start_feel = 0
+        refine.home_y_first, refine.home_first_again = False, True
+        refine.home_pos, refine.home_dir = [-1., 206.5], [-1, 1]
+        refine.origin_offset, refine.retract_dist = 5., 0.
+        refine.origin, refine.plus_axis, refine.homes = None, 1, 0
+        refine.calibration_homes = refine.retries = 5
+        refine._check_stops = lambda: None
+        def measures(func):
+            did.append("move")
+            raise WentOn()
+        refine._run_measurements = measures
+        printer.objects['corexy_home_refine'] = self.refine = refine
+        precise = object.__new__(precise_home.PreciseHome)
+        precise.printer, precise.toolhead, precise.gcode = (
+            printer, toolhead, gc)
+        precise.axis, precise.name = "X", "stepper_x"
+        precise.retract, precise.tol = 15., .8
+        precise.home_accel, precise.home_current = 1000., 0.
+        mscnt = object.__new__(mscnt_home.MscntHome)
+        mscnt.printer, mscnt.toolhead, mscnt.gcode = printer, toolhead, gc
+        # (what these do next is made of the G28.1 as well)
+        def goes_on(gcmd):
+            did.append("home")
+            raise WentOn()
+        mscnt._refuse_if_phasestep_engaged = goes_on
+        self.commands = {
+            "COREXY_HOME": refine.cmd_COREXY_HOME,
+            "COREXY_HOME_CALIBRATE": refine.cmd_COREXY_HOME_CALIBRATE,
+            "COREXY_HOME_MEASURE": refine.cmd_COREXY_HOME_MEASURE,
+            "PRECISE_HOME": precise.cmd_PRECISE_HOME,
+            "MSCNT_HOME": mscnt.cmd_MSCNT_HOME,
+            "MSCNT_HOME_CALIBRATE": mscnt.cmd_CALIBRATE,
+            "MSCNT_SNAP_CALIBRATE": mscnt.cmd_SNAP_CALIBRATE,
+            "CALIBRATE_HOMING_SGT": mscnt.cmd_CALIBRATE_SGT}
+    # What a command turns on and moves, and its error
+    def home(self, name, **params):
+        try:
+            self.commands[name](self.gcode.create_gcode_command(
+                name, name, params))
+        except WentOn:
+            pass
+        except gcode.CommandError as e:
+            return str(e)
+        return None
+
+def test_calibrating_direct():
+    # (all the commands that [corexy_home_refine] has)
+    refine = corexy_home_refine.CoreXYHomeRefine
+    names = [n[4:] for n in dir(refine) if n.startswith("cmd_")
+             and not n.endswith("_help")]
+    check(not [n for n in names if n not in DirectHomes().commands],
+          "the commands of corexy_home_refine: %s" % (names,))
+    # (with X and Y called homed too: a home that there is gets precise)
+    direct = [(n, {}, "") for n in sorted(DirectHomes().commands)]
+    direct += [("COREXY_HOME", {'REFINE': "0"}, ""),
+               ("COREXY_HOME", {'COARSE': "0"}, "xy"),
+               ("COREXY_HOME", {'COARSE': "0", 'SEARCH': "1"}, "xy"),
+               ("COREXY_HOME_MEASURE", {'HOME': "0"}, "xy")]
+    for name, params, homed in direct:
+        what = " ".join([name] + ["%s=%s" % p for p in params.items()])
+        for end in ("abort", "accept"):
+            m = DirectHomes(homed)
+            m.changer.calibrating = 2
+            if 'COARSE' in params:
+                m.refine.origin = [30., -2.]
+            error = m.home(name, **params)
+            check(error is not None and "dock 2 is being calibrated by hand"
+                  in error and not m.did, "%s while a dock is calibrated by"
+                  " hand: '%s', did %s" % (what, error, m.did))
+            check(m.changer.calibrating == 2, "%s ended the calibration"
+                  % (what,))
+            if end == "abort":
+                m.changer.cmd_INDX_DOCK_ABORT(
+                    m.gcode.create_gcode_command("ABORT", "ABORT", {}))
+            else:
+                # The home of INDX_DOCK_ACCEPT itself is let through
+                m.refine.origin = None
+                m.changer.cmd_INDX_DOCK_ACCEPT(
+                    m.gcode.create_gcode_command("ACCEPT", "ACCEPT", {}))
+                check(m.refine.homes == 1 and "home" in m.did
+                      and 2 in m.changer.docks,
+                      "INDX_DOCK_ACCEPT did %s" % (m.did,))
+                if 'COARSE' in params:
+                    m.refine.origin = [30., -2.]
+            check(m.changer.calibrating is None and not m.changer.busy,
+                  "after the %s" % (end,))
+            m.toolhead.homed.update(homed)
+            del m.did[:]
+            error = m.home(name, **params)
+            check(error is None and [d for d in m.did
+                                     if d in ("home", "move")],
+                  "%s after the %s: '%s', did %s" % (what, end, error,
+                                                     m.did))
+    # Without a tool changer they are as they were
+    m = DirectHomes()
+    del m.printer.objects['indx_toolchanger']
+    for name in m.commands:
+        del m.did[:]
+        error = m.home(name)
+        check(error is None and "home" in m.did,
+              "%s without a tool changer: '%s', did %s"
+              % (name, error, m.did))
+    print("ok   ... nor by the commands that home without G28")
+
 def main():
     for params, homed, fails, want in (
             # As it goes
@@ -341,6 +530,7 @@ def main():
     test_names()
     test_screen_home()
     test_calibrating()
+    test_calibrating_direct()
     test_probe_home()
     print("PASSED")
 

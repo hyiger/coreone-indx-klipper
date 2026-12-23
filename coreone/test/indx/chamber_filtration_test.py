@@ -703,6 +703,8 @@ class FakeStateGcmd:
         self.state = state
     def get(self, name, default=None):
         return self.state
+    def get_float(self, name, default=None, minval=None):
+        return default
 
 # Two prints that follow each other with no check between them, of the
 # same source (#276): M148 and M141 of the first are not the second's

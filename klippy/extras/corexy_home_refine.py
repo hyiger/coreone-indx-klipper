@@ -925,8 +925,15 @@ class CoreXYHomeRefine:
             self._home_coarse()
             self._with_retries(gcmd, self._measure_home)
 
+    # Each command checks this first: they turn the motors on and move
+    # without the G28 of the configuration, which checks it too (#295)
+    def _check_not_by_hand(self):
+        changer = self.printer.lookup_object('indx_toolchanger', None)
+        if changer is not None:
+            changer.check_not_by_hand()
     cmd_COREXY_HOME_help = "Home X and Y, to the microstep"
     def cmd_COREXY_HOME(self, gcmd):
+        self._check_not_by_hand()
         self._at_home_accel(self._home, gcmd)
     def _home(self, gcmd):
         refine = gcmd.get_int('REFINE', 1, minval=0, maxval=1)
@@ -969,6 +976,7 @@ class CoreXYHomeRefine:
                 " If this goes on, calibrate again (COREXY_HOME_CALIBRATE).")
     cmd_COREXY_HOME_CALIBRATE_help = "Calibrate precise homing"
     def cmd_COREXY_HOME_CALIBRATE(self, gcmd):
+        self._check_not_by_hand()
         self._at_home_accel(self._calibrate, gcmd)
     def _calibrate(self, gcmd):
         homes = gcmd.get_int('HOMES', self.calibration_homes, minval=1)
@@ -1037,6 +1045,7 @@ class CoreXYHomeRefine:
         gcmd.respond_info(msg)
     cmd_COREXY_HOME_MEASURE_help = "Measure the distances to the stops"
     def cmd_COREXY_HOME_MEASURE(self, gcmd):
+        self._check_not_by_hand()
         self._at_home_accel(self._measure, gcmd)
     def _measure(self, gcmd):
         samples = gcmd.get_int('SAMPLES', 5, minval=1, maxval=100)
