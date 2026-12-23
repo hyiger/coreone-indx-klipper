@@ -1,0 +1,307 @@
+#!/usr/bin/env python3
+# A home of Z, and a probe, with a load cell that is not at rest: it
+# triggers before the bed has made a step, which is no contact, and the
+# probe is made again after a rest (probing_move of
+# klippy/extras/load_cell_probe.py).  The home, the homing move and its
+# "prior to movement" are those of klippy/extras/homing.py.
+#
+# This file may be distributed under the terms of the GNU GPLv3 license.
+import os, sys
+
+TEST_DIR = os.path.dirname(os.path.abspath(__file__))
+REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
+sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
+from extras import homing, load_cell_probe, probe
+
+STEP = 0.0025
+START_Z = 270.
+Z_MIN = -5.
+REST = 4.
+# (how long a wait may take to notice that it is over)
+NOTICE = 0.5
+
+EARLY = "Probe triggered prior to movement"
+RAW_RANGE = "Trigger analog error: RAW_RANGE"
+
+def check(cond, what):
+    if not cond:
+        raise SystemExit("FAIL %s" % (what,))
+
+class CommandError(Exception):
+    pass
+
+class Value:
+    def __init__(self, **args):
+        self.__dict__.update(args)
+
+class Gcmd:
+    def __init__(self, machine):
+        self.machine = machine
+    def respond_info(self, msg, log=True):
+        self.machine.messages.append(msg)
+
+class Config:
+    error = Exception
+    def __init__(self, printer, options):
+        self.printer, self.options = printer, options
+    def get_printer(self):
+        return self.printer
+    def get_name(self):
+        return "load_cell_probe"
+    def getint(self, name, default, minval=None):
+        return self.options.get(name, default)
+    getfloat = getint
+
+class Collector:
+    collecting = True
+    def stop_collecting(self):
+        self.collecting = False
+
+# The printer, its reactor, tool head, kinematics, Z motor and trigger.
+# 'tries' has what each approach comes to: the steps that Z had made at
+# the trigger and those it had made when it stopped, or an error and the
+# steps before it, or None (nothing met).  'at': what happens at a time.
+class Machine:
+    command_error = CommandError
+    def __init__(self, tries, at=None):
+        self.tries, self.at = list(tries), at or {}
+        self.now = 100.
+        self.shutdown = False
+        self.soft_cancel = Value(aborting=False)
+        self.pos = [10., 10., START_Z, 0.]
+        self.mcu_pos, self.trigger_pos, self.result = 5000, None, None
+        self.tares, self.approaches = [], []
+        self.collectors, self.messages = [], []
+    # Printer
+    def lookup_object(self, name, default=None):
+        return {'toolhead': self, 'gcode': self, 'probe': self.probe,
+                'homing': self.homing, 'soft_cancel': self.soft_cancel}[name]
+    def is_shutdown(self):
+        return self.shutdown
+    def get_start_args(self):
+        return {}
+    def send_event(self, event, *args):
+        pass
+    # Reactor
+    def get_reactor(self):
+        return self
+    def monotonic(self):
+        return self.now
+    def pause(self, waketime):
+        self.now = max(self.now, waketime)
+        for time in [t for t in self.at if t <= self.now]:
+            self.at.pop(time)(self)
+        return self.now
+    # G-code
+    def create_gcode_command(self, command, commandline, params):
+        return Gcmd(self)
+    # Tool head
+    def get_position(self):
+        return list(self.pos)
+    def set_position(self, pos, homing_axes=""):
+        self.pos = list(pos)
+    def move(self, pos, speed):
+        self.mcu_pos += int(round((pos[2] - self.pos[2]) / STEP))
+        self.pos = list(pos)
+    def flush_step_generation(self):
+        pass
+    def get_last_move_time(self):
+        return self.now
+    def dwell(self, delay):
+        self.now += delay
+    def drip_move(self, pos, speed, completion):
+        check(pos[2] == Z_MIN, "a probe down to %s" % (pos,))
+        check(self.tries, "one more approach than expected")
+        self.approaches.append((self.now, self.mcu_pos))
+        self.result = self.tries.pop(0) or (0, 1000)
+        self.trigger_pos = self.mcu_pos
+        if not isinstance(self.result[0], str):
+            self.trigger_pos -= self.result[0]
+        self.mcu_pos -= self.result[1]
+        self.pos = list(pos)
+        self.now += 0.1
+    # Kinematics
+    def get_kinematics(self):
+        return self
+    def get_steppers(self):
+        return [self]
+    def calc_position(self, kin_spos):
+        return [None, None, kin_spos['stepper_z']]
+    # Z motor
+    def get_name(self):
+        return "stepper_z"
+    def get_step_dist(self):
+        return STEP
+    def get_commanded_position(self):
+        return self.pos[2]
+    def calc_position_from_coord(self, coord):
+        return coord[2]
+    def get_mcu_position(self, cmd_pos=None):
+        if cmd_pos is None:
+            return self.mcu_pos
+        return self.mcu_pos + int(round((cmd_pos - self.pos[2]) / STEP))
+    def mcu_to_commanded_position(self, mcu_pos):
+        return self.pos[2] + (mcu_pos - self.mcu_pos) * STEP
+    def get_past_mcu_position(self, print_time):
+        return self.trigger_pos
+    # Trigger
+    def get_mcu(self):
+        return self
+    def get_dispatch(self):
+        return self
+    def add_stepper(self, stepper):
+        pass
+    def home_start(self, print_time, sample_time, sample_count, rest_time,
+                   triggered=True):
+        return None
+    def home_wait(self, home_end_time):
+        if isinstance(self.result[0], str):
+            raise CommandError(self.result[0])
+        return 0. if self.result == (0, 1000) else self.now
+    # Load cell
+    def is_calibrated(self):
+        return True
+    def get_sensor(self):
+        return None
+    def get_probe_params(self, gcmd):
+        return {'probe_speed': 8.}
+    def get_offsets(self):
+        return 0., 0., 0.
+
+class ProbingMove(load_cell_probe.LoadCellProbingMove):
+    def _pause_and_tare(self, gcmd, from_tare=False):
+        self._printer.now += 0.1
+        self._printer.tares.append(self._printer.mcu_pos)
+    def _start_collector(self):
+        self._printer.collectors.append(Collector())
+        return self._printer.collectors[-1]
+
+def make(tries, at=None, options={}):
+    machine = Machine(tries, at)
+    config = Config(machine, options)
+    pmove = ProbingMove(config, machine, machine, machine, None, None)
+    tap = Value(run_tap=lambda gcmd: (pmove.probing_move(gcmd)[0], True))
+    machine.probe = load_cell_probe.TapSession(config, tap, machine, None)
+    machine.homing = object.__new__(homing.PrinterHoming)
+    machine.homing.printer = machine
+    return machine
+
+# A home of Z ("" or its error), and the printer after it
+def home(tries, at=None, **options):
+    machine = make(tries, at, options)
+    endstop = Value(get_position_endstop=lambda: 0.)
+    info = Value(speed=8., second_homing_speed=1.2, retract_dist=2.,
+                 retract_speed=8.)
+    rail = Value(get_endstops=lambda: [(endstop, "stepper_z")],
+                 get_homing_info=lambda: info)
+    try:
+        homing.Homing(machine).home_rails([rail], [None, None, START_Z],
+                                          [None, None, 0.])
+    except CommandError as e:
+        return str(e), machine
+    return "", machine
+
+def check_tries(what, m, count):
+    check(len(m.approaches) == count and not m.tries,
+          "%s: %d approaches, %d not made" % (what, len(m.approaches),
+                                              len(m.tries)))
+    check(m.tares == [pos for t, pos in m.approaches],
+          "%s: tared at %s, approaches %s" % (what, m.tares, m.approaches))
+
+# A trigger before the first step, in the first and in the second pass
+def test_home():
+    first, second = (400, 402), (800, 800)
+    error, m = home([first, second])
+    check(not error and not m.messages, "at rest: %s %s" % (error, m.messages))
+    check_tries("at rest", m, 2)
+    end = m.pos[2], m.mcu_pos
+    check(abs(end[0]) < 1e-9, "Z is %s after a home" % (end[0],))
+    for count in (1, 3):
+        early = [(0, 0)] * count
+        for tries, num in ((early + [first, second], 0),
+                           ([first] + early + [second], 1)):
+            what = "%d early in pass %d" % (count, num + 1)
+            error, m = home(tries)
+            check(not error, "%s: %s" % (what, error))
+            check_tries(what, m, count + 2)
+            # All from the same place, each after a rest
+            starts = m.approaches[num:num + count + 1]
+            check(len(set([pos for t, pos in starts])) == 1,
+                  "%s: approaches %s" % (what, m.approaches))
+            for (t1, p1), (t2, p2) in zip(starts, starts[1:]):
+                check(REST <= t2 - t1 < REST + NOTICE,
+                      "%s: %.1fs between two" % (what, t2 - t1))
+            check(abs(m.pos[2] - end[0]) < 1e-9 and m.mcu_pos == end[1],
+                  "%s: Z ends at %s" % (what, m.pos[2]))
+            check(len(m.messages) == count
+                  and "(%d of 3)" % (count,) in m.messages[-1],
+                  "%s: %s" % (what, m.messages))
+            # Only what a probe that counts collected is still wanted
+            check([c.collecting for c in m.collectors]
+                  == [t[0] > 0 for t in tries],
+                  "%s: a failed probe goes on collecting" % (what,))
+
+# A load cell that does not come to rest (or a nozzle on a bed that pushes
+# more and more): the error as ever, and not one step was made
+def test_never_at_rest():
+    for retries in (3, 1, 0):
+        error, m = home([(0, 0)] * (retries + 1),
+                        no_movement_retries=retries)
+        check(error == EARLY, "never at rest: '%s'" % (error,))
+        check_tries("never at rest", m, retries + 1)
+        check(m.mcu_pos == 5000 and len(m.messages) == retries,
+              "never at rest: Z moved to %d, %s" % (m.mcu_pos, m.messages))
+
+# What is no trigger before the first step ends the home at once
+def test_no_retry():
+    for what, tries, want in (
+            ("a step after the trigger", [(0, 1)], EARLY),
+            ("the limit, at rest", [(RAW_RANGE, 0)], RAW_RANGE),
+            ("the limit, on the way", [(RAW_RANGE, 300)], RAW_RANGE),
+            ("nothing met", [None], "No trigger on probe")):
+        error, m = home(tries)
+        check(want in error, "%s: '%s'" % (what, error))
+        check_tries(what, m, 1)
+        check(not m.messages and not m.collectors[0].collecting,
+              "%s: %s" % (what, m.messages))
+    # ... also when it comes after a rest
+    error, m = home([(0, 0), (RAW_RANGE, 0)])
+    check(RAW_RANGE in error, "the limit after a rest: '%s'" % (error,))
+    check_tries("the limit after a rest", m, 2)
+
+# A shutdown and a soft abort end the rest
+def test_rest_ends():
+    def shutdown(machine):
+        machine.shutdown = True
+    def abort(machine):
+        machine.soft_cancel.aborting = True
+    for func, want in ((shutdown, "shutdown"), (abort, "Soft abort")):
+        for when in (101., 103.):
+            error, m = home([(0, 0)], {when: func})
+            check(want in error, "%s: '%s'" % (want, error))
+            check_tries(want, m, 1)
+            check(m.now < when + NOTICE,
+                  "%s at %.1f: over at %.1f" % (want, when, m.now))
+
+# PROBE and a mesh go the same way
+def test_probe():
+    m = make([(0, 0), (400, 400)])
+    m.probe.run_probe(Gcmd(m))
+    res = m.probe.pull_probed_results()
+    check(len(res) == 1 and abs(res[0].bed_z - (START_Z - 1.)) < 1e-9,
+          "PROBE: %s" % (res,))
+    check_tries("PROBE", m, 2)
+
+def main():
+    # (the steppers of the machine are not looked up by their config)
+    probe.lookup_minimum_z = lambda config: Z_MIN
+    probe.LookupZSteppers = lambda config, add_stepper_cb: None
+    test_home()
+    test_never_at_rest()
+    test_no_retry()
+    test_rest_ends()
+    test_probe()
+    print("PASSED")
+
+if __name__ == "__main__":
+    main()

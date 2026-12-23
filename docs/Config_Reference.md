@@ -5377,6 +5377,14 @@ sensor_type:
 #   The rime in seconds used for taring the load_cell before each probe. The
 #   default value is: 4 / 60 = 0.066. This collects samples from 4 cycles of
 #   60Hz mains power to cancel power line noise.
+#no_movement_retries: 3
+#   How many times a probe (also one that homes Z) is made again when it
+#   triggered before the first step ("Probe triggered prior to movement"):
+#   the load cell was not at rest. Each of them has a tare of its own and
+#   starts from the same place. A trigger after a step is never retried.
+#   With 0 it is an error at once. The default is 3.
+#no_movement_rest: 4.0
+#   The time (in seconds) to wait before each of these. The default is 4.
 #z_offset:
 #speed:
 #samples:
