@@ -8,6 +8,7 @@
 # of calibration_buttons_test.
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
+import re
 import calibration_buttons_test as runner
 
 CONFIG = runner.macros_test.os.path.join(runner.macros_test.MACRO_DIR,
@@ -90,6 +91,50 @@ def test_emptied():
     counters(printer, purges=3)
     fill = look(printer)
     check(abs(fill - PURGE) < 0.05, "a purge after it: %s" % (fill,))
+
+# The buttons of a warning that a screen still shows from before: they
+# leave the count, the bin and the prompt of a later one alone (#298)
+def test_stale_buttons():
+    def warn(printer):
+        printer.ran = []
+        printer.run("_WASTEBIN_LOOK")
+        shown = " ".join(printer.ran)
+        check("The waste bin is full" in shown, "no warning: %s" % (shown,))
+        return dict(re.findall(r"footer_button ([^|]+)\|(_[^|]+)\|", shown))
+    def refused(printer, command):
+        before = dict(printer.status[WASTEBIN]), dict(printer.variables)
+        printer.ran = []
+        try:
+            printer.run(command)
+        except runner.Refused as e:
+            check("an earlier warning" in str(e) and not printer.ran
+                  and before == (dict(printer.status[WASTEBIN]),
+                                 dict(printer.variables)),
+                  "%s: %s, %s" % (command, e, printer.ran))
+            return
+        check(False, "%s was taken: %s" % (command, printer.ran))
+    printer = make(fill=3000.)
+    stale = warn(printer)
+    check(sorted(stale) == ["Emptied", "Extended bin"], "the buttons: %s"
+          % (stale,))
+    printer.run(stale["Emptied"])
+    check(printer.variables['wastebin_fill'] == 0., "Emptied: %s"
+          % (printer.variables,))
+    # Pressed once more, and at the next warning
+    for command in stale.values():
+        refused(printer, command)
+    printer.variables['wastebin_fill'] = 3000.
+    now = warn(printer)
+    for command in stale.values():
+        refused(printer, command)
+    printer.run(now["Extended bin"])
+    check(printer.variables['wastebin_capacity'] == 150000.
+          and printer.variables['wastebin_fill'] == 3000., "Extended bin: %s"
+          % (printer.variables,))
+    # (typed without the number)
+    printer.run("_WASTEBIN_EMPTIED")
+    check(printer.variables['wastebin_fill'] == 0., "Emptied, typed: %s"
+          % (printer.variables,))
 
 def main():
     for name, func in sorted(globals().items()):

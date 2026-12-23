@@ -772,10 +772,20 @@ begin then, and a question of theirs that is still on a screen is
 refused - nothing homes, changes the tool, heats or cools, saves or restarts, and the same button
 works once the print is over. A refused button also leaves the change as it was: the prompt stays
 open, the change still waits, the tools of a `CHANGE_ALL` all stay queued, and a refused
-`LOAD_ALL` queues nothing. An abort leaves the heaters of the print alone. Each button of a load
-carries the number of that load (`_LOAD_FILAMENT_RUN LOAD=<n>`): a button of an earlier load that
-another screen still shows is refused and changes nothing, so it cannot feed or heat the tool of a
-later load. The same command typed without `LOAD` answers the current load. The cleanup a second
+`LOAD_ALL` queues nothing. An abort leaves the heaters of the print alone. Each button of a load,
+of a change and of a cold pull carries the number of what it was shown for
+(`_LOAD_FILAMENT_RUN LOAD=<n>`, `_CHANGE_FILAMENT_LOAD CHANGE=<n>`, `_CHANGE_ALL_LOAD CHANGE=<n>`,
+`_COLD_PULL_PICK PULL=<n>`, and so their Abort): a button of an earlier one that another screen
+still shows is refused and changes nothing, so it cannot move, feed or heat the tool of a later
+one. The same command typed without the number answers the current one. The buttons of
+`INDX_RELEASE_NOZZLE` (`RELEASE=<n>`), of a full waste bin (`WARNING=<n>`) and of an autoload offer
+(`OFFER=<n>`) do the same. Only one of a load, a change and a cold pull can wait for an answer:
+while it does the others do not begin, so finish or abort it first. Filament that is pushed into an
+empty tool (`autoload.cfg`) is not offered to be loaded while a print of a file or of a host runs or
+is paused, but once after it, and an offer that is answered in a print stays: the same button works
+when the print is over.
+
+The cleanup a second
 after a cancel (`cancel.cfg`: the bed down, the vent closed, the head parked) moves nothing when
 another print runs or is paused by then, or a load, a filament change, a cold pull, a calibration
 or a self-test waits for an answer: the console says so, and that the vent stays open (`M870 C`
