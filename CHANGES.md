@@ -3484,6 +3484,17 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   is out of reach and a first layer printed with several tools still needs their heights.
   `test_z_only` in `run_tool_offset_test.py`. — 2026-12-10
 
+## Host timing
+- **INDX: `[gc_tune]` is in the configuration of the machine (host-side, NO reflash).** A print on
+  the printer stopped with "Timer too close" in its bed mesh, on a host with nothing else to do.
+  klippy runs Python's garbage collection itself when it looks idle, and it also looks idle between
+  the steps of a homing or probing move, which are sent only 0.1 s ahead. A full collection looked
+  at everything there is: 55 to 86 ms for this configuration on a Raspberry Pi 5, and about 240 ms
+  that time, with the samples that a failed probe had left collecting for 36 minutes (a fix of
+  their own). `gc_tune.py` has kept such a collection short on this fork's other prints, but
+  `coreone/config/machine-common.cfg` did not load it. A printer with a configuration of its own
+  adds the section itself. `printer_config_test.py`. NOT YET RUN WITH INDX. — 2026-12-23
+
 ## Printing / SD card
 - **One print-job record for files and hosts (host-side, NO reflash).** Each fix for prints of a
   host (#222 to #284: #272, #273, #274, #276, #277, #278 among them) added a flag or a counter
