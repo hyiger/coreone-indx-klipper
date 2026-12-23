@@ -14,9 +14,13 @@ class PauseResume:
         # (tells a pause from the next one, for macros)
         self.pause_count = 0
         self.sd_paused = False
+        # (the file of the print that sd_paused is about)
+        self.sd_file = None
         self.pause_command_sent = False
         self.printer.register_event_handler("klippy:connect",
                                             self.handle_connect)
+        self.printer.register_event_handler("klippy:ready",
+                                            self.handle_ready)
         self.gcode.register_command("PAUSE", self.cmd_PAUSE,
                                     desc=self.cmd_PAUSE_help)
         self.gcode.register_command("RESUME", self.cmd_RESUME,
@@ -34,6 +38,13 @@ class PauseResume:
                                    self._handle_resume_request)
     def handle_connect(self):
         self.v_sd = self.printer.lookup_object('virtual_sdcard', None)
+    def handle_ready(self):
+        # A client's macro in place of RESUME (Mainsail's, say) heats the
+        # nozzle and feeds filament before it gets to the one here: what
+        # that would refuse is refused before the macro begins
+        self.prev_resume = self.gcode.register_command("RESUME", None)
+        if self.prev_resume is not None:
+            self.gcode.register_command("RESUME", self.cmd_RESUME_checked)
     def _handle_cancel_request(self, web_request):
         self.gcode.run_script("CANCEL_PRINT")
     def _handle_pause_request(self, web_request):
@@ -51,6 +62,10 @@ class PauseResume:
     # once the PAUSE that was asked for has run)
     def is_sd_paused(self):
         return self.sd_paused and (self.is_paused or self.pause_command_sent)
+    # Whether the print from the virtual sdcard that was paused is gone: it
+    # was unloaded since, whatever file (or the same one) is selected now
+    def is_sd_print_gone(self):
+        return self.sd_paused and self.v_sd.current_file is not self.sd_file
     # Whether klipper holds a pause (or will, as above), of whatever: the
     # place that RESUME goes back to is kept until it ends
     def is_pause_held(self):
@@ -63,12 +78,14 @@ class PauseResume:
             if self.is_sd_active():
                 # Printing from virtual sd, run pause command
                 self.sd_paused = True
+                self.sd_file = self.v_sd.current_file
                 self.v_sd.do_pause()
             elif self.v_sd is not None and self.v_sd.is_job_paused():
                 # A print from the virtual sd that M25 has paused: this
                 # pause is the print's, M24 waits for its RESUME, and
                 # RESUME goes on with the print (not a host's)
                 self.sd_paused = True
+                self.sd_file = self.v_sd.current_file
             else:
                 self.sd_paused = False
                 self.gcode.respond_info("action:paused")
@@ -84,17 +101,30 @@ class PauseResume:
         self.pause_count += 1
     def send_resume_command(self):
         if self.sd_paused:
-            # Printing from virtual sd, run pause command
-            self.v_sd.do_resume()
+            # Printing from virtual sd, run pause command (not for
+            # another file than the one that was paused)
+            if not self.is_sd_print_gone():
+                self.v_sd.do_resume()
             self.sd_paused = False
         else:
             self.gcode.respond_info("action:resumed")
         self.pause_command_sent = False
+    def _check_resume(self, gcmd):
+        # Without its print there is nothing to go back to, and somebody
+        # may have a hand at the tools: nothing is moved, and the file
+        # that is selected now is not started (#296)
+        if self.is_paused and self.is_sd_print_gone():
+            raise gcmd.error("The print of this pause is gone. CANCEL_PRINT"
+                             " or CLEAR_PAUSE ends the pause.")
+    def cmd_RESUME_checked(self, gcmd):
+        self._check_resume(gcmd)
+        self.prev_resume(gcmd)
     cmd_RESUME_help = ("Resumes the print from a pause")
     def cmd_RESUME(self, gcmd):
         if not self.is_paused:
             gcmd.respond_info("Print is not paused, resume aborted")
             return
+        self._check_resume(gcmd)
         velocity = gcmd.get_float('VELOCITY', self.recover_velocity)
         self.gcode.run_script_from_command(
             "RESTORE_GCODE_STATE NAME=PAUSE_STATE MOVE=1 MOVE_SPEED=%.4f"

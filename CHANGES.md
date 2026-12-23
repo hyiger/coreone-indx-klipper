@@ -3395,12 +3395,18 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   before anything is reset or moved: the host's print, a held pause (`is_pause_held()` of
   `pause_resume.py`), and `get_hands_on()` of `indx_toolchanger.py`, which has the one list of the
   macros that wait and says how to end each. `PRINT_AFTER` reads the same as
-  `printer.indx_toolchanger.hands_on`, and names what waits. `RESUME`, `M24` after `M25`,
-  OctoPrint's Print from SD, and printers without INDX or these macros start and go on as before.
+  `printer.indx_toolchanger.hands_on`, and names what waits. `RESUME` was another way into the same
+  fault: after `PAUSE`, `SDCARD_RESET_FILE` and `M23` it moved the head back to the place of the
+  print that was gone and started the file selected since. `pause_resume.py` now keeps which file it
+  paused, and refuses `RESUME` once that one was unloaded: before anything moves, and before a
+  client's macro in place of `RESUME` (Mainsail's) heats the nozzle or feeds filament. `RESUME` of a
+  print that is still there, `M24` after `M25`, a host's print and its resume, OctoPrint's Print
+  from SD, and printers without INDX or these macros start and go on as before.
   And `SDCARD_PRINT_FILE` with an empty `FILENAME` shut Klipper down, and with a missing one cleared
   the selected file (#304): both are plain errors now, and the selection stays.
-  `sd_error_cancel_test.py`: `test_pause_sd_start`, `test_hands_on_sd_start`, `test_no_filename`;
-  `print_after_host_test.py`: `test_hands_on`. The simulator suites of the calibration and of the
+  `sd_error_cancel_test.py`: `test_pause_sd_start`, `test_resume_of_a_print_that_is_gone`,
+  `test_resume_macro`, `test_hands_on_sd_start`, `test_no_filename`; `print_after_host_test.py`:
+  `test_hands_on`. The simulator suites of the calibration and of the
   cancel, which started a file in the middle of a procedure, expect the refusal. — 2026-12-22
 
 - **Paused-job SD guard** — loading a new print file over a **paused** job is now refused on both

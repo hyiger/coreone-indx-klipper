@@ -15,8 +15,8 @@ import collections, logging, os, re, sys, tempfile
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
 sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
-from extras import (indx_toolchanger, virtual_sdcard, pause_resume,
-                    print_stats)
+from extras import (gcode_macro, indx_toolchanger, virtual_sdcard,
+                    pause_resume, print_stats)
 import gcode as klippy_gcode
 # (the stand-in for klippy that runs the real macros)
 import calibration_buttons_test as harness
@@ -1272,6 +1272,188 @@ def test_pause_sd_start(m):
     del m.gcode.ran[:]
     m.start("good.gcode")
     check(m.gcode.ran == good, "without [pause_resume]: %s" % (m.gcode.ran,))
+
+# (#296) RESUME goes on with the print that was paused and with no other:
+# once that one was unloaded, the file that is selected now does not start,
+# also not if it is the same one, and the head stays where it is (the place
+# to go back to is of a print that is gone).
+GONE = ("The print of this pause is gone", "CANCEL_PRINT", "CLEAR_PAUSE")
+
+# A print of a file that PAUSE has paused, also after M25
+def paused_print(m, how):
+    if how == "M25 and PAUSE":
+        start_m25(m)
+        m.pr.cmd_PAUSE(m.gcmd())
+    else:
+        m.gcode.on_line = lambda script: (
+            script == "G1 X2" and m.pr.cmd_PAUSE(m.gcmd()))
+        m.start("good.gcode")
+        m.gcode.on_line = None
+    check(m.pr.is_sd_paused() and m.stats.state == 'paused', how)
+
+def test_resume_of_a_print_that_is_gone(m):
+    sd_dir = m.sd.sdcard_dirname
+    good = ["G1 X2", "G1 X3"]
+    for how, same in (("PAUSE", "good.gcode"),
+                      ("M25 and PAUSE", "m25.gcode")):
+        for selected in (None, "bad.gcode", same):
+            for end in ("CANCEL_PRINT", "CLEAR_PAUSE"):
+                m = Machine(sd_dir)
+                host_changer(m)
+                paused_print(m, how)
+                m.sd.cmd_SDCARD_RESET_FILE(m.gcmd())
+                if selected is not None:
+                    m.sd.cmd_M23(m.gcmd(raw=selected))
+                what = "RESUME after %s, SDCARD_RESET_FILE and M23 %s" % (
+                    how, selected)
+                for i in range(2):
+                    sd_refused(m, m.pr.cmd_RESUME, what, *GONE)
+                # Its pause ends as the message says, and prints start again
+                if end == "CANCEL_PRINT":
+                    m.cancel()
+                else:
+                    m.pr.cmd_CLEAR_PAUSE(m.gcmd())
+                    check((m.sd.current_file is not None)
+                          == (selected is not None),
+                          "%s: the file after CLEAR_PAUSE" % (what,))
+                m.start("good.gcode")
+                check(m.gcode.ran == good and m.stats.state == 'complete',
+                      "%s, %s: ran %s, %s"
+                      % (what, end, m.gcode.ran, m.stats.state))
+    # A print that is resumed without the RESUME command ([palette2])
+    m = Machine(sd_dir)
+    paused_print(m, "PAUSE")
+    m.sd.cmd_SDCARD_RESET_FILE(m.gcmd())
+    m.sd.cmd_M23(m.gcmd(raw="bad.gcode"))
+    del m.gcode.ran[:]
+    m.pr.send_resume_command()
+    m.reactor.run()
+    check(not m.gcode.ran and m.stats.state == 'standby',
+          "send_resume_command ran %s" % (m.gcode.ran,))
+
+# The commands of klippy (klippy/gcode.py) with those of [pause_resume],
+# and with the RESUME of a client in place of klippy's, as Mainsail's
+# (gcode_macro.py renames klippy's to RESUME_BASE), if there is one
+def resume_dispatch(m, macros=None):
+    dispatch = klippy_gcode.GCodeDispatch(DispatchPrinter())
+    dispatch.register_output_handler(m.gcode.responses.append)
+    for name in ("SAVE_GCODE_STATE", "RESTORE_GCODE_STATE"):
+        dispatch.register_command(
+            name, lambda gcmd: m.gcode.ran.append(gcmd.get_commandline()))
+    m.pr.gcode = dispatch
+    dispatch.register_command("PAUSE", m.pr.cmd_PAUSE)
+    dispatch.register_command("RESUME", m.pr.cmd_RESUME, desc="klippy's")
+    if macros is not None:
+        macro = gcode_macro.GCodeMacro.__new__(gcode_macro.GCodeMacro)
+        macro.gcode, macro.alias = dispatch, "RESUME"
+        macro.rename_existing, macro.cmd_desc = "RESUME_BASE", "Mainsail's"
+        macro.cmd = lambda gcmd: macros.run(gcmd.get_commandline())
+        macro.handle_connect()
+    m.pr.handle_ready()
+    dispatch.is_printer_ready = True
+    dispatch.gcode_handlers = dispatch.ready_gcode_handlers
+    return dispatch
+
+def test_resume_macro(m):
+    sd_dir = m.sd.sdcard_dirname
+    # Mainsail's RESUME heats the nozzle, takes it back into the waste bin
+    # and feeds what the pause pulled back before it comes to klippy's:
+    # nothing of that for a print that is gone
+    for idle in (False, True):
+        for selected in ("bad.gcode", "m25.gcode"):
+            m = Machine(sd_dir)
+            host_changer(m)
+            p = Macros(m)
+            dispatch = resume_dispatch(m, p)
+            start_m25(m)
+            p.status['indx_nozzle_cleaner']['in_cleaner'] = True
+            p.run("PAUSE")
+            if idle:
+                p.idle()
+            m.sd.cmd_SDCARD_RESET_FILE(m.gcmd())
+            m.sd.cmd_M23(m.gcmd(raw=selected))
+            variables = dict(p.status["gcode_macro RESUME"])
+            before = sd_state(m)
+            del p.ran[:], m.gcode.ran[:]
+            msg = None
+            try:
+                dispatch.run_script_from_command("RESUME")
+            except klippy_gcode.CommandError as e:
+                msg = str(e)
+            m.reactor.run()
+            check(msg is not None and all([w in msg for w in GONE])
+                  and not p.ran and not m.gcode.ran
+                  and sd_state(m) == before
+                  and dict(p.status["gcode_macro RESUME"]) == variables,
+                  "Mainsail's RESUME, idle %s, M23 %s: '%s', ran %s, %s"
+                  % (idle, selected, msg, p.ran, m.gcode.ran))
+    # A print that is there goes on as it did, with Mainsail's RESUME and
+    # with klippy's alone, and with what the command was given
+    for macros in (True, False):
+        for line, speed in (("RESUME", 50.), ("RESUME VELOCITY=20", 20.)):
+            m = Machine(sd_dir)
+            p = Macros(m)
+            dispatch = resume_dispatch(m, p if macros else None)
+            check(dispatch.get_command_help()["RESUME"]
+                  == ("Mainsail's" if macros else "klippy's"), "the help")
+            start_m25(m)
+            p.run("PAUSE")
+            del p.ran[:], m.gcode.ran[:]
+            dispatch.run_script_from_command(line)
+            m.reactor.run()
+            ran_rest(m, "%s, Mainsail's %s" % (line, macros), [
+                "RESTORE_GCODE_STATE NAME=PAUSE_STATE MOVE=1"
+                " MOVE_SPEED=%.4f" % (speed,)])
+            check(("G1 E1.0 F2100.0" in p.ran) == macros,
+                  "%s, Mainsail's %s: ran %s" % (line, macros, p.ran))
+            # ... and without a pause it says so, and that is all
+            del m.gcode.ran[:], m.gcode.responses[:]
+            dispatch.run_script_from_command(line)
+            check(not m.gcode.ran and "not paused"
+                  in " ".join(m.gcode.responses), "%s without a pause: %s"
+                  % (line, m.gcode.responses))
+        # The print of a host, also with a file that was selected before
+        # or during its pause
+        for when in ("before", "in the pause"):
+            m = Machine(sd_dir)
+            tc = host_changer(m)
+            p = Macros(m)
+            dispatch = resume_dispatch(m, p if macros else None)
+            if when == "before":
+                m.sd.cmd_M23(m.gcmd(raw="good.gcode"))
+            host_print(m, tc, "start")
+            p.run("PAUSE")
+            if when != "before":
+                m.sd.cmd_M23(m.gcmd(raw="good.gcode"))
+            del m.gcode.ran[:], m.gcode.responses[:]
+            dispatch.run_script_from_command("RESUME")
+            m.reactor.run()
+            check(m.gcode.ran == ["RESTORE_GCODE_STATE NAME=PAUSE_STATE"
+                                  " MOVE=1 MOVE_SPEED=50.0000"]
+                  and "action:resumed" in " ".join(m.gcode.responses)
+                  and not m.pr.is_paused and m.stats.state == 'standby',
+                  "RESUME of a host's print, a file selected %s: ran %s, %s"
+                  % (when, m.gcode.ran, m.gcode.responses))
+    # A print that a host handed to the SD card, and that PAUSE (a runout,
+    # M600) paused
+    m = Machine(sd_dir)
+    tc = host_changer(m)
+    p = Macros(m)
+    dispatch = resume_dispatch(m, p)
+    m.printer.objects['gcode_io'].is_dispatching = True
+    host_print(m, tc, "start")
+    m.sd.cmd_M23(m.gcmd(raw="m25.gcode"))
+    m.gcode.on_line = lambda script: script == "M25" and p.run("PAUSE")
+    m.sd.cmd_M24(m.gcmd())
+    m.reactor.run()
+    m.gcode.on_line = None
+    check(m.pr.is_sd_paused() and m.stats.state == 'paused',
+          "PAUSE in the SD print of a host: %s" % (m.stats.state,))
+    del m.gcode.ran[:]
+    dispatch.run_script_from_command("RESUME")
+    m.reactor.run()
+    ran_rest(m, "RESUME of the SD print of a host", [
+        "RESTORE_GCODE_STATE NAME=PAUSE_STATE MOVE=1 MOVE_SPEED=50.0000"])
 
 # (#297) No print starts while somebody may have a hand at the tools or at
 # the head: a load, a change or a cold pull that waits for an answer, the

@@ -768,7 +768,12 @@ and the procedure that waits stay as they were:
   for an answer. Answer its prompt, or _COLD_PULL_ABORT ends it." `printer.indx_toolchanger.hands_on`
   has that text (`None` when nothing waits), and a delayed print (`PRINT_AFTER`) goes by it too.
 
-A paused SD print goes on as before: with `RESUME` after `PAUSE`, with `M24` after `M25`.
+A paused SD print goes on as before: with `RESUME` after `PAUSE`, with `M24` after `M25`. `RESUME`
+goes on with the print that was paused and with no other. If that print was unloaded since
+(`SDCARD_RESET_FILE`), `RESUME` is refused, also when another file, or the same one again, is
+selected: "The print of this pause is gone. CANCEL_PRINT or CLEAR_PAUSE ends the pause." The head
+stays where it is, the selected file does not start, and Mainsail's `RESUME` does not heat the nozzle
+or feed filament first.
 
 A pause of Klipper with no print (`pause_resume` paused, no file printing or paused, and no print
 of a host seen) is **a pause with no print**: `PAUSE` typed at idle, or the pause that is left when

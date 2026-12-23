@@ -278,10 +278,9 @@ class VirtualSD:
         self.print_stats.set_current_file(filename)
     def cmd_M24(self, gcmd):
         # Start/resume SD print
-        paused = self.print_stats.state == 'paused'
         pause_resume = self.printer.lookup_object('pause_resume', None)
         if (pause_resume is not None and pause_resume.is_sd_paused()
-            and (paused or self.work_timer is not None)):
+            and not pause_resume.is_sd_print_gone()):
             # (the head is somewhere else, and may be in somebody's hands;
             # also after a PAUSE, as of M600, in a print that M25 paused.
             # A pause whose print is gone is one that no print starts in.)
@@ -289,7 +288,7 @@ class VirtualSD:
                 "The print was paused with PAUSE: RESUME goes on with it, from"
                 " where it was")
         if self.current_file is not None and self.work_timer is None:
-            if paused:
+            if self.print_stats.state == 'paused':
                 self._check_host_job(gcmd, handoff=True)
             else:
                 self._check_can_start(gcmd, handoff=True)
