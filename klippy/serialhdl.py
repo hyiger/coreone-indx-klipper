@@ -38,6 +38,7 @@ class SerialReader:
         # Sent message notification tracking
         self.last_notify_id = 0
         self.pending_notifications = {}
+        self.is_lost = False
     def _bg_thread(self):
         name_short = ("serialhdl %s" % (self.mcu_name))[:15]
         self.ffi_lib.set_thread_name(name_short.encode('utf-8'))
@@ -226,6 +227,13 @@ class SerialReader:
         for pn in self.pending_notifications.values():
             pn.complete(None)
         self.pending_notifications.clear()
+    # The mcu does not answer any more: nothing is to wait for it.  (The
+    # disconnect() that would end these waits only comes with a restart,
+    # and a g-code command that waits here keeps that from running.)
+    def note_lost(self):
+        self.is_lost = True
+        for pn in list(self.pending_notifications.values()):
+            pn.complete(None)
     def stats(self, eventtime):
         if self.serialqueue is None:
             return ""
@@ -252,6 +260,8 @@ class SerialReader:
         self.ffi_lib.serialqueue_send(self.serialqueue, cmd_queue,
                                       cmd, len(cmd), minclock, reqclock, 0)
     def raw_send_wait_ack(self, cmd, minclock, reqclock, cmd_queue):
+        if self.is_lost:
+            self._error("Serial connection closed")
         self.last_notify_id += 1
         nid = self.last_notify_id
         completion = self.reactor.completion()

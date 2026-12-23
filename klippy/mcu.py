@@ -112,6 +112,7 @@ class CommandWrapper:
         self._serial = serial = conn_helper.get_serial()
         msgparser = serial.get_msgparser()
         self._cmd = msgparser.lookup_command(msgformat)
+        self._error = conn_helper.get_mcu().get_printer().command_error
         if cmd_queue is None:
             cmd_queue = serial.get_default_command_queue()
         self._cmd_queue = cmd_queue
@@ -124,7 +125,11 @@ class CommandWrapper:
         self._serial.raw_send(cmd, minclock, reqclock, self._cmd_queue)
     def send_wait_ack(self, data=(), minclock=0, reqclock=0):
         cmd = self._cmd.encode(data)
-        self._serial.raw_send_wait_ack(cmd, minclock, reqclock, self._cmd_queue)
+        try:
+            self._serial.raw_send_wait_ack(cmd, minclock, reqclock,
+                                           self._cmd_queue)
+        except serialhdl.error as e:
+            raise self._error(str(e))
     def get_command_tag(self):
         return self._msgtag
 
@@ -262,6 +267,9 @@ class MCU_trsync:
             self._stepper_stop_cmd.send([s.get_oid(), self._oid])
         self._trsync_set_timeout_cmd.send([self._oid, expire_clock],
                                           reqclock=clock)
+        if self._mcu.get_printer().is_shutdown():
+            # No trigger will come, and the shutdown event was before this
+            self._shutdown()
     def set_home_end_time(self, home_end_time):
         self._home_end_clock = self._mcu.print_time_to_clock(home_end_time)
     def stop(self):
@@ -901,6 +909,7 @@ class MCUConnectHelper:
         self._is_timeout = True
         logging.info("Timeout with MCU '%s' (eventtime=%f)",
                      self._name, eventtime)
+        self._serial.note_lost()
         self._printer.invoke_shutdown("Lost communication with MCU '%s'" % (
             self._name,))
     def is_shutdown(self):
