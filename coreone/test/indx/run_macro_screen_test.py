@@ -304,7 +304,8 @@ class Tests(cancel.Tests):
             out = self.session.api.output_since(pos)
             check("action:prompt_show" in out, "no prompt: %s" % (out,))
             return [int(d) for d in
-                    re.findall(r"\|_RELEASE_NOZZLE_RUN DOCK=(\d+)\|", out)]
+                    re.findall(r"\|_RELEASE_NOZZLE_RUN DOCK=(\d+)"
+                               r" RELEASE=\d+\|", out)]
         self.ok("SCREEN_PICK TOOL=1")
         self.in_bin()
         self.seen()

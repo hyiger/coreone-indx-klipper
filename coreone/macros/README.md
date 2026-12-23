@@ -80,7 +80,7 @@ Then add what you want, with what it needs before it. Each file names that at it
 | `filament.cfg` | `client.cfg` (the pause pulls the filament 1 mm back, and `M600` counts on it) | `[respond]`, `[force_move]` with `enable_force_move`, `[indx_toolchanger]`, `[indx_gcode]`, `[indx_nozzle_cleaner]`, `[indx_auto_retract]`, `[filaments]` |
 | `cancel.cfg` | `mainsail.cfg`, `client.cfg`, `filament.cfg` | the INDX sections; `[indx_chamber_vent]` if there is one (without it the bed goes down and that is all) |
 | `autoload.cfg` | `filament.cfg` | `[respond]`, `[indx_filament_sensors]`, `[filaments]` |
-| `cold_pull.cfg` | `filament.cfg` (its `_MACHINE_BEGIN` and `_MACHINE_END`: the park, the purge and the packing of the cold pull) | as `filament.cfg` |
+| `cold_pull.cfg` | `filament.cfg` (its `_MACHINE_BEGIN` and `_MACHINE_END`: the park, the purge and the packing of the cold pull; its `_FILAMENT_PROMPT_OVER`: Abort and Finish) | as `filament.cfg` |
 | `idle_timeout.cfg` | `mainsail.cfg` (its `RESUME` heats the nozzle again) | `[respond]`, `[virtual_sdcard]` (its `M24` is wrapped) |
 | `wastebin.cfg` | - | `[respond]`, `[save_variables]`, `[indx_toolchanger]`, `[indx_nozzle_cleaner]` |
 | `print_delay.cfg` | - | `[respond]`, `[virtual_sdcard]`, `[indx_toolchanger]` (whether a print runs, also one that a host streams); `[indx_tool_mapping]` if there is one |

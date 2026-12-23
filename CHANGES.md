@@ -3304,6 +3304,25 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   before it, and how to take away the cancel hook of `client.cfg` without `cancel.cfg`.
   — 2026-12-21
 
+- **Old Change Filament and Cold Pull buttons do nothing, and an autoload offer waits for the end of
+  a host's print (macros, NO reflash).** A button of an earlier `CHANGE_FILAMENT`, `CHANGE_ALL` or
+  `COLD_PULL` that another screen still showed acted on the one that waited now: it picked its tool
+  while the prompt asked for a hand at it, or heated its nozzle to 285 C (issue #298). Each change
+  and each cold pull now has a number, as a load has since #279, and every button carries it
+  (`_CHANGE_FILAMENT_LOAD CHANGE=<n>`, `_CHANGE_ALL_LOAD CHANGE=<n>`, `_COLD_PULL_... PULL=<n>`, and
+  so Abort and Finish). A button of an earlier one is refused before a prompt closes, anything is
+  noted, moves or heats; the commands typed without the number answer the current one. The buttons
+  of `INDX_RELEASE_NOZZLE` (`RELEASE=<n>`; an old one could take another nozzle to its dock), of a
+  full waste bin (`WARNING=<n>`) and of an autoload offer (`OFFER=<n>`) do the same. The Abort of a
+  load, change or cold pull that is over closes no prompt of something else, and a load, a change
+  and a cold pull do not begin while another kind of them waits for an answer. Autoload offered
+  filament in the pause of a host's print, and a button of the offer closed it before the load was
+  refused, so the offer was lost (issue #307): it now offers after the print, once, and an offer
+  that is answered in a print, or while something else waits, stays and works afterwards.
+  `coreone/docs/INDX.md` says so. `coreone/test/indx/maintenance_buttons_test.py` and
+  `wastebin_macros_test.py`: the old buttons at each prompt of a later run, with the same tool and
+  another one, the current ones and the typed commands; offers in and after a print. — 2026-12-22
+
 - **Load buttons of an earlier load do nothing, and a refused change keeps its step (macros, NO
   reflash).** A Continue or Abort of a `LOAD_FILAMENT` prompt that a second screen still showed
   acted on a later load, also of another tool: it fed and heated that tool without its own
