@@ -3266,6 +3266,18 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `_MACHINE_BEGIN` / `_MACHINE_END` (`_SCREEN_ASIDE_RUN`), with the Z50 clearance as before.
   `homing_override_test.py`: `test_names` (offsets of X and Y, also a home of Z alone after a
   pickup), `test_screen_home`; `run_macro_screen_test.py`: `test_home`. — 2026-12-22
+- **A home of Z waits for a load cell that is not at rest (host-side, NO reflash).** On the first
+  printer a print ended at its `G28 Z` with "Probe triggered prior to movement": six seconds after
+  the pickup, with the nozzle heating from 26 to 120 °C, the load cell was not at rest and
+  triggered before Z had made a step. A touch from the side is made again in that case
+  (`[load_cell_touch]`), a probe was not. `probing_move` of `load_cell_probe.py` now makes it
+  again as well, after a rest of 4 s, with a new tare and from the same place, up to three times
+  (`no_movement_rest`, `no_movement_retries` in `[load_cell_probe]`), and says so on the console:
+  for both passes of a home of Z, `PROBE`, the points of a mesh and the tool offset calibration.
+  Only while every motor of Z is at the step where it was: a trigger after a step, `RAW_RANGE`
+  and any other error end it at once, as before. A shutdown and a soft abort end the rest. A probe
+  that failed also no longer leaves its collector of samples running. Other probes are as they
+  were. New `probe_rest_test.py`, with the real `homing.py`. UNIT TESTS ONLY. — 2026-12-23
 - **The waste bin counts a purge that was over before its first look (macros, NO reflash).** The
   count of `coreone/macros/wastebin.cfg` took what the cleaner's `purge_clean` counter had at its
   first look after a start of klippy as old, so a purge in the first 15 seconds, or while the

@@ -1477,6 +1477,8 @@ mesh are Klipper's own (`[load_cell_probe]`, `endstop_pin: probe:z_virtual_endst
   moves while the head reports that it holds no nozzle. Prusa's firmware picks a tool before it
   homes Z; the home below does the same, and for a `PROBE` by hand a tool has to be picked
   first.
+- **A probe that triggers before the bed has moved is made again after a rest.** See
+  [A load cell that is not at rest](#a-load-cell-that-is-not-at-rest).
 
 ### A home that is safe to start
 
@@ -1562,6 +1564,37 @@ gcode:
   docks. The Z of `SET_GCODE_OFFSET` still applies to the moves of Z. Afterwards the offset is
   back as it was, and a `G92` is back on the axes that were not homed. `SCREEN_HOME` then moves
   to the middle of the bed in machine X and Y as well.
+
+### A load cell that is not at rest
+
+The load cell drifts for some seconds after a nozzle was picked. If its reading changes by more
+than `trigger_force` between the tare and the first step of Z, faster than the drift filter takes
+out, the probe triggers before anything has moved: "Probe triggered prior to movement". On the
+first printer that ended a print at its `G28 Z` on 2026-12-23, six seconds after the pickup and
+with the nozzle on its way from 26 to 120 °C, in spite of the five seconds of rest in the home
+above.
+
+Such a trigger is no contact, so the probe is made again: after a rest of 4 seconds, with a new
+tare, from the same place, up to three times. The console says so each time ("The probe triggered
+before anything moved: the load cell is not at rest. Once more after 4.0s (1 of 3)"). After that
+it is the error that it was. This is in the probing move itself, so it holds for both passes of a
+home of Z, for `PROBE`, for each point of a mesh, and for the probes of the tool offset
+calibration. **Host-side, no reflash. Unit tests only so far.**
+
+```ini
+[load_cell_probe]
+#no_movement_retries: 3   # 0: an error at once
+#no_movement_rest: 4      # seconds before each of them
+```
+
+- **Only a trigger before the first step.** If a motor of Z is not at the very step where it
+  was, the error stands. So do a reading beyond `force_safety_limit` ("RAW_RANGE") and every
+  other error, at once.
+- **A nozzle that already presses on the bed** and pushes more and more while nothing moves (it
+  gets longer as it heats up) looks the same. The tries that end before a step do not push it
+  any further. If the push has settled by the next try, that one goes on like any probe that
+  starts from there: until `trigger_force` more than at its tare, and that is taken for the bed.
+- A shutdown and a soft abort end the rest.
 
 ### The mesh
 
@@ -1663,7 +1696,8 @@ What to know:
   cell was not at rest (it drifts after a nozzle was picked, on the first printer by 200 g in
   the first seconds; on 2026-12-15 that ended a home there, and with it the print). It is made
   again after `retry_rest` seconds, `retries` times, and then it is an error ("Probe triggered
-  prior to movement") - the load cell does not come to rest, or `trigger_force` is too low.
+  prior to movement") - the load cell does not come to rest, or `trigger_force` is too low. A
+  probe of the bed does [the same](#a-load-cell-that-is-not-at-rest), with settings of its own.
 - Where the nozzle meets a wall is its centre, half its width short of the face. Touching a
   wall from both sides gives the middle of the wall whatever that width is, and the width
   with it (Prusa's trick for the cleaner).

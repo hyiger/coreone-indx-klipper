@@ -9,12 +9,17 @@ from . import hx71x
 from . import ads1220
 from . import ads131m0x
 from . import indx_head
-from . import probe, manual_probe, trigger_analog, load_cell
+from . import probe, manual_probe, trigger_analog, load_cell, soft_cancel
 
 np = None  # delay NumPy import until configuration time
 
 # MCU SOS filter scaled to "fractional grams" for consistent sensor precision
 FRAC_GRAMS_CONV = 32768.0
+
+# What homing.py says of a trigger that came before the first step
+NO_MOVEMENT = "prior to movement"
+# How often a rest looks at a shutdown and at a soft abort (seconds)
+REST_POLL = 0.25
 
 
 class TapAnalysis:
@@ -310,6 +315,12 @@ class LoadCellProbingMove:
         self._z_min_position = probe.lookup_minimum_z(config)
         dispatch = mcu_trigger_analog.get_dispatch()
         probe.LookupZSteppers(config, dispatch.add_stepper)
+        # A load cell that is not at rest (see probing_move)
+        self._no_movement_retries = config.getint('no_movement_retries', 3,
+                                                  minval=0)
+        self._no_movement_rest = config.getfloat('no_movement_rest', 4.,
+                                                 minval=0.)
+        self._start_steps = []
         # internal state tracking
         self._tare_counts = 0
 
@@ -348,8 +359,47 @@ class LoadCellProbingMove:
         trigger_frac_grams = int(trigger_val * FRAC_GRAMS_CONV)
         self._mcu_trigger_analog.set_trigger("abs_ge", trigger_frac_grams)
 
-    # Probe towards z_min until the trigger_analog on the MCU triggers
+    def _get_steps(self):
+        steppers = self._mcu_trigger_analog.get_steppers()
+        return [s.get_mcu_position() for s in steppers]
+
+    # Wait with the head where it is.  A shutdown and a soft abort end it.
+    def _rest(self, delay):
+        reactor = self._printer.get_reactor()
+        eventtime = reactor.monotonic()
+        endtime = eventtime + delay
+        while 1:
+            if self._printer.is_shutdown():
+                raise self._printer.command_error(
+                    "Probing failed due to printer shutdown")
+            if soft_cancel.is_aborting(self._printer):
+                raise self._printer.command_error("Soft abort during probe")
+            if eventtime >= endtime:
+                return
+            eventtime = reactor.pause(min(endtime, eventtime + REST_POLL))
+
+    # Probe towards z_min until the trigger_analog on the MCU triggers.  A
+    # trigger before the first step is no contact: the load cell was not
+    # at rest (that of an INDX head drifts after a nozzle was picked).
+    # The probe is made again after a rest, a few times, each time with a
+    # tare of its own and from the same place.  Any other error, and a
+    # trigger after which a stepper is not where it was, ends it.
     def probing_move(self, gcmd):
+        retries = self._no_movement_retries
+        for attempt in range(1, retries + 2):
+            try:
+                return self._try_probing_move(gcmd)
+            except self._printer.command_error as e:
+                if (NO_MOVEMENT not in str(e) or attempt > retries
+                    or self._get_steps() != self._start_steps):
+                    raise
+            gcmd.respond_info(
+                "The probe triggered before anything moved: the load cell is"
+                " not at rest. Once more after %.1fs (%d of %d)"
+                % (self._no_movement_rest, attempt, retries))
+            self._rest(self._no_movement_rest)
+
+    def _try_probing_move(self, gcmd):
         # do not permit probing if the load cell is not calibrated
         if not self._load_cell.is_calibrated():
             raise self._printer.command_error("Load Cell not calibrated")
@@ -362,6 +412,8 @@ class LoadCellProbingMove:
         self._pause_and_tare(gcmd)
         # get params for the homing move
         toolhead = self._printer.lookup_object('toolhead')
+        toolhead.flush_step_generation()
+        self._start_steps = self._get_steps()
         pos = toolhead.get_position()
         pos[2] = self._z_min_position
         speed = self._param_helper.get_probe_params(gcmd)['probe_speed']
@@ -369,7 +421,12 @@ class LoadCellProbingMove:
         # start collector after tare samples are consumed
         collector = self._start_collector()
         # do homing move
-        epos = phoming.probing_move(self._mcu_trigger_analog, pos, speed)
+        try:
+            epos = phoming.probing_move(self._mcu_trigger_analog, pos, speed)
+        except self._printer.command_error:
+            # (nobody else ends it: it would go on collecting)
+            collector.stop_collecting()
+            raise
         return epos, collector
 
     # A move to 'pos' that the trigger ends: not down to the bed, but
