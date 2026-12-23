@@ -230,6 +230,27 @@ def arm_d():
           "and the report says UNAVAILABLE rather than implying it is active")
 
 
+class FakeChanger(object):
+    def __init__(self, active):
+        self.active = active
+        self.looks = 0
+
+    def print_or_pause(self, fresh=True, bare_pause=True):
+        self.looks += 1
+        return self.active
+
+    def pause_hint(self, fresh=True):
+        return ""
+
+
+def reclaim_refused(dut, **params):
+    try:
+        dut.cmd_GC_RECLAIM(FakeGcmd(**params))
+    except FakeGcmd.error as e:
+        return 'print is running or paused' in str(e)
+    return False
+
+
 def arm_e():
     d = Dut(reactor=FakeReactor(), state='printing')
     g = FakeGcmd()
@@ -258,6 +279,24 @@ def arm_e():
     except Exception:
         forced = False
     check(forced, "and FORCE=1 overrides the refusal")
+    # A paused print has its heaters on: the same clock is at stake
+    check(reclaim_refused(Dut(reactor=FakeReactor(), state='paused')),
+          "it raises while print_stats.state == 'paused'")
+    # A print that a host streams line by line: print_stats says "standby", the INDX tool
+    # changer knows of it (its own detection is tested in coreone/test/indx)
+    for active in (True, False):
+        d4 = Dut(reactor=FakeReactor(), state='standby')
+        d4.printer._objs['indx_toolchanger'] = FakeChanger(active)
+        check(reclaim_refused(d4) == active,
+              "a host's print %s: %s" % (("runs", "refused") if active
+                                         else ("is over", "it runs")))
+        check(not reclaim_refused(d4, FORCE=1), "  ... and FORCE=1 runs it")
+        # COLLECT=0 is what a macro asks in a print: it never refuses and never looks
+        looks = d4.printer._objs['indx_toolchanger'].looks
+        g4 = FakeGcmd(COLLECT=0)
+        d4.cmd_GC_TUNE_STATUS(g4)
+        check(g4.said and d4.printer._objs['indx_toolchanger'].looks == looks,
+              "  ... and GC_TUNE_STATUS COLLECT=0 still reports")
 
 
 def arm_f():

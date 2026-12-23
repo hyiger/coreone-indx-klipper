@@ -271,6 +271,7 @@ class JoinTest:
         mapping.travel_speed = 300.
         mapping.unload_gcode = FakeTemplate("UNLOAD")
         mapping.purge_gcode = FakeTemplate("PURGE")
+        mapping.has_purge_gcode = True
         mapping.no_join_gcode = FakeTemplate("")
         mapping.join_count = 0
         mapping.kept = None
@@ -353,6 +354,92 @@ def test_join_exchanged():
     test.mapping.changer.tool = 2
     check(test.join() is False and test.state() == test.before
           and not test.ran, "a tool without a join")
+
+# A purge_gcode is run once, with the new tool at its temperature: it can
+# ask for the temperature, and what it does while it is rendered (a call
+# of a python object) is done once (#339).  Without one the waste bin is
+# where the new tool purges.
+class PurgeTemplate(FakeTemplate):
+    def __init__(self, test, script="PURGE"):
+        self.test, self.script = test, script
+        self.renders = []
+    def render(self, context):
+        self.renders.append((context['temperature'], context['new_tool'],
+                             list(self.test.ran)))
+        return self.script if "heated" in self.test.ran else ""
+
+class FakeCleaner:
+    def __init__(self, test):
+        self.test = test
+    def get_place(self):
+        return None
+    def return_to_place(self, place):
+        self.test.ran.append("return")
+    def run_sequence(self, name):
+        self.test.ran.append(name)
+
+def test_join_purge():
+    start = ["SAVE_GCODE_STATE", "lift", "UNLOAD", "change"]
+    end = ["G90", "G0", "RESTORE_GCODE_STATE"]
+    def make(script, cleaner, configured=True):
+        test = JoinTest()
+        objects = test.mapping.printer.objects
+        objects['heaters'].set_temperature = (
+            lambda heater, temp, wait=False: test.ran.append(
+                "heated" if wait and temp == 205. else "?"))
+        if cleaner:
+            objects['indx_nozzle_cleaner'] = FakeCleaner(test)
+        test.mapping.purge_gcode = PurgeTemplate(test, script)
+        test.mapping.has_purge_gcode = configured
+        check(test.join() is True, "a join")
+        return test, test.mapping.purge_gcode.renders
+    for cleaner in (False, True):
+        back = ["return"] if cleaner else []
+        for script in ("PURGE", ""):
+            # (one that has nothing to do this time is still the printer's
+            # own: the waste bin does not take its place)
+            what = "purge_gcode '%s', cleaner %s" % (script, cleaner)
+            test, renders = make(script, cleaner)
+            check(renders == [(205., 1, start + ["heated"])],
+                  "%s: rendered %s" % (what, renders))
+            check(test.ran == start + ["heated"] + [script] * bool(script)
+                  + back + end, "%s: ran %s" % (what, test.ran))
+    test, renders = make("", True, configured=False)
+    check(not renders and test.ran == start + [
+        "enter_cleaner", "heated", "purge_clean", "clean", "exit_cleaner",
+        "return"] + end, "no purge_gcode, with a cleaner: %s" % (test.ran,))
+    test, renders = make("", False, configured=False)
+    check(not renders and test.ran == start + ["heated"] + end,
+          "no purge_gcode, no cleaner: %s" % (test.ran,))
+
+# Whether there is one is read from the configuration
+def test_purge_configured():
+    class Config:
+        def __init__(self, options):
+            self.options = options
+            self.printer = FakePrinter(None)
+            changer = FakeChanger(None, 8)
+            changer.set_tool_mapping = lambda mapping: None
+            macros = type('Macros', (), {
+                'load_template': lambda self, config, option, default:
+                FakeTemplate(config.get(option, default))})()
+            loaded = {'indx_toolchanger': changer, 'gcode_macro': macros}
+            self.printer.load_object = lambda config, name: loaded[name]
+            self.printer.objects['gcode'] = type('Gcode', (), {
+                'register_command': lambda *args, **params: None})()
+        def get_printer(self):
+            return self.printer
+        def get_name(self):
+            return "indx_tool_mapping"
+        def get(self, option, default=None):
+            return self.options.get(option, default)
+        def getfloat(self, option, default, **limits):
+            return default
+    for text, want in ((None, False), ("", False), ("\n  \n", False),
+                       ("{% if False %}G1{% endif %}", True)):
+        options = {} if text is None else {'purge_gcode': text}
+        mapping = tm.IndxToolMapping(Config(options))
+        check(mapping.has_purge_gcode is want, "purge_gcode %r" % (text,))
 
 # A join and the nozzles that the file asked for (M862.1,
 # klippy/extras/indx_nozzles.py): the tool that takes over is held
@@ -538,6 +625,9 @@ if __name__ == "__main__":
     print("ok   a spool join that fails before the new tool is in the head")
     test_join_exchanged()
     print("ok   a spool join, and one that fails after the exchange")
+    test_join_purge()
+    test_purge_configured()
+    print("ok   the purge of a spool join runs once, at its temperature")
     test_join_nozzles()
     print("ok   a spool join holds the new tool against the file's nozzles")
     test_join_stale_offsets()

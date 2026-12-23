@@ -11,7 +11,7 @@ import os, sys
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
 sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
-from extras import homing, load_cell_probe, probe
+from extras import bulk_sensor, homing, load_cell, load_cell_probe, probe
 
 STEP = 0.0025
 START_Z = 270.
@@ -292,6 +292,114 @@ def test_probe():
           "PROBE: %s" % (res,))
     check_tries("PROBE", m, 2)
 
+# A tare of a TARE_TIME that is refused starts to collect nothing: every
+# batch of the load cell would be kept for good (#334).  The collector,
+# its batches and the parameters are the real ones.
+class TareMachine(Machine):
+    command_error = CommandError
+    NEVER = 9e9
+    def __init__(self):
+        Machine.__init__(self, [])
+        self.sent, self.timer = 0, None
+        self.sensor = self
+        self.probe = self.homing = None
+        self.clients = bulk_sensor.BatchBulkHelper(self, self._batch,
+                                                   batch_interval=.1)
+    def add_client(self, client):
+        self.clients.add_client(client)
+    def get_collector(self):
+        self.collectors.append(
+            load_cell.LoadCellSampleCollector(self, self))
+        return self.collectors[-1]
+    # The sensor: a batch of ten samples of 0.01s, at rest at 500 counts
+    def _batch(self, eventtime):
+        self.sent += 1
+        return {'data': [(self.now - (9 - i) * .01, 0., 500)
+                         for i in range(10)], 'errors': 0, 'overflows': 0}
+    def register_timer(self, callback, waketime):
+        self.timer = callback
+        return callback
+    def unregister_timer(self, timer):
+        self.timer = None
+    def pause(self, waketime):
+        self.now = max(self.now, waketime)
+        if self.timer is not None:
+            self.timer(self.now)
+        return self.now
+    def estimated_print_time(self, eventtime):
+        return eventtime
+    def is_fileoutput(self):
+        return False
+    def get_sensor(self):
+        return self
+    def get_samples_per_second(self):
+        return 100.
+    def get_status(self, eventtime):
+        return {'errors': 0, 'overflows': 0}
+    def get_counts_per_gram(self):
+        return 100.
+    def get_reference_tare_counts(self):
+        return 0
+    def get_range(self):
+        return -(1 << 23), 1 << 23
+    def tare(self, counts):
+        self.tares.append(counts)
+    # (the filter and the trigger of the MCU take what they are told)
+    def update_from_command(self, gcmd):
+        pass
+    def get_sos_filter(self):
+        return self
+    def __getattr__(self, name):
+        if name.startswith("set_"):
+            return lambda *args: None
+        raise AttributeError(name)
+
+class TareGcmd(Gcmd):
+    error = CommandError
+    def __init__(self, machine, **params):
+        Gcmd.__init__(self, machine)
+        self.params = params
+    def get_float(self, name, default, minval=None, maxval=None, above=None,
+                  below=None):
+        value = float(self.params.get(name, default))
+        if not (minval or value) <= value <= (maxval or value):
+            raise self.error("%s must be from %s to %s"
+                             % (name, minval, maxval))
+        return value
+
+def test_refused_tare():
+    m = TareMachine()
+    options = Config(m, {})
+    options.getboolean = options.getint
+    options.getfloat = lambda name, default, *args: default
+    helper = load_cell_probe.LoadCellProbeConfigHelper(options, m)
+    pmove = load_cell_probe.LoadCellProbingMove(
+        Config(m, {}), m, m, m, m, helper)
+    for value in (2., .001):
+        try:
+            pmove._pause_and_tare(TareGcmd(m, TARE_TIME=value))
+            check(False, "TARE_TIME=%s is taken" % (value,))
+        except CommandError as e:
+            check("TARE_TIME" in str(e), str(e))
+        for i in range(3):
+            m.pause(m.now + .1)
+        check(not m.clients.client_cbs and not m.sent and not m.tares
+              and not any(c.is_started or c._samples for c in m.collectors),
+              "TARE_TIME=%s: %d clients, %d batches" % (
+                  value, len(m.clients.client_cbs), m.sent))
+    # The next one tares, and leaves nothing behind either
+    try:
+        import numpy
+    except ImportError:
+        print("(no numpy: the tare after a refused one is not tested)")
+        return
+    load_cell_probe.np = numpy
+    pmove._pause_and_tare(TareGcmd(m, TARE_TIME=.2))
+    m.pause(m.now + .1)
+    check(m.tares == [500.] and m.sent and not m.clients.client_cbs
+          and not m.collectors[-1]._samples, "a tare after that: %s, %d"
+          " clients" % (m.tares, len(m.clients.client_cbs)))
+
 def main():
     # (the steppers of the machine are not looked up by their config)
     probe.lookup_minimum_z = lambda config: Z_MIN
@@ -301,6 +409,7 @@ def main():
     test_no_retry()
     test_rest_ends()
     test_probe()
+    test_refused_tare()
     print("PASSED")
 
 if __name__ == "__main__":
