@@ -117,6 +117,34 @@ def test_options():
         pass
     print("ok   the options")
 
+# Every pause moves the head to pause_park: only a place over the bed is
+# taken, inside of screen_area_x and screen_area_y or on their edges
+def test_pause_park_area():
+    wide = {'screen_area_x': "5, 290"}
+    for value, options in (("110, 175", {}), ("5, 10", {}), ("240, 200", {}),
+                           ("5, 200", {}), ("240, 10", {}),
+                           ("290, 190", wide)):
+        model = indx_model.load_config(FakeConfig(
+            dict(options, pause_park=value)))
+        check(model.get_status(0.)['pause_park']
+              == [float(v) for v in value.split(',')],
+              "pause_park %s: %s" % (value, model.get_status(0.)))
+    for value, options, area in (
+            ("4.9, 190", {}, "5, 240"), ("240.1, 190", {}, "5, 240"),
+            ("125, 9.9", {}, "5, 240"), ("125, 200.1", {}, "5, 240"),
+            ("250, 2", {}, "5, 240"), ("nan, 190", {}, "5, 240"),
+            ("290.1, 190", wide, "5, 290")):
+        try:
+            indx_model.load_config(FakeConfig(
+                dict(options, pause_park=value)))
+        except ConfigError as e:
+            check("pause_park %s " % (value,) in str(e)
+                  and "screen_area_x %s and screen_area_y 10, 200" % (area,)
+                  in str(e), "why pause_park %s is refused: %s" % (value, e))
+            continue
+        check(False, "pause_park %s is taken" % (value,))
+    print("ok   the area of pause_park")
+
 def test_m862():
     model = indx_model.load_config(FakeConfig({}))
     check(run(model, 'M862.3 Q') == ['M862.3 P "COREONEINDX"'], "M862.3 Q")
@@ -201,18 +229,20 @@ def test_macros():
 
 # The macros of a pause with [indx_model] of these options, and with these
 # variables of a _CLIENT_VARIABLE in printer.cfg.  The G1 move the head.
+# started: what runs by itself after the start has run.
 class PausePrinter(pause_test.Macros):
-    def __init__(self, machine, options, client):
+    def __init__(self, machine, options, client, started=True):
         pause_test.Macros.__init__(self, machine)
         self.on["G1"] = self._move
         model = indx_model.load_config(FakeConfig(options))
         self.status['indx_model'] = harness.Status(model.get_status(0.))
         self.status["gcode_macro _CLIENT_VARIABLE"].update(client)
-        # (what runs by itself after the start)
-        self.run(self.macros.get("DELAYED _PAUSE_PARK_START", ""))
+        if started:
+            self.run(self.macros.get("DELAYED _PAUSE_PARK_START", ""))
         self.at = None
     def _move(self, printer):
-        words = dict(re.findall(r' ([XY])(\S+)', self.ran[-1]))
+        # (klippy passes over an "XNone": nothing moves)
+        words = dict(re.findall(r' ([XY])(-?[\d.]+)', self.ran[-1]))
         if words:
             self.at = (float(words['X']), float(words['Y']))
             move = self.status['gcode_move']
@@ -275,6 +305,20 @@ def test_pause_park():
             p.run("CANCEL_PRINT")
             check(p.at == place, "%s: CANCEL_PRINT parks at %s"
                   % (what, p.at))
+            # A pause that comes before the place was filled in after the
+            # start, or when that has failed, parks there too
+            p = PausePrinter(pause_test.Machine(sd_dir), options, client,
+                             started=False)
+            p.in_print("PAUSE")
+            check(p.at == place, "%s: PAUSE right after the start parks at"
+                  " %s" % (what, p.at))
+            # (M600 with a user_pause_macro that fills nothing in)
+            p.status["gcode_macro _CLIENT_VARIABLE"].update(
+                {'custom_park_x': None, 'custom_park_y': None}, **client)
+            p.run("G12 S90")
+            p.run("M600")
+            check(p.finish_change() == place, "%s: a change with no place"
+                  " filled in ends at %s" % (what, p.at))
     print("ok   the place of a pause")
 
 def test_chamber_correction():
@@ -291,6 +335,7 @@ def test_chamber_correction():
 if __name__ == "__main__":
     test_defaults()
     test_options()
+    test_pause_park_area()
     test_m862()
     test_m862_checksum()
     test_macros()

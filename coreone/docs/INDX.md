@@ -228,9 +228,10 @@ the macros of `coreone/macros` move the head to; the defaults are the Core One's
 - `pause_park` is where every pause parks: `PAUSE` and `M600` of a print, and the unloads and
   changes of filament without one. A `variable_custom_park_x` or `variable_custom_park_y` of a
   `[gcode_macro _CLIENT_VARIABLE]` in `printer.cfg` (Mainsail's own setting) goes before it for
-  the pauses of a print, X and Y each by itself. Nothing checks the place: keep it over the
-  bed, away from the docks at the front and the waste bin at the right (within `screen_area_x`
-  and `screen_area_y`).
+  the pauses of a print, X and Y each by itself. `pause_park` has to be over the bed, away from
+  the docks at the front and the waste bin at the right: Klipper does not start with one that is
+  outside of `screen_area_x` or `screen_area_y`. A place in `_CLIENT_VARIABLE` is not checked:
+  keep it in the same area.
 - The places are those of the machine in X and Y, whatever a `G92` or a `SET_GCODE_OFFSET` of a
   print or of the console calls them: the macros take both away for X and Y while they move
   there, and give them back afterwards (a pause at `RESUME`). The same goes for the line in front

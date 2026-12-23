@@ -61,6 +61,17 @@ class IndxModel:
             'x': point('screen_area_x', (5., 240.)),
             'y': point('screen_area_y', (10., 200.)),
             'z': point('screen_area_z', (2., 265.))}
+        # Every pause moves the head to pause_park: only a place over the
+        # bed, clear of the docks and of the waste bin
+        area_x, area_y = self.screen_area['x'], self.screen_area['y']
+        if not (area_x[0] <= self.pause_park[0] <= area_x[1]
+                and area_y[0] <= self.pause_park[1] <= area_y[1]):
+            raise config.error(
+                "%s: pause_park %g, %g is outside of the area over the bed"
+                " (screen_area_x %g, %g and screen_area_y %g, %g): every"
+                " pause moves the head there"
+                % ((config.get_name(),) + tuple(self.pause_park)
+                   + tuple(area_x) + tuple(area_y)))
         self.screen_in_bin = point('screen_in_bin', (249.5, 50.))
         self.screen_bin_wall_x = config.getfloat('screen_bin_wall_x', 245.)
         self.gcode.register_command('M862.3', self.cmd_M862_3,

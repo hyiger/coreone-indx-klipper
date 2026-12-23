@@ -502,6 +502,8 @@ class Macros(harness.Printer):
                                  absolute_extrude=False),
             'indx_toolchanger': Status(tool=0, tool_count=8, state="ready"),
             'indx_nozzle_cleaner': Status(in_cleaner=False),
+            'indx_model': Status(bed_center=[125., 105.],
+                                 pause_park=[125., 190.]),
             'filaments': Status(known=True, nozzle=215.),
             'indx_auto_retract': Status(retracted=[None] * 8,
                                         auto=[False] * 8),
