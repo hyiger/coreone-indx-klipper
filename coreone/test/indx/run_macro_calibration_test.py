@@ -520,22 +520,24 @@ class Tests(screen.Tests):
               and "was not started" in api.output_since(self.pos),
               "a delayed print in the calibration: %s" % (self.print_state(),))
         self.asks("5 of 9: Filament sensors")
-        # A print that somebody starts all the same: the question stays,
+        # ... nor does one that somebody starts (#297)
+        self.gcode_error("SDCARD_PRINT_FILE FILENAME=later.gcode",
+                         "the calibration waits for an answer")
+        check(self.print_state() == "standby",
+              "a print started in the calibration: %s"
+              % (self.print_state(),))
+        self.asks("5 of 9: Filament sensors")
+        # A print that a host streams all the same: the question stays,
         # and no answer to it does anything to the print
-        with open(os.path.join(self.gcode_dir, "now.gcode"), "w") as f:
-            f.write("G4 P500\n" * 12)
-        api.gcode_ok("SDCARD_PRINT_FILE FILENAME=now.gcode")
-        wait_for(lambda: self.print_state() == "printing", 5., "the print")
+        api.gcode_ok("HOST_PRINT STATE=start")
         for button in ("Skip", "All empty"):
             err = self.press(button)
             check(err is not None and "print is running" in err
-                  and self.print_state() == "printing"
                   and self.step() == "sensors",
-                  "'%s' in a print: %s, %s at '%s'"
-                  % (button, err, self.print_state(), self.step()))
+                  "'%s' in a print: %s at '%s'"
+                  % (button, err, self.step()))
             self.asks("5 of 9: Filament sensors", "Skip", "Stop")
-        wait_for(lambda: self.print_state() == "complete", 30.,
-                 "the end of the print")
+        api.gcode_ok("HOST_PRINT STATE=end")
         self.asks("5 of 9: Filament sensors")
         # A load that waits, and a button of the calibration
         api.gcode_ok("LOAD_FILAMENT TOOL=1 FILAMENT=PLA", 300.)

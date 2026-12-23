@@ -51,6 +51,10 @@ class PauseResume:
     # once the PAUSE that was asked for has run)
     def is_sd_paused(self):
         return self.sd_paused and (self.is_paused or self.pause_command_sent)
+    # Whether klipper holds a pause (or will, as above), of whatever: the
+    # place that RESUME goes back to is kept until it ends
+    def is_pause_held(self):
+        return self.is_paused or self.pause_command_sent
     def send_pause_command(self):
         # This sends the appropriate pause command from an event.  Note
         # the difference between pause_command_sent and is_paused, the
