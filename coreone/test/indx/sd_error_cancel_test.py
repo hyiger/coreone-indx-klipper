@@ -483,6 +483,8 @@ MACRO_FILES = [harness.macros_test.MAINSAIL_CFG] + [
 class Macros(harness.Printer):
     def __init__(self, m):
         self.m = m
+        # (the print job of the tool changer: that of the file)
+        self.job = indx_toolchanger.PrintJob(lambda *params: None)
         harness.Printer.__init__(self, configs=MACRO_FILES, on={
             "PAUSE_BASE": lambda p: m.pr.cmd_PAUSE(m.gcmd()),
             "RESUME_BASE": self._resume, "M24.1": self._m24,
@@ -517,7 +519,15 @@ class Macros(harness.Printer):
         self.status['pause_resume'] = Status(self.m.pr.get_status(0.))
         self.status['print_stats'] = Status(
             state=self.m.stats.state, job_count=self.m.stats.job_count)
+        self.job.update(self._find_job)
+        self.status['indx_toolchanger'].update(
+            job=self.job.number, job_state=self.job.state)
         harness.Printer._command(self, line)
+    def _find_job(self):
+        stats = self.m.stats
+        if stats.state in ("printing", "paused"):
+            return ("file", stats.job_count), stats.state, stats.job_count
+        return None, "none", stats.job_count
     def _resume(self, p):
         velocity = re.search(r'VELOCITY=(\S+)', self.ran[-1]).group(1)
         self.m.pr.cmd_RESUME(self.m.gcmd(VELOCITY=velocity))

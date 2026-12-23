@@ -952,8 +952,8 @@ tool again), `targets`, `docks`, `offsets`, `calibrating`, and for a record of h
   file, until its `HOST_PRINT STATE=end`, is no job of its own (`job_state` is `none`), but it
   is still a print for `print_active` and `host_print`, as before. Klipper sections get each change
   once, as the tool changer sees it, with the event `indx_toolchanger:job` (number, source,
-  state, state before). Chamber cooling, filtration and protection tell one print from the
-  next by this number.
+  state, state before). Chamber cooling, filtration and protection, and `M600` of the macros,
+  tell one print from the next by this number.
 
 With a `[filaments]` section, the filament of the printer is the one of the tool in the head:
 `printer.filaments.active_tool` follows the tool changer (-1 for an empty head or an unknown
@@ -1779,19 +1779,22 @@ virtual SD card, or one that a host prints by sending its g-code line by line (t
 to stop: `action:paused`); g-code that a user types is none, and a tool without filament can be
 moved about.
 
-`M600` of the macros takes a print the same way (`printer.indx_toolchanger.print_active`: a
-print of the virtual SD card or of a host, running or paused, but not a pause with no print), so
-the guided change also runs in a
+`M600` of the macros takes a print the same way (the print job of `printer.indx_toolchanger`,
+`job_state`: a print of the virtual SD card or of a host, running or paused, but not a pause with
+no print), so the guided change also runs in a
 print that a host sends, after a runout or for a color change of the slicer, and `M600` again
 in its pause shows the prompt again. A printer that prints nothing refuses `M600`
 (`CHANGE_FILAMENT` is the change without a print). The buttons of the prompts carry the pause
 and the print of their change (`_PRINT_CHANGE_LOAD PAUSE=<n> JOB=<j>`,
-`_PRINT_CHANGE_PURGE PAUSE=<n> JOB=<j>`, `_PRINT_CHANGE_RESUME PAUSE=<n> JOB=<j>`; typed without
+`_PRINT_CHANGE_PURGE PAUSE=<n> JOB=<j>`, `_PRINT_CHANGE_RESUME PAUSE=<n> JOB=<j>`, where `JOB`
+is the `job` of the tool changer; typed without
 `JOB`, a step takes the print of the change that waits): a button of an earlier change, left on a
 second screen, does nothing in a later one, also in the same pause. A change also belongs to its
 print: once the host has ended or canceled that print (Klipper still paused and homed) or started
 another one in the pause, every button of the change is refused before it heats or moves
-anything. A pause that the host announced
+anything. The same goes for an SD print that is reset in the pause (`SDCARD_RESET_FILE`), also one
+that a host handed to the SD card, even before the host sends its `HOST_PRINT STATE=end`; `M600`
+is refused then as well. A pause that the host announced
 (`HOST_PRINT STATE=pause`) is still the print, and its buttons work. Simulated only.
 
 ### Configuration
