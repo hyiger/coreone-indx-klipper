@@ -1090,6 +1090,233 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.bridge.rec["last"]["result"], "recorded")
         self.assertEqual(self.fdb.posted[0]["usage"][0]["spoolId"], "s1")
 
+    def connection_over_ssh(self, text):
+        # filament-db.sh connect: it takes no lock of the bridge
+        conn = os.path.join(self.dir, "connection.env")
+        with open(conn + ".new", "w") as f:
+            f.write("MONGODB_URI=%s\n" % (text,))
+        os.replace(conn + ".new", conn)
+
+    def posts(self):
+        return self.fdb.gets.count("POST /api/print-history")
+
+    async def ends_on_another_database(self, job, first):
+        """Its end at 1000 mm with another database connected, which has the
+        same spool ids: nothing goes there, and it goes when the database of
+        its start (first, its id) is connected again."""
+        posts = self.posts()
+        self.mr.klipper["indx_toolchanger"]["extruded"] = [1000., 0., 0.]
+        await self.mr.notify("notify_history_changed", {
+            "action": "finished", "job": dict(job, status="completed")})
+        await until(lambda: (self.bridge.rec["last"] or {}).get("job")
+                    == job["job_id"], "the end of the print")
+        await until(lambda: self.bridge.state == "answering", "answering")
+        await asyncio.sleep(0.6)        # (some reads: POLL is 0.3 s here)
+        self.assertEqual(self.posts(), posts, "sent to the other database")
+        self.assertEqual([(p["job"], p["db"])
+                          for p in self.bridge.rec["pending"]],
+                         [(job["job_id"], first)])
+        self.assertEqual(self.bridge.rec["last"]["result"], "waiting")
+        await self.ask("connect", {"connection_string": "mongodb://example"})
+        self.assertEqual(self.bridge._db_id(), first)
+        await until(lambda: not self.bridge.rec["pending"], "sent to its own",
+                    timeout=8)
+        self.assertEqual(self.bridge.rec["last"]["result"], "recorded")
+        self.assertEqual(self.posts(), posts + 1)
+        self.assertEqual(self.fdb.posted[-1]["usage"], [
+            {"filamentId": "v1", "spoolId": "s1", "grams": 3.0}])
+
+    async def test_another_database_while_a_start_is_read(self):
+        # (#301) another database is connected while Klipper is read at a
+        # print's start, or while that reading waits for the one of the print
+        # before: the print is of the database that was connected as it began
+        await self.record_on()          # (connected to mongodb://example)
+        first = self.bridge._db_id()
+        read, held = self.bridge._klipper, asyncio.Event()
+        async def klipper():
+            k = await read()
+            await held.wait()
+            return k
+        self.bridge._klipper = klipper
+        for job_id, waits in (("000061", False), ("000062", True)):
+            held.clear()
+            self.klipper("k1", [0., 0., 0.], ["s1", None, None])
+            job = {"job_id": job_id, "filename": "parts/bracket.gcode",
+                   "start_time": 1766145600.0, "status": "in_progress"}
+            if waits:
+                await self.bridge.lifecycle.acquire()
+            await self.mr.notify("notify_history_changed",
+                                 {"action": "added", "job": job})
+            if waits:
+                await until(lambda: self.bridge.lifecycle._waiters,
+                            "the start waits")
+            else:
+                await until(self.bridge.lifecycle.locked, "the start is read")
+            await self.ask("connect", {
+                "connection_string": "mongodb://example/other"})
+            await until(lambda: self.bridge.state == "answering", "answering")
+            self.assertNotEqual(self.bridge._db_id(), first)
+            if waits:
+                self.bridge.lifecycle.release()
+            held.set()
+            await until(lambda: (self.bridge.rec["started"] or {}).get("job")
+                        == job_id, "the start of the print")
+            self.assertEqual(self.bridge.rec["started"]["db"], first, job_id)
+            await self.ends_on_another_database(job, first)
+            await until(lambda: self.bridge.state == "answering", "answering")
+
+    async def test_another_database_while_an_end_is_read(self):
+        # (#301) ... and while Klipper is read at its end
+        await self.record_on()          # (connected to mongodb://example)
+        first = self.bridge._db_id()
+        self.klipper("k1", [0., 0., 0.], ["s1", None, None])
+        job = {"job_id": "000063", "filename": "parts/bracket.gcode",
+               "start_time": 1766145600.0, "status": "in_progress"}
+        await self.mr.notify("notify_history_changed",
+                             {"action": "added", "job": job})
+        await until(lambda: (self.bridge.rec["started"] or {}).get("job")
+                    == "000063", "the start of the print")
+        read = self.bridge._klipper
+        async def klipper():
+            k = await read()
+            await self.bridge.handle("connect", {
+                "connection_string": "mongodb://example/other"})
+            await until(lambda: self.bridge.state == "answering", "answering")
+            return k
+        self.bridge._klipper = klipper
+        await self.ends_on_another_database(job, first)
+
+    async def test_no_database_at_a_start(self):
+        # (#301) no connection string as the print begins, one before it ends:
+        # it is not known whose spools they are, so nothing is recorded
+        await self.record_on()
+        await self.ask("forget")
+        self.klipper("k1", [0., 0., 0.], ["s1", None, None])
+        job = {"job_id": "000064", "filename": "parts/bracket.gcode",
+               "start_time": 1766145600.0, "status": "in_progress"}
+        await self.mr.notify("notify_history_changed",
+                             {"action": "added", "job": job})
+        await until(lambda: (self.bridge.rec["started"] or {}).get("job")
+                    == "000064", "the start of the print")
+        await self.ask("connect", {
+            "connection_string": "mongodb://example/other"})
+        await self.ask("switch", {"on": True})
+        await until(lambda: self.bridge.state == "answering", "answering")
+        self.mr.klipper["indx_toolchanger"]["extruded"] = [1000., 0., 0.]
+        await self.mr.notify("notify_history_changed", {
+            "action": "finished", "job": dict(job, status="completed")})
+        await until(lambda: (self.bridge.rec["last"] or {}).get("job")
+                    == "000064", "the end of the print")
+        await asyncio.sleep(0.6)
+        self.assertEqual(self.posts(), 0)
+        last = self.bridge.rec["last"]
+        self.assertEqual(last["result"], "nothing")
+        self.assertIn("not known which Filament DB", last["message"])
+        self.assertIn(("recorded", last), self.mr.events)
+        # ... nor is one that waits since a version that did not say
+        self.bridge.rec["pending"] = [{
+            "job": "000065", "file": "x.gcode", "started": 1766145600.0,
+            "usage": [{"tool": 0, "filamentId": "v1", "spoolId": "s1",
+                       "grams": 3.0, "mm": 1000.0, "label": "Roll 1"}],
+            "skipped": [], "attempts": 0, "status": "completed",
+            "queued": time.time(), "db": None}]
+        await until(lambda: not self.bridge.rec["pending"], "dropped",
+                    timeout=8)
+        self.assertEqual(self.posts(), 0)
+        last = self.bridge.rec["last"]
+        self.assertEqual((last["job"], last["result"]), ("000065", "dropped"))
+        self.assertIn("not known which Filament DB", last["message"])
+
+    async def test_its_database_comes_back_over_ssh(self):
+        # (#301) a print waits for its database, and filament-db.sh connect
+        # puts that one's string in place; until the bridge has seen it, the
+        # inventory is the other one's (without its spool): the print is not
+        # worked out with that, and goes on its own spools
+        await self.record_on()          # (connected to mongodb://example)
+        self.klipper("k1", [0., 0., 0.], ["s1", None, None])
+        self.fdb.mode = "error"
+        await self.a_print("000066", [1000., 0., 0.])
+        await until(lambda: self.bridge.rec["pending"], "waits")
+        self.fdb.mode, rows, self.fdb.rows = "ok", self.fdb.rows, [NO_TARE]
+        await self.ask("connect", {
+            "connection_string": "mongodb://example/other"})
+        await until(lambda: self.bridge.fresh, "the other one read")
+        await until(lambda: not self.bridge.recording.locked(), "looked at")
+        self.connection_over_ssh("mongodb://example")
+        await self.bridge._send_pending()
+        self.assertEqual([p["job"] for p in self.bridge.rec["pending"]],
+                         ["000066"], self.bridge.rec["last"])
+        self.assertIn("counted", self.bridge.rec["pending"][0])
+        self.assertEqual(self.posts(), 0)
+        # (the script restarted the service, which has its spools again)
+        self.fdb.rows, self.mr.started_at = rows, int(time.time()) + 1
+        await until(lambda: not self.bridge.rec["pending"], "sent", timeout=8)
+        self.assertEqual(self.bridge.rec["last"]["result"], "recorded")
+        self.assertEqual(self.fdb.posted[0]["usage"], [
+            {"filamentId": "v1", "spoolId": "s1", "grams": 3.0}])
+
+    async def test_an_end_before_the_new_string_is_seen(self):
+        # (#301) a print that began and ended since such a connect, before the
+        # bridge has seen it: not worked out with the inventory of before
+        await self.record_on()          # (connected to mongodb://example)
+        rows, self.fdb.rows = self.fdb.rows, [NO_TARE]
+        await self.bridge.read()
+        async def read():
+            pass        # (one of the database before was under way)
+        self.connection_over_ssh("mongodb://example/other")
+        start = dict(reading("k1", [0.], ["s1"]), db=self.bridge._db_id(),
+                     job="000068", file="x.gcode", started=1766145600.0)
+        end = reading("k1", [1000.], ["s1"])
+        self.bridge.read, read = read, self.bridge.read
+        await self.bridge._record_print(
+            {"job_id": "000068", "status": "completed"}, start, end)
+        self.bridge.read = read
+        self.assertEqual(self.bridge.rec["last"]["result"], "waiting",
+                         self.bridge.rec["last"])
+        self.fdb.rows, self.mr.started_at = rows, int(time.time()) + 1
+        await until(lambda: not self.bridge.rec["pending"], "sent", timeout=8)
+        self.assertEqual(self.bridge.rec["last"]["result"], "recorded")
+        self.assertEqual(self.fdb.posted[0]["usage"], [
+            {"filamentId": "v1", "spoolId": "s1", "grams": 3.0}])
+
+    async def test_another_database_while_the_history_is_read(self):
+        # (#301) filament-db.sh connect puts another string in place while a
+        # retry looks in the print history: what that one says is not of the
+        # print's database, and the print waits on
+        self.addCleanup(setattr, fb, "HISTORY_LIMIT", fb.HISTORY_LIMIT)
+        fb.HISTORY_LIMIT = 1
+        await self.record_on()          # (connected to mongodb://example)
+        self.klipper("k1", [0., 0., 0.], ["s1", None, None])
+        self.fdb.post_mode = "503"
+        await self.a_print("000067", [1000., 0., 0.])
+        await until(self.posts, "the first try")
+        await until(lambda: not self.bridge.recording.locked(),
+                    "after the first try")
+        there, looked = self.bridge._already_there, []
+        def already_there(rec):
+            if not looked:
+                looked.append(rec["job"])
+                self.connection_over_ssh("mongodb://example/other")
+                # (its newest record is newer: it does not tell of this one)
+                self.fdb.history_body = json.dumps([{
+                    "_id": "n0", "startedAt": "2026-12-20T10:00:00Z",
+                    "usage": []}]).encode()
+            return there(rec)
+        self.bridge._already_there = already_there
+        posts = self.posts()
+        await until(lambda: looked and not self.bridge.recording.locked(),
+                    "looked up", timeout=8)
+        await asyncio.sleep(0.6)
+        self.assertEqual([p["job"] for p in self.bridge.rec["pending"]],
+                         ["000067"], self.bridge.rec["last"])
+        self.assertEqual(self.posts(), posts)
+        # Its own again: looked up there, and sent
+        self.fdb.history_body, self.fdb.post_mode = None, "ok"
+        await self.ask("connect", {"connection_string": "mongodb://example"})
+        await until(lambda: not self.bridge.rec["pending"], "sent", timeout=8)
+        self.assertEqual(self.bridge.rec["last"]["result"], "recorded")
+        self.assertEqual(len(self.fdb.posted), 1)
+
     async def test_no_connect_between_the_checks_and_the_post(self):
         await self.record_on()
         self.klipper("k1", [0., 0., 0.], ["s1", None, None])
