@@ -186,24 +186,36 @@ class ChamberProtection:
         if read_time is None:
             return None
         return max(0., eventtime - read_time)
-    # A print of a file that runs or is paused
+    # A print of a file that runs or is paused: the tool changer's print
+    # job, where there is one (it sees the file that a host hands its
+    # print to as it ends that host's job)
     def _sd_printing(self, eventtime):
+        changer = self.printer.lookup_object('indx_toolchanger', None)
+        if changer is not None:
+            return changer.current_job(fresh=False)[1] == "file"
         print_stats = self.printer.lookup_object('print_stats', None)
         if print_stats is None:
             return False
         return print_stats.get_status(eventtime)['state'] in ("printing",
                                                               "paused")
     # ... or one that a host streams, which print_stats does not know of
+    # (a job of the tool changer), or a pause of klippy with no print
     def _host_printing(self, eventtime):
         if self._sd_printing(eventtime):
             return False
         changer = self.printer.lookup_object('indx_toolchanger', None)
-        return changer is not None and changer.print_or_pause()
-    # Which print of a host it is: the tool changer counts them, also two
-    # that follow each other between two checks (#272)
+        if changer is None:
+            return False
+        return (changer.current_job()[2] != "none"
+                or changer.pause_without_print(fresh=False))
+    # Which print it is: the number of the tool changer's print job,
+    # another one also for two that follow each other between two checks
+    # (#272)
     def _host_job(self):
         changer = self.printer.lookup_object('indx_toolchanger', None)
-        return getattr(changer, 'host_prints', 0)
+        if changer is None:
+            return 0
+        return changer.current_job(fresh=False)[0]
     # A print that is to be stopped: not that of a host that was told so
     # already
     def _is_printing(self, eventtime):

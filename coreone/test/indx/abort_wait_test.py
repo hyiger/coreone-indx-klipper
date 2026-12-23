@@ -75,6 +75,8 @@ class FakeReactor:
 class FakeToolhead:
     def get_last_move_time(self):
         return 0.
+    def get_status(self, eventtime):
+        return {'homed_axes': "xyz"}
 
 class FakePrinter:
     command_error = CommandError
@@ -87,6 +89,8 @@ class FakePrinter:
         return {}
     def is_shutdown(self):
         return False
+    def send_event(self, event, *params):
+        pass
 
 class FakeGcode:
     def __init__(self):
@@ -347,7 +351,9 @@ def test_soft_abort_host():
             tc = object.__new__(indx_toolchanger.IndxToolchanger)
             tc.printer, tc.reactor = m.printer, m.reactor
             tc._init_stream()
-            tc.streamed = streamed
+            if streamed:
+                # (what the last check of the stream saw)
+                tc._start_host_print(False)
             m.printer.objects['indx_toolchanger'] = tc
         return m, gcode
     def abort(m, unwind=None):
@@ -363,7 +369,6 @@ def test_soft_abort_host():
               "the abort is not over")
     def stop(m):
         # (what a wait that ends, and the motion, leave)
-        m.printer.objects['indx_toolchanger'].streamed = False
         m.printer.objects['idle_timeout'].status['state'] = "Ready"
     # A host that streams, and that has paused its print
     for what, kwargs in (("streams", {'streamed': True, 'idle': "Printing"}),

@@ -142,13 +142,10 @@ class ChamberFiltration:
         self.override_job = None
         self.speed = 0.
         self.active = False
-        # Prints: what there was at the last check ("file", "host" or
-        # None), when it was started, and a number for each.  (And which
-        # print of the host that was: the tool changer counts them.)
+        # Prints: what there was at the last check (see _printing), and
+        # a number for each
         self.was_printing = None
-        self.job_start = 0.
         self.job_count = 0
-        self.host_job = None
         # The filter: how long it has run, and what of that is not saved
         self.used = self.unsaved = 0.
         self.last_check = None
@@ -199,55 +196,37 @@ class ChamberFiltration:
         if not self.filaments.known(loaded[tool]):
             return DEFAULT_PARAMS
         return self.filaments.params(loaded[tool])
-    # What prints now: a file ("file"), a host that streams it line by
-    # line, as OctoPrint does ("host": print_stats says "standby" for
-    # that, the tool changer knows of it), or nothing (None).  Paused or
-    # not.
+    # What prints now, paused or not, as a key that is another one for
+    # each print: the print job of the tool changer (a file, or a host
+    # that streams it line by line, as OctoPrint does: print_stats says
+    # "standby" for that), or without a tool changer the file of
+    # print_stats.  None for none.
     def _printing(self, eventtime):
+        changer = self.printer.lookup_object('indx_toolchanger', None)
+        if changer is not None:
+            # (what the stream had at the tool changer's last look: an
+            # M141, M147 or M148 typed in the terminal of a host, after a
+            # G28, is no print of that host.  Nor is a pause of klippy
+            # with no print, #262.)
+            number, source, state = changer.current_job(fresh=False)
+            return ("job", number) if state != "none" else None
         print_stats = self.printer.lookup_object('print_stats', None)
-        status = None
         if print_stats is not None:
             status = print_stats.get_status(eventtime)
             if status['state'] in ("printing", "paused"):
-                return "file", status
-        changer = self.printer.lookup_object('indx_toolchanger', None)
-        # (what the stream had at the tool changer's last look: an M141,
-        # M147 or M148 typed in the terminal of a host, after a G28, is
-        # no print of that host.  Nor is a pause of klippy with no
-        # print, #262.)
-        if changer is not None and changer.print_or_pause(
-                fresh=False, bare_pause=False):
-            return "host", status
-        return None, status
+                return "file", status.get('job_count')
+        return None
     # The print that runs or is paused, as a number: another one for
     # each, also for two that follow each other within a second
     def _job(self, eventtime):
-        printing, status = self._printing(eventtime)
-        start = self.job_start
-        new = printing != self.was_printing
-        if printing == "file":
-            # (total_duration counts pauses as well: this stays the same
-            # for all of a print)
-            start = eventtime - status['total_duration']
-        elif printing == "host":
-            # (one of a host from when it was seen first, #276)
-            host_job = self._host_job()
-            new = new or host_job != self.host_job
-            self.host_job = host_job
-            if new:
-                start = eventtime
-        if printing is not None:
-            if new or start > self.job_start + 0.1:
-                self.job_count += 1
-                self.job_start = start
-                self._check_filter()
-        elif self.was_printing is not None:
+        printing = self._printing(eventtime)
+        if printing is not None and printing != self.was_printing:
+            self.job_count += 1
+            self._check_filter()
+        elif printing is None and self.was_printing is not None:
             self._check_filter()
         self.was_printing = printing
         return self.job_count if printing is not None else None
-    def _host_job(self):
-        changer = self.printer.lookup_object('indx_toolchanger', None)
-        return getattr(changer, 'host_prints', 0)
     def _check(self, eventtime):
         if self.printer.is_shutdown():
             return eventtime + CHECK_INTERVAL

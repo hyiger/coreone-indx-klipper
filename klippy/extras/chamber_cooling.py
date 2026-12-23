@@ -196,25 +196,26 @@ class ChamberCooling:
         self.temperature = corrected_temperature(
             temp, bed_temp, self.correction_gain, self.correction_chamber_max)
         return self.temperature
-    # What prints, paused or not: a file ("file"), a host that streams it
-    # line by line, as OctoPrint does ("host": print_stats says "standby"
-    # for that, the tool changer knows of it), or nothing (None).  With
-    # the number of that print: two that follow each other within a
+    # What prints, paused or not, as a key that is another one for each
+    # print: the print job of the tool changer (a file, or a host that
+    # streams it line by line, as OctoPrint does: print_stats says
+    # "standby" for that), or without a tool changer the file of
+    # print_stats.  None for none.  Two that follow each other within a
     # second are two (#276).
     def _printing(self, eventtime):
+        changer = self.printer.lookup_object('indx_toolchanger', None)
+        if changer is not None:
+            # (what the stream had at the tool changer's last look: an
+            # M141, M147 or M148 typed in the terminal of a host, after a
+            # G28, is no print of that host.  Nor is a pause of klippy
+            # with no print, #262.)
+            number, source, state = changer.current_job(fresh=False)
+            return ("job", number) if state != "none" else None
         print_stats = self.printer.lookup_object('print_stats', None)
         if print_stats is not None:
             status = print_stats.get_status(eventtime)
             if status['state'] in ("printing", "paused"):
                 return "file", status.get('job_count')
-        changer = self.printer.lookup_object('indx_toolchanger', None)
-        # (what the stream had at the tool changer's last look: an M141,
-        # M147 or M148 typed in the terminal of a host, after a G28, is
-        # no print of that host.  Nor is a pause of klippy with no
-        # print, #262.)
-        if changer is not None and changer.print_or_pause(
-                fresh=False, bare_pause=False):
-            return "host", getattr(changer, 'host_prints', 0)
         return None
     def _check(self, eventtime):
         if self.printer.is_shutdown():

@@ -129,6 +129,8 @@ def main():
             return default
         def monotonic(self):
             return 0.
+        def send_event(self, event, *params):
+            pass
     changer.printer = changer.reactor = NoPrint()
     changer._init_stream()
     changer.extruded[0] = 1234.5678

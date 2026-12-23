@@ -181,6 +181,9 @@ echo "=== the files that each macro file needs before it"
 echo "=== delayed print beside a host's print unit test"
 "$PYTHON" "$TEST_DIR/print_after_host_test.py"
 
+echo "=== the print job of the tool changer unit test"
+"$PYTHON" "$TEST_DIR/print_job_test.py"
+
 echo "=== old buttons of loads, cold pulls and the cleanup of a cancel"
 "$PYTHON" "$TEST_DIR/maintenance_buttons_test.py"
 

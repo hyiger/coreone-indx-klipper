@@ -50,6 +50,113 @@ HOST_PRINT_MOVES = 20
 PAUSE_HINT = " (a pause with no print: CANCEL_PRINT or CLEAR_PAUSE ends it)"
 HOST_PRINT_STATES = ('start', 'pause', 'resume', 'end')
 
+# The print job: one record of the print that runs or is paused, for the
+# sections and macros that have to know which print it is.  A print of
+# a file (print_stats knows of it) or of a host that streams it line by
+# line (print_stats says "standby" for that: the tool changer sees it,
+# below).  Each print gets the next number, of either source, also one
+# that began and ended between two looks, and two that follow each
+# other at once are two: the first one ends, then the next one begins.
+# A number is not used again while klippy runs.  (It starts at 0 with
+# klippy, as print_stats.job_count does: what kept a number, a macro
+# variable or a timer, starts over with it.)
+#
+# Each change is sent once, as it is seen, with JOB_EVENT: (number,
+# source, state, the state before).  source: "file" or "host"; state:
+# "printing", "paused" or "none" (over).
+JOB_EVENT = "indx_toolchanger:job"
+class PrintJob:
+    def __init__(self, send_event):
+        self.send_event = send_event
+        self.number = 0
+        self.source = None
+        self.state = "none"
+        # What the print is to its source: ("file", the job_count of
+        # print_stats) or ("host", the number of that print of the
+        # host); None while there is none.  And how many prints of a
+        # file print_stats had begun at the last look.
+        self.key = None
+        self.file_count = None
+        # The print of a host whose job ended last: a file that it
+        # handed its print to ended it, and what is left of it after the
+        # file (until its host says that it ended) is no other print
+        self.ended_host = None
+        self.changing = self.again = False
+    def _set(self, state):
+        prev, self.state = self.state, state
+        source = self.source
+        if state == "none":
+            self.source = None
+        self.send_event(JOB_EVENT, self.number, source, state, prev)
+    def _start(self, source, state):
+        self.number += 1
+        self.source = source
+        self._set(state)
+    def _end(self):
+        if self.state != "none":
+            self._set("none")
+    # Bring it up to date: look() finds the print (key, None for none),
+    # its state, and the job_count of print_stats.  A section that is
+    # sent a change and looks again then finds the record as it is, and
+    # what it changed is looked at once that change is sent.
+    def update(self, look):
+        if self.changing:
+            self.again = True
+            return
+        self.changing = True
+        try:
+            self.again = True
+            while self.again:
+                self.again = False
+                self._observe(*look())
+        finally:
+            self.changing = False
+    def _observe(self, key, state, file_count):
+        if key is not None and key == self.ended_host:
+            key, state = None, "none"
+        # (prints of a file that began and ended since the last look)
+        missed = 0
+        if file_count is not None and self.file_count is not None:
+            missed = file_count - self.file_count
+            if key is not None and key[0] == "file" and key != self.key:
+                missed -= 1
+        if file_count is not None:
+            self.file_count = file_count
+        if key != self.key or missed > 0:
+            if self.key is not None and self.key[0] == "host":
+                self.ended_host = self.key
+                if key == self.key:
+                    key, state = None, "none"
+            self.key = key
+            self._end()
+            for i in range(missed):
+                self._start("file", "printing")
+                self._end()
+            if key is not None:
+                self._start(key[0], state)
+        elif key is not None and state != self.state:
+            self._set(state)
+
+# A print of a host, as the tool changer sees it
+class HostPrint:
+    def __init__(self, number, marked, homed):
+        # (how many prints of a host there were with this one)
+        self.number = number
+        # Its host said that it began (HOST_PRINT; it ends when the host
+        # says so), and that it is paused
+        self.marked = marked
+        self.paused = False
+        # What the nozzle was heated to in that pause, when
+        # [idle_timeout] switched it off (idle_timeout.cfg): resume
+        # heats it again (#277)
+        self.pause_temp = 0.
+        # Whether X and Y were homed in it: only then are motors that
+        # are off its end (a host says that it begins before its G28)
+        self.homed = homed
+        # The moves that had run from the pseudo-terminal at its last
+        # HOST_PRINT start or resume
+        self.mark_moves = None
+
 class IndxToolchanger:
     def __init__(self, config):
         self.printer = config.get_printer()
@@ -501,29 +608,15 @@ class IndxToolchanger:
     # them: an idle host still polls (M105), and a command typed in its
     # terminal is a line or two.
     def _init_stream(self):
-        # The moves that the pseudo-terminal had at the last check, how
-        # many came in a row while the printer was busy, and whether that
-        # check saw a host print
+        # The moves that the pseudo-terminal had at the last check, and
+        # how many came in a row while the printer was busy
         self.stream_count = self.stream_run = 0
-        self.streamed = False
-        # The prints of a host that were seen, and whether one runs or is
-        # paused: a print that waits for a clear plate asks after one of
-        # them, which print_stats does not count (#222)
+        # The prints of a host that were seen (#222), and the one that
+        # runs or is paused (a HostPrint), or None
         self.host_prints = 0
-        self.host_printing = False
-        # What its host said with HOST_PRINT: that it began (it ends when
-        # the host says so), and that it is paused
-        self.host_marked = self.host_paused = False
-        # The moves that had run from the pseudo-terminal at its last
-        # HOST_PRINT start or resume
-        self.host_mark_moves = 0
-        # What the nozzle was heated to in that pause, when [idle_timeout]
-        # switched it off (idle_timeout.cfg): resume heats it again (#277)
-        self.host_pause_temp = 0.
-        # Whether X and Y were homed in that print: only then are motors
-        # that are off its end (a host says that it begins before its
-        # G28)
-        self.host_homed = False
+        self.from_host = None
+        # The print job, of a file or of a host (PrintJob)
+        self.print_job = PrintJob(self.printer.send_event)
     def _stream_moves(self):
         gcode_io = self.printer.lookup_object('gcode_io', None)
         return getattr(gcode_io, 'moves_read', 0)
@@ -532,7 +625,10 @@ class IndxToolchanger:
     def _check_stream(self):
         last_count = self.stream_count
         self.stream_count = self._stream_moves()
-        return self._note_host_print(self.stream_count - last_count, True)
+        printing = self._note_host_print(self.stream_count - last_count,
+                                         True)
+        self._update_job()
+        return printing
     # The printer is no longer busy (idle_timeout "Ready"): the moves that
     # came since the last check came while it was.  A host that sent all
     # of its print between two checks printed too (#278).
@@ -540,15 +636,18 @@ class IndxToolchanger:
         last_count = self.stream_count
         self.stream_count = self._stream_moves()
         self._note_host_print(self.stream_count - last_count, True, True)
-    # The same without a change to what the next check finds: what that
-    # check saw, and (fresh) what came since.  (A print that a host has
+        self._update_job()
+    # A look at the print job for a section or a macro that asks.  fresh:
+    # the moves that came since the last check count too, without a
+    # change to what the next check finds.  (A print that a host has
     # just begun is not up to five seconds late for a print that is due
-    # now.)
-    def _peek_stream(self, fresh=True):
-        if self.streamed or not fresh:
-            return self.streamed
-        return self._note_host_print(
-            self._stream_moves() - self.stream_count)
+    # now.)  A command that asks for itself may ask without: it may have
+    # come that way itself, typed in the terminal of such a host.  (Its
+    # own line is no run of moves, though.)
+    def _look(self, fresh=True):
+        if fresh:
+            self._note_host_print(self._stream_moves() - self.stream_count)
+        self._update_job()
     # Whether a host prints now: it streams moves while the printer is
     # busy.  Each print of a host is counted once, also if it ended
     # before anybody asked.  (A command that is sent to the API moves
@@ -567,11 +666,12 @@ class IndxToolchanger:
         if keep:
             self.stream_run = run
         printing = busy and moves > 0 and run >= HOST_PRINT_MOVES
-        if self.host_printing and self._xy_homed(eventtime):
-            self.host_homed = True
-        if printing and not self.host_printing:
+        host = self.from_host
+        if host is not None and self._xy_homed(eventtime):
+            host.homed = True
+        if printing and host is None:
             self._start_host_print(False)
-        elif (self.host_printing and not busy
+        elif (host is not None and not busy
               and self._host_print_over(eventtime)):
             self._end_host_print()
         return printing
@@ -581,15 +681,14 @@ class IndxToolchanger:
     # that it began - klippy has not paused it and no heater is on.  (A
     # pause in the host alone keeps the heaters on.)
     def _host_print_over(self, eventtime):
+        host = self.from_host
         if not self._xy_homed(eventtime):
             # (motors off after the print homed; not yet homed, a print
             # that its host said began is still to come)
-            return self.host_homed or not self.host_marked
-        if self.host_marked:
+            return host.homed or not host.marked
+        if host.marked:
             return False
-        pause_resume = self.printer.lookup_object('pause_resume', None)
-        if (pause_resume is not None
-            and pause_resume.get_status(eventtime)['is_paused']):
+        if self._klippy_paused(eventtime):
             return False
         pheaters = self.printer.lookup_object('heaters', None)
         if pheaters is None:
@@ -602,77 +701,103 @@ class IndxToolchanger:
             return True
         homed = toolhead.get_status(eventtime)['homed_axes']
         return 'x' in homed and 'y' in homed
+    def _klippy_paused(self, eventtime):
+        pause_resume = self.printer.lookup_object('pause_resume', None)
+        return (pause_resume is not None
+                and pause_resume.get_status(eventtime)['is_paused'])
     # (marked: its host said so with HOST_PRINT)
     def _start_host_print(self, marked):
-        if self.host_printing:
+        if self.from_host is not None:
             self._end_host_print()
         self.host_prints += 1
-        self.host_printing = True
-        self.host_marked = marked
-        self.host_paused = False
-        self.host_pause_temp = 0.
-        self.host_homed = self._xy_homed(self.reactor.monotonic())
+        self.from_host = HostPrint(self.host_prints, marked,
+                                   self._xy_homed(self.reactor.monotonic()))
+        self._update_job()
         self.printer.send_event("indx_toolchanger:host_print", "start",
                                 marked)
     def _end_host_print(self):
-        marked = self.host_marked
-        self.host_printing = self.host_marked = self.host_paused = False
-        self.host_pause_temp = 0.
-        self.streamed = False
+        marked = self.from_host.marked
+        self.from_host = None
         self.stream_run = 0
+        self._update_job()
         self.printer.send_event("indx_toolchanger:host_print", "end",
                                 marked)
+    # The print job as it is now: a file that print_stats prints or has
+    # paused, else a print of a host.  (A host that hands its print to
+    # the virtual SD card, below, has the file's from then on; what is
+    # left of its own after the file is another one.)  Paused: as
+    # print_stats says, or for a host's as the host said, or by klippy
+    # (PAUSE, M600).
+    def _update_job(self):
+        self.print_job.update(self._find_job)
+    def _find_job(self):
+        eventtime = self.reactor.monotonic()
+        print_stats = self.printer.lookup_object('print_stats', None)
+        file_count = None
+        if print_stats is not None:
+            status = print_stats.get_status(eventtime)
+            file_count = status.get('job_count')
+            if status['state'] in ("printing", "paused"):
+                return ("file", file_count), status['state'], file_count
+        host = self.from_host
+        if host is None:
+            return None, "none", file_count
+        state = "printing"
+        if host.paused or self._klippy_paused(eventtime):
+            state = "paused"
+        return ("host", host.number), state, file_count
+    # The print job for other sections: (number, source, state), as in
+    # PrintJob, up to date (see _look)
+    def current_job(self, fresh=True):
+        self._look(fresh)
+        job = self.print_job
+        return job.number, job.source, job.state
     # Whether there is a print to pause: a file that the printer prints,
     # or one of such a host that is not paused - then as a filament
-    # sensor of klippy tells it, by a printer that is moving
-    def _is_printing(self, streamed):
+    # sensor of klippy tells it, by a printer that is moving.  (host: a
+    # host's print that was seen before, too.)
+    def _is_printing(self, host=False):
         eventtime = self.reactor.monotonic()
         print_stats = self.printer.lookup_object('print_stats', None)
         if (print_stats is not None
             and print_stats.get_status(eventtime)['state'] == "printing"):
             return True
-        if not (streamed or self.host_printing) or self.host_paused:
+        if self.from_host is None:
+            if not host:
+                return False
+        elif self.from_host.paused:
             return False
         idle_timeout = self.printer.lookup_object('idle_timeout', None)
         return (idle_timeout is not None
                 and idle_timeout.get_status(eventtime)['state'] == "Printing")
     # For other sections, as the filament sensors
     def is_printing(self):
-        return self._is_printing(self.streamed)
-    # A print that runs, or one that is paused: of a file, or of a host.
+        self._update_job()
+        return self._is_printing()
+    # A print that runs or is paused: of a file, or of a host - also
+    # what is left of a host's print after the file that it handed it
+    # to, which is no job of its own, until its host says that it ended.
     # And a pause of klippy with neither (bare_pause): PAUSE typed at
     # idle, or one that is left of a print that a host cancelled.  That
     # holds the place to go back to, but it is no print (#262).
-    def _print_or_pause(self, streamed=None, bare_pause=True):
-        if streamed is None:
-            streamed = self.streamed
-        if self._is_printing(streamed) or self.host_printing:
+    def _print_or_pause(self, bare_pause=True):
+        if self.print_job.state != "none" or self.from_host is not None:
             return True
-        eventtime = self.reactor.monotonic()
-        print_stats = self.printer.lookup_object('print_stats', None)
-        if (print_stats is not None
-            and print_stats.get_status(eventtime)['state'] == "paused"):
-            return True
-        pause_resume = self.printer.lookup_object('pause_resume', None)
-        return (bare_pause and pause_resume is not None
-                and pause_resume.get_status(eventtime)['is_paused'])
+        return bare_pause and self._klippy_paused(self.reactor.monotonic())
     # For other sections, which have to know of a print that a host
     # streams line by line as well: print_stats says "standby" for that.
-    # (They may look more often than this checks the stream.)  fresh:
-    # g-code that arrived since the last check counts too.  A command
-    # that asks for itself may ask without it: it may have come that way
-    # itself, typed in the terminal of such a host.  (Its own line is no
-    # run of moves, though.)  bare_pause: a pause with no print counts.
+    # (They may look more often than this checks the stream.)  fresh: as
+    # for _look.  bare_pause: a pause with no print counts.
     def print_or_pause(self, fresh=True, bare_pause=True):
-        return self._print_or_pause(self._peek_stream(fresh), bare_pause)
-    # What a refusal "while a print is running or paused" adds for a
-    # pause with no print: how to end it
+        self._look(fresh)
+        return self._print_or_pause(bare_pause)
+    # A pause of klippy with no print, and what a refusal "while a print
+    # is running or paused" adds for it: how to end it
+    def pause_without_print(self, fresh=True):
+        self._look(fresh)
+        return self._print_or_pause() and not self._print_or_pause(False)
     def pause_hint(self, fresh=True):
-        streamed = self._peek_stream(fresh)
-        if (self._print_or_pause(streamed, False)
-            or not self._print_or_pause(streamed)):
-            return ""
-        return PAUSE_HINT
+        return PAUSE_HINT if self.pause_without_print(fresh) else ""
     # Whether a print of a host runs or is paused, for a print of the
     # virtual SD card that is to start or go on: that would be a second
     # job (#273).  None, "running" or "paused".  handoff (M24): a host
@@ -680,16 +805,18 @@ class IndxToolchanger:
     # sends the M24 itself, hands its print to the SD card (OctoPrint's
     # Print from SD: its start script, then M23 and M24).
     def host_job(self, handoff=False):
-        if not (self._peek_stream() or self.host_printing):
+        self._look()
+        host = self.from_host
+        if host is None:
             return None
-        if self.host_paused:
+        if host.paused:
             return "paused"
         # (moves that ran, not that were read: a move read with the M24
         # has run before it; and the M24 is a line of the pseudo-terminal
         # itself, not one of the API while such a line waits)
         gcode_io = self.printer.lookup_object('gcode_io', None)
-        if (handoff and self.host_marked
-            and getattr(gcode_io, 'moves_run', 0) == self.host_mark_moves
+        if (handoff and host.marked
+            and getattr(gcode_io, 'moves_run', 0) == host.mark_moves
             and getattr(gcode_io, 'is_dispatching', False)):
             return None
         return "running"
@@ -706,42 +833,47 @@ class IndxToolchanger:
         if state not in HOST_PRINT_STATES:
             raise gcmd.error("HOST_PRINT STATE=<state>: one of %s"
                              % (", ".join(HOST_PRINT_STATES),))
-        if state in ('start', 'resume'):
-            gcode_io = self.printer.lookup_object('gcode_io', None)
-            self.host_mark_moves = getattr(gcode_io, 'moves_run', 0)
+        gcode_io = self.printer.lookup_object('gcode_io', None)
+        moves_run = getattr(gcode_io, 'moves_run', 0)
         if state == 'start':
             self._start_host_print(True)
+            self.from_host.mark_moves = moves_run
         elif state == 'end':
-            if self.host_printing:
+            if self.from_host is not None:
                 self._end_host_print()
             # (its last lines are no run of moves of the next print)
             self.stream_count = self._stream_moves()
             self.stream_run = 0
-            self.streamed = False
+            self._update_job()
+            return
         else:
             # (a print that was not seen yet: the host says that it runs)
-            if not self.host_printing:
+            if self.from_host is None:
                 self._start_host_print(True)
-            self.host_marked = True
+            host = self.from_host
+            host.marked = True
+            if state == 'resume':
+                host.mark_moves = moves_run
             if state == 'pause':
                 temp = gcmd.get_float('TEMP', 0., minval=0.)
                 if not math.isfinite(temp):
                     raise gcmd.error("HOST_PRINT TEMP=%s: not a number"
                                      % (temp,))
                 if temp > 0.:
-                    self.host_pause_temp = temp
-            elif self.host_pause_temp > 0.:
+                    host.pause_temp = temp
+            elif host.pause_temp > 0.:
                 # (a target that was set higher in the pause stays)
                 eventtime = self.reactor.monotonic()
                 temp = max(self.heater.get_temp(eventtime)[1],
-                           self.host_pause_temp)
+                           host.pause_temp)
                 gcmd.respond_info("Heating the nozzle to %d C again before"
                                   " the print goes on" % (round(temp),))
                 self.gcode.run_script_from_command("M109 S%.1f" % (temp,))
-                self.host_pause_temp = 0.
-            self.host_paused = state == 'pause'
+                host.pause_temp = 0.
+            host.paused = state == 'pause'
+        self._update_job()
     def _lost_tool_event(self, eventtime):
-        self.streamed = self._check_stream()
+        self._check_stream()
         if (self.busy or not self.get_held_tool()[0]
             or self.head.state != "ready"
             or self.head.status.get('nozzle_present') != "absent"):
@@ -756,7 +888,7 @@ class IndxToolchanger:
         if self.busy or not held[0]:
             return
         # (before the wait below, which may be for that g-code)
-        streamed = self._check_stream() or self.streamed
+        host = self._check_stream() or self.from_host is not None
         # Stop heating at once - the rest has to wait for the g-code
         # that is running
         self.heater.set_temp(0.)
@@ -779,7 +911,7 @@ class IndxToolchanger:
             if held[1] is not None:
                 self.notice = "The head lost the nozzle of T%d" % (held[1],)
             pause_resume = self.printer.lookup_object('pause_resume', None)
-            if pause_resume is not None and self._is_printing(streamed):
+            if pause_resume is not None and self._is_printing(host):
                 try:
                     # (the mutex of g-code is held here)
                     self.gcode.run_script_from_command("PAUSE")
@@ -1505,7 +1637,7 @@ class IndxToolchanger:
         # the tool and turns the X and Y motors off, and the print can not
         # go on after that.  (A menu that was opened before the print
         # began still offers it.)
-        if self._print_or_pause():
+        if self.print_or_pause(fresh=False):
             raise gcmd.error("Not while a print is running or paused:"
                              " cancel it first%s" % (self.pause_hint(False),))
         self._check_usable()
@@ -1667,10 +1799,11 @@ class IndxToolchanger:
 
     def get_status(self, eventtime):
         # (a print of a host that began since the last check, #222)
-        streamed = self._peek_stream()
-        print_active = self._print_or_pause(streamed)
-        bare_pause = print_active and not self._print_or_pause(streamed,
-                                                               False)
+        self._look()
+        job = self.print_job
+        print_active = self._print_or_pause()
+        bare_pause = print_active and not self._print_or_pause(False)
+        host = self.from_host
         state = "unchecked"
         if self.verified:
             state = "unknown_nozzle" if self.unknown_nozzle else "ready"
@@ -1690,6 +1823,11 @@ class IndxToolchanger:
                 'lock_pending': bool(self.finish_lock),
                 'extruded': [round(e, 1) for e in self.extruded],
                 'extruded_id': self.extruded_id,
+                # The print job (PrintJob): its number, "file", "host" or
+                # None, and "printing", "paused" or "none"
+                'job': job.number,
+                'job_source': job.source,
+                'job_state': job.state,
                 # A print that runs or is paused: of a file, and also of a
                 # host that streams it to the pseudo-terminal, which
                 # print_stats does not see (#201).  And a pause with no
@@ -1703,10 +1841,10 @@ class IndxToolchanger:
                 # Whether a print of a host runs or is paused, and how
                 # many there were since klippy started; print_stats
                 # counts those of files (#222)
-                'host_print': self.host_printing,
+                'host_print': host is not None,
                 'host_prints': self.host_prints,
                 # ... and whether its host said that it is paused (#277)
-                'host_paused': self.host_paused}
+                'host_paused': host is not None and host.paused}
 
 def load_config(config):
     return IndxToolchanger(config)

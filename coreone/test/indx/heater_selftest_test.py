@@ -342,6 +342,8 @@ def test_refused_in_print():
             self.objects = objects
         def lookup_object(self, name, default=None):
             return self.objects.get(name, default)
+        def send_event(self, event, *params):
+            pass
     class Gcmd:
         error = CommandError
         def get_int(self, name, default=None, **limits):
@@ -359,7 +361,9 @@ def test_refused_in_print():
             tc = object.__new__(indx_toolchanger.IndxToolchanger)
             tc.printer, tc.reactor = printer, Reactor()
             tc._init_stream()
-            tc.streamed = streamed
+            if streamed:
+                # (what the last check of the stream saw)
+                tc._start_host_print(False)
             printer.objects['indx_toolchanger'] = tc
         obj = object.__new__(hs.IndxHeaterSelftest)
         obj.printer, obj.reactor, obj.running = printer, Reactor(), False

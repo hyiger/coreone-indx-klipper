@@ -14,8 +14,8 @@
 #   started the next one, while klippy held the pause (#274); also once
 #   M600 has started a change of that next one in the same pause.
 #
-# Whether a print runs is what IndxToolchanger._print_or_pause() of
-# indx_toolchanger.py makes of the objects here.
+# Whether a print runs is what IndxToolchanger.print_or_pause() of
+# indx_toolchanger.py, and its print job, make of the objects here.
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import os, re, sys
@@ -60,6 +60,17 @@ class Machine:
         self.objects['pause_resume'].send_pause_command = lambda: None
         self.reactor = self
         self.printer = self
+        self.print_job = indx_toolchanger.PrintJob(self.send_event)
+    def send_event(self, event, *params):
+        pass
+    # (what the tool changer has of that print of a host)
+    @property
+    def from_host(self):
+        if not self.host_printing:
+            return None
+        host = indx_toolchanger.HostPrint(self.host_prints, False, True)
+        host.paused = self.host_paused
+        return host
     def monotonic(self):
         return 0.
     def is_shutdown(self):
@@ -69,7 +80,12 @@ class Machine:
     # The tool changer's own
     is_printing = indx_toolchanger.IndxToolchanger.is_printing
     _is_printing = indx_toolchanger.IndxToolchanger._is_printing
+    print_or_pause = indx_toolchanger.IndxToolchanger.print_or_pause
     _print_or_pause = indx_toolchanger.IndxToolchanger._print_or_pause
+    _look = indx_toolchanger.IndxToolchanger._look
+    _update_job = indx_toolchanger.IndxToolchanger._update_job
+    _find_job = indx_toolchanger.IndxToolchanger._find_job
+    _klippy_paused = indx_toolchanger.IndxToolchanger._klippy_paused
 
 class Printer(runner.Printer):
     def __init__(self, machine):
@@ -100,8 +116,9 @@ class Printer(runner.Printer):
         self.status['print_stats'].update(state=m.state, job_count=m.jobs)
         self.status['pause_resume'] = runner.Status(
             is_paused=m.paused, pause_count=m.count)
-        active = m._print_or_pause()
-        bare = active and not m._print_or_pause(None, False)
+        active = m.print_or_pause(fresh=False)
+        bare = active and not m.print_or_pause(fresh=False,
+                                               bare_pause=False)
         self.status['indx_toolchanger'].update(
             tool=m.tool, print_active=active, pause_without_print=bare,
             pause_hint=indx_toolchanger.PAUSE_HINT if bare else "",

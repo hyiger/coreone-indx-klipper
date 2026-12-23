@@ -65,6 +65,8 @@ class FakePrinter:
         return {}
     def is_shutdown(self):
         return self.shutdown
+    def send_event(self, event, *params):
+        pass
 
 class FakeGcmd:
     error = CommandError
@@ -334,7 +336,9 @@ def test_dock_calibrate_in_print():
         tc.printer, tc.tool_count = printer, 8
         tc.reactor = FakeReactor(FakeHeater())
         tc._init_stream()
-        tc.streamed = streamed
+        if streamed:
+            # (what the last check of the stream saw)
+            tc._start_host_print(False)
         def started():
             raise Started()
         tc._check_usable = started
@@ -387,7 +391,9 @@ def test_clean_tools_in_print():
         tc = object.__new__(indx_toolchanger.IndxToolchanger)
         tc.printer, tc.reactor = printer, FakeReactor(heater)
         tc._init_stream()
-        tc.streamed = streamed
+        if streamed:
+            # (what the last check of the stream saw)
+            tc._start_host_print(False)
         tc.tool, tc.tool_count, tc.heater, tc.head = 0, 8, heater, Head()
         tc.targets = [215.] + [0.] * 7
         obj = object.__new__(indx_nozzle_cleaner.IndxNozzleCleaner)
