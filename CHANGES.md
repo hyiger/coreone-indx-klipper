@@ -3529,6 +3529,18 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `test_host_print_sd_start`, `test_host_print_m24`, `test_host_hands_print_to_sd`,
   `test_host_hands_print_on_pty`, `test_no_changer_sd_start`. — 2026-12-22
 
+- **One bad entry on the SD card does not stop Klipper, `.GCODE` prints, and a delayed print needs a
+  name (host-side, NO reflash; not yet tried on the printer).** Three faults that a review found:
+  - `SDCARD_PRINT_FILE` looks at every file below the SD folder first. A link to a deleted file, or
+    one that went away meanwhile, was an error that nothing caught, and Klipper shut down although
+    the file to print was there. Such an entry is left out of the list now (#333).
+  - The same command refused a file named `.GCODE`, which `M23` prints. The case of the extension
+    does not matter any more (#338).
+  - `PRINT_AFTER FILE=""` replaced the print that waited, and only failed when its time came. An
+    empty name, and a time that is no number, are refused before anything changes (#337).
+  Tests: `sd_error_cancel_test.py` (`test_sd_file_list`), `print_after_host_test.py`
+  (`test_empty_name`). — 2026-12-23
+
 - **No SD print into a held pause or into somebody's hands, and none without a name (host-side, NO
   reflash).** `SDCARD_PRINT_FILE`, and `M24` of a file selected with `M23`, looked at the last file
   and at a host's print only. They started while Klipper still held a pause (a host's print that was

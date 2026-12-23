@@ -7,7 +7,8 @@
 # and the cancel of a host's print after an SD print that was paused.
 # And no SD print on top of a host's print (#273), while klipper holds a
 # pause (#296) or while somebody may have a hand at the tools (#297), and
-# no print of a file without a name (#304).
+# no print of a file without a name (#304).  And what else is on the SD
+# card does not keep a file from being printed (#333, #338).
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import collections, logging, os, re, sys, tempfile
@@ -1620,6 +1621,73 @@ def test_no_filename(m):
     check(not m.gcode.ran and printer.shutdown is None,
           "M24 without a file ran %s" % (m.gcode.ran,))
     logging.disable(logging.NOTSET)
+
+# (#333) An entry of the SD card that is not there when it is looked at -
+# a link to a file that was deleted, a file that goes away while the list
+# is made - is no reason to print nothing, and none to shut down.  (#338)
+# And the extension is one in any case, as for M23.
+def test_sd_file_list(m):
+    # (its own folder: links that lead nowhere)
+    sd_dir = m.sd.sdcard_dirname = os.path.join(m.sd.sdcard_dirname, "list")
+    os.makedirs(os.path.join(sd_dir, "Sub"))
+    names = ("good.gcode", "UPPER.GCODE", "Sub/Mixed.GCode", "Sub/b.GCO",
+             "c.G", "going.gcode", "notes.txt", "Sub/PICTURE.PNG", "gcode.zip")
+    for name in names:
+        with open(os.path.join(sd_dir, name), "w") as f:
+            f.write("G1 X2\n")
+    for name in ("gone.gcode", "Sub/gone.gcode"):
+        os.symlink(os.path.join(sd_dir, "nowhere.gcode"),
+                   os.path.join(sd_dir, name))
+    printer = DispatchPrinter()
+    dispatch = klippy_gcode.GCodeDispatch(printer)
+    for cmd in ("M20", "M23", "M24", "SDCARD_PRINT_FILE"):
+        dispatch.register_command(cmd, getattr(m.sd, "cmd_" + cmd))
+    dispatch.is_printer_ready = True
+    dispatch.gcode_handlers = dispatch.ready_gcode_handlers
+    def run(line):
+        del m.gcode.ran[:]
+        try:
+            dispatch.run_script_from_command(line)
+        except klippy_gcode.CommandError as e:
+            return str(e)
+        except Exception as e:
+            check(False, "'%s': %r, shutdown '%s'"
+                  % (line, e, printer.shutdown))
+        m.reactor.run()
+        return None
+    logging.disable(logging.CRITICAL)
+    # One goes away between the look at the folder and the one at it
+    real = os.path.getsize
+    def getsize(path):
+        if os.path.basename(path) == "going.gcode":
+            raise FileNotFoundError(path)
+        return real(path)
+    virtual_sdcard.os.path.getsize = getsize
+    try:
+        listed = [name for name, size in m.sd.get_file_list(True)]
+        check(listed == ["c.G", "good.gcode", "Sub/b.GCO", "Sub/Mixed.GCode",
+                         "UPPER.GCODE"], "the files: %s" % (listed,))
+        check([name for name, size in m.sd.get_file_list()]
+              == ["c.G", "gcode.zip", "good.gcode", "notes.txt",
+                  "UPPER.GCODE"], "M20: %s" % (m.sd.get_file_list(),))
+        for name in ("good.gcode", "UPPER.GCODE", "upper.gcode", "c.g",
+                     "Sub/Mixed.GCode", "/sub/mixed.gcode", "Sub/b.GCO"):
+            msg = run('SDCARD_PRINT_FILE FILENAME="%s"' % (name,))
+            check(msg is None and m.gcode.ran == ["G1 X2"]
+                  and m.stats.state == 'complete' and printer.shutdown is None,
+                  "%s: '%s', ran %s" % (name, msg, m.gcode.ran))
+        check(run("M23 UPPER.GCODE") is None and run("M24") is None
+              and m.gcode.ran == ["G1 X2"], "M23: ran %s" % (m.gcode.ran,))
+        # What is not there, or no g-code, is an error of the command
+        for name in ("gone.gcode", "Sub/gone.gcode", "going.gcode",
+                     "notes.txt", "Sub/PICTURE.PNG", "gcode.zip"):
+            msg = run('SDCARD_PRINT_FILE FILENAME="%s"' % (name,))
+            check(msg == "Unable to open file" and not m.gcode.ran
+                  and printer.shutdown is None, "%s: '%s', ran %s, '%s'"
+                  % (name, msg, m.gcode.ran, printer.shutdown))
+    finally:
+        virtual_sdcard.os.path.getsize = real
+        logging.disable(logging.NOTSET)
 
 def test_no_changer_sd_start(m):
     # Without the INDX tool changer nothing knows of a host's print: the
