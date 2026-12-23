@@ -77,6 +77,10 @@ class IndxModel:
     # Q, or the value of P (None: neither)
     def _parse(self, gcmd):
         line = gcmd.get_commandline().split(';', 1)[0]
+        # (a numbered line of a host may end with its checksum, as in
+        # get_raw_command_parameters() of gcode.py)
+        if re.match(r'\s*N\s*\d', line, re.IGNORECASE):
+            line = re.sub(r'\*\d+\s*$', '', line)
         m = re.search(r'M862\.[23](.*)$', line, re.IGNORECASE)
         rest = m.group(1) if m is not None else ""
         m = re.match(r'\s*(?:P\s*(?:"([^"]*)"?|(\S*))|(Q))', rest,

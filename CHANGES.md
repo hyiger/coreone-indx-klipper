@@ -3260,6 +3260,17 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   after its first home and after each offset. New `coreone/test/indx/machine_sim_blob_test.py`.
   — 2026-12-22
 
+- **Every pause parks at the `pause_park` of `[indx_model]`, and the check of the printer model
+  takes a line checksum for what it is (host-side and macros, NO reflash).** With a `pause_park`
+  of one's own the unloads and changes of filament parked there, but `PAUSE` and `M600` at X125
+  Y190, which `client.cfg` had as numbers, and so did an `M600` whose nozzle was in the waste bin
+  (#309). `custom_park_x` and `custom_park_y` of `client.cfg` are empty now and are filled in from
+  `[indx_model]` after the start; a value in the `_CLIENT_VARIABLE` of `printer.cfg` goes before
+  it, as ever. A numbered line of a host, `N12 M862.2 P360*69` or `N13 M862.3 PCOREONEINDX*52`,
+  was warned about as a file for the printer `360*69` (#310): the checksum is cut off, as klippy
+  does it for a numbered line. The unit tests render the moves of the pauses with places of
+  their own, and send numbered lines that match and that do not. — 2026-12-22
+
 - **The runout, the macro files and the commands of a sliced file as the stock configuration has
   them (documentation; issues #199, #202, #205).** `coreone/docs/INDX.md`: a runout runs the
   `runout_gcode: M600` of `machine.cfg` first, the guided change of the macros, and joins no

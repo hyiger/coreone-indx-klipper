@@ -49,6 +49,8 @@ def build_config(cfg):
     extra += sections(MAINSAIL_CFG, MAINSAIL)
     extra += sections(os.path.join(MACRO_DIR, "client.cfg"),
                       ("gcode_macro _CLIENT_VARIABLE",
+                       "delayed_gcode _PAUSE_PARK_START",
+                       "gcode_macro _PAUSE_PARK_PLACE",
                        "gcode_macro _PAUSE_AT_BIN",
                        "gcode_macro _PAUSE_AT_BIN_FIRST",
                        "gcode_macro _PAUSED_ALREADY",

@@ -100,6 +100,8 @@ class Printer(runner.Printer):
                 'extruder': {'min_extrude_temp': 170.}}),
             'filaments': runner.Status(known=True, nozzle=215,
                                        loaded=["PLA"] * 8),
+            'indx_model': runner.Status(bed_center=[125., 105.],
+                                        pause_park=[125., 190.]),
             'indx_auto_retract': runner.Status(retracted=[1.] * 8,
                                                auto=[False] * 8)})
     def _pause(self, printer):

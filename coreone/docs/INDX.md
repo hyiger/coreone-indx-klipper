@@ -210,7 +210,7 @@ the macros of `coreone/macros` move the head to; the defaults are the Core One's
 [indx_model]
 #model: coreone                 # coreone; coreone_l is refused: not supported yet
 #bed_center: 125, 105           # the middle of the bed (SCREEN_HOME, filament, cold pull)
-#pause_park: 125, 190           # where a pause for filament parks
+#pause_park: 125, 190           # where a pause parks (PAUSE, M600, a load or unload)
 #end_park: 242, 205             # where a cancelled print ends
 #screen_area_x: 5, 240          # SCREEN_MOVE: where a touchscreen may move the head
 #screen_area_y: 10, 200
@@ -222,8 +222,15 @@ the macros of `coreone/macros` move the head to; the defaults are the Core One's
 - `M862.3 P"<name>"` and `M862.2 P<code>` of a g-code file name the printer that it was sliced
   for (Prusa's `printer_model_data.hpp`: `COREONEINDX`, 360). A file for another printer gets a
   warning, as on Prusa's firmware by default, and is not stopped. `M862.3 Q` and `M862.2 Q` say
-  which printer this is.
+  which printer this is. The checksum that a host puts at the end of a numbered line (`*69`) is
+  no part of the name or the code.
 - `printer.indx_model` has `model`, `title`, `name`, `code` and the places above.
+- `pause_park` is where every pause parks: `PAUSE` and `M600` of a print, and the unloads and
+  changes of filament without one. A `variable_custom_park_x` or `variable_custom_park_y` of a
+  `[gcode_macro _CLIENT_VARIABLE]` in `printer.cfg` (Mainsail's own setting) goes before it for
+  the pauses of a print, X and Y each by itself. Nothing checks the place: keep it over the
+  bed, away from the docks at the front and the waste bin at the right (within `screen_area_x`
+  and `screen_area_y`).
 - The places are those of the machine in X and Y, whatever a `G92` or a `SET_GCODE_OFFSET` of a
   print or of the console calls them: the macros take both away for X and Y while they move
   there, and give them back afterwards (a pause at `RESUME`). The same goes for the line in front
