@@ -230,9 +230,11 @@ def test_paused_jobs(m):
     m.start("good.gcode")
     m.gcode.on_line = None
     check(m.stats.state == 'paused' and m.pr.sd_paused, "PAUSE in a print")
-    check(refused(m.sd.cmd_SDCARD_PRINT_FILE,
-                  m.gcmd(FILENAME="bad.gcode")) is not None,
-          "a paused job is not overwritten")
+    msg = refused(m.sd.cmd_SDCARD_PRINT_FILE, m.gcmd(FILENAME="bad.gcode"))
+    # (it does not send anybody to a command that is refused then)
+    check(msg is not None and "Use CANCEL_PRINT first" in msg
+          and "SDCARD_RESET_FILE" not in msg,
+          "a paused job is not overwritten: %s" % (msg,))
     m.cancel()
     check(m.stats.state == 'cancelled' and m.sd.current_file is None,
           "CANCEL_PRINT of a paused job: %s" % (m.stats.state,))

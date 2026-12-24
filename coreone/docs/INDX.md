@@ -789,8 +789,8 @@ A print from the virtual SD card (`SDCARD_PRINT_FILE`, or `M24` of a file select
 the one that a host hands over) does not start in two more cases, and the selected file, the pause
 and the procedure that waits stay as they were:
 
-- **Klipper holds a pause**, of a print of a host that is over, of an SD print that was unloaded
-  with `SDCARD_RESET_FILE`, or of a `PAUSE` typed at idle: "Cannot start an SD print while Klipper
+- **Klipper holds a pause**, of a print of a host that is over, of an SD print that a macro unloaded
+  (`SDCARD_RESET_FILE`), or of a `PAUSE` typed at idle: "Cannot start an SD print while Klipper
   is paused. CANCEL_PRINT or CLEAR_PAUSE ends the pause." This needs no INDX.
 - **Somebody may have a hand at the tools**: a filament load or change, the load of several tools,
   a cold pull or the guided calibration waits for an answer, or a dock is being calibrated by hand.
@@ -799,8 +799,8 @@ and the procedure that waits stay as they were:
   has that text (`None` when nothing waits), and a delayed print (`PRINT_AFTER`) goes by it too.
 
 A paused SD print goes on as before: with `RESUME` after `PAUSE`, with `M24` after `M25`. `RESUME`
-goes on with the print that was paused and with no other. If that print was unloaded since
-(`SDCARD_RESET_FILE`), `RESUME` is refused, also when another file, or the same one again, is
+goes on with the print that was paused and with no other. If a macro unloaded that print since
+(`SDCARD_RESET_FILE`; typed, that is refused in a pause), `RESUME` is refused, also when another file, or the same one again, is
 selected: "The print of this pause is gone. CANCEL_PRINT or CLEAR_PAUSE ends the pause." The head
 stays where it is, the selected file does not start, and Mainsail's `RESUME` does not heat the nozzle
 or feed filament first. The same goes for the print of a host that Klipper paused: once the host has
@@ -2032,7 +2032,7 @@ second screen, does nothing in a later one, also in the same pause, and also aft
 Klipper, which counts pauses and prints from the start again. A change also belongs to its
 print: once the host has ended or canceled that print (Klipper still paused and homed) or started
 another one in the pause, every button of the change is refused before it heats or moves
-anything. The same goes for an SD print that is reset in the pause (`SDCARD_RESET_FILE`), also one
+anything. The same goes for an SD print that a macro unloads in the pause (`SDCARD_RESET_FILE`), also one
 that a host handed to the SD card, even before the host sends its `HOST_PRINT STATE=end`; `M600`
 is refused then as well. A pause that the host announced
 (`HOST_PRINT STATE=pause`) is still the print, and its buttons work. Simulated only.

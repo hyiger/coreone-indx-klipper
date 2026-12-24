@@ -646,12 +646,14 @@ class Tests(run_filament_sensor_test.Tests):
                                machine.tight_need, machine.take_violations()))
         self.set_filament(0, True)
         self.wait_sensors(["has_filament"] * 8)
-        # (what tidies up after a print does not end a paused one)
+        # (what tidies up after a print does not end a paused one, and no
+        # file is selected in its place)
         self.gcode_error("SDCARD_RESET_FILE", "print is paused")
-        # (RESUME has no print to go on with once a file is selected,
-        # also that one again, #296: refused before Mainsail's macro does
-        # anything.  The moves that were queued when the print was paused
-        # run first.)
+        self.gcode_error("M23 %s" % (PRINT_FILE,), "Use CANCEL_PRINT first")
+        api.gcode_ok("BY_MACRO RUN='SDCARD_RESET_FILE'", 30.)
+        # (RESUME has no print to go on with, also with that file selected
+        # again, #296: refused before Mainsail's macro does anything.  The
+        # moves that were queued when the print was paused run first.)
         api.gcode_ok("M400", 30.)
         place = self.settled(machine.position)
         api.gcode_ok("M23 %s" % (PRINT_FILE,))
