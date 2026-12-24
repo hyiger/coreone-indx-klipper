@@ -761,6 +761,18 @@ def test_refused_by_modules():
             "PAUSE_LOADCELL", done)
     print("ok: modules refuse such numbers before anything runs")
 
+# The filter "int" of the templates, whatever the version of Jinja: a
+# macro sees its default for each text that is no number, and an error of
+# Python for none
+def test_int_filter():
+    env = macros_test.gcode_macro.create_environment()
+    for text, want in (("7", 7), ("-7", -7), ("1.5", 1), ("nan", -1),
+                       ("inf", -1), ("-inf", -1), ("1e999", -1), ("", -1),
+                       ("x", -1)):
+        got = env.from_string("{value|int(-1)}").render(value=text)
+        check(got == str(want), "'%s'|int(-1) is %s" % (text, got))
+    print("ok: |int gives the default for what is no number")
+
 ######################################################################
 # 4. A sliced file
 ######################################################################
@@ -791,6 +803,7 @@ def main():
     test_get_float()
     test_modules()
     test_refused_by_modules()
+    test_int_filter()
     test_sliced_file()
 
 if __name__ == '__main__':

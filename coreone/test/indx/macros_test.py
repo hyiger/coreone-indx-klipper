@@ -14,6 +14,9 @@ MAINSAIL_CFG = os.path.join(TEST_DIR, "mainsail.cfg")
 EXTRAS_DIR = os.path.normpath(os.path.join(
     TEST_DIR, "..", "..", "..", "klippy", "extras"))
 
+sys.path.insert(0, os.path.dirname(EXTRAS_DIR))
+from extras import gcode_macro
+
 def check(cond, what):
     if not cond:
         raise SystemExit("FAIL %s" % (what,))
@@ -40,8 +43,7 @@ def module_commands():
     return found
 
 def main():
-    env = jinja2.Environment('{%', '%}', '{', '}',
-                             extensions=['jinja2.ext.do'])
+    env = gcode_macro.create_environment()
     with open(os.path.join(MACRO_DIR, "indx.cfg")) as f:
         included = re.findall(r'(?m)^\[include ([^\]]+)\]', f.read())
     names = [os.path.basename(p)

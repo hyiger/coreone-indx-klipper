@@ -3643,6 +3643,9 @@ copyright notices and per-file license headers are **retained unchanged**; the l
     `CALIBRATE_PHASE_COGGING` and `DATA` of the `PUPPY_*` commands: it is an error of the command.
     `INDX_CLEANER_CALIBRATE SAMPLES=` and `PHASE_EXEC_START PAUSE_LOADCELL=` are read before the head
     moves and before the motors are taken over.
+  - `inf|int` in a macro stopped with an error of Python in the Jinja version that Klipper asks for
+    (2.11), before the macro could say what is wrong. It gives the default now, as `nan` does and as
+    newer versions do (`gcode_macro.py`). The tests take their templates from there too.
 
   The new `number_params_test.py` finds every numeric parameter of every macro and button in the
   macros, sends it `nan`, `inf`, `1e999`, `1.5`, `yes`, nothing at all and values just out of range,

@@ -23,7 +23,6 @@
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import os, re, sys
-import jinja2
 import macros_test
 import calibration_buttons_test as runner
 
@@ -163,7 +162,7 @@ class Printer(runner.Printer):
 def runout(printer, tool):
     parser = macros_test.read(MACHINE)
     script = parser.get("indx_filament_sensors", "runout_gcode").strip()
-    env = jinja2.Environment('{%', '%}', '{', '}')
+    env = macros_test.gcode_macro.create_environment()
     machine, ran = printer.machine, []
     class Template:
         def create_template_context(self):

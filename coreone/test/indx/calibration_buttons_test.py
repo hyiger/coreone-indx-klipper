@@ -11,7 +11,6 @@
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import ast, re, shlex
-import jinja2
 import macros_test
 
 CONFIG = macros_test.os.path.join(macros_test.MACRO_DIR, "calibration.cfg")
@@ -41,8 +40,7 @@ class Printer:
     def __init__(self, print_state="standby", pending=False, variables={},
                  homed="xyz", calibrating=None, configs=(CONFIG,), on={},
                  host=None, **cal):
-        self.env = jinja2.Environment('{%', '%}', '{', '}',
-                                      extensions=['jinja2.ext.do'])
+        self.env = macros_test.gcode_macro.create_environment()
         self.macros, self.status, self.on = {}, Status(), on
         # (the section of each macro, whose variables it reads as names)
         self.sections = {}

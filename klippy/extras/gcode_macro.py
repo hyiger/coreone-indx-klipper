@@ -76,11 +76,26 @@ class TemplateWrapper:
     def run_gcode_from_command(self, context=None):
         self.gcode.run_script_from_command(self.render(context))
 
+# The filter "int" of the templates.  That of Jinja 2.11 (the version in
+# klippy-requirements.txt) stops at "inf" with an error of Python, before
+# a macro can say what is wrong with its parameter.  As newer versions do,
+# this one gives the default, as for "nan" and any text that is no number.
+def int_filter(value, default=0, base=10):
+    try:
+        return jinja2.filters.do_int(value, default, base)
+    except OverflowError:
+        return default
+
+def create_environment():
+    env = jinja2.Environment('{%', '%}', '{', '}')
+    env.filters['int'] = int_filter
+    return env
+
 # Main gcode macro template tracking
 class PrinterGCodeMacro:
     def __init__(self, config):
         self.printer = config.get_printer()
-        self.env = jinja2.Environment('{%', '%}', '{', '}')
+        self.env = create_environment()
     def load_template(self, config, option, default=None):
         name = "%s:%s" % (config.get_name(), option)
         if default is None:
