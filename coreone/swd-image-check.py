@@ -23,7 +23,8 @@
 # What is checked (the first, and what ".layout" says, by firmware_image.py,
 # as the tools that make a .bbf do):
 #  - the stack pointer is RAM, and every system vector (reset, faults,
-#    SVCall, PendSV, SysTick) points into the image as it will sit in flash;
+#    SVCall, PendSV, SysTick) points into the image as it will sit in flash,
+#    each handler with the Thumb bit;
 #  - where the image was linked.  From "<image>.layout" if build.sh wrote
 #    one (it has the address of the vector table from the ELF and the
 #    SHA-256 of the image); else from the image itself: Klipper sets
@@ -52,17 +53,14 @@ H503_DESCRIPTOR, H503_DESCRIPTOR_TYPE = 128, 12321
 def is_h503_combined(data, addr):
     if addr != H503_FLASH or len(data) != H503_SIZE:
         return False
-    app = H503_FLASH + H503_APP
-    end = H503_FLASH + H503_SIZE - H503_DESCRIPTOR
-    boot_reset = struct.unpack_from('<I', data, 4)[0] & ~1
-    app_msp, app_reset = struct.unpack_from('<II', data, H503_APP)
+    boot, app = data[:H503_APP], data[H503_APP:-H503_DESCRIPTOR]
+    app_addr = H503_FLASH + H503_APP
     descriptor = data[-H503_DESCRIPTOR:]
-    return (H503_FLASH <= boot_reset < app
-            and firmware_image.is_ram('h503', app_msp)
-            and app <= (app_reset & ~1) < end
+    return (firmware_image.vector_problem(boot, H503_FLASH) is None
+            and firmware_image.stack_problem('h503', app, app_addr) is None
+            and firmware_image.vector_problem(app, app_addr) is None
             and struct.unpack_from('<I', descriptor)[0] == H503_DESCRIPTOR_TYPE
-            and descriptor[8:40] == hashlib.sha256(
-                data[H503_APP:-H503_DESCRIPTOR]).digest())
+            and descriptor[8:40] == hashlib.sha256(app).digest())
 
 def refuse(msg):
     sys.exit("SAFETY ABORT: " + msg + " Refusing to flash.")

@@ -28,14 +28,20 @@ def image(base, size, msp=0x20004000, names_base=True):
     return bytes(data)
 
 # The app behind the bootloader of the H503, as h5/build-h5.sh pads it
-def puppy(size=0x9000):
-    app = image(H503_APP, size)
+def puppy(size=0x9000, number=0):
+    app = even(image(H503_APP, size), number)
     app += bytes(0x1e000 - 128 - len(app))
     return app + (struct.pack("<II", 12321, 0)
                   + hashlib.sha256(app).digest()).ljust(128, b"\0")
 
-def combined(app):
-    return image(FLASH, 0x1800).ljust(0x2000, b"\0") + app
+def combined(app, boot=image(FLASH, 0x1800)):
+    return boot.ljust(0x2000, b"\0") + app
+
+# With one of its vectors not set to Thumb code
+def even(data, number):
+    data = bytearray(data)
+    data[4 * number] &= ~1
+    return bytes(data)
 
 def run(workdir, target, data, addr, voff=0, layout=None, args=(), env={}):
     path = os.path.join(workdir, "image.bin")
@@ -94,6 +100,23 @@ def main():
         ('f427', "behind Prusa's bootloader", True,
          bytes(512) + image(0x08020200, 0x9000), 0x08020000, {'voff': 512}),
     ]
+    # Handlers without the Thumb bit, of all that has a vector table: the
+    # descriptor of the app is right in each
+    for number in (1, 3, 11, 15):
+        what = "with vector %d even" % (number,)
+        cases += [
+            ('h503', "no bootloader, " + what, False, even(noboot, number),
+             FLASH, {'env': allow}),
+            ('h503', "a bootloader " + what, False,
+             combined(app, even(image(FLASH, 0x1800), number)), FLASH,
+             {'env': allow}),
+            ('h503', "an app behind its bootloader, " + what, False,
+             combined(puppy(number=number)), FLASH, {}),
+            ('f427', "Katapult, " + what, False,
+             even(image(0x08008000, 0x9000), number), 0x08008000,
+             {'env': allow}),
+            ('f427', "a stock image that is known, " + what, False,
+             even(noboot, number), FLASH, {'args': ["known"]})]
     # (each one that is accepted by its vectors, cut short behind its vector
     # table; bbf_tools_test.py has more of this)
     cases += [(target, what + ", cut short", False,

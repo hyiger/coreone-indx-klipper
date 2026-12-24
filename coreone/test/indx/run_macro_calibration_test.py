@@ -233,11 +233,12 @@ class Tests(screen.Tests):
         with open(os.path.join(self.gcode_dir, "st.gcode"), "w") as f:
             f.write("G4 P500\n" * 8)
         api.gcode_ok("SDCARD_PRINT_FILE FILENAME=st.gcode")
-        wait_for(lambda: self.print_state() == "printing", 5., "the print")
+        wait_for(lambda: self.print_state() == "printing", 5., "the print",
+                 api)
         for script in ("SELFTEST_PRINTER", "_ST_RUN", "INDX_SELFTEST"):
             self.gcode_error(script, "print")
         wait_for(lambda: self.print_state() == "complete", 30.,
-                 "the end of the print")
+                 "the end of the print", api)
         api.gcode_ok("SDCARD_RESET_FILE")
         self.check_clean()
     # The setup: the self-test, and from its result on to the calibration

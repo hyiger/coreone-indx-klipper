@@ -65,7 +65,9 @@ Two cells that touch never have the same tool, and every tool gets a cell with s
 in it - where that can not be done (more tools than cells, for one, or a model that leaves the
 cells of a tool empty) the script says so and writes nothing. Tools and cells are whole numbers from
 1 up, a size is three numbers over 0, and `--center X,Y` (where on the bed the middle of the model
-goes) is two numbers. The output is a file of its own, not the `--stl` file. It prints which tools
+goes) is two numbers. The output is a file of its own, not the `--stl` file. An `--stl` file (binary
+or text) that is not whole, for one with a corner of a triangle missing, is refused with the place
+where it breaks off, and an output that is there stays as it was. It prints which tools
 each band of cells along Z has something to print for: a band of `NX` by `NY` cells has room for
 that many at
 most, so with two tools every layer has both, and with more a layer has some of them. A nozzle

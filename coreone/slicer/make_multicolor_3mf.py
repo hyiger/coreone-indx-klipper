@@ -70,6 +70,46 @@ def box(low, high):
                  (2, 3, 7), (2, 7, 6), (3, 0, 4), (3, 4, 7)]
     return vertices, triangles
 
+# The lines of a triangle in an STL file that is text.  (The numbers behind
+# "facet normal" are not looked at: what they say is in the vertices.)
+FACET = (["facet", "normal"], ["outer", "loop"], ["vertex"], ["vertex"],
+         ["vertex"], ["endloop"], ["endfacet"])
+
+# The triangles of an STL file that is text: whole ones only, from "solid" to
+# "endsolid" (there may be several of those).  A line that is missing or cut
+# short is an error where it is: without it, the vertices of the triangles
+# after it would be taken for those of others.
+def read_text_stl(text):
+    facets, points = [], []
+    step, inside = 0, False
+    for number, line in enumerate(text.splitlines(), 1):
+        words = line.split()
+        if not words:
+            continue
+        if not step and words[0] == ("endsolid" if inside else "solid"):
+            inside = not inside
+            continue
+        want = FACET[step] if inside else ["solid"]
+        if words[:len(want)] != want:
+            raise ValueError("line %d is %r, and '%s' belongs there"
+                             % (number, line.strip()[:40], " ".join(want)))
+        if want == ["vertex"]:
+            try:
+                point = tuple([float(v) for v in words[1:]])
+            except ValueError:
+                point = ()
+            if len(point) != 3:
+                raise ValueError("line %d is %r, and a vertex has three"
+                                 " numbers" % (number, line.strip()[:40]))
+            points.append(point)
+        step = (step + 1) % len(FACET)
+        if not step:
+            facets.append(tuple(points))
+            points = []
+    if inside:
+        raise ValueError("it ends before its 'endsolid'")
+    return facets
+
 # The triangles of an STL file (binary or text), with shared vertices
 def read_stl(path):
     with open(path, "rb") as f:
@@ -80,13 +120,20 @@ def read_stl(path):
         for i in range(count):
             values = struct.unpack_from("<12f", data, 84 + 50 * i)
             facets.append((values[3:6], values[6:9], values[9:12]))
+    elif data.split(None, 1)[:1] == [b"solid"]:
+        try:
+            facets = read_text_stl(data.decode("ascii", "replace"))
+        except ValueError as e:
+            raise ValueError("%s is no whole STL model: %s" % (path, e))
     else:
-        points = []
-        for line in data.decode("ascii", "replace").splitlines():
-            parts = line.split()
-            if parts[:1] == ["vertex"]:
-                points.append(tuple([float(v) for v in parts[1:4]]))
-        facets = [tuple(points[i:i + 3]) for i in range(0, len(points), 3)]
+        raise ValueError(
+            "%s is no STL model: it does not start with 'solid', and has %d"
+            " bytes where a binary one with its count of triangles (%d) has %d"
+            % (path, len(data), count, 84 + 50 * count))
+    for number, facet in enumerate(facets, 1):
+        if not all([math.isfinite(v) for point in facet for v in point]):
+            raise ValueError("%s is no STL model: triangle %d has a place that"
+                             " is no finite number" % (path, number))
     index, vertices, triangles = {}, [], []
     for facet in facets:
         triangle = []

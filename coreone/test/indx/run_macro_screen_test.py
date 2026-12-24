@@ -349,7 +349,7 @@ class Tests(cancel.Tests):
         wait_for(lambda: self.tool() == 0 and "xyz" == self.homed()
                  and abs(self.machine.position()[0] - 120.) < 0.2
                  and abs(self.machine.position()[1] - 100.) < 0.2, 180.,
-                 "the print to get to its place")
+                 "the print to get to its place", self.session.api)
         time.sleep(1.)
         self.seen()
         self.refused(ALL, "while a print is running", "in a print")

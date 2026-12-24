@@ -201,7 +201,7 @@ class Tests(run_filament_test.Tests):
         def ended():
             dock_fan.append(self.dock_fan())
             return self.print_state() != "printing"
-        wait_for(ended, 1200., "the print to end")
+        wait_for(ended, 1200., "the print to end", api)
         self.print_time = time.monotonic() - start
         out = api.output_since(pos)
         check(self.print_state() == "complete" and "!!" not in out,
@@ -315,13 +315,15 @@ class Tests(run_filament_test.Tests):
             with open(os.path.join(self.gcode_dir, name), "w") as f:
                 f.write("M106 P6 S255\n" + "G4 P200\n" * lines)
         api.gcode_ok("SDCARD_PRINT_FILE FILENAME=fan.gcode", 30.)
-        wait_for(lambda: self.dock_fan() == 1., 10., "the fan of the docks")
+        wait_for(lambda: self.dock_fan() == 1., 10., "the fan of the docks",
+                 api)
         wait_for(lambda: self.print_state() == "complete", 30.,
-                 "the print to end")
+                 "the print to end", api)
         wait_for(lambda: self.dock_fan() == 0., 5.,
                  "the fan of the docks to stop after the print")
         api.gcode_ok("SDCARD_PRINT_FILE FILENAME=fan_long.gcode", 30.)
-        wait_for(lambda: self.dock_fan() == 1., 10., "the fan of the docks")
+        wait_for(lambda: self.dock_fan() == 1., 10., "the fan of the docks",
+                 api)
         api.gcode_ok("PAUSE", 30.)
         check(self.print_state() == "paused", "the print is '%s' after"
               " PAUSE" % (self.print_state(),))

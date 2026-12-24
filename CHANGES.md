@@ -3475,6 +3475,32 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `coreone/test/indx/macro_deps_test.py`: each macro that a file runs is of a file that the
   table has before it. — 2026-12-21
 
+- **A model or an image that is not whole is refused, the telemetry keeps what a server did not
+  take in time, and a test sees that its print has failed (host-side, NO reflash).** Four faults of the
+  tools on the computer and of the tests, and more of their kinds:
+  - The check of a firmware image (`firmware_image.py`) took a handler whose address had lost its
+    lowest bit, the Thumb bit: the processor stops at the first use of such an address. Reset and
+    every other vector that the processor reads must have it now, in all four tools;
+    the reserved ones are left alone. `swd-image-check.py` had a check of its own for the combined
+    image of the H503, which took such an address as well: it asks the same function now (#405).
+  - The telemetry collector dropped its samples when InfluxDB answered 408, a time-out of the
+    server. It now drops only what the server can not read or finds too large (400, 413, 422), and
+    sends all else again, in order and with the old time stamps: also after 401, 403, 404 and 425.
+    A redirect counted as a success although the samples were lost; it is an error now, and is not
+    followed (#406).
+  - `make_multicolor_3mf.py --stl` left out a triangle, or made others of the wrong corners, when a
+    line of a text file was missing. Each triangle must be whole now, from "solid" to "endsolid",
+    and the error names the line; a binary file must have the size that its count of triangles
+    gives, and every coordinate must be a finite number. `make_profile.py` refuses a configuration
+    that ends in the middle of a line. The file that was there stays as it was (#407).
+  - A simulator suite waited minutes for something in a print that had failed long before, and
+    reported a time-out in place of the error. `wait_for()` now looks at the print, and fails at
+    once with its state, its line and its last errors. All 73 waits in a print, or for its end, use
+    that (#403).
+  Tests: `print_wait_test.py` (new, it also finds every such wait in the source of the suites),
+  `bbf_tools_test.py`, `swd_image_check_test.py`, `telemetry_test.py`, `checker_model_test.py`,
+  `make_profile_test.py`. — 2026-12-24
+
 - **An image that was cut short does not become a `.bbf`, and the tools write their files whole or
   not at all (host-side, NO reflash).** Two faults of the tools on the computer, and more of their
   kinds:

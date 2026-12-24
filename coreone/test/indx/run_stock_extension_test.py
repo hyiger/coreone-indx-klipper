@@ -738,13 +738,14 @@ max_temp: 80
         api.gcode_ok("SET_HEATER_TEMPERATURE HEATER=nozzle TARGET=100")
         api.gcode_ok("SDCARD_PRINT_FILE FILENAME=long.gcode", 30.)
         wait_for(lambda: print_state() == "printing", 5., "the print to"
-                 " start")
+                 " start", api)
         check(target() == 100., "the nozzle's target: %s" % (target(),))
         pos = api.output_pos()
         ext.temperature = 66.
-        wait_for(lambda: print_state() == "cancelled" and target() == 0., 10.,
-                 "the print to be stopped and the heater off (print '%s',"
-                 " target %s)" % (print_state(), target()))
+        wait_for(lambda: print_state() == "cancelled", 10.,
+                 "the print to be stopped", api)
+        wait_for(lambda: target() == 0., 5., "the heater to be off after the"
+                 " print was stopped")
         wait_fans([255, 204], "a chamber at 66C")
         out = api.output_since(pos)
         check(state()['state'] == "critical" and "which is critical" in out
@@ -762,9 +763,10 @@ max_temp: 80
         # A print that is started in a critical chamber is stopped again
         api.gcode_ok("SET_HEATER_TEMPERATURE HEATER=nozzle TARGET=100")
         api.gcode_ok("SDCARD_PRINT_FILE FILENAME=long.gcode", 30.)
-        wait_for(lambda: print_state() == "cancelled" and target() == 0., 10.,
-                 "a print in a critical chamber to be stopped (print '%s',"
-                 " target %s)" % (print_state(), target()))
+        wait_for(lambda: print_state() == "cancelled", 10.,
+                 "a print in a critical chamber to be stopped", api)
+        wait_for(lambda: target() == 0., 5., "the heater to be off after a"
+                 " print in a critical chamber")
         # Critical until it is below 55C, however it cools down
         ext.temperature = 62.
         self.wait_chamber(62.)
@@ -787,8 +789,7 @@ max_temp: 80
             return api.query("heater_generic nozzle")['temperature']
         api.gcode_ok("SET_GCODE_VARIABLE MACRO=_BREAK VARIABLE=on VALUE=True")
         api.gcode_ok("SDCARD_PRINT_FILE FILENAME=wait.gcode", 30.)
-        wait_for(lambda: nozzle() >= 96., 180., "the nozzle to get hot (%.0fC)"
-                 % (nozzle(),))
+        wait_for(lambda: nozzle() >= 96., 180., "the nozzle to get hot", api)
         time.sleep(2.5)
         check(print_state() == "printing" and target() == 100.,
               "a print that waits for the nozzle to cool: '%s', target %s"
@@ -796,13 +797,12 @@ max_temp: 80
         pos = api.output_pos()
         ext.temperature = 66.
         wait_for(lambda: target() == 0., 4., "the heater to be off while the"
-                 " print waits (target %s)" % (target(),))
+                 " print waits", api)
         check(print_state() == "printing" and nozzle() > 60.,
               "the print while it still waits: '%s', nozzle %.0fC"
               % (print_state(), nozzle()))
         wait_for(lambda: print_state() == "cancelled", 240.,
-                 "the print to be cancelled once the wait is over ('%s',"
-                 " nozzle %.0fC)" % (print_state(), nozzle()))
+                 "the print to be cancelled once the wait is over", api)
         wait_for(lambda: "failed (see the log)" in api.output_since(pos), 5.,
                  "the word about the template that failed")
         check(target() == 0. and state()['state'] == "critical"
@@ -857,12 +857,13 @@ max_temp: 80
         api.gcode_ok("SET_HEATER_TEMPERATURE HEATER=nozzle TARGET=100")
         api.gcode_ok("SDCARD_PRINT_FILE FILENAME=long.gcode", 30.)
         wait_for(lambda: print_state() == "printing", 5., "the print to"
-                 " start")
+                 " start", api)
         pos = api.output_pos()
         ext.temperature = 66.
-        wait_for(lambda: print_state() == "cancelled" and target() == 0., 10.,
-                 "a print to be stopped without CANCEL_PRINT (print '%s',"
-                 " target %s)" % (print_state(), target()))
+        wait_for(lambda: print_state() == "cancelled", 10.,
+                 "a print to be stopped without CANCEL_PRINT", api)
+        wait_for(lambda: target() == 0., 5., "the heater to be off without"
+                 " CANCEL_PRINT")
         check("Unknown command" not in api.output_since(pos),
               "stopping a print without CANCEL_PRINT: %s"
               % (api.output_since(pos),))
@@ -1000,8 +1001,7 @@ max_temp: 80
         pos = api.output_pos()
         api.gcode_ok("SDCARD_PRINT_FILE FILENAME=pla.gcode", 30.)
         wait_for(lambda: print_state() == "printing" and fan() == 102, 20.,
-                 "the fans of a print at 40%% ('%s', %s)"
-                 % (print_state(), fan()))
+                 "the fans of a print at 40%", api)
         api.gcode_ok("CANCEL_PRINT", 30.)
         wait_for(lambda: state()['target'] is None and fan() == 0, 6.,
                  "no target after the print (%s, fan %s)" % (state(), fan()))
@@ -1011,7 +1011,7 @@ max_temp: 80
         for i in range(3):
             api.gcode_ok("SDCARD_PRINT_FILE FILENAME=short.gcode", 30.)
             wait_for(lambda: print_state() == "complete", 10.,
-                     "a short file to end ('%s')" % (print_state(),))
+                     "a short file to end", api)
             wait_for(lambda: state()['target'] is None and fan() == 0, 5.,
                      "no target after a short file (%s, fan %s)"
                      % (state(), fan()))
@@ -1076,14 +1076,15 @@ max_temp: 80
             return api.query("print_stats")['state']
         def nozzle():
             return api.query("heater_generic nozzle")['temperature']
-        def wait_fans(want, what, timeout=8.):
+        # (with the printer in a print: see wait_for())
+        def wait_fans(want, what, timeout=8., printer=None):
             wait_for(lambda: fans() == want, timeout, "%s: fans %s (the board"
-                     " has %s, %s)" % (what, want, fans(), state()))
-        def heat(target, reached):
+                     " has %s, %s)" % (what, want, fans(), state()), printer)
+        def heat(target, reached, printer=None):
             api.gcode_ok("SET_HEATER_TEMPERATURE HEATER=nozzle TARGET=%d"
                          % (target,))
             wait_for(reached, 240., "the nozzle to get to its temperature"
-                     " (%.0fC)" % (nozzle(),))
+                     " (%.0fC)" % (nozzle(),), printer)
         # A filament that needs no filter, hot: the fan is left alone
         api.gcode_ok("SET_FILAMENT TYPE=MILD")
         api.gcode_ok("SET_FAN_SPEED FAN=filtration_fan SPEED=0.2")
@@ -1097,9 +1098,9 @@ max_temp: 80
         wait_fans([0, 102], "a filament that needs the filter")
         api.gcode_ok("SDCARD_PRINT_FILE FILENAME=long.gcode", 30.)
         wait_for(lambda: print_state() == "printing", 5., "the print to"
-                 " start")
+                 " start", api)
         # ... in a print also while the nozzle is cold
-        heat(0, lambda: nozzle() < 65.)
+        heat(0, lambda: nozzle() < 65., api)
         time.sleep(8.)
         check(fans() == [0, 102] and state()['state'] == "filtering",
               "a cold nozzle in the print: fans %s, %s" % (fans(), state()))
@@ -1107,24 +1108,24 @@ max_temp: 80
         # before both
         ext.temperature = 35.
         api.gcode_ok("M141 S20")
-        wait_fans([0, 178], "a chamber that is too warm", 15.)
+        wait_fans([0, 178], "a chamber that is too warm", 15., api)
         ext.temperature = 61.
-        wait_fans([255, 255], "a hot chamber")
+        wait_fans([255, 255], "a hot chamber", printer=api)
         ext.temperature = 15.
-        wait_fans([0, 102], "a chamber that is cool", 40.)
+        wait_fans([0, 102], "a chamber that is cool", 40., api)
         # M148 and M147
         api.gcode_ok("M141 S0")
         api.gcode_ok("M148")
-        wait_fans([0, 0], "M148", 12.)
+        wait_fans([0, 0], "M148", 12., api)
         api.gcode_ok("SET_FILAMENT TYPE=MILD")
-        heat(90, lambda: nozzle() > 85.)
+        heat(90, lambda: nozzle() > 85., api)
         time.sleep(2.5)
         check(fans() == [0, 0], "another filament after M148: fans %s" % (fans(),))
         api.gcode_ok("M147")
-        wait_fans([0, 102], "M147")
+        wait_fans([0, 102], "M147", printer=api)
         # The end of the print: a while more, and off
         api.gcode_ok("SET_HEATER_TEMPERATURE HEATER=nozzle TARGET=0")
-        wait_for(lambda: nozzle() < 65., 240., "the nozzle to cool")
+        wait_for(lambda: nozzle() < 65., 240., "the nozzle to cool", api)
         pos = api.output_pos()
         api.gcode_ok("CANCEL_PRINT", 30.)
         time.sleep(3.)

@@ -295,6 +295,9 @@ class Tests(run_print_test.Tests):
         x0 = PRINT_CENTER[0] - BOX_SIZE[0]
         y0 = PRINT_CENTER[1] - .5 * BOX_SIZE[1]
         def in_layer():
+            # (a print that paused by itself gets there no more)
+            check(self.print_state() != "paused", "the print paused before"
+                  " the second layer: %s" % (api.print_report(),))
             if self.print_state() != "printing":
                 return False
             x, y, z = api.query("gcode_move")['gcode_position'][:3]
@@ -308,7 +311,7 @@ class Tests(run_print_test.Tests):
                              ("M600 TOOL=A", "0 to 7"),
                              ("M600 TOOL=-1", "0 to 7")):
             for i in range(5):
-                wait_for(in_layer, 1200., "the second layer")
+                wait_for(in_layer, 1200., "the second layer", api)
                 err = api.gcode(script, 60.)
                 check(err is not None, "'%s' was not refused" % (script,))
                 if "no tool in the head" not in err:
@@ -325,7 +328,7 @@ class Tests(run_print_test.Tests):
         # (as the touchscreen sends it: for the tool that is in the head
         # when somebody asks)
         for i in range(5):
-            wait_for(in_layer, 1200., "the second layer")
+            wait_for(in_layer, 1200., "the second layer", api)
             before = api.query("gcode_move")['gcode_position'][:3]
             asked = self.changer()['tool']
             # (from here: the errors before it were wanted)
@@ -383,7 +386,7 @@ class Tests(run_print_test.Tests):
         # the motors are not
         bed_target = api.query("heater_bed")['target']
         wait_for(lambda: sim.target == 0, IDLE_TIMEOUT + 15.,
-                 "the nozzle to be switched off")
+                 "the nozzle to be switched off", api)
         check(api.query("heater_bed")['target'] == bed_target > 0.
               and machine.motors_enabled()
               and self.print_state() == "paused"
@@ -425,10 +428,10 @@ class Tests(run_print_test.Tests):
         check(self.m600()['step'] == "", "after the resume: %s"
               % (self.m600(),))
         wait_for(lambda: self.print_state() != "paused", 30.,
-                 "the print to go on")
+                 "the print to go on", api)
         self.check_clean()
         wait_for(lambda: self.print_state() != "printing", 1200.,
-                 "the print to end")
+                 "the print to end", api)
         out = api.output_since(pos)
         check(self.print_state() == "complete" and "!!" not in out
               and "Unknown command" not in out,
@@ -508,7 +511,7 @@ class Tests(run_print_test.Tests):
             self.sim.max_fifo_gap = 0.
             api.gcode_ok("SDCARD_PRINT_FILE FILENAME=%s" % (name,), 30.)
             wait_for(lambda: self.print_state() != "printing", 1200.,
-                     "the colour change of the file")
+                     "the colour change of the file", api)
             if attempt or not self.late_home(api.output_since(pos)):
                 break
             # The simulation was too slow for the probe, once: the print
@@ -586,7 +589,7 @@ class Tests(run_print_test.Tests):
         self.check_clean()
         api.gcode_ok(button(api, "_PRINT_CHANGE_RESUME"), 120.)
         wait_for(lambda: self.print_state() not in ("printing", "paused"),
-                 1200., "the print to end")
+                 1200., "the print to end", api)
         out = api.output_since(pos)
         check(self.print_state() == "complete" and "!!" not in out
               and "Unknown command" not in out,

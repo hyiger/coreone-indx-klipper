@@ -42,12 +42,17 @@ def run(*argv):
 
 def test_not_whole(tmp):
     src, dst = os.path.join(tmp, "in.ini"), os.path.join(tmp, "out.ini")
-    write(src, "printer_settings_id = draft\n")
-    write(dst, OLD)
-    err = run(src, dst)
-    check(err is not None and "not a whole configuration" in err,
-          "a part of a configuration: %s" % (err,))
-    check(read(dst) == OLD, "the output was changed: %r" % (read(dst),))
+    # (the settings that are replaced come early in the file: what is behind
+    # them can be missing as well, and the last number be cut short)
+    behind = WHOLE + "travel_speed = 300\n"
+    for text in ("printer_settings_id = draft\n", "", behind[:-1],
+                 behind[:-3], behind[:-10]):
+        write(src, text)
+        write(dst, OLD)
+        err = run(src, dst)
+        check(err is not None and "not a whole configuration" in err,
+              "a part of a configuration, %r: %s" % (text[-20:], err))
+        check(read(dst) == OLD, "the output was changed: %r" % (read(dst),))
     check(sorted(os.listdir(tmp)) == ["in.ini", "out.ini"],
           "files left behind: %s" % (os.listdir(tmp),))
 

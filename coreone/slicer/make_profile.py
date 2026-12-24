@@ -55,6 +55,11 @@ def read_gcode(name):
         return f.read().rstrip("\n")
 
 def convert(lines):
+    # (PrusaSlicer ends every line: this file was cut short, and a speed of
+    # "300" may be a "3" in it)
+    if lines and not lines[-1].endswith("\n"):
+        raise SystemExit("not a whole configuration: it ends in the middle"
+                         " of a line, '%s'" % (lines[-1][:60],))
     values = dict(SETTINGS)
     for key, name in GCODE_FILES.items():
         values[key] = escape(read_gcode(name)).replace('\\"', '"')
