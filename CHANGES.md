@@ -3622,6 +3622,30 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   heated or moved. `maintenance_buttons_test.py`: `test_other_filament_commands` (each of the
   five refused in a host's print and in its pause, and run without a print). — 2026-12-21
 
+- **INDX: names such as PETG-CF can be loaded, a wrong material or TEMP is refused before anything
+  is done, and a pause is gentle to a flexible filament (host-side, NO reflash; ⚠ SIMULATED ONLY).**
+  Four faults around the material of a tool:
+  - `SET_FILAMENT` knew `PETG-CF` or `FLEX-85A` by how they begin, but a load refused them, a
+    `CHANGE_FILAMENT` without `FILAMENT=` quietly loaded PLA in their place, and `CHANGE_ALL`
+    unloaded the tool first and then refused its load. A name can be loaded now if it is in the list
+    of `[filaments]`, or if it begins with a preset or an alias and no letter follows (`PETG-CF`,
+    `PLA+`, `TPU-95A`, which also has the parameters of `FLEX` now). `PCTG` or `PAHT` is refused, with
+    a message that says what to do. The new `_FILAMENT_MATERIAL_CHECK` of `filaments.py` decides it,
+    first of all in each load and change, and for the whole row of `LOAD_ALL` and `CHANGE_ALL`. A
+    change without `FILAMENT=` keeps the material that the tool has (#357).
+  - `TEMP=` was looked at only with the tool in the waste bin, or after the load was noted, and
+    `TEMP=nan` or one above `max_temp` got as far as the heating. It must be a number from
+    `min_extrude_temp` to `max_temp`, before a tool is picked or anything is noted (#358).
+  - Mainsail's macros pull the filament 1 mm back in a pause and push it forth again at 35 mm/s,
+    also a flexible one. `client.cfg` sets both speeds in each pause and each resume: the configured
+    ones, with a flexible filament 17.5 mm/s at most (#361).
+  - `SET_FILAMENT` told the user to add a `[filament NAME]` section, which Klipper does not start
+    with. It says `[filaments NAME]` (#362).
+
+  Tests in `filament_spool_test.py`, `maintenance_buttons_test.py`, `soft_filament_test.py`,
+  `sd_error_cancel_test.py` (a print through `PAUSE`, `M600`, the load and the resume) and
+  `command_gate_test.py`. — 2026-12-23
+
 - **INDX: the heights of the nozzles can be measured without the tool offset sensor (host-side,
   NO reflash; ⚠ SIMULATED ONLY).** `INDX_TOOL_OFFSET_CALIBRATE XY=0` in `indx_tool_offset.py`
   probes the bed with each tool, as the full calibration does for Z, and leaves X and Y as they

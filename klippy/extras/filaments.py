@@ -214,7 +214,7 @@ class Filaments:
         # (the record of used filament: a spool that changed in between is
         # not charged).
         self.changes = [0] * self.tools
-        # Per-material parameter overrides (M865 / [filament NAME] sections).
+        # Per-material parameter overrides (M865 / [filaments NAME] sections).
         self.overrides = {}
         # NOTE the prefix is 'filaments ', not 'filament ': Klipper resolves a section
         # `[filament X]` to a module named filament.py, which does not exist. Prefix
@@ -250,6 +250,9 @@ class Filaments:
         self.gcode.register_command(
             "M865", self.cmd_M865,
             desc="Prusa M865: manage filament types and their parameters")
+        self.gcode.register_command(
+            "_FILAMENT_MATERIAL_CHECK", self.cmd__FILAMENT_MATERIAL_CHECK,
+            desc="An error for a material that no tool may be loaded with")
 
     # --- material name handling ---------------------------------------------------
     def _normalise(self, raw):
@@ -277,9 +280,12 @@ class Filaments:
             return name, name
         if name in ALIASES:
             return name, ALIASES[name]
-        cands = [p for p in PRESETS if name.startswith(p)]
+        # (an alias only as the variant that a load takes: TPU-95A)
+        cands = {p: p for p in PRESETS if name.startswith(p)}
+        cands.update({a: p for a, p in ALIASES.items()
+                      if self._is_variant(name, a)})
         if cands:
-            return name, max(cands, key=len)
+            return name, cands[max(cands, key=len)]
         # A wholly NOVEL override name has no base preset to inherit, so it keeps itself as
         # base and params() gives it DEFAULTS + its own values. That is the mechanism working
         # as intended -- but it means a FLEXIBLE material defined this way must set
@@ -287,6 +293,33 @@ class Filaments:
         if name in self.overrides:
             return name, name
         return name, None
+
+    def _is_variant(self, name, of):
+        """PETG-CF, PLA+, PA6-CF of PETG, PLA, PA: no letter follows. (With one
+        it is another material: PCTG is no PC, PPS no PP, PAHT no PA.)"""
+        return (name.startswith(of) and name != of
+                and not name[len(of)].isalpha())
+
+    def why_not_loadable(self, raw):
+        """None if a tool may be loaded with a material of this name, else what
+        is wrong with it. (SET_FILAMENT notes any name: this is for what heats
+        and feeds by it.)"""
+        name, _ = self._normalise(raw)
+        if name == NONE or name != raw.upper():
+            # (what SET_FILAMENT would note is another name)
+            return ("not the name of a material (letters, digits, '+', '-' and "
+                    "'_')")
+        if name in self._available() or any(
+                self._is_variant(name, known)
+                for known in list(PRESETS) + list(ALIASES)):
+            return None
+        return ("not a material of [filaments]. Choose a FILAMENT= of the list "
+                "(LIST_FILAMENTS), or add a [filaments %s] section with its "
+                "temperatures" % (name,))
+
+    def _available(self):
+        """The names that a menu offers"""
+        return sorted(set(PRESETS) | set(self.overrides) | set(ALIASES))
 
     def params(self, name):
         """Merged parameters for a material name: defaults <- preset <- overrides."""
@@ -716,9 +749,9 @@ class Filaments:
             # absent from this list, so Mainsail's material panel and the LCD menu -- both
             # of which render exactly this -- could not OFFER it. The list was claiming to
             # be the selectable names while omitting valid ones. (Prefix matches like
-            # PETG-CF stay out: they are open-ended and cannot be enumerated.)
-            'available': sorted(set(list(PRESETS) + list(self.overrides)
-                                    + list(ALIASES))),
+            # PETG-CF stay out: they are open-ended and cannot be enumerated.
+            # A load takes them all the same: why_not_loadable.)
+            'available': self._available(),
             'tools': self.tools,
             # Active tool's parameters, flattened for easy Jinja access.
             'nozzle': p['nozzle'],
@@ -760,8 +793,8 @@ class Filaments:
         if base is None and name not in self.overrides:
             gcmd.respond_info(
                 "Tool %d: '%s'%s remembered, but it matches no known material -- no "
-                "temperatures to offer. Add [filament %s] or use M865 to give it "
-                "parameters. Known: %s"
+                "temperatures to offer. Add [filaments %s] or use M865 to give "
+                "it parameters. Known: %s"
                 % (tool, name, self._spool_text(tool), name,
                    ", ".join(sorted(PRESETS))))
             return
@@ -771,6 +804,21 @@ class Filaments:
             % (tool, name, via, self._spool_text(tool), p['nozzle'], p['bed'],
                p['preheat'], ", chamber %dC" % p['chamber_target']
                if p['chamber_target'] is not None else ""))
+
+    def cmd__FILAMENT_MATERIAL_CHECK(self, gcmd):
+        """For the macros of a load or a change, before anything is done:
+        TYPE=<name>, COMMAND=<what was typed>, and TOOL=<n> if the name is what
+        that tool has noted"""
+        name = gcmd.get('TYPE')
+        reason = self.why_not_loadable(name)
+        if reason is None:
+            return
+        command = gcmd.get('COMMAND', "LOAD_FILAMENT")
+        tool = gcmd.get('TOOL', None)
+        if tool is not None:
+            raise gcmd.error("%s: tool %s has '%s', which is %s"
+                             % (command, tool, name, reason))
+        raise gcmd.error("%s FILAMENT=%s: %s" % (command, name, reason))
 
     def cmd_SET_FILAMENT_SPOOL(self, gcmd):
         """Which filament a tool's material is: after a load, or a new spool of the
@@ -1032,6 +1080,6 @@ def load_config(config):
 
 
 def load_config_prefix(config):
-    # [filament <NAME>] sections are consumed by [filaments] itself; this exists so
-    # Klipper does not reject them as an unknown section type.
+    # [filaments <NAME>] sections are consumed by [filaments] itself; this
+    # exists so Klipper does not reject them as an unknown section type.
     return config.get_printer().load_object(config, 'filaments')

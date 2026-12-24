@@ -3,6 +3,8 @@
 # (klippy/extras/filaments.py: SET_FILAMENT VENDOR= NAME= COLOR= FILAMENT_ID=
 # SPOOL_ID=, SET_FILAMENT_SPOOL, the status' slots), with the real
 # save_variables and G-code's quoting as klippy does it, across a restart.
+# And which names of a material a tool may be loaded with (#357): what a
+# macro asks before it does anything (_FILAMENT_MATERIAL_CHECK).
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import os, shlex, sys, tempfile
@@ -111,6 +113,8 @@ def start(varfile, tools=8):
                        ('QUERY_FILAMENT', f.cmd_QUERY_FILAMENT),
                        ('LIST_FILAMENTS', f.cmd_LIST_FILAMENTS),
                        ('FILAMENT_CHECK', f.cmd_FILAMENT_CHECK),
+                       ('_FILAMENT_MATERIAL_CHECK',
+                        f.cmd__FILAMENT_MATERIAL_CHECK),
                        ('M865', f.cmd_M865)):
         gcode.register_command(name, func)
     f._handle_connect()
@@ -175,6 +179,63 @@ def test_changes(varfile):
           "filament out and in, in a print: %d changes, %s"
           % (changes(3) - n, slot(f, 3)))
     print("ok   the changes of a spool are counted")
+
+# What a tool may be loaded with: a name of the list, or one of its presets
+# and aliases with more behind it that is no letter.  And the parameters are
+# those of that preset.
+def test_materials(varfile):
+    f, gcode = start(varfile)
+    f.overrides['WOOD'] = {'nozzle': 200}
+    def refusal(name, more=""):
+        return fails(gcode, '_FILAMENT_MATERIAL_CHECK TYPE="%s"%s'
+                     % (name, more))
+    for name, nozzle, soft in (
+            ("PLA", 215, False), ("FLEX", 240, True), ("TPU", 240, True),
+            ("NYLON", 285, False), ("WOOD", 200, False),
+            ("PETG-CF", 230, False), ("PLA+", 215, False),
+            ("PA6-CF", 285, False), ("PC-CF", 275, False),
+            ("FLEX-85A", 240, True), ("TPU-95A", 240, True),
+            ("TPE85", 240, True), ("NYLON-CF", 285, False),
+            ("POLYCARBONATE_FR", 275, False), ("petg-cf", 230, False)):
+        p = f.params(name.upper())
+        check(refusal(name) is None and f.known(name) and
+              (p['nozzle'], p['is_flexible']) == (nozzle, soft),
+              "%s may be loaded, at %d C, flexible: %s"
+              % (name, p['nozzle'], p['is_flexible']))
+    # Another material, whatever its name begins with
+    for name in ("PCTG", "PPS", "PPS-CF", "PAHT-CF", "PLABLEND", "TPUX",
+                 "NYLONX-CF", "EXAMPLE", "WOODY", "WOOD-CF"):
+        msg = refusal(name) or ""
+        check(msg == "LOAD_FILAMENT FILAMENT=%s: not a material of"
+              " [filaments]. Choose a FILAMENT= of the list (LIST_FILAMENTS),"
+              " or add a [filaments %s] section with its temperatures"
+              % (name, name), "%s is refused: %s" % (name, msg))
+    # What SET_FILAMENT would note as another name
+    for name in ("", "---", "PLA 1", "PLA,PETG", "PETG.1", "PLA\u00df"):
+        check("not the name of a material" in (refusal(name) or ""),
+              "'%s' is refused" % (name,))
+    # What was typed, and whose name it is
+    check(refusal("PCTG", " COMMAND=CHANGE_ALL TOOL=3").startswith(
+        "CHANGE_ALL: tool 3 has 'PCTG', which is not a material of"
+        " [filaments]. Choose a FILAMENT="), "the material that a tool has")
+    # With a section of its own it is one
+    f.overrides['PCTG'] = {'nozzle': 255}
+    check(refusal("PCTG") is None and f.params("PCTG")['nozzle'] == 255,
+          "PCTG with a section of its own")
+    # A section goes before the material that an alias stands for
+    f.overrides['TPU-95A'] = {'nozzle': 225}
+    p = f.params("TPU-95A")
+    check(p['nozzle'] == 225 and p['is_flexible'] and p['mvs'] == 2.5,
+          "TPU-95A with a section of its own")
+    # What is noted all the same, and what the user is told to add (#362)
+    said = gcode.run('SET_FILAMENT TOOL=2 TYPE=EXAMPLE').said
+    check(said == ["Tool 2: 'EXAMPLE' remembered, but it matches no known"
+                   " material -- no temperatures to offer. Add [filaments"
+                   " EXAMPLE] or use M865 to give it parameters. Known: ABS,"
+                   " ASA, FLEX, HIPS, PA, PC, PETG, PLA, PP, PVB"],
+          "SET_FILAMENT of a name that is not known: %s" % (said,))
+    said = gcode.run('SET_FILAMENT TOOL=2 TYPE=TPU-95A').said
+    check("(parameters from FLEX)" in said[-1], "SET_FILAMENT TPU-95A")
 
 def main():
     tmp = tempfile.mkdtemp()
@@ -289,6 +350,7 @@ def main():
                          'filament_id': None, 'spool_id': None},
           "a material adopted from the G-code has no spool")
     test_changes(os.path.join(tmp, "changes.cfg"))
+    test_materials(os.path.join(tmp, "materials.cfg"))
     print("PASSED")
 
 if __name__ == '__main__':

@@ -11,7 +11,8 @@
 # card does not keep a file from being printed (#333, #338).  A file that
 # was cut short since it was selected is an error, not the end (#355).
 # And a RESUME that has nothing to resume (#325), or that comes in a
-# filament change (#328), does nothing.
+# filament change (#328), does nothing.  And the 1 mm of a pause is pulled
+# back and pushed forth slowly with a flexible filament (#361).
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import collections, logging, os, re, sys, tempfile
@@ -655,6 +656,19 @@ class Macros(harness.Printer):
                 'pause_resume': {'recover_velocity': 50.},
                 'idle_timeout': {'timeout': 600.},
                 'printer': {'kinematics': "corexy"}})})
+        self.configure_client()
+    # The [gcode_macro _CLIENT_VARIABLE] of the configuration, with these
+    # changes of printer.cfg.  (klippy's status has the values as text, and
+    # the names in lower case.)
+    def configure_client(self, **changes):
+        parser = harness.macros_test.read(MACRO_FILES[1])
+        name = "gcode_macro _CLIENT_VARIABLE"
+        conf = dict(parser.items(name))
+        conf.update(changes)
+        self.status['configfile']['settings'][name.lower()] = conf
+        self.status[name].update({
+            option[len("variable_"):]: float(value)
+            for option, value in changes.items()})
     # (what the macros read of the Machine, as it is at each command)
     def _command(self, line):
         Status = harness.Status
@@ -1865,6 +1879,70 @@ def test_resume_after_the_print_of_a_change(m):
             del m.gcode.responses[:]
             dispatch.run_script_from_command("RESUME")
             goes_on(m, "a host's print", "RESUME in the next pause")
+
+# (#361) All moves of the extruder alone, from the pause of a print to where
+# it goes on: with a flexible filament none pushes or pulls faster than
+# half of what another one is moved at, whichever macro makes it.  A speed
+# in printer.cfg that is lower stays, and that of another filament is the
+# one of the configuration again.
+def extruder_moves(p):
+    found = [re.match(r"G1 E(\S+) F(\S+)$", line) for line in p.ran]
+    del p.ran[:]
+    return [(float(m.group(1)), float(m.group(2)) / 60.)
+            for m in found if m]
+
+def test_soft_filament_client_moves(m):
+    sd_dir = m.sd.sdcard_dirname
+    for conf, retract, unretract in (
+            ({}, 35., 35.),
+            ({'variable_speed_retract': "10", 'variable_speed_unretract':
+              "20.0"}, 10., 20.),
+            ({'variable_speed_retract': "60.", 'variable_speed_unretract':
+              "12.5"}, 60., 12.5)):
+        for how in ("PAUSE", "M600", "M25 and M600", "M25 and PAUSE"):
+            m, tc, p, dispatch = resume_machine(sd_dir)
+            p.configure_client(**conf)
+            p.status['extruder']['target'] = 240.
+            # (one print after the other: nothing is left of the first)
+            for soft in (True, False, True):
+                p.status['filaments']['is_flexible'] = soft
+                what = "%s, flexible %s, %s" % (how, soft, conf)
+                command = how.split()[-1]
+                if how.startswith("M25"):
+                    start_m25(m)
+                    del p.ran[:]
+                    p.run(command)
+                else:
+                    del p.ran[:]
+                    m.gcode.on_line = lambda script: (
+                        script == "M25" and p.run(command))
+                    m.start("m25.gcode")
+                    m.gcode.on_line = None
+                most = 17.5 if soft else 1000.
+                moves = extruder_moves(p)
+                check(m.pr.is_paused
+                      and moves[0] == (-1., min(retract, most)),
+                      "the pause of %s: %s" % (what, moves))
+                if command == "M600":
+                    check((moves[-2:] == [(-50., 10.), (-5., 7.5)]) == soft,
+                          "the unload of %s: %s" % (what, moves))
+                    change = p.status["gcode_macro M600"]
+                    p.run("_PRINT_CHANGE_LOAD PAUSE=%d" % (change.pause,))
+                    half = .5 if soft else 1.
+                    check(extruder_moves(p) == [(15., 10. * half),
+                                                (25., 15. * half)],
+                          "the load of %s" % (what,))
+                    p.run("_PRINT_CHANGE_RESUME PAUSE=%d" % (change.pause,))
+                    back = [(-1., 35. * half)]
+                else:
+                    dispatch.run_script_from_command("RESUME")
+                    back = []
+                moves = extruder_moves(p)
+                check(moves == back + [(1., min(unretract, most))],
+                      "the resume of %s: %s" % (what, moves))
+                m.reactor.run()
+                check(m.stats.state == 'complete', "the end of %s: %s"
+                      % (what, m.stats.state))
 
 # (#297) No print starts while somebody may have a hand at the tools or at
 # the head: a load, a change or a cold pull that waits for an answer, the

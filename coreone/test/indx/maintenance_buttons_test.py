@@ -12,16 +12,19 @@
 # nothing in a later one (#279, #298).  While somebody may have a hand at
 # the tools no other command picks or heats one (#326), a cold pull is not
 # replaced by another one (#327), and an offer to load is looked at again
-# when it is answered (#336).
+# when it is answered (#336).  A material that no tool can be loaded with
+# (#357) and a TEMP that the nozzle can not have (#358) are refused before
+# anything is picked, unloaded, noted or queued.
 #
 # The macros are the real ones, run by the stand-in for klippy of
 # calibration_buttons_test.py; whether a hand may be at the tools is what
 # klippy/extras/indx_toolchanger.py says of them.
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import importlib, os, re, sys
+import importlib, os, re, sys, tempfile
 import macros_test
 import calibration_buttons_test as runner
+import filament_spool_test
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                 "..", "..", "..", "klippy"))
@@ -81,8 +84,19 @@ def make(tool=0, vent=True, **state):
             cleaner['in_cleaner'] = True
         elif printer.ran[-1] == "G12 S91":
             cleaner['in_cleaner'] = False
+    # (what klippy/extras/filaments.py says; a check is nothing that was
+    # done)
+    def material(printer):
+        gcmd = filament_spool_test.Gcmd(printer.ran.pop())
+        try:
+            printer.materials.cmd__FILAMENT_MATERIAL_CHECK(gcmd)
+        except filament_spool_test.CommandError as e:
+            raise runner.Refused(str(e))
     printer = runner.Printer(configs=CONFIGS, on={
-        'INDX_PICK_TOOL': pick, 'G12': clean}, **state)
+        'INDX_PICK_TOOL': pick, 'G12': clean,
+        '_FILAMENT_MATERIAL_CHECK': material}, **state)
+    printer.materials = object.__new__(filament_spool_test.fm.Filaments)
+    printer.materials.overrides = {}
     st = printer.status
     st['indx_toolchanger'] = Changer(printer, st['indx_toolchanger'])
     st['indx_toolchanger'].update(
@@ -1071,6 +1085,158 @@ def test_refused_change_keeps_its_step():
         pass
     q = printer.status["gcode_macro _FILAMENT_QUEUE"]
     check(q.loads == [t1, t2], "a refused load left the row: %s" % (q,))
+
+# A printer whose tools have these filaments {tool: name} (PLA for the
+# others), with the real [filaments]
+def material_printer(folder, names):
+    printer = unload_printer()
+    st = printer.status
+    fil, gcode = filament_spool_test.start(os.path.join(folder, "vars.cfg"))
+    class Changer:
+        def get_held_tool(self):
+            tool = st['indx_toolchanger'].tool
+            return None, None if tool is None or tool < 0 else tool
+    fil.printer.objects['indx_toolchanger'] = Changer()
+    def update(printer=None):
+        if printer is not None:
+            gcode.run(printer.ran[-1])
+        st['filaments'] = runner.Status(fil.get_status(0.))
+    pick = printer.on['INDX_PICK_TOOL']
+    def picked(printer):
+        pick(printer)
+        update()
+    printer.on.update({'SET_FILAMENT': update, 'CLEAR_FILAMENT': update,
+                       'INDX_PICK_TOOL': picked})
+    printer.materials = fil
+    for tool in range(8):
+        fil._set(tool, names.get(tool, "PLA"))
+    update()
+    return printer
+
+# A variant of a material of the list is loaded under its own name and as
+# what it is, and a change with no FILAMENT= gives a tool what it had (#357)
+def test_material_variants():
+    soft_feed = ["FORCE_MOVE STEPPER=extruder DISTANCE=15 VELOCITY=5"
+                 " ACCEL=100", "G1 E25 F450"]
+    with tempfile.TemporaryDirectory() as folder:
+        for name, temp, soft in (("PETG-CF", 230, False),
+                                 ("FLEX-85A", 240, True),
+                                 ("TPU-95A", 240, True), ("TPU", 240, True),
+                                 ("PLA+", 215, False)):
+            for command in ("LOAD_FILAMENT TOOL=1 FILAMENT=" + name,
+                            "LOAD_ALL TOOLS=1,2 FILAMENT=" + name,
+                            "CHANGE_FILAMENT TOOL=1 FILAMENT=" + name,
+                            "CHANGE_FILAMENT TOOL=1",
+                            "CHANGE_ALL TOOLS=1,2 FILAMENT=" + name,
+                            "CHANGE_ALL TOOLS=1,2"):
+                noted = "FILAMENT=" not in command
+                printer = material_printer(folder, {1: name} if noted else {})
+                now = press(printer, command)
+                if command.startswith("CHANGE"):
+                    check("CLEAR_FILAMENT TOOL=1" in printer.ran
+                          and ("G1 E-50 F600" in printer.ran)
+                          == (noted and soft), "the unload of %s: %s"
+                          % (command, printer.ran))
+                    now = press(printer, now["Continue"])
+                check("SET_FILAMENT TYPE=%s TOOL=1" % (name,) in printer.ran
+                      and printer.materials.loaded[1] == name,
+                      "%s of %s: %s" % (command, name, printer.ran))
+                now = press(printer, now["Continue"])
+                check("M109 S%.1f" % (temp,) in printer.ran
+                      and all([line in printer.ran for line in soft_feed])
+                      == soft, "the feed of %s, %s: %s"
+                      % (name, command, printer.ran))
+                if "ALL" not in command:
+                    continue
+                # (the other tool of the row)
+                press(printer, now["Yes"])
+                check(printer.materials.loaded[2] == ("PLA" if noted
+                                                      else name),
+                      "the next tool of %s: %s" % (command, printer.ran))
+        # A tool with nothing noted
+        printer = material_printer(folder, {1: "---"})
+        now = press(printer, "CHANGE_FILAMENT TOOL=1")
+        press(printer, now["Continue"])
+        check("SET_FILAMENT TYPE=PLA TOOL=1" in printer.ran,
+              "a change of an empty tool: %s" % (printer.ran,))
+
+# ... and what is none is refused before anything, also when it is what a
+# tool of the row has
+def test_unknown_materials():
+    with tempfile.TemporaryDirectory() as folder:
+        for name in ("PCTG", "EXAMPLE", "PA HT"):
+            printer = material_printer(folder, {})
+            for command in ("LOAD_FILAMENT TOOL=1", "LOAD_ALL TOOLS=1,2",
+                            "CHANGE_FILAMENT TOOL=1", "CHANGE_ALL TOOLS=1,2",
+                            "CHANGE_ALL"):
+                untouched(printer, '%s FILAMENT="%s"' % (command, name),
+                          "%s with %s" % (command, name),
+                          "%s FILAMENT=%s: not " % (command.split()[0], name))
+            untouched(printer, 'LOAD_FILAMENT TOOL=1 TYPE="%s"' % (name,),
+                      "TYPE=" + name, "FILAMENT=%s: not " % (name,))
+            check(set(printer.materials.loaded) == {"PLA"}, "what is noted")
+        printer = material_printer(folder, {3: "PCTG"})
+        told = "tool 3 has 'PCTG', which is not a material of [filaments]." \
+            " Choose a FILAMENT="
+        for command in ("CHANGE_FILAMENT TOOL=3", "CHANGE_ALL TOOLS=1,3",
+                        "CHANGE_ALL TOOLS=1,2,3", "CHANGE_ALL"):
+            untouched(printer, command, command + " with PCTG in T3",
+                      "%s: %s" % (command.split()[0], told))
+        press(printer, "CHANGE_ALL TOOLS=1,3 FILAMENT=PETG")
+        check("CLEAR_FILAMENT TOOL=3" in printer.ran, "CHANGE_ALL FILAMENT="
+              ": %s" % (printer.ran,))
+        # (a list of tools that is none is told as such)
+        press(printer, "_CHANGE_ALL_ABORT")
+        untouched(printer, "CHANGE_ALL TOOLS=1,9", "a tool 9", "each once")
+    # The buttons of an offer to load: one that is typed for a material that
+    # is none leaves the offer, another one is taken
+    printer = autoload_printer()
+    insert(printer)
+    offer = watch(printer)["PLA"]
+    untouched(printer, offer.replace("=PLA", "=PCTG"), "an offer, PCTG",
+              "FILAMENT=PCTG: not a material")
+    check(printer.status["gcode_macro AUTOLOAD"].asking == 1, "the offer")
+    press(printer, offer.replace("=PLA", "=PETG-CF"))
+    check("SET_FILAMENT TYPE=PETG-CF TOOL=1" in printer.ran,
+          "an offer, PETG-CF: %s" % (printer.ran,))
+
+# TEMP= is a temperature that the nozzle can be set to and that is hot
+# enough to extrude, or nothing is done at all (#358)
+def test_temperatures():
+    commands = ("UNLOAD_FILAMENT", "PURGE_FILAMENT", "LOAD_FILAMENT",
+                "CHANGE_FILAMENT")
+    for command in commands:
+        for temp in ("100", "169.9", "290.1", "400", "0", "-200", "nan",
+                     "inf", "-inf", "hot", "", "2e9"):
+            printer = unload_printer()
+            untouched(printer, "%s TOOL=1 NOZZLE=0.25 TEMP=%s"
+                      % (command, temp), "%s TEMP=%s" % (command, temp),
+                      "%s TEMP=%s: the nozzle temperature of the filament,"
+                      " 170 to 290" % (command, temp))
+        for temp in ("170", "215.5", "290"):
+            printer = unload_printer()
+            now = press(printer, "%s TOOL=1 TEMP=%s" % (command, temp))
+            if command == "CHANGE_FILAMENT":
+                now = press(printer, now["Continue"])
+            if command in commands[2:]:
+                press(printer, now["Continue"])
+            check("M109 S%s" % (float(temp),) in printer.ran,
+                  "%s TEMP=%s: %s" % (command, temp, printer.ran))
+    # A load of a row: it is refused, and stays in the row
+    for temp in ("100", "nan", "400"):
+        loads = ["TOOL=1 FILAMENT=PLA TEMP=" + temp, "TOOL=2 FILAMENT=PLA"]
+        printer = unload_printer()
+        q = printer.status["gcode_macro _FILAMENT_QUEUE"]
+        q['loads'] = list(loads)
+        try:
+            printer.run("_FILAMENT_QUEUE_NEXT")
+            check(False, "a load of a row with TEMP=%s" % (temp,))
+        except runner.Refused as e:
+            check("170 to 290" in str(e) and not effects(printer)
+                  and q.loads == loads and not printer.status[
+                      "gcode_macro LOAD_FILAMENT"].active,
+                  "a load of a row with TEMP=%s: %s, %s"
+                  % (temp, e, printer.ran))
 
 # The other filament commands: not in the print of a host either, before
 # they pick, heat or move anything (#256); idle, they run
