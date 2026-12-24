@@ -3556,6 +3556,21 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   printer, presses every button of every question, and fails for a command that has no rule; what a
   console may send is in `run_macro_screen_test.py`. — 2026-12-23
 
+- **A button from before a restart of Klipper answers nothing (macros, NO reflash; ⚠ SIMULATED
+  ONLY; issues #351, #354, #363).** The buttons of a load, a change, a cold pull, a delayed print and the
+  filament change of a print carry a number, so that a screen that still shows an earlier question does
+  not answer a later one. Those numbers were counted in Klipper's memory and began at 1 again with
+  each start: the **Continue** of a first load, kept by a browser over a restart, fed and heated the tool
+  of the first load after it, a **Clear, start** began another delayed print over a plate that nobody
+  had looked at, and the buttons of an `M600` finished the change of another print. The number is now
+  taken from one count in `[save_variables]` (`question_asked`), for all questions of these macros, so
+  also for an autoload offer, `INDX_RELEASE_NOZZLE` and the full waste bin. The buttons of `M600` have it
+  beside `PAUSE` and `JOB` (`CHANGE=<n>`). Commands that are typed without a number answer what waits,
+  as before. `filament.cfg`, `cold_pull.cfg`, `autoload.cfg`, `print_delay.cfg` and `screen.cfg` need a
+  `[save_variables]` section for it, which the stock configuration has. `maintenance_buttons_test.py`
+  and `print_change_test.py` (`test_buttons_after_a_restart`), `print_after_host_test.py`
+  (`test_answer_before_a_restart`), `wastebin_macros_test.py`. — 2026-12-23
+
 - **Macros: TPU is loaded and unloaded gently (macros, NO reflash; ⚠ SIMULATED ONLY).** `LOAD_FILAMENT`,
   `UNLOAD_FILAMENT` and the filament change of a print (`M600`) moved a flexible filament as they move
   PLA: pushed in at 15 mm/s, and rammed at up to 35 mm/s before it was pulled out. Between the drive
@@ -3568,6 +3583,25 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   configuration of one's own needs `max_extrude_only_distance` above 50 for it (the shipped one has
   100). Tests: `soft_filament_test.py`; a load and an unload of TPU in `run_macro_filament_test.py`.
   — 2026-12-23
+
+- **Nothing moves the head while somebody has a hand at a tool: four gaps in the check of commands
+  (macros and host-side, NO reflash; ⚠ SIMULATED ONLY; issues #349, #350, #352, #353).** The rules of
+  `klippy/extras/indx_gate.py` were too loose in four places. (1) `LOAD_FILAMENT`, `LOAD_ALL`,
+  `CHANGE_FILAMENT` and `CHANGE_ALL` took the place of a load or a change that still waited: the head
+  went to fetch the second tool while somebody pushed filament into the first. They are refused until
+  the first one is answered or aborted, by the check and by the macros themselves. (2) A load or a cold
+  pull was taken at every question of the calibration, also while somebody tightens or loosens the screws
+  of the docks. Now only at the two that ask for filament (filament sensors, nozzle offsets, and "That did
+  not work" of these): the question says so itself (`LOADS=1` of `_CAL_BEGIN`, `takes_loads` of
+  `CALIBRATE_PRINTER`). (3) `PAUSE` at idle parked the head out of the hands of who was loading, and in
+  that pause with no print the questions counted no more, so that `T<n>` was taken: `PAUSE`, `RESUME` and
+  `M601` are refused while something waits and there is no print, and a pause with no print is no print
+  for the check. (4) `INDX_SPOOL_JOIN` looked for nobody: it is refused from outside into a file that
+  prints, and looks itself for a question that waits and for the `M600` of its print, before anything
+  is lifted. The join on a runout is as it was; the runout of a plain `[filament_switch_sensor]` in a
+  print counts as a step of that print. `command_gate_test.py` (three more states, a load behind each
+  question of the calibration, the plain sensor), `maintenance_buttons_test.py`
+  (`test_one_waits`, `test_loads_in_the_calibration`), `tool_mapping_test.py`. — 2026-12-23
 
 - **Macros: an unload, a change and a purge wait for the print of a host as well (macros, NO
   reflash; ⚠ SIMULATED ONLY; issue #256).** The guard of #224 covered `LOAD_FILAMENT` (and

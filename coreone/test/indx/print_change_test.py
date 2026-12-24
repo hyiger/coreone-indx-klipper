@@ -8,7 +8,8 @@
 #   change, and M600 at the same pause shows its prompt again (#225).  A
 #   printer that prints nothing refuses M600.
 # - a button of the prompt of an earlier change does nothing in a later
-#   one, also when that one waits at the same step (#227).
+#   one, also when that one waits at the same step (#227), and when klippy
+#   was restarted in between and counts pauses and prints anew (#363).
 # - a button of a change whose print is over, or that is of an earlier
 #   print, does nothing: a host that ended or cancelled its print, or
 #   started the next one, while klippy held the pause (#274); also once
@@ -197,8 +198,9 @@ def unloaded(printer, what):
           and printer.machine.paused,
           "%s: %s, paused %s" % (what, m, printer.machine.paused))
     load = printer.buttons().get("_PRINT_CHANGE_LOAD")
-    check(load == "_PRINT_CHANGE_LOAD PAUSE=%d JOB=%d"
-          % (m['pause'], m['job']),
+    check(load == "_PRINT_CHANGE_LOAD PAUSE=%d JOB=%d CHANGE=%d"
+          % (m['pause'], m['job'], m['change']) and m['change'] > 0
+          and m['change'] == printer.variables['question_asked'],
           "%s: the prompt has %s" % (what, printer.buttons()))
     return load
 
@@ -539,6 +541,49 @@ def test_old_buttons():
           and "RESUME" in printer.ran and not machine.paused,
           "Resume print of the second change: %s" % (printer.ran,))
     print("ok   old buttons in a later change at the same step")
+
+# The first change of a print, and after a restart of klippy the first one
+# of the next print: the same pause and the same job by their counts, and the
+# same step.  With the same tool and with another one
+def test_buttons_after_a_restart():
+    def start(tool, variables):
+        machine = Machine()
+        machine.count = machine.jobs = 0
+        machine.tool = tool
+        machine.start_file()
+        printer = Printer(machine)
+        printer.variables.update(variables)
+        check(printer.press("M600") is None, "M600: %s" % (printer.ran,))
+        return machine, printer
+    for tool in (1, 2):
+        machine, printer = start(1, {})
+        first = printer.buttons()
+        printer.press(first["_PRINT_CHANGE_LOAD"])
+        old = dict(first, **printer.buttons())
+        check(len(old) == 3, "the buttons: %s" % (old,))
+        machine, printer = start(tool, printer.variables)
+        for step in ("unloaded", "loaded"):
+            now = printer.buttons()
+            for name, command in old.items():
+                numbers = command.split()[1:3]
+                check(all([c.split()[1:3] == numbers for c in now.values()]),
+                      "the counts of klippy: %s, %s" % (command, now))
+                before = dict(printer.m600())
+                error = printer.press(command)
+                check(error is not None and not printer.ran
+                      and (name not in now
+                           or "another filament change" in error)
+                      and before == dict(printer.m600())
+                      and before['step'] == step and machine.paused,
+                      "%s before a restart, T%d '%s' after it: %s, %s"
+                      % (command, tool, step, error, printer.ran))
+            press = now["_PRINT_CHANGE_LOAD" if step == "unloaded"
+                        else "_PRINT_CHANGE_RESUME"]
+            check(printer.press(press) is None, "%s: %s"
+                  % (press, printer.ran))
+        check("RESUME" in printer.ran and not machine.paused,
+              "the change after a restart: %s" % (printer.ran,))
+    print("ok   buttons from before a restart of klippy")
 
 def main():
     for name, func in sorted(globals().items()):

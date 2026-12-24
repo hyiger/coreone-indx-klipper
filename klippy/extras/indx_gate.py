@@ -33,6 +33,9 @@
 #   HEAD    moves the head or feeds, and a print does it too: not while
 #           somebody has a hand at a tool, and not from outside into a
 #           file that prints
+#   PRINT   belongs to a print that there is, which looks itself; with no
+#           print it moves the head all the same: not while somebody has a
+#           hand at a tool
 #   FREE    no check here: it touches nothing, it ends something, or it
 #           looks itself (the table says which)
 #
@@ -40,6 +43,7 @@
 # coreone/test/indx/command_gate_test.py.
 
 IDLE, ANSWER, HEAD, FREE = "idle", "answer", "head", "free"
+PRINT = "print"
 
 # What waits for an answer, by the macro that asks (HANDS_ON_MACROS of
 # indx_toolchanger.py), a dock that is calibrated by hand, and the filament
@@ -47,23 +51,27 @@ IDLE, ANSWER, HEAD, FREE = "idle", "answer", "head", "free"
 LOAD, CHANGE, SEVERAL = "LOAD_FILAMENT", "CHANGE_FILAMENT", "_FILAMENT_QUEUE"
 PULL, CALIBRATION = "COLD_PULL", "CALIBRATE_PRINTER"
 DOCK, PRINT_CHANGE = "dock", "M600"
+# (the calibration, but only at a question that asks for filament itself:
+# at another one there may be a hand at the docks or at the head)
+CAL_LOADS = "a question of the calibration that asks for filament"
 
 # rule, what may wait meanwhile, the commands.  (A question that may wait
-# is one that the command answers, begins anew, or is a step of.)
+# is one that the command answers, shows again, or is a step of.  None is
+# replaced: whoever has a hand at the tool of the first one does not know
+# of the second.  Its Abort ends it.)
 TABLE = (
     # Filament
     (IDLE, (), "UNLOAD_FILAMENT UNLOAD_ALL PURGE_FILAMENT"),
-    # (the load that waits is begun anew; the calibration asks for loads)
-    (IDLE, (LOAD, CALIBRATION), "LOAD_FILAMENT LOAD_ALL"),
-    (IDLE, (CHANGE, SEVERAL), "CHANGE_FILAMENT CHANGE_ALL"),
+    (IDLE, (CAL_LOADS,), "LOAD_FILAMENT LOAD_ALL"),
+    (IDLE, (), "CHANGE_FILAMENT CHANGE_ALL"),
     # (the macro knows whether the cold pull that waits was left)
-    (IDLE, (PULL, CALIBRATION), "COLD_PULL"),
+    (IDLE, (PULL, CAL_LOADS), "COLD_PULL"),
     (IDLE, (), "_AUTOLOAD_LOAD"),
-    (ANSWER, (LOAD, CHANGE, SEVERAL, CALIBRATION),
+    (ANSWER, (LOAD, CHANGE, SEVERAL, CAL_LOADS),
      "_LOAD_FILAMENT_RUN _LOAD_FILAMENT_AGAIN _LOAD_FILAMENT_DONE"),
     (ANSWER, (CHANGE, SEVERAL),
      "_CHANGE_FILAMENT_LOAD _CHANGE_ALL_LOAD"),
-    (ANSWER, (PULL, CALIBRATION),
+    (ANSWER, (PULL, CAL_LOADS),
      "_COLD_PULL_PICK _COLD_PULL_FILAMENT _COLD_PULL_FLUSH"
      " _COLD_PULL_PURGE _COLD_PULL_PACK _COLD_PULL_PULL _COLD_PULL_DOCK"),
     # The touchscreen
@@ -98,7 +106,10 @@ TABLE = (
      " INDX_PA_CALIBRATE M574"
      " G28 COREXY_HOME PRECISE_HOME MSCNT_HOME"
      " G29 BED_MESH_CALIBRATE LOAD_CELL_TOUCH NOZZLE_CLEAN_GATE"
-     " PROBE PROBE_ACCURACY SHAPER_CALIBRATE TEST_RESONANCES"),
+     " PROBE PROBE_ACCURACY SHAPER_CALIBRATE TEST_RESONANCES"
+     " INDX_SPOOL_JOIN"),
+    # A pause parks the head, and its end goes back and feeds
+    (PRINT, (), "PAUSE M601 RESUME"),
     # They end something: always, whatever else goes on
     (FREE, (), "_LOAD_FILAMENT_ABORT _CHANGE_FILAMENT_ABORT _CHANGE_ALL_ABORT"
      " _COLD_PULL_ABORT _COLD_PULL_FINISH _AUTOLOAD_DISMISS _CAL_STOP"
@@ -107,9 +118,9 @@ TABLE = (
     # They know better themselves: the job and the pause that they belong
     # to, the dock that is measured, the vent and its hand
     (FREE, (), "M600 _PRINT_CHANGE_LOAD _PRINT_CHANGE_PURGE"
-     " _PRINT_CHANGE_RESUME INDX_SPOOL_JOIN M24 PRINT_AFTER HOST_PRINT"
+     " _PRINT_CHANGE_RESUME M24 PRINT_AFTER HOST_PRINT"
      " INDX_DOCK_ACCEPT M870 CHAMBER_VENT GC_RECLAIM"
-     " SDCARD_PRINT_FILE PAUSE RESUME CLEAR_PAUSE"),
+     " SDCARD_PRINT_FILE CLEAR_PAUSE"),
     # Timers, which look before they begin
     (FREE, (), "_AUTOLOAD_OFFER _AUTOLOAD_OVER _CAL_RESUMED _CAL_WATCHED"
      " _PAUSE_PARK_PLACE _PRINT_AFTER_START _SETUP_OFFER _ST_HEAT_RESULT"
@@ -204,8 +215,13 @@ class IndxGate:
         rule, may_wait = self.rules[command]
         exception = self.exceptions.get(command)
         job = self.changer.print_or_pause()
+        # (a pause with no print is no print: whoever has a hand at a tool
+        # still has it there)
+        real_job = self.changer.print_or_pause(False, bare_pause=False)
         if rule == HEAD:
-            reason = self._head(job)
+            reason = self._head(real_job)
+        elif rule == PRINT:
+            reason = None if real_job else self._waits(())
         elif job:
             reason = self._print()
         else:
@@ -228,7 +244,8 @@ class IndxGate:
     # nobody has one there, whatever question was left from before it,
     # but for its own filament change.  And a file that prints moves the
     # head itself: what comes from elsewhere in between is a mistake.
-    # (The print of a host is not told from what its user types there.)
+    # (The print of a host is not told from what its user types there.
+    # A pause with no print is no job: a load that waits still does.)
     def _head(self, job):
         if not job:
             return self._waits(())
@@ -252,6 +269,9 @@ class IndxGate:
         return getattr(gcode_io, 'is_dispatching', False)
     def _waits(self, may_wait):
         for name, waits in self.changer.get_questions():
+            if name == CALIBRATION and CAL_LOADS in may_wait:
+                if self._macro(CALIBRATION).get('takes_loads'):
+                    continue
             if name not in may_wait:
                 return waits
         return None
@@ -282,12 +302,12 @@ class IndxGate:
             tool = self._tool_param(gcmd)
         return (pull.get('step') == "pick" and not self.changer.print_or_pause()
                 and tool is not None and tool == pull.get('tool')
-                and self._waits((PULL, CALIBRATION)) is None)
+                and self._waits((PULL, CAL_LOADS)) is None)
     # A cold pull whose tool was put away says that this takes it again
     def _tool_of_cold_pull(self, gcmd):
         waiting = [name for name, waits in self.changer.get_questions()]
         return (not self.changer.print_or_pause() and PULL in waiting
-                and self._waits((PULL, CALIBRATION)) is None
+                and self._waits((PULL, CAL_LOADS)) is None
                 and self._tool_param(gcmd) == self._macro(PULL).get('tool'))
     # In the pause of a print whose nozzle was lost the head may get one
     def _lost_nozzle(self, gcmd):
