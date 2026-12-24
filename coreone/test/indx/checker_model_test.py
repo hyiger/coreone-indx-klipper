@@ -262,12 +262,110 @@ def test_numbers():
         check(not code and extruders(out) == ["1", "2"],
               "the tools that are not given: %s" % (said,))
 
+# Where the model is on the bed: (X, Y, Z) of its place in the file
+def place(path):
+    with zipfile.ZipFile(path) as archive:
+        model = archive.read("3D/3dmodel.model").decode()
+    values = model.split(' transform="')[1].split('"')[0].split()
+    return tuple([float(v) for v in values[-3:]])
+
+# (issue #388)
+def test_center():
+    with tempfile.TemporaryDirectory() as workdir:
+        out = os.path.join(workdir, "out.3mf")
+        stl = os.path.join(workdir, "box.stl")
+        write_stl(stl, *maker.box((0., 0., 0.), (10., 10., 10.)))
+        models = (("--boxes", "5,5,1"), ("--stl", stl),
+                  ("--stl", os.path.join(workdir, "missing.stl")),
+                  ("--block", "10,10,2", "--checker", "2,1,1"))
+        for text in ("nan,102", "125,nan", "inf,102", "125,-inf", "-inf,0",
+                     "1e999,102", "125", "125,102,3", "125,", ",102", "",
+                     "x,y", "125;102", "125 102", "1,2,3,4"):
+            for model in models:
+                for old in (None, b"what was there"):
+                    if old is not None:
+                        with open(out, "wb") as f:
+                            f.write(old)
+                    code, said = script(workdir, "out.3mf", *model,
+                                        "--center=" + text)
+                    error = said.strip().split("\n")[-1]
+                    # (refused as it is read: nothing is said of the model)
+                    check(code == 2 and "argument --center" in error
+                          and "cells" not in said and "missing" not in said
+                          and "Traceback" not in said,
+                          "--center %r: %s %s" % (text, code, said))
+                    check((read(out) if os.path.exists(out) else None) == old
+                          and sorted(os.listdir(workdir)) == [
+                              "box.stl"] + ["out.3mf"] * (old is not None),
+                          "--center %r: something was written" % (text,))
+                if os.path.exists(out):
+                    os.unlink(out)
+        # A place that is not the middle of the bed: the middle of the model
+        for text, want in (("10.5,-20", (10.5, -20.)), ("0,0", (0., 0.)),
+                           (" 200 , 1e2", (200., 100.))):
+            code, said = script(workdir, "out.3mf", "--stl", stl,
+                                "--center=" + text)
+            check(not code and place(out) == (want[0] - 5., want[1] - 5., 0.),
+                  "--center %r: %s %s" % (text, said, place(out)))
+        code, said = script(workdir, "out.3mf", "--stl", stl)
+        check(not code and place(out) == (120., 97., 0.),
+              "no --center: %s" % (said,))
+
+# A model, or a size, that no file can come of: refused as well, and what
+# is there stays
+def test_models():
+    with tempfile.TemporaryDirectory() as workdir:
+        out = os.path.join(workdir, "out.3mf")
+        stl = os.path.join(workdir, "model.stl")
+        vertices, triangles = maker.box((0., 0., 0.), (10., 10., 10.))
+        def with_point(value):
+            return [(value, 10., 10.)] + vertices[1:], triangles
+        text = "solid t\n" + "vertex 0 0 0\nvertex 1 0 %s\nvertex 0 1 0\n"
+        cases = [("a point that is %s" % (value,), with_point(value))
+                 for value in (float("nan"), float("inf"), -float("inf"))]
+        cases += [("nothing", ([], [])), ("one line", ([
+            (0., 0., 0.), (1., 0., 0.)], [(0, 1, 1)])),
+            ("an empty file", b""), ("no STL", b"PK\x03\x04"),
+            ("a text with a nan", (text % ("nan",)).encode()),
+            ("a text with a word", (text % ("one",)).encode()),
+            ("no file", None)]
+        for what, model in cases:
+            if model is None:
+                os.unlink(stl)
+            elif isinstance(model, bytes):
+                with open(stl, "wb") as f:
+                    f.write(model)
+            else:
+                write_stl(stl, *model)
+            for options in ((), ("--split", "z"), ("--checker", "2,1,1")):
+                with open(out, "wb") as f:
+                    f.write(b"what was there")
+                code, said = script(workdir, "out.3mf", "--stl", stl,
+                                    *options)
+                check(code == 2 and "Traceback" not in said
+                      and read(out) == b"what was there",
+                      "%s, %s: %s %s" % (what, options, code, said))
+        # A size with a number too few or too many is not left out where
+        # another model is there, nor one that is too large to add up
+        write_stl(stl, vertices, triangles)
+        for args in (("--boxes", "5,5", "--stl", stl),
+                     ("--boxes", "5,5,5,5", "--stl", stl),
+                     ("--block", "5,5", "--stl", stl, "--checker", "2,1,1"),
+                     ("--block", "0,5,5", "--stl", stl),
+                     ("--boxes", "1e308,5,5", "--tools", "1,2,3")):
+            code, said = script(workdir, "out.3mf", *args)
+            check(code == 2 and "Traceback" not in said
+                  and read(out) == b"what was there",
+                  "%s: %s %s" % (args, code, said))
+
 def main():
     test_volumes()
     test_script()
     test_same_file()
     test_output()
     test_numbers()
+    test_center()
+    test_models()
     print("PASSED")
 
 if __name__ == "__main__":

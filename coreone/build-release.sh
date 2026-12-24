@@ -31,6 +31,7 @@ VERSION="$(git describe --always --tags)"
 mkdir -p "$DEST"
 DEST="$(cd "$DEST" && pwd)"
 NAME="coreone-indx-klipper-$VERSION.bbf"
-cp "$HERE/out/klipper-indx.bbf" "$DEST/$NAME"
+cp "$HERE/out/klipper-indx.bbf" "$DEST/$NAME.new"
+mv "$DEST/$NAME.new" "$DEST/$NAME"
 (cd "$DEST" && sha256sum "$NAME" > "$NAME.sha256" && cat "$NAME.sha256")
 echo "OK -> $DEST/$NAME"

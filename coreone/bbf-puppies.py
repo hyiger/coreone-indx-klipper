@@ -19,8 +19,11 @@
 # the tool offset sensor out of the same .bbf is what [stock_extension]
 # needs as tool_offset_sensor_firmware.
 #
+# (A program of its own: coreone/install.sh runs it without the files that
+# are next to it here.)
+#
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import argparse, hashlib, io, os, struct, sys, tarfile
+import argparse, hashlib, io, os, struct, sys, tarfile, tempfile
 
 HEADER_SIZE = 64 + 512
 FIRMWARE_SIZE_OFFSET = 64 + 32
@@ -39,6 +42,8 @@ def read_puppies(path):
         pos += 5 + size
         if kind != TLV_RESOURCES_TARBALL:
             continue
+        if len(entry) < size:
+            raise ValueError("%s is cut short" % (path,))
         with tarfile.open(fileobj=io.BytesIO(entry)) as tar:
             for member in tar.getmembers():
                 if member.isfile() and "/puppies/" in "/" + member.name:
@@ -51,6 +56,34 @@ def read_puppies(path):
 def fingerprint(salt, firmware):
     return hashlib.sha256(salt[::-1] + firmware).digest()
 
+# (as klippy logs them: 4 bytes and a SHA-256)
+def salt_and_fingerprint(text):
+    try:
+        salt, want = [bytes.fromhex(part) for part in text.split(":")]
+    except ValueError:
+        salt = want = b""
+    if len(salt) != 4 or len(want) != 32:
+        raise argparse.ArgumentTypeError(
+            "%r is not SALT:FINGERPRINT, 8 and 64 hex digits" % (text,))
+    return salt, want
+
+# Whole or not at all, as firmware_image.py writes: what is there is taken
+# for the firmware of a sensor
+def write_file(path, data):
+    path = os.path.realpath(path)
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path),
+                               prefix=".%s." % (os.path.basename(path),))
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        umask = os.umask(0)
+        os.umask(umask)
+        os.chmod(tmp, 0o666 & ~umask)
+        os.replace(tmp, path)
+    except BaseException:
+        os.unlink(tmp)
+        raise
+
 def main():
     parser = argparse.ArgumentParser(
         description="The firmware of the puppies in a .bbf of Prusa's")
@@ -59,6 +92,7 @@ def main():
                         help="write the files to this directory")
     parser.add_argument("-c", "--check", metavar="SALT:FINGERPRINT",
                         action="append", default=[],
+                        type=salt_and_fingerprint,
                         help="a fingerprint from klippy's log (hex)")
     args = parser.parse_args()
     puppies = read_puppies(args.bbf)
@@ -70,11 +104,9 @@ def main():
             name, len(firmware), hashlib.sha256(firmware).hexdigest()))
         if args.extract:
             os.makedirs(args.extract, exist_ok=True)
-            with open(os.path.join(args.extract, name), "wb") as f:
-                f.write(firmware)
+            write_file(os.path.join(args.extract, name), firmware)
     failed = False
-    for check in args.check:
-        salt, want = [bytes.fromhex(part) for part in check.split(":")]
+    for salt, want in args.check:
         names = [name for name in sorted(puppies)
                  if fingerprint(salt, puppies[name]) == want]
         print("salt %s: %s" % (salt.hex(), ", ".join(names) if names

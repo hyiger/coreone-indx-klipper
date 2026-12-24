@@ -138,6 +138,10 @@ echo "=== nothing of a printer or a home network in the repository"
 
 echo "=== SWD image check unit test"
 "$PYTHON" "$TEST_DIR/swd_image_check_test.py"
+echo "=== the images that the tools for a .bbf take, unit test"
+"$PYTHON" "$TEST_DIR/bbf_tools_test.py"
+echo "=== files are written whole or not at all, unit test"
+"$PYTHON" "$TEST_DIR/tool_files_test.py"
 
 echo "=== printer models of the simulated machine unit test"
 "$PYTHON" "$TEST_DIR/machine_sim_model_test.py"

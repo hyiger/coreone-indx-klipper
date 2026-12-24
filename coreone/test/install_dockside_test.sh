@@ -69,6 +69,48 @@ ok "a file changed by hand stops it"
 ! bash "$WEB" --remove > /dev/null 2>&1 || fail "--remove ran without root"
 ok "--image and --remove need root"
 
+# --- the web server's file, as the run with sudo puts it in place ---------
+
+{
+  grep -E '^(say|stop)\(\)' "$WEB"
+  sed -n '/^install_site() {$/,/^}$/p' "$WEB"
+} > "$TMP/install_site.sh"
+grep -q '^install_site()' "$TMP/install_site.sh" || fail "no install_site in dockside-web.sh"
+SITES="$TMP/sites"
+mkdir -p "$SITES" "$TMP/nginx" "$TMP/full"
+# shellcheck disable=SC2016
+printf '#!/bin/sh\nexit "${NGINX_EXIT:-0}"\n' > "$TMP/nginx/nginx"
+# (a full disk: a part of the file, and an error)
+# shellcheck disable=SC2016
+printf '#!/bin/sh\nhead -c 9 "$1"\nexit 1\n' > "$TMP/full/cat"
+chmod +x "$TMP/nginx/nginx" "$TMP/full/cat"
+# site <directory of stand-ins>: install_site with a new file there
+site() {
+  echo "the site of before" > "$SITES/mainsail"
+  chmod 640 "$SITES/mainsail"
+  echo "the new site" > "${SITE_NAME:-$SITES/mainsail}.dockside"
+  # shellcheck disable=SC1091,SC2030,SC2034
+  (set -e; PATH="$1:$TMP/nginx:$PATH" SITE="${SITE_NAME:-$SITES/mainsail}" IMAGE=1
+   . "$TMP/install_site.sh"; install_site) > "$TMP/out" 2>&1
+}
+stays() {
+  [ "$(cat "$SITES/mainsail")" = "the site of before" ] || fail "$1: the web server's file is '$(cat "$SITES/mainsail")'"
+  [ "$(ls "$SITES")" = mainsail ] || fail "$1: files left behind: $(ls "$SITES")"
+  grep -q "is as it was" "$TMP/out" || { cat "$TMP/out"; fail "$1: it does not say so"; }
+}
+site "$TMP/bin" || { cat "$TMP/out"; fail "the web server's file was not put in place"; }
+[ "$(cat "$SITES/mainsail")" = "the new site" ] && [ "$(ls "$SITES")" = mainsail ] \
+  || fail "the web server's file is not the new one: $(ls "$SITES")"
+[ -n "$(find "$SITES/mainsail" -perm 640)" ] || fail "the web server's file has another mode"
+! site "$TMP/full" || fail "a full disk went unnoticed"
+stays "a full disk"
+! NGINX_EXIT=1 site "$TMP/bin" || fail "a file that the web server does not take went unnoticed"
+stays "a file that the web server does not take"
+ln -s "$SITES/mainsail" "$TMP/link.site"
+SITE_NAME="$TMP/link.site" site "$TMP/bin" || { cat "$TMP/out"; fail "the web server's file by a link"; }
+[ -L "$TMP/link.site" ] && [ "$(cat "$SITES/mainsail")" = "the new site" ] || fail "the link to the web server's file"
+ok "the web server's file: the new one or the one of before, whole"
+
 # --- the step "dockside" of install.sh ------------------------------------
 
 {
@@ -97,6 +139,7 @@ echo "sudo $*" >> "$LOG"
 EOF
 chmod +x "$TMP/bin/sudo"
 api() { echo "moonraker $*" >> "$LOG"; }
+# shellcheck disable=SC2031
 export PATH="$TMP/bin:$PATH" SRC KLIPPER LOG="$TMP/log" COREONE_DISPLAYS="$TMP/drm/card*-*/status"
 DOCKSIDE_DIR="$TMP/dockside"
 export DOCKSIDE_DIR

@@ -26,6 +26,10 @@ IMAGE="$(realpath "$1")"
 VERSION="$2"
 # (the checkout belongs to another user than root)
 export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="*"
+# (before the image is changed)
+COMMIT="$(git -C "$REPO" rev-parse -q --verify \
+    "$(if [ "$VERSION" = main ]; then echo HEAD; else echo "refs/tags/$VERSION"; fi)^{commit}")" \
+  || { echo "ERROR: there is no release $VERSION here" >&2; exit 1; }
 
 echo "=== a GB and a half more for the root partition"
 truncate -s +1536M "$IMAGE"
@@ -43,8 +47,7 @@ echo "=== coreone/install.sh in the image"
 # (the commits by a file: the one that is checked out need not be on GitHub
 # yet)
 mkdir "$MOUNT_DIR/tmp/coreone"
-git -C "$REPO" update-ref refs/coreone-image/heads/main \
-    "$(if [ "$VERSION" = main ]; then echo HEAD; else echo "refs/tags/$VERSION^{commit}"; fi)"
+git -C "$REPO" update-ref refs/coreone-image/heads/main "$COMMIT"
 git init -q --bare "$WORK/repo.git"
 git -C "$REPO" push -q "$WORK/repo.git" refs/coreone-image/heads/main:refs/heads/main
 [ "$VERSION" = main ] \

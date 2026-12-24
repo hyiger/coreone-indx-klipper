@@ -20,7 +20,8 @@
 # (vectors at 0x08002000) has reset and fault vectors that lie inside what
 # a write of it to 0x08000000 covers, 8 KiB before where it belongs.
 #
-# What is checked:
+# What is checked (the first, and what ".layout" says, by firmware_image.py,
+# as the tools that make a .bbf do):
 #  - the stack pointer is RAM, and every system vector (reset, faults,
 #    SVCall, PendSV, SysTick) points into the image as it will sit in flash;
 #  - where the image was linked.  From "<image>.layout" if build.sh wrote
@@ -34,22 +35,18 @@
 # (h5/build-autoboot.sh), is known by its size, the vectors of the two, and
 # the descriptor that the app ends with, which has the SHA-256 of the app.
 import hashlib, os, struct, sys
+import firmware_image
 
 BASES = {'f427': {0x08000000: "no bootloader (0x08000000)",
                   0x08008000: "Katapult (0x08008000)",
                   0x08020200: "behind Prusa's bootloader (0x08020200)"},
          'h503': {0x08000000: "no bootloader (0x08000000)",
                   0x08002000: "the puppy bootloader (0x08002000)"}}
-RAM = {'f427': ((0x20000000, 0x20030000), (0x10000000, 0x10010000)),
-       'h503': ((0x20000000, 0x20008000),)}
 
 # The flash of the H503: bootloader, app, and the descriptor at the end of
 # the app (h5/build-h5.sh writes it)
 H503_FLASH, H503_SIZE, H503_APP = 0x08000000, 0x20000, 0x2000
 H503_DESCRIPTOR, H503_DESCRIPTOR_TYPE = 128, 12321
-
-def is_ram(target, value):
-    return any(lo <= value <= hi for lo, hi in RAM[target])
 
 # The image with the H503's bootloader and the app behind it
 def is_h503_combined(data, addr):
@@ -60,7 +57,8 @@ def is_h503_combined(data, addr):
     boot_reset = struct.unpack_from('<I', data, 4)[0] & ~1
     app_msp, app_reset = struct.unpack_from('<II', data, H503_APP)
     descriptor = data[-H503_DESCRIPTOR:]
-    return (H503_FLASH <= boot_reset < app and is_ram('h503', app_msp)
+    return (H503_FLASH <= boot_reset < app
+            and firmware_image.is_ram('h503', app_msp)
             and app <= (app_reset & ~1) < end
             and struct.unpack_from('<I', descriptor)[0] == H503_DESCRIPTOR_TYPE
             and descriptor[8:40] == hashlib.sha256(
@@ -73,38 +71,24 @@ def main():
     target, img = sys.argv[1], sys.argv[2]
     addr, voff = int(sys.argv[3], 0), int(sys.argv[4], 0)
     data = open(img, 'rb').read()
-    if len(data) < voff + 64:
-        refuse("%s is too small for an image at 0x%08X." % (img, addr))
-    msp = struct.unpack_from('<I', data, voff)[0]
-    if not is_ram(target, msp):
-        refuse("%s: the stack word at +%d is 0x%08X, which is not RAM - this"
-               " is no vector table for 0x%08X." % (img, voff, msp, addr))
+    problem = firmware_image.stack_problem(target, data, addr, voff)
+    if problem is not None:
+        refuse("%s %s." % (img, problem))
     known = sys.argv[5:] == ["known"]
     if target == 'h503' and (known or is_h503_combined(data, addr)):
         return
-    vectors_at, end = addr + voff, addr + len(data)
-    vectors = struct.unpack_from('<15I', data, voff + 4)
-    if not vectors[0]:
-        refuse("%s has no reset vector." % (img,))
-    for number, vector in enumerate(vectors, 1):
-        if vector and not vectors_at <= (vector & ~1) < end:
-            refuse("%s: vector %d is 0x%08X, outside of 0x%08X..0x%08X where"
-                   " this image would sit - it was linked for another"
-                   " address." % (img, number, vector, vectors_at, end))
+    problem = firmware_image.vector_problem(data, addr, voff)
+    if problem is not None:
+        refuse("%s %s." % (img, problem))
     if known:
         return
+    vectors_at = addr + voff
     # Where it was linked
     sidecar = img + ".layout"
     if os.path.exists(sidecar):
-        fields = dict(part.split("=", 1)
-                      for part in open(sidecar).read().split())
-        if fields.get("sha256") != hashlib.sha256(data).hexdigest():
-            refuse("%s does not describe %s (another SHA-256)."
-                   % (sidecar, img))
-        linked = int(fields.get("vectors", "0"), 0)
-        if linked != vectors_at:
-            refuse("%s was linked with its vectors at 0x%08X, and this write"
-                   " puts them at 0x%08X." % (img, linked, vectors_at))
+        problem = firmware_image.layout_problem(img, data, vectors_at)
+        if problem is not None:
+            refuse("%s %s." % (img, problem))
         return
     words = set(struct.unpack_from('<%dI' % ((len(data) - voff) // 4,),
                                    data, voff))

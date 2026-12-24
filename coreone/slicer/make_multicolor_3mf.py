@@ -20,16 +20,17 @@
 #       cells along Z has is printed (a band of NX by NY cells has room
 #       for that many at most).
 #
-# The tools and the numbers of cells are whole numbers from 1 up.  The
-# output is a file of its own, and one that is there stays as it was when
-# anything goes wrong.
+# The tools and the numbers of cells are whole numbers from 1 up, sizes
+# are numbers over 0, and --center X,Y is a place on the bed.  The output is
+# a file of its own, and one that is there stays as it was when anything
+# goes wrong.
 #
 # The file is a 3MF project without settings: slice it with a
 # configuration (PrusaSlicer --load klipper.ini --export-gcode out.3mf).
 # It is for trying tool changes, not for a nice print.
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import argparse, os, struct, sys, tempfile, zipfile
+import argparse, math, os, struct, sys, tempfile, zipfile
 
 CONTENT_TYPES = """<?xml version="1.0" encoding="UTF-8"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
@@ -97,6 +98,8 @@ def read_stl(path):
             triangle.append(index[key])
         if len(set(triangle)) == 3:
             triangles.append(tuple(triangle))
+    if not triangles:
+        raise ValueError("%s is no STL model: it has no triangles" % (path,))
     return vertices, triangles
 
 def bounds(vertices):
@@ -270,6 +273,12 @@ def write_3mf(path, parts, center):
     all_vertices = [v for part in parts for v in part[3]]
     low, high = bounds([v for part in parts if part[1] == "ModelPart"
                         for v in part[3]])
+    # On the bed: its middle over the given place, its lowest point at 0
+    place = (center[0] - .5 * (low[0] + high[0]),
+             center[1] - .5 * (low[1] + high[1]), -low[2])
+    if not all([math.isfinite(v) for point in all_vertices + [place]
+                for v in point]):
+        raise ValueError("the model has a place that is no finite number")
     model = [MODEL_HEAD, "    <vertices>\n"]
     for vertex in all_vertices:
         model.append('     <vertex x="%.5f" y="%.5f" z="%.5f"/>\n' % vertex)
@@ -297,10 +306,7 @@ def write_3mf(path, parts, center):
         first_vertex += len(vertices)
         first_triangle += len(triangles)
     model.append("    </triangles>\n")
-    # On the bed: its middle over the given place, its lowest point at 0
-    model.append(MODEL_TAIL % (center[0] - .5 * (low[0] + high[0]),
-                               center[1] - .5 * (low[1] + high[1]),
-                               -low[2]))
+    model.append(MODEL_TAIL % place)
     config.append(' </object>\n</config>\n')
     # (whole or not at all, as make_profile.py writes: a new file next to
     # it, put in its place once it is written)
@@ -326,10 +332,28 @@ def write_3mf(path, parts, center):
         os.unlink(tmp)
         raise
 
-def float_list(text):
-    return [float(v) for v in text.split(",")]
+# A place, a size, tools or cells: (argparse puts the option before the
+# message)
+def finite_list(text, count):
+    try:
+        values = [float(v) for v in text.split(",")]
+    except ValueError:
+        values = []
+    if len(values) != count or not all([math.isfinite(v) for v in values]):
+        raise argparse.ArgumentTypeError(
+            "%r is not %d finite numbers with commas between them"
+            % (text, count))
+    return values
 
-# Tools, or cells: (argparse puts the option before the message)
+def place_on_bed(text):
+    return finite_list(text, 2)
+
+def size_list(text):
+    values = finite_list(text, 3)
+    if min(values) <= 0.:
+        raise argparse.ArgumentTypeError("%r: sizes are over 0" % (text,))
+    return values
+
 def whole_list(text):
     for v in text.split(","):
         if not v.strip().isdecimal() or int(v) < 1:
@@ -341,25 +365,29 @@ def main():
     parser = argparse.ArgumentParser(
         description="Make a 3MF model that is printed with several tools")
     parser.add_argument("output")
-    parser.add_argument("--boxes", type=float_list, metavar="X,Y,Z",
+    parser.add_argument("--boxes", type=size_list, metavar="X,Y,Z",
                         help="boxes of this size, one for each tool")
     parser.add_argument("--stl", help="a model to cut into parts")
     parser.add_argument("--split", choices="xyz", default="x",
                         help="the direction that the model is cut along")
-    parser.add_argument("--block", type=float_list, metavar="X,Y,Z",
+    parser.add_argument("--block", type=size_list, metavar="X,Y,Z",
                         help="one block of this size (with --checker)")
     parser.add_argument("--checker", type=whole_list, metavar="NX,NY,NZ",
                         help="cells along X, Y and Z that take turns"
                         " between the tools")
     parser.add_argument("--tools", type=whole_list, default="1,2",
                         help="the tools (1 is the first), comma separated")
-    parser.add_argument("--center", type=float_list, default=[125., 102.],
+    parser.add_argument("--center", type=place_on_bed, default=[125., 102.],
                         metavar="X,Y", help="where on the bed it goes")
     args = parser.parse_args()
+    try:
+        make(parser, args)
+    except (OSError, ValueError) as e:
+        parser.error(str(e))
+
+# Make the model that the arguments say, and write it
+def make(parser, args):
     tools = args.tools
-    sizes = (args.block or []) + (args.boxes or [])
-    if not all([0. < v < float("inf") for v in sizes]):
-        parser.error("--block and --boxes take sizes over 0")
     if (args.stl is not None and os.path.exists(args.stl)
         and os.path.exists(args.output)
         and os.path.samefile(args.stl, args.output)):
@@ -369,7 +397,7 @@ def main():
         counts = args.checker
         if len(counts) != 3:
             parser.error("--checker NX,NY,NZ")
-        if args.block is not None and len(args.block) == 3:
+        if args.block is not None:
             vertices, triangles = box((0., 0., 0.), args.block)
         elif args.stl is not None:
             vertices, triangles = read_stl(args.stl)
@@ -377,15 +405,12 @@ def main():
             parser.error("--checker goes with --block X,Y,Z or --stl FILE")
         if len(set(tools)) != len(tools):
             parser.error("--checker takes every tool once")
-        try:
-            parts, bands = checker_parts(vertices, triangles, tools, counts)
-        except ValueError as e:
-            parser.error(str(e))
+        parts, bands = checker_parts(vertices, triangles, tools, counts)
         for band, band_tools in enumerate(bands):
             print("cells %d along Z: tools %s"
                   % (band + 1, ", ".join([str(t) for t in band_tools])
                      or "none (nothing of the model is there)"))
-    elif args.boxes is not None and len(args.boxes) == 3:
+    elif args.boxes is not None:
         parts = box_parts(args.boxes, tools)
     elif args.stl is not None:
         parts = split_parts(args.stl, tools, "xyz".index(args.split))

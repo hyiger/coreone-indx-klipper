@@ -3460,6 +3460,30 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `coreone/test/indx/macro_deps_test.py`: each macro that a file runs is of a file that the
   table has before it. — 2026-12-21
 
+- **An image that was cut short does not become a `.bbf`, and the tools write their files whole or
+  not at all (host-side, NO reflash).** Two faults of the tools on the computer, and more of their
+  kinds:
+  - `pack-bbf.sh`, `verify-bbf.py` and `bbf-to-swd.py` looked at the stack pointer, and at whether
+    the reset vector was an address of the flash. An image that was cut to its first 128 bytes
+    passed both. All of them now use the check of `swd-image-check.py`, in the new
+    `firmware_image.py`: the vector table is there, and the reset vector and every other vector that
+    is not zero point into the bytes that are there. `pack-bbf.sh` also holds an image against the
+    `.layout` file of `build.sh`, and replaces a `.bbf` that is there only by one that was verified.
+    `bbf-to-swd.py` refuses a `.bbf` that is cut short, or the `.bbf` itself as its output (#382).
+  - `make_multicolor_3mf.py --center` took a "nan", or one number or three. The file then had a
+    place that no slicer can read, or the script ended with a Python error. It takes two finite
+    numbers now, a size is three, and a model with a point that is no number, or without triangles,
+    is refused; the file that was there stays as it was (#388).
+  - A full disk could leave half a file in place of a whole one: the web server's file
+    (`dockside-web.sh`), `moonraker.conf`, Moonraker's list of services and the firmware of the tool
+    offset sensor (`install.sh`, `filament-db.sh`), and what `bbf-puppies.py`, `build.sh` and
+    `build-release.sh` write. All of them are moved to their place when they are done now.
+    `bbf-puppies.py` checks `-c` before it writes, and refuses a `.bbf` that is cut short.
+    `image/build.sh` says that there is no such release before it changes the image.
+  Tests: `bbf_tools_test.py` and `tool_files_test.py` (new), `swd_image_check_test.py`,
+  `checker_model_test.py`, `install_dockside_test.sh`, `install_update_test.sh`,
+  `filament_db_test.sh`. — 2026-12-24
+
 - **The model maker for several tools leaves its input alone and refuses numbers it can not use
   (host-side, NO reflash).** `coreone/slicer/make_multicolor_3mf.py` opened its output at once: one
   that was the `--stl` file as well, also through a symlink or a hard link, turned the model into a

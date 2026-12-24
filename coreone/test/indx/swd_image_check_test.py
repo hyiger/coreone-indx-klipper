@@ -94,6 +94,12 @@ def main():
         ('f427', "behind Prusa's bootloader", True,
          bytes(512) + image(0x08020200, 0x9000), 0x08020000, {'voff': 512}),
     ]
+    # (each one that is accepted by its vectors, cut short behind its vector
+    # table; bbf_tools_test.py has more of this)
+    cases += [(target, what + ", cut short", False,
+               data[:options.get('voff', 0) + 0x80], addr, options)
+              for target, what, want, data, addr, options in cases
+              if want and 'args' not in options and len(data) < 0x20000]
     with tempfile.TemporaryDirectory() as workdir:
         for target, what, want, data, addr, options in cases:
             got, out = run(workdir, target, data, addr, **options)

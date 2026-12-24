@@ -291,6 +291,41 @@ for A in '200 not json' '200 {}' '404 {"error": {}}' '500 {"error": {}}'; do
 done
 ok "whether a print runs: of a file, of a host, or not known"
 
+# The files that it puts in place: whole or not at all, with a full disk (a
+# stand-in for cat: a part of the file, and an error), also through a link
+{
+  grep -E '^(say|stop)\(\)' "$ROOT/coreone/install.sh"
+  sed -n '/^put_file() {$/,/^}$/p' "$ROOT/coreone/install.sh"
+} > "$TMP/put.sh"
+grep -q '^put_file()' "$TMP/put.sh" || fail "no put_file in install.sh"
+mkdir -p "$TMP/put" "$TMP/full"
+# shellcheck disable=SC2016
+printf '#!/bin/sh\nhead -c 9 "$1"\nexit 1\n' > "$TMP/full/cat"
+chmod +x "$TMP/full/cat"
+echo "the new configuration" > "$TMP/new.conf"
+# put <directory of stand-ins> <file>
+put() {
+  # shellcheck disable=SC1091
+  (set -e; PATH="$1:$PATH"; . "$TMP/put.sh"; put_file "$TMP/new.conf" "$2") > "$TMP/out" 2>&1
+}
+! put "$TMP/full" "$TMP/put/a.conf" || fail "a full disk went unnoticed"
+[ -z "$(ls "$TMP/put")" ] || fail "half a new file is there: $(ls "$TMP/put")"
+echo before > "$TMP/put/a.conf"
+chmod 640 "$TMP/put/a.conf"
+ln -s "$TMP/put/a.conf" "$TMP/link.conf"
+for F in "$TMP/put/a.conf" "$TMP/link.conf"; do
+  ! put "$TMP/full" "$F" || fail "a full disk went unnoticed"
+  grep -q "it is as it was" "$TMP/out" || fail "it does not say what became of the file"
+  [ "$(cat "$TMP/put/a.conf")" = before ] || fail "the file is '$(cat "$TMP/put/a.conf")'"
+done
+for F in "$TMP/link.conf" "$TMP/put/b.conf"; do
+  put "$TMP/bin" "$F" || fail "put_file $F"
+  cmp -s "$TMP/new.conf" "$F" || fail "$F is not the new one"
+done
+[ -L "$TMP/link.conf" ] && [ -n "$(find "$TMP/put/a.conf" -perm 640)" ] || fail "the link, or the mode of the file"
+[ "$(cd "$TMP/put" && echo * .*new*)" = "a.conf b.conf .*new*" ] || fail "files left behind: $(ls "$TMP/put")"
+ok "a file is put in place whole, or stays as it was"
+
 # 7. The installer itself in a print of a host: nothing is fetched, or, for
 # one that began since, Klipper is not stopped.  Also with --unchecked
 for S in "$HOST_PRINTS" "$HOST_PAUSED"; do
