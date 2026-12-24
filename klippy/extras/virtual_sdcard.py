@@ -4,6 +4,7 @@
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import os, sys, logging, io
+from . import soft_cancel
 
 VALID_GCODE_EXTS = ['gcode', 'g', 'gco']
 
@@ -37,6 +38,7 @@ class VirtualSD:
         gcode_macro = self.printer.load_object(config, 'gcode_macro')
         self.on_error_gcode = gcode_macro.load_template(
             config, 'on_error_gcode', DEFAULT_ERROR_GCODE)
+        self.on_error_running = False
         # Register commands
         self.gcode = self.printer.lookup_object('gcode')
         for cmd in ['M20', 'M21', 'M23', 'M24', 'M25', 'M26', 'M27']:
@@ -138,6 +140,7 @@ class VirtualSD:
     def do_resume(self):
         if self.work_timer is not None:
             raise self.gcode.error("SD busy")
+        self._check_stop_done()
         self.must_pause_work = False
         # The print runs from here on, for all that asks: its first line is
         # only read once the g-code that runs now is done, and what is
@@ -186,6 +189,17 @@ class VirtualSD:
         self._reset_file()
     cmd_SDCARD_PRINT_FILE_help = "Loads a SD file and starts the print.  May "\
         "include files in subdirectories."
+    # A print that is being stopped (a soft abort, a critical chamber) has
+    # its file, its state and the heaters until the end of that: what ends
+    # it is for the print that there is then, and that is to be no other
+    # one (#399)
+    def _check_stop_done(self):
+        reason = soft_cancel.get_stop_reason(self.printer)
+        if reason is not None:
+            raise self.gcode.error(
+                "The last print is still being stopped (%s): no file can be"
+                " selected or printed before that is done. Try again in a"
+                " moment." % (reason,))
     def _check_can_load(self, gcmd):
         # Refuse to load a file over a job that is not finished.
         #
@@ -202,6 +216,7 @@ class VirtualSD:
         # that stopped with an error (see cancel_stopped_job()).
         if self.work_timer is not None:
             raise gcmd.error("SD busy")
+        self._check_stop_done()
         state = self.print_stats.state
         if state not in PRINT_START_STATES:
             raise gcmd.error(
@@ -364,9 +379,16 @@ class VirtualSD:
     def _run_on_error(self):
         self.cmd_from_sd = True
         try:
-            self.gcode.run_script(self.on_error_gcode.render())
+            script = self.on_error_gcode.render()
+            with self.gcode.get_mutex():
+                self.on_error_running = True
+                self.gcode.run_script_in_mutex(script)
         except:
             logging.exception("virtual_sdcard on_error")
+        self.on_error_running = False
+    # (what stops the print does not stop that, see soft_cancel.py)
+    def is_on_error_running(self):
+        return self.on_error_running
     # Background work timer
     def work_handler(self, eventtime):
         logging.info("Starting SD card print (position %d)", self.file_position)
@@ -388,6 +410,11 @@ class VirtualSD:
         newline = 1
         error_message = None
         while not self.must_pause_work:
+            if soft_cancel.is_aborting(self.printer):
+                # The print is being stopped, whatever its last command made
+                # of that: it is cancelled once this has ended (#398)
+                logging.info("The SD card print is being stopped")
+                break
             if read_error is not None:
                 # The rest of the file is not to be had: an error of the
                 # print as one of its commands would be.  (Not while other

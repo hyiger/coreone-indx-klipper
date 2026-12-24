@@ -38,9 +38,10 @@
 # temperature keeps g-code to itself for as long as it waits) - and a
 # print that runs or is paused is cancelled as soon as g-code is free:
 # with CANCEL_PRINT, or directly where a printer has no such command.
-# (A TEMPERATURE_WAIT for what nothing heats any more ends with an error
-# then, see heaters.py.  That ends the print of a file by itself: its
-# on_error_gcode comes first.)
+# Until then every wait ends with an error, and the virtual SD card takes
+# no further line of the file (get_stop_reason() of soft_cancel.py).  (An
+# error ends the print of a file by itself: its on_error_gcode comes
+# first.)
 # That is also a print that a host streams line by line (as OctoPrint
 # does: [indx_toolchanger] knows of it, print_stats does not).  It is
 # told once - CANCEL_PRINT of [pause_resume] sends it "action:cancel" -
@@ -127,6 +128,8 @@ class ChamberProtection:
         # (... and waits for g-code to be free: whether there is a print
         # to stop then, and whether that was one of a file)
         self.waiting = self.stopping = self.stopping_file = False
+        # ... which runs
+        self.cancelling = False
         self.timer = None
         self.printer.register_event_handler("klippy:connect",
                                             self._handle_connect)
@@ -311,10 +314,13 @@ class ChamberProtection:
     def _say(self, msg):
         logging.info("%s: %s", self.name, msg)
         self.gcode.respond_info(msg)
-    # A print is stopped as soon as g-code is free (for a command that
-    # waits, and would wait in vain)
+    # A print is stopped as soon as g-code is free (for what has g-code or
+    # asks for it meanwhile: get_stop_reason() of soft_cancel.py)
     def is_stopping_print(self):
         return self.stopping
+    # ... and that is what runs now
+    def is_cancelling(self):
+        return self.cancelling
     # All heaters off, now: their targets are set, which needs no g-code
     def _heaters_off(self):
         heaters = self.printer.lookup_object('heaters', None)
@@ -387,8 +393,15 @@ class ChamberProtection:
                     return
                 # What has to be done comes first, and by itself: an
                 # error of the template must not keep it from happening
+                # (A chamber that has cooled down since, without a print
+                # that was to be stopped: what prints and heats by now has
+                # begun after that, and goes on.  No print begins while
+                # one is to be stopped: virtual_sdcard.py)
+                stop = self.stopping or self.state == "critical"
                 if critical:
                     self.waiting = self.stopping = False
+                if critical and stop:
+                    self.cancelling = True
                     self._cancel_print()
                     # (again, and as the command, which other sections
                     # may have more to do for: what ran until g-code was
@@ -420,7 +433,7 @@ class ChamberProtection:
                     lambda e: self._run_script(template, critical),
                     self.reactor.monotonic() + 0.050)
             elif critical:
-                self.acting = False
+                self.acting = self.cancelling = False
                 self.waiting = self.stopping = self.stopping_file = False
     # A print that runs or is paused is stopped: with CANCEL_PRINT where
     # there is one ([pause_resume] has it, and a printer configuration

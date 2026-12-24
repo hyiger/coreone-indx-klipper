@@ -5,7 +5,7 @@
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import logging
 import pins
-from . import manual_probe
+from . import manual_probe, soft_cancel
 
 HINT_TIMEOUT = """
 If the probe did not move far enough to trigger, then
@@ -361,6 +361,7 @@ class SampleAveragingHelper:
             if "Timeout during endstop homing" in reason:
                 reason += HINT_TIMEOUT
             raise self.printer.command_error(reason)
+        soft_cancel.check_abort(self.printer, "probe")
         # Allow axis_twist_compensation to update results
         results = [epos]
         self.printer.send_event("probe:update_results", results)

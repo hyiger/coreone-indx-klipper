@@ -27,6 +27,7 @@ import logging
 import math
 import os
 import random
+from . import soft_cancel
 
 try:
     import numpy as np          # klippy already requires numpy for load_cell_probe
@@ -108,7 +109,7 @@ class LoadcellPAProbe:
         return True
 
     def _check_abort(self, gcmd):
-        """Bail out cleanly if soft_cancel's abort flag is set.
+        """Bail out cleanly if what runs is being stopped.
 
         WHY THIS EXISTS (2026-09-26). This sweep runs 20-30 minutes inside ONE gcode command,
         so it holds the gcode mutex for its whole duration. That makes it exactly the class
@@ -125,11 +126,11 @@ class LoadcellPAProbe:
         This closes the second half. Checked between PA measurements rather than mid-capture, so
         an abort lands on a clean boundary and never truncates a trace into the CSV.
         """
-        sc = self.printer.lookup_object('soft_cancel', None)
-        if sc is not None and getattr(sc, 'aborting', False):
-            raise gcmd.error("LOADCELL_PA_PROBE: soft-abort requested -- stopping between"
-                             " measurements. PA is restored by the caller's cleanup;"
-                             " SOFT_ABORT_RESET to clear the flag.")
+        reason = soft_cancel.get_stop_reason(self.printer)
+        if reason is not None:
+            raise gcmd.error("LOADCELL_PA_PROBE: %s -- stopping between"
+                             " measurements. PA is restored by the caller's"
+                             " cleanup." % (reason,))
 
     def cmd_PROBE(self, gcmd):
         extruder = self.printer.lookup_object('extruder', None)

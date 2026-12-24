@@ -13,29 +13,48 @@
 #      is dispatched from the reactor and NOT under the gcode mutex (same path
 #      as emergency_stop, see webhooks.py). So it can flip a flag + drop heater
 #      targets while a blocking wait still holds the mutex.
-#   2) The blocking waits are made flag-aware. We monkey-patch the heater wait
-#      (_wait_for_temperature -- used by M190 AND M109) and cmd_TEMPERATURE_WAIT
-#      (chamber soak), and we listen on probe:update_results (mesh / G28 Z), so
-#      each raises a command_error the instant the flag is seen. That unwinds the
-#      running macro; we then queue CANCEL_PRINT for the normal cleanup.
+#   2) Whatever keeps g-code to itself while it waits (the heater waits,
+#      TEMPERATURE_WAIT, SOAK_WAIT, a long G4, each probed point, the port's own
+#      loops) asks check_abort() below, which raises a command_error the instant
+#      the flag is seen. That unwinds the running macro; the virtual SD card
+#      asks too, and takes no further line of its file; we then run CANCEL_PRINT
+#      for the normal cleanup.
 #
 # Config (empty section enables it):
 #   [soft_cancel]
 #   #poll: 0.25     # seconds between flag checks during a wait
 
 import logging
-from . import heaters
 
 
-# For the loops of other modules that wait for a temperature by themselves:
-# ends the command when a soft abort is under way.  (A heater that is turned
-# off does not end a wait for something to cool down.)
+# Whether what runs now is being stopped, and why: None, or the reason.  The
+# one question of all that keeps g-code to itself while it waits, as the rest
+# of a stop needs g-code, and of the virtual SD card before each line and each
+# start.  A stop is a soft abort, or a print in a chamber that is too hot (with
+# or without a [soft_cancel] section).  What a stop runs itself - CANCEL_PRINT,
+# or the on_error_gcode of the print - is not stopped by it.
+# A lost nozzle and a heater that is off are no stop: the loops that heat look
+# at the target for those.
+def get_stop_reason(printer):
+    sdcard = printer.lookup_object('virtual_sdcard', None)
+    soft = printer.lookup_object('soft_cancel', None)
+    protection = printer.lookup_object('chamber_protection', None)
+    if ((sdcard is not None and sdcard.is_on_error_running())
+        or getattr(soft, 'cleaning', False)
+        or (protection is not None and protection.is_cancelling())):
+        return None
+    if getattr(soft, 'aborting', False):
+        return "Soft abort"
+    if protection is not None and protection.is_stopping_print():
+        return "Chamber too hot"
+    return None
 def is_aborting(printer):
-    return getattr(printer.lookup_object('soft_cancel', None), 'aborting',
-                   False)
-def check_abort(printer):
-    if is_aborting(printer):
-        raise printer.command_error("Soft abort during heat wait")
+    return get_stop_reason(printer) is not None
+# ... for a loop, whose command it ends
+def check_abort(printer, what="heat wait"):
+    reason = get_stop_reason(printer)
+    if reason is not None:
+        raise printer.command_error("%s during %s" % (reason, what))
 
 
 class SoftCancel:
@@ -43,29 +62,29 @@ class SoftCancel:
         self.printer = config.get_printer()
         self.reactor = self.printer.get_reactor()
         self.gcode = self.printer.lookup_object('gcode')
-        self.aborting = False
+        # What runs now is to end (until the cleanup has its turn), and the
+        # cleanup runs
+        self.aborting = self.cleaning = False
         # The abort is one of a print that a host streams (noted when it
         # is asked for)
         self.host_print = False
         self.poll = config.getfloat('poll', 0.25, above=0.)
         self.pheaters = None
         self.printer.register_event_handler("klippy:connect", self._connect)
-        self.printer.register_event_handler("probe:update_results",
-                                            self._on_probe)
         # Out-of-band trigger: runs in the reactor, NOT under the gcode mutex.
         webhooks = self.printer.lookup_object('webhooks')
         webhooks.register_endpoint("soft_cancel/abort", self._web_abort)
-        # Mutex-bound helpers (only useful when idle / for clearing the flag).
+        # Mutex-bound helpers (only useful when idle, or in a file).
         self.gcode.register_command(
             "SOFT_ABORT", self.cmd_SOFT_ABORT,
             desc="Soft-cancel in-flight waits, then CANCEL_PRINT (out-of-band "
                  "callers should use the soft_cancel/abort webhook)")
         self.gcode.register_command(
             "SOFT_ABORT_RESET", self.cmd_SOFT_ABORT_RESET,
-            desc="Clear the soft-abort flag")
+            desc="Tell whether a soft abort is under way (it ends by itself)")
         self.gcode.register_command(
             "SOAK_WAIT", self._cmd_SOAK_WAIT,
-            desc="Timed heat-soak dwell, interruptible by SOFT_ABORT (unlike a bare G4)")
+            desc="Timed heat-soak dwell that reports temperatures")
 
     def _connect(self):
         self.pheaters = self.printer.lookup_object('heaters')
@@ -92,8 +111,7 @@ class SoftCancel:
         eventtime = self.reactor.monotonic()
         i = 0
         while not self.printer.is_shutdown() and heater.check_busy(eventtime):
-            if self.aborting:
-                raise self.printer.command_error("Soft abort during heat wait")
+            check_abort(self.printer)
             if not heater.get_temp(eventtime)[1]:
                 # (turned off meanwhile, as in heaters.py)
                 return
@@ -128,12 +146,11 @@ class SoftCancel:
         eventtime = self.reactor.monotonic()
         start = eventtime
         deadline = (eventtime + timeout) if timeout > 0. else None
-        wait_check = heaters.TemperatureWaitCheck(
-            self.printer, sensor_name, sensor, min_temp)
+        wait_check = self.pheaters.get_wait_check(
+            sensor_name, sensor, min_temp)
         i = 0
         while not self.printer.is_shutdown():
-            if self.aborting:
-                raise gcmd.error("Soft abort during temperature wait")
+            check_abort(self.printer, "temperature wait")
             temp, target = sensor.get_temp(eventtime)
             if temp >= min_temp and temp <= max_temp:
                 return
@@ -157,9 +174,9 @@ class SoftCancel:
 
     def _cmd_SOAK_WAIT(self, gcmd):
         # Abortable timed dwell (heat-soak). A bare `G4` dwell holds the gcode mutex
-        # for its whole duration and is BLIND to the soft-abort flag, so SOFT_ABORT
-        # can't break a soak -- it only bailed at the NEXT flag-aware wait after the
-        # soak finished. This mirrors the temp-wait poll loop so a soak aborts instantly.
+        # for its whole duration (it asks once a second whether it is to stop).
+        # This mirrors the temp-wait poll loop so a soak aborts instantly, and
+        # tells how warm things are on the way.
         minutes = gcmd.get_float('MINUTES', 0., minval=0.)
         seconds = gcmd.get_float('SECONDS', minutes * 60., minval=0.)
         if seconds <= 0.:
@@ -171,8 +188,7 @@ class SoftCancel:
         deadline = eventtime + seconds
         i = 0
         while not self.printer.is_shutdown():
-            if self.aborting:
-                raise gcmd.error("Soft abort during heat soak")
+            check_abort(self.printer, "heat soak")
             if eventtime >= deadline:
                 return
             toolhead.get_last_move_time()
@@ -181,17 +197,6 @@ class SoftCancel:
             i += 1
             eventtime = self.reactor.pause(eventtime + self.poll)
 
-    def _on_probe(self, results):
-        # Fired once per probed point (BED_MESH_CALIBRATE, G28 Z, PROBE_ACCURACY).
-        # Raising here unwinds a running mesh / probe sequence on abort.
-        # (invariant): this raises a command_error from the probe:update_results
-        # callback. That is SAFE because probe:update_results only fires synchronously
-        # inside a probe command (which holds the gcode mutex), so the exception unwinds
-        # that command's own call stack -- it never fires from the reactor's idle path.
-        # If probing is ever driven from a non-gcode context, this must become a flag.
-        if self.aborting:
-            raise self.printer.command_error("Soft abort during probe")
-
     # --- trigger + cleanup ---------------------------------------------------
 
     # --- LCD menu: route SOFT_ABORT AROUND the gcode mutex ------------------
@@ -199,7 +204,7 @@ class SoftCancel:
     # 🚨 WHY THIS EXISTS. A `[menu]` item of `type: command` reaches the gcode path via
     # MenuManager.queue_gcode -> dispatch_gcode -> gcode.run_script, and run_script ACQUIRES
     # THE GCODE MUTEX. But every wait this module overrides (M190 / M109 / TEMPERATURE_WAIT /
-    # SOAK_WAIT) HOLDS that mutex for its whole duration while polling self.aborting. So an
+    # SOAK_WAIT) HOLDS that mutex for its whole duration while it polls. So an
     # LCD "Soft Abort" button would sit in the queue for the entire heat soak and fire only
     # once the thing it was meant to interrupt had finished -- decorative in exactly the case
     # the feature exists for, and worse than absent because it looks like a working e-stop.
@@ -228,7 +233,7 @@ class SoftCancel:
         def queue_gcode(mself, script):
             cmd = (script or '').strip().upper()
             # SOFT_ABORT only -- SOFT_ABORT_RESET must take the normal path (it is not
-            # urgent, and routing it here would clear the flag without the usual logging).
+            # urgent, and only tells whether an abort is under way).
             if cmd == 'SOFT_ABORT' or cmd.startswith('SOFT_ABORT '):
                 sc._do_abort("lcd menu")
                 try:
@@ -252,8 +257,13 @@ class SoftCancel:
         gcmd.respond_info("Soft abort requested")
 
     def cmd_SOFT_ABORT_RESET(self, gcmd):
-        self.aborting = False
-        gcmd.respond_info("Soft-abort flag cleared")
+        # (an abort always clears its flag itself.  Not here before that: the
+        # print that it stops would go on, with its heaters off)
+        if self.aborting:
+            gcmd.respond_info("A soft abort is under way: it clears its flag"
+                              " once the print is cancelled")
+            return
+        gcmd.respond_info("No soft abort is under way")
 
     # A print that a host streams line by line (as OctoPrint does), and
     # that runs or is paused: print_stats says "standby" for it, the tool
@@ -264,27 +274,35 @@ class SoftCancel:
         return (changer is not None and changer.print_or_pause()
                 and changer.current_job(fresh=False)[1] != "file")
 
-    def _do_abort(self, source):
-        if self.aborting:
-            return
-        self.aborting = True
-        # Before anything unwinds: a wait that ends, or the motion that
-        # stops, changes what tells of the host's print
-        self.host_print = self._host_printing()
-        logging.info("soft_cancel: abort requested via %s%s", source,
-                     " (a print of a host)" if self.host_print else "")
-        # Immediately stop heating. This also lets a *stock* heater wait exit via
-        # check_busy(), as defence in depth if the patch ever isn't in place.
+    def _heaters_off(self):
         try:
             for heater in self.pheaters.heaters.values():
                 heater.set_temp(0.)
         except Exception:
             logging.exception("soft_cancel: error dropping heater targets")
-        # Queue the normal cleanup. This reactor callback grabs the gcode mutex
-        # cooperatively -- it waits for the now-raising blocking wait to release
-        # it, then runs CANCEL_PRINT just like a normal cancel would.
+
+    def _do_abort(self, source):
+        if self.aborting or self.cleaning:
+            return
+        # Before anything unwinds: a wait that ends, or the motion that
+        # stops, changes what tells of the host's print
+        self.host_print = self._host_printing()
+        self.aborting = True
+        logging.info("soft_cancel: abort requested via %s%s", source,
+                     " (a print of a host)" if self.host_print else "")
+        # Immediately stop heating. This also lets a *stock* heater wait exit via
+        # check_busy(), as defence in depth if the patch ever isn't in place.
+        self._heaters_off()
+        # The normal cleanup, in a greenlet of its own: this may be a command
+        # that the virtual SD card runs, which must not wait for its worker.
         self.reactor.register_callback(self._finish_abort)
 
+    # The cleanup is for what ran when the abort was asked for. A print of a
+    # file that ends meanwhile (its on_error_gcode may cancel it) is followed
+    # by no other: virtual_sdcard starts none while get_stop_reason() has a
+    # reason. And a print of a host has no worker to wait for: the cleanup is
+    # in line for g-code at once, before any line that the host sends after
+    # that.
     def _finish_abort(self, eventtime):
         # If the aborted print's sdcard work-handler hasn't finished unwinding
         # yet, its cmd_from_sd flag is still set and CANCEL_PRINT's
@@ -293,45 +311,57 @@ class SoftCancel:
         # stuck at 'error'. Do NOT force cmd_from_sd=False to dodge this: that
         # deadlocks do_pause()'s wait loop (it spins while work_timer is set and
         # cmd_from_sd is False, holding the gcode mutex -> full hang). Instead
-        # wait for the work-handler to stop on its own (it clears work_timer and
-        # cmd_from_sd when the aborted command unwinds), then run the cleanup.
+        # wait for the work-handler to stop on its own, however long the line
+        # takes that it runs: it takes no other one (it asks get_stop_reason()),
+        # and clears work_timer and cmd_from_sd. Then run the cleanup.
         vsd = self.printer.lookup_object('virtual_sdcard', None)
-        retries = getattr(self, '_abort_retries', 0)
-        if vsd is not None and vsd.is_active() and retries < 100:
-            self._abort_retries = retries + 1
-            self.reactor.register_callback(
-                self._finish_abort, self.reactor.monotonic() + 0.05)
-            return
-        self._abort_retries = 0
+        while vsd is not None and vsd.is_active():
+            self.reactor.pause(self.reactor.monotonic() + 0.05)
         try:
-            ps = self.printer.lookup_object('print_stats', None)
-            state = None
-            if ps is not None:
-                state = ps.get_status(eventtime).get('state')
-            # 'error' is included on purpose: when the abort interrupts a PRINT,
-            # the sdcard work-handler catches our raised command_error and sets
-            # print_stats to 'error' (note_error) as it unwinds -- so by the time
-            # we get here (after the defer above), the state is 'error', not
-            # 'printing'. Without it we'd skip CANCEL_PRINT and leave the print
-            # half-cancelled (error state + file still loaded). cmd_from_sd is
-            # clear by now, so CANCEL_PRINT's SDCARD_RESET_FILE runs cleanly.
-            # A print of a host goes through CANCEL_PRINT as well: that of
-            # [pause_resume] tells the host to stop ("action:cancel") and
-            # ends a pause of it.  Without that command the host is told
-            # directly.
-            host_print, self.host_print = self.host_print, False
-            handlers = getattr(self.gcode, 'ready_gcode_handlers', {})
-            if (state in ('printing', 'paused', 'error')
-                or (host_print and 'CANCEL_PRINT' in handlers)):
-                self.gcode.run_script("CANCEL_PRINT")
-            else:
-                if host_print:
-                    self.gcode.respond_info("action:cancel")
-                self.gcode.run_script("TURN_OFF_HEATERS")
+            with self.gcode.get_mutex():
+                # From here on what runs is the cleanup, and that may wait
+                self.aborting, self.cleaning = False, True
+                self._cleanup(vsd)
         except Exception:
             logging.exception("soft_cancel: cleanup error")
         finally:
-            self.aborting = False
+            self.aborting = self.cleaning = False
+
+    # (with the mutex of g-code)
+    def _cleanup(self, vsd):
+        # (what ran until now may have set a heater)
+        self._heaters_off()
+        ps = self.printer.lookup_object('print_stats', None)
+        state = None
+        if ps is not None:
+            state = ps.get_status(self.reactor.monotonic()).get('state')
+        # 'error' is included on purpose: when the abort interrupts a PRINT,
+        # the sdcard work-handler catches our raised command_error and sets
+        # print_stats to 'error' (note_error) as it unwinds -- so by the time
+        # we get here (after the wait above), the state is 'error', not
+        # 'printing'. Without it we'd skip CANCEL_PRINT and leave the print
+        # half-cancelled (error state + file still loaded). (It is 'paused'
+        # when the command that ran took no notice.) cmd_from_sd is
+        # clear by now, so CANCEL_PRINT's SDCARD_RESET_FILE runs cleanly.
+        # A print of a host goes through CANCEL_PRINT as well: that of
+        # [pause_resume] tells the host to stop ("action:cancel") and
+        # ends a pause of it.  Without that command the host is told
+        # directly.
+        host_print, self.host_print = self.host_print, False
+        printing = host_print or state in ('printing', 'paused', 'error')
+        handlers = getattr(self.gcode, 'ready_gcode_handlers', {})
+        try:
+            if printing and 'CANCEL_PRINT' in handlers:
+                self.gcode.run_script_in_mutex("CANCEL_PRINT")
+            else:
+                if host_print:
+                    self.gcode.respond_info("action:cancel")
+                self.gcode.run_script_in_mutex("TURN_OFF_HEATERS")
+        finally:
+            # A file that is still loaded (there is no CANCEL_PRINT, or it
+            # failed): nothing is to go on with it
+            if vsd is not None:
+                vsd.cancel_stopped_job()
 
 
 def load_config(config):

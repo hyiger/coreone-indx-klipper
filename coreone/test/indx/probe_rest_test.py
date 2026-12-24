@@ -75,7 +75,8 @@ class Machine:
     # Printer
     def lookup_object(self, name, default=None):
         return {'toolhead': self, 'gcode': self, 'probe': self.probe,
-                'homing': self.homing, 'soft_cancel': self.soft_cancel}[name]
+                'homing': self.homing, 'soft_cancel': self.soft_cancel}.get(
+                    name, default)
     def is_shutdown(self):
         return self.shutdown
     def get_start_args(self):

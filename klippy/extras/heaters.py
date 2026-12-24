@@ -4,6 +4,7 @@
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import os, logging, threading
+from . import soft_cancel
 
 
 ######################################################################
@@ -250,7 +251,8 @@ class ControlPID:
 # A TEMPERATURE_WAIT for a MINIMUM that nothing heats up to any more has
 # no end, and g-code is not free while it waits - but what turned the
 # heater off without g-code may need that for the rest that it has to do.
-# Without a target only a wait to cool down goes on.
+# Without a target only a wait to cool down goes on.  (In a print that is
+# being stopped no wait does, see soft_cancel.py.)
 class TemperatureWaitCheck:
     def __init__(self, printer, sensor_name, sensor, min_temp):
         self.printer = printer
@@ -259,7 +261,6 @@ class TemperatureWaitCheck:
         self.heater = None
         if sensor in pheaters.heaters.values():
             self.heater = sensor
-        self.protection = printer.lookup_object('chamber_protection', None)
         self.was_on = False
     # Returns True if the wait is over, as that of a M109 is when its
     # heater is turned off (a lost nozzle pauses the print then)
@@ -267,13 +268,9 @@ class TemperatureWaitCheck:
         if self.heater is not None and target:
             self.was_on = True
             return False
-        if temp >= self.min_temp:
+        if temp >= self.min_temp or self.heater is None:
             return False
-        if self.protection is not None and self.protection.is_stopping_print():
-            reason = "the chamber is too hot, and the print is stopped"
-        elif self.heater is None:
-            return False
-        elif self.heater.off_reason is not None:
+        if self.heater.off_reason is not None:
             reason = self.heater.off_reason
         elif self.was_on:
             return True
@@ -405,6 +402,7 @@ class PrinterHeaters:
         reactor = self.printer.get_reactor()
         eventtime = reactor.monotonic()
         while not self.printer.is_shutdown() and heater.check_busy(eventtime):
+            soft_cancel.check_abort(self.printer)
             if not heater.get_temp(eventtime)[1]:
                 # Turned off meanwhile, by something that does not wait for
                 # g-code: what it does next may have to wait for this
@@ -418,6 +416,9 @@ class PrinterHeaters:
         heater.set_temp(temp)
         if wait and temp:
             self._wait_for_temperature(heater)
+    # (for the TEMPERATURE_WAIT of [soft_cancel] as well)
+    def get_wait_check(self, sensor_name, sensor, min_temp):
+        return TemperatureWaitCheck(self.printer, sensor_name, sensor, min_temp)
     cmd_TEMPERATURE_WAIT_help = "Wait for a temperature on a sensor"
     def cmd_TEMPERATURE_WAIT(self, gcmd):
         sensor_name = gcmd.get('SENSOR')
@@ -434,10 +435,10 @@ class PrinterHeaters:
             sensor = self.printer.lookup_object(sensor_name)
         toolhead = self.printer.lookup_object("toolhead")
         reactor = self.printer.get_reactor()
-        wait_check = TemperatureWaitCheck(
-            self.printer, sensor_name, sensor, min_temp)
+        wait_check = self.get_wait_check(sensor_name, sensor, min_temp)
         eventtime = reactor.monotonic()
         while not self.printer.is_shutdown():
+            soft_cancel.check_abort(self.printer, "temperature wait")
             temp, target = sensor.get_temp(eventtime)
             if temp >= min_temp and temp <= max_temp:
                 return
