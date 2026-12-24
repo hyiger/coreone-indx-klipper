@@ -21,6 +21,9 @@ class IdleTimeout:
         self.reactor = self.printer.get_reactor()
         self.gcode = self.printer.lookup_object('gcode')
         self.toolhead = self.timeout_timer = None
+        # (while its g-code runs: that may turn the motors off in a print
+        # that has stalled, which nobody else may, see indx_gate.py)
+        self.timing_out = False
         self.printer.register_event_handler("klippy:ready", self.handle_ready)
         self.idle_timeout = config.getfloat('timeout', 600., above=0.)
         gcode_macro = self.printer.load_object(config, 'gcode_macro')
@@ -45,6 +48,7 @@ class IdleTimeout:
                                             self.handle_sync_print_time)
     def transition_idle_state(self, eventtime):
         self.state = "Printing"
+        self.timing_out = True
         try:
             script = self.idle_gcode.render()
             self.gcode.run_script(script)
@@ -52,6 +56,8 @@ class IdleTimeout:
             logging.exception("idle timeout gcode execution")
             self.state = "Ready"
             return eventtime + 1.
+        finally:
+            self.timing_out = False
         print_time = self.toolhead.get_last_move_time()
         self.state = "Idle"
         self.printer.send_event("idle_timeout:idle", print_time)

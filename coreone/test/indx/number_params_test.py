@@ -79,7 +79,7 @@ FLAGS = {("_CAL_SENSORS_RUN", "FILAMENT")}
 # The numbers of what is asked or offered: a button of anything else than
 # what is up now does nothing, and what is no number is no such button
 COUNTS = {"ASK", "LOAD", "CHANGE", "PULL", "OFFER", "RELEASE", "WARNING",
-          "ID", "JOBS"}
+          "ID", "JOBS", "AFTER"}
 # (nothing at all is what a macro passes on if it was not given this)
 MAY_BE_EMPTY = {"ASK", ("_CAL_DOCK_MEASURE", "DOCK"),
                 ("_CAL_DOCK_SKIP", "DOCK"), ("_ST_HEAT_RUN", "TOOL")}
@@ -271,6 +271,7 @@ TYPED = [
     ("PRINT_AFTER FILE=a.gcode SECONDS=1", nothing),
     ("PRINT_AFTER FILE=a.gcode HOURS=0 MINUTES=1 SECONDS=0 CANCEL=0",
      nothing),
+    ("PRINT_AFTER FILE=a.gcode MINUTES=1 AFTER=0", nothing),
     ("SCREEN_PICK TOOL=2", nothing), ("SCREEN_FEED TOOL=1 LENGTH=5", nothing),
     ("SCREEN_MOVE X=1", nothing), ("SCREEN_MOVE Y=1", nothing),
     ("SCREEN_MOVE Z=1", nothing),

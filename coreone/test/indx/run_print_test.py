@@ -330,10 +330,15 @@ class Tests(run_filament_test.Tests):
         time.sleep(3.)
         check(self.dock_fan() == 1., "the fan of the docks is at %s while"
               " the print is paused" % (self.dock_fan(),))
-        api.gcode_ok("SDCARD_RESET_FILE", 30.)
+        # (what tidies up after one print does not end another one)
+        err = api.gcode("SDCARD_RESET_FILE", 30.)
+        check(err is not None and "print is paused" in err
+              and self.print_state() == "paused",
+              "SDCARD_RESET_FILE in a pause: %s, '%s'"
+              % (err, self.print_state()))
+        api.gcode_ok("CANCEL_PRINT", 30.)
         wait_for(lambda: self.dock_fan() == 0., 5.,
-                 "the fan of the docks to stop after SDCARD_RESET_FILE")
-        api.gcode_ok("CLEAR_PAUSE")
+                 "the fan of the docks to stop after CANCEL_PRINT")
         self.check_clean()
     def get_tests(self):
         return [self.test_startup, self.test_print, self.test_dock_fan]

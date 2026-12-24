@@ -95,6 +95,12 @@ def test_joins():
 class Refused(Exception):
     pass
 
+# (which print there is: print_bound_test.py)
+class NoPrint:
+    from_host = None
+    def current_job(self, fresh=True):
+        return 0, None, "none"
+
 class FakeCommand:
     error = Refused
     def __init__(self, **params):
@@ -107,7 +113,8 @@ def test_kept():
     mapping.mapper = tm.ToolMapper(8)
     mapping.joins = tm.SpoolJoin(8)
     mapping.join_count = 0
-    mapping.kept = None
+    mapping.kept = mapping.job = None
+    mapping.changer = NoPrint()
     run = lambda **params: mapping.cmd_INDX_TOOL_MAPPING(FakeCommand(**params))
     state = lambda: mapping.get_status(0.)
     for params in ({}, {'RESTORE': 1}):
@@ -127,10 +134,10 @@ def test_kept():
     check(state()['gcode_to_tool'] == table and not state()['kept'],
           "before: %s" % (state(),))
     run(KEEP=1)
-    check(state()['kept'], "noted")
+    check(state()['kept'] and not state()['enabled']
+          and state()['gcode_to_tool'] == list(range(8))
+          and not state()['joins'], "put away: %s" % (state(),))
     # Somebody maps for another print meanwhile
-    mapper.reset()
-    mapping.joins.reset()
     check(mapper.set_mapping(5, 0) and mapping.joins.add_join(6, 7),
           "other mappings")
     run(RESTORE=1)
@@ -211,6 +218,8 @@ class FakePrinter:
         self.objects = {'toolhead': FakeToolhead(test),
                         'gcode_move': FakeGcodeMove(),
                         'heaters': FakeHeaters()}
+    def register_event_handler(self, event, callback):
+        pass
     def lookup_object(self, name, default=None):
         return self.objects.get(name, default)
     def get_reactor(self):
@@ -235,7 +244,7 @@ CHANGE_FAILS = {
     "after_pickup": lambda old, new: (new, True),
 }
 
-class FakeChanger:
+class FakeChanger(NoPrint):
     def __init__(self, test, count):
         self.test = test
         self.tool_count = count

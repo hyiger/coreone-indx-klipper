@@ -318,20 +318,42 @@ class Tests(run_bed_test.Tests):
         check("The filament of tool 0 ran out" in out
               and "Joining spools: tool 1 goes on for tool 0" in out,
               "a join: %s" % (out,))
+        # The runout and the mapping are those of the print that runs
+        job = self.changer()['job']
+        mapping = api.query("indx_tool_mapping")
+        check(self.sensors()['runout_tool'] == 0
+              and self.sensors()['runout_job'] == job
+              and mapping['enabled'] and mapping['job'] == job,
+              "in the print %s: %s, %s" % (job, self.sensors(), mapping))
+        # ... which nobody else maps, nor turns its motors off
+        for line in ("M863 R", "INDX_TOOL_MAPPING KEEP=1", "M84",
+                     "SDCARD_RESET_FILE"):
+            err = api.gcode(line)
+            check(err is not None and "print is running" in err
+                  and api.query("indx_tool_mapping") == mapping,
+                  "%s in a print: %s" % (line, err))
+        api.gcode_ok("M863")
         api.gcode_ok("SET_FILAMENT_SENSOR SENSOR=tool1 ENABLE=0")
         self.set_filament(1, False)
         wait_for(lambda: self.print_state() == "complete", PRINT_TIME + 60.,
                  "the print to end", api)
         check(machine.head_nozzle == 1 and not self.tool_sensor(1)['enabled']
-              and self.sensors()['runout_tool'] == 0
               and api.query("indx_tool_mapping")['join_count'] == 1,
               "after the print: nozzle %s, %s"
               % (machine.head_nozzle, self.sensors()))
+        # They end with it, and nobody has to say so (the tool changer
+        # looks every five seconds)
+        def over():
+            mapping = api.query("indx_tool_mapping")
+            return (not mapping['enabled'] and not mapping['joins']
+                    and mapping['gcode_to_tool'] == list(range(8))
+                    and mapping['job'] is None
+                    and self.sensors()['runout_tool'] is None
+                    and self.sensors()['runout_job'] is None)
+        wait_for(over, 8., "the mapping to end with its print", api)
         api.gcode_ok("SET_FILAMENT_SENSOR SENSOR=tool1 ENABLE=1")
         self.set_filament(0, True)
         self.set_filament(1, True)
-        api.gcode_ok("M864 R")
-        api.gcode_ok("M863 R")
         api.gcode_ok("M400")
         self.check_clean()
     # A join that fails - here to a tool whose dock is not known - must
@@ -353,8 +375,8 @@ class Tests(run_bed_test.Tests):
               and "the print is paused" in out and machine.head_nozzle == 1
               and api.query("indx_tool_mapping")['join_count'] == 1,
               "a join that failed: %s" % (out,))
+        # (a join may be taken back or made in the pause)
         api.gcode_ok("M864 R")
-        api.gcode_ok("M863 R")
         self.set_filament(1, True)
         self.wait_sensors(["has_filament"] * 8)
         api.gcode_ok("RESUME", 30.)
@@ -393,8 +415,6 @@ class Tests(run_bed_test.Tests):
                                status))
         self.set_filament(1, True)
         self.wait_sensors(["has_filament"] * 8)
-        api.gcode_ok("M864 R")
-        api.gcode_ok("M863 R")
         wait_for(lambda: self.print_state() == "complete", PRINT_TIME + 30.,
                  "the print to end", api)
         api.gcode_ok("M400")

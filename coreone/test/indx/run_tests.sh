@@ -99,6 +99,9 @@ echo "=== pressure advance estimator unit test"
 echo "=== every command in every state of the printer unit test"
 "$PYTHON" "$TEST_DIR/command_gate_test.py"
 
+echo "=== what ends with its print: mapping, joins, runout, unit test"
+"$PYTHON" "$TEST_DIR/print_bound_test.py"
+
 echo "=== whether a hand may be at a tool, asked in one place, unit test"
 "$PYTHON" "$TEST_DIR/hands_on_test.py"
 

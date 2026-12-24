@@ -897,6 +897,7 @@ from a screen, a console, a timer or a file, when its turn comes
 | What a print does too: `T<n>`, `P0`, `G27`, `INDX_PICK_TOOL`, `INDX_PARK_NOZZLE`, `G28`, `COREXY_HOME`, `G12`, `INDX_CLEAN_NOZZLE`, `BED_MESH_CALIBRATE`, `G427`, `INDX_TOOL_OFFSET_CALIBRATE`, `INDX_PA_CALIBRATE`, `SHAPER_CALIBRATE`, `INDX_SPOOL_JOIN`, `M870 O` and `C`, `CHAMBER_VENT PRINT=` and `PRINT_END=1`, ... | taken from the file that prints, refused from anywhere else while it prints; taken in a pause | refused, also in a print; and until the filament change of the print (`M600`) is done |
 | `PAUSE`, `RESUME` and `M601` | taken | refused: with no print, `PAUSE` would park the head all the same |
 | `CLEAR_PAUSE` | refused while the paused file is loaded or the filament change of the print is not done | taken |
+| What the print can not do without: its tool mapping (`M863` with a change, `INDX_TOOL_MAPPING KEEP=1` and `RESTORE=1`), its motors (`M84`, `M18`) and its file (`SDCARD_RESET_FILE`) | taken from the print itself, refused from anywhere else, also in its pause | taken |
 | What ends something (every Abort, Close and Stop, `CANCEL_PRINT`), and what moves nothing (temperatures, settings, reports) | taken | taken |
 
 A refusal changes nothing, leaves the open question open, and says what is going on and how to end
@@ -911,6 +912,13 @@ It does not matter who sends the command, whether Klipper still holds the pause,
 command is sent: what a macro renamed (`rename_existing`) has the rule of the command it was. The
 one line that is let in beside an open question is one that a host sent for its own print before it
 knew of the pause for the filament change; it would be missing in the print.
+
+The row about what the print can not do without is there for what a screen sends to tidy up after
+one print, and that comes when the next one runs already. Taken all the same: `M863` alone (it
+lists the mapping), `M84 E` (the motor of the extruder), `M84` of the idle timeout, and
+`SDCARD_RESET_FILE` in the print of a host, which has no file. Spool joins (`M864`) may be made and
+taken back in a print. Heaters are never refused: `TURN_OFF_HEATERS`, `M104 S0` and `M140 S0` turn
+them off in any state. To end a print whose host has gone without a word, send `CANCEL_PRINT`.
 
 Three things are taken after all: `UNLOAD_FILAMENT` of the tool that the first prompt of a cold pull
 asks to be unloaded, `INDX_PICK_TOOL` of a cold pull's own tool (its next step says so if the tool
@@ -1890,7 +1898,9 @@ do this time still takes the place of the waste bin. Without a `purge_gcode`, a 
 - `M863 E<0|1>` — switch the mapping on or off. Off, every g-code tool is the tool of the same
   number, and the table is kept — until a spool join: that one starts from no mapping when the
   mapping is off, so that switching it on changes the joined tool only.
-- `M863 R` — back to no mapping, switched off. `M863` alone lists the mapping.
+- `M863 R` — back to no mapping, switched off. `M863` alone lists the mapping. While a print runs or
+  is paused, only the print itself changes the mapping
+  ([Which command may run now](#which-command-may-run-now)).
 - `M864 J A<tool> B<tool>` — when tool A runs out, B goes on. Joins form chains as in the
   firmware: with "0, then 1" set, `A0 B2` means "1, then 2". A tool takes over from one other
   tool only, and no loops.
@@ -1909,13 +1919,23 @@ do this time still takes the place of the waste bin. Without a `purge_gcode`, a 
   it would be. When one check declines the join and the other only warns, the join is declined
   and both reasons are reported; the warning then does not say that the tool takes over. In a
   chain, each tool is held against what the file asked of the g-code tool it takes over.
-- `INDX_TOOL_MAPPING KEEP=1` notes the mapping and the joins as they are, `RESTORE=1` puts back
-  what was noted, once. For a print that starts later (`PRINT_AFTER` of
-  [coreone/macros](../macros/README.md)): it prints with the tools that were chosen for it,
-  whatever somebody mapped while it waited. `printer.indx_tool_mapping.kept` says whether
-  something is noted.
+- `INDX_TOOL_MAPPING KEEP=1` puts the mapping and the joins away: there are none then.
+  `RESTORE=1` puts them back, once, in the place of what there is, and `DROP=1` forgets them. For a
+  print that starts later (`PRINT_AFTER` of [coreone/macros](../macros/README.md)): it prints with
+  the tools that were chosen for it, whatever somebody mapped while it waited, and a print that
+  starts before it does not. `printer.indx_tool_mapping.kept` says whether something is put away.
 
-`printer.indx_tool_mapping` has `enabled`, `gcode_to_tool` (-1: none), `joins` and `join_count`.
+**The mapping and the joins are of one print.** What is set while nothing prints is for the next
+print, of a file or of a host. When that print is over (done, cancelled, ended by an error, or by
+its host), both are reset, and the console says so. Nobody has to send `M863 R` or `M864 R` after a
+print, and one that comes late does not take the mapping of the next print along: `M863` is refused
+then. A host that hands its print to the SD card (`HOST_PRINT`, `M23`, `M24`) goes on with the same
+print. Something that maps while the end of the last print has not been noticed yet (Klipper looks
+every five seconds) maps for the next one.
+
+`printer.indx_tool_mapping` has `enabled`, `gcode_to_tool` (-1: none), `joins`, `join_count`, `kept`
+and `job`: the number of the print that uses the mapping (`printer.indx_toolchanger.job`), `None`
+while it is for the next one.
 
 ### Where it differs from Prusa's firmware
 
@@ -1929,9 +1949,7 @@ do this time still takes the place of the waste bin. Without a `purge_gcode`, a 
   filament, unless `unload_gcode` does something about it. The firmware unloads it, and restores
   the retraction the print had made; here the extruder position of the print is restored
   (`RESTORE_GCODE_STATE`) and the purge is what primes the new nozzle.
-- The mapping and the joins stay until `M863 R` / `M864 R` or a restart. The firmware sets them
-  from its print dialog and resets them when the print ends; put the resets into the start or end
-  g-code. A join that was made (`A0 B1`, and tool 0 ran out) stays in the table too.
+- A join that was made (`A0 B1`, and tool 0 ran out) stays in the table until the print ends.
 - A spool join while the mapping is switched off drops the table that was stored (`M863 E0`
   keeps one). The firmware has no such case — its mapping is on whenever a print has one — and
   using a table that the print does not use would leave the tool of the print without a tool.
@@ -2086,8 +2104,9 @@ else `PAUSE`, and `PAUSE` after a join that fails. `M600` in the pause still sta
 change. (With `pause_on_runout: False` as well, a runout without a join does nothing and the
 print goes on without filament.)
 
-The joins are made with `M864 J` - by hand, or in the start g-code - and stay until `M864 R` or
-a restart ([Tool mapping and spool join](#tool-mapping-and-spool-join)). The first configuration
+The joins are made with `M864 J` - by hand before or during the print, or in the start g-code - and
+end with the print ([Tool mapping and spool join](#tool-mapping-and-spool-join)): make them again
+for the next one. The first configuration
 above runs on the first printer: on 2026-12-23 the filament of tool 0 was cut at the inlet in
 layer 9, and 37 s after the sensor had reported it tool 2 was printing the next layer, with
 nobody touching the printer. Simulated only (`run_filament_sensor_test.py`): a join that fails,
@@ -2114,8 +2133,10 @@ tube off at the tool and pull the rest out there.
 and the sensors are what they were; `startup_only`: the firmware of the micro-controller can
 not ask the board, the sensors are what they were when Klipper started), `sensors` (for each
 tool `has_filament`, `no_filament`, `not_calibrated`, `uninitialized`, `disconnected` or
-`unknown`), `filament_detected`, `enabled` and `runout_tool`. Each `filament_switch_sensor tool<n>` has
-`filament_detected`, `enabled` and `state`.
+`unknown`), `filament_detected`, `enabled`, `runout_tool` and `runout_job`: the tool whose runout was
+acted on last in the print that runs or is paused, and the number of that print
+(`printer.indx_toolchanger.job`); both `None` when there was none in it, and with no print. Each
+`filament_switch_sensor tool<n>` has `filament_detected`, `enabled` and `state`.
 
 ### Where it differs from Prusa's firmware
 
@@ -2786,7 +2807,7 @@ includes it and the macros.
 |---|---|
 | `M572 S<K> [W<s>]` | Pressure advance (`SET_PRESSURE_ADVANCE ADVANCE= SMOOTH_TIME=`) |
 | `M906 P<0\|1\|2>` | The current of the extruder motor: as configured, raised for a purge, lowered for a flexible filament. Without `P` nothing: currents are the driver's section. `CANCEL_PRINT` (also that of a print that stops with an error) sets it back to as configured |
-| `M84` / `M18` with `X`, `Y`, `Z`, `E` | Only the motors that are named are turned off (X or Y: both motors of the CoreXY). An axis whose motor is off is not homed any more. Without an axis: Klipper's own, all motors |
+| `M84` / `M18` with `X`, `Y`, `Z`, `E` | Only the motors that are named are turned off (X or Y: both motors of the CoreXY). An axis whose motor is off is not homed any more. Without an axis: Klipper's own, all motors. In a print or its pause only `E`, but for the print itself |
 | `M190 R<temperature>` | Set the bed and wait until it is there, also from above (`S`: Klipper's own). Both end when the bed is turned off meanwhile |
 | `M106 P6 S<0–255>`, `M107 P6` | The fan of the docks, if the configuration has it (below). Not the print fan, which Klipper's own `M106` would take it for |
 | `M106 P<n>`, `M107 P<n>` | Another fan that is not the print fan (the chamber, the filtration): nothing |
