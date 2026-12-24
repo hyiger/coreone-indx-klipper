@@ -827,8 +827,12 @@ of a change and of a cold pull carries the number of what it was shown for
 `_COLD_PULL_PICK PULL=<n>`, and so their Abort): a button of an earlier one that another screen
 still shows is refused and changes nothing, so it cannot move, feed or heat the tool of a later
 one. The same command typed without the number answers the current one. The buttons of
-`INDX_RELEASE_NOZZLE` (`RELEASE=<n>`), of a full waste bin (`WARNING=<n>`) and of an autoload offer
-(`OFFER=<n>`) do the same. In the setup, the self-test and the calibration every question has a
+`INDX_RELEASE_NOZZLE` (`RELEASE=<n>`), of a full waste bin (`WARNING=<n>`), of an autoload offer
+(`OFFER=<n>`), of the filament change of a print (`CHANGE=<n>`) and of a delayed print that asks for a
+clear plate (`ID=<n>`) do the same. All of these numbers come from one count that is kept in
+`[save_variables]` (`question_asked`), so none comes twice, also not after a restart of Klipper: a
+screen that reconnects and still shows a question from before it cannot answer the one that waits
+now. In the setup, the self-test and the calibration every question has a
 number of its own, and its buttons carry it (`_CAL_DOCK_MEASURE DOCK=<n> ASK=<n>`): a button that is
 pressed twice, or on a screen that still shows an earlier question, is refused, so a second press of
 **Measure** does not start the motors while you push the head into the next dock. Only one of a
@@ -1932,11 +1936,12 @@ no print), so the guided change also runs in a
 print that a host sends, after a runout or for a color change of the slicer, and `M600` again
 in its pause shows the prompt again. A printer that prints nothing refuses `M600`
 (`CHANGE_FILAMENT` is the change without a print). The buttons of the prompts carry the pause
-and the print of their change (`_PRINT_CHANGE_LOAD PAUSE=<n> JOB=<j>`,
-`_PRINT_CHANGE_PURGE PAUSE=<n> JOB=<j>`, `_PRINT_CHANGE_RESUME PAUSE=<n> JOB=<j>`, where `JOB`
-is the `job` of the tool changer; typed without
-`JOB`, a step takes the print of the change that waits): a button of an earlier change, left on a
-second screen, does nothing in a later one, also in the same pause. A change also belongs to its
+and the print of their change, and its own number
+(`_PRINT_CHANGE_LOAD PAUSE=<n> JOB=<j> CHANGE=<c>`, and so `_PRINT_CHANGE_PURGE` and
+`_PRINT_CHANGE_RESUME`, where `JOB` is the `job` of the tool changer; typed without `JOB` or
+`CHANGE`, a step takes those of the change that waits): a button of an earlier change, left on a
+second screen, does nothing in a later one, also in the same pause, and also after a restart of
+Klipper, which counts pauses and prints from the start again. A change also belongs to its
 print: once the host has ended or canceled that print (Klipper still paused and homed) or started
 another one in the pause, every button of the change is refused before it heats or moves
 anything. The same goes for an SD print that is reset in the pause (`SDCARD_RESET_FILE`), also one

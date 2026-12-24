@@ -1253,6 +1253,79 @@ def test_bare_pause():
     except runner.Refused as e:
         check("CLEAR_PAUSE" not in str(e), "a print's pause: %s" % (e,))
 
+# Klipper was restarted: the macros count from the start again, and only the
+# saved variables are as they were
+def restarted(printer, make=unload_printer):
+    new = make()
+    new.variables.update(printer.variables)
+    return new
+
+# The buttons of each kind of question, on a screen that kept them over a
+# restart of Klipper: of the first question before it, at the first one after
+# it, for the same tool and for another one (#351)
+def test_buttons_after_a_restart():
+    def steps(command, prompts):
+        def ask(printer, tool):
+            now = press(printer, command % (tool,))
+            for i in range(prompts):
+                now = press(printer, now["Continue"])
+            return now
+        return ask
+    def release(printer, tool):
+        printer.status['indx_head']['nozzle_present'] = "present"
+        printer.status['indx_toolchanger']['tool'] = tool
+        return press(printer, "INDX_RELEASE_NOZZLE")
+    kinds = [("LOAD_FILAMENT TOOL=%d", 2), ("LOAD_ALL TOOLS=%d,3", 2),
+             ("CHANGE_FILAMENT TOOL=%d", 2), ("CHANGE_ALL TOOLS=%d,3", 2),
+             ("COLD_PULL TOOL=%d", len(PULL_STEPS) - 1)]
+    asks = [(command % (1,), i, steps(command, i))
+            for command, prompts in kinds for i in range(prompts)]
+    asks.append(("INDX_RELEASE_NOZZLE", 0, release))
+    count = 0
+    for command, prompts, ask in asks:
+        for tool in (2, 1):
+            what = "prompt %d of %s before a restart, with T%d after it" % (
+                prompts + 1, command, tool)
+            before = unload_printer()
+            stale = dict((label, c) for label, c in ask(before, 1).items()
+                         if c.startswith("_"))
+            printer = restarted(before)
+            # (nothing is asked yet)
+            for label, c in stale.items():
+                untouched(printer, c, "%s, %s, nothing asked"
+                          % (label, what), "an earlier")
+            now = ask(printer, tool)
+            check(set(stale) <= set(now), "%s: %s, %s" % (what, stale, now))
+            for label, c in stale.items():
+                check(c != now[label], "the same button, " + what)
+                untouched(printer, c, "%s, %s" % (label, what), "an earlier")
+                count += 1
+            # The current ones do what they say
+            for label in stale:
+                printer = restarted(before)
+                press(printer, ask(printer, tool)[label])
+                check("prompt_end" in " ".join(printer.ran),
+                      "%s now, %s: %s" % (label, what, printer.ran))
+    # An offer to load
+    before = autoload_printer()
+    insert(before)
+    stale = watch(before)
+    printer = restarted(before, autoload_printer)
+    insert(printer)
+    now = watch(printer)
+    check(sorted(now) == ["Not now", "PETG", "PLA"] == sorted(stale)
+          and not set(now.values()) & set(stale.values()),
+          "the offers: %s, %s" % (stale, now))
+    untouched(printer, stale["PLA"], "PLA before a restart", "is over")
+    before = state(printer)
+    press(printer, stale["Not now"])
+    check(not printer.ran and state(printer) == before,
+          "Not now before a restart: %s" % (printer.ran,))
+    press(printer, now["PETG"])
+    check("SET_FILAMENT TYPE=PETG TOOL=1" in printer.ran,
+          "PETG after a restart: %s" % (printer.ran,))
+    check(count >= 40, "%d buttons only" % (count,))
+
 def main():
     for name, func in sorted(globals().items()):
         if name.startswith("test_"):

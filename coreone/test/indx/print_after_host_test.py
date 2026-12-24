@@ -757,6 +757,65 @@ def test_host_says_before_home():
     check(c.print_job.state == "none" and m.events[-1][1] == "end",
           "the motors off after the home: %s" % (m.events,))
 
+# The question for the plate, on a screen that kept it over a restart of
+# Klipper: the counts of the prints begin anew there, and its answer is not
+# one about the plate of the print that waits now (#354)
+def test_answer_before_a_restart():
+    def question(name, variables):
+        m = Machine()
+        m.printer.variables.update(variables)
+        m.run("PRINT_AFTER FILE=%s MINUTES=1" % (name,))
+        m.objects['print_stats'].job_count += 1
+        out = m.fire()
+        check(asked(out), "no question for %s: %s" % (name, out))
+        drop = re.findall(r'\|(PRINT_AFTER CANCEL=1 ID=\d+)\|',
+                          "\n".join(out))
+        check(len(drop) == 1, "the other button: %s" % (out,))
+        return m, m.clear_button(out), drop[0]
+    m, clear, drop = question("first.gcode", {})
+    for name in ("second.gcode", "first.gcode"):
+        m2, clear2, drop2 = question(name, m.printer.variables)
+        check(clear.split()[2] == clear2.split()[2],
+              "the counts of klippy: %s, %s" % (clear, clear2))
+        for button in (clear, drop):
+            before = dict(m2.printer.status[PA])
+            m2.printer.ran = []
+            try:
+                m2.printer.run(button)
+            except harness.Refused as e:
+                check("does not wait any more" in str(e)
+                      and not m2.printer.ran
+                      and before == dict(m2.printer.status[PA]),
+                      "%s at %s: %s, %s" % (button, name, e, m2.printer.ran))
+                continue
+            check(False, "%s was taken for %s: %s"
+                  % (button, name, m2.printer.ran))
+        start = 'SDCARD_PRINT_FILE FILENAME="%s"' % (name,)
+        out = m2.run(clear2)
+        check(out.count(start) == 1, "%s: %s" % (clear2, out))
+        # (once)
+        try:
+            m2.run(clear2)
+        except harness.Refused:
+            pass
+        check(start not in m2.printer.ran, "%s twice" % (clear2,))
+        # The other button drops the print that waits now
+        m2, clear2, drop2 = question(name, m.printer.variables)
+        m2.run(drop2)
+        check(not m2.printer.status[PA].file, "%s: %s"
+              % (drop2, m2.printer.ran))
+    # Before there is a question again: the print that waits stays
+    m2 = Machine()
+    m2.printer.variables.update(m.printer.variables)
+    m2.schedule()
+    for button in (clear, drop):
+        try:
+            m2.run(button)
+        except harness.Refused:
+            continue
+        check(False, "%s was taken before a question" % (button,))
+    check(m2.printer.status[PA].file == FILE, "the print that waits")
+
 def main():
     for name, func in sorted(globals().items()):
         if name.startswith("test_"):

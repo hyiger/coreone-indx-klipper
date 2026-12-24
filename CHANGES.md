@@ -3565,6 +3565,21 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   printer, presses every button of every question, and fails for a command that has no rule; what a
   console may send is in `run_macro_screen_test.py`. — 2026-12-23
 
+- **A button from before a restart of Klipper answers nothing (macros, NO reflash; ⚠ SIMULATED
+  ONLY; issues #351, #354, #363).** The buttons of a load, a change, a cold pull, a delayed print and the
+  filament change of a print carry a number, so that a screen that still shows an earlier question does
+  not answer a later one. Those numbers were counted in Klipper's memory and began at 1 again with
+  each start: the **Continue** of a first load, kept by a browser over a restart, fed and heated the tool
+  of the first load after it, a **Clear, start** began another delayed print over a plate that nobody
+  had looked at, and the buttons of an `M600` finished the change of another print. The number is now
+  taken from one count in `[save_variables]` (`question_asked`), for all questions of these macros, so
+  also for an autoload offer, `INDX_RELEASE_NOZZLE` and the full waste bin. The buttons of `M600` have it
+  beside `PAUSE` and `JOB` (`CHANGE=<n>`). Commands that are typed without a number answer what waits,
+  as before. `filament.cfg`, `cold_pull.cfg`, `autoload.cfg`, `print_delay.cfg` and `screen.cfg` need a
+  `[save_variables]` section for it, which the stock configuration has. `maintenance_buttons_test.py`
+  and `print_change_test.py` (`test_buttons_after_a_restart`), `print_after_host_test.py`
+  (`test_answer_before_a_restart`), `wastebin_macros_test.py`. — 2026-12-23
+
 - **Macros: TPU is loaded and unloaded gently (macros, NO reflash; ⚠ SIMULATED ONLY).** `LOAD_FILAMENT`,
   `UNLOAD_FILAMENT` and the filament change of a print (`M600`) moved a flexible filament as they move
   PLA: pushed in at 15 mm/s, and rammed at up to 35 mm/s before it was pulled out. Between the drive
