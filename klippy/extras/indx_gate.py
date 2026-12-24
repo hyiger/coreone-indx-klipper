@@ -1,6 +1,6 @@
 # Which command may run now: one check for all of them
 #
-# Copyright (C) 2026  hyiger
+# Copyright (C) 2026  coreone-firmware contributors
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 #
