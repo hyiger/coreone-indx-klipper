@@ -526,17 +526,25 @@ class Tests(run_print_test.Tests):
         self.check_clean()
         # The buttons of the web interface: neither a pause nor a resume
         # takes the nozzle out of the bin
-        for script in ("RESUME", "PAUSE"):
-            self.gcode_error(script, "waste bin", 400.)
+        for script, why in (("RESUME", "filament change is not done"),
+                            ("PAUSE", "waste bin")):
+            self.gcode_error(script, why, 400.)
             self.check_head_at(place, script, 0.1)
             check(self.print_state() == "paused"
                   and self.m600()['step'] == "unloaded",
                   "%s: print '%s', %s" % (script, self.print_state(),
                                           self.m600()))
         self.check_clean()
-        # Taken out by hand: no filament over the bed, and M600 brings it
-        # back
+        # Taken out by hand: no filament over the bed, no print that goes on
+        # without its filament (#328), and M600 brings it back
         api.gcode_ok("G12 S91\nG1 X125 Y105 F6000\nM400", 60.)
+        # (the head is off that place by the offsets of the tool)
+        outside = self.settled(machine.position)
+        check(near(outside, (125., 105.), 1.), "out of the bin: the head is"
+              " at %s" % (outside,))
+        self.gcode_error("RESUME", "filament change is not done", 400.)
+        self.check_head_at(outside, "RESUME out of the bin", 0.1)
+        check(self.print_state() == "paused", "RESUME went on with the print")
         self.push_filament(tool)
         self.gcode_error(button(api, "_PRINT_CHANGE_LOAD"),
                          "not in the waste bin")

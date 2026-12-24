@@ -3496,6 +3496,23 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `tool_mapping_test.py`: `test_join_failures`, `test_join_exchanged`;
   `purge_current_cancel_test.py`. — 2026-12-21
 
+- **`RESUME` is refused before it heats when there is nothing to resume, or while an `M600` waits
+  (host-side, NO reflash).** A client's macro in place of `RESUME` (Mainsail's) heats the nozzle,
+  takes it back into the waste bin and feeds filament before it comes to Klipper's own command,
+  which was the first to say that nothing is paused: after `CLEAR_PAUSE` or a cancel, or when
+  `RESUME` came twice (#325). And in the pause of an `M600` whose filament was still in somebody's
+  hands it heated before `_RESUME_AT_BIN` refused it, or, with the nozzle out of the bin, went on
+  with the print without its filament (#328). `pause_resume.py` now looks at both before the macro
+  begins. Without a pause it says "Print is not paused", as before, and that is all. For the change
+  it asks `get_pause_waits()` of `indx_toolchanger.py`: the step, the pause and the print job of
+  `M600`, wherever the nozzle is. The last button of the change resumes the print as it did; if the
+  moves after it are interrupted, `RESUME` says to take the nozzle out with `G12 S91` first, and
+  goes on then. A change whose host ended its print is refused too, with `CLEAR_PAUSE` as the way
+  out. The knob menu and the resume of the web interfaces run the same command. SIMULATED ONLY.
+  `sd_error_cancel_test.py`: `test_resume_without_a_pause`, `test_resume_in_a_filament_change`,
+  `test_resume_after_interrupted_last_moves`, `test_resume_after_the_print_of_a_change`.
+  — 2026-12-23
+
 - **Macros: no filament change for an SD print that is gone, also while its host has not ended it
   (macros, NO reflash; ⚠ SIMULATED ONLY; issue #300).** After a host handed its print to the SD
   card (OctoPrint's Print from SD) and that SD print was reset in the pause of an `M600`, the

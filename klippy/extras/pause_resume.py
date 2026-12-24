@@ -110,21 +110,35 @@ class PauseResume:
             self.gcode.respond_info("action:resumed")
         self.pause_command_sent = False
     def _check_resume(self, gcmd):
+        # (no error: it stops nothing, and a host's script may send one
+        # RESUME more than there are pauses)
+        if not self.is_paused:
+            gcmd.respond_info("Print is not paused, resume aborted")
+            return False
         # Without its print there is nothing to go back to, and somebody
         # may have a hand at the tools: nothing is moved, and the file
         # that is selected now is not started (#296)
-        if self.is_paused and self.is_sd_print_gone():
+        if self.is_sd_print_gone():
             raise gcmd.error("The print of this pause is gone. CANCEL_PRINT"
                              " or CLEAR_PAUSE ends the pause.")
+        return True
     def cmd_RESUME_checked(self, gcmd):
-        self._check_resume(gcmd)
+        if not self._check_resume(gcmd):
+            return
+        # The pause may be that of a filament change which still needs
+        # the operator (#328).  (Asked before the macro only: the macro
+        # itself may take the nozzle back into the waste bin.)
+        changer = self.printer.lookup_object('indx_toolchanger', None)
+        waits = None
+        if changer is not None:
+            waits = changer.get_pause_waits(self.pause_count)
+        if waits is not None:
+            raise gcmd.error("Cannot resume the print: %s." % (waits,))
         self.prev_resume(gcmd)
     cmd_RESUME_help = ("Resumes the print from a pause")
     def cmd_RESUME(self, gcmd):
-        if not self.is_paused:
-            gcmd.respond_info("Print is not paused, resume aborted")
+        if not self._check_resume(gcmd):
             return
-        self._check_resume(gcmd)
         velocity = gcmd.get_float('VELOCITY', self.recover_velocity)
         self.gcode.run_script_from_command(
             "RESTORE_GCODE_STATE NAME=PAUSE_STATE MOVE=1 MOVE_SPEED=%.4f"
