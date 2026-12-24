@@ -19,6 +19,7 @@ on:
     - 'coreone/build-release.sh'
     - 'coreone/pack-bbf.sh'
     - 'coreone/verify-bbf.py'
+    - 'coreone/firmware_image.py'
     - 'coreone/image/privacy-check.py'
     - 'utils/pack_fw.py'
 

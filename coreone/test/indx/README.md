@@ -29,6 +29,8 @@ coreone/test/indx/run_tests.sh --sim --emu --prusa ~/src/Prusa-Firmware-Buddy
 | `delayed_gcode_test.py` | When a `[delayed_gcode]` runs that is set anew: by its own script, and by commands that it has to wait for |
 | `pa_refused_test.py` | A pressure advance pattern that the extruder is not allowed to make: no result in a print, an error for a command |
 | `swd_image_check_test.py` | Which images `coreone/swd-image-check.py` lets `swd-flash.sh` write where, of both boards, with images that are made up |
+| `bbf_tools_test.py` | Which images `pack-bbf.sh`, `verify-bbf.py`, `bbf-to-swd.py` and `swd-image-check.py` take: all of them the same, none that is cut short; a file that is there stays when they refuse. And `bbf-puppies.py` |
+| `tool_files_test.py` | Every place in the programs and scripts of `coreone/` that writes a file writes it whole or not at all (the places are found in the source); `image/build.sh` with a release that there is none of |
 | `printer_config_test.py` | The configuration in `coreone/config`: nothing in the included files that a calibration saves, and (with `--dict`, part of `--emu`) klippy takes it in batch mode with the pins of the xBuddy's firmware: as it is copied, with every optional part, and calibrated |
 | `chamber_filtration_test.py` | Unit test of `klippy/extras/chamber_filtration.py` with a clock of its own: which filaments are filtered and for how long, `M147` and `M148`, the fan that it shares with `chamber_cooling.py`, the hours of the filter |
 | `heater_selftest_test.py` | Unit test of the logic of `klippy/extras/indx_heater_selftest.py` against calculated heaters and a clock of its own |

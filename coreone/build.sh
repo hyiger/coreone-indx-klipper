@@ -124,7 +124,8 @@ if [ "$_HF" != "0" ]; then
 fi
 
 mkdir -p "$HERE/out"
-cp out/klipper.bin "$HERE/out/$ART"
+cp out/klipper.bin "$HERE/out/$ART.new"
+mv "$HERE/out/$ART.new" "$HERE/out/$ART"
 # For swd-flash.sh (swd-image-check.py): where this image was linked, from the
 # ELF above, and which image that is said of
 printf 'vectors=0x%s sha256=%s\n' "$BASE" "$(sha256sum "$HERE/out/$ART" | cut -d' ' -f1)" \

@@ -50,6 +50,19 @@ usage() { sed -n '2,/^set -euo/{/^set -euo/d;s/^# \{0,1\}//;p;}' "${BASH_SOURCE[
 
 api() { curl -fsS -m 10 "$@"; }
 
+# put_file <new> <file>: the file becomes a copy of the new one, whole or not
+# at all, as a full SD card would leave half of it.  It keeps its owner and
+# its mode, and a link to it stays one
+put_file() {
+  local FILE
+  FILE="$(readlink -f "$2" || echo "$2")"
+  if ! { { [ ! -e "$FILE" ] || cp -p "$FILE" "$FILE.new"; } \
+         && cat "$1" > "$FILE.new" && mv "$FILE.new" "$FILE"; }; then
+    rm -f "$FILE.new"
+    stop "$2 could not be written: it is as it was"
+  fi
+}
+
 # (this file as it is now: the checkout can replace it before the hand-over
 # below compares it with the installer of the version that is installed)
 SELF_TEXT="$(cat "${BASH_SOURCE[0]}")"
@@ -342,7 +355,7 @@ fi
 SENSOR="$DATA/indx/fw-tool_offset_sensor.bin"
 if [ -n "$BBF" ]; then
   mkdir -p "$DATA/indx"
-  cp "$TMP/puppies/fw-tool_offset_sensor.bin" "$SENSOR"
+  put_file "$TMP/puppies/fw-tool_offset_sensor.bin" "$SENSOR"
 fi
 # (a new printer.cfg gets the sensor that an earlier run has set up)
 if [ -n "$BBF" ] || { [ "$FRESH" = 1 ] && [ -s "$SENSOR" ]; }; then
@@ -380,7 +393,7 @@ else:
 sys.stdout.write(data)
 PYEOF
   if ! cmp -s "$TMP/moonraker.conf" "$MOON_CFG"; then
-    cat "$TMP/moonraker.conf" > "$MOON_CFG"
+    put_file "$TMP/moonraker.conf" "$MOON_CFG"
     MOON_RESTART=1
   fi
 fi
@@ -392,7 +405,7 @@ ASVC="$DATA/moonraker.asvc"
 # the file is not there: an image has none yet, and gets that list here)
 ASVC_DEFAULTS="$HOME/moonraker/moonraker/assets/default_allowed_services"
 if [ "$DOCKSIDE" = 1 ] && [ ! -f "$ASVC" ] && [ -f "$ASVC_DEFAULTS" ]; then
-  cp "$ASVC_DEFAULTS" "$ASVC"
+  put_file "$ASVC_DEFAULTS" "$ASVC"
 fi
 if [ "$DOCKSIDE" = 1 ] && [ -f "$ASVC" ] && ! grep -qx dockside "$ASVC"; then
   [ -z "$(tail -c 1 "$ASVC")" ] || echo >> "$ASVC"

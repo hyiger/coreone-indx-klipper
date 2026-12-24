@@ -107,14 +107,20 @@ with open(out, "w") as f:
 PYEOF
 }
 
-# The file as it was is put back if the web server does not take the new one
+# The file is replaced whole or not at all (by a copy of it, with its owner
+# and mode), and the file as it was is put back if the web server does not
+# take the new one
 install_site() {
-  cp -p "$SITE" "$SITE.before-dockside"
-  cat "$SITE.dockside" > "$SITE"
+  local FILE
+  FILE="$(readlink -f "$SITE")"
+  if ! { cp -p "$FILE" "$SITE.before-dockside" && cp -p "$FILE" "$SITE.new" \
+         && cat "$SITE.dockside" > "$SITE.new" && mv "$SITE.new" "$FILE"; }; then
+    rm -f "$SITE.new" "$SITE.dockside" "$SITE.before-dockside"
+    stop "$SITE could not be written: it is as it was"
+  fi
   rm -f "$SITE.dockside"
   if ! nginx -t -q; then
-    cat "$SITE.before-dockside" > "$SITE"
-    rm -f "$SITE.before-dockside"
+    mv "$SITE.before-dockside" "$FILE"
     stop "the web server does not take the change: $SITE is as it was"
   fi
   rm -f "$SITE.before-dockside"

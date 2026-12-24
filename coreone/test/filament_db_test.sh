@@ -150,4 +150,35 @@ done
 ! grep -E "^PublishPort=" "$TMP/service.container" | grep -qv "^PublishPort=127.0.0.1:" \
   || fail "the service answers on more than this machine"
 ok "the service: the pinned version by digest, no capabilities, on this machine only, starts only when switched on"
+
+# What remove leaves of Moonraker's list of services (that function alone,
+# with stand-ins for the user and systemctl): the other ones, and all of
+# it with a full disk (a stand-in for grep: a part of the list, an error)
+{
+  grep -E '^(say|stop)\(\)' "$SCRIPT"
+  sed -n '/^remove_service() {$/,/^}$/p' "$SCRIPT"
+} > "$TMP/remove.sh"
+grep -q "^remove_service" "$TMP/remove.sh" || fail "no remove_service in the script"
+mkdir -p "$TMP/account/printer_data" "$TMP/bin" "$TMP/full"
+ASVC="$TMP/account/printer_data/moonraker.asvc"
+printf '#!/bin/sh\necho "someone:x:1000:1000::%s:/bin/sh"\n' "$TMP/account" > "$TMP/bin/getent"
+printf '#!/bin/sh\nexit 0\n' > "$TMP/bin/systemctl"
+printf '#!/bin/sh\necho klip\nexit 2\n' > "$TMP/full/grep"
+chmod +x "$TMP/bin/"* "$TMP/full/grep"
+remove() {
+  # shellcheck disable=SC1091,SC2034
+  (set -e; PATH="$1:$TMP/bin:$PATH" UNIT=filament-db BRIDGE=b QUADLET="$TMP/q" BRIDGE_UNIT="$TMP/b"
+   ETC="$TMP/none" CONNECTION="$TMP/none/c" SWITCH="$TMP/none/on"
+   . "$TMP/remove.sh"; remove_service someone) > "$TMP/out.txt" 2>&1
+}
+printf 'klipper_mcu\nfilament-db\nwebcamd\n' > "$ASVC"
+cp "$ASVC" "$TMP/list"
+! remove "$TMP/full" || fail "remove: a full disk went unnoticed"
+cmp -s "$ASVC" "$TMP/list" || fail "remove: half of the list is left: $(cat "$ASVC")"
+remove "$TMP/bin" || { cat "$TMP/out.txt"; fail "remove"; }
+[ "$(tr '\n' ' ' < "$ASVC")" = "klipper_mcu webcamd " ] || fail "remove: the list is $(cat "$ASVC")"
+echo filament-db > "$ASVC"
+remove "$TMP/bin" && [ -f "$ASVC" ] && [ ! -s "$ASVC" ] || fail "remove: a list of this service alone"
+[ "$(ls "$TMP/account/printer_data")" = moonraker.asvc ] || fail "remove: files left behind"
+ok "remove takes the service off the list of Moonraker, and leaves that whole"
 echo "PASSED"

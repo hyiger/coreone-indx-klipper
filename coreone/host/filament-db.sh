@@ -123,7 +123,8 @@ install_service() {
   if [ ! -f "$ASVC" ]; then
     [ -f "$DEFAULTS" ] && [ -d "$(dirname "$ASVC")" ] \
       || stop "neither $ASVC nor $DEFAULTS is there: this is for Moonraker as MainsailOS installs it"
-    install -m 644 -o "$(id -u "$NAME")" -g "$(id -g "$NAME")" "$DEFAULTS" "$ASVC"
+    install -m 644 -o "$(id -u "$NAME")" -g "$(id -g "$NAME")" "$DEFAULTS" "$ASVC.new"
+    mv "$ASVC.new" "$ASVC"
   fi
   if ! command -v podman > /dev/null || ! command -v nft > /dev/null; then
     say "Podman"
@@ -170,9 +171,14 @@ remove_service() {
     "$ETC/bridge.key.new"
   rmdir "$ETC" 2> /dev/null || true
   if [ -f "$ASVC" ]; then
-    grep -vx "$UNIT" "$ASVC" > "$ASVC.new" || true
-    cat "$ASVC.new" > "$ASVC"
-    rm -f "$ASVC.new"
+    # (whole or not at all: a full SD card would leave half of the list.
+    # grep ends with 1 when nothing is left of it)
+    if ! { cp -p "$ASVC" "$ASVC.new" \
+           && { grep -vx "$UNIT" "$ASVC" > "$ASVC.new" || [ $? = 1 ]; } \
+           && mv "$ASVC.new" "$ASVC"; }; then
+      rm -f "$ASVC.new"
+      stop "$ASVC could not be written: it is as it was"
+    fi
   fi
   systemctl daemon-reload
   say "Filament DB and its bridge are not on this Raspberry Pi any more (Podman stays, and the container until 'sudo podman image prune -a')"

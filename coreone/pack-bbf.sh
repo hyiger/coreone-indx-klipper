@@ -20,6 +20,10 @@ case "$(basename "$BIN")" in
   klipper-indx.bin) PRINTER_VERSION="${PRINTER_VERSION:-10}" ;;
   *)                PRINTER_VERSION="${PRINTER_VERSION:-1}" ;;
 esac
+# A whole image for that place in the flash?  (An image that was cut short
+# gets a BBF that looks right otherwise: its SHA is of what is there.)
+python3 "$HERE/firmware_image.py" "$BIN"
+
 PY="$BUDDY/.venv/bin/python"
 [ -x "$PY" ] || PY=python3
 
@@ -30,17 +34,23 @@ if ! "$PY" -c 'import ecdsa' 2>/dev/null; then
   exit 1
 fi
 
-"$PY" "$BUDDY/utils/pack_fw.py" "$BIN" \
+# Packed next to the image, and put in its place once it is verified: a BBF
+# that is there stays as it was when anything goes wrong.  (pack_fw.py writes
+# <image>.bbf next to its input.)
+BBF="${BIN%.bin}.bbf"
+WORK="$(mktemp -d "$(dirname "$BIN")/.pack-bbf.XXXXXX")"
+trap 'rm -rf "$WORK"' EXIT
+cp "$BIN" "$WORK/image.bin"
+echo "Packing $BIN"
+"$PY" "$BUDDY/utils/pack_fw.py" "$WORK/image.bin" \
     --version "$VERSION" \
     --printer-type 7 --printer-version "$PRINTER_VERSION" --printer-subversion 0 \
     --no-sign
-
-# pack_fw.py writes <bin-basename>.bbf next to the input
-BBF="${BIN%.bin}.bbf"
-echo "BBF: $BBF"
 
 # Self-verify the packed BBF against the bootloader contract (vector base @0x08020200,
 # SHA over header+firmware, printer type 7, the printer version asked for). Fails loud rather than letting a silently
 # bad BBF (wrong variant built, stale SHA) reach a flash attempt.
 echo "=== verifying BBF ==="
-python3 "$HERE/verify-bbf.py" "$BBF" "$PRINTER_VERSION"
+python3 "$HERE/verify-bbf.py" "$WORK/image.bbf" "$PRINTER_VERSION"
+mv "$WORK/image.bbf" "$BBF"
+echo "BBF: $BBF"

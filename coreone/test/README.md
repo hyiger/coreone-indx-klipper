@@ -32,8 +32,8 @@ so treat them as **scratch tools, not the source of truth**.
 | `check_install_test.sh` | `../host/check-install.sh` (`install.sh --check`): what it says, and its exit code, for a printer that is right and for each thing that can be wrong. | stand-ins for Moonraker, the web server and `/sys` |
 | `install_version_test.sh` | Which release `../install.sh` takes when none is named. | release lists from a file |
 | `install_update_test.sh` | An update with `../install.sh`: an older installer hands over to the new one, which updates Dockside. | stand-ins for Moonraker, sudo and systemctl |
-| `install_dockside_test.sh` | Dockside in an update: `../host/dockside-web.sh` and the installer's Dockside step. | a Dockside repository of its own |
-| `filament_db_test.sh` | `../host/filament-db.sh`: connect, on, off, forget and state. | no root, no Podman, no network |
+| `install_dockside_test.sh` | Dockside in an update: `../host/dockside-web.sh`, also with a full disk, and the installer's Dockside step. | a Dockside repository of its own |
+| `filament_db_test.sh` | `../host/filament-db.sh`: connect, on, off, forget and state, and what `remove` leaves of Moonraker's list of services. | no root, no Podman, no network |
 | `filament_db_bridge_test.py` | `../host/filament_db_bridge.py`: the inventory it makes, and the bridge as a Moonraker agent. | Python only |
 | `swd_flash_test.sh` | What `../swd-flash.sh` refuses before it touches a probe. | a stand-in for openocd; Linux |
 | `ci_suites_test.py` | Every suite of `indx/run_tests.sh` runs in exactly one CI job. | |
