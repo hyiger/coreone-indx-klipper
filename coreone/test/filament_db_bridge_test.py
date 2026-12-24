@@ -388,6 +388,77 @@ async def until(cond, what, timeout=5):
     raise AssertionError("not in time: " + what)
 
 
+# (#360) A request of the bridge to Moonraker is forgotten when it is over,
+# however it ended: a connection that stays open and loses answers does not
+# make the list of them grow.
+class CallTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.mr, self.sent = fb.Moonraker("unused", None), []
+        self.send_error = None
+        async def send(obj):
+            self.sent.append(obj)
+            if self.send_error is not None:
+                raise self.send_error
+        self.mr._send = send
+        self.reader = asyncio.StreamReader()
+        self.task = asyncio.ensure_future(self.mr._read(self.reader))
+        # (one that waits all the time, for its own answer)
+        self.other = asyncio.ensure_future(self.mr.call("other"))
+        await until(lambda: self.sent, "the other request")
+        self.other_id = self.sent.pop()["id"]
+
+    async def asyncTearDown(self):
+        self.answer(self.other_id, "for the other")
+        self.assertEqual(await asyncio.wait_for(self.other, 5),
+                         "for the other")
+        self.assertEqual(self.mr.pending, {})
+        self.reader.feed_eof()
+        await asyncio.wait_for(self.task, 5)
+
+    def answer(self, rid, result):
+        self.reader.feed_data(json.dumps(
+            {"jsonrpc": "2.0", "id": rid, "result": result}).encode() + b"\x03")
+
+    async def test_no_answer(self):
+        for i in range(25):
+            with self.assertRaises(asyncio.TimeoutError):
+                await self.mr.call("get", timeout=0.001)
+        self.assertEqual(list(self.mr.pending), [self.other_id])
+        # The answers come after all: nobody waits for them, and the next
+        # request gets its own
+        for msg in self.sent:
+            self.answer(msg["id"], "late")
+        call = asyncio.ensure_future(self.mr.call("get"))
+        await until(lambda: len(self.sent) == 26, "the next request")
+        self.answer(self.sent[-1]["id"], "in time")
+        self.assertEqual(await asyncio.wait_for(call, 5), "in time")
+        self.assertEqual(list(self.mr.pending), [self.other_id])
+
+    async def test_its_caller_is_cancelled(self):
+        call = asyncio.ensure_future(self.mr.call("get"))
+        await until(lambda: self.sent, "the request")
+        call.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await call
+        self.assertEqual(list(self.mr.pending), [self.other_id])
+
+    async def test_not_sent(self):
+        self.send_error = ConnectionError("not connected")
+        with self.assertRaises(ConnectionError):
+            await self.mr.call("get")
+        self.assertEqual(list(self.mr.pending), [self.other_id])
+
+    async def test_an_error_for_an_answer(self):
+        call = asyncio.ensure_future(self.mr.call("get"))
+        await until(lambda: self.sent, "the request")
+        self.reader.feed_data(json.dumps(
+            {"jsonrpc": "2.0", "id": self.sent[0]["id"],
+             "error": {"code": 400, "message": "no"}}).encode() + b"\x03")
+        with self.assertRaises(fb.MoonrakerError):
+            await asyncio.wait_for(call, 5)
+        self.assertEqual(list(self.mr.pending), [self.other_id])
+
+
 class BridgeTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         fb.SWITCH_CHECK, fb.RETRY, fb.POLL = 0.05, (0.05, 0.2), 0.3
@@ -636,7 +707,7 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         await until(lambda: self.bridge.state == "answering", "answering")
         st = await self.ask("record", {"on": True})
         self.assertEqual(st["record"], {"on": True, "pending": 0, "printing": False,
-                                        "last": None})
+                                        "last": None, "saved": True})
 
     async def test_record_a_print(self):
         await self.record_on()
@@ -1712,6 +1783,184 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         st = await self.ask("status")
         self.assertEqual((st["record"]["on"], st["record"]["printing"]), (True, True))
         self.assertEqual(self.bridge.rec["done"], ["000001"])
+    # (#356) The record switched while Moonraker does not keep it: it counts
+    # here at once, the answer and the status say that it is not kept, and it
+    # is saved again until it is, which outlasts a restart of the bridge.
+    RECORD = ("filament_db", "record")
+
+    async def restart(self):
+        """The service of the bridge started again."""
+        self.stop.set()
+        await asyncio.wait_for(self.task, 5)
+        self.mr.connected.clear()
+        self.bridge = fb.Bridge(self.mr.path, self.fdb.url, self.switch)
+        self.bridge.service_started = lambda: self.mr.started_at
+        self.stop = asyncio.Event()
+        self.task = asyncio.ensure_future(self.bridge.run(self.stop))
+        await until(lambda: self.bridge.record_loaded, "the record read")
+
+    def short_saves(self, seconds):
+        """Moonraker gets this long to answer a save."""
+        call = self.bridge.mr.call
+        async def short(method, params=None, timeout=30):
+            if method == "server.database.post_item":
+                timeout = seconds
+            return await call(method, params, timeout)
+        self.bridge.mr.call = short
+
+    async def start_a_print(self, job_id):
+        job = {"job_id": job_id, "filename": "parts/bracket.gcode",
+               "start_time": 1766145600.0, "status": "in_progress"}
+        self.klipper("k1", [0., 0., 0.], ["s1", None, None])
+        await self.mr.notify("notify_history_changed",
+                             {"action": "added", "job": job})
+        await until(lambda: ((self.mr.db.get(self.RECORD) or {}).get("started")
+                             or {}).get("job") == job_id, "its start kept")
+        return job
+
+    async def end_the_print(self, job):
+        self.mr.klipper = json.loads(json.dumps(self.mr.klipper))
+        self.mr.klipper["indx_toolchanger"]["extruded"] = [1000., 0., 0.]
+        await self.mr.notify("notify_history_changed", {
+            "action": "finished", "job": dict(job, status="completed")})
+
+    def saved_told(self, n, on):
+        """An event after the first n says that the record is kept."""
+        return any(e == "state" and d["record"]["saved"]
+                   and d["record"]["on"] is on for e, d in self.mr.events[n:])
+
+    async def off_is_kept(self, job, n):
+        """It is kept now: also after a restart, and that print is not sent."""
+        await until(lambda: self.saved_told(n, False), "told that it is kept")
+        kept = self.mr.db[self.RECORD]
+        self.assertEqual((kept["on"], kept["started"]), (False, None))
+        rec = (await self.ask("status"))["record"]
+        self.assertEqual((rec["on"], rec["saved"]), (False, True))
+        printer = self.bridge.rec["printer"]
+        await self.restart()
+        await until(lambda: self.bridge.state == "answering", "answering")
+        rec = (await self.ask("status"))["record"]
+        self.assertEqual((rec["on"], rec["printing"], rec["saved"]),
+                         (False, False, True))
+        self.assertEqual(self.bridge.rec["printer"], printer)
+        await self.end_the_print(job)
+        await self.ask("record", {"on": True})
+        await asyncio.sleep(0.6)
+        self.assertEqual((self.fdb.posted, self.bridge.rec["pending"]),
+                         ([], []))
+
+    async def test_off_that_moonraker_refuses(self):
+        await self.record_on()
+        job = await self.start_a_print("000061")
+        self.mr.refuse_keys, n = {self.RECORD}, len(self.mr.events)
+        with self.assertLogs(level="WARNING") as log:
+            st = await self.ask("record", {"on": False})
+            # (tried again all the time, and said once)
+            await asyncio.sleep(0.4)
+        self.assertEqual((st["record"]["on"], st["record"]["printing"],
+                          st["record"]["saved"]), (False, False, False))
+        self.assertIn(("state", st), self.mr.events[n:])
+        self.assertEqual(len([r for r in log.records
+                              if "is not kept" in r.getMessage()]), 1)
+        self.assertTrue(self.mr.db[self.RECORD]["on"], "not kept yet")
+        self.assertFalse(self.saved_told(n, False))
+        rec = (await self.ask("status"))["record"]
+        self.assertEqual((rec["on"], rec["saved"]), (False, False))
+        self.mr.refuse_keys = set()
+        await self.off_is_kept(job, n)
+
+    async def off_without_an_answer(self, job_id, written):
+        await self.record_on()
+        await self.start_a_print(job_id)
+        self.short_saves(0.1)
+        self.mr.slow_keys = {self.RECORD: 0.5}
+        self.mr.refuse_keys = set() if written else {self.RECORD}
+        n = len(self.mr.events)
+        st = await self.ask("record", {"on": False})
+        self.assertEqual((st["record"]["on"], st["record"]["saved"]),
+                         (False, False))
+        self.assertIs(self.mr.db[self.RECORD]["on"], not written)
+        await asyncio.sleep(0.3)
+        self.assertFalse(self.saved_told(n, False))
+        self.mr.slow_keys, self.mr.refuse_keys = {}, set()
+        await until(lambda: self.saved_told(n, False), "kept")
+        self.assertEqual(self.mr.db[self.RECORD],
+                         json.loads(json.dumps(self.bridge.rec)))
+        await self.restart()
+        rec = self.bridge.rec
+        self.assertEqual((rec["on"], rec["started"]), (False, None))
+
+    async def test_off_that_times_out(self):
+        await self.off_without_an_answer("000062", False)
+
+    async def test_off_that_times_out_and_was_written(self):
+        # (only its answer is late: what is written again is the same)
+        await self.off_without_an_answer("000063", True)
+
+    async def test_on_that_moonraker_refuses(self):
+        await self.record_on()
+        await self.ask("record", {"on": False})
+        self.mr.refuse_keys = {self.RECORD}
+        n = len(self.mr.events)
+        st = await self.ask("record", {"on": True})
+        self.assertEqual((st["record"]["on"], st["record"]["saved"]),
+                         (True, False))
+        await asyncio.sleep(0.2)
+        self.assertFalse(self.mr.db[self.RECORD]["on"], "not kept yet")
+        self.mr.refuse_keys = set()
+        await until(lambda: self.saved_told(n, True), "told that it is kept")
+        self.assertTrue(self.mr.db[self.RECORD]["on"])
+        await self.restart()
+        rec = (await self.ask("status"))["record"]
+        self.assertEqual((rec["on"], rec["saved"]), (True, True))
+        # The record is on: a print is counted and recorded
+        await until(lambda: self.bridge.state == "answering", "answering")
+        self.klipper("k1", [0., 0., 0.], ["s1", None, None])
+        await self.a_print("000064", [1000., 0., 0.])
+        await until(lambda: self.fdb.posted, "recorded")
+
+    async def test_off_while_moonraker_goes_away(self):
+        # The connection goes with the save under way: after the next connect
+        # the old record in Moonraker is not taken over the one here
+        await self.record_on()
+        job = await self.start_a_print("000065")
+        keep, dropped = self.bridge._keep_record, []
+        async def keep_record():
+            if not dropped:
+                dropped.append(dict(self.mr.db[self.RECORD]))
+                self.mr.refuse_keys = {self.RECORD}
+                self.mr.slow_keys = {self.RECORD: 0.5}
+                asyncio.get_running_loop().call_later(0.1, self.mr.drop)
+            return await keep()
+        self.bridge._keep_record = keep_record
+        n = len(self.mr.events)
+        st = (await self.bridge.handle("record", {"on": False}))["record"]
+        self.assertEqual((st["on"], st["printing"], st["saved"]),
+                         (False, False, False))
+        self.assertTrue(dropped[0]["on"] and self.mr.db[self.RECORD]["on"])
+        await asyncio.wait_for(self.mr.connected.wait(), 5)
+        rec = (await self.ask("status"))["record"]
+        self.assertEqual((rec["on"], rec["printing"], rec["saved"]),
+                         (False, False, False))
+        self.mr.slow_keys, self.mr.refuse_keys = {}, set()
+        await self.off_is_kept(job, n)
+
+    async def test_a_later_save_makes_a_failed_one_good(self):
+        # Switched twice, the first one refused: the second is kept, and its
+        # answer says so
+        await self.record_on()
+        fb.SWITCH_CHECK = 60    # (not the loop)
+        await asyncio.sleep(0.2)
+        self.mr.refuse_keys = {self.RECORD}
+        st = await self.ask("record", {"on": False})
+        self.assertFalse(st["record"]["saved"])
+        self.mr.refuse_keys = set()
+        st = await self.ask("record", {"on": True})
+        self.assertEqual((st["record"]["on"], st["record"]["saved"]),
+                         (True, True))
+        self.assertTrue(self.mr.db[self.RECORD]["on"])
+        self.mr.drop()          # (which ends the wait of the loop)
+
     async def test_switch_faults(self):
         conn = os.path.join(self.dir, "connection.env")
         await self.ask("connect", {"connection_string": "mongodb://example/db"})

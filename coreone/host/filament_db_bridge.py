@@ -18,7 +18,11 @@
 #               given out again (status says only whether there is one)
 #   forget      switch it off and delete the connection string
 #   record      {"on": true|false}: record the filament that each print used
-#               in Filament DB, or not (off at first)
+#               in Filament DB, or not (off at first).  It counts at once;
+#               "saved": false in the record part of a status says that
+#               Moonraker did not keep it yet, and a restart of this bridge
+#               would bring back the one before: it is saved again until
+#               Moonraker takes it, which the event "state" then tells
 #
 # and tells them of a change with an agent event ("state", "inventory",
 # "recorded").  Filament DB is read with GET, and only while its owner has it
@@ -351,8 +355,13 @@ class Moonraker:
         msg = {"jsonrpc": "2.0", "method": method, "id": rid}
         if params is not None:
             msg["params"] = params
-        await self._send(msg)
-        return await asyncio.wait_for(fut, timeout)
+        try:
+            await self._send(msg)
+            return await asyncio.wait_for(fut, timeout)
+        finally:
+            # (whatever became of it: an answer that comes later is for
+            # nobody.  The reader took it out already if one came)
+            self.pending.pop(rid, None)
 
     def close(self):
         if self.writer is not None:
@@ -446,6 +455,11 @@ class Bridge:
         # (counts the turns of the record switch: a print start that came
         # before one, and was not read yet, is not used, #281, #330)
         self.record_turn = 0
+        # (the saves of the record, counted: how many were sent, the newest
+        # one that Moonraker took, and whether one failed that the loop has
+        # to make good, #356)
+        self.record_saves = self.record_saved = 0
+        self.record_failed = False
         self.recording = asyncio.Lock()
         # (the notifications of prints, one at a time and in the order they
         # came: a short print does not end before its start was read)
@@ -476,7 +490,10 @@ class Bridge:
             "record": {"on": bool(self.rec["on"]),
                        "pending": len(self.rec["pending"]),
                        "printing": self.rec["started"] is not None,
-                       "last": self.rec["last"]},
+                       "last": self.rec["last"],
+                       # (false: it is as said here, but a restart of this
+                       # bridge would bring back the one before)
+                       "saved": not self._record_unsaved()},
             # (then a connection string sent through Moonraker would be in
             # its log: a client does not send one, filament-db.sh connect does
             # it over SSH)
@@ -1142,13 +1159,38 @@ class Bridge:
         """Returns whether Moonraker kept it."""
         if not self.record_loaded:
             return False
+        # (what is sent is the record as it is now: the call waits for
+        # nothing before that)
+        self.record_saves += 1
+        save = self.record_saves
         try:
             await self.mr.call("server.database.post_item", {
                 "namespace": NAMESPACE, "key": RECORD_KEY, "value": self.rec})
-            return True
         except (MoonrakerError, ConnectionError, asyncio.TimeoutError) as e:
-            logging.warning("the record of used filament is not kept: %s", e)
+            if not self.record_failed:
+                logging.warning("the record of used filament is not kept, and "
+                                "is saved again until it is: %s",
+                                str(e) or type(e).__name__)
+            self.record_failed = True
             return False
+        self.record_saved = max(self.record_saved, save)
+        return True
+
+    def _record_unsaved(self):
+        """Whether a save of the record failed, and Moonraker took none of
+        the record as it is now since."""
+        return self.record_failed and self.record_saved < self.record_saves
+
+    async def _save_again(self):
+        """After a save of the record that failed: the record as it is now,
+        whatever became of that one (no answer in time does not say that it
+        was not written), and the clients hear when it is kept."""
+        if self._record_unsaved():
+            await self._keep_record()
+        if self.record_saved == self.record_saves:
+            self.record_failed = False
+            logging.info("the record of used filament is kept again")
+            await self._event("state", self.status())
 
     async def _load_record(self):
         # (a connection lost meanwhile raises: it is read again after the
@@ -1242,6 +1284,7 @@ class Bridge:
             "url": "https://github.com/hyiger/coreone-indx-klipper"})
         if not self.cache_loaded:
             await self._load()
+        # (once in a run: what is here is newer than what is kept, #356)
         if not self.record_loaded:
             await self._load_record()
         logging.info("connected to Moonraker")
@@ -1259,6 +1302,8 @@ class Bridge:
                     self.mr.close()
                     wait = min(max(wait * 2, 2), 30)
                     continue
+            if self.record_failed:
+                await self._save_again()
             if self._conn_stamp() != self.conn_stamp:
                 async with self.switching:
                     if self._conn_stamp() != self.conn_stamp:
