@@ -207,7 +207,9 @@ def test_commands(state_file):
           and not [n for n in asks if "CAL" not in n], "asks: %s" % (asks,))
     count = 0
     for name, (rule, may_wait) in rules.items():
-        if rule in (indx_gate.FREE, indx_gate.CLEAR):
+        if rule not in (indx_gate.IDLE, indx_gate.ANSWER, indx_gate.HEAD,
+                        indx_gate.PRINT):
+            # (these do not move the head)
             continue
         reason = gate.refusal(name, None)
         check((reason is None) == (name in asks), "%s: %s" % (name, reason))
