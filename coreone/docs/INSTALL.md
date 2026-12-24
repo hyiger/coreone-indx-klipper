@@ -192,18 +192,24 @@ your account can read it. The first start downloads Filament DB, about 70 MB.
 `~/klipper/coreone/host/filament-db.sh state` says when it answers. `off` switches it off and keeps
 the connection string, `forget` also deletes it, and `connect` takes another one.
 
-**The filament your prints use** can be taken off your spools in Filament DB, if you switch it
-on (it is off at first). At the end of each print, finished or cancelled, the printer records
-it there: the grams each tool fed, on the spool that tool has. The grams come from what Klipper
+**The filament your prints use** can be taken off your spools in Filament DB, if you switch it on
+(it is off at first). At the end of each print, finished or cancelled, the printer records it
+there: the grams each tool fed, on the spool that tool has. The grams come from what Klipper
 counted that each tool fed, purges included, and the density of the filament in Filament DB. A
 tool counts only when you picked its spool from Filament DB; one whose spool you changed during
-the print is left out. Nothing is ever added to Filament DB but these records: no spools and no
+the print is left out. A print is recorded only if the record of prints was already on when it
+started; if you switch it off during a print, that print is not recorded, even if you switch it
+on again before the end. Nothing is ever added to Filament DB but these records: no spools and no
 filaments. You can delete a record in Filament DB, which puts its grams back. Weigh a spool now
 and then to correct it. If Filament DB does not answer at the end of a print, or answers "not
 now", the record waits and goes when it answers, on the spools it has then. While the record of
-prints is switched off, nothing that waits is sent; switched on again within a week, it goes. A record goes only to the Filament DB that was connected
-when its print started: connected to another one, it waits, and goes when you connect the first one again within the
-week. A print that starts while there is no connection string is not recorded.
+prints is switched off, nothing that waits is sent; switched on again within a week, it goes. If
+a record was sent and the answer of Filament DB was lost, the printer looks in the print history
+of Filament DB before it sends it again, even if you retired the spool in the meantime. If that
+does not settle it, the record is not sent again, and the printer tells you to look at the
+weights of the spools. A record goes only to the Filament DB that was connected when its print
+started: connected to another one, it waits, and goes when you connect the first one again within
+the week. A print that starts while there is no connection string is not recorded.
 
 Who may switch it: whatever Moonraker lets control the printer, which by default is every
 device in your home network, may also switch Filament DB on and off, give it a connection string
