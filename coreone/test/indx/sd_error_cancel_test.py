@@ -2249,12 +2249,18 @@ def test_m24_refused_is_cold(m):
         return begin
     end = lambda m, tc, p: host_print(m, tc, "end")
     done = lambda m, tc, p: p.status["gcode_macro M600"].update(step="")
+    class Aborting:
+        aborting, cleaning = True, False
+    def stop(m, tc, p):
+        m.printer.objects['soft_cancel'] = Aborting()
+    stopped = lambda m, tc, p: m.printer.objects.pop('soft_cancel')
     for what, begin, over, said in (
             ("a host prints", host("start"), end, "running"),
             ("a host's print is paused", host("start", "pause"), end,
              "paused"),
             ("a filament change is not done", change, done,
-             "filament change")):
+             "filament change"),
+            ("a print is being stopped", stop, stopped, "being stopped")):
         m, tc, p, dispatch = resume_machine(sd_dir)
         tc.job = tc.print_job
         start_m25(m)

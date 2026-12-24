@@ -319,6 +319,7 @@ class VirtualSD:
         self.print_stats.set_current_file(filename)
     def _check_M24(self, gcmd):
         # What M24 is refused for, before anything of it is done
+        self._check_stop_done()
         pause_resume = self.printer.lookup_object('pause_resume', None)
         if (pause_resume is not None and pause_resume.is_sd_paused()
             and not pause_resume.is_sd_print_gone()):
