@@ -325,6 +325,15 @@ class VirtualSD:
         self.next_file_position = pos
     def is_cmd_from_sd(self):
         return self.cmd_from_sd
+    # The end of the file before the size that it had when it was selected:
+    # it was cut short since, and is no print that is done.  (The place in
+    # the bytes of the file: how its text is encoded, a line that is not run
+    # yet and a skip do not matter, nor does a file that grew.)
+    def _check_whole_file(self):
+        end = self.current_file.buffer.tell()
+        if end < self.file_size:
+            raise EOFError("the file ended at byte %d of the %d that it had"
+                           " when it was selected" % (end, self.file_size))
     # What a print that stops with an error runs.  (cmd_from_sd: a
     # CANCEL_PRINT in it does not wait for this print to pause)
     def _run_on_error(self):
@@ -372,6 +381,8 @@ class VirtualSD:
                 # Read more data
                 try:
                     data = self.current_file.read(8192)
+                    if not data:
+                        self._check_whole_file()
                 except Exception as e:
                     logging.exception("virtual_sdcard read")
                     read_error = e

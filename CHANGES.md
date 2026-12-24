@@ -3687,6 +3687,20 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   Tests: `sd_error_cancel_test.py` (`test_sd_file_list`), `print_after_host_test.py`
   (`test_empty_name`). — 2026-12-23
 
+- **A print file that was cut short is an error, and a delayed print needs a time that is one
+  (host-side and macros, NO reflash).**
+  - A file that ended before the size it had when it was selected (cut short in a pause, or while it
+    printed) was a finished print: its last moves and its end g-code were missing, the heaters stayed
+    on, and nothing said so. It is an error of the print now, as a file that can not be read is: the
+    message has both numbers of bytes, and `on_error_gcode` runs, once. Half a line that is left at
+    the cut is not run (#355, `virtual_sdcard.py`).
+  - `PRINT_AFTER FILE=... HOURS=1h MINUTES=1` started the print after one minute: what was no number
+    counted as 0. `HOURS`, `MINUTES` and `SECONDS` are looked at one by one now. One that is no number,
+    not finite or below 0 is refused by its name, and the print that waited before still does (#359,
+    `coreone/macros/print_delay.cfg`).
+  Tests: `sd_error_cancel_test.py` (`test_cut_short`), `print_after_host_test.py`
+  (`test_empty_name`, `test_times`). — 2026-12-23
+
 - **No SD print into a held pause or into somebody's hands, and none without a name (host-side, NO
   reflash).** `SDCARD_PRINT_FILE`, and `M24` of a file selected with `M23`, looked at the last file
   and at a host's print only. They started while Klipper still held a pause (a host's print that was

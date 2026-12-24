@@ -90,7 +90,7 @@ coreone/test/indx/run_tests.sh --sim --emu --prusa ~/src/Prusa-Firmware-Buddy
 | `purge_current_cancel_test.py` | The extruder current of a purge (`M906 P1`) in a print that is cancelled or stops with an error before its `M906 P0` |
 | `read_log_test.py` | What the tests of the simulated machine read of klippy's log when it rotates between two reads |
 | `runout_gcode_test.py` | The script of a runout of `[indx_filament_sensors]`: an empty `runout_gcode` of a later section is none |
-| `sd_error_cancel_test.py` | The next print after one that stopped with an error: what `[virtual_sdcard]` tells the user to do works with `CANCEL_PRINT` |
+| `sd_error_cancel_test.py` | The next print after one that stopped with an error: what `[virtual_sdcard]` tells the user to do works with `CANCEL_PRINT`; and a file that can not be read to its end, or was cut short |
 | `selftest_macros_test.py` | The questions of the self-test (`selftest.cfg`), with made-up results |
 | `selftest_test.py` | Each check of the self-test (`indx_selftest.py`) against a made-up printer, sound and with one thing wrong at a time |
 | `setup_macros_test.py` | The first start of a printer (`setup.cfg`): when the setup is offered by itself, and where its buttons lead |

@@ -5,7 +5,8 @@
 # began after the last check of indx_toolchanger, and asks for a clear
 # plate after it, also when it was over before the time came.  Commands
 # that are sent to the API leave the delayed print alone.  Nor does it
-# start while somebody may have a hand at the tools (#297).
+# start while somebody may have a hand at the tools (#297), nor at a time
+# that nobody asked for (#359).
 #
 # The macros are the real ones, run by the stand-in for klippy of
 # calibration_buttons_test, and what they read of indx_toolchanger is
@@ -320,7 +321,8 @@ def test_api_commands():
           "a move from the API at the time: %s" % (out,))
 
 # A name that SDCARD_PRINT_FILE would refuse, or no time at all: refused
-# at once, and the print that waits, or its question, still does (#337)
+# at once, and the print that waits, or its question, still does (#337).
+# So is a time with a part that is none, whatever the others are (#359)
 def test_empty_name():
     def refused(m, line, what):
         before = dict(m.printer.status[PA])
@@ -338,7 +340,22 @@ def test_empty_name():
               % (line, before, m.printer.status[PA], m.printer.ran))
     lines = [('PRINT_AFTER FILE=%s MINUTES=5' % (name,), "the name is empty")
              for name in ('""', '" "', '/', '"/ "')]
-    lines.append(("PRINT_AFTER FILE=b.gcode MINUTES=nan", "how long to wait"))
+    for times, what in (
+            ("MINUTES=nan", "MINUTES=nan is not"),
+            ("HOURS=1h MINUTES=1", "HOURS=1h is not"),
+            ("HOURS=1 MINUTES=5m", "MINUTES=5m is not"),
+            ("HOURS=1 SECONDS=1,5", "SECONDS=1,5 is not"),
+            ("MINUTES=5 SECONDS=x", "SECONDS=x is not"),
+            ("HOURS=inf MINUTES=1", "HOURS=inf is not"),
+            ("MINUTES=1 SECONDS=-inf", "SECONDS=-inf is not"),
+            ("HOURS=nan MINUTES=1", "HOURS=nan is not"),
+            ("HOURS=1 MINUTES=-30", "MINUTES=-30 is not"),
+            ("HOURS=1e999", "HOURS=1e999 is not"),
+            ('HOURS="" MINUTES=1', "HOURS= is not"),
+            ("", "more than nothing"),
+            ("HOURS=0 MINUTES=0", "more than nothing"),
+            ("HOURS=24 SECONDS=1", "24 hours at most")):
+        lines.append(("PRINT_AFTER FILE=b.gcode %s" % (times,), what))
     m = Machine()
     m.schedule()
     for line, what in lines:
@@ -361,6 +378,19 @@ def test_empty_name():
         out = m.fire()
         check('SDCARD_PRINT_FILE FILENAME="%s"' % (name,) in out,
               "'%s': %s" % (name, out))
+
+# The times that are taken: fractions too, and what is not given is 0
+def test_times():
+    for times, secs in (("HOURS=1.5", 5400.), ("MINUTES=.5", 30.),
+                        ("HOURS=0 MINUTES=1 SECONDS=30.5", 90.5),
+                        ("HOURS=24", 86400.), ("SECONDS=1", 1.),
+                        ("HOURS=0.5 MINUTES=0.5 SECONDS=0", 1830.)):
+        m = Machine()
+        out = m.run("PRINT_AFTER FILE=%s %s" % (FILE, times))
+        check("UPDATE_DELAYED_GCODE ID=_PRINT_AFTER DURATION=%s" % (secs,)
+              in out and m.printer.status[PA].file == FILE,
+              "%s: %s" % (times, out))
+        check(STARTED in m.fire(), "%s: not started" % (times,))
 
 # A print of a host counts once, however often it is looked at
 def test_counted_once():
