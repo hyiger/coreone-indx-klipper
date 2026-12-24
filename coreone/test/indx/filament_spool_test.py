@@ -328,13 +328,28 @@ def test_refused(varfile):
     gcode.run('FILAMENT_CHECK TOOL=1 MVS=8')
     check(flow() == 8., "a file that names no material")
     # M865
-    for line in ('M865 L8 S"PLA" T190', 'M865 L8 S"PLA" R'):
+    for line in ('M865 L8 S"PLA" T190', 'M865 L8 S"PLA" R',
+                 'M865 L-1 S"PLA" T190', 'M865 LX S"PLA" T190',
+                 'M865 L1.5 S"PLA" T190', 'M865 L S"PLA" T190',
+                 'M865 I8 T190', 'M865 IX T190', 'M865 Inan', 'M865 I1.5',
+                 # (also with one that is right before it)
+                 'M865 S"PLA" THOT', 'M865 S"PLA" Tnan', 'M865 S"PLA" Tinf',
+                 'M865 S"PLA" T-5', 'M865 S"PLA" T190.5',
+                 'M865 S"PLA" T501', 'M865 S"PLA" T190 Bnan',
+                 'M865 S"PLA" T190 F2', 'M865 S"PLA" T190 Ayes',
+                 'M865 S"PLA" T190 G-1', 'M865 S"PLA" R T1e999'):
         gcode.run('M865 S"PLA" T205')
-        check("out of range 0..7" in (fails(gcode, line) or "")
+        before = (dict(f.overrides), list(f.loaded))
+        check("a whole number from 0 to " in (fails(gcode, line) or "")
+              and (f.overrides, f.loaded) == before
               and f.params('PLA')['nozzle'] == 205,
               "'%s' is refused and changes nothing" % (line,))
     f, gcode = start(varfile)
     check(f.params('PLA')['nozzle'] == 205, "nor after a restart")
+    gcode.run('M865 S"PLA" T"215.0" B60 F1 A0')
+    check([f.params('PLA')[p] for p in ('nozzle', 'bed', 'filtration',
+                                        'abrasive')] == [215, 60, True, False],
+          "M865 with parameters that are right: %s" % (f.params('PLA'),))
     gcode.run('M865 L7 S"PLA" T190')
     check(f.params('PLA')['nozzle'] == 190 and f.loaded[7] == 'PLA',
           "M865 with a tool that there is")

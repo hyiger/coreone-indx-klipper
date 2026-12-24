@@ -146,6 +146,8 @@ M865_FIELDS = {
     'C': 'chamber_target', 'D': 'chamber_min', 'E': 'chamber_max',
     'F': 'filtration', 'A': 'abrasive', 'G': 'is_flexible',
 }
+# The highest temperature that M865 takes (C)
+M865_MAX_TEMP = 500
 
 # Names that mean an existing preset under a different label. Our machine profile
 # renders TPU as FLEX (Prusa's vendor profile sets filament_type=FLEX), but a human
@@ -1028,16 +1030,24 @@ class Filaments:
         def opt(letter):
             m = re.search(r'(?:^|\s)%s"?([^"\s]*)"?' % (letter,), line, re.I)
             return m.group(1) if m else None
+        # (what is no number, or none that is meant here, is refused: Python's own
+        # error for it would shut klippy down)
+        def whole(letter, value, low, high):
+            try:
+                number = float(value)
+                if number == int(number) and low <= number <= high:
+                    return int(number)
+            except (ValueError, OverflowError):
+                pass
+            raise gcmd.error("M865 %s%s: a whole number from %d to %d"
+                             % (letter, value, low, high))
 
         sel = opt('S')
         idx = opt('I')
         lslot = opt('L')
         name = None
         if idx is not None:
-            tool = int(idx)
-            if tool < 0 or tool >= self.tools:
-                raise gcmd.error("M865 I%d: out of range 0..%d" % (tool, self.tools - 1))
-            name = self.loaded[tool]
+            name = self.loaded[whole('I', idx, 0, self.tools - 1)]
         elif sel:
             name, _ = self._normalise(sel)
         elif lslot is not None:
@@ -1050,9 +1060,7 @@ class Filaments:
             raise gcmd.error("M865: no material to act on (tool is empty)")
         # (before anything changes: a command that is refused changes no parameters)
         if lslot is not None:
-            tool = int(lslot)
-            if tool < 0 or tool >= self.tools:
-                raise gcmd.error("M865 L%d: out of range 0..%d" % (tool, self.tools - 1))
+            tool = whole('L', lslot, 0, self.tools - 1)
 
         reset = bool(re.search(r'(?:^|\s)R(?:\s|$)', line, re.I))
         prev = dict(self.overrides.get(name, {}))
@@ -1062,7 +1070,8 @@ class Filaments:
             v = opt(letter)
             if v is None or v == '':
                 continue
-            ovr[field] = bool(int(v)) if field in BOOLEAN else int(float(v))
+            ovr[field] = (bool(whole(letter, v, 0, 1)) if field in BOOLEAN
+                          else whole(letter, v, 0, M865_MAX_TEMP))
             touched = True
         if touched or reset:
             if ovr:
@@ -1083,7 +1092,7 @@ class Filaments:
             self._set(tool, name)
         gcmd.respond_info("M865 %s%s\n%s"
                           % (name,
-                             "" if lslot is None else " -> tool %s" % (lslot,),
+                             "" if lslot is None else " -> tool %d" % (tool,),
                              self._describe(self.params(name))))
 
 
