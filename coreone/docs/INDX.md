@@ -522,6 +522,11 @@ moves by the same rule (`Chamber::manage_ventilation_state`):
   ASA, ABS, PC, HIPS, PA, PP - and open if not. Nothing moves if it is there already, or if
   nothing is known of the filaments. `CHAMBER_VENT PRINT_END=1` closes a vent that is open.
   The start and the end g-code of [coreone/slicer](../slicer/README.md) have both.
+- The lever is moved with a tool, so nothing moves it while somebody may have a hand at one:
+  while a load, a change, a cold pull or the calibration waits for an answer, or the filament
+  change of the print itself (`M600`). `M870` and `CHAMBER_VENT PRINT=` are refused then, and
+  `CHAMBER_VENT PRINT_END=1` says that the vent stays open. While a file prints, `M870` from a
+  console is refused too.
 - Where the vent is has no sensor, and is not known after a start of klippy: the first print
   sets it. `CHAMBER_VENT STATE=<open|closed>` tells that it was moved by hand.
 - `control: manual` asks for it with a message instead, `off` leaves prints alone; `M870`
@@ -764,6 +769,10 @@ wait to run, an `M24` after a move of the host has run (even one sent right befo
 an `M24` while the host's print is paused (`HOST_PRINT STATE=pause` without a `resume` since) are
 refused.
 
+A file counts as printing from the moment that its start is accepted, before its first line is read:
+a command that is sent together with the start, or in the same script after it, finds a print that
+runs.
+
 A print from the virtual SD card (`SDCARD_PRINT_FILE`, or `M24` of a file selected with `M23`, also
 the one that a host hands over) does not start in two more cases, and the selected file, the pause
 and the procedure that waits stay as they were:
@@ -782,7 +791,9 @@ goes on with the print that was paused and with no other. If that print was unlo
 (`SDCARD_RESET_FILE`), `RESUME` is refused, also when another file, or the same one again, is
 selected: "The print of this pause is gone. CANCEL_PRINT or CLEAR_PAUSE ends the pause." The head
 stays where it is, the selected file does not start, and Mainsail's `RESUME` does not heat the nozzle
-or feed filament first.
+or feed filament first. The same goes for the print of a host that Klipper paused: once the host has
+said that it is over (`HOST_PRINT STATE=end`), or that the next one begins (`STATE=start`), `RESUME`
+does nothing for the old pause.
 
 `RESUME` does nothing at all, and no macro in its place (Mainsail's) heats, moves or feeds, in two
 more cases:
@@ -797,6 +808,13 @@ more cases:
   are interrupted, `G12 S91` takes the nozzle out of the bin, and then `RESUME` goes on with the
   print; before that it is refused and says so. After a change whose print the host has ended,
   `CLEAR_PAUSE` ends the pause.
+
+`CLEAR_PAUSE` ends a pause whose print is gone, or that never had one. While the file that was paused
+is still loaded it is refused, and so it is in the filament change of any print that is not done:
+`RESUME` goes on with the print, `CANCEL_PRINT` ends it. (Without its pause the print could go on from
+wherever the head is, with a hand still at the tool.) A macro may clear the pause as one of its steps;
+if that happens in the middle of a filament change, `M24` does not go on with the file, and
+`CANCEL_PRINT` ends the print.
 
 A pause of Klipper with no print (`pause_resume` paused, no file printing or paused, and no print
 of a host seen) is **a pause with no print**: `PAUSE` typed at idle, or the pause that is left when
@@ -855,8 +873,9 @@ from a screen, a console, a timer or a file, when its turn comes
 | Commands | In a print or its pause | While something waits for an answer |
 |---|---|---|
 | Loads, unloads, changes, purges, cold pulls, `SCREEN_*`, the setup, the self-test, the calibration and each measurement of it (`COREXY_HOME_CALIBRATE`, `INDX_DOCK_CALIBRATE`, `INDX_CLEANER_CALIBRATE`, `INDX_FILAMENT_SENSOR_CALIBRATE`, ...), and the buttons of their questions | refused | refused, except the answer to the question itself, `COLD_PULL` and `CALIBRATE_PRINTER` once more (they show or explain their own question), and a load or a cold pull at the two questions of the calibration that ask for filament (filament sensors, nozzle offsets) |
-| What a print does too: `T<n>`, `P0`, `G27`, `INDX_PICK_TOOL`, `INDX_PARK_NOZZLE`, `G28`, `COREXY_HOME`, `G12`, `INDX_CLEAN_NOZZLE`, `BED_MESH_CALIBRATE`, `G427`, `INDX_TOOL_OFFSET_CALIBRATE`, `INDX_PA_CALIBRATE`, `SHAPER_CALIBRATE`, `INDX_SPOOL_JOIN`, ... | taken from the file that prints, refused from anywhere else while it prints; taken in a pause, unless the filament change of the print (`M600`) waits for an answer | refused |
+| What a print does too: `T<n>`, `P0`, `G27`, `INDX_PICK_TOOL`, `INDX_PARK_NOZZLE`, `G28`, `COREXY_HOME`, `G12`, `INDX_CLEAN_NOZZLE`, `BED_MESH_CALIBRATE`, `G427`, `INDX_TOOL_OFFSET_CALIBRATE`, `INDX_PA_CALIBRATE`, `SHAPER_CALIBRATE`, `INDX_SPOOL_JOIN`, `M870 O` and `C`, `CHAMBER_VENT PRINT=` and `PRINT_END=1`, ... | taken from the file that prints, refused from anywhere else while it prints; taken in a pause, unless the filament change of the print (`M600`) waits for an answer | refused |
 | `PAUSE`, `RESUME` and `M601` | taken | refused: with no print, `PAUSE` would park the head all the same |
+| `CLEAR_PAUSE` | refused while the paused file is loaded or the filament change of the print is not done | taken |
 | What ends something (every Abort, Close and Stop, `CANCEL_PRINT`), and what moves nothing (temperatures, settings, reports) | taken | taken |
 
 A refusal changes nothing, leaves the open question open, and says what is going on and how to end
@@ -875,8 +894,7 @@ the printer does of its own accord about a runout, a lost nozzle or a chamber th
 or was typed there. A question that was left open before a host's print does not stop that print; a
 print of a file does not start while one is open.
 
-`UNLOAD_ALL` and `PURGE_FILAMENT` follow the first row, and so does `INDX_CLEAN_TOOLS`. `M870` is
-refused while something waits, outside of a print. A second `COLD_PULL` is refused as well: answer the
+`UNLOAD_ALL` and `PURGE_FILAMENT` follow the first row, and so does `INDX_CLEAN_TOOLS`. A second `COLD_PULL` is refused as well: answer the
 prompt of the first one, or `_COLD_PULL_ABORT` ends it and turns its heater off. A cold pull that
 was left does not stop a new one, which ends it first: its step ended with an error, the idle
 timeout turned the printer off, or a print has begun since.

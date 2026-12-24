@@ -3572,6 +3572,24 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   (end, cancel and a new start, at both prompts), `test_new_print_in_pause`, `test_host_pause`,
   and the buttons of an SD print's change in `test_sd_print`. — 2026-12-22
 
+- **INDX: a print is a print from its start to its end: four gaps that let the head move at the wrong
+  time (host-side, NO reflash; ⚠ SIMULATED ONLY; issues #372, #373, #374, #375).** (1) A file that was
+  told to print counted as one only when its first line was read, so that a load or a calibration sent
+  in the same request was let in, and shared the head with the print. `virtual_sdcard.py` notes the
+  start at once. (2) `CLEAR_PAUSE` was taken in the middle of `M600`, and `M24` then drove the nozzle
+  out through the wall of the waste bin, past the hand that changes the filament. `CLEAR_PAUSE` is
+  refused while the paused file is loaded or the change is not done, and `M24` refuses such a file if a
+  macro has cleared its pause. (3) `RESUME` after a host had ended its print, or begun the next one,
+  heated, fed and moved for the old pause: `pause_resume.py` now remembers which print of a host was
+  paused. (4) `CHAMBER_VENT PRINT=` and `PRINT_END=1` picked a tool while somebody had a hand at one, and
+  `M870` did in a pause with no print and in the `M600` of a print. The table of `indx_gate.py` has
+  a rule for each, and the vent looks itself when it is a step of a macro. `CHAMBER_VENT` with a wrong
+  value changes nothing. `command_gate_test.py` now also runs each macro that is always let in, behind
+  every question and in every state of a print (96 places), and fails if one of them moves the head
+  that is not written down there with its reason; `sd_error_cancel_test.py`
+  (`test_start_is_a_print_at_once`, `test_clear_pause`, `test_resume_after_a_host_print`),
+  `tool_commands_test.py` (`test_vent_and_hands`). — 2026-12-24
+
 - **INDX: one check of which command may run now (host-side, NO reflash; ⚠ SIMULATED ONLY).** Each macro
   and module looked for itself whether a print runs or somebody has a hand at a tool, and each new one
   had to know of all the others: most faults that the reviews of this month found were a command, a

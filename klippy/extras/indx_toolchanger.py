@@ -851,6 +851,11 @@ class IndxToolchanger:
             and getattr(gcode_io, 'is_dispatching', False)):
             return None
         return "running"
+    # The print of a host that runs or is paused, by its number (as
+    # host_prints counts them), or None: for a pause, that belongs to it
+    def get_host_print(self):
+        self._look()
+        return None if self.from_host is None else self.from_host.number
     # Whether somebody may have a hand at a tool or at the head: None, or
     # what waits for them, and how to end it.  No print is to start then
     # by itself or by mistake: the virtual SD card and PRINT_AFTER ask
@@ -891,28 +896,42 @@ class IndxToolchanger:
     # for nothing.  (get_hands_on() is not asked: a question from before
     # a host's print may still be open in that print's pause.)
     def get_pause_waits(self, pause_count):
-        eventtime = self.reactor.monotonic()
-        macro = self.printer.lookup_object("gcode_macro M600", None)
-        change = macro.get_status(eventtime) if macro is not None else {}
-        step = change.get('step')
-        if not step or change.get('pause') != pause_count:
+        change = self._get_change()
+        if not change.get('step') or change.get('pause') != pause_count:
             return None
         number, source, state = self.current_job()
         if state == "none" or change.get('job') != number:
             # (a host ended its print, or began the next one, #274)
             return ("the print of the filament change is over. CLEAR_PAUSE"
                     " ends the pause")
-        if step != "resuming":
-            return ("the filament change is not done. Answer its prompt, or"
-                    " M600 goes on with it")
+        if change['step'] != "resuming":
+            return self.get_change_waits()
         # The last moves of a change, once its prompt was answered, need
         # nobody: only the way out of the bin is left, if they stopped
         cleaner = self._nozzle_cleaner()
-        if cleaner is not None and cleaner.get_status(eventtime)['in_cleaner']:
+        if cleaner is not None and cleaner.get_status(
+                self.reactor.monotonic())['in_cleaner']:
             return ("the last moves of the filament change were interrupted,"
                     " and the nozzle is in the waste bin. G12 S91 takes it"
                     " out, then RESUME goes on with the print")
         return None
+    def _get_change(self):
+        macro = self.printer.lookup_object("gcode_macro M600", None)
+        if macro is None:
+            return {}
+        return macro.get_status(self.reactor.monotonic())
+    # Whether the filament change of the print that there is now needs
+    # somebody yet, and a hand may be at its tool: None, or what waits.
+    # (Whether klippy still holds its pause or not: a macro may have
+    # cleared that, #373.)
+    def get_change_waits(self):
+        change = self._get_change()
+        number, source, state = self.current_job()
+        if (change.get('step') in (None, "", "resuming") or state == "none"
+            or change.get('job') != number):
+            return None
+        return ("the filament change is not done. Answer its prompt, or"
+                " M600 goes on with it")
     # A host that streams a print may say when it starts, is paused,
     # resumed and ends (its own scripts, as OctoPrint's GCODE scripts):
     # then the print is known from its first line on, also through a

@@ -36,6 +36,7 @@
 #   PRINT   belongs to a print that there is, which looks itself; with no
 #           print it moves the head all the same: not while somebody has a
 #           hand at a tool
+#   CLEAR   ends a pause: not one whose print is still there
 #   FREE    no check here: it touches nothing, it ends something, or it
 #           looks itself (the table says which)
 #
@@ -43,7 +44,7 @@
 # coreone/test/indx/command_gate_test.py.
 
 IDLE, ANSWER, HEAD, FREE = "idle", "answer", "head", "free"
-PRINT = "print"
+PRINT, CLEAR = "print", "clear"
 
 # What waits for an answer, by the macro that asks (HANDS_ON_MACROS of
 # indx_toolchanger.py), a dock that is calibrated by hand, and the filament
@@ -107,20 +108,23 @@ TABLE = (
      " G28 COREXY_HOME PRECISE_HOME MSCNT_HOME"
      " G29 BED_MESH_CALIBRATE LOAD_CELL_TOUCH NOZZLE_CLEAN_GATE"
      " PROBE PROBE_ACCURACY SHAPER_CALIBRATE TEST_RESONANCES"
-     " INDX_SPOOL_JOIN"),
+     " INDX_SPOOL_JOIN"
+     # (the lever of the vent is moved with a tool, #375)
+     " M870 CHAMBER_VENT"),
     # A pause parks the head, and its end goes back and feeds
     (PRINT, (), "PAUSE M601 RESUME"),
+    # Without its pause a print can not go back to where it was
+    (CLEAR, (), "CLEAR_PAUSE"),
     # They end something: always, whatever else goes on
     (FREE, (), "_LOAD_FILAMENT_ABORT _CHANGE_FILAMENT_ABORT _CHANGE_ALL_ABORT"
      " _COLD_PULL_ABORT _COLD_PULL_FINISH _AUTOLOAD_DISMISS _CAL_STOP"
      " _CAL_CLOSE _ST_CLOSE _SETUP_LATER _SETUP_NEVER _PRINT_AFTER_CLEAR"
      " INDX_DOCK_ABORT CANCEL_PRINT SOFT_ABORT SOFT_ABORT_RESET"),
     # They know better themselves: the job and the pause that they belong
-    # to, the dock that is measured, the vent and its hand
+    # to, the dock that is measured
     (FREE, (), "M600 _PRINT_CHANGE_LOAD _PRINT_CHANGE_PURGE"
      " _PRINT_CHANGE_RESUME M24 PRINT_AFTER HOST_PRINT"
-     " INDX_DOCK_ACCEPT M870 CHAMBER_VENT GC_RECLAIM"
-     " SDCARD_PRINT_FILE CLEAR_PAUSE"),
+     " INDX_DOCK_ACCEPT GC_RECLAIM SDCARD_PRINT_FILE"),
     # Timers, which look before they begin
     (FREE, (), "_AUTOLOAD_OFFER _AUTOLOAD_OVER _CAL_RESUMED _CAL_WATCHED"
      " _PAUSE_PARK_PLACE _PRINT_AFTER_START _SETUP_OFFER _ST_HEAT_RESULT"
@@ -190,7 +194,9 @@ class IndxGate:
             "UNLOAD_FILAMENT": self._unload_for_cold_pull,
             "INDX_PICK_TOOL": self._tool_of_cold_pull,
             "SCREEN_PICK": self._lost_nozzle,
-            "M574": self._noted_only}
+            "M574": self._noted_only,
+            "M870": self._vent_stays,
+            "CHAMBER_VENT": self._vent_stays}
         self.printer.register_event_handler("klippy:ready",
                                             self._handle_ready)
     # Once every module and macro has its commands, and the macros that
@@ -222,6 +228,8 @@ class IndxGate:
             reason = self._head(real_job)
         elif rule == PRINT:
             reason = None if real_job else self._waits(())
+        elif rule == CLEAR:
+            reason = self._clear()
         elif job:
             reason = self._print()
         else:
@@ -258,6 +266,24 @@ class IndxGate:
         if source == "file" and state == "printing" and not self._from_sd():
             return ("a file is printing, and only the print itself moves the"
                     " head. PAUSE it first")
+        return None
+    # A pause whose print is still there ends with the print or with its
+    # RESUME.  Cleared, a file would go on (M24) from where the pause has
+    # put the head, and out of the hands of who changes its filament (#373).
+    # (The print of a host is paused in the host as well, and one that was
+    # cancelled there may leave its pause here: that one can be cleared,
+    # but not in the middle of a filament change.  A macro that cancels a
+    # print may clear its pause first: a step, which is not looked at.)
+    def _clear(self):
+        pause_resume = self.printer.lookup_object('pause_resume', None)
+        if pause_resume is None:
+            return None
+        if self.changer.get_change_waits() is not None:
+            return ("the filament change of the print is not done. Answer its"
+                    " prompt, or CANCEL_PRINT ends the print")
+        if pause_resume.is_sd_paused() and not pause_resume.is_sd_print_gone():
+            return ("the print is paused, not over. RESUME goes on with it,"
+                    " CANCEL_PRINT ends it")
         return None
     # Whether this is a line of the file that prints, or one that came to
     # the pseudo-terminal, as a host streams them
@@ -318,6 +344,14 @@ class IndxGate:
     # (measures only with I; otherwise it asks for a measurement later)
     def _noted_only(self, gcmd):
         return 'I' not in gcmd.get_command_parameters()
+    # (says how the vent stands, or is told: the lever is not moved)
+    def _vent_stays(self, gcmd):
+        params = gcmd.get_command_parameters()
+        if gcmd.get_command() == "M870":
+            return 'O' not in params and 'C' not in params
+        params = self.gcode._get_extended_params(gcmd)
+        return (params.get('PRINT', None) is None
+                and params.get('PRINT_END', None) is None)
 
 def load_config(config):
     return IndxGate(config)
