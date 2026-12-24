@@ -430,7 +430,7 @@ class ChamberProtection:
     # just go on printing.)  A host is told once, whatever it does then:
     # klippy can not stop what it sends.  A print of a file that ended with
     # an error since is still loaded, unless its on_error_gcode cancelled
-    # it: CANCEL_PRINT unloads it.
+    # it: CANCEL_PRINT unloads it, and the section where that did not.
     def _cancel_print(self):
         eventtime = self.reactor.monotonic()
         failed = self.stopping_file and self.printer.lookup_object(
@@ -453,14 +453,18 @@ class ChamberProtection:
                 self.gcode.run_script_from_command("CANCEL_PRINT")
             except Exception:
                 logging.exception("%s: CANCEL_PRINT", self.name)
-        if failed or not self._is_printing(self.reactor.monotonic()):
+        if not failed and not self._is_printing(self.reactor.monotonic()):
             return
         sdcard = self.printer.lookup_object('virtual_sdcard', None)
         if sdcard is None:
             logging.error("%s: nothing to stop the print with", self.name)
             return
         try:
-            sdcard.do_cancel()
+            if failed:
+                # (nothing where it is unloaded, or another one runs)
+                sdcard.cancel_stopped_job()
+            else:
+                sdcard.do_cancel()
         except Exception:
             logging.exception("%s: stopping the print", self.name)
     cmd_STATUS_help = "Report the protective cooling of the chamber"

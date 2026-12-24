@@ -385,7 +385,10 @@ class GCodeStream:
         # Produce output gcode stream
         if self.gcode_stream:
             data = (ast.literal_eval(gc) for gc in self.gcode_commands)
-            with open(self.gcode_filename, 'wt') as f:
+            # (the bytes as they came: klippy logs one that is no UTF-8, or
+            # part of a character that a read ended in, as "surrogateescape")
+            with open(self.gcode_filename, 'wt', encoding='utf-8',
+                      errors='surrogateescape') as f:
                 f.write(self.gcode_state + ''.join(data))
         return self.gcode_stream
 

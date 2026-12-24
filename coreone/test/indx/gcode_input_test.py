@@ -11,12 +11,12 @@
 # line that is not complete yet - are the same for every split.
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import logging, os, socket, sys
+import logging, os, socket, sys, tempfile
 
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
-sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
-import gcode as klippy_gcode
+sys.path[:0] = [os.path.join(REPO_DIR, name) for name in ("klippy", "scripts")]
+import gcode as klippy_gcode, logextract
 
 DEGREE = "\u00b0".encode()
 
@@ -83,7 +83,7 @@ class Host:
         self.gcode = gcode = klippy_gcode.GCodeDispatch(printer)
         printer.objects['gcode'] = gcode
         self.io = klippy_gcode.GCodeIO(printer)
-        self.ran = []
+        self.ran, self.received = [], b""
         # (what a command does while it runs)
         self.on_run = {}
         for cmd in ("G1", "M104", "M117"):
@@ -97,6 +97,9 @@ class Host:
     def run(self, gcmd):
         line = gcmd.get_commandline()
         self.ran.append(line)
+        # (a host reads all the time: on Linux a socket holds some 280
+        # answers, and klippy drops what does not go out)
+        self.receive()
         if line in self.on_run:
             self.on_run[line]()
     # The host sends blocks, and klippy reads each by itself
@@ -104,13 +107,16 @@ class Host:
         for block in blocks:
             self.sock.sendall(block)
             self.io._process_data(0.)
-    def answers(self):
-        data = b""
+    def receive(self):
         while 1:
             try:
-                data += self.sock.recv(65536)
+                self.received += self.sock.recv(65536)
             except BlockingIOError:
-                return data.decode().split("\n")[:-1]
+                return
+    def answers(self):
+        self.receive()
+        data, self.received = self.received, b""
+        return data.decode().split("\n")[:-1]
     # What came of the input: the lines that ran, the answers, and the
     # moves that were read and that ran
     def result(self):
@@ -293,13 +299,15 @@ def test_file_input():
           "a file that is no text: %s" % (res,))
 
 # What klippy writes to its log at a shutdown is one line of text for a
-# read (scripts/logextract.py), whatever the bytes
+# read, whatever the bytes, and scripts/logextract.py makes the same bytes
+# of it again
 def test_input_log():
     host = Host()
     lines = []
     info, logging.info = logging.info, lines.append
+    blocks = b"G1 X1 ;\xc2", b"\xb0\n\xff\n"
     try:
-        host.send(b"G1 X1 ;\xc2", b"\xb0\n\xff\n")
+        host.send(*blocks)
         host.io._handle_analyze_shutdown("", {})
     finally:
         logging.info = info
@@ -308,6 +316,14 @@ def test_input_log():
                     "Read 0.000000: 'G1 X1 ;\\udcc2'\n"
                     "Read 0.000000: '\\udcb0\\n\\udcff\\n'"]
           and lines[0].isascii(), "the log: %s" % (lines,))
+    with tempfile.TemporaryDirectory() as path:
+        stream = logextract.GCodeStream(7, os.path.join(path, "klippy.log"))
+        for number, line in enumerate(lines[0].split("\n")[1:]):
+            check(stream.parse_line(number, line)[0], "not read: %s" % (line,))
+        stream.get_lines()
+        with open(stream.gcode_filename, "rb") as f:
+            data = f.read()
+    check(data == b"".join(blocks), "the g-code of the log: %s" % (data,))
 
 def main():
     logging.disable(logging.CRITICAL)

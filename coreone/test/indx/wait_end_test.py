@@ -305,6 +305,34 @@ def test_chamber_stops_print():
                       "%s: a critical chamber at %.1fs, on_error_gcode %s: %s"
                       % (what, when, on_error, m.state()))
 
+# ... also where there is no CANCEL_PRINT, or one that fails: the file is
+# unloaded all the same, and the next one can be printed
+def test_chamber_without_cancel():
+    def fails(params):
+        raise klippy_gcode.CommandError("no")
+    for handler in (None, fails):
+        for what, m in machines():
+            handlers = m.gcode.ready_gcode_handlers
+            handlers.pop("CANCEL_PRINT")
+            if handler is not None:
+                handlers["CANCEL_PRINT"] = handler
+            m.print_file(HEAT, WAIT, "MARK")
+            m.heat_chamber(20.)
+            m.heat_chamber(30., 40.)
+            m.at(60., lambda: check(
+                m.sd.current_file is None and not m.sd.is_active()
+                and not m.ran and not m.nozzle.target_temp
+                and not m.guard.is_stopping_print(),
+                "%s, CANCEL_PRINT %s: %s" % (what, handler, m.state())))
+            again = m.send("SDCARD_PRINT_FILE FILENAME=b.gcode", 70.)
+            with open(os.path.join(m.dir.name, "b.gcode"), "w") as f:
+                f.write("MARK\n")
+            m.run(80.)
+            check(again['end'] and again['error'] is None
+                  and m.ran == ["MARK"] and m.stats.state == "complete",
+                  "%s, CANCEL_PRINT %s, the next file: %s, %s"
+                  % (what, handler, again, m.state()))
+
 # ... and the same without a print: the command ends with an error, and
 # so does the next one, which a host has sent already.  Until the heater
 # is on again.

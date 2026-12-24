@@ -1174,9 +1174,11 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   Klipper decoded each block that it read from a host by itself: a block that ended within a character
   of a comment (a degree sign) was thrown away with all of its commands, and so was the next one. Whole
   lines are decoded now (`gcode.py`). A line that is not UTF-8 is an error of its own, with the `ok` that
-  the host waits for, and the lines around it run (#377). `TEMPERATURE_WAIT` with a `MINIMUM` went on for
+  the host waits for, and the lines around it run (#377). `scripts/logextract.py` writes the g-code of a
+  shutdown log with the bytes that came. `TEMPERATURE_WAIT` with a `MINIMUM` went on for
   ever when `[chamber_protection]` turned its heater off, and the cancel of the print waited behind it.
-  It ends with an error now, with and without `[soft_cancel]`, and the print is cancelled once (#384). The
+  It ends with an error now, with and without `[soft_cancel]`, and the print is cancelled once (#384),
+  also where there is no `CANCEL_PRINT` or one that fails: the file is unloaded in any case. The
   same wait ends when the nozzle is lost, and the print is paused, as with `M109`. Waits to cool down go
   on. So do waits for a sensor that nothing regulates, except one for a `MINIMUM` in a print that is being
   stopped. Two more of the kind: `PID_CALIBRATE` turned a heater on again that the chamber protection had
