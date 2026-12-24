@@ -770,12 +770,12 @@ class IndxNozzleCleaner:
                     "The cleaner is found with a nozzle of %.1f mm, and tool"
                     " %d has one of %.2f mm"
                     % (CALIBRATION_NOZZLE, tool, diameter))
+        samples = gcmd.get_int('SAMPLES', None, minval=1)
         temp, target = changer.heater.get_temp(self.reactor.monotonic())
         if target or temp > CALIBRATION_MAX_TEMP:
             raise gcmd.error(
                 "The nozzle has %.0fC: the cleaner is found with a cold one"
                 " (below %.0fC, heater off)" % (temp, CALIBRATION_MAX_TEMP))
-        samples = gcmd.get_int('SAMPLES', None, minval=1)
         # Out of the bin, or to in front of it, with what is known of
         # where it is
         if self.is_inside_bin():
