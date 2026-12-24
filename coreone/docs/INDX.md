@@ -355,15 +355,17 @@ fans: fan_generic chamber_fans, fan_generic filtration_fan
 
 - **From 60 °C** the fans run at full power, whatever they were set to. A fan that is set
   meanwhile stays at full power, and gets what it was set to last when it is released.
-- **From 65 °C** all heaters are turned off as well, at once, and a print that runs or is
-  paused is cancelled as soon as g-code is free (with `CANCEL_PRINT`, or directly on a
-  printer that has no such command): a print that waits for a
-  temperature keeps g-code to itself for as long as it waits, and the heaters are not left on
-  for that. A print that is started while the chamber is critical is stopped again, and a
-  heater that is set while it is critical is turned off again. That is also a print that a
-  host streams line by line, as OctoPrint does (`print_stats` says `standby` for it, the tool
-  changer knows of it): `CANCEL_PRINT` sends the host `action:cancel` and ends a pause of
-  it - once, and again only for a print that the host starts after that one.
+- **From 65 °C** all heaters are turned off as well, at once, and a print that runs or is paused
+  is cancelled as soon as g-code is free (with `CANCEL_PRINT`, or directly on a printer that has
+  no such command): a print that waits for a temperature keeps g-code to itself for as long as it
+  waits, and the heaters are not left on for that. A `TEMPERATURE_WAIT` for a `MINIMUM` that
+  nothing heats up to any more ends with an error then, so that the cancel has its turn; what
+  waits for something to cool down goes on until it has. A `PID_CALIBRATE` ends as well. A print
+  that is started while the chamber is critical is stopped again, and a heater that is set while
+  it is critical is turned off again. That is also a print that a host streams line by line, as
+  OctoPrint does (`print_stats` says `standby` for it, the tool changer knows of it):
+  `CANCEL_PRINT` sends the host `action:cancel` and ends a pause of it - once, and again only for
+  a print that the host starts after that one.
 - **Below 55 °C** the fans are what they were set to again. A chamber that was critical stays
   that until then, however it cools down.
 - **Without a reading for `max_reading_age` seconds** (the board does not answer) the chamber
@@ -711,9 +713,12 @@ checks in a row turns the heater off, clears the tool and pauses a running print
 one that a host prints itself by sending its g-code to the pseudo-terminal of Klipper (OctoPrint):
 that host is told to stop (`action:paused`). G-code of the API that is no print
 (typed in Mainsail or Fluidd, a macro of a screen) pauses nothing: a pause that no print ends would
-leave the next one "already paused". An `M109` that waits for that
-nozzle ends, so that the print can be paused; the nozzle cleaner and the tool offset calibration
-end with an error when the heater is turned off while they heat the nozzle.
+leave the next one "already paused". An `M109` or a `TEMPERATURE_WAIT` that waits for that nozzle
+to heat up ends, so that the print can be paused; the nozzle cleaner and the tool offset
+calibration end with an error when the heater is turned off while they heat the nozzle.
+
+A line that a host sends and that is not UTF-8 text is not run. The host gets an error that shows
+the line, and the `ok` that it waits for; the lines around it run.
 
 **A print of a host** is seen in one of two ways:
 
@@ -3105,6 +3110,7 @@ The current window carries a note in Prusa's sources that it is yet to be tuned 
 test since the start of Klipper (`untested`, `passed`, `failed`, `skipped`) with its text
 (`nozzle_message`, `bed_message`). `skipped` is a test that could not be made: a fan that does
 not turn, a heater that did not cool down in time, a nozzle that left the head during the test.
+A heater whose temperature is not read for 30 seconds has failed.
 
 ### Where it differs from Prusa's firmware
 

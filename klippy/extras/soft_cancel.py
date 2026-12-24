@@ -24,6 +24,7 @@
 #   #poll: 0.25     # seconds between flag checks during a wait
 
 import logging
+from . import heaters
 
 
 # For the loops of other modules that wait for a temperature by themselves:
@@ -127,12 +128,16 @@ class SoftCancel:
         eventtime = self.reactor.monotonic()
         start = eventtime
         deadline = (eventtime + timeout) if timeout > 0. else None
+        wait_check = heaters.TemperatureWaitCheck(
+            self.printer, sensor_name, sensor, min_temp)
         i = 0
         while not self.printer.is_shutdown():
             if self.aborting:
                 raise gcmd.error("Soft abort during temperature wait")
             temp, target = sensor.get_temp(eventtime)
             if temp >= min_temp and temp <= max_temp:
+                return
+            if wait_check.check(temp, target):
                 return
             if deadline is not None and eventtime >= deadline:
                 goal = min_temp if min_temp != float('-inf') else max_temp

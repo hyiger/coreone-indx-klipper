@@ -122,6 +122,11 @@ class FakeSdcard:
     def __init__(self, printer):
         self.printer = printer
         self.cancels = 0
+    # (no command of a file runs here, see wait_end_test.py)
+    def is_active(self):
+        return False
+    def is_cmd_from_sd(self):
+        return False
     def do_cancel(self):
         self.cancels += 1
         self.printer.objects['print_stats'].state = "cancelled"

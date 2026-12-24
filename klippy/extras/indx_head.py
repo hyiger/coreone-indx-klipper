@@ -665,6 +665,7 @@ class IndxHead:
                     raise self.printer.command_error(self.heater_inhibit)
             orig_set_temp(degrees)
         heater.set_temp = set_temp
+        heater.get_inhibit = lambda: self.heater_inhibit
         # The head does its own regulation (no PID_CALIBRATE)
         def set_control(control):
             raise self.printer.command_error(

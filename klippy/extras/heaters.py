@@ -45,6 +45,9 @@ class Heater:
         self.lock = threading.Lock()
         self.last_temp = self.smoothed_temp = self.target_temp = 0.
         self.last_temp_time = 0.
+        # Why the heater was turned off by what does not wait for g-code
+        # (until it is turned on again)
+        self.off_reason = None
         # pwm caching
         self.next_pwm_time = 0.
         self.last_pwm_value = 0.
@@ -113,6 +116,11 @@ class Heater:
                 % (degrees, self.min_temp, self.max_temp))
         with self.lock:
             self.target_temp = degrees
+            if degrees:
+                self.off_reason = None
+    # Why the heater can not be turned on (None: it can)
+    def get_inhibit(self):
+        return None
     def get_temp(self, eventtime):
         est_print_time = self.mcu_pwm.get_mcu().estimated_print_time(eventtime)
         quell_time = est_print_time - QUELL_STALE_TIME
@@ -238,6 +246,44 @@ class ControlPID:
 ######################################################################
 # Sensor and heater lookup
 ######################################################################
+
+# A TEMPERATURE_WAIT for a MINIMUM that nothing heats up to any more has
+# no end, and g-code is not free while it waits - but what turned the
+# heater off without g-code may need that for the rest that it has to do.
+# Without a target only a wait to cool down goes on.
+class TemperatureWaitCheck:
+    def __init__(self, printer, sensor_name, sensor, min_temp):
+        self.printer = printer
+        self.sensor_name, self.min_temp = sensor_name, min_temp
+        pheaters = printer.lookup_object('heaters')
+        self.heater = None
+        if sensor in pheaters.heaters.values():
+            self.heater = sensor
+        self.protection = printer.lookup_object('chamber_protection', None)
+        self.was_on = False
+    # Returns True if the wait is over, as that of a M109 is when its
+    # heater is turned off (a lost nozzle pauses the print then)
+    def check(self, temp, target):
+        if self.heater is not None and target:
+            self.was_on = True
+            return False
+        if temp >= self.min_temp:
+            return False
+        if self.protection is not None and self.protection.is_stopping_print():
+            reason = "the chamber is too hot, and the print is stopped"
+        elif self.heater is None:
+            return False
+        elif self.heater.off_reason is not None:
+            reason = self.heater.off_reason
+        elif self.was_on:
+            return True
+        else:
+            reason = self.heater.get_inhibit()
+            if reason is None:
+                return False
+        raise self.printer.command_error(
+            "TEMPERATURE_WAIT for '%s' ended at %.1fC: %s"
+            % (self.sensor_name, temp, reason))
 
 class PrinterHeaters:
     def __init__(self, config):
@@ -388,10 +434,14 @@ class PrinterHeaters:
             sensor = self.printer.lookup_object(sensor_name)
         toolhead = self.printer.lookup_object("toolhead")
         reactor = self.printer.get_reactor()
+        wait_check = TemperatureWaitCheck(
+            self.printer, sensor_name, sensor, min_temp)
         eventtime = reactor.monotonic()
         while not self.printer.is_shutdown():
             temp, target = sensor.get_temp(eventtime)
             if temp >= min_temp and temp <= max_temp:
+                return
+            if wait_check.check(temp, target):
                 return
             print_time = toolhead.get_last_move_time()
             gcmd.respond_raw(self._get_temp(eventtime))

@@ -173,6 +173,29 @@ def test_nozzle():
               4.: lambda: setattr(heater, 'reading', True)}
     run(test, heater, events)
     check(test.result == hs.PASSED, "late reading: %s" % (test.message,))
+    # ... but not for ever: neither at the start nor while it cools down
+    for make, temp in ((nozzle_test, 25.), (nozzle_test, 200.),
+                       (bed_test, 25.), (bed_test, 60.)):
+        for at in (0., 2.):
+            test, heater = make(temp=temp)
+            heater.loss = 0.0001
+            heater.rate = 0. if temp > 40. else heater.rate
+            events = {at: lambda: setattr(heater, 'reading', False)}
+            took = run(test, heater, events)
+            check(test.result == hs.FAILED and took < at + 31.
+                  and heater.target == 0.,
+                  "no reading from %.0fs on, at %.0fC: %s after %.0fs"
+                  % (at, temp, test.message, took))
+    # A nozzle that leaves the head is not waited for, read or not
+    for temp, reading in ((25., False), (200., True), (200., False)):
+        test, heater = nozzle_test(temp=temp)
+        heater.reading = reading
+        took = run(test, heater, {5.: lambda: setattr(heater, 'held', False)})
+        check(test.result == hs.SKIPPED and "left the head" in test.message
+              and abs(took - 5.) < 0.3 and heater.target == 0.
+              and not heater.cooling,
+              "a nozzle that left at %.0fC, read %s: %s after %.1fs"
+              % (temp, reading, test.message, took))
     # The coil takes too much current: off at once
     test, heater = nozzle_test()
     heater.current = 2.6
