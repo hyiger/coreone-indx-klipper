@@ -235,6 +235,12 @@ class GCodeDispatch:
                 if not need_ack:
                     raise
             gcmd.ack()
+    # A line of the input that can not be run is an error of that line, with
+    # the answer that each line of the input gets
+    def refuse_line(self, line, msg):
+        self._respond_error(msg)
+        self.printer.send_event("gcode:command_error")
+        GCodeCommand(self, "", line, {}, True).ack()
     def run_script_from_command(self, script):
         # (what a command runs is told from what was sent: indx_gate.py)
         self.script_depth += 1
@@ -396,6 +402,11 @@ class GCodeDispatch:
                 cmdhelp.append("%-10s: %s" % (cmd, self.gcode_help[cmd]))
         gcmd.respond_info("\n".join(cmdhelp), log=False)
 
+# A line of the input that is not UTF-8 (with "\xNN" for a byte that is
+# no text)
+class InvalidLine(str):
+    pass
+
 # Support reading gcode from a pseudo-tty interface
 class GCodeIO:
     def __init__(self, printer):
@@ -413,7 +424,7 @@ class GCodeIO:
             self.gcode.register_output_handler(self._respond_raw)
             self.fd_handle = self.reactor.register_fd(self.fd,
                                                       self._process_data)
-        self.partial_input = ""
+        self.partial_input = b""
         self.pending_commands = []
         self.bytes_read = 0
         self.moves_read = 0
@@ -446,18 +457,26 @@ class GCodeIO:
             self.printer.request_exit('error_exit')
     m112_r = re.compile(r'^(?:[nN][0-9]+)?\s*[mM]112(?:\s|$)')
     move_r = re.compile(r'^\s*(?:[nN][0-9]+)?\s*[gG]0*[0-3](?![0-9.])')
+    # (whole lines are decoded, as a read may end within a character)
+    def _decode_line(self, line):
+        try:
+            return str(line.decode())
+        except UnicodeDecodeError:
+            return InvalidLine(line.decode(errors='backslashreplace'))
     def _process_data(self, eventtime):
         # Read input, separate by newline, and add to pending_commands
         try:
-            data = str(os.read(self.fd, 4096).decode())
-        except (os.error, UnicodeDecodeError):
+            data = os.read(self.fd, 4096)
+        except os.error:
             logging.exception("Read g-code")
             return
-        self.input_log.append((eventtime, data))
+        self.input_log.append(
+            (eventtime, str(data.decode(errors='surrogateescape'))))
         self.bytes_read += len(data)
-        lines = data.split('\n')
+        lines = data.split(b'\n')
         lines[0] = self.partial_input + lines[0]
         self.partial_input = lines.pop()
+        lines = [self._decode_line(line) for line in lines]
         self.moves_read += len([l for l in lines if self.move_r.match(l)])
         pending_commands = self.pending_commands
         pending_commands.extend(lines)
@@ -489,6 +508,11 @@ class GCodeIO:
                 self.is_dispatching = True
                 try:
                     for line in pending_commands:
+                        if isinstance(line, InvalidLine):
+                            self.gcode.refuse_line(
+                                line, "The line '%s' is not UTF-8, and was"
+                                " not run" % (line.strip(),))
+                            continue
                         if self.move_r.match(line):
                             self.moves_run += 1
                         self.gcode._process_commands([line])

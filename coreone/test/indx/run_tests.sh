@@ -130,6 +130,8 @@ echo "=== auto retract heat wait unit test"
 "$PYTHON" "$TEST_DIR/auto_retract_gcode_test.py"
 "$PYTHON" "$TEST_DIR/extruded_count_test.py"
 "$PYTHON" "$TEST_DIR/sd_error_cancel_test.py"
+echo "=== the g-code of a host in reads that end anywhere, unit test"
+"$PYTHON" "$TEST_DIR/gcode_input_test.py"
 
 echo "=== release files privacy check unit test"
 "$PYTHON" "$TEST_DIR/privacy_check_test.py"
