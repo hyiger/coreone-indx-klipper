@@ -25,7 +25,7 @@ import run_filament_test, run_print_test, run_toolchanger_test
 from run_tool_offset_test import LATE_GAP
 from run_sim_test import Session, check, wait_for
 from run_toolchanger_test import near
-from run_filament_test import MELT_TEMP, SOFT_TEMP
+from run_filament_test import MELT_TEMP, PURGE, SOFT_TEMP
 from run_print_test import PRINT_FILE, PRINT_TOOLS, BOX_SIZE, PRINT_CENTER
 
 # The idle timeout of the test, and how far a new filament that was
@@ -230,6 +230,31 @@ class Tests(run_print_test.Tests):
               "after UNLOAD_ALL: %s, tool %s, filaments %s back, head at %s"
               % (self.loaded(), self.changer()['tool'],
                  [machine.get_filament(t).retracted for t in tools], head))
+        self.check_clean()
+        # A soft filament: fed slowly, never pulled back by the printer,
+        # and out of the nozzle again in one slow pull of 50 mm (the
+        # speeds: soft_filament_test.py)
+        fill = machine.bin_fill
+        api.gcode_ok("LOAD_FILAMENT TOOL=%d FILAMENT=TPU" % (t,), 500.)
+        self.push_filament(t)
+        api.gcode_ok("_LOAD_FILAMENT_RUN", 500.)
+        api.gcode_ok("_LOAD_FILAMENT_DONE", 300.)
+        fed = machine.bin_fill - fill
+        back = machine.get_filament(t).retracted
+        check(api.query("filaments")['loaded'][t] in ("TPU", "FLEX")
+              and abs(fed - PURGE) < 3. and back < 1.
+              and self.changer()['tool'] == -1,
+              "after the load of TPU: %s, %.1fmm in the bin, the filament"
+              " %.2fmm back" % (self.loaded(), fed, back))
+        self.check_clean()
+        fill = machine.bin_fill
+        api.gcode_ok("UNLOAD_FILAMENT TOOL=%d" % (t,), 500.)
+        out = machine.bin_fill - fill
+        soft = machine.get_filament(t).retracted
+        check(not any(self.loaded()) and abs(soft - 55.) < 1.
+              and 1. < out < 4. and self.changer()['tool'] == -1,
+              "after the unload of TPU: %s, %.1fmm in the bin, the filament"
+              " %.2fmm back" % (self.loaded(), out, soft))
         self.check_clean()
         # ... and loaded again, one after another
         api.gcode_ok("LOAD_ALL TOOLS=%s" % (",".join(map(str, tools)),), 500.)

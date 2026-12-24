@@ -3523,6 +3523,19 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   (end, cancel and a new start, at both prompts), `test_new_print_in_pause`, `test_host_pause`,
   and the buttons of an SD print's change in `test_sd_print`. — 2026-12-22
 
+- **Macros: TPU is loaded and unloaded gently (macros, NO reflash; ⚠ SIMULATED ONLY).** `LOAD_FILAMENT`,
+  `UNLOAD_FILAMENT` and the filament change of a print (`M600`) moved a flexible filament as they move
+  PLA: pushed in at 15 mm/s, and rammed at up to 35 mm/s before it was pulled out. Between the drive
+  gears and the nozzle a soft filament buckles, or is ground, when it is pushed that fast. As in Prusa's
+  firmware (`standard_ramming_sequence_indx.cpp`, `standard_feedrates_indx.cpp`) a filament that
+  `[filaments]` has as flexible (`FLEX`, `TPU`, `TPE`) is now fed at half these speeds, and is unloaded
+  without a ram: 2 mm out at 1.5 mm/s, 50 mm back at 10 mm/s, and the last 5 mm at 7.5 mm/s, so that
+  the tip ends 55 mm back as for any other. The waste bin counts 2 mm for such an unload, not 19. Other
+  filaments move as before. The unload and `M600` share one macro for it (`_FILAMENT_OUT`). A
+  configuration of one's own needs `max_extrude_only_distance` above 50 for it (the shipped one has
+  100). Tests: `soft_filament_test.py`; a load and an unload of TPU in `run_macro_filament_test.py`.
+  — 2026-12-23
+
 - **Macros: an unload, a change and a purge wait for the print of a host as well (macros, NO
   reflash; ⚠ SIMULATED ONLY; issue #256).** The guard of #224 covered `LOAD_FILAMENT` (and
   through it `LOAD_ALL` and the loads of a change), but `UNLOAD_FILAMENT`, `CHANGE_FILAMENT`,

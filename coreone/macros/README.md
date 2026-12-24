@@ -99,7 +99,7 @@ file waits, it does without that file: the table has the files whose macros are 
 
 | File | Commands | On the first printer |
 |---|---|---|
-| `filament.cfg` | `LOAD_FILAMENT`, `UNLOAD_FILAMENT`, `CHANGE_FILAMENT` `[TOOL=<n>]`: the procedures of Prusa's firmware, in the waste bin | yes |
+| `filament.cfg` | `LOAD_FILAMENT`, `UNLOAD_FILAMENT`, `CHANGE_FILAMENT` `[TOOL=<n>]`: the procedures of Prusa's firmware, in the waste bin. A flexible filament (TPU) is fed at half the speed and pulled out slowly, without the ram | yes; TPU simulated only |
 | | `M600 [TOOL=<n>]`: the filament change in a print, also after a runout and for a colour change from the slicer. With `TOOL` only if that tool is in the head | yes; `TOOL` simulated only |
 | | `PURGE_FILAMENT`; `LOAD_ALL`, `UNLOAD_ALL`, `CHANGE_ALL` `[TOOLS=<n,n,...>]` | simulated only |
 | `cold_pull.cfg` | `COLD_PULL TOOL=<n>`: a guided cold pull | yes |
