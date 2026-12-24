@@ -3375,6 +3375,27 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   and of the same tool, at each step, and of a row; each change refused in a host's print and
   retried at idle, with the whole row checked. — 2026-12-22
 
+- **Old buttons of the calibration, the setup and the self-test do nothing (host-side, NO
+  reflash).** Every dock of the calibration sent the same `_CAL_DOCK_MEASURE`, so a second press
+  of **Measure** - a double tap, or another screen - started the motors at the question for the
+  next dock, while somebody pushed the head into it by hand (issue #331). Every question of
+  `calibration.cfg`, `selftest.cfg` and `setup.cfg` now has a number, and each of its buttons
+  carries it (`ASK=<n>`); those of a dock name the dock as well (`DOCK=<n>`). An answer uses the
+  number up. A button of an earlier question is refused before anything is done: the question that
+  is up stays, and nothing moves, heats, saves, skips or restarts. The calibration keeps the number
+  as a saved variable (`calibrate_asked`), as Klipper restarts between its steps. Commands typed
+  without the number answer the question that is up, as before, and the Stop of that question
+  always works. **One step** is refused in a print, as the other buttons of the calibration are.
+  **Bed and nozzle** of the self-test was confirmed for one tool and tested whichever was in the
+  head by then, also while a load or a cold pull waited for hands-on work (issue #332): it now
+  names its tool (`_ST_HEAT_RUN NOZZLE=1 TOOL=<n>`) and is refused for another one; **Bed only**
+  works as before. The self-test, the setup and `INDX_HEATER_SELFTEST` are refused while something
+  waits for a hand at a tool or at the head, and say how to end that. `coreone/docs/INDX.md` says
+  so. Tests: `calibration_buttons_test.py` (a second press after the next dock, a skip, an error, a
+  new start on the same dock and a restart of Klipper; every button of an earlier question at every
+  step), `selftest_macros_test.py`, `heater_selftest_test.py`; the simulator suite `calibration`
+  presses an old Measure. — 2026-12-23
+
 - **The self-test, the setup and the installer leave a host's print alone, and the setup keeps
   every printer.cfg (host-side, NO reflash).** A print that a host streams, and its pause, leave
   `print_stats` at `standby`, which was all that these looked at. `INDX_SELFTEST` ran the fans in

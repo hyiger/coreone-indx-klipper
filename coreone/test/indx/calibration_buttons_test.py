@@ -3,7 +3,8 @@
 # that are pressed late: a question stays on the screen when a print is
 # started in the meantime.  No answer to it may save (that starts klippy
 # anew), move, heat or forget anything then - also in a print that a host
-# streams, or has paused, which print_stats does not see (#224).
+# streams, or has paused, which print_stats does not see (#224).  And no
+# button of an earlier question answers the one that is up (#331).
 #
 # The macros are the real ones, and run here by a small stand-in for
 # klippy: it writes down the commands that are no macros of that file.
@@ -121,15 +122,17 @@ class Printer:
         return [line for line in self.ran
                 if line.split()[0] not in HARMLESS]
 
-# All buttons of the file, with a value for what a template fills in
-def get_buttons():
+# All buttons of the file, with a value for what a template fills in (the
+# number of the question that is up at first: 0)
+def get_buttons(asked=0):
     with open(CONFIG) as f:
         found = re.findall(
             r'action:prompt_(?:footer_)?button [^|\n]*\|([^|"]+)', f.read())
     buttons = set()
     for command in found:
+        command = command.replace("ASK={n}", "ASK=%d" % (asked,))
         command = re.sub(r'\{[^}]*\}', "bed", command.strip())
-        buttons.add(re.sub(r'((?:FILAMENT|CLEAN|MISSING|BY|DIST)=)bed',
+        buttons.add(re.sub(r'((?:FILAMENT|CLEAN|MISSING|DOCK|BY|DIST)=)bed',
                            r'\g<1>1', command))
     return sorted(buttons)
 
@@ -150,8 +153,8 @@ PRINTS = [("printing", None), ("paused", None),
 
 def test_all_buttons_in_a_print():
     buttons = get_buttons()
-    check(len(buttons) >= 25 and "_CAL_SKIP" in buttons
-          and "_CAL_SAVE" in buttons and "SAVE_CONFIG" not in buttons,
+    check(len(buttons) >= 25 and "_CAL_SKIP ASK=0" in buttons
+          and "_CAL_SAVE ASK=0" in buttons and "SAVE_CONFIG" not in buttons,
           "the buttons: %s" % (buttons,))
     count = 0
     order = Printer().status[CAL].order
@@ -169,7 +172,14 @@ def test_all_buttons_in_a_print():
                         what = "%s at '%s' while %s" % (
                             command, step, print_state if host is None
                             else "a host's print is " + host)
-                        if command == "_CAL_STOP":
+                        if command.split()[0] == "_CAL_CLOSE":
+                            # (the question is over)
+                            check(error is None and kept and [
+                                l.split()[0] for l in printer.ran] == [
+                                    "SAVE_VARIABLE", "RESPOND"],
+                                  "%s: %s" % (what, printer.ran))
+                            continue
+                        if command.split()[0] == "_CAL_STOP":
                             # (it ends the calibration, and touches
                             # nothing of the print)
                             effects = [l for l in printer.effects()
@@ -185,9 +195,8 @@ def test_all_buttons_in_a_print():
                         check(not printer.effects() and kept
                               and printer.variables == variables,
                               "%s: %s" % (what, printer.ran))
-                        if command not in ("_CAL_CLOSE", "_CAL_LIST"):
-                            check(error is not None and not printer.ran,
-                                  "%s: %s, %s" % (what, error, printer.ran))
+                        check(error is not None and not printer.ran,
+                              "%s: %s, %s" % (what, error, printer.ran))
     print("ok   %d buttons, pressed %d times in a print"
           % (len(buttons), count))
 
@@ -249,7 +258,7 @@ def test_home_in_a_host_print():
 
 def test_save():
     printer, error, kept = press("_CAL_STOP", pending=True, step="bed")
-    check(error is None and [l for l in printer.ran if "|_CAL_SAVE|" in l]
+    check(error is None and [l for l in printer.ran if "|_CAL_SAVE ASK=" in l]
           and "TURN_OFF_HEATERS" in printer.ran, "stopped: %s, %s"
           % (error, printer.ran))
     for pending in (True, False):
@@ -268,6 +277,247 @@ def test_watch():
         check(error is None and ("TURN_OFF_HEATERS" in printer.ran) == off,
               "an error, then %s/%s: %s, %s"
               % (state, host, error, printer.ran))
+
+######################################################################
+# Buttons of a question that is not up any more (#331)
+######################################################################
+
+# The question that is up: its title and {label: command} of its buttons
+def question(printer):
+    title, buttons, shown = None, {}, False
+    for line in printer.said:
+        m = re.search(r'action:prompt_(\w+) ?(.*)"$', line)
+        if m is None:
+            continue
+        kind, rest = m.groups()
+        if kind in ("begin", "end"):
+            title, buttons, shown = rest or None, {}, False
+        elif kind in ("button", "footer_button"):
+            buttons[rest.split("|")[0]] = rest.split("|")[1]
+        elif kind == "show":
+            shown = True
+    return (title, buttons) if shown else (None, {})
+
+def answer(printer, command):
+    printer.ran = []
+    try:
+        printer.run(command)
+    finally:
+        printer.said += printer.ran
+
+# A command that is refused for what it says, and that leaves everything as
+# it was: the question, the head and what is remembered
+REFUSALS = ("earlier question", "this button is for dock",
+            "answer that question first", "may stand in a dock",
+            "No dock waits for the head")
+
+def stays(printer, command, what, texts=REFUSALS):
+    before = (question(printer), dict(printer.status[CAL]),
+              dict(printer.variables), list(printer.accepted))
+    printer.ran = []
+    try:
+        printer.run(command)
+        check(False, "%s: %s was taken: %s" % (what, command, printer.ran))
+    except Refused as e:
+        check([t for t in texts if t in str(e)], "%s: %s: %s"
+              % (what, command, e))
+    check(not printer.ran and before == (
+        question(printer), dict(printer.status[CAL]),
+        dict(printer.variables), printer.accepted),
+          "%s: %s did %s" % (what, command, printer.ran))
+
+# A printer whose docks are measured: fails has the docks that the head is
+# not pushed into, accepted the ones that the motors were started for
+def dock_printer(variables={}, fails=()):
+    def calibrate(printer):
+        printer.status['indx_toolchanger']['calibrating'] = int(
+            printer.ran[-1].split("DOCK=")[1])
+        printer.status['toolhead']['homed_axes'] = ""
+    def over(printer):
+        changer = printer.status['indx_toolchanger']
+        dock, changer['calibrating'] = changer['calibrating'], None
+        return dock
+    def accept(printer):
+        dock = over(printer)
+        printer.accepted.append(dock)
+        if dock in fails:
+            raise Refused("The head did not come to a stop")
+        printer.status['toolhead']['homed_axes'] = "xy"
+    printer = Printer(variables=variables, on={
+        'INDX_DOCK_CALIBRATE': calibrate, 'INDX_DOCK_ACCEPT': accept,
+        'INDX_DOCK_ABORT': over})
+    printer.accepted, printer.said = [], []
+    return printer
+
+def at_docks(**kwargs):
+    printer = dock_printer(**kwargs)
+    answer(printer, "CALIBRATE_PRINTER STEP=docks")
+    answer(printer, question(printer)[1]["Start"])
+    asks_dock(printer, 0)
+    return printer
+
+def asks_dock(printer, dock):
+    title, buttons = question(printer)
+    check(title == "2 of 9: Push the head into dock %d" % (dock,)
+          and sorted(buttons) == ["Measure", "Skip dock", "Stop"]
+          and printer.status['indx_toolchanger'].calibrating == dock,
+          "dock %d: %s" % (dock, (title, buttons)))
+    return buttons
+
+def test_dock_buttons_twice():
+    # Measured: the next dock is asked for, with a hand on the head
+    printer = at_docks()
+    old = asks_dock(printer, 0)
+    answer(printer, old["Measure"])
+    check(printer.accepted == [0], "accepted %s" % (printer.accepted,))
+    for label, command in old.items():
+        stays(printer, command, "%s of dock 0 at dock 1" % (label,))
+    asks_dock(printer, 1)
+    # Left out: the head is still among the docks
+    old = asks_dock(printer, 1)
+    answer(printer, old["Skip dock"])
+    title, middle = question(printer)
+    check("Push the head to the middle" in title, title)
+    for label, command in old.items():
+        stays(printer, command, "%s of dock 1 after its skip" % (label,))
+    answer(printer, middle["It is in the middle"])
+    asks_dock(printer, 2)
+    for label, command in list(old.items()) + list(middle.items()):
+        stays(printer, command, "%s of before, at dock 2" % (label,))
+    # The same question called up again
+    old = asks_dock(printer, 2)
+    answer(printer, "CALIBRATE_PRINTER")
+    asks_dock(printer, 2)
+    for label, command in old.items():
+        stays(printer, command, "%s of dock 2, asked again" % (label,))
+    # Stopped, and begun once more on the first dock
+    answer(printer, asks_dock(printer, 2)["Stop"])
+    check(printer.status['indx_toolchanger'].calibrating is None
+          and printer.status[CAL].step == "none", "not stopped")
+    answer(printer, "CALIBRATE_PRINTER STEP=docks")
+    answer(printer, question(printer)[1]["It is in the middle"])
+    first = question(printer)[1]
+    answer(printer, first["Start"])
+    now = asks_dock(printer, 0)
+    stays(printer, first["Start"], "Start of the docks at dock 0")
+    printer.accepted = []
+    answer(printer, now["Measure"])
+    check(printer.accepted == [0], "accepted %s" % (printer.accepted,))
+    asks_dock(printer, 1)
+
+# A dock that could not be measured, and is tried again
+def test_dock_again():
+    printer = at_docks(fails=(0,))
+    old = asks_dock(printer, 0)
+    try:
+        answer(printer, old["Measure"])
+        check(False, "an empty dock was measured")
+    except Refused:
+        pass
+    # (the second press comes before the question about the error)
+    stays(printer, old["Measure"], "Measure right after the error")
+    answer(printer, "_CAL_WATCHED")
+    title, error = question(printer)
+    check("That did not work" in title, title)
+    stays(printer, old["Measure"], "Measure at the error")
+    answer(printer, error["Try again"])
+    asks_dock(printer, 0)
+    for label, command in list(old.items()) + list(error.items()):
+        stays(printer, command, "%s of before, at the same dock" % (label,))
+    check(printer.accepted == [0], "accepted %s" % (printer.accepted,))
+
+# A step that ended with an error does not run once more for a second press
+# that comes before the question about it
+def test_step_twice():
+    def fail(printer):
+        raise Refused("no contact")
+    printer = dock_printer()
+    printer.status['toolhead']['homed_axes'] = "xy"
+    printer.on = {'INDX_PICK_TOOL': fail}
+    answer(printer, "CALIBRATE_PRINTER STEP=height")
+    old = question(printer)[1]
+    try:
+        answer(printer, old["Start"])
+        check(False, "no error")
+    except Refused as e:
+        check("no contact" in str(e), str(e))
+    stays(printer, old["Start"], "Start once more, after the error")
+    answer(printer, "_CAL_WATCHED")
+    stays(printer, old["Start"], "Start at the question about the error")
+    stays(printer, old["Skip"], "Skip at the question about the error")
+    answer(printer, question(printer)[1]["Skip"])
+    check(printer.status[CAL].step == "sensors", "skipped to %s"
+          % (printer.status[CAL].step,))
+    stays(printer, old["Skip"], "Skip of the step before")
+
+# Klipper starts anew, and the same way leads to the same dock: a screen that
+# slept through all of that still shows the old question
+def test_dock_after_restart():
+    printer = at_docks()
+    old = asks_dock(printer, 0)
+    printer = at_docks(variables=dict(printer.variables, calibrate_aside=0))
+    for label, command in old.items():
+        stays(printer, command, "%s of before the restart" % (label,))
+
+# A dock that somebody chose in the console is not the one of the question
+def test_dock_of_the_console():
+    printer = at_docks()
+    buttons = asks_dock(printer, 0)
+    printer.run("INDX_DOCK_ABORT")
+    printer.run("INDX_DOCK_CALIBRATE DOCK=3")
+    for label in ("Measure", "Skip dock"):
+        stays(printer, buttons[label], label, ("for dock 0",))
+    # Typed without the number: the dock that waits
+    answer(printer, "_CAL_DOCK_MEASURE")
+    check(printer.accepted == [3], "accepted %s" % (printer.accepted,))
+
+# Every button, with the number of the question before the one that is up
+def test_all_buttons_of_before():
+    count = 0
+    buttons = [b for b in get_buttons(asked=4) if "ASK=" in b]
+    check(buttons == get_buttons(asked=4), "a button without its number: %s"
+          % (set(get_buttons(asked=4)) - set(buttons),))
+    for command in buttons:
+        for step in ["none"] + Printer().status[CAL].order:
+            for calibrating in (None, 1):
+                variables = {'calibrate_asked': 5}
+                printer, error, kept = press(
+                    command, variables=variables, step=step, pending=True,
+                    calibrating=calibrating, dock=1)
+                check(error is not None and not printer.ran and kept
+                      and printer.variables == variables,
+                      "%s at '%s': %s, %s" % (command, step, error,
+                                              printer.ran))
+                count += 1
+    print("ok   %d old buttons, pressed %d times" % (len(buttons), count))
+
+# The Stop of the question that is up works, whatever the question is
+def test_stop_that_is_up():
+    order = Printer().status[CAL].order
+    for step in order:
+        for variables in ({}, {'calibrate_aside': 1},
+                          {'calibrate_screws': 1}):
+            printer = dock_printer(variables=variables)
+            printer.status['toolhead']['homed_axes'] = ""
+            answer(printer, "CALIBRATE_PRINTER STEP=" + step)
+            buttons = question(printer)[1]
+            answer(printer, buttons["Stop"])
+            check(printer.status[CAL].step == "none"
+                  and "TURN_OFF_HEATERS" in printer.ran,
+                  "Stop at %s: %s" % (step, printer.ran))
+            stays(printer, buttons["Stop"], "Stop twice",
+                  ("No calibration waits",))
+
+# "Save" after a stop, when somebody closed that question
+def test_save_after_close():
+    printer = dock_printer()
+    printer.status['configfile']['save_config_pending'] = True
+    answer(printer, "CALIBRATE_PRINTER STEP=bed")
+    answer(printer, question(printer)[1]["Stop"])
+    buttons = question(printer)[1]
+    answer(printer, buttons["Close"])
+    check(question(printer)[0] is None, "still up")
+    stays(printer, buttons["Save"], "Save after Close")
 
 def main():
     for name, func in sorted(globals().items()):

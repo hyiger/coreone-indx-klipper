@@ -360,10 +360,22 @@ class Tests(screen.Tests):
                 self.session.api.gcode_ok("CALIBRATE_PRINTER")
                 self.asks("Push the head into dock 1", "Measure")
             self.push(dock)
+            measure = self.prompt()[2]["Measure"]
             self.press_ok("Measure")
             found = self.changer()['docks'][dock]
             check(near(found, machine.docks[dock], 0.15), "dock %d found at"
                   " %s, is at %s" % (dock, found, machine.docks[dock]))
+            # The same press once more, when the next dock is asked for: the
+            # motors stay off (#331)
+            self.asks("Push the head into dock %d" % (dock + 1,), "Measure")
+            wait_for(lambda: not machine.motors_enabled(), 2.,
+                     "the motors to be turned off")
+            self.gcode_error(measure, "button is for dock %d" % (dock,))
+            self.asks("Push the head into dock %d" % (dock + 1,), "Measure")
+            check(not machine.motors_enabled()
+                  and self.changer()['calibrating'] == dock + 1,
+                  "an old Measure at dock %d: %s"
+                  % (dock + 1, self.changer()))
         # One that is left out: the head is inside of it
         self.asks("Push the head into dock 3", "Skip dock")
         self.push(3)
