@@ -8,7 +8,8 @@
 # And no SD print on top of a host's print (#273), while klipper holds a
 # pause (#296) or while somebody may have a hand at the tools (#297), and
 # no print of a file without a name (#304).  And what else is on the SD
-# card does not keep a file from being printed (#333, #338).
+# card does not keep a file from being printed (#333, #338).  A file that
+# was cut short since it was selected is an error, not the end (#355).
 # And a RESUME that has nothing to resume (#325), or that comes in a
 # filament change (#328), does nothing.
 #
@@ -395,6 +396,138 @@ def test_unreadable(m):
     m.sd.cmd_M24(m.gcmd())
     m.reactor.run()
     ended("after a pause", [])
+
+def test_cut_short(m):
+    # (#355) The file ends before the size that it had when it was selected:
+    # an error of the print as a read that fails is, not its end
+    path = os.path.join(m.sd.sdcard_dirname, "m25.gcode")
+    with open(path) as f:
+        others = f.read()       # (what the other tests print)
+    text = "G1 X5\nM25\nG1 X80 Y90\nM104 S0\n"
+    def write(text):
+        with open(path, "wb") as f:
+            f.write(text.encode())
+    def go_on():
+        m.sd.cmd_M24(m.gcmd())
+        m.reactor.run()
+    def ended(what, end, size, ran=(), after=10):
+        errors = [r for r in m.gcode.responses if r.startswith("!!")]
+        check(m.stats.state == 'error' and not m.sd.is_active()
+              and m.gcode.ran == list(ran) + ["ON_ERROR"]
+              and errors == ["!! " + m.stats.error_message]
+              and "Unable to read the print file after byte %d:" % (after,)
+              in errors[0] and "at byte %d of the %d " % (end, size)
+              in errors[0] and "Done printing file" not in m.gcode.responses,
+              "%s: %s '%s', ran %s, said %s"
+              % (what, m.stats.state, m.stats.error_message, m.gcode.ran,
+                 m.gcode.responses))
+        m.cancel()
+        check(m.stats.state == 'standby' and m.sd.current_file is None,
+              "a cancel after it: %s" % (m.stats.state,))
+        del m.gcode.ran[:], m.gcode.responses[:]
+    def done(what, ran, size):
+        check(m.stats.state == 'complete' and m.gcode.ran == ran
+              and m.sd.current_file is None and not m.sd.is_active()
+              and m.sd.file_position == size
+              and m.gcode.responses[-1:] == ["Done printing file"]
+              and not [r for r in m.gcode.responses if r.startswith("!!")],
+              "%s: %s '%s', ran %s, said %s, at %d of %d"
+              % (what, m.stats.state, m.stats.error_message, m.gcode.ran,
+                 m.gcode.responses, m.sd.file_position, size))
+        m.cancel()
+        del m.gcode.ran[:], m.gcode.responses[:]
+    # Cut in the pause: where the print stopped, before it, and after some
+    # more lines.  Half a line that is left is not run.
+    for size, end, ran, after in (
+            (10, 10, [], 10), (3, 10, [], 10), (0, 10, [], 10),
+            (21, 21, ["G1 X80 Y90"], 21), (17, 17, [], 10),
+            (28, 28, ["G1 X80 Y90"], 21)):
+        write(text)
+        start_m25(m)
+        os.truncate(path, size)
+        go_on()
+        ended("cut to %d" % (size,), end, len(text), ran, after)
+    # ... and while it prints, behind what was read of it already
+    filler = "; filler\n" * 2000
+    write(filler + "M104 S0\n")
+    m.gcode.on_line = lambda script: os.truncate(path, 8192 + 5)
+    m.start("m25.gcode")
+    m.gcode.on_line = None
+    check(set(m.gcode.ran[:-1]) == set(["; filler"]), "the lines before")
+    del m.gcode.ran[:-1]
+    ended("cut in the print", 8197, len(filler) + 8, after=8190)
+    # Other g-code pauses it as that is found: it fails when it goes on
+    write(text)
+    start_m25(m)
+    os.truncate(path, 10)
+    m.gcode.mutex.busy = 5
+    real_pause = m.reactor.pause
+    def pause(waketime):
+        m.sd.must_pause_work = True
+        return real_pause(waketime)
+    m.reactor.pause = pause
+    go_on()
+    m.reactor.pause, m.gcode.mutex.busy = real_pause, 0
+    check(m.stats.state == 'paused' and not m.gcode.ran,
+          "paused by other g-code: %s, %s" % (m.stats.state, m.gcode.ran))
+    go_on()
+    ended("after a pause", 10, len(text))
+    # What is a whole print.  Cut when all of it was read already:
+    write(text)
+    m.gcode.on_line = lambda script: (
+        script == "G1 X5" and os.truncate(path, 0))
+    m.start("m25.gcode")
+    m.gcode.on_line = None
+    done("cut after it was read", text.split("\n")[:-1], len(text))
+    # ... text that is more bytes than letters, lines that end with CR LF,
+    # with and without the last line's end, and a pause in it
+    for text in ("; H\u00f6he 1 \u00b5m\nM25\nM117 \u6e29\u5ea6\n",
+                 "G1 X5\r\nM25\r\nM117 H\u00f6he\r\n", "M25\r\n\r\n",
+                 "M25\nG1 X1\r", "M25", ""):
+        for data in (text, text.rstrip("\r\n")):
+            write(data)
+            size = len(data.encode())
+            lines = data.split("\n")
+            m.gcode.on_line = lambda script: (
+                script.strip() == "M25" and m.sd.cmd_M25(m.gcmd()))
+            load = m.sd._load_file
+            def load_utf8(gcmd, filename, check_subdirs=False):
+                load(gcmd, filename, check_subdirs)
+                # (whatever the locale of the host is)
+                m.sd.current_file.reconfigure(encoding="utf-8")
+            m.sd._load_file = load_utf8
+            m.start("m25.gcode")
+            m.sd._load_file = load
+            m.gcode.on_line = None
+            if data:
+                check(m.stats.state == 'paused', "%r: no pause" % (data,))
+                go_on()
+            done("%r" % (data,), lines if lines[-1] else lines[:-1], size)
+    # ... a file that has grown since, and one that is selected at its end,
+    # behind it or in its middle (M26), or skips there itself
+    text = "G1 X5\nM25\nG1 X80 Y90\nM104 S0"
+    write(text)
+    start_m25(m)
+    with open(path, "ab") as f:
+        f.write(b"\nG1 X1\n")
+    go_on()
+    done("grown", ["G1 X80 Y90", "M104 S0", "G1 X1"], len(text) + 7)
+    write(text)
+    class M26(FakeGcmd):
+        def get_int(self, name, default=None, minval=None):
+            return int(self.params[name])
+    for pos, ran in ((len(text), []), (len(text) + 50, []),
+                     (21, ["M104 S0"])):
+        m.sd.cmd_M23(m.gcmd(raw="m25.gcode"))
+        m.sd.cmd_M26(M26(m.gcode, S=pos))
+        go_on()
+        done("M26 S%d" % (pos,), ran, max(pos, len(text)))
+        m.gcode.on_line = lambda script: (
+            script == "G1 X5" and m.sd.set_file_position(pos))
+        m.start("m25.gcode")
+        m.gcode.on_line = None
+        done("a skip to %d" % (pos,), ["G1 X5"] + ran, max(pos, len(text)))
+    write(others)
 
 def test_untouched(m):
     # CANCEL_PRINT leaves a file alone that is loaded and not started, and
