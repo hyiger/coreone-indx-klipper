@@ -623,13 +623,13 @@ class Tests(screen.Tests):
     # One step alone: it saves, and nothing follows
     def test_one(self):
         api = self.session.api
+        api.gcode_ok("G28 X Y", 120.)
         api.gcode_ok("CALIBRATE_PRINTER")
         self.asks("Calibrate the printer", "Start")
         self.press_ok("One step")
         self.press_ok("Filament sensors")
         title = self.asks("Filament sensors", "All loaded")[0]
         check("of 9" not in title, "the title: %s" % (title,))
-        api.gcode_ok("G28 X Y", 120.)
         api.gcode_ok("_CAL_PARK", 60.)
         self.press_saves("All loaded")
         self.asks("Step complete", "Close")

@@ -23,7 +23,7 @@ MAINSAIL_CFG = os.path.join(TEST_DIR, "mainsail.cfg")
 sys.path.insert(0, TEST_DIR)
 import run_filament_test, run_print_test, run_toolchanger_test
 from run_tool_offset_test import LATE_GAP
-from run_sim_test import Session, check, wait_for
+from run_sim_test import OWN_MACRO, Session, check, wait_for
 from run_toolchanger_test import near
 from run_filament_test import MELT_TEMP, PURGE, SOFT_TEMP
 from run_print_test import PRINT_FILE, PRINT_TOOLS, BOX_SIZE, PRINT_CENTER
@@ -72,7 +72,7 @@ def build_config(cfg):
           and "[gcode_macro M600]" in extra
           and "[gcode_macro _CLIENT_VARIABLE]" in extra,
           "a macro is missing")
-    return cfg + "\n" + extra
+    return cfg + "\n" + extra + "\n" + OWN_MACRO
 
 # What a button of an M600 prompt sends: the command, and the pause and
 # the print of the change that showed it (#227, #274)
@@ -562,7 +562,8 @@ class Tests(run_print_test.Tests):
         self.check_clean()
         # Taken out by hand: no filament over the bed, no print that goes on
         # without its filament (#328), and M600 brings it back
-        api.gcode_ok("G12 S91\nG1 X125 Y105 F6000\nM400", 60.)
+        self.gcode_error("G12 S91", "waits for an answer")
+        api.gcode_ok("BY_MACRO RUN='G12 S91'\nG1 X125 Y105 F6000\nM400", 60.)
         # (the head is off that place by the offsets of the tool)
         outside = self.settled(machine.position)
         check(near(outside, (125., 105.), 1.), "out of the bin: the head is"
@@ -708,7 +709,8 @@ class Tests(run_print_test.Tests):
         # stays where it is.)
         api.gcode_ok("SET_GCODE_VARIABLE MACRO=_FILAMENT_QUEUE VARIABLE=loads"
                      " VALUE=\"['TOOL=3 FILAMENT=PLA']\"")
-        api.gcode_ok("G12 S91", 60.)
+        self.gcode_error("G12 S91", "waits for an answer")
+        api.gcode_ok("BY_MACRO RUN='G12 S91'", 60.)
         self.gcode_error("_LOAD_FILAMENT_AGAIN", "not in the waste bin")
         pos = api.output_pos()
         check(self.waiting()['active'] and not self.waiting()['check']
@@ -886,7 +888,8 @@ class Tests(run_print_test.Tests):
               % (cp(), self.changer()['tool'], head))
         self.check_clean()
         # Another tool in the head meanwhile: nothing is done with it
-        api.gcode_ok("INDX_PICK_TOOL TOOL=0", 120.)
+        self.gcode_error("INDX_PICK_TOOL TOOL=0", "waits for an answer")
+        api.gcode_ok("BY_MACRO RUN='INDX_PICK_TOOL TOOL=0'", 120.)
         self.gcode_error("_COLD_PULL_FILAMENT", "tool 1 is not in the head")
         check(cp()['step'] == "filament", "the step after it: %s" % (cp(),))
         api.gcode_ok("INDX_PICK_TOOL TOOL=1", 120.)

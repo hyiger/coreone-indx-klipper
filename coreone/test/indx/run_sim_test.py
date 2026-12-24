@@ -126,6 +126,11 @@ class ApiClient:
         self.sock.close()
 
 # A micro-controller process and a klippy process
+# A macro of one's own: what it runs is not looked at (indx_gate.py), so a
+# test can do with it what the printer refuses from a console:
+# BY_MACRO RUN='<command>'
+OWN_MACRO = "[gcode_macro BY_MACRO]\ngcode:\n    {params.RUN}\n\n"
+
 class Session:
     def __init__(self, args, workdir, bus_path, cfg_name="sim.cfg",
                  cfg_values={}, mcu_env={}, mcu_args=[]):

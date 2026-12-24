@@ -272,12 +272,16 @@ class IndxGate:
         tool = self.gcode._get_extended_params(gcmd).get('TOOL', "").strip()
         return int(tool) if tool.isdigit() else None
     # The exceptions.  The first question of a cold pull asks for its tool
-    # to be unloaded: nobody has a hand there yet
+    # to be unloaded: nobody has a hand there yet.  (The calibration may ask
+    # behind it, which lets a cold pull begin.)
     def _unload_for_cold_pull(self, gcmd):
         pull = self._macro(PULL)
+        tool = self.changer.tool
+        if 'TOOL' in gcmd.get_command_parameters():
+            tool = self._tool_param(gcmd)
         return (pull.get('step') == "pick" and not self.changer.print_or_pause()
-                and self._tool_param(gcmd) == pull.get('tool')
-                and self._waits((PULL,)) is None)
+                and tool is not None and tool == pull.get('tool')
+                and self._waits((PULL, CALIBRATION)) is None)
     # A cold pull whose tool was put away says that this takes it again
     def _tool_of_cold_pull(self, gcmd):
         waiting = [name for name, waits in self.changer.get_questions()]
