@@ -3551,7 +3551,7 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   mesh, the tool offset, pressure advance and other measurements while a load, a change, a cold pull,
   the calibration or the filament change of a print waits for an answer, and from outside of a file
   while that file prints; the calibrations of the cleaner, a dock, the filament sensors and the homing
-  in a print and while something waits. `command_gate_test.py` sends every command in 24 states of the
+  in a print and while something waits. `command_gate_test.py` sends every command in 26 states of the
   printer, presses every button of every question, and fails for a command that has no rule; what a
   console may send is in `run_macro_screen_test.py`. — 2026-12-23
 

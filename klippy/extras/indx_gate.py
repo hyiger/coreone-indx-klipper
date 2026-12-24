@@ -229,17 +229,24 @@ class IndxGate:
     def _head(self, job):
         if not job:
             return self._waits(())
-        if self._print_change_asks():
+        number, source, state = self.changer.current_job(False)
+        # (a host may have sent a line more before it knew of the pause:
+        # one that is lost would be missing in its print)
+        if self._print_change_asks() and not self._from_stream():
             return ("the filament change of the print waits for an answer."
                     " Answer its prompt first")
-        number, source, state = self.changer.current_job(False)
         if source == "file" and state == "printing" and not self._from_sd():
             return ("a file is printing, and only the print itself moves the"
                     " head. PAUSE it first")
         return None
+    # Whether this is a line of the file that prints, or one that came to
+    # the pseudo-terminal, as a host streams them
     def _from_sd(self):
         sdcard = self.printer.lookup_object('virtual_sdcard', None)
         return sdcard is not None and sdcard.is_cmd_from_sd()
+    def _from_stream(self):
+        gcode_io = self.printer.lookup_object('gcode_io', None)
+        return getattr(gcode_io, 'is_dispatching', False)
     def _waits(self, may_wait):
         for name, waits in self.changer.get_questions():
             if name not in may_wait:
@@ -271,10 +278,10 @@ class IndxGate:
                 and self._waits((PULL,)) is None)
     # A cold pull whose tool was put away says that this takes it again
     def _tool_of_cold_pull(self, gcmd):
-        pull = self._macro(PULL)
-        return (not self.changer.print_or_pause()
-                and self._tool_param(gcmd) == pull.get('tool')
-                and self._waits((PULL, CALIBRATION)) is None)
+        waiting = [name for name, waits in self.changer.get_questions()]
+        return (not self.changer.print_or_pause() and PULL in waiting
+                and self._waits((PULL, CALIBRATION)) is None
+                and self._tool_param(gcmd) == self._macro(PULL).get('tool'))
     # In the pause of a print whose nozzle was lost the head may get one
     def _lost_nozzle(self, gcmd):
         pause_resume = self.printer.lookup_object('pause_resume', None)

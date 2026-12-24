@@ -199,6 +199,7 @@ class Bench:
         st.update(maintenance.unload_printer_status())
         self.pause = st['pause_resume']
         self.job, self.from_sd = (0, None, "none"), False
+        self.is_dispatching = False
         self.changer, self.ready = Changer(self), []
         self.ran = []
         self.gcode = gcode.GCodeDispatch(self)
@@ -236,7 +237,7 @@ class Bench:
             return self.gcode
         if name == 'indx_toolchanger':
             return self.changer
-        if name == 'virtual_sdcard':
+        if name in ('virtual_sdcard', 'gcode_io'):
             return self
         if name == 'pause_resume':
             return self.pause
@@ -269,6 +270,8 @@ def waits(name, **values):
     return lambda bench: bench.macro(name, **values)
 def both(*changes):
     return lambda bench: [change(bench) for change in changes]
+def streamed(bench):
+    bench.is_dispatching = True
 def by_hand(bench):
     bench.status['indx_toolchanger']['calibrating'] = 3
 
@@ -320,6 +323,11 @@ STATES = (
     # ... but for the filament change of the print
     ("the filament change of a print",
      both(CHANGE_600, job("file", "paused", paused=True)), "", " print"),
+    ("a line of a host in the filament change of its print",
+     both(CHANGE_600, job("host", "paused", paused=True), streamed), HEAD,
+     PAUSED),
+    ("a console in the filament change of the print of a host",
+     both(CHANGE_600, job("host", "paused", paused=True)), "", " print"),
     ("a filament change of an earlier pause",
      both(CHANGE_600, waits("M600", pause=0),
           job("file", "paused", paused=True)), HEAD, PAUSED),
@@ -415,6 +423,11 @@ def test_exceptions():
             ("a cold pull", PULL, "INDX_PICK_TOOL TOOL=1", False),
             ("a cold pull", PULL, "INDX_PICK_TOOL TOOL=x", False),
             ("a load", LOAD, "INDX_PICK_TOOL TOOL=2", False),
+            ("the calibration, after a cold pull of long ago",
+             both(CALIBRATION, waits("COLD_PULL", step="none", tool=2)),
+             "INDX_PICK_TOOL TOOL=2", False),
+            ("a cold pull in the calibration", both(CALIBRATION, PULL),
+             "INDX_PICK_TOOL TOOL=2", True),
             ("a pause", paused, "SCREEN_PICK TOOL=2", False),
             ("a pause, the nozzle lost", both(paused, lost),
              "SCREEN_PICK TOOL=2", True),
