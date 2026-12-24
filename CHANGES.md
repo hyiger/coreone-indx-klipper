@@ -3683,6 +3683,19 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   which also fails when another module answers the question for itself, and `command_gate_test.py`
   looks at renamed commands. — 2026-12-24
 
+- **INDX: a head that was put into a dock by hand stays noted until it is out (host-side, NO reflash;
+  ⚠ SIMULATED ONLY; hyiger/dockside#232, #242, #251).** `INDX_DOCK_ABORT`, an error on the way out of
+  the dock, a shutdown and a restart ended the calibration of a dock, and with it all that klippy knew
+  of a head that still stood in it: the next command that homes or fetches a tool started from there.
+  Only the guided calibration kept a note of its own. The tool changer notes the dock before the
+  motors go off now, in its state file (`printer.indx_toolchanger.head_in_dock`), and homes, tools and
+  the start of a print are refused until the motors have taken the head out or somebody says so: new
+  `INDX_DOCK_ASIDE`, "Head out of dock" in the menu of the screen, and a button of the question that
+  closes a stopped calibration. `INDX_DOCK_ACCEPT`, `INDX_DOCK_ABORT` and `INDX_DOCK_ASIDE` take
+  `DOCK=<n>` and are refused when it is another dock that waits, and a dock is not measured with a
+  head that the motors held. The saved variable `calibrate_aside` is gone. New: `head_in_dock_test.py`.
+  — 2026-12-24
+
 - **INDX: one check of which command may run now (host-side, NO reflash; ⚠ SIMULATED ONLY).** Each macro
   and module looked for itself whether a print runs or somebody has a hand at a tool, and each new one
   had to know of all the others: most faults that the reviews of this month found were a command, a

@@ -109,7 +109,7 @@ def calibration_prompts():
     yield "a dock", calibration_printer(step="docks", calibrating=7,
                                         dock=7), "_CAL_SHOW"
     yield "head aside", calibration_printer(
-        step="tools", homed="", variables={'calibrate_aside': 1}), "_CAL_SHOW"
+        step="tools", homed="", in_dock=2), "_CAL_SHOW"
     yield "the screws", calibration_printer(
         step="tools", variables={'calibrate_screws': 1}), "_CAL_SHOW"
     yield "home found", calibration_printer(step="home"), "_CAL_HOME_FIND"

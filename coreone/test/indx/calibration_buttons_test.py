@@ -39,7 +39,7 @@ class Printer:
     # at standby for it)
     def __init__(self, print_state="standby", pending=False, variables={},
                  homed="xyz", calibrating=None, configs=(CONFIG,), on={},
-                 host=None, **cal):
+                 host=None, in_dock=None, **cal):
         self.env = macros_test.gcode_macro.create_environment()
         self.macros, self.status, self.on = {}, Status(), on
         # (the section of each macro, whose variables it reads as names)
@@ -77,6 +77,7 @@ class Printer:
             'toolhead': Status(homed_axes=homed),
             'indx_toolchanger': Status(
                 tool_count=8, tool=-1, calibrating=calibrating,
+                head_in_dock=calibrating if in_dock is None else in_dock,
                 docks=[(0., 0.)] * 4 + [None] * 4,
                 print_active=host is not None),
             'pause_resume': Status(is_paused=host == "paused"),
@@ -161,18 +162,25 @@ def test_all_buttons_in_a_print():
         for print_state, host in PRINTS:
             for step in ["none"] + order:
                 for only in (False, True):
-                    for variables in ({}, {'calibrate_screws': 1},
-                                      {'calibrate_aside': 1}):
+                    for variables, in_dock in (
+                            ({}, None), ({'calibrate_screws': 1}, None),
+                            ({}, 2)):
                         count += 1
                         printer, error, kept = press(
                             command, print_state=print_state, host=host,
                             pending=True, variables=variables, step=step,
-                            only=only, dock=2)
+                            only=only, dock=2, in_dock=in_dock)
                         what = "%s at '%s' while %s" % (
                             command, step, print_state if host is None
                             else "a host's print is " + host)
                         if command.split()[0] == "_CAL_CLOSE":
                             # (the question is over)
+                            # (or it is about a dock that the head is not
+                            # in, and nothing is done)
+                            if "DOCK" in command:
+                                check(error is not None and not printer.ran,
+                                      "%s: %s" % (what, printer.ran))
+                                continue
                             check(error is None and kept and [
                                 l.split()[0] for l in printer.ran] == [
                                     "SAVE_VARIABLE", "RESPOND"],
@@ -326,10 +334,15 @@ def stays(printer, command, what, texts=REFUSALS):
           "%s: %s did %s" % (what, command, printer.ran))
 
 # A printer whose docks are measured: fails has the docks that the head is
-# not pushed into, accepted the ones that the motors were started for
-def dock_printer(variables={}, fails=()):
+# not pushed into, stuck those that it does not get out of, accepted the
+# ones that the motors were started for
+def dock_printer(variables={}, fails=(), stuck=(), in_dock=None):
     def calibrate(printer):
-        printer.status['indx_toolchanger']['calibrating'] = int(
+        changer = printer.status['indx_toolchanger']
+        if changer['head_in_dock'] is not None:
+            raise Refused("The head may still be in dock %d"
+                          % (changer['head_in_dock'],))
+        changer['calibrating'] = changer['head_in_dock'] = int(
             printer.ran[-1].split("DOCK=")[1])
         printer.status['toolhead']['homed_axes'] = ""
     def over(printer):
@@ -338,13 +351,21 @@ def dock_printer(variables={}, fails=()):
         return dock
     def accept(printer):
         dock = over(printer)
+        check("DOCK=" not in printer.ran[-1]
+              or printer.ran[-1].endswith("DOCK=%d" % (dock,)),
+              "dock %d: %s" % (dock, printer.ran[-1]))
         printer.accepted.append(dock)
+        if dock in stuck:
+            raise Refused("An error on the way out")
+        printer.status['indx_toolchanger']['head_in_dock'] = None
         if dock in fails:
             raise Refused("The head did not come to a stop")
         printer.status['toolhead']['homed_axes'] = "xy"
-    printer = Printer(variables=variables, on={
+    def aside(printer):
+        printer.status['indx_toolchanger']['head_in_dock'] = None
+    printer = Printer(variables=variables, in_dock=in_dock, on={
         'INDX_DOCK_CALIBRATE': calibrate, 'INDX_DOCK_ACCEPT': accept,
-        'INDX_DOCK_ABORT': over})
+        'INDX_DOCK_ABORT': over, 'INDX_DOCK_ASIDE': aside})
     printer.accepted, printer.said = [], []
     return printer
 
@@ -425,6 +446,54 @@ def test_dock_again():
         stays(printer, command, "%s of before, at the same dock" % (label,))
     check(printer.accepted == [0], "accepted %s" % (printer.accepted,))
 
+# One that the head did not get out of by itself: it is to be pushed out
+# before that dock, or the next one, is tried
+def test_dock_stuck():
+    for label in ("Try again", "Skip"):
+        printer = at_docks(stuck=(0,))
+        try:
+            answer(printer, asks_dock(printer, 0)["Measure"])
+            check(False, "no error")
+        except Refused:
+            pass
+        answer(printer, "_CAL_WATCHED")
+        answer(printer, question(printer)[1][label])
+        title, buttons = question(printer)
+        check("Push the head to the middle" in title, "%s: %s"
+              % (label, title))
+        answer(printer, buttons["It is in the middle"])
+        check(printer.status['indx_toolchanger'].head_in_dock is None,
+              "%s: still in the dock" % (label,))
+
+# Stopped with the head in a dock.  The question after it can say that the
+# head is out; closed, or gone with a restart, the calibration asks again,
+# whatever its step is
+def test_stop_in_a_dock():
+    printer = at_docks()
+    answer(printer, asks_dock(printer, 0)["Stop"])
+    changer = printer.status['indx_toolchanger']
+    title, buttons = question(printer)
+    check(changer.head_in_dock == 0 and "stopped" in title
+          and sorted(buttons) == ["Close", "It is in the middle"],
+          "stopped: %s, %s" % (title, buttons))
+    answer(printer, buttons["It is in the middle"])
+    check(changer.head_in_dock is None and question(printer)[0] is None
+          and printer.ran[0] == "INDX_DOCK_ASIDE DOCK=0",
+          "said to be in the middle: %s" % (printer.ran,))
+    stays(printer, buttons["It is in the middle"], "pressed twice",
+          ("does not wait in dock 0",))
+    for step in Printer().status[CAL].order:
+        printer = dock_printer(in_dock=3)
+        printer.status['toolhead']['homed_axes'] = ""
+        answer(printer, "CALIBRATE_PRINTER STEP=" + step)
+        title, buttons = question(printer)
+        check("Push the head to the middle" in title,
+              "%s with the head in a dock: %s" % (step, title))
+        answer(printer, buttons["It is in the middle"])
+        check(printer.status['indx_toolchanger'].head_in_dock is None
+              and "Push the head" not in question(printer)[0],
+              "%s after that: %s" % (step, question(printer)[0]))
+
 # A step that ended with an error does not run once more for a second press
 # that comes before the question about it
 def test_step_twice():
@@ -454,7 +523,7 @@ def test_step_twice():
 def test_dock_after_restart():
     printer = at_docks()
     old = asks_dock(printer, 0)
-    printer = at_docks(variables=dict(printer.variables, calibrate_aside=0))
+    printer = at_docks(variables=printer.variables)
     for label, command in old.items():
         stays(printer, command, "%s of before the restart" % (label,))
 
@@ -463,6 +532,7 @@ def test_dock_of_the_console():
     printer = at_docks()
     buttons = asks_dock(printer, 0)
     printer.run("INDX_DOCK_ABORT")
+    printer.run("INDX_DOCK_ASIDE")
     printer.run("INDX_DOCK_CALIBRATE DOCK=3")
     for label in ("Measure", "Skip dock"):
         stays(printer, buttons[label], label, ("for dock 0",))
@@ -494,9 +564,9 @@ def test_all_buttons_of_before():
 def test_stop_that_is_up():
     order = Printer().status[CAL].order
     for step in order:
-        for variables in ({}, {'calibrate_aside': 1},
-                          {'calibrate_screws': 1}):
-            printer = dock_printer(variables=variables)
+        for variables, in_dock in (({}, None), ({}, 3),
+                                   ({'calibrate_screws': 1}, None)):
+            printer = dock_printer(variables=variables, in_dock=in_dock)
             printer.status['toolhead']['homed_axes'] = ""
             answer(printer, "CALIBRATE_PRINTER STEP=" + step)
             buttons = question(printer)[1]

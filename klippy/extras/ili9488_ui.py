@@ -405,6 +405,9 @@ class GraphicUI:
         if ts['calibrating'] is not None:
             return ("Push the head into dock %d, then pick Accept dock %d"
                     % (ts['calibrating'], ts['calibrating']), AMBER)
+        if ts.get('head_in_dock') is not None:
+            return ("Push the head to the middle: pick Head out of dock",
+                    AMBER)
         if ts['state'] == 'unknown_nozzle':
             return "Unknown nozzle: set it in Tools > Nozzle in head", AMBER
         return None

@@ -254,6 +254,10 @@ class Tests(cancel.Tests):
                   "a delayed print while dock %d is calibrated: %s, %s"
                   % (dock, self.print_state(), out))
             self.ok("INDX_DOCK_ABORT")
+            # The head is still there, until somebody says that it is not
+            self.refused(ALL + self.raw(), "still be in dock %d" % (dock,),
+                         "dock %d given up" % (dock,))
+            self.ok("INDX_DOCK_ASIDE")
         self.ok("SCREEN_HOME")
         self.check_head_at(MIDDLE, "a home after the calibration", 0.3)
         self.seen()

@@ -412,7 +412,8 @@ class Tests(screen.Tests):
         self.press_ok("Continue")
         self.asks("Push the head to the middle", "It is in the middle")
         self.press_ok("It is in the middle")
-        check(not self.saved("calibrate_aside"), "still to be pushed aside")
+        check(self.changer()['head_in_dock'] is None,
+              "still to be pushed aside")
         self.asks("2 of 9: Docks", "Missing only", "Start")
         self.press_ok("Missing only")
         self.asks("Push the head into dock 3", "Skip dock")
@@ -463,7 +464,8 @@ class Tests(screen.Tests):
               "something moved: %s" % (api.query("toolhead"),))
         self.middle()
         self.press_ok("It is in the middle")
-        check(not self.saved("calibrate_aside"), "still to be pushed aside")
+        check(self.changer()['head_in_dock'] is None,
+              "still to be pushed aside")
         # ... and neither are the screws of the docks
         self.asks("Loosen the dock screws", "All are loosened", "Stop")
         self.gcode_error("_CAL_TOOLS_FIRST", "screws of the docks are tight")

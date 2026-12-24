@@ -225,6 +225,11 @@ class Tests:
         status = self.changer()
         check(status['calibrating'] is None and status['docks'][2] is None
               and status['docks'][3] is None, "state %s" % (status,))
+        # ... does not take the head out of the dock
+        check(status['head_in_dock'] == 3, "state %s" % (status,))
+        for command in ("G28 X Y", "T0", "INDX_DOCK_CALIBRATE DOCK=2"):
+            self.gcode_error(command, "may still be in dock 3")
+        check(not machine.motors_enabled(), "the motors hold the head")
         self.check_clean()
         # The positions go to the config file
         found = status['docks']
@@ -233,6 +238,15 @@ class Tests:
         self.session.wait_state("ready")
         status = self.wait_checked()
         check(status['tool'] == -1, "state %s" % (status,))
+        # The restart does not either
+        check(status['head_in_dock'] == 3 and self.stored_state() == {
+            'tool': None, 'changing': False, 'head_in_dock': 3},
+              "state %s" % (status,))
+        self.gcode_error("G28 X Y", "may still be in dock 3")
+        self.gcode_error("INDX_DOCK_ASIDE DOCK=2", "dock 3 that waits")
+        api.gcode_ok("INDX_DOCK_ASIDE DOCK=3")
+        check(self.changer()['head_in_dock'] is None and self.stored_state()
+              == {'tool': None, 'changing': False}, "still in the dock")
         for dock in range(8):
             if dock in CALIBRATED_DOCKS:
                 check(near(status['docks'][dock], found[dock], 0.001),
@@ -436,6 +450,10 @@ class Tests:
         self.press(machine_sim.BUTTON_CLICK)
         wait_for(lambda: self.changer()['calibrating'] is None, 5.,
                  "the menu to give the calibration up")
+        # (the same line says now that the head is out of the dock)
+        self.press(machine_sim.BUTTON_CLICK)
+        wait_for(lambda: self.changer()['head_in_dock'] is None, 5.,
+                 "the menu to tell that the head is out of the dock")
         self.press(machine_sim.BUTTON_BACK, 3)
         wait_for(lambda: not menu_running(), 2., "the menu to close")
         # (the tests that follow start without a filament)

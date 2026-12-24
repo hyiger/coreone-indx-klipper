@@ -95,8 +95,8 @@ def test_offer():
              lambda p: p.variables.update(calibrate_resume="next")),
             ("the screws of the docks are tight", lambda p: p.variables.update(
                 calibrate_screws=1)),
-            ("the head stands in a dock", lambda p: p.variables.update(
-                calibrate_aside=1)),
+            ("the head stands in a dock", lambda p: p.status[
+                'indx_toolchanger'].update(head_in_dock=2)),
             ("it was told not to", lambda p: p.variables.update(
                 setup_asked=1)),
             ("a question of the calibration is up", lambda p: p.status[

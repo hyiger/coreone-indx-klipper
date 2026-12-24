@@ -297,7 +297,7 @@ class FakeGCode:
             check(0 <= dock < changer.tool_count, "the dock exists")
             check(changer.calibrating is None, "one calibration at a time")
             printer.set_tool(None)
-            changer.calibrating = dock
+            changer.calibrating = changer.head_in_dock = dock
         elif name in ("INDX_DOCK_ACCEPT", "INDX_DOCK_ABORT"):
             check(not gcmd.params, "%s parameters" % (name,))
             check(changer.calibrating is not None, "a dock is calibrated")
@@ -306,7 +306,11 @@ class FakeGCode:
                     changer.nominal_docks[changer.calibrating])
                 printer.objects['configfile'].status[
                     'save_config_pending'] = True
+                changer.head_in_dock = None
             changer.calibrating = None
+        elif name == "INDX_DOCK_ASIDE":
+            check(changer.calibrating is None, "no dock is calibrated")
+            changer.head_in_dock = None
         elif name == "SET_FILAMENT":
             printer.objects['filaments'].cmd_SET_FILAMENT(gcmd)
         elif name == "SAVE_CONFIG":
@@ -1305,8 +1309,27 @@ def test_menu_docks(options):
           " opened again")
     check(printer.menu_click("Cancel calibration") == ["INDX_DOCK_ABORT"]
           and changer.calibrating is None and changer.docks[2] is None
-          and printer.menu_rows() == idle_rows,
+          and printer.menu_rows() == [
+              "Head out of dock" if row == "Not calibrating" else row
+              for row in idle_rows],
           "the calibration is given up")
+    # The head is still in the dock, until somebody says that it is not
+    # (after the error of the pick above, which is shown for its time)
+    printer.menu.exit()
+    printer.flush()
+    printer.flush(advance=ui.ERROR_SHOW_TIME)
+    check_repaint(printer, "a head in a dock")
+    msg = printer.widget('pos.msg')
+    check(msg['text'] == "Push the head to the middle: pick Head out"
+          " of dock" and msg['fg'] == ui.AMBER
+          and font.width(msg['text']) <= msg['box'][2] - 24,
+          "the status screen of a head in a dock: %r" % (msg['text'],))
+    save(printer, options, "head_in_dock")
+    printer.menu_open(TOOLS_MENU, "Dock calibration")
+    check(printer.menu_click("Head out of dock") == ["INDX_DOCK_ASIDE"]
+          and changer.head_in_dock is None
+          and printer.menu_rows() == idle_rows,
+          "the head is out of the dock")
     printer.menu_click("Calibrate dock 2")
     check(printer.menu_click("Accept dock 2") == ["INDX_DOCK_ACCEPT"]
           and changer.docks[2] is not None and changer.calibrating is None,
@@ -1319,7 +1342,8 @@ def test_menu_docks(options):
     # of the text grid less the cursor) and on the screen
     normal = ui.get_font('normal')
     for text in ["Recalibrate dock 7", "Calibrate dock 7", "Accept dock 7",
-                 "Cancel calibration", "Not calibrating"]:
+                 "Cancel calibration", "Not calibrating",
+                 "Head out of dock"]:
         check(len(text) < printer.menu.cols
               and normal.width(text) <= ui.SCREEN_W - 40 - 2 * 16,
               "%r fits a line of the menu" % (text,))

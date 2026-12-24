@@ -195,10 +195,13 @@ def make():
     # (what a dock that is calibrated by hand is to its questions)
     changer = st['indx_toolchanger']
     printer.on.update({
-        'INDX_DOCK_CALIBRATE': lambda p: changer.update(calibrating=int(
-            re.search(r"DOCK=(\d+)", p.ran[-1]).group(1))),
-        'INDX_DOCK_ACCEPT': lambda p: changer.update(calibrating=None),
-        'INDX_DOCK_ABORT': lambda p: changer.update(calibrating=None)})
+        'INDX_DOCK_CALIBRATE': lambda p: changer.update(dict.fromkeys(
+            ("calibrating", "head_in_dock"),
+            int(re.search(r"DOCK=(\d+)", p.ran[-1]).group(1)))),
+        'INDX_DOCK_ACCEPT': lambda p: changer.update(
+            calibrating=None, head_in_dock=None),
+        'INDX_DOCK_ABORT': lambda p: changer.update(calibrating=None),
+        'INDX_DOCK_ASIDE': lambda p: changer.update(head_in_dock=None)})
     return printer
 
 # What there is before a command
@@ -238,6 +241,9 @@ def no_docks(printer):
 def unsaved(printer):
     printer.run("_CAL_GO STEP=bed")
     printer.status['configfile']['save_config_pending'] = True
+def dock_waits(printer):
+    printer.run("_CAL_GO STEP=docks")
+    printer.status['indx_toolchanger'].update(calibrating=3, head_in_dock=3)
 def results(printer):
     printer.status["gcode_macro SELFTEST_PRINTER"].next = "CALIBRATE_PRINTER"
 def heater_results(printer):
@@ -283,7 +289,8 @@ PROMPTS = [
     ("INDX_RELEASE_NOZZLE", held_nozzle),
     ("INDX_RELEASE_NOZZLE", unknown_nozzle),
     ("CALIBRATE_PRINTER", nothing), ("_CAL_SHOW", docks_measured),
-    ("_CAL_STOP", unsaved), ("SELFTEST_PRINTER", nothing),
+    ("_CAL_STOP", unsaved), ("_CAL_STOP", dock_waits),
+    ("SELFTEST_PRINTER", nothing),
     ("_ST_RESULT", results), ("SETUP_PRINTER", no_docks),
     ("_SETUP_PARTS_SHOW", set_up(sensor="found", filter_fan="found")),
     ("_SETUP_PARTS_SHOW", set_up(sensor="found", restart=True)),
