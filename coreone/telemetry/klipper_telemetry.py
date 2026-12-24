@@ -8,8 +8,8 @@
 # standard output.  See README.md next to this file.
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import argparse, base64, collections, json, logging, math, os, socket, sys
-import time, urllib.error, urllib.parse, urllib.request
+import argparse, base64, collections, http.client, json, logging, math, os
+import socket, sys, time, urllib.error, urllib.parse, urllib.request
 
 # The printer objects that are recorded if the printer has them.  A name
 # that ends in " *" stands for every config section of that kind.
@@ -44,7 +44,8 @@ MAX_STRING = 64
 MAX_ITEMS = 32
 MAX_DEPTH = 4
 
-# The largest datagram that is sent (it has to pass any network whole)
+# The largest datagram that is sent, in bytes (it has to pass any network
+# whole)
 MAX_DATAGRAM = 1200
 # How many batches are kept while an InfluxDB server can not be reached
 MAX_BACKLOG = 600
@@ -63,8 +64,17 @@ class Point:
         # Seconds since the epoch
         self.timestamp = timestamp
 
+# The name of a file that is no UTF-8 comes with characters that nothing can
+# encode
+def clean(text):
+    return text.encode("utf-8", "replace").decode("utf-8")
+
+# What a text takes in a datagram (a character is up to 4 bytes)
+def size(text):
+    return len(text.encode("utf-8"))
+
 def escape_name(name, chars=", "):
-    name = name.replace("\\", "\\\\")
+    name = clean(name).replace("\\", "\\\\")
     for char in chars:
         name = name.replace(char, "\\" + char)
     return name.replace("\n", " ")
@@ -83,7 +93,7 @@ def format_value(value):
     if isinstance(value, str):
         if len(value) > MAX_STRING:
             return None
-        value = value.replace("\\", "\\\\").replace('"', '\\"')
+        value = clean(value).replace("\\", "\\\\").replace('"', '\\"')
         return '"%s"' % (value.replace("\n", " ").replace("\r", " "),)
     return None
 
@@ -107,22 +117,31 @@ def flatten(value, prefix="", depth=0, fields=None):
                 fields)
     return fields
 
-# The lines of a point.  A point that is longer than "max_len" is split
-# into lines with some of its fields each: a database puts lines of the
-# same series and time back together.
+# Fields that no datagram has room for (each is said once)
+left_out = set()
+
+# The lines of a point.  A point that is longer than "max_len" bytes is
+# split into lines with some of its fields each: a database puts lines of
+# the same series and time back together.  A field that is too long by
+# itself is left out: half a value or half a name would be another one.
 def format_point(point, timestamp, max_len=None):
     head = escape_name(point.measurement)
     for key in sorted(point.tags):
         head += ",%s=%s" % (escape_name(key, ",= "),
                             escape_name(point.tags[key], ",= "))
     tail = "" if timestamp is None else " %d" % (timestamp,)
+    room = None if max_len is None else max_len - size(head + tail) - 1
     lines = []
     fields = ""
     for key in sorted(point.fields):
         field = "%s=%s" % (escape_name(key, ",= "), point.fields[key])
-        if (fields and max_len is not None
-            and len(head) + len(fields) + len(field) + len(tail) + 2
-            > max_len):
+        if room is not None and size(field) > room:
+            if (point.measurement, key) not in left_out:
+                logging.warning("%s: '%s' is too long for a datagram, and is"
+                                " left out", point.measurement, key)
+            left_out.add((point.measurement, key))
+            continue
+        if fields and room is not None and size(fields + field) + 1 > room:
             lines.append("%s %s%s" % (head, fields, tail))
             fields = ""
         fields += "," + field if fields else field
@@ -137,12 +156,12 @@ def format_points(points, max_len=None):
                                   max_len))
     return lines
 
-# Lines packed into as few datagrams as they fit in
+# Lines packed into as few datagrams of "max_len" bytes as they fit in
 def pack_lines(lines, max_len):
     datagrams = []
     data = ""
     for line in lines:
-        if data and len(data) + len(line) + 1 > max_len:
+        if data and size(data) + size(line) + 1 > max_len:
             datagrams.append(data)
             data = ""
         data += line + "\n"
@@ -154,6 +173,11 @@ def pack_lines(lines, max_len):
 ######################################################################
 # Where the points go
 ######################################################################
+
+# What a server or the way to it can come up with, beside an answer: an
+# answer that is cut short is no OSError, and neither is a name that can not
+# be looked up as it is
+NET_ERRORS = (OSError, ValueError, http.client.HTTPException)
 
 def parse_address(address):
     host, sep, port = address.rpartition(":")
@@ -182,7 +206,7 @@ class UdpOutput:
                 self.sock.connect(info[4])
             for datagram in datagrams:
                 self.sock.send(datagram.encode())
-        except OSError as e:
+        except NET_ERRORS as e:
             # (also what a "port unreachable" of an earlier datagram
             # turns up as)
             logging.debug("udp %s: %s", self.address, e)
@@ -197,6 +221,7 @@ class UdpOutput:
 # with the number of the message and a time in microseconds that only
 # has to count up; the time of each point is given from there.
 class PrusaMetricsOutput(UdpOutput):
+    HEADER = "<14>1 - %s buddy - - - msg=%d,tm=%d,v=4 "
     def __init__(self, address, printer_name):
         UdpOutput.__init__(self, address)
         self.host = "".join([c if c.isalnum() or c in "-_.:" else "_"
@@ -209,17 +234,21 @@ class PrusaMetricsOutput(UdpOutput):
         ref_time = min([p.timestamp for p in points])
         ref_us = int((time.monotonic() - self.start_time) * 1e6)
         ref_us -= int(max(0., time.time() - ref_time) * 1e6)
+        ref_us = max(0, ref_us)
+        # (with the highest number that a message of these can have: each
+        # has one field at least)
+        room = MAX_DATAGRAM - size(self.HEADER % (
+            self.host, self.msg_id + sum([len(p.fields) for p in points]),
+            ref_us))
         lines = []
         for point in points:
             diff_us = int(round((point.timestamp - ref_time) * 1e6))
-            lines.extend(format_point(point, diff_us, MAX_DATAGRAM // 2))
+            lines.extend(format_point(point, diff_us, room - 1))
         datagrams = []
-        # (the header is at most 100 characters long)
-        for data in pack_lines(lines, MAX_DATAGRAM - 100):
-            header = ("<14>1 - %s buddy - - - msg=%d,tm=%d,v=4 "
-                      % (self.host, self.msg_id, max(0, ref_us)))
+        for data in pack_lines(lines, room):
+            datagrams.append(self.HEADER % (self.host, self.msg_id, ref_us)
+                             + data)
             self.msg_id += 1
-            datagrams.append(header + data)
         self.send(datagrams)
 
 # The HTTP write API of InfluxDB: 1.x with a database, 2.x and later
@@ -253,6 +282,16 @@ class InfluxOutput:
                                      headers=self.headers, method="POST")
         with urllib.request.urlopen(req, timeout=self.timeout) as resp:
             resp.read()
+    # What the server says of an error.  The code of it stands without that:
+    # the text can be cut short, or not come at all.
+    def _detail(self, error):
+        try:
+            text = error.read()
+        except http.client.IncompleteRead as e:
+            text = e.partial
+        except NET_ERRORS:
+            text = b""
+        return text.decode(errors="replace").strip()[:300]
     def write(self, points):
         lines = format_points(points)
         if lines:
@@ -261,7 +300,7 @@ class InfluxOutput:
             try:
                 self._post(self.backlog[0])
             except urllib.error.HTTPError as e:
-                detail = e.read().decode(errors="replace").strip()[:300]
+                detail = self._detail(e)
                 if e.code < 500 and e.code != 429:
                     # The server will not take this batch later either
                     if not self.refusing:
@@ -272,8 +311,12 @@ class InfluxOutput:
                     continue
                 self._note_failure("%d %s" % (e.code, detail))
                 return
-            except (OSError, urllib.error.URLError) as e:
-                self._note_failure(str(e))
+            except NET_ERRORS as e:
+                # (also an answer that was cut short: whether the batch was
+                # written is not known, and written again it is the same.
+                # The text of another error can have the token in it)
+                self._note_failure(str(e) if isinstance(e, OSError)
+                                   else type(e).__name__)
                 return
             self.backlog.popleft()
             if self.failing or self.refusing:
@@ -325,11 +368,16 @@ class KlippyClient:
                 msg = json.loads(msg)
             except ValueError:
                 raise KlippyError("an answer that is not JSON")
+            if not isinstance(msg, dict):
+                raise KlippyError("an answer that is not an object")
             if msg.get("id") != self.next_id:
                 continue
             if "error" in msg:
                 raise KlippyError("'%s': %s" % (method, msg["error"]))
-            return msg.get("result", {})
+            result = msg.get("result", {})
+            if not isinstance(result, dict):
+                raise KlippyError("an answer that is not an object")
+            return result
 
 
 ######################################################################
@@ -402,15 +450,31 @@ class Collector:
     def __init__(self, socket_path, outputs, recorder, wanted, excluded=(),
                  interval=1.):
         self.socket_path = socket_path
-        self.outputs = outputs
+        self.outputs = list(outputs)
+        self.failing = set()
         self.recorder = recorder
         self.wanted = wanted
         self.excluded = excluded
         self.interval = interval
         self.connected = None
+    # What goes wrong with one output neither keeps the samples from the
+    # others nor ends the record
     def _write(self, points):
-        for output in self.outputs:
-            output.write(points)
+        for output in list(self.outputs):
+            try:
+                output.write(points)
+                self.failing.discard(output)
+            except BrokenPipeError:
+                # (whoever read standard output has gone for good)
+                self.outputs.remove(output)
+                if not self.outputs:
+                    sys.exit("nobody reads standard output any more")
+                logging.warning("nobody reads standard output any more")
+            except Exception:
+                if output not in self.failing:
+                    logging.exception("%s did not take a sample (said once)",
+                                      type(output).__name__)
+                self.failing.add(output)
     def _note_connected(self, connected, msg):
         if connected != self.connected:
             logging.info(msg)
@@ -508,7 +572,7 @@ def main():
     args = parser.parse_args()
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
                         format="%(asctime)s %(message)s", stream=sys.stderr)
-    if args.interval < 0.1:
+    if not 0.1 <= args.interval < float("inf"):
         parser.error("--interval can not be less than 0.1")
     socket_path = os.path.expanduser(args.socket)
     wanted = list(args.object)
@@ -534,6 +598,8 @@ def main():
     if args.influx:
         if (args.database is None) == (args.bucket is None):
             parser.error("--influx needs either --database or --bucket")
+        if not args.influx.startswith(("http://", "https://")):
+            parser.error("--influx takes an address with http:// or https://")
         # Credentials are not taken from the command line, where every
         # user of the host can read them
         outputs.append(InfluxOutput(

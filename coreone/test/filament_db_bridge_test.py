@@ -3,8 +3,9 @@
 # DB's list, and the bridge as a Moonraker agent, against a stand-in for
 # Moonraker (its Unix socket) and one for Filament DB (HTTP on a port of this
 # machine).  Needs nothing but Python.
-import asyncio, http.server, json, os, shutil, sys, tempfile, threading, time
-import urllib.parse
+import ast, asyncio, http.client, http.server, inspect, json, logging, os
+import shutil, subprocess, sys, tempfile, threading, time
+import urllib.error, urllib.parse
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
@@ -161,6 +162,15 @@ class UsageTest(unittest.TestCase):
             "notes": "Recorded by the printer 0000abcd (Moonraker job 00002A): T0 3 g, T2 0.5 g",
             "usage": [{"filamentId": "v1", "spoolId": "s1", "grams": 3.0},
                       {"filamentId": "v1", "spoolId": "s2", "grams": 0.5}]})
+        # A name as long as Filament DB takes it: 200 of JavaScript's
+        # characters, where one beyond U+FFFF counts as two
+        for name, want in (("x" * 201, "x" * 200), ("\u82b1" * 80, None),
+                           ("\U0001f338" * 101, "\U0001f338" * 100),
+                           ("x" + "\U0001f338" * 100, "x" + "\U0001f338" * 99),
+                           ("a\udcff.gcode", "a?.gcode"), ("", "print")):
+            label = fb.record_body(dict(rec, file=name), "0000abcd")["jobLabel"]
+            self.assertEqual(label, name if want is None else want)
+            self.assertLessEqual(len(label.encode("utf-16-le")) // 2, 200)
         # Every usage names its spool: Filament DB makes none
         self.assertTrue(all(u.get("spoolId") for u in body["usage"]))
 
@@ -266,13 +276,28 @@ class Moonraker:
         self.error_at_get = set()   # (namespace, key): a 500, once
         self.slow = {}      # last word of a method (start, send_event): s before the answer
         self.on_service = None      # called with the verb of machine.services
-        self.started_at = None      # when the service started (s), as systemd says it
+        # The service of Filament DB as systemd has it, how often it was
+        # started, and how often systemd was asked
+        self.run, self.starts, self.asked = fb.Run("", None), 0, 0
         self.slow_keys = {}         # (namespace, key) of post_item: s before the answer
         self.writer, self.pending, self.next_id = None, {}, 1000
         self.connected = asyncio.Event()
 
     async def start(self):
         self.server = await asyncio.start_unix_server(self._client, self.path)
+
+    def start_service(self, began=None):
+        """The service of Filament DB started (again): another instance.
+        (filament-db.sh and Moonraker take longer than a tick of the kernel
+        from the writing of the string to the start)"""
+        self.starts += 1
+        if began is None:
+            began = time.time() + 2 * fb.FILE_TICK
+        self.run = fb.Run("instance%d" % (self.starts,), began)
+
+    def service_run(self):
+        self.asked += 1
+        return self.run
 
     async def _later(self, writer, out, delay):
         await asyncio.sleep(delay)
@@ -325,8 +350,12 @@ class Moonraker:
                 elif m.startswith("machine.services."):
                     verb = m.rsplit(".", 1)[1]
                     self.services.append((verb, p.get("service")))
-                    if verb in ("start", "restart") and verb not in self.refuse:
-                        self.started_at = int(time.time())
+                    if verb not in self.refuse:
+                        # (a start of one that runs does nothing)
+                        if verb == "stop":
+                            self.run = fb.Run("", None)
+                        elif verb == "restart" or not self.run.instance:
+                            self.start_service()
                     if self.on_service:
                         self.on_service(verb)
                     out = ({"error": {"code": 400, "message": "not allowed"}}
@@ -469,7 +498,7 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         self.mr = Moonraker(os.path.join(self.dir, "mr.sock"))
         await self.mr.start()
         self.bridge = fb.Bridge(self.mr.path, self.fdb.url, self.switch)
-        self.bridge.service_started = lambda: self.mr.started_at
+        self.bridge.service_run = self.mr.service_run
         self.stop = asyncio.Event()
         self.task = asyncio.ensure_future(self.bridge.run(self.stop))
         await asyncio.wait_for(self.mr.connected.wait(), 5)
@@ -487,7 +516,9 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         return r["result"]
 
     def switch_on(self):
+        """filament-db.sh on"""
         open(self.switch, "w").close()
+        self.mr.start_service()
 
     async def test_identifies_as_agent(self):
         self.assertEqual(self.mr.identified[0]["type"], "agent")
@@ -583,9 +614,7 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         await self.ask("switch", {"on": True})
         await until(lambda: self.bridge.state == "answering", "answering")
         # Refused: Filament DB goes on with the database before; the new
-        # string is kept, and nothing is read for it (the service runs since
-        # before: the rule takes the same second as started with it)
-        self.mr.started_at = int(time.time()) - 5
+        # string is kept, and nothing is read for it
         self.mr.refuse = {"restart"}
         r = await self.mr.call_agent("connect", {"connection_string": "mongodb://example/other"})
         self.mr.refuse = set()
@@ -596,7 +625,7 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
                     "said", timeout=5)
         self.assertEqual((self.bridge.items, self.bridge.state), ([], "connecting"))
         # Started again by hand: read
-        self.mr.started_at = int(time.time()) + 1
+        self.mr.start_service()
         await until(lambda: self.bridge.state == "answering" and self.bridge.items,
                     "read with it", timeout=5)
         # A restart that is done, but whose answer comes too late: the same
@@ -1359,11 +1388,13 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.bridge.rec["last"]["result"], "recorded")
         self.assertEqual(self.fdb.posted[0]["usage"][0]["spoolId"], "s1")
 
-    def connection_over_ssh(self, text):
+    def connection_over_ssh(self, text, written=None):
         # filament-db.sh connect: it takes no lock of the bridge
         conn = os.path.join(self.dir, "connection.env")
         with open(conn + ".new", "w") as f:
             f.write("MONGODB_URI=%s\n" % (text,))
+        if written is not None:
+            os.utime(conn + ".new", (written, written))
         os.replace(conn + ".new", conn)
 
     def posts(self):
@@ -1518,7 +1549,8 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("counted", self.bridge.rec["pending"][0])
         self.assertEqual(self.posts(), 0)
         # (the script restarted the service, which has its spools again)
-        self.fdb.rows, self.mr.started_at = rows, int(time.time()) + 1
+        self.fdb.rows = rows
+        self.mr.start_service()
         await until(lambda: not self.bridge.rec["pending"], "sent", timeout=8)
         self.assertEqual(self.bridge.rec["last"]["result"], "recorded")
         self.assertEqual(self.fdb.posted[0]["usage"], [
@@ -1542,7 +1574,8 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         self.bridge.read = read
         self.assertEqual(self.bridge.rec["last"]["result"], "waiting",
                          self.bridge.rec["last"])
-        self.fdb.rows, self.mr.started_at = rows, int(time.time()) + 1
+        self.fdb.rows = rows
+        self.mr.start_service()
         await until(lambda: not self.bridge.rec["pending"], "sent", timeout=8)
         self.assertEqual(self.bridge.rec["last"]["result"], "recorded")
         self.assertEqual(self.fdb.posted[0]["usage"], [
@@ -1794,7 +1827,7 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(self.task, 5)
         self.mr.connected.clear()
         self.bridge = fb.Bridge(self.mr.path, self.fdb.url, self.switch)
-        self.bridge.service_started = lambda: self.mr.started_at
+        self.bridge.service_run = self.mr.service_run
         self.stop = asyncio.Event()
         self.task = asyncio.ensure_future(self.bridge.run(self.stop))
         await until(lambda: self.bridge.record_loaded, "the record read")
@@ -2062,7 +2095,7 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         await until(lambda: ("inventory", {"filaments": 0}) in self.mr.events,
                     "the inventory of before dropped, and said")
         self.assertEqual(self.mr.services[n:], [], "the bridge restarted it too")
-        self.mr.started_at = int(time.time()) + 1       # (the script restarted it)
+        self.mr.start_service()     # (the script restarted it)
         await until(lambda: self.bridge.state == "answering" and self.bridge.items,
                     "read again", timeout=5)
 
@@ -2072,7 +2105,6 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         await until(lambda: self.bridge.state == "answering", "answering")
         # filament-db.sh connect: a new string, and its restart refused: the
         # service runs on with the database before (started before the file)
-        self.mr.started_at = int(time.time()) - 5
         conn = os.path.join(self.dir, "connection.env")
         with open(conn + ".new", "w") as f:
             f.write("MONGODB_URI=mongodb://example/other\n")
@@ -2084,14 +2116,323 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
                          ([], False, "connecting"))
         self.assertEqual(self.mr.db[("filament_db", "inventory")]["items"], [])
         # Started again: now it is read
-        self.mr.started_at = int(time.time()) + 1
+        self.mr.start_service()
         await until(lambda: self.bridge.state == "answering" and self.bridge.items,
                     "read with it", timeout=5)
 
-    def test_started_at(self):
-        self.assertEqual(fb.started_at("@1766145600\n"), 1766145600)
-        self.assertIsNone(fb.started_at(""))
-        self.assertIsNone(fb.started_at("n/a"))
+    # (#380) What Filament DB says is of the database before until it was
+    # seen to start with the new string.  "Began" is when the service that
+    # answers began, in seconds after the file was written; None: systemd
+    # does not say
+    async def new_string_over_ssh(self, began, seen=True, text="other"):
+        """Another string, and the service that answers since: the one that
+        ran before if "seen", else one that the bridge did not see."""
+        old, run = self.bridge.conn_stamp, self.mr.run
+        # (the bridge notices it when all is in place)
+        async with self.bridge.switching:
+            self.connection_over_ssh("mongodb://example/" + text)
+            at = os.stat(self.bridge.connection)
+            if began is None:
+                self.mr.run = None
+            else:
+                began += max(at.st_mtime, at.st_ctime)
+                self.mr.run = (run if seen else fb.Run("new", None))._replace(
+                    began=began)
+            self.fdb.gets.clear()
+            self.mr.events.clear()
+        await until(lambda: self.bridge.conn_stamp != old, "noticed")
+
+    async def nothing_of_before(self, why):
+        """Nothing is read, given out as of now, kept, or sent.  Returns the
+        print that waits."""
+        await until(lambda: self.bridge.error, "the reason")
+        self.assertIn(why, self.bridge.error)
+        self.klipper("k1", [0., 0., 0.], ["s1", None, None])
+        self.prints = getattr(self, "prints", 0) + 1
+        job = "0008%02d" % (self.prints,)
+        await self.a_print(job, [1000., 0., 0.])
+        await until(lambda: job in [p["job"] for p in
+                                    self.bridge.rec["pending"]], "it waits")
+        inv = await self.ask("inventory", {"refresh": True})
+        self.assertEqual((inv["items"], inv["stale"], inv["state"],
+                          inv["fetched_at"]), ([], True, "connecting", None))
+        await asyncio.sleep(0.3)
+        self.assertEqual(self.fdb.gets, [])
+        kept = self.mr.db[("filament_db", "inventory")]
+        self.assertEqual((kept["items"], kept["adopted"]), ([], False))
+        self.assertFalse(any(e == "state" and d["state"] == "answering"
+                             for e, d in self.mr.events))
+        return job
+
+    async def connected(self):
+        await self.ask("connect", {"connection_string": "mongodb://example/db"})
+        await self.ask("switch", {"on": True})
+        await self.ask("record", {"on": True})
+        await until(lambda: self.bridge.state == "answering", "answering")
+
+    async def test_not_proven_is_not_started(self):
+        await self.connected()
+        for i, (began, why) in enumerate((
+                (-60., "not started again"),
+                (-0.4, "not started again"),    # (maybe the same second)
+                (-0.001, "not started again"),
+                # (the time of the file is the one of the last tick: this
+                # start can be before it was written)
+                (0.004, "not started again"),
+                (None, "does not say"))):
+            with self.subTest(began=began):
+                await self.new_string_over_ssh(began, text="other%d" % (i,))
+                job = await self.nothing_of_before(why)
+        # Started with it, in the same second: read, and it goes on from there
+        self.mr.start_service(began=time.time() + 0.05)
+        await until(lambda: self.bridge.fresh and self.bridge.items, "read")
+        kept = self.mr.db[("filament_db", "inventory")]
+        self.assertEqual((kept["adopted"], len(kept["items"])), (True, 2))
+        # (the print of this string goes, and none of those before)
+        await until(lambda: self.fdb.posted, "recorded")
+        await asyncio.sleep(0.3)
+        self.assertEqual([p["notes"].split("job ")[1][:6] for p in
+                          self.fdb.posted], [job])
+        self.assertEqual(len(self.bridge.rec["pending"]), i)
+
+    async def test_started_before_it_was_noticed(self):
+        # filament-db.sh connect had it restarted within the second, and the
+        # bridge sees both at once: the time says it
+        await self.connected()
+        await self.new_string_over_ssh(0.05, seen=False)
+        await until(lambda: self.bridge.fresh and self.bridge.items, "read")
+        self.assertTrue(self.bridge.adopted)
+
+    async def test_written_before_it_was_put_in_place(self):
+        # The new file has its text before it takes the place of the one
+        # before: a service that began in between has the string before
+        await self.connected()
+        old = self.bridge.conn_stamp
+        async with self.bridge.switching:
+            self.connection_over_ssh("mongodb://example/other",
+                                     written=time.time() - 100.)
+            self.mr.run = fb.Run("instance9", time.time() - 50.)
+            self.fdb.gets.clear()
+            self.mr.events.clear()
+        await until(lambda: self.bridge.conn_stamp != old, "noticed")
+        await self.nothing_of_before("not started again")
+
+    async def test_another_instance_whatever_the_clock_says(self):
+        # The clock is set back meanwhile: the restart is another instance
+        await self.connected()
+        await self.new_string_over_ssh(-60.)
+        await self.nothing_of_before("not started again")
+        self.mr.start_service(began=time.time() - 3600.)
+        await until(lambda: self.bridge.fresh and self.bridge.items, "read")
+        # ... also when it did not run at all as the string came
+        await self.ask("switch", {"on": False})
+        await self.ask("connect", {"connection_string": "mongodb://example/3"})
+        self.assertEqual(self.bridge.before, "")
+        self.mr.start_service(began=time.time() - 3600.)
+        await self.ask("switch", {"on": True})
+        await until(lambda: self.bridge.fresh and self.bridge.items, "read")
+
+    async def test_systemd_does_not_say_at_first(self):
+        # Not as the string comes, nor when it is restarted: then it does
+        await self.connected()
+        self.mr.run = None
+        self.mr.on_service = lambda verb: setattr(self.mr, "run", None)
+        await self.ask("connect", {"connection_string": "mongodb://example/2"})
+        self.fdb.gets.clear()
+        self.mr.events.clear()
+        await self.nothing_of_before("does not say")
+        self.mr.run = fb.Run("later", None)     # (nor when it began)
+        await until(lambda: "not started again" in self.bridge.error, "why")
+        self.assertEqual(self.fdb.gets, [])
+        self.mr.run = fb.Run("later", time.time() + 0.05)
+        await until(lambda: self.bridge.fresh and self.bridge.items, "read")
+
+    async def test_adopted_across_a_restart_of_the_bridge(self):
+        await self.connected()
+        await until(lambda: self.mr.db[("filament_db", "inventory")]["adopted"],
+                    "kept")
+        # The same file: read at once, and systemd is not asked (it does not
+        # say, or its clock was behind as the service started)
+        self.mr.run, asked = fb.Run("instance1", 5.), self.mr.asked
+        await self.restart()
+        await until(lambda: self.bridge.fresh, "read at once")
+        self.assertEqual(self.mr.asked, asked)
+        # A string that is not in use yet is not after the restart either ...
+        await self.new_string_over_ssh(-60.)
+        await self.nothing_of_before("not started again")
+        await self.restart()
+        await self.nothing_of_before("not started again")
+        # ... and the instance that ran as it came is still known: one that
+        # started while the bridge was not there is another
+        self.stop.set()
+        await asyncio.wait_for(self.task, 5)
+        self.mr.start_service(began=5.)
+        await self.restart()
+        await until(lambda: self.bridge.fresh and self.bridge.items, "read")
+
+    async def test_the_first_start_of_the_bridge(self):
+        # Nothing is kept, or by a bridge that did not know of this: a file
+        # that is older than the service is read at once
+        await self.connected()
+        kept = dict(self.mr.db.pop(("filament_db", "inventory")))
+        del kept["adopted"], kept["before"]
+        for value in (None, kept):
+            if value:
+                self.mr.db[("filament_db", "inventory")] = value
+            asked = self.mr.asked
+            await self.restart()
+            await until(lambda: self.bridge.fresh, "read")
+            self.assertGreater(self.mr.asked, asked)
+            self.assertTrue(
+                self.mr.db[("filament_db", "inventory")]["adopted"])
+        # A file that changed while the bridge was not there, and the service
+        # was not started with it: not taken
+        self.stop.set()
+        await asyncio.wait_for(self.task, 5)
+        self.connection_over_ssh("mongodb://example/other")
+        self.fdb.gets.clear()
+        await self.restart()
+        await until(lambda: self.bridge.error, "the reason")
+        self.assertIn("not started again", self.bridge.error)
+        self.assertEqual((self.fdb.gets, self.bridge.items), ([], []))
+
+    async def test_where_there_is_no_such_service(self):
+        # No systemd, or Filament DB run in another way: the string that is
+        # there at the start of the bridge counts, a later one after the next
+        self.mr.run = fb.NO_SERVICE
+        with open(self.bridge.connection, "w") as f:
+            f.write("MONGODB_URI=mongodb://example\n")
+        open(self.switch, "w").close()
+        await self.restart()
+        await until(lambda: self.bridge.fresh and self.bridge.items, "read")
+        await self.ask("record", {"on": True})
+        old = self.bridge.conn_stamp
+        self.connection_over_ssh("mongodb://example/other")
+        await until(lambda: self.bridge.conn_stamp != old, "noticed")
+        self.fdb.gets.clear()
+        self.mr.events.clear()
+        await self.nothing_of_before("and then the bridge")
+        await self.restart()
+        await until(lambda: self.bridge.fresh and self.bridge.items, "read")
+
+    async def test_the_string_changes_while_it_is_read(self):
+        await self.connected()
+        get, fresh = self.bridge._get, []
+        def changed_meanwhile(path):
+            rows = get(path)
+            if path == "/api/locations" and not fresh:
+                fresh.append(self.bridge.conn_stamp)
+                self.connection_over_ssh("mongodb://example/other")
+            return rows
+        fb.SWITCH_CHECK = 60        # (not noticed by the loop)
+        await asyncio.sleep(0.2)
+        self.bridge._get = changed_meanwhile
+        self.fdb.rows = [VARIANT, TEMPLATE]
+        inv = await self.ask("inventory", {"refresh": True})
+        self.assertEqual((len(fresh), inv["stale"], inv["filaments"]),
+                         (1, True, 2))
+        n = len(self.fdb.gets)
+        inv = await self.ask("inventory", {"refresh": True})
+        self.assertEqual((inv["stale"], inv["state"]), (True, "connecting"))
+        self.assertEqual(len(self.fdb.gets), n, "read before it was noticed")
+        self.mr.drop()          # (which ends the wait of the loop)
+
+    async def test_the_string_goes_away(self):
+        await self.connected()
+        os.remove(self.bridge.connection)
+        await until(lambda: self.bridge.error, "the reason")
+        self.assertIn("no connection string", self.bridge.error)
+        self.fdb.gets.clear()
+        inv = await self.ask("inventory", {"refresh": True})
+        self.assertEqual((inv["items"], inv["stale"], self.fdb.gets),
+                         ([], True, []))
+
+    async def test_nothing_says_the_string(self):
+        # (what is logged, told, kept and answered on all of these ways)
+        with self.assertLogs(level="DEBUG") as log:
+            logging.getLogger("asyncio").setLevel(logging.WARNING)
+            await self.connected()
+            await self.new_string_over_ssh(-60., text="pa55word")
+            await self.nothing_of_before("not started again")
+            self.mr.refuse = {"restart"}
+            r = await self.mr.call_agent("connect", {
+                "connection_string": "mongodb://example/pa55word"})
+            self.mr.refuse = set()
+            self.mr.start_service()
+            await until(lambda: self.bridge.fresh, "read")
+        told = json.dumps([log.output, r, self.mr.events,
+                           await self.ask("status"),
+                           [v for v in self.mr.db.values()]])
+        self.assertNotIn("pa55word", told)
+        self.assertNotIn("mongodb://", told)
+
+    # What systemctl show prints (systemd 257 of Debian 13; invented ids)
+    SHOWN = ("LoadState=loaded\nActiveState=%s\n"
+             "InactiveExitTimestamp=%s\nInvocationID=%s\n")
+
+    def test_run_of(self):
+        at, instance = "Thu 2026-12-24 16:11:57.103157 UTC", "0a1b" * 8
+        run = fb.run_of(self.SHOWN % ("active", at, instance))
+        self.assertEqual(run.instance, instance)
+        self.assertAlmostEqual(run.began, 1798128717.103157, places=5)
+        self.assertEqual(fb.run_of(self.SHOWN % ("activating", at, instance)),
+                         run)
+        # It does not run: never started, stopped, or failed
+        for state in ("inactive", "failed"):
+            self.assertEqual(fb.run_of(self.SHOWN % (state, "", "")),
+                             fb.Run("", None))
+        self.assertEqual(fb.run_of(self.SHOWN % ("failed", at, instance)),
+                         fb.Run("", None))
+        # No such unit; one whose file is gone and that still runs is one
+        gone = self.SHOWN.replace("loaded", "not-found")
+        self.assertIs(fb.run_of(gone % ("inactive", "", "")), fb.NO_SERVICE)
+        self.assertEqual(fb.run_of(gone % ("active", at, instance)), run)
+        # A time that is none is not known; without an id the time is one
+        for bad in ("n/a", "", "Thu 2026-12-24 16:11:57 UTC",
+                    "Thu 2026-99-24 16:11:57.103157 UTC", "@1766145600"):
+            self.assertEqual(fb.run_of(self.SHOWN % ("active", bad, instance)),
+                             fb.Run(instance, None), bad)
+        self.assertEqual(fb.run_of(self.SHOWN % ("active", at, "")).instance,
+                         at)
+        for bad in ("", "\n", "Failed to connect to bus", "LoadState=loaded",
+                    self.SHOWN % ("active", "", ""), "ActiveState=\n"):
+            self.assertIsNone(fb.run_of(bad), bad)
+
+    def test_service_run(self):
+        # With a systemctl that is made up
+        old = os.environ["PATH"]
+        self.addCleanup(os.environ.__setitem__, "PATH", old)
+        os.environ["PATH"] = self.dir + os.pathsep + old
+        def shows(script):
+            path = os.path.join(self.dir, "systemctl")
+            with open(path, "w") as f:
+                f.write("#!/bin/sh\n" + script)
+            os.chmod(path, 0o755)
+            return fb.service_run(booted=self.dir)
+        at = "Thu 2026-12-24 16:11:57.103157 UTC"
+        text = self.SHOWN % ("active", at, "0a1b" * 8)
+        run = shows('echo "$@" > %s/args\ncat << EOF\n%sEOF\n'
+                    % (self.dir, text))
+        self.assertEqual(run, fb.run_of(text))
+        with open(os.path.join(self.dir, "args")) as f:
+            args = f.read()
+        for word in ("show filament-db ", "us+utc", "InvocationID",
+                     "InactiveExitTimestamp", "ActiveState", "LoadState"):
+            self.assertIn(word, args)
+        # Not now: an error, one that is killed, no text, none that can run
+        self.assertIsNone(shows("cat << EOF\n%sEOF\nexit 1\n" % (text,)))
+        self.assertIsNone(shows("kill -9 $$\n"))
+        self.assertIsNone(shows("printf '\\377\\376'\n"))
+        os.environ["PATH"] = os.path.join(self.dir, "nothing")
+        self.assertIsNone(fb.service_run(booted=self.dir))
+        run, subprocess.run = subprocess.run, None
+        self.addCleanup(setattr, subprocess, "run", run)
+        def late(*args, **kwargs):
+            raise subprocess.TimeoutExpired("systemctl", kwargs["timeout"])
+        subprocess.run = late
+        self.assertIsNone(fb.service_run(booted=self.dir))
+        # No systemd: it is not even asked
+        self.assertIs(fb.service_run(booted=self.dir + "/none"), fb.NO_SERVICE)
 
     async def test_no_read_after_an_off(self):
         await self.ask("connect", {"connection_string": "mongodb://example/db"})
@@ -2117,6 +2458,94 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.bridge.state, "off")
         self.assertFalse(any(e[0] == "state" and e[1].get("enabled")
                              for e in self.mr.events[n:]), self.mr.events[n:])
+
+    # Whatever a connection or an answer ends with, the bridge goes on
+    async def test_what_moonraker_can_send(self):
+        self.addCleanup(setattr, fb, "MESSAGE_MAX", fb.MESSAGE_MAX)
+        fb.MESSAGE_MAX = 1000
+        self.mr.drop()
+        await asyncio.wait_for(self.mr.connected.wait(), 5)
+        # No JSON, no object, and an answer nobody waits for: read on
+        for data in (b"{", b"\xff", b"5", b"null", b"[1]", b'"method"',
+                     b'{"id": 5}'):
+            self.mr.writer.write(data + b"\x03")
+        self.assertEqual((await self.ask("status"))["state"], "off")
+        self.assertEqual(len(self.mr.identified), 2)
+        # A message over the limit: another connection, and the old one closed
+        await asyncio.sleep(0.2)    # (while the bridge waits in its loop)
+        self.mr.connected.clear()
+        old = self.mr.writer
+        old.write(b" " * 5000)
+        await asyncio.wait_for(self.mr.connected.wait(), 5)
+        self.assertEqual((await self.ask("status"))["state"], "off")
+        self.assertEqual(len(self.mr.identified), 3)
+        await asyncio.wait_for(old.wait_closed(), 5)
+        self.assertFalse(self.task.done())
+
+    async def test_a_connection_that_ends_in_any_way(self):
+        for e in (OSError(5, "Input/output error"), TimeoutError("late"),
+                  BrokenPipeError(), ConnectionResetError()):
+            await asyncio.sleep(0.2)
+            n = len(self.mr.identified)
+            frame = self.bridge.mr.reader_task.get_coro().cr_frame
+            frame.f_locals["reader"].set_exception(e)
+            await until(lambda: len(self.mr.identified) > n, "connected again")
+            self.assertEqual((await self.ask("status"))["state"], "off")
+        self.assertFalse(self.task.done())
+
+    async def test_rows_of_another_shape(self):
+        await self.connected()
+        for rows in ([dict(VARIANT, name=5)], [dict(VARIANT, _id={"a": 1})],
+                     [dict(VARIANT, spools=7)], [dict(VARIANT, type=["PLA"])]):
+            self.fdb.rows = rows
+            await until(lambda: self.bridge.state == "unreachable", rows)
+            self.assertIn("does not know", self.bridge.error)
+            self.assertTrue((await self.ask("status"))["stale"])
+            self.fdb.rows = list(ROWS)
+            await until(lambda: self.bridge.fresh, "read again")
+
+    def test_every_way_filament_db_can_fail(self):
+        # (all that http.client and urllib have, and what a socket raises)
+        found = [c for m in (http.client, urllib.error)
+                 for c in vars(m).values()
+                 if inspect.isclass(c) and issubclass(c, Exception)]
+        self.assertGreater(len(found), 12)
+        for c in found + [ConnectionError, TimeoutError, UnicodeError,
+                          json.JSONDecodeError]:
+            self.assertTrue(issubclass(c, fb.NET_ERRORS), c)
+
+    def test_every_request_to_moonraker_can_fail_in_any_way(self):
+        # Each place of the source that waits for something, and handles one
+        # of these, handles all of them (by name: a new one that does not
+        # fails here)
+        for c in (fb.MoonrakerError, ConnectionResetError, BrokenPipeError,
+                  OSError, TimeoutError, asyncio.TimeoutError):
+            self.assertTrue(issubclass(c, fb.MR_ERRORS), c)
+        with open(fb.__file__) as f:
+            source = f.read()
+        handled = []
+        for node in ast.walk(ast.parse(source)):
+            if isinstance(node, ast.Try) and any(
+                    isinstance(n, ast.Await) for part in node.body
+                    for n in ast.walk(part)):
+                handled += [(h.lineno, " ".join(ast.get_source_segment(
+                    source, h.type).split()), ast.get_source_segment(source, h))
+                    for h in node.handlers]
+        some = [(line, what) for line, what, body in handled if any(
+                    name in what for name in ("MoonrakerError", "OSError",
+                                              "ConnectionError", "Timeout"))
+                # (the reader of the connection: all that ends it)
+                and what != "(asyncio.IncompleteReadError, "
+                            "asyncio.LimitOverrunError, OSError)"
+                # (nothing is kept: any other error goes on to _connect)
+                and not (what == "MoonrakerError" and "nothing_kept" in body
+                         and "raise" in body)
+                # (the end of a wait of the loop)
+                and not (what == "asyncio.TimeoutError"
+                         and body.endswith("pass"))]
+        self.assertEqual(some, [], "not every error is handled there")
+        self.assertGreaterEqual([w for l, w, b in handled].count("MR_ERRORS"),
+                                6)
 
     async def test_moonraker_comes_back(self):
         self.mr.drop()

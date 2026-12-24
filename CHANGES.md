@@ -3670,6 +3670,33 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   Tests: `gc_refreeze_test.py`, `print_after_host_test.py` (`test_reclaim_in_a_host_print`),
   `probe_rest_test.py` (`test_refused_tare`), `tool_mapping_test.py`. — 2026-12-23
 
+- **Filament DB: another connection string counts only once Filament DB runs with it, and the
+  telemetry outlives an answer that is cut short (host-side, NO reflash).** Three faults in
+  `coreone/host/filament_db_bridge.py` and `coreone/telemetry/klipper_telemetry.py`, and more of
+  their kinds:
+  - The bridge took Filament DB for started with a new connection string when its start time was not
+    known, or fell into the same second. The filaments of the old database were then given out as
+    those of the new one, and a print could be recorded there. It needs proof now: another instance
+    of the service (systemd's `InvocationID`) than the one that ran before, or a start after the
+    file was written, to the microsecond. While systemd does not say, it waits and asks again. What
+    is proven is kept with the inventory, so a start of the bridge with the same file does not wait.
+    Where Filament DB is not this service, the string that is there when the bridge starts counts
+    (`coreone/docs/INSTALL.md`) (#380).
+  - An answer of InfluxDB that was cut short ended the collector, with all that waited to be
+    written. It counts as a write that failed and is sent again, also when the answer to an error is
+    cut short. An output that fails in any way no longer stops the others (#381).
+  - The UDP datagrams of both formats were counted in characters: with a name that is not ASCII they
+    grew over 1200 bytes, and an end was cut off or the datagram was lost. They are counted in bytes
+    now, with the separators, the line end and the header for Prusa's handler. A field that does not
+    fit into a datagram by itself is left out, and said once (#383).
+  - Of the same kinds: a message of Moonraker that was too long or was no object, a connection to it
+    that ended in another way than by being closed, and an answer of Filament DB in another shape
+    ended the bridge or its loop. The name of a print is cut to the 200 that Filament DB takes, as
+    it counts them. A name on the SD card that is not UTF-8, and a Klipper that answers with
+    anything but an object, ended the collector. `--interval` and `--influx` are checked at the
+    start.
+  Tests: `filament_db_bridge_test.py`, `telemetry_test.py`. — 2026-12-24
+
 - **Filament DB: the switch of the record is saved until it is kept, and a request that gets no
   answer is forgotten (host-side, NO reflash).** Two faults in `coreone/host/filament_db_bridge.py`:
   - The record of prints switched off, and Moonraker did not save that: the answer said "off", and a
