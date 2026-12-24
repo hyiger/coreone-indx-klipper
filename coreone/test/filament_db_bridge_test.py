@@ -847,6 +847,204 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.fdb.posted), 1)
         self.assertIn("(Moonraker job 000047)", self.fdb.posted[0]["notes"])
 
+    async def test_record_switched_while_a_start_waits(self):
+        # (#330) the start of a print comes while the reading of the one before
+        # holds the lock, and the record is switched before it gets it: the
+        # print is not counted when the record was off as it came, or was
+        # switched off meanwhile, and the next one is
+        await self.record_on()
+        self.klipper("k1", [0., 0., 0.], ["s1", None, None])
+        for job_id, before, meanwhile in (("000048", [False], [True]),
+                                          ("000049", [], [False, True])):
+            job = {"job_id": job_id, "filename": "parts/bracket.gcode",
+                   "start_time": 1766145600.0, "status": "in_progress"}
+            self.mr.klipper["indx_toolchanger"]["extruded"] = [0., 0., 0.]
+            async with self.bridge.lifecycle:
+                for on in before:
+                    await self.ask("record", {"on": on})
+                await self.mr.notify("notify_history_changed",
+                                     {"action": "added", "job": job})
+                # (over the same socket: the bridge has the start by then)
+                for on in meanwhile:
+                    await self.ask("record", {"on": on})
+            await asyncio.sleep(0.2)
+            st = await self.ask("status")
+            self.assertEqual((st["record"]["on"], st["record"]["printing"]),
+                             (True, False), job_id)
+            self.mr.klipper["indx_toolchanger"]["extruded"] = [1000., 0., 0.]
+            await self.mr.notify("notify_history_changed", {
+                "action": "finished", "job": dict(job, status="completed")})
+            await until(lambda: (self.bridge.rec["last"] or {}).get("job")
+                        == job_id, "its end")
+            self.assertEqual(self.bridge.rec["last"]["result"], "nothing")
+            self.assertEqual((self.fdb.posted, self.bridge.rec["pending"]),
+                             ([], []), job_id)
+        # The next print, which waits for the lock with nothing switched
+        self.mr.klipper["indx_toolchanger"]["extruded"] = [0., 0., 0.]
+        job = dict(job, job_id="000050")
+        async with self.bridge.lifecycle:
+            await self.mr.notify("notify_history_changed",
+                                 {"action": "added", "job": job})
+            await self.ask("record", {"on": True})      # (on as before)
+        await until(lambda: (self.bridge.rec["started"] or {}).get("job")
+                    == "000050", "the start of the next")
+        self.mr.klipper["indx_toolchanger"]["extruded"] = [1000., 0., 0.]
+        await self.mr.notify("notify_history_changed", {
+            "action": "finished", "job": dict(job, status="completed")})
+        await until(lambda: (self.bridge.rec["last"] or {}).get("result")
+                    == "recorded", "recorded")
+        self.assertEqual(self.posts(), 1)
+        self.assertIn("(Moonraker job 000050)", self.fdb.posted[0]["notes"])
+
+    async def retired_after_a_try(self, job_id, post_mode, t1=None):
+        """A print of 1000 mm on s1 (and on t1) whose first try ends with
+        post_mode, and s1 retired since: the inventory was read without it,
+        and the print history was not read yet."""
+        self.klipper("k1", [0., 0., 0.], ["s1", t1, None])
+        self.fdb.post_mode, self.fdb.history_mode = post_mode, "error"
+        posts = self.posts()
+        await self.a_print(job_id, [1000., 1000. if t1 else 0., 0.])
+        await until(lambda: self.posts() > posts, "the first try")
+        await until(lambda: not self.bridge.recording.locked(),
+                    "after the first try")
+        rows = json.loads(json.dumps(self.fdb.rows))
+        for r in rows:
+            for sp in r["spools"]:
+                sp["retired"] = sp["retired"] or sp["_id"] == "s1"
+        self.fdb.rows = rows
+        await until(lambda: not self.s1_in_use(), "the inventory without it",
+                    timeout=8)
+        looked = len(self.lookups())
+        await until(lambda: len(self.lookups()) > looked + 1,
+                    "looked for in the print history", timeout=8)
+        await until(lambda: not self.bridge.recording.locked(), "after it")
+        # A print history that is not read tells nothing: it waits, whole
+        self.assertEqual([(p["job"], p["attempts"], p["skipped"])
+                          for p in self.bridge.rec["pending"]],
+                         [(job_id, 1, [])], self.bridge.rec["last"])
+        self.assertEqual(self.bridge.rec["last"]["result"], "waiting")
+        self.fdb.post_mode = "ok"
+        return posts + 1
+
+    def s1_in_use(self):
+        return any(sp["id"] == "s1" for x in self.bridge.items
+                   for sp in x["spools"])
+
+    def lookups(self):
+        return [g for g in self.fdb.gets
+                if g.startswith("/api/print-history?")]
+
+    T0_ROLL_1 = [{"tool": 0, "grams": 3.0,
+                  "label": "Examplevendor PLA Ocean Blue Roll 1"}]
+    T0_GONE = "T0: its spool is not in Filament DB (deleted or retired)"
+
+    async def test_a_spool_retired_after_a_lost_answer(self):
+        # (#335) taken, its answer lost, and its spool retired before it was
+        # found in the print history: that has it, so it is recorded
+        self.fdb.rows = [VARIANT, TEMPLATE]
+        await self.record_on()
+        posts = await self.retired_after_a_try("000071", "lost")
+        self.fdb.history_mode = "ok"
+        await until(lambda: not self.bridge.rec["pending"], "found", timeout=8)
+        last = self.bridge.rec["last"]
+        self.assertEqual((last["job"], last["result"], last["tools"]),
+                         ("000071", "recorded", self.T0_ROLL_1))
+        self.assertEqual(last["skipped"], [])
+        self.assertEqual(self.bridge.rec["done"], ["000071"])
+        self.assertEqual((self.posts(), len(self.fdb.posted)), (posts, 1))
+
+    async def test_a_spool_retired_and_a_history_that_does_not_tell(self):
+        # (#335) ... and a print history that never tells: unsure, with what
+        # was sent, right away or after a week
+        self.addCleanup(setattr, fb, "HISTORY_LIMIT", fb.HISTORY_LIMIT)
+        self.fdb.rows = [VARIANT, TEMPLATE]
+        await self.record_on()
+        rows = self.fdb.rows
+        for job_id, week in (("000072", False), ("000073", True)):
+            self.fdb.rows, self.fdb.history_body = rows, None
+            await until(self.s1_in_use, "s1 in use", timeout=8)
+            posts = await self.retired_after_a_try(job_id, "lost")
+            if week:
+                self.bridge.rec["pending"][0]["queued"] -= 8 * 86400
+            else:
+                # (a full answer, of newer prints)
+                fb.HISTORY_LIMIT = 1
+                self.fdb.history_body = json.dumps([{
+                    "_id": "n0", "startedAt": "2026-12-20T10:00:00Z",
+                    "usage": []}]).encode()
+                self.fdb.history_mode = "ok"
+            await until(lambda: not self.bridge.rec["pending"], "dropped",
+                        timeout=8)
+            last = self.bridge.rec["last"]
+            self.assertEqual((last["job"], last["result"], last["tools"]),
+                             (job_id, "unsure", self.T0_ROLL_1))
+            self.assertIn("weights of its spools", last["message"])
+            self.assertEqual(self.posts(), posts)
+
+    async def test_a_spool_retired_and_nothing_taken(self):
+        # (#335) a try that Filament DB did not take, as its print history
+        # shows, and a print that was never tried: nothing on a retired spool
+        self.fdb.rows = [VARIANT, TEMPLATE]
+        await self.record_on()
+        rows = self.fdb.rows
+        posts = await self.retired_after_a_try("000074", "503")
+        self.fdb.history_mode = "ok"
+        await until(lambda: not self.bridge.rec["pending"], "dropped",
+                    timeout=8)
+        last = self.bridge.rec["last"]
+        self.assertEqual((last["job"], last["result"], last["tools"]),
+                         ("000074", "nothing", []))
+        self.assertEqual(last["skipped"], [self.T0_GONE])
+        self.assertEqual((self.posts(), self.fdb.posted), (posts, []))
+        # Never tried: Moonraker does not keep its try
+        self.fdb.rows = rows
+        await until(self.s1_in_use, "s1 in use", timeout=8)
+        self.klipper("k1", [0., 0., 0.], ["s1", None, None])
+        self.mr.refuse_keys = {("filament_db", "record")}
+        await self.a_print("000075", [1000., 0., 0.])
+        await until(lambda: self.bridge.rec["pending"]
+                    and not self.bridge.recording.locked(), "it waits")
+        rec = self.bridge.rec["pending"][0]
+        self.assertEqual((rec["attempts"], len(rec["usage"])), (0, 1))
+        looked, self.fdb.rows = len(self.lookups()), []
+        await until(lambda: not self.bridge.rec["pending"], "dropped",
+                    timeout=8)
+        self.mr.refuse_keys = set()
+        last = self.bridge.rec["last"]
+        self.assertEqual((last["job"], last["result"], last["skipped"]),
+                         ("000075", "nothing", [self.T0_GONE]))
+        self.assertEqual((self.posts(), len(self.lookups())), (posts, looked))
+
+    async def test_one_of_two_spools_retired_after_a_try(self):
+        # (#335) two tools, the spool of the first retired after a try: what
+        # was taken is said whole, and what was not goes without that spool.
+        # It is looked for by a filament that is still in use, as before
+        self.fdb.rows = rows = [
+            dict(VARIANT, spools=VARIANT["spools"][:1]), TEMPLATE,
+            dict(NO_TARE, density=1.27)]
+        await self.record_on()
+        for job_id, post_mode, tools in (("000076", "lost", [0, 1]),
+                                         ("000077", "503", [1])):
+            self.fdb.rows = rows
+            await until(self.s1_in_use, "s1 in use", timeout=8)
+            posts = await self.retired_after_a_try(job_id, post_mode, "s4")
+            self.fdb.history_mode = "ok"
+            await until(lambda: not self.bridge.rec["pending"], "settled",
+                        timeout=8)
+            last = self.bridge.rec["last"]
+            self.assertEqual((last["job"], last["result"],
+                              [t["tool"] for t in last["tools"]]),
+                             (job_id, "recorded", tools))
+            self.assertEqual(last["skipped"],
+                             [] if 0 in tools else [self.T0_GONE])
+            self.assertIn("filamentId=f2", self.lookups()[-1])
+            # (sent again only when it was not taken)
+            self.assertEqual(self.posts(), posts + (post_mode == "503"))
+            self.assertEqual([u["spoolId"] for u in
+                              self.fdb.posted[-1]["usage"]],
+                             ["s1", "s4"] if 0 in tools else ["s4"])
+        self.assertEqual(len(self.fdb.posted), 2)
+
     async def test_history_of_another_shape(self):
         # (#230) taken, its answer lost, and the print history answers 200 in
         # a shape that tells nothing: it is not sent again, but waits

@@ -35,9 +35,12 @@
 # end), with the density of the filament in Filament DB.  Every usage names
 # its spool, and only a spool that is in the inventory: nothing is ever made
 # in Filament DB (a usage without a spool can make one there).  A tool is
-# left out when its spool is not known, or changed during the print.  A
-# record that Filament DB does not take yet waits in Moonraker's database
-# (key "record") and goes when it answers.
+# left out when its spool is not known, or changed during the print.  Only a
+# print that started with "record" on, and during which it was not switched
+# off, is recorded.  A record that Filament DB does not take yet waits in
+# Moonraker's database (key "record") and goes when it answers; one that was
+# sent and whose answer was lost is first looked up in the print history as it
+# was sent, also when a spool of it was retired since.
 #
 #   filament_db_bridge.py [--socket <Moonraker's socket>] [--url <Filament DB>]
 #
@@ -440,8 +443,8 @@ class Bridge:
         # (until what is kept of the record was read: nothing of it is
         # changed, nor written over in Moonraker's database)
         self.record_loaded = False
-        # (counts the turns of the record switch: a print start whose Klipper
-        # reading began before one is not used, #281)
+        # (counts the turns of the record switch: a print start that came
+        # before one, and was not read yet, is not used, #281, #330)
         self.record_turn = 0
         self.recording = asyncio.Lock()
         # (the notifications of prints, one at a time and in the order they
@@ -785,11 +788,16 @@ class Bridge:
             # (a print belongs to the database that is connected when it
             # starts: its spools are of that one.  So before the lock and
             # Klipper are waited for: another one may be connected meanwhile,
-            # #301)
-            db = self._db_id() if action == "added" else None
+            # #301.  And it is counted only if the record is on as it starts,
+            # and is not switched before its start was read, #330)
+            db, turn = None, self.record_turn
+            if action == "added":
+                if not self.rec["on"]:
+                    return
+                db = self._db_id()
             async with self.lifecycle:
                 if action == "added":
-                    after = await self._print_started(job, db)
+                    after = await self._print_started(job, db, turn)
                 elif action == "finished":
                     after = await self._print_finished(job)
         except Exception:
@@ -820,14 +828,13 @@ class Bridge:
     # a record that is being sent: the tools go on feeding meanwhile.  Both
     # run under self.lifecycle and wait for nothing but Klipper; they give the
     # steps that come after the lock)
-    async def _print_started(self, job, db):
-        if not self.rec["on"]:
-            return []
-        turn = self.record_turn
-        k = await self._klipper()
+    async def _print_started(self, job, db, turn):
+        if turn == self.record_turn:
+            k = await self._klipper()
         if turn != self.record_turn:
-            # (the record was switched off while Klipper was read, and maybe
-            # on again: this print is not counted, #281)
+            # (the record was switched off while this start waited for the
+            # lock, #330, or while Klipper was read, #281, and maybe on again:
+            # this print is not counted)
             logging.info("print %s started: not counted, the record was "
                          "switched meanwhile", job["job_id"])
             return []
@@ -933,8 +940,13 @@ class Bridge:
         came, or a print older than this one did, which comes after it), and
         None when it does not tell.  An answer that is no list of records
         raises HistoryUnreadable: it rules nothing out."""
+        # (any filament of the record finds it: one that is still in the
+        # inventory if there is one, as the others may have been deleted)
+        ids = [u["filamentId"] for u in rec["usage"]]
+        known = {x.get("id") for x in self.items}
+        filament = next((i for i in ids if i in known), ids[0])
         rows = self._get(f"/api/print-history?limit={HISTORY_LIMIT}&filamentId="
-                         + urllib.parse.quote(rec["usage"][0]["filamentId"]))
+                         + urllib.parse.quote(filament))
         if not isinstance(rows, list) or not all(map(_history_row, rows)):
             # (an answer of another shape tells nothing, also not that the
             # print is not there: it is asked again later; Filament DB
@@ -1019,23 +1031,12 @@ class Bridge:
                                    "no tool fed filament of a known spool",
                                    skipped=rec["skipped"])
                         continue
-                # (a spool may have been deleted or retired since)
-                usage, gone = [], []
-                ids = {sp.get("id") for x in self.items for sp in x.get("spools") or []}
-                for u in rec["usage"]:
-                    (usage if u["spoolId"] in ids else gone).append(u)
-                rec["skipped"] = rec.get("skipped", []) + [
-                    f"T{u['tool']}: its spool is not in Filament DB (deleted or "
-                    "retired)" for u in gone]
-                rec["usage"] = usage
-                if not usage:
-                    self._drop(rec)
-                    self._last(rec, "nothing", "; ".join(rec["skipped"]),
-                               skipped=rec["skipped"])
-                    continue
                 there = False
                 if rec["attempts"]:
-                    # (only a failed lookup: nothing was written, so it waits)
+                    # (as it was sent, before its spools are looked at: one
+                    # that was retired since does not undo a record that
+                    # Filament DB took, #335.  Only a failed lookup: nothing
+                    # was written, so it waits)
                     try:
                         there = await asyncio.to_thread(self._already_there, rec)
                     except NET_ERRORS + (HistoryUnreadable,) as e:
@@ -1053,9 +1054,25 @@ class Bridge:
                     msg = ("Filament DB may have it already, and its print history "
                            "does not say: look at the weights of its spools")
                     self._last(rec, "unsure", msg, usage=rec["usage"],
-                               skipped=rec["skipped"])
+                               skipped=rec.get("skipped", []))
                     logging.warning("print %s: %s", rec["job"], msg)
                     continue
+                if not there:
+                    # (a spool may have been deleted or retired since)
+                    usage, gone = [], []
+                    ids = {sp.get("id") for x in self.items
+                           for sp in x.get("spools") or []}
+                    for u in rec["usage"]:
+                        (usage if u["spoolId"] in ids else gone).append(u)
+                    rec["skipped"] = rec.get("skipped", []) + [
+                        f"T{u['tool']}: its spool is not in Filament DB "
+                        "(deleted or retired)" for u in gone]
+                    rec["usage"] = usage
+                    if not usage:
+                        self._drop(rec)
+                        self._last(rec, "nothing", "; ".join(rec["skipped"]),
+                                   skipped=rec["skipped"])
+                        continue
                 try:
                     if not there:
                         if self.state != "answering" or not self.rec["on"]:
@@ -1108,7 +1125,7 @@ class Bridge:
                 self._drop(rec)
                 self.rec["done"] = (self.rec["done"] + [rec["job"]])[-RECORD_DONE:]
                 self._last(rec, result, "recorded in Filament DB", usage=rec["usage"],
-                           skipped=rec["skipped"])
+                           skipped=rec.get("skipped", []))
                 logging.info("print %s recorded: %s", rec["job"], ", ".join(
                     f"T{u['tool']} {u['grams']:g} g" for u in rec["usage"]))
             await self._keep_record()

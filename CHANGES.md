@@ -3203,6 +3203,24 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   its reason and its hint but says "takes over anyway" only when the join goes ahead.
   `tool_mapping_test.py`: a mismatch and stale offsets together in `test_join_stale_offsets`.
   — 2026-12-22
+- **Filament DB: a print that starts with recording off is never charged, and a record whose
+  answer was lost is looked up before its spools are (host-side, NO reflash).** Two faults of
+  `coreone/host/filament_db_bridge.py`. The start of a print waits while Klipper is read for the
+  print before it, and only then looked at the record switch: a print that began with recording
+  off was counted, and its grams taken off its spool, if recording was switched on during that
+  wait, and so was one with recording switched off and on again (issue #330). The switch is now
+  looked at as the start comes, as the connected database is since #301, and a switch from then
+  until Klipper was read leaves the print out. And a record that Filament DB had taken, but whose
+  answer was lost, was dropped as "nothing" when its spool was retired before the bridge found it
+  in the print history (issue #335); with two spools and one of them retired, only the other was
+  reported. The print history is now asked first, with the record as it was sent: if it has the
+  record, all of it is reported as recorded; if it does not tell, the record waits or ends as
+  "unsure", as before; only if it is not there, or was never sent, are the retired spools left
+  out. `filament_db_bridge_test.py`: `test_record_switched_while_a_start_waits`,
+  `test_a_spool_retired_after_a_lost_answer`,
+  `test_a_spool_retired_and_a_history_that_does_not_tell`,
+  `test_a_spool_retired_and_nothing_taken`, `test_one_of_two_spools_retired_after_a_try`.
+  — 2026-12-23
 - **Filament DB: a print stays with the database that was connected when it started (host-side,
   NO reflash; issue #301).** `coreone/host/filament_db_bridge.py` looked up the connected
   database only after it had read Klipper at a print's start. Another connection string set
