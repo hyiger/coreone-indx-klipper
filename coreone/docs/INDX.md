@@ -850,19 +850,24 @@ from a screen, a console, a timer or a file, when its turn comes
 
 | Commands | In a print or its pause | While something waits for an answer |
 |---|---|---|
-| Loads, unloads, changes, purges, cold pulls, `SCREEN_*`, the setup, the self-test, the calibration and each measurement of it (`COREXY_HOME_CALIBRATE`, `INDX_DOCK_CALIBRATE`, `INDX_CLEANER_CALIBRATE`, `INDX_FILAMENT_SENSOR_CALIBRATE`, ...), and the buttons of their questions | refused | refused, except the answer to the question itself, the same command again, and a load or a cold pull while the calibration asks |
-| What a print does too: `T<n>`, `P0`, `G27`, `INDX_PICK_TOOL`, `INDX_PARK_NOZZLE`, `G28`, `COREXY_HOME`, `G12`, `INDX_CLEAN_NOZZLE`, `BED_MESH_CALIBRATE`, `G427`, `INDX_TOOL_OFFSET_CALIBRATE`, `INDX_PA_CALIBRATE`, `SHAPER_CALIBRATE`, ... | taken from the file that prints, refused from anywhere else while it prints; taken in a pause, unless the filament change of the print (`M600`) waits for an answer | refused |
+| Loads, unloads, changes, purges, cold pulls, `SCREEN_*`, the setup, the self-test, the calibration and each measurement of it (`COREXY_HOME_CALIBRATE`, `INDX_DOCK_CALIBRATE`, `INDX_CLEANER_CALIBRATE`, `INDX_FILAMENT_SENSOR_CALIBRATE`, ...), and the buttons of their questions | refused | refused, except the answer to the question itself, `COLD_PULL` and `CALIBRATE_PRINTER` once more (they show or explain their own question), and a load or a cold pull at the two questions of the calibration that ask for filament (filament sensors, nozzle offsets) |
+| What a print does too: `T<n>`, `P0`, `G27`, `INDX_PICK_TOOL`, `INDX_PARK_NOZZLE`, `G28`, `COREXY_HOME`, `G12`, `INDX_CLEAN_NOZZLE`, `BED_MESH_CALIBRATE`, `G427`, `INDX_TOOL_OFFSET_CALIBRATE`, `INDX_PA_CALIBRATE`, `SHAPER_CALIBRATE`, `INDX_SPOOL_JOIN`, ... | taken from the file that prints, refused from anywhere else while it prints; taken in a pause, unless the filament change of the print (`M600`) waits for an answer | refused |
+| `PAUSE`, `RESUME` and `M601` | taken | refused: with no print, `PAUSE` would park the head all the same |
 | What ends something (every Abort, Close and Stop, `CANCEL_PRINT`), and what moves nothing (temperatures, settings, reports) | taken | taken |
 
 A refusal changes nothing, leaves the open question open, and says what is going on and how to end
 it: "T3: a filament load waits for an answer. Answer its prompt, or _LOAD_FILAMENT_ABORT ends it."
+A load does not take the place of one that waits, and a change not that of another change: whoever has
+a hand at the first tool does not know of the second. Abort the first one, then start the other. A
+pause with no print (`PAUSE` at idle, or one that a host left) is no print here: what waits for an
+answer still counts in it.
 Three things are taken after all: `UNLOAD_FILAMENT` of the tool that the first prompt of a cold pull
 asks to be unloaded, `INDX_PICK_TOOL` of a cold pull's own tool (its next step says so if the tool
 was put away), and `SCREEN_PICK` in the pause of a print whose nozzle was lost.
 
 What the check does not see: moves (`G0`, `G1`), what a command runs itself (a macro of your own that
-picks a tool is your macro's responsibility), what the printer does of its own accord about a runout, a
-lost nozzle or a chamber that is too hot, and whether a line of a host's stream belongs to its print
+picks a tool is your macro's responsibility; `INDX_SPOOL_JOIN` looks itself, whoever runs it), what
+the printer does of its own accord about a runout, a lost nozzle or a chamber that is too hot, and whether a line of a host's stream belongs to its print
 or was typed there. A question that was left open before a host's print does not stop that print; a
 print of a file does not start while one is open.
 
@@ -1818,7 +1823,10 @@ do this time still takes the place of the waste bin. Without a `purge_gcode`, a 
 - `M864 R` — no joins. `M864` alone lists them.
 - `INDX_SPOOL_JOIN` — the filament of the tool in the head ran out: go on with the tool that is
   joined to it. If there is none, `no_join_gcode` runs (a `PAUSE`, for example); without one it
-  is an error. The same goes for a joined tool whose nozzle is not what the file needs, with
+  is an error. It is refused while somebody may have a hand at that tool: a load, a change, a cold
+  pull or the calibration waits for an answer, or the filament change (`M600`) of the print does.
+  While a file prints, only the file and what notices the runout may send it; from a console,
+  `PAUSE` comes first. The same goes for a joined tool whose nozzle is not what the file needs, with
   [`[indx_nozzles]`](#the-nozzle-of-each-tool): what `M862.1` asked of the g-code tool at the
   start of the file is held against the nozzle of the tool that would take over, with the same
   `check` (`error`: the join is declined before anything moves or is heated, and says why;

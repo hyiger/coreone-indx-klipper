@@ -51,12 +51,24 @@ class RunoutHelper:
             pause_resume.send_pause_command()
             pause_prefix = "PAUSE\n"
             self.printer.get_reactor().pause(eventtime + self.pause_delay)
-        self._exec_gcode(pause_prefix, self.runout_gcode)
+        self._exec_gcode(pause_prefix, self.runout_gcode, True)
     def _insert_event_handler(self, eventtime):
         self._exec_gcode("", self.insert_gcode)
-    def _exec_gcode(self, prefix, template):
+    # Whether a print of the INDX tool changer runs or is paused: what is
+    # done about its runout is a step of that print, and not a command that
+    # somebody sends into it (indx_gate.py)
+    def _is_indx_print(self):
+        changer = self.printer.lookup_object('indx_toolchanger', None)
+        return (changer is not None
+                and changer.print_or_pause(bare_pause=False))
+    def _exec_gcode(self, prefix, template, is_runout=False):
         try:
-            self.gcode.run_script(prefix + template.render() + "\nM400")
+            script = prefix + template.render() + "\nM400"
+            with self.gcode.get_mutex():
+                if is_runout and self._is_indx_print():
+                    self.gcode.run_script_from_command(script)
+                else:
+                    self.gcode.run_script_in_mutex(script)
         except Exception:
             logging.exception("Script running error")
         self.min_event_systime = self.reactor.monotonic() + self.event_delay
