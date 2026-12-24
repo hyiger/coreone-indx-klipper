@@ -69,28 +69,38 @@ class VirtualSD:
         if self.work_timer is None:
             return False, ""
         return True, "sd_pos=%d" % (self.file_position,)
+    # An entry that can not be looked at (a link to a file that was deleted,
+    # a file that goes away while the list is made) is not in the list
+    def _get_file_size(self, path):
+        try:
+            return os.path.getsize(path)
+        except OSError:
+            return None
     def get_file_list(self, check_subdirs=False):
         if check_subdirs:
             flist = []
             for root, dirs, files in os.walk(
                     self.sdcard_dirname, followlinks=True):
                 for name in files:
-                    ext = name[name.rfind('.')+1:]
+                    ext = name[name.rfind('.')+1:].lower()
                     if ext not in VALID_GCODE_EXTS:
                         continue
                     full_path = os.path.join(root, name)
                     r_path = full_path[len(self.sdcard_dirname) + 1:]
-                    size = os.path.getsize(full_path)
-                    flist.append((r_path, size))
+                    size = self._get_file_size(full_path)
+                    if size is not None:
+                        flist.append((r_path, size))
             return sorted(flist, key=lambda f: f[0].lower())
         else:
             dname = self.sdcard_dirname
             try:
                 filenames = os.listdir(self.sdcard_dirname)
-                return [(fname, os.path.getsize(os.path.join(dname, fname)))
-                        for fname in sorted(filenames, key=str.lower)
-                        if not fname.startswith('.')
-                        and os.path.isfile((os.path.join(dname, fname)))]
+                flist = [(fname,
+                          self._get_file_size(os.path.join(dname, fname)))
+                         for fname in sorted(filenames, key=str.lower)
+                         if not fname.startswith('.')
+                         and os.path.isfile((os.path.join(dname, fname)))]
+                return [f for f in flist if f[1] is not None]
             except:
                 logging.exception("virtual_sdcard get_file_list")
                 raise self.gcode.error("Unable to get file list")

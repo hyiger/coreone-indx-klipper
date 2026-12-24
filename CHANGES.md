@@ -3502,6 +3502,21 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `test_z_only` in `run_tool_offset_test.py`. — 2026-12-10
 
 ## Host timing
+- **No garbage collection by command in a print of a host, no load cell left collecting, and a spool
+  join purges once (host-side, NO reflash; not yet tried on the printer).** Three faults in the
+  extras that a review found:
+  - `GC_RECLAIM` refused during a print of a file only: a print that a host streams (OctoPrint)
+    leaves `print_stats` at "standby", and a paused print, whose heaters are on, was let through as
+    well. It asks the INDX tool changer now, and `FORCE=1` still overrides it (#329).
+  - A probe whose `TARE_TIME` was refused had begun to collect samples of the load cell, and nothing
+    ended that: every batch was kept until klippy restarted (#334).
+  - A spool join with a `purge_gcode` of its own ran the template twice, once before the new tool was
+    warm to see whether there was anything to do. One that looks at the temperature was skipped for
+    the waste bin, and one that calls an action did it twice. It is run once now, at its temperature,
+    and one that is configured always takes the place of the waste bin (#339).
+  Tests: `gc_refreeze_test.py`, `print_after_host_test.py` (`test_reclaim_in_a_host_print`),
+  `probe_rest_test.py` (`test_refused_tare`), `tool_mapping_test.py`. — 2026-12-23
+
 - **INDX: `[gc_tune]` is in the configuration of the machine (host-side, NO reflash).** A print on
   the printer stopped with "Timer too close" in its bed mesh, on a host with nothing else to do.
   klippy runs Python's garbage collection itself when it looks idle, and it also looks idle between
@@ -3546,6 +3561,18 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `test_host_print_sd_start`, `test_host_print_m24`, `test_host_hands_print_to_sd`,
   `test_host_hands_print_on_pty`, `test_no_changer_sd_start`. — 2026-12-22
 
+- **One bad entry on the SD card does not stop Klipper, `.GCODE` prints, and a delayed print needs a
+  name (host-side, NO reflash; not yet tried on the printer).** Three faults that a review found:
+  - `SDCARD_PRINT_FILE` looks at every file below the SD folder first. A link to a deleted file, or
+    one that went away meanwhile, was an error that nothing caught, and Klipper shut down although
+    the file to print was there. Such an entry is left out of the list now (#333).
+  - The same command refused a file named `.GCODE`, which `M23` prints. The case of the extension
+    does not matter any more (#338).
+  - `PRINT_AFTER FILE=""` replaced the print that waited, and only failed when its time came. An
+    empty name, and a time that is no number, are refused before anything changes (#337).
+  Tests: `sd_error_cancel_test.py` (`test_sd_file_list`), `print_after_host_test.py`
+  (`test_empty_name`). — 2026-12-23
+
 - **No SD print into a held pause or into somebody's hands, and none without a name (host-side, NO
   reflash).** `SDCARD_PRINT_FILE`, and `M24` of a file selected with `M23`, looked at the last file
   and at a host's print only. They started while Klipper still held a pause (a host's print that was
@@ -3581,9 +3608,15 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   there: a home that a shutdown (`M112`, STOP) met between two of its moves went on to the next one
   and waited for a trigger that could not come. It ends at once now. The timers that read a CAN bus
   state (`canbus_stats.py`) and the touch controller (`gt911_touch.py`) stop when the
-  micro-controller is lost under them. If it kept running while the link was gone, it is still shut
-  down after the first `FIRMWARE_RESTART` and Klipper says so: a second one resets it, as before.
-  New `lost_mcu_test.py`. — 2026-12-23
+  micro-controller is lost under them. New `lost_mcu_test.py`. — 2026-12-23
+  - **One `FIRMWARE_RESTART` is enough once the link is back.** On the printer, with the USB cable
+    pulled and plugged in again, the first one ended in "Failed automated reset of MCU 'mcu'" and
+    only a second one worked: the reset can not be sent over the link that was lost, and the Klipper
+    that starts next finds the micro-controller as it was. That Klipper now knows that the reset is
+    still to be sent (`mcu.py`), sends it as soon as it is connected, and starts once more. It does
+    so once: if the reset can not be sent then either, or does nothing, the error is as before. A
+    micro-controller that lost its power too is not reset again. `lost_mcu_test.py`:
+    `test_missed_reset`, `test_missed_reset_of_fresh_board`, `test_missed_reset_ends`. — 2026-12-23
 
 - **Paused-job SD guard** — loading a new print file over a **paused** job is now refused on both
   klippy load paths (`SDCARD_PRINT_FILE` and `M23`) through a shared `_check_can_load`, which

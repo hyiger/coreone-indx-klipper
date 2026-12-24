@@ -19,7 +19,7 @@ from calibration_buttons_test import Status, check
 
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(TEST_DIR, "..", "..", "..", "klippy"))
-from extras import indx_toolchanger
+from extras import gc_tune, indx_toolchanger
 
 CONFIG = os.path.join(harness.macros_test.MACRO_DIR, "print_delay.cfg")
 IDLE_CONFIG = os.path.join(harness.macros_test.MACRO_DIR,
@@ -319,6 +319,49 @@ def test_api_commands():
     check(STARTED in out and not asked(out),
           "a move from the API at the time: %s" % (out,))
 
+# A name that SDCARD_PRINT_FILE would refuse, or no time at all: refused
+# at once, and the print that waits, or its question, still does (#337)
+def test_empty_name():
+    def refused(m, line, what):
+        before = dict(m.printer.status[PA])
+        try:
+            m.run(line)
+        except Exception as e:
+            check(what in str(e), "'%s': %s" % (line, e))
+        else:
+            check(False, "'%s' ran %s" % (line, m.printer.ran))
+        check(dict(m.printer.status[PA]) == before
+              and not any(line.startswith(("UPDATE_DELAYED_GCODE",
+                                           "INDX_TOOL_MAPPING"))
+                          or "prompt_end" in line for line in m.printer.ran),
+              "'%s' changed %s to %s, ran %s"
+              % (line, before, m.printer.status[PA], m.printer.ran))
+    lines = [('PRINT_AFTER FILE=%s MINUTES=5' % (name,), "the name is empty")
+             for name in ('""', '" "', '/', '"/ "')]
+    lines.append(("PRINT_AFTER FILE=b.gcode MINUTES=nan", "how long to wait"))
+    m = Machine()
+    m.schedule()
+    for line, what in lines:
+        refused(m, line, what)
+    out = m.fire()
+    check(STARTED in out, "the one that waited: %s" % (out,))
+    # ... also while it asks for a clear plate
+    m = Machine()
+    m.schedule()
+    m.objects['print_stats'].job_count += 1
+    button = m.clear_button(m.fire())
+    for line, what in lines:
+        refused(m, line, what)
+    out = m.run(button)
+    check(STARTED in out, "the one that asked: %s" % (out,))
+    # A name with spaces is one, also in a folder
+    for name in ("a b.gcode", "/sub dir/a b.gcode"):
+        m = Machine()
+        m.run('PRINT_AFTER FILE="%s" MINUTES=5' % (name,))
+        out = m.fire()
+        check('SDCARD_PRINT_FILE FILENAME="%s"' % (name,) in out,
+              "'%s': %s" % (name, out))
+
 # A print of a host counts once, however often it is looked at
 def test_counted_once():
     m = Machine()
@@ -371,6 +414,50 @@ def test_polls_no_print():
     out = m.fire()
     check(STARTED in out and not asked(out),
           "a host that polls kept the delayed print: %s" % (out,))
+
+# GC_RECLAIM stops klippy for a moment, which a print does not stand
+# (gc_tune.py): refused while a host prints, whether it announced its
+# print or was noticed, and in its pause, but with FORCE=1 (#329)
+def test_reclaim_in_a_host_print():
+    class ReclaimGcmd(Gcmd):
+        def get_int(self, name, default=None):
+            return int(self.params.get(name, default))
+        def respond_info(self, msg):
+            pass
+    def machine():
+        res = Machine()
+        res.objects['indx_toolchanger'] = res.changer
+        return res
+    tune = gc_tune.GCTune.__new__(gc_tune.GCTune)
+    m = tune.printer = machine()
+    tune._rf_n = tune._rf_frozen_added = 0
+    ran = []
+    tune._reclaim = lambda: ran.append(1) or (0, 0, 0., 0)
+    def refused(**params):
+        del ran[:]
+        try:
+            tune.cmd_GC_RECLAIM(ReclaimGcmd(**params))
+        except Exception as e:
+            check(not ran and "print is running or paused" in str(e),
+                  "GC_RECLAIM: %s, ran %s" % (e, ran))
+            return True
+        check(ran, "GC_RECLAIM did nothing")
+        return False
+    check(not refused(), "GC_RECLAIM at idle")
+    # A host that nobody announced, before and after the check sees it
+    m.host_streams()
+    check(refused() and not refused(FORCE=1), "a stream that began just now")
+    m.poll()
+    check(refused(), "a stream that was seen")
+    m = tune.printer = machine()
+    m.changer.cmd_HOST_PRINT(Gcmd(STATE="start"))
+    check(refused(), "a print that its host announced")
+    m.changer.cmd_HOST_PRINT(Gcmd(STATE="pause"))
+    m.stops()
+    m.poll()
+    check(refused() and not refused(FORCE=1), "the pause of a host")
+    m.changer.cmd_HOST_PRINT(Gcmd(STATE="end"))
+    check(not refused(), "after the print of a host")
 
 # A command typed in the terminal of such a host (review of #257): its
 # own line, while it runs and after it has moved the head, is no print
