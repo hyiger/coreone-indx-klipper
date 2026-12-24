@@ -65,6 +65,42 @@ coreone/test/indx/run_tests.sh --sim --emu --prusa ~/src/Prusa-Firmware-Buddy
 | `run_macro_screen_test.py` | What a touchscreen moves the printer with: from anywhere, also from inside the waste bin, and what is refused |
 | `run_macro_calibration_test.py` | The guided calibration on a machine that nobody has calibrated: the test reads the questions, presses their buttons and pushes the head into the docks; every step with its restart, docks that are left out, a step that fails, a stop and going on, a nozzle that nobody knows, and what other macros do meanwhile |
 | `macros_test.py` | The macros as a set: every file is in `indx.cfg`, every template can be read, and what one macro calls is there |
+| `abort_wait_test.py` | A soft abort while a command of the port waits for a temperature in a loop of its own (`check_abort` of `klippy/extras/soft_cancel.py`) |
+| `auto_retract_gcode_test.py` | What `[indx_auto_retract]` pushes forth before an extrusion and what it leaves to g-code, and its count of what ends in the waste bin |
+| `auto_retract_heat_test.py` | The heater target of `[indx_auto_retract]` when the nozzle does not reach the temperature it is heated to |
+| `aux_answer_test.py` | Unit test of how `indx_head.py` puts the answer to an aux request together |
+| `bed_mesh_pause_test.py` | `BED_MESH_PAUSE` / `BED_MESH_RESUME` and what happens to the mesh in between |
+| `bed_wait_test.py` | A wait for the bed whose heater is turned off meanwhile (`indx_gcode.py`, `heaters.py`) |
+| `calibration_buttons_test.py` | Buttons of the guided calibration that are pressed late, for example when a print was started meanwhile; also the stand-in for klippy that the other macro tests below use |
+| `extruded_count_test.py` | The filament that g-code feeds through each tool, as the tool changer counts it |
+| `filament_spool_test.py` | Which filament each tool has beyond its material: `SET_FILAMENT VENDOR= NAME= COLOR= FILAMENT_ID= SPOOL_ID=`, `SET_FILAMENT_SPOOL`, the slots of the status |
+| `g29_phase_test.py` | The phase of a `G29` (`indx_gcode.py`): P1 measures the bed, the other phases of Prusa's firmware have nothing to do |
+| `hx71x_channel_test.py` | Which samples of an HX711 or HX717 a `[load_cell]` gets: those of the channel its `gain` names |
+| `indx_model_test.py` | The printer model (`indx_model.py`): its options, `M862.3` and `M862.2`, and the moves of a pause |
+| `macro_deps_test.py` | The table in `coreone/macros/README.md` of which macro files each file needs, checked against the macros each file runs |
+| `maintenance_buttons_test.py` | Buttons of a load, a change, a cold pull, an offer to load and a released nozzle that are pressed late |
+| `make_profile_test.py` | `coreone/slicer/make_profile.py`: an output file that is there stays as it was when the input is wrong or writing fails |
+| `nozzles_test.py` | The nozzle of each tool (`indx_nozzles.py`), and the tool offsets of some tools measured against one that keeps its own |
+| `pa_estimator_test.py` | The math of the pressure advance calibration (`pa_estimator.py`), the firmware's unit tests ported case by case |
+| `print_after_host_test.py` | A print that starts later (`print_delay.cfg`) and a print that a host streams to klippy: the delayed print does not start while the host prints |
+| `print_change_test.py` | `M600`, the filament change of a print (`filament.cfg`) |
+| `print_job_test.py` | The print job of the tool changer: one record of the print that runs or is paused, from a file or streamed by a host |
+| `privacy_check_test.py` | `coreone/image/privacy-check.py` against a made-up image and firmware, clean and with one thing left in them at a time |
+| `prompt_fit_test.py` | Whether the questions of the macros fit on the printer's own screen |
+| `purge_current_cancel_test.py` | The extruder current of a purge (`M906 P1`) in a print that is cancelled or stops with an error before its `M906 P0` |
+| `read_log_test.py` | What the tests of the simulated machine read of klippy's log when it rotates between two reads |
+| `runout_gcode_test.py` | The script of a runout of `[indx_filament_sensors]`: an empty `runout_gcode` of a later section is none |
+| `sd_error_cancel_test.py` | The next print after one that stopped with an error: what `[virtual_sdcard]` tells the user to do works with `CANCEL_PRINT` |
+| `selftest_macros_test.py` | The questions of the self-test (`selftest.cfg`), with made-up results |
+| `selftest_test.py` | Each check of the self-test (`indx_selftest.py`) against a made-up printer, sound and with one thing wrong at a time |
+| `setup_macros_test.py` | The first start of a printer (`setup.cfg`): when the setup is offered by itself, and where its buttons lead |
+| `setup_parts_test.py` | Setting up without an editor (`indx_setup.py`): what the printer has, the lines of `printer.cfg`, the firmware file of the tool offset sensor out of a `.bbf` |
+| `soft_abort_test.py` | `coreone/soft-abort.sh` against a socket that answers as klippy does |
+| `start_mesh_test.py` | The mesh that the slicer's start g-code asks for, for parts all over the bed |
+| `tool_commands_test.py` | Commands of the INDX modules sent where they have nothing to do or fail half way: `M109 R0`, `G427` without a tool offset sensor, `INDX_CLEAN_NOZZLE FOR_PROBING=1` |
+| `tool_offset_line_test.py` | The line the nozzles probe the bed on for their Z offsets, on a tilted bed |
+| `tool_offset_park_test.py` | Where `[indx_tool_offset]` leaves the head when a measurement is over |
+| `wastebin_macros_test.py` | The count of the waste bin (`wastebin.cfg`): what klippy counted is added to the saved fill |
 | `mainsail.cfg` | Mainsail's macros, unchanged, for the tests above (Alex Zellner, GPLv3: [mainsail-config](https://github.com/mainsail-crew/mainsail-config), commit `ff3869a`) |
 | `cortexm_emu.py` | A Cortex-M machine for the firmware as it is built for the boards (the `unicorn` CPU emulator runs the code): virtual time counted in CPU cycles, the interrupt controller, the system timer, and a list of "problems" — things the hardware would not forgive |
 | `stm32_emu.py` | The peripherals of the STM32F427 and the STM32H503 as their registers behave, with what is wired to them: clocks, pins, USART with DMA and an RS-485 bus, FDCAN with its message RAM and a CAN bus (arbitration, acknowledge, error frames, error counters, bus off), the USB device with a host that enumerates it. Register names and addresses are read from the CMSIS headers in `lib/` |

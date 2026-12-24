@@ -15,7 +15,7 @@ way Prusa's firmware does, and the head keeps running its **stock Prusa firmware
 
 ## What works
 
-All of it runs in simulation. "On the printer" is the first printer, as of 2026-12-19.
+All of it runs in simulation. "On the printer" is the first printer, as of 2026-12-23.
 
 | Function | How | On the printer |
 |---|---|---|
@@ -25,14 +25,14 @@ All of it runs in simulation. "On the printer" is the first printer, as of 2026-
 | Print fan | `pin: indx_head:print_fan`; RPM of both fans reported | yes |
 | Load cell | `sensor_type: indx_head` for `[load_cell]` / `[load_cell_probe]`; trigger evaluated on the xBuddy | yes |
 | Nozzle presence | `INDX_HEAD_QUERY_NOZZLE` | yes |
-| Tool changing | `[indx_toolchanger]`: `T0`…`T7`, `P0`, per-tool temperature targets and offsets — see [Tool changing](#tool-changing) | yes: all eight tools picked and parked, four printed with |
+| Tool changing | `[indx_toolchanger]`: `T0`…`T7`, `P0`, per-tool temperature targets and offsets — see [Tool changing](#tool-changing) | yes: all eight tools picked, parked and printed with (2026-12-14) |
 | Dock calibration | `INDX_DOCK_CALIBRATE` / `INDX_DOCK_ACCEPT` | yes, all eight docks |
 | Z homing and bed leveling | Klipper's `[load_cell_probe]` and `[bed_mesh]` with the nozzle as the probe; nothing is probed with an empty head — see [Z homing and bed leveling](#z-homing-and-bed-leveling) | yes |
 | Precise homing | `[corexy_home_refine]`: `COREXY_HOME` homes X and Y against the frame and then finds the place of the head to the microstep, from the phase of the motors — see [Precise homing](#precise-homing) | yes |
 | Tool offset calibration | `[indx_tool_offset]`: `INDX_TOOL_OFFSET_CALIBRATE` / `G427` measure where each nozzle is — Z with the load cell on the bed, X and Y with the tool offset sensor — see [Tool offset calibration](#tool-offset-calibration) | yes, all eight tools (2026-12-18) |
 | Tool mapping, spool join | `[indx_tool_mapping]`: `M863`, `M864` and `INDX_SPOOL_JOIN` — the tools of a g-code file taken from other docks, and a second tool that goes on when the first runs out — see [Tool mapping and spool join](#tool-mapping-and-spool-join) | yes (2026-12-23) |
 | Filament sensors | `[indx_filament_sensors]`: the sensors of the eight tools, read from the extension board while the head is polled; a runout starts the filament change (`M600` of the stock configuration), or joins a spool or pauses the print — see [Filament sensors](#filament-sensors) | yes; a runout with `M600` (2026-12-15) and with a joined spool (2026-12-23) |
-| Printing from PrusaSlicer | `[indx_gcode]`, `G27`, `M109 R`/`C` and a printer profile for Klipper in `coreone/slicer` — see [Printing from PrusaSlicer](#printing-from-prusaslicer) | yes, with up to four tools |
+| Printing from PrusaSlicer | `[indx_gcode]`, `G27`, `M109 R`/`C` and a printer profile for Klipper in `coreone/slicer` — see [Printing from PrusaSlicer](#printing-from-prusaslicer) | yes, with up to eight tools (2026-12-14) |
 | Automatic retraction | `[indx_auto_retract]`: the nozzle of a tool that is not printing is kept empty — the filament is pulled back after a purge and a print and before the bed is probed, and pushed forth before the next extrusion — see [Automatic retraction](#automatic-retraction) | yes, in the prints since 2026-12-12 |
 | Nozzle cleaner | `[indx_nozzle_cleaner]`: `G12`, `G750`, `INDX_CLEAN_NOZZLE`, `INDX_CLEAN_TOOLS` — purging into the waste bin, wiping on the brush, and a nozzle that is cleaned before it is measured — see [Nozzle cleaner](#nozzle-cleaner) | yes: the bin, the brush, a purge |
 | Tool offset sensor | `[tool_offset_sensor]`: Klipper is the Cyphal master of the CAN FD bus of the extension board, which now forwards its frames | no: the printer reads the sensor through the board's stock firmware (`[stock_tool_offset_sensor]`) |
@@ -40,7 +40,7 @@ All of it runs in simulation. "On the printer" is the first printer, as of 2026-
 | Thermal runaway check | The same section: a model of the nozzle, fed with the energy the head reports, stops a heater whose reading cannot be right | no |
 | Screen | The tool in the head, the tools and their filaments, tool changes, dock calibration and errors on the printer's screen and in its menu — see [Screen](#screen) | the status screen and the knob, and the questions of macros: the whole guided calibration was answered there; of the menu little |
 | Accelerometer | `[indx_accelerometer]`: the accelerometer of the head, for `[resonance_tester]` and the `ACCELEROMETER_*` commands — see [Accelerometer](#accelerometer) | yes: the input shaper of the first printer was measured with it |
-| The nozzle of each tool | `[indx_nozzles]`: the diameter and the kind of the nozzle of every tool (`SET_NOZZLE`), held against what a file was sliced for (`M862.1`), and which tools have offsets of another nozzle — see [The nozzle of each tool](#the-nozzle-of-each-tool) | no |
+| The nozzle of each tool | `[indx_nozzles]`: the diameter and the kind of the nozzle of every tool (`SET_NOZZLE`), held against what a file was sliced for (`M862.1`), and which tools have offsets of another nozzle — see [The nozzle of each tool](#the-nozzle-of-each-tool) | partly: `SET_NOZZLE`, `M862.1` and `STALE=1` (2026-12-14); not yet a 0.25 mm nozzle measured, or a print with another nozzle |
 | Pressure advance calibration | `[indx_pressure_advance]`: the pressure advance of a tool, measured with the load cell while it extrudes into the waste bin (`M574`, `M573`, `INDX_PA_CALIBRATE`) — see [Pressure advance calibration](#pressure-advance-calibration) | the measurement; not yet in a print |
 | Self-test | `[indx_selftest]`: `INDX_SELFTEST` checks the boards, the temperatures, the load cell, the filament sensors and the fans without moving or heating anything, and `SELFTEST_PRINTER` asks and shows it — see [Self-test](#self-test) | yes, all five checks passed (2026-12-18) |
 | Heater self-test | `[indx_heater_selftest]`: `INDX_HEATER_SELFTEST` heats the nozzle and the bed and says whether they behave — see [Heater self-test](#heater-self-test) | yes, the bed and a nozzle passed (2026-12-18) |
@@ -48,7 +48,7 @@ All of it runs in simulation. "On the printer" is the first printer, as of 2026-
 | Guided setup and calibration | `SETUP_PRINTER` and `CALIBRATE_PRINTER` (`coreone/macros/setup.cfg`, `calibration.cfg`): the self-test, the parts and the nine calibrations of a new printer, with questions on the printer's screen, in Dockside and in Mainsail | the nine calibrations from the printer's screen (2026-12-18); the setup in one go on a new printer, no |
 | Telemetry | Bus statistics and tool change times in the status, and a collector with a Grafana dashboard that runs next to Klipper — see [Telemetry](#telemetry) | no |
 | Chamber protection | `[chamber_protection]`: the fans of the chamber at full power from 60 °C, the print stopped and the heaters off from 65 °C, as Prusa's firmware does it — see [Head power](#head-power) | no |
-| Chamber temperature | `[chamber_cooling]`: `M141` and `M191`, and the fans of the chamber run towards the target as Prusa's firmware runs them — see [Head power](#head-power) | no |
+| Chamber temperature | `[chamber_cooling]`: `M141` and `M191`, and the fans of the chamber run towards the target as Prusa's firmware runs them — see [Head power](#head-power) | partly: `M141` by hand ran the fans of the chamber (2026-12-15); not yet in a print |
 | Chamber filtration | `[chamber_filtration]`: the fan of the filter for filaments that need it, in a print and for a while after it, `M147`, `M148`, and the hours of the filter — see [Head power](#head-power) | no |
 | Chamber vent | `[indx_chamber_vent]`: the lever of the vent, moved with tool 3 (`M870`), open or closed by the filaments of a print as in Prusa's firmware — see [Head power](#head-power) | no |
 | Fans and lights of the printer | `[stock_extension]`: the cooling fans of the chamber, the filtration fan, the white lights and the RGBW strip as pins of other sections, on an extension board with its stock firmware — see [Head power](#head-power) | yes |
@@ -818,7 +818,8 @@ open, the change still waits, the tools of a `CHANGE_ALL` all stay queued, and a
 `LOAD_ALL` queues nothing. An abort leaves the heaters of the print alone. Without a print, the
 Abort of a load (`_LOAD_FILAMENT_ABORT`) turns the nozzle off, takes it out of the waste bin and
 puts the tool into its dock, so keep clear of the head when you press it; a hot nozzle is wiped
-first. With `DOCK=0` the tool stays in the head, outside the bin. If the prompt waited until the
+first. For a load started with `LOAD_FILAMENT ... DOCK=0`, the abort leaves the tool in the
+head, outside the bin. If the prompt waited until the
 idle timeout turned X and Y off, or a step of the load ended with an error and the nozzle is not in
 the bin, nothing is moved, and the message says how to dock the tool. Each button of a load,
 of a change and of a cold pull carries the number of what it was shown for
@@ -1642,9 +1643,9 @@ horizontal_move_z: 2
 
 Its speeds, for a `[load_cell_probe]`: Z homes at 19 mm/s, a probe goes down at 10 mm/s first
 and at 1.2 mm/s for the measurement, 5 mm above the bed before the first point and 0.3 mm
-between two of them. None of these has been tried with Klipper's load cell probe on this head;
-`speed`, `lift_speed`, `sample_retract_dist` and the `trigger_force` are for the first printer
-to find.
+between two of them. The first printer homes Z and probes its meshes with Klipper's load cell
+probe; `coreone/config/machine-common.cfg` has the values it runs with: `speed: 1.2`,
+`lift_speed: 5`, `sample_retract_dist: 2` and `trigger_force: 50`.
 
 ### What to keep in mind
 
@@ -2022,8 +2023,9 @@ tool `has_filament`, `no_filament`, `not_calibrated`, `uninitialized`, `disconne
   printer configuration.
 - The sensor is where the filament enters the printer. The print stops (or joins) when the end
   of the filament passes it; what is still in the tube to the nozzle is not printed.
-- Not ported: the check for filament before a print starts, autoload, the remapping of sensors
-  to tools, and the detection of stuck filament.
+- Not ported: the check for filament before a print starts, the remapping of sensors to tools,
+  and the detection of stuck filament. Autoload is not part of this section: the macros of
+  `coreone/macros/autoload.cfg` offer to load filament that is pushed into an empty tool.
 
 ### What to keep in mind
 
@@ -3016,7 +3018,7 @@ The current window carries a note in Prusa's sources that it is yet to be tuned 
 - `INDX_HEATER_SELFTEST [NOZZLE=0|1] [BED=0|1] [TOOL=<n>]` — test both, or one. The nozzle that
   is tested is the one in the head, or tool `TOOL`, which is picked for it; with an empty head
   and no `TOOL`, the first tool with a calibrated dock. Not while a print runs or is paused
-  (of a file, or one that a host streams): the test turns the bed off and parks the tool,
+  (of a file, or one that a host streams), nor in a pause of Klipper without a print: the test turns the bed off and parks the tool,
   which the print needs as they were. Also not while something waits for somebody with a hand at a
   tool or at the head (a load, a filament change, a cold pull, the calibration, a dock that is
   being calibrated); the message says how to end that. The console shows
@@ -3659,7 +3661,8 @@ Everything below runs without a printer. See `coreone/test/indx/README.md`.
 
 This section was written before a printer ran the code and has grown with the first one. It is
 kept as a record with its dates: the first list is of 2026-12-10 and 11, the second one of what
-came after to 2026-12-13, the third one of 2026-12-18 and 19, and the paragraphs behind them say
+came after to 2026-12-13, the third one of 2026-12-18 and 19, the fourth one of 2026-12-15 and
+23, and the paragraphs behind them say
 what is open — on the first printer, or on any other one.
 
 A first printer (a Core One with INDX, 2026-12-10, its extension board on stock firmware) has
@@ -3795,7 +3798,9 @@ And on 2026-12-15 and 23:
 Not run on the printer at all: the hotend temperature model and its runaway check, the telemetry
 collector, and an extension board on this fork's firmware with a head or a tool offset sensor on
 it. One print stopped when the USB link to the xBuddy dropped (a cable of 3 m); with
-another cable the same print ran to its end.
+another cable the same print ran to its end. Since 2026-12-23 one `FIRMWARE_RESTART` brings
+Klipper back after a lost link or a micro-controller lost in a home (pull requests 321 and
+324): that has unit tests only, and has not run on the printer.
 
 What is in neither list stands as it is below.
 
