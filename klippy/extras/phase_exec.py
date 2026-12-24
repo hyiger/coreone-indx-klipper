@@ -1138,6 +1138,7 @@ class PhaseExec:
         swap2 = gcmd.get_int('SWAP2', swap)        # the slave's coil-swap (its direction)
         trim2 = gcmd.get_int('TRIM2', trim)        # the slave's handoff trim
         traj = gcmd.get_int('TRAJ', 1)             # group default: follow trajectory
+        pause_lc = bool(gcmd.get_int('PAUSE_LOADCELL', 0))     # (see below)
         interval = max(1, int(self.mcu.seconds_to_clock(1.0 / rate)))
         # schedule the first tick a hair in the future
         est = self.mcu.estimated_print_time(
@@ -1160,7 +1161,7 @@ class PhaseExec:
         # DISTURBS the load cell -> Z-homing fails until a klipper restart. OFF by
         # default (homing-safe). Only enable for a deliberate >4kHz experiment, and
         # `systemctl restart klipper` before the next G28.
-        self._pause_lc = bool(gcmd.get_int('PAUSE_LOADCELL', 0))
+        self._pause_lc = pause_lc
         if self._pause_lc:
             self._set_bulk_sensors(True)
         self._send_corrections()               # (re)apply this motor's cogging spectrum

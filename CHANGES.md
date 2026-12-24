@@ -3704,6 +3704,36 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   heated or moved. `maintenance_buttons_test.py`: `test_other_filament_commands` (each of the
   five refused in a host's print and in its pause, and run without a print). — 2026-12-21
 
+- **A number that no command can mean is refused before anything runs (macros and host-side, NO
+  reflash; ⚠ SIMULATED ONLY; issues #385, #386, #387).**
+  - `HARDENED` of `LOAD_FILAMENT` and `CHANGE_FILAMENT` went through Jinja's `int` first: `1.5` was
+    taken for 1 and `yes` for 0, and a 2 was refused only after the old filament had been unloaded.
+    It is `0` or `1` now, looked at as it was given. So are `DOCK` and `QUEUED` of the filament
+    macros, `AUTOLOAD ENABLE` (`yes` turned it off), `WASTEBIN EMPTIED`, `PRINT_AFTER CANCEL` and the
+    0 or 1 of the buttons of the calibration and the self-test, and the number of a button is
+    compared as text: `1.5` is no button of question 1 (also of the `M600` of a print). The dock of a released nozzle has to be one
+    of the docks before the prompt closes and the heater goes off (#385).
+  - `SCREEN_FEED LENGTH=0.00001` was written as `G1 E1e-05`, which klippy's parser reads as 5 mm
+    back. The length is rounded to 0.001 mm, and less than that is refused. The moves of
+    `SCREEN_MOVE`, of the calibration and after a cancel are rounded to 4 places as well: what a `G92`
+    left of a place could be `X5.8e-15` (#386).
+  - `PURGE_FILAMENT LENGTH=nan` passed both limits and stopped with the nozzle in the waste bin;
+    `WASTEBIN CAPACITY=nan` got as far as the saved variables (#387).
+  - `get_float()` of `klippy/gcode.py` refuses `nan` and `inf`, which every limit of a command let
+    through (a NaN is neither below nor above anything). A default may still be infinite.
+  - Text that is no number shut klippy down in `PA_LIST` of `LOADCELL_PA_PROBE`, `HARMONICS` of
+    `CALIBRATE_PHASE_COGGING` and `DATA` of the `PUPPY_*` commands: it is an error of the command.
+    `INDX_CLEANER_CALIBRATE SAMPLES=` and `PHASE_EXEC_START PAUSE_LOADCELL=` are read before the head
+    moves and before the motors are taken over.
+  - `inf|int` in a macro stopped with an error of Python in the Jinja version that Klipper asks for
+    (2.11), before the macro could say what is wrong. It gives the default now, as `nan` does and as
+    newer versions do (`gcode_macro.py`). The tests take their templates from there too.
+
+  The new `number_params_test.py` finds every numeric parameter of every macro and button in the
+  macros, sends it `nan`, `inf`, `1e999`, `1.5`, `yes`, nothing at all and values just out of range,
+  and reads what comes out with klippy's own parser. A new parameter without a check fails there by
+  itself. — 2026-12-24
+
 - **INDX: names such as PETG-CF can be loaded, a wrong material or TEMP is refused before anything
   is done, and a pause is gentle to a flexible filament (host-side, NO reflash; ⚠ SIMULATED ONLY).**
   Four faults around the material of a tool:

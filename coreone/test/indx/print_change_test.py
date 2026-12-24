@@ -23,7 +23,6 @@
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import os, re, sys
-import jinja2
 import macros_test
 import calibration_buttons_test as runner
 
@@ -163,7 +162,7 @@ class Printer(runner.Printer):
 def runout(printer, tool):
     parser = macros_test.read(MACHINE)
     script = parser.get("indx_filament_sensors", "runout_gcode").strip()
-    env = jinja2.Environment('{%', '%}', '{', '}')
+    env = macros_test.gcode_macro.create_environment()
     machine, ran = printer.machine, []
     class Template:
         def create_template_context(self):
@@ -584,6 +583,39 @@ def test_buttons_after_a_restart():
         check("RESUME" in printer.ran and not machine.paused,
               "the change after a restart: %s" % (printer.ran,))
     print("ok   buttons from before a restart of klippy")
+
+# A number of a button that is not the one of this change, however near it
+# is (#385: "1.5" is no 1): nothing is done
+def test_numbers_of_the_buttons():
+    machine = Machine()
+    machine.tool = 1
+    machine.start_file()
+    printer = Printer(machine)
+    check(printer.press("M600") is None, "M600: %s" % (printer.ran,))
+    for step in ("unloaded", "loaded"):
+        buttons = printer.buttons()
+        for name, command in buttons.items():
+            words = command.split()
+            check([w.split("=")[0] for w in words[1:]] == [
+                "PAUSE", "JOB", "CHANGE"], "the button %s" % (command,))
+            for i in (1, 2, 3):
+                key, number = words[i].split("=")
+                for wrong in (number + ".5", number + ".0", number + "e0",
+                              "x" + number, "nan", "", "-" + number):
+                    before = dict(printer.m600())
+                    error = printer.press(" ".join(
+                        words[:i] + ['%s="%s"' % (key, wrong)]
+                        + words[i + 1:]))
+                    check("another filament change" in (error or "")
+                          and not printer.ran
+                          and before == dict(printer.m600()),
+                          "%s with %s='%s': %s, %s" % (
+                              name, key, wrong, error, printer.ran))
+        press = buttons["_PRINT_CHANGE_LOAD" if step == "unloaded"
+                        else "_PRINT_CHANGE_RESUME"]
+        check(printer.press(press) is None, "%s: %s" % (press, printer.ran))
+    check("RESUME" in printer.ran and not machine.paused, "the change")
+    print("ok   numbers of the buttons that are none of this change")
 
 def main():
     for name, func in sorted(globals().items()):

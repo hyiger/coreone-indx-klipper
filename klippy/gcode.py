@@ -90,10 +90,17 @@ class GCodeCommand:
         return value
     def get_int(self, name, default=sentinel, minval=None, maxval=None):
         return self.get(name, default, parser=int, minval=minval, maxval=maxval)
+    # ("nan" would pass every limit of get(), and "inf" is no number that a
+    # command could mean: neither can be parsed)
+    def _parse_float(self, value):
+        value = float(value)
+        if value * 0. != 0.:
+            raise ValueError("not a finite number")
+        return value
     def get_float(self, name, default=sentinel, minval=None, maxval=None,
                   above=None, below=None):
-        return self.get(name, default, parser=float, minval=minval,
-                        maxval=maxval, above=above, below=below)
+        return self.get(name, default, parser=self._parse_float,
+                        minval=minval, maxval=maxval, above=above, below=below)
 
 # Parse and dispatch G-Code commands
 class GCodeDispatch:
