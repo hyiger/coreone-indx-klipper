@@ -135,6 +135,17 @@ def test_stale_buttons():
     printer.run("_WASTEBIN_EMPTIED")
     check(printer.variables['wastebin_fill'] == 0., "Emptied, typed: %s"
           % (printer.variables,))
+    # The first warning after a restart of Klipper, whose counts begin anew
+    first = make(fill=3000.)
+    stale = warn(first)
+    printer = make(fill=3000.)
+    printer.variables.update(first.variables)
+    now = warn(printer)
+    for command in stale.values():
+        refused(printer, command)
+    printer.run(now["Emptied"])
+    check(printer.variables['wastebin_fill'] == 0., "after a restart: %s"
+          % (printer.variables,))
 
 def main():
     for name, func in sorted(globals().items()):
