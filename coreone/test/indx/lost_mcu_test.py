@@ -3,6 +3,8 @@
 # has to end with an error.  It holds the g-code mutex, and
 # FIRMWARE_RESTART is a g-code command: on a first printer the USB link
 # dropped in a home, and only a restart of the Klipper service helped.
+# And once the link is back that one FIRMWARE_RESTART is enough: its reset
+# could not be sent, so the klippy that starts then sends it.
 # This runs klippy's own reactor, g-code, serial and homing code against
 # a made-up link (what serialqueue.c and the micro-controller do).
 #
@@ -30,24 +32,30 @@ COMMANDS = [
     "stepper_stop_on_trigger oid=%c trsync_oid=%c",
     "endstop_home oid=%c clock=%u sample_ticks=%u sample_count=%c"
     " rest_ticks=%u pin_value=%c trsync_oid=%c trigger_reason=%c",
-    "endstop_query_state oid=%c", "stop_measuring oid=%c"]
+    "endstop_query_state oid=%c", "stop_measuring oid=%c",
+    "get_config", "reset", "allocate_oids count=%c",
+    "finalize_config crc=%u", "config_trsync oid=%c",
+    "config_endstop oid=%c pin=%c pull_up=%c"]
 RESPONSES = [
     "trsync_state oid=%c can_trigger=%c trigger_reason=%c clock=%u",
     "endstop_state oid=%c homing=%c next_clock=%u pin_value=%c",
     "shutdown clock=%u static_string_id=%hu",
     "is_shutdown static_string_id=%hu", "starting",
-    "stats count=%u sum=%u sumsq=%u"]
+    "stats count=%u sum=%u sumsq=%u",
+    "config is_config=%c crc=%u is_shutdown=%c move_count=%hu"]
 DICTIONARY = {
     'commands': {fmt: i + 2 for i, fmt in enumerate(COMMANDS)},
     'responses': {fmt: i + 40 for i, fmt in enumerate(RESPONSES)},
+    'enumerations': {'pin': {'PA1': 1}},
     'config': {'CLOCK_FREQ': 1000000, 'STATS_SUMSQ_BASE': 256}}
 
 # The micro-controller and its link.  It acknowledges what it gets, and
 # answers a query unless it is shut down.
 class Link:
-    def __init__(self):
-        self.up = True
+    def __init__(self, board=None):
+        self.up = self.answers_clock = True
         self.shutdown = False
+        self.board = board
         self.unacked = []
         self.queue = queue.Queue()
     def receive(self, cmd, notify_id):
@@ -57,6 +65,8 @@ class Link:
             self.queue.put(([0, 0, 40, cmd[1], 0, cmd[2], 0, 0, 0, 0], 0))
         if name == "emergency_stop":
             self.shutdown = True
+        if self.up and self.board is not None:
+            self.board.receive(self, name)
         if not notify_id:
             return
         if self.up:
@@ -68,6 +78,23 @@ class Link:
         self.up = False
         if eof:
             self.queue.put(None)
+
+# What the micro-controller keeps while its link is gone
+class Board:
+    def __init__(self):
+        self.is_config = self.is_shutdown = False
+        self.resets = 0
+        self.takes_reset = True
+    def receive(self, link, name):
+        if name == "get_config":
+            link.queue.put(([0, 0, 40 + len(RESPONSES) - 1, self.is_config,
+                             0, self.is_shutdown, 50, 0, 0, 0], 0))
+        elif name == "finalize_config":
+            self.is_config = True
+        elif name == "reset":
+            self.resets += 1
+            if self.takes_reset:
+                self.is_config = self.is_shutdown = False
 
 class Struct:
     pass
@@ -126,7 +153,7 @@ class FakeClockSync:
         self.link = link
     def is_active(self):
         # (klippy takes 5 seconds to notice)
-        return self.link.up
+        return self.link.up and self.link.answers_clock
     def print_time_to_clock(self, print_time):
         return int(print_time * 1000000.)
     def dump_debug(self):
@@ -191,14 +218,16 @@ class FakeToolhead:
 
 # klippy with one micro-controller that is connected already
 class Printer(klippy.Printer):
-    def __init__(self, link):
+    def __init__(self, link, start_args=None):
         LIB.link = self.link = link
         self.console = socket.socketpair()
-        klippy.Printer.__init__(self, reactor.Reactor(), None,
-                                {'gcode_fd': self.console[0].fileno()})
+        start_args = {} if start_args is None else start_args
+        start_args['gcode_fd'] = self.console[0].fileno()
+        klippy.Printer.__init__(self, reactor.Reactor(), None, start_args)
         self.hung = False
         self.errors = {}
     def _connect(self, eventtime):
+        self.reactor.register_timer(self._timeout, eventtime + 5.)
         config = FakeConfig(self)
         self.add_object('pins', pins.PrinterPins())
         self.mcu = mcu.MCU(config, FakeClockSync(self.link))
@@ -217,13 +246,13 @@ class Printer(klippy.Printer):
         gc = self.lookup_object('gcode')
         gc.register_command('WAIT_ACK', self.cmd_WAIT_ACK)
         self.send_event("klippy:mcu_identify")
-        self.mcu._config_helper._finalize_config()
+        self.connect_mcu()
         self._set_state(klippy.message_ready)
         gc._handle_ready()
         self.reactor.register_timer(self._stats, self.reactor.NOW)
-        self.reactor.register_timer(self._timeout,
-                                    self.reactor.monotonic() + 5.)
         self.scenario()
+    def connect_mcu(self):
+        self.mcu._config_helper._finalize_config()
     def _stats(self, eventtime):
         self.mcu._conn_helper.check_timeout(eventtime)
         return eventtime + .01
@@ -254,11 +283,15 @@ class LogCatcher(logging.Handler):
     def emit(self, record):
         self.msgs.append(record.getMessage())
 
-def run(scenario):
+def catch_log():
     log = LogCatcher()
     root = logging.getLogger()
     root.handlers = [log]
     root.setLevel(logging.INFO)
+    return log
+
+def run(scenario):
+    log = catch_log()
     printer = Printer(Link())
     printer.scenario = lambda: scenario(printer)
     result = printer.run()
@@ -362,12 +395,104 @@ def test_lost_in_timer():
     check(printer.errors.get("touch", 0) is None,
           "the touch controller was read: %s" % (printer.errors,))
 
+# klippy as it asks the micro-controller for its configuration
+class MoveQueue:
+    def setup_mcu_movequeue(self, *args):
+        pass
+class ConnectingPrinter(Printer):
+    def connect_mcu(self):
+        self.add_object('motion_queuing', MoveQueue())
+        self.connect_error = None
+        try:
+            self.mcu._config_helper._connect()
+        except mcu.error as e:
+            self.connect_error = str(e)
+
+# The starts of klippy as its main() makes them, a scenario for each
+def starts(board, *scenarios):
+    start_args, printers = {}, []
+    for scenario in scenarios:
+        catch_log()
+        printer = ConnectingPrinter(Link(board), start_args)
+        # (what it does once it is connected, if it does not start again)
+        printer.scenario = lambda: scenario(printer)
+        printers.append(printer)
+        result = printer.run()
+        check(not printer.hung, "start %d hung" % (len(printers),))
+        start_args['start_reason'] = result
+        if result != 'firmware_restart':
+            break
+    return printers
+
+def lose_link(printer):
+    printer.link.drop(True)
+    printer.script("FIRMWARE_RESTART", .2)
+def finish(printer):
+    printer.after(0., lambda: printer.request_exit('exit'))
+
+# The link was lost and is back: the micro-controller is as it was (or
+# shut itself down), and one FIRMWARE_RESTART resets it
+def test_missed_reset():
+    for is_shutdown in (False, True):
+        board = Board()
+        def lose(printer):
+            board.is_shutdown = is_shutdown
+            lose_link(printer)
+        printers = starts(board, lose, finish, finish, finish)
+        errors = [p.connect_error for p in printers]
+        check(len(printers) == 3 and board.resets == 1,
+              "%d starts, %d resets, %s" % (len(printers), board.resets,
+                                            errors))
+        check(printers[-1].connect_error is None and board.is_config,
+              "after the reset: %s" % (errors,))
+        # Nothing is left of it for a later start
+        check(printers[-1].get_start_args()['missed_resets'] == {},
+              "a missed reset is still noted")
+
+# It lost its power with the link: there is nothing to reset
+def test_missed_reset_of_fresh_board():
+    board = Board()
+    def lose(printer):
+        lose_link(printer)
+        board.is_config = False
+    printers = starts(board, lose, finish, finish)
+    check(len(printers) == 2 and board.resets == 0
+          and printers[-1].connect_error is None,
+          "%d starts, %d resets, %s" % (len(printers), board.resets,
+                                        printers[-1].connect_error))
+
+# It can not be sent then either, or does nothing: klippy says so, and
+# does not start again and again
+def test_missed_reset_ends():
+    for answers_clock, takes_reset, resets in ((False, True, 0),
+                                               (True, False, 1)):
+        board = Board()
+        board.takes_reset = takes_reset
+        real_init = Link.__init__
+        def link_init(self, *args):
+            real_init(self, *args)
+            self.answers_clock = answers_clock
+        Link.__init__ = link_init
+        try:
+            printers = starts(board, lose_link, *[finish] * 5)
+        finally:
+            Link.__init__ = real_init
+        check(len(printers) == 3 and board.resets == resets,
+              "%d starts, %d resets" % (len(printers), board.resets))
+        check(printers[-1].connect_error
+              == "Failed automated reset of MCU 'mcu'",
+              "it ended with %s" % (printers[-1].connect_error,))
+
 def main():
     test_lost_in_home()
     test_lost_in_query()
     test_home_after_shutdown()
     test_lost_in_timer()
     print("PASS a lost micro-controller ends what waits for it")
+    test_missed_reset()
+    test_missed_reset_of_fresh_board()
+    test_missed_reset_ends()
+    print("PASS one FIRMWARE_RESTART resets it once the link is back")
 
 if __name__ == "__main__":
     main()

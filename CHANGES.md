@@ -3564,9 +3564,15 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   there: a home that a shutdown (`M112`, STOP) met between two of its moves went on to the next one
   and waited for a trigger that could not come. It ends at once now. The timers that read a CAN bus
   state (`canbus_stats.py`) and the touch controller (`gt911_touch.py`) stop when the
-  micro-controller is lost under them. If it kept running while the link was gone, it is still shut
-  down after the first `FIRMWARE_RESTART` and Klipper says so: a second one resets it, as before.
-  New `lost_mcu_test.py`. — 2026-12-23
+  micro-controller is lost under them. New `lost_mcu_test.py`. — 2026-12-23
+  - **One `FIRMWARE_RESTART` is enough once the link is back.** On the printer, with the USB cable
+    pulled and plugged in again, the first one ended in "Failed automated reset of MCU 'mcu'" and
+    only a second one worked: the reset can not be sent over the link that was lost, and the Klipper
+    that starts next finds the micro-controller as it was. That Klipper now knows that the reset is
+    still to be sent (`mcu.py`), sends it as soon as it is connected, and starts once more. It does
+    so once: if the reset can not be sent then either, or does nothing, the error is as before. A
+    micro-controller that lost its power too is not reset again. `lost_mcu_test.py`:
+    `test_missed_reset`, `test_missed_reset_of_fresh_board`, `test_missed_reset_ends`. — 2026-12-23
 
 - **Paused-job SD guard** — loading a new print file over a **paused** job is now refused on both
   klippy load paths (`SDCARD_PRINT_FILE` and `M23`) through a shared `_check_can_load`, which
