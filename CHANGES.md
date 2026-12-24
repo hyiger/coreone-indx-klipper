@@ -3629,7 +3629,7 @@ copyright notices and per-file license headers are **retained unchanged**; the l
     It is `0` or `1` now, looked at as it was given. So are `DOCK` and `QUEUED` of the filament
     macros, `AUTOLOAD ENABLE` (`yes` turned it off), `WASTEBIN EMPTIED`, `PRINT_AFTER CANCEL` and the
     0 or 1 of the buttons of the calibration and the self-test, and the number of a button is
-    compared as text: `1.5` is no button of question 1. The dock of a released nozzle has to be one
+    compared as text: `1.5` is no button of question 1 (also of the `M600` of a print). The dock of a released nozzle has to be one
     of the docks before the prompt closes and the heater goes off (#385).
   - `SCREEN_FEED LENGTH=0.00001` was written as `G1 E1e-05`, which klippy's parser reads as 5 mm
     back. The length is rounded to 0.001 mm, and less than that is refused. The moves of
