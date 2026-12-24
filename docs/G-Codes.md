@@ -821,6 +821,8 @@ the config file.
 above the supplied MINIMUM and/or at or below the supplied MAXIMUM.
 A wait for a heater to reach the MINIMUM ends if the heater is turned
 off in the meantime (with an error if `[chamber_protection]` did it).
+In a print that is being stopped (by `[chamber_protection]` or a soft
+abort) every wait ends with an error.
 
 #### SET_HEATER_TEMPERATURE
 `SET_HEATER_TEMPERATURE HEATER=<heater_name>

@@ -15,7 +15,7 @@
 # back and pushed forth slowly with a flexible filament (#361).
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import collections, logging, os, re, sys, tempfile
+import collections, contextlib, logging, os, re, sys, tempfile
 
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
@@ -44,6 +44,10 @@ class FakeMutex:
     def test(self):
         self.busy = max(0, self.busy - 1)
         return self.busy > 0
+    def __enter__(self):
+        return self
+    def __exit__(self, *args):
+        return False
 
 class FakeGcode:
     error = CommandError
@@ -60,7 +64,7 @@ class FakeGcode:
             self.on_line(script)
         if script == "FAIL":
             raise CommandError("the command failed")
-    run_script_from_command = run_script
+    run_script_from_command = run_script_in_mutex = run_script
     def respond_raw(self, msg):
         self.responses.append(msg)
     def respond_info(self, msg, log=True):
@@ -146,6 +150,7 @@ class Machine:
         sd.must_pause_work = sd.cmd_from_sd = False
         sd.work_timer = None
         sd.on_error_gcode = FakeTemplate()
+        sd.on_error_running = False
         self.sd = sd
         pr = pause_resume.PauseResume.__new__(pause_resume.PauseResume)
         pr.printer, pr.gcode, pr.v_sd = self.printer, self.gcode, sd
@@ -1058,7 +1063,9 @@ def soft_abort_cancel(m):
             self.ready_gcode_handlers = {'CANCEL_PRINT': None}
         def respond_info(self, msg, log=True):
             self.said.append(msg)
-        def run_script(self, script):
+        def get_mutex(self):
+            return contextlib.nullcontext()
+        def run_script_in_mutex(self, script):
             self.ran.append(script)
             if script == "CANCEL_PRINT":
                 m.pr.cmd_CANCEL_PRINT(self)

@@ -4,10 +4,15 @@
 # off at once, and cancels the print when g-code is free.  A lost nozzle
 # turns its heater off at once, and pauses the print when g-code is free.
 #
+# And how a print ends that is to stop, by a soft abort or such a chamber:
+# whatever waits ends (#400), no further line of the file runs (#398), and
+# the print that comes after it is left alone (#399).
+#
 # This runs klippy's own reactor (in a time of its own), g-code, heaters,
-# SD card, [pause_resume], [soft_cancel] and [chamber_protection].  The
-# last test lists every loop of klippy/extras that waits, with what ends
-# it: a new one is not in the list.
+# SD card, [pause_resume], [soft_cancel] and [chamber_protection].  One
+# test goes over every loop of klippy/extras that waits: it asks whether
+# it is to stop (get_stop_reason() of soft_cancel.py), or WAITS has the
+# reason why it need not.
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import ast, logging, os, sys, tempfile
@@ -21,7 +26,7 @@ class FakeLib:
 sys.modules['chelper'] = chelper = type(sys)('chelper')
 chelper.get_ffi = lambda: (None, FakeLib)
 
-import gcode as klippy_gcode, reactor
+import gcode as klippy_gcode, reactor, toolhead
 from extras import (chamber_protection, gcode_macro, heaters, indx_head,
                     indx_toolchanger, pause_resume, pid_calibrate,
                     print_stats, soft_cancel, virtual_sdcard)
@@ -67,7 +72,16 @@ class FakeConfig:
     def getchoice(self, option, choices, default=None):
         return choices[self.get(option, default)]
 
+# (a dwell waits until no more than a second is left of it, as that of
+# klippy does)
 class FakeToolhead:
+    print_time = 0.
+    def __init__(self, reactor):
+        self.reactor = reactor
+    def dwell(self, delay):
+        self.print_time = delay + max(self.print_time,
+                                      self.reactor.monotonic())
+        self.reactor.pause(self.print_time - 1.)
     def get_last_move_time(self):
         return 0.
     def register_lookahead_callback(self, callback):
@@ -164,7 +178,7 @@ class Machine:
             return FakeConfig(printer, section, **values)
         self.chamber, self.room = Passive(), Passive()
         objects.update({
-            'gcode': self.gcode, 'toolhead': FakeToolhead(),
+            'gcode': self.gcode, 'toolhead': FakeToolhead(self.reactor),
             'gcode_move': FakeGcodeMove(), 'webhooks': FakeWebhooks(),
             'pins': self, 'temperature_sensor chamber': self.chamber,
             'temperature_sensor room': self.room,
@@ -210,6 +224,10 @@ class Machine:
         self.ran = []
         self.gcode.register_command(
             "MARK", lambda gcmd: self.ran.append("MARK"))
+        self.gcode.register_command("SLOW", self.cmd_SLOW)
+        dwell = object.__new__(toolhead.ToolHeadCommandHelper)
+        dwell.printer, dwell.toolhead = printer, objects['toolhead']
+        self.gcode.register_command("G4", dwell.cmd_G4)
         for name in ("CANCEL_PRINT", "PAUSE"):
             self.count(name)
         printer.send_event("klippy:ready")
@@ -220,6 +238,13 @@ class Machine:
             self.ran.append(name)
             func(params)
         self.gcode.ready_gcode_handlers[name] = run
+    # A command that takes no notice of anything, and turns a heater on at
+    # its end
+    def cmd_SLOW(self, gcmd):
+        self.reactor.pause(self.reactor.monotonic()
+                           + gcmd.get_float('SECONDS', 5.))
+        self.gcode.run_script_from_command(HEAT)
+        self.ran.append("SLOW")
     def setup_pin(self, pin_type, name):
         return FakePin(self.printer)
     # The heaters, ten times a second
@@ -254,11 +279,21 @@ class Machine:
             result['end'] = self.reactor.now
         self.at(when, run)
         return result
+    def write_file(self, name, *lines):
+        with open(os.path.join(self.dir.name, name), "w") as f:
+            f.write("\n".join(lines) + "\n")
     # A file that is printed from the start on
     def print_file(self, *lines):
-        with open(os.path.join(self.dir.name, "a.gcode"), "w") as f:
-            f.write("\n".join(lines) + "\n")
+        self.write_file("a.gcode", *lines)
         self.send("SDCARD_PRINT_FILE FILENAME=a.gcode")
+    def abort(self, when):
+        self.at(when, lambda: self.cancel._do_abort("test"))
+    # What a print that was stopped leaves, and nothing that still stops
+    def is_over(self, *states):
+        return (self.stats.state in states and self.sd.current_file is None
+                and not self.sd.is_active() and not self.nozzle.target_temp
+                and not self.bed.target_temp and not self.gcode.mutex.test()
+                and soft_cancel.get_stop_reason(self.printer) is None)
     def run(self, until):
         self.at(until, self.reactor.end)
         self.reactor.run()
@@ -272,6 +307,7 @@ class Machine:
 
 HEAT = "SET_HEATER_TEMPERATURE HEATER=extruder TARGET=215"
 WAIT = "TEMPERATURE_WAIT SENSOR=extruder MINIMUM=210"
+ROOM = "TEMPERATURE_WAIT SENSOR=\"temperature_sensor room\""
 
 def machines(**params):
     for soft in (False, True):
@@ -325,8 +361,7 @@ def test_chamber_without_cancel():
                 and not m.guard.is_stopping_print(),
                 "%s, CANCEL_PRINT %s: %s" % (what, handler, m.state())))
             again = m.send("SDCARD_PRINT_FILE FILENAME=b.gcode", 70.)
-            with open(os.path.join(m.dir.name, "b.gcode"), "w") as f:
-                f.write("MARK\n")
+            m.write_file("b.gcode", "MARK")
             m.run(80.)
             check(again['end'] and again['error'] is None
                   and m.ran == ["MARK"] and m.stats.state == "complete",
@@ -352,35 +387,27 @@ def test_chamber_without_print():
               and m.nozzle.smoothed_temp >= 210. and not m.ran,
               "%s: a cool chamber again: %s, %s" % (what, again, m.state()))
 
-# What waits on: for something to cool down, for a sensor that nothing
-# regulates, and for a heater that is on
+# What waits on: a wait without a print, for something to cool down or for
+# a sensor that nothing regulates, and one for a heater that is on
 def test_waits_that_go_on():
-    room = "TEMPERATURE_WAIT SENSOR=\"temperature_sensor room\""
-    # To cool down, in a print that is to be cancelled: it is, after it
+    # (in a print that is to be cancelled none does, also not one for
+    # something to cool down: the cancel needs g-code)
     for what, m in machines():
         m.set_temp(m.nozzle, 60.)
-        m.print_file("TEMPERATURE_WAIT SENSOR=extruder MAXIMUM=50", "MARK")
+        m.print_file("TEMPERATURE_WAIT SENSOR=extruder MAXIMUM=30", "MARK")
         m.heat_chamber(10.)
-        m.at(50., lambda: check(m.stats.state == "printing" and not m.ran,
-                                "%s: cooling: %s" % (what, m.state())))
-        m.run(LIMIT)
-        check(m.ran == ["CANCEL_PRINT"] and m.stats.state == "cancelled",
-              "%s: a nozzle that has cooled: %s" % (what, m.state()))
-    for what, m in machines():
-        m.room.temp = 40.
-        m.print_file(room + " MAXIMUM=30", "G4 P1", "MARK")
-        m.heat_chamber(10.)
-        m.at(50., lambda: check(m.stats.state == "printing" and not m.ran,
-                                "%s: a sensor: %s" % (what, m.state())))
-        m.at(60., lambda: setattr(m.room, 'temp', 29.))
-        m.run(70.)
-        check(m.ran == ["CANCEL_PRINT"] and m.stats.state == "cancelled",
-              "%s: a sensor that has cooled: %s" % (what, m.state()))
+        m.at(9., lambda: check(m.stats.state == "printing" and not m.ran,
+                               "%s: cooling: %s" % (what, m.state())))
+        m.run(15.)
+        check(m.ran == ["CANCEL_PRINT"] and m.is_over("standby"),
+              "%s: a nozzle that cools in a print that is stopped: %s"
+              % (what, m.state()))
     # A sensor, with a chamber that is critical and no print to stop, and
     # with a print and a chamber that is not
-    for hot, script in ((True, room + " MINIMUM=30"),
-                        (True, room + " MAXIMUM=20"),
-                        (False, room + " MINIMUM=30")):
+    for hot, script in ((True, ROOM + " MINIMUM=30"),
+                        (True, ROOM + " MAXIMUM=20"),
+                        (True, "G4 P3600000"),
+                        (False, ROOM + " MINIMUM=30")):
         for what, m in machines():
             wait = m.send(script)
             if hot:
@@ -390,7 +417,7 @@ def test_waits_that_go_on():
     # One that waits to get warm in a print that is to be cancelled does
     # not: nothing heats any more, and the cancel needs g-code
     for what, m in machines():
-        m.print_file(HEAT, room + " MINIMUM=30", "MARK")
+        m.print_file(HEAT, ROOM + " MINIMUM=30", "MARK")
         m.heat_chamber(10.)
         m.run(20.)
         check(m.ran == ["CANCEL_PRINT"] and m.stats.state == "standby",
@@ -451,6 +478,223 @@ def test_soft_abort():
     check(m.ran == ["CANCEL_PRINT"] and m.stats.state == "standby"
           and not m.cancel.aborting, "SOFT_ABORT: %s" % (m.state(),))
 
+# What stops a print: a soft abort, or a chamber that is critical
+STOPS = {'soft abort': lambda m, when: m.abort(when),
+         'chamber': lambda m, when: m.heat_chamber(when)}
+
+# The command that runs takes no notice of the stop: no further line of the
+# file runs all the same - also of one that has no other line, which is not
+# complete then - and the print is cancelled once (#398)
+def test_no_further_line():
+    for name, stop in sorted(STOPS.items()):
+        for more in ([], ["MARK"], [HEAT, "MARK"], ["MARK"] * 3000):
+            m = Machine(True)
+            m.print_file("SLOW", *more)
+            stop(m, 5.)
+            m.run(20.)
+            check(m.ran == ["SLOW", "CANCEL_PRINT"]
+                  and m.is_over("cancelled"),
+                  "%s, %d lines more: %s" % (name, len(more), m.state()))
+    # A file that aborts its own print, which must not wait for itself
+    m = Machine(True)
+    m.print_file(HEAT, "SOFT_ABORT", "MARK")
+    m.run(20.)
+    check(m.ran == ["CANCEL_PRINT"] and m.is_over("cancelled"),
+          "SOFT_ABORT in a file: %s" % (m.state(),))
+    # ... and a file that nothing stops
+    for soft in (False, True):
+        m = Machine(soft)
+        m.print_file("SLOW", "MARK", "MARK")
+        m.run(20.)
+        check(m.ran == ["SLOW", "MARK", "MARK"]
+              and m.stats.state == "complete" and m.nozzle.target_temp,
+              "a print: %s" % (m.state(),))
+
+# A print that is paused when it is to stop: cancelled as ever, also if it
+# is told to go on just then
+def test_paused():
+    for name, stop in sorted(STOPS.items()):
+        for pause, resume in (("PAUSE", "RESUME"), ("M25", "M24")):
+            for again in (None, 10.0001, 10.02):
+                m = Machine(True)
+                m.print_file("SLOW", "MARK")
+                m.send(pause, 5.)
+                stop(m, 10.)
+                if again:
+                    m.send(resume, again)
+                m.run(30.)
+                ran = [r for r in m.ran if r != "PAUSE"]
+                # (the chamber is looked at once a second: a print that
+                # goes on before that is stopped later)
+                if again and name == "chamber" and "MARK" in ran:
+                    ran.remove("MARK")
+                    check(m.stats.state == "complete", m.state())
+                    continue
+                check(ran == ["SLOW", "CANCEL_PRINT"]
+                      and m.is_over("cancelled"),
+                      "%s, paused by %s, %s at %s: %s"
+                      % (name, pause, resume, again, m.state()))
+
+# The print that comes after one that was stopped keeps its state and its
+# heaters, and its waits do not end - or it is refused while the stop is
+# not done, with a word about that (#399).  Started at any moment, the same
+# file or another, and by one who tries until it is taken.
+def test_next_print():
+    starts = ("SDCARD_PRINT_FILE FILENAME=%s", "M23 %s\nM24",
+              "SOFT_ABORT_RESET\nSDCARD_PRINT_FILE FILENAME=%s")
+    refused = 0
+    for name, stop in sorted(STOPS.items()):
+        for on_error in (None, "CANCEL_PRINT"):
+            for i, delay in enumerate((.0001, .01, .04, .0501, .06, .11, .6,
+                                       1.2)):
+                for file in ("a.gcode", "b.gcode"):
+                    m = Machine(True, on_error=on_error)
+                    m.write_file("b.gcode", HEAT, WAIT, "MARK")
+                    m.print_file(HEAT, WAIT, "MARK")
+                    # (not in step with what looks at the clock in between)
+                    stop(m, 20. + i * .013)
+                    tries = []
+                    start = starts[i % len(starts)] % (file,)
+                    def again():
+                        tries.append(m.send(start, m.reactor.now))
+                        m.at(m.reactor.now + .01, look)
+                    def look():
+                        if tries[-1]['end'] is None:
+                            m.at(m.reactor.now + .01, look)
+                        elif tries[-1]['error']:
+                            again()
+                    # (the chamber is looked at once a second, and one that
+                    # stays critical would stop the next print as well)
+                    def begin():
+                        if soft_cancel.get_stop_reason(m.printer) is None:
+                            m.at(m.reactor.now + .001, begin)
+                            return
+                        m.chamber.temp = 30.
+                        m.at(m.reactor.now + delay, again)
+                    m.at(20.0001, begin)
+                    m.run(200.)
+                    what = "%s, on_error_gcode %s, %s after %.4fs" % (
+                        name, on_error, start, delay)
+                    said = [t['error'] for t in tries if t['error']]
+                    refused += len([e for e in said
+                                    if "still being stopped" in e])
+                    check(not [e for e in said if "SD busy" not in e
+                               and "still being stopped" not in e],
+                          "%s: %s" % (what, sorted(set(said))))
+                    check(m.ran == ["CANCEL_PRINT", "MARK"]
+                          and m.stats.state == "complete"
+                          and m.nozzle.target_temp == 215.,
+                          "%s: %s, %d tries" % (what, m.state(), len(tries)))
+    check(refused, "no start was refused while a print was being stopped")
+
+# A soak and a dwell end like every other wait, in a print and typed
+# (#400), and take their time otherwise
+def test_soak():
+    for soak in ("SOAK_WAIT MINUTES=60", "SOAK_WAIT SECONDS=3600",
+                 "G4 P3600000"):
+        for name, stop in sorted(STOPS.items()):
+            m = Machine(True, on_error="CANCEL_PRINT")
+            m.print_file(HEAT, soak, "MARK")
+            stop(m, 20.)
+            m.run(25.)
+            check(m.ran == ["CANCEL_PRINT"] and m.is_over("cancelled"),
+                  "%s, %s: %s" % (soak, name, m.state()))
+        # (typed: nothing is to be cancelled in a hot chamber)
+        for name, stop in sorted(STOPS.items()):
+            m = Machine(True)
+            wait = m.send(soak)
+            stop(m, 20.)
+            m.run(LIMIT + 10.)
+            if name == "chamber":
+                check(wait['error'] is None and wait['end'] > LIMIT,
+                      "%s without a print, %s: %s" % (soak, name, wait))
+            else:
+                check("Soft abort" in wait['error'] and wait['end'] < 23.,
+                      "%s without a print, %s: %s" % (soak, name, wait))
+    m = Machine()
+    m.print_file(HEAT, "G4 P30500", "MARK")
+    m.at(31.5, lambda: check(not m.ran, "G4: %s" % (m.state(),)))
+    m.run(33.5)
+    check(m.ran == ["MARK"] and m.stats.state == "complete"
+          and m.nozzle.target_temp, "G4 of 30.5s: %s" % (m.state(),))
+
+# What a stop runs itself may wait: a CANCEL_PRINT, on its own and in the
+# on_error_gcode.  Also if both stops come at once.
+def test_cleanup_may_wait():
+    both = [STOPS['chamber'], STOPS['soft abort']]
+    for name, stops in (("chamber", both[:1]), ("soft abort", both[1:]),
+                        ("both", both)):
+        for on_error in (None, "CANCEL_PRINT"):
+            for line in (WAIT, "SLOW"):
+                m = Machine(True, on_error=on_error)
+                handlers = m.gcode.ready_gcode_handlers
+                cancel, waits = handlers["CANCEL_PRINT"], []
+                def run(params):
+                    waits.append([m.reactor.now, None])
+                    m.gcode.run_script_from_command(ROOM + " MAXIMUM=30")
+                    waits[-1][1] = m.reactor.now
+                    cancel(params)
+                handlers["CANCEL_PRINT"] = run
+                m.room.temp = 40.
+                m.print_file(HEAT, line, "MARK")
+                for stop in stops:
+                    stop(m, 5.)
+                m.at(60., lambda: setattr(m.room, 'temp', 25.))
+                m.run(80.)
+                check([r for r in m.ran if r != "SLOW"] == ["CANCEL_PRINT"]
+                      and waits and waits[0][1] and waits[0][1] >= 60.
+                      and m.is_over("standby", "cancelled"),
+                      "%s, on_error_gcode %s, %s: a CANCEL_PRINT that waits:"
+                      " %s, %s" % (name, on_error, line, waits, m.state()))
+
+# A soft abort without a CANCEL_PRINT, or with one that fails: the file is
+# unloaded all the same, and the next one can be printed
+def test_soft_abort_without_cancel():
+    def fails(params):
+        raise klippy_gcode.CommandError("no")
+    for handler in (None, fails):
+        for line in (WAIT, "SLOW"):
+            m = Machine(True)
+            handlers = m.gcode.ready_gcode_handlers
+            handlers.pop("CANCEL_PRINT")
+            if handler is not None:
+                handlers["CANCEL_PRINT"] = handler
+            m.print_file(HEAT, line, "MARK")
+            m.abort(5.)
+            m.at(20., lambda: check(
+                "MARK" not in m.ran and m.is_over("standby", "cancelled"),
+                "CANCEL_PRINT %s, %s: %s" % (handler, line, m.state())))
+            m.write_file("b.gcode", "MARK")
+            again = m.send("SDCARD_PRINT_FILE FILENAME=b.gcode", 30.)
+            m.run(40.)
+            check(again['error'] is None and m.ran.count("MARK") == 1
+                  and m.stats.state == "complete",
+                  "CANCEL_PRINT %s, %s, the next file: %s, %s"
+                  % (handler, line, again, m.state()))
+
+# A chamber that was critical without a print, while g-code was busy: what
+# is started before its g-code has its turn is stopped if the chamber still
+# is critical, and left alone if it has cooled down
+def test_chamber_that_has_cooled():
+    for cool in (False, True):
+        for what, m in machines():
+            m.send("SLOW SECONDS=30")
+            m.write_file("b.gcode", HEAT, "MARK", "SLOW")
+            m.send("SDCARD_PRINT_FILE FILENAME=b.gcode", 5.)
+            m.heat_chamber(10.)
+            if cool:
+                m.heat_chamber(20., 40.)
+            m.run(60.)
+            if cool:
+                check(m.ran == ["SLOW", "MARK", "SLOW"]
+                      and m.stats.state == "complete"
+                      and m.nozzle.target_temp,
+                      "%s: a chamber that has cooled: %s" % (what, m.state()))
+            else:
+                check(m.ran == ["SLOW", "CANCEL_PRINT"]
+                      and m.is_over("cancelled"),
+                      "%s: a chamber that is hot: %s" % (what, m.state()))
+
 # PID_CALIBRATE switches its heater by itself: one that was turned off
 # stays off, and the command ends (it went on to its end, and heated)
 def test_pid_calibrate():
@@ -478,100 +722,127 @@ def test_pid_calibrate():
     check(cal['end'] and cal['error'] is None and float(stored['pid_Kp']) > 0.,
           "PID_CALIBRATE: %s, %s" % (cal, stored))
 
-# Every loop of klippy/extras that waits (a "while" with a pause in it):
-# what ends it if its heater is turned off, its nozzle is lost, or the
-# command is to be aborted.  g-code runs nothing else meanwhile, and what
-# turned the heater off may wait for that.
-BOUNDED = "a time or a number of tries that is fixed ends it"
-TARGET = "a target of zero ends it, and SOFT_ABORT"
-CHIP = "the sensor is done (in a timer: it does not hold g-code)"
+# Every loop of klippy/extras that waits (with a pause in it).  g-code runs
+# nothing else meanwhile, and what stops a print needs that: a loop asks
+# whether it is to stop (a function of ASK), or it has a reason here why it
+# need not.
+ASK = ('check_abort', 'is_aborting', 'get_stop_reason')
+BOUNDED = "seconds, or a few tries, end it"
+TIMER = "it is in a timer or a callback, which does not hold g-code"
+MOVES = "it ends with the moves that are queued"
 WAITS = {
     'ads1x1x.py': {'sample': BOUNDED},
     'aht10.py': {'_make_measurement': BOUNDED},
-    'bme280.py': {'_init_bmxx80': CHIP, '_sample_bme680': CHIP},
-    'chamber_cooling.py': {
-        'cmd_M191': "a critical chamber, wait_timeout, and SOFT_ABORT"},
-    'heaters.py': {'_wait_for_temperature': TARGET,
-                   'cmd_TEMPERATURE_WAIT': "TemperatureWaitCheck"},
+    'bme280.py': {'_init_bmxx80': TIMER, '_sample_bme680': TIMER},
+    'homing.py': {'multi_complete': TIMER},
     'hx71x.py': {'wait_for_channel_switch': BOUNDED},
     'hx71x_filament_sensor.py': {'_collect_avg': BOUNDED},
-    'indx_auto_retract.py': {
-        '_wait_temp': "TEMP_TIMEOUT, a target of zero, and SOFT_ABORT"},
-    'indx_gcode.py': {'cmd_M190': TARGET},
     'indx_head.py': {
+        '_probe_application': BOUNDED, '_start_application': BOUNDED,
         '_start_head': BOUNDED, '_wait_config_ack': BOUNDED,
         '_query_stats': BOUNDED, 'query_nozzle': BOUNDED,
         'cmd_INDX_HEAD_CLEAR_FAULTS': BOUNDED},
-    'indx_heater_selftest.py': {
-        '_run': "each test by itself (heater_selftest_test.py), and"
-                " SOFT_ABORT"},
-    'indx_nozzle_cleaner.py': {
-        '_wait_temp': "heating: a target of zero; cooling goes on without"
-                      " one; SOFT_ABORT"},
     'indx_pressure_advance.py': {'_measure_step_response': BOUNDED},
     'indx_selftest.py': {'_run_fan': BOUNDED},
     'indx_setup.py': {'_find_filter_fan': BOUNDED},
-    'indx_tool_offset.py': {
-        '_wait_temp': "heating: a target of zero; cooling:"
-                      " COOLDOWN_TIMEOUT; SOFT_ABORT"},
-    'indx_toolchanger.py': {'_wait_nozzle': TARGET},
     'load_cell.py': {'_collect_until': BOUNDED},
-    'load_cell_probe.py': {'_rest': BOUNDED},
-    'motion_queuing.py': {'_await_flush_time': "the motion that is queued",
-                          'drip_update_time': "the end of the move"},
-    'palette2.py': {
-        '_wait_for_heartbeat': "the first answer of the device (as upstream:"
-                               " without one it has no end)"},
+    'motion_queuing.py': {'_await_flush_time': MOVES,
+                          'drip_update_time': MOVES},
     'probe_eddy_current.py': {'_await_sensor_messages': BOUNDED},
-    'shaper_calibrate.py': {'background_process_exec': "its process ends"},
+    'puppybus.py': {'read_fingerprint': BOUNDED},
+    'resonance_tester.py': {
+        'run_test': "an error half way would leave its velocity limits"
+                    " behind, and [input_shaper] off"},
+    'shaper_calibrate.py': {
+        'background_process_exec': "it ends with its process, which an error"
+                                   " would leave behind"},
     'sht3x.py': {'_sample_sht3x': BOUNDED},
-    'soft_cancel.py': {'_wait_for_temperature': TARGET,
-                       '_cmd_TEMPERATURE_WAIT': "TemperatureWaitCheck,"
-                                                " and SOFT_ABORT",
-                       '_cmd_SOAK_WAIT': "its time, and SOFT_ABORT"},
-    'stock_extension.py': {'_answer_digest': BOUNDED},
+    'soft_cancel.py': {'_finish_abort': "the cleanup of a stop: " + TIMER},
+    'stock_extension.py': {
+        '_read_status': BOUNDED, '_write_config': BOUNDED,
+        '_start_application': BOUNDED, '_answer_digest': BOUNDED},
     'stock_tool_offset_sensor.py': {
         'wait_ready': BOUNDED, 'start': BOUNDED, 'wait_capture': BOUNDED,
         'cmd_STOCK_TOOL_OFFSET_SENSOR_TEST': BOUNDED},
-    'temperature_probe.py': {'collect_sample': "the moves that are queued"},
+    'temperature_probe.py': {'collect_sample': MOVES},
     'tmc.py': {'_query_register': BOUNDED},
     'tool_offset_sensor.py': {'_wait': BOUNDED},
     'virtual_sdcard.py': {
-        'do_pause': "the line of the file that runs",
-        'work_handler': "(a print: it does not hold g-code)"}}
+        'do_pause': "it ends with the line of the file that runs"}}
 
 PAUSES = ('pause', '_pause', 'sleep', 'wait', '_wait')
 
+def calls(node, names):
+    return [call for call in ast.walk(node) if isinstance(call, ast.Call)
+            and getattr(call.func, 'attr', getattr(call.func, 'id', None))
+            in names]
+
+# The functions with a loop that waits: all of them, and those of a loop
+# that does not ask
 def find_waits(source):
-    found = set()
+    found, silent = set(), set()
     def visit(node, name):
         if isinstance(node, ast.FunctionDef):
             name = node.name
-        if isinstance(node, ast.While):
-            for call in ast.walk(node):
-                if (isinstance(call, ast.Call)
-                    and isinstance(call.func, ast.Attribute)
-                    and call.func.attr in PAUSES):
-                    found.add(name)
+        if isinstance(node, (ast.While, ast.For)) and calls(node, PAUSES):
+            found.add(name)
+            if not calls(node, ASK):
+                silent.add(name)
         for child in ast.iter_child_nodes(node):
             visit(child, name)
     visit(ast.parse(source), None)
-    return found
+    return found, silent
 
-def test_every_wait_is_known():
+def read_extras():
     for name in sorted(os.listdir(EXTRAS_DIR)):
-        if not name.endswith('.py'):
-            continue
-        with open(os.path.join(EXTRAS_DIR, name), encoding="utf-8") as f:
-            found = find_waits(f.read())
+        if name.endswith('.py'):
+            with open(os.path.join(EXTRAS_DIR, name), encoding="utf-8") as f:
+                yield name, f.read()
+
+def test_every_wait_asks():
+    asking = 0
+    for name, source in read_extras():
+        found, silent = find_waits(source)
         known = set(WAITS.get(name, {}))
-        check(not found - known,
-              "%s: %s waits in a loop: what ends it when its heater is"
-              " turned off (a critical chamber, a lost nozzle), and at"
-              " SOFT_ABORT?  See WAITS here"
-              % (name, ", ".join(sorted(found - known))))
-        check(not known - found, "%s: %s does not wait any more"
-              % (name, ", ".join(sorted(known - found))))
+        check(not silent - known,
+              "%s: %s waits in a loop and does not ask whether it is to stop"
+              " (soft_cancel.check_abort()).  If it need not: WAITS here has"
+              " the reasons" % (name, ", ".join(sorted(silent - known))))
+        check(not known - silent, "%s: %s asks, or does not wait any more"
+              % (name, ", ".join(sorted(known - silent))))
+        asking += len(found - silent)
+    check(asking > 10, "only %d loops ask" % (asking,))
+
+# ... and so does each point that is probed
+def test_every_probe_asks():
+    found = []
+    for name, source in read_extras():
+        for node in ast.walk(ast.parse(source)):
+            if not isinstance(node, ast.FunctionDef):
+                continue
+            if not [call for call in calls(node, ('send_event',))
+                    if getattr(call.args[0], 'value', None)
+                    == "probe:update_results"]:
+                continue
+            found.append(name)
+            check(calls(node, ASK), "%s: %s does not ask whether it is to"
+                  " stop" % (name, node.name))
+    check(sorted(found) == ["probe.py", "probe_eddy_current.py"],
+          "what probes: %s" % (found,))
+
+# The question has one place: nothing else looks at what it is made of
+def test_one_question():
+    for name, source in read_extras():
+        if name == "soft_cancel.py":
+            continue
+        for node in ast.walk(ast.parse(source)):
+            # (also by getattr())
+            check(getattr(node, 'attr', getattr(node, 'value', None))
+                  not in ('aborting', 'cleaning', 'soft_cancel'),
+                  "%s:%d looks at [soft_cancel] itself"
+                  % (name, getattr(node, 'lineno', 0)))
+        check(not calls(ast.parse(source), ('is_stopping_print',)),
+              "%s asks [chamber_protection] itself" % (name,))
 
 def main():
     # (each error of a file that is printed is logged)

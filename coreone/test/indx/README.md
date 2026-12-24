@@ -68,6 +68,7 @@ coreone/test/indx/run_tests.sh --sim --emu --prusa ~/src/Prusa-Firmware-Buddy
 | `run_macro_calibration_test.py` | The guided calibration on a machine that nobody has calibrated: the test reads the questions, presses their buttons and pushes the head into the docks; every step with its restart, docks that are left out, a step that fails, a stop and going on, a nozzle that nobody knows, and what other macros do meanwhile |
 | `macros_test.py` | The macros as a set: every file is in `indx.cfg`, every template can be read, and what one macro calls is there |
 | `abort_wait_test.py` | A soft abort while a command of the port waits for a temperature in a loop of its own (`check_abort` of `klippy/extras/soft_cancel.py`) |
+| `wait_end_test.py` | What ends a wait when its heater is turned off, and how a print ends that a soft abort or a critical chamber stops: every wait ends, no further line of the file runs, the next print is left alone. Goes over every loop of `klippy/extras` that waits: it asks `soft_cancel.py` whether it is to stop, or the test has the reason why not |
 | `auto_retract_gcode_test.py` | What `[indx_auto_retract]` pushes forth before an extrusion and what it leaves to g-code, and its count of what ends in the waste bin |
 | `auto_retract_heat_test.py` | The heater target of `[indx_auto_retract]` when the nozzle does not reach the temperature it is heated to |
 | `aux_answer_test.py` | Unit test of how `indx_head.py` puts the answer to an aux request together |

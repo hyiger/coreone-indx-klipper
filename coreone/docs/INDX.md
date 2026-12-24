@@ -358,9 +358,11 @@ fans: fan_generic chamber_fans, fan_generic filtration_fan
 - **From 65 °C** all heaters are turned off as well, at once, and a print that runs or is paused
   is cancelled as soon as g-code is free (with `CANCEL_PRINT`, or directly on a printer that has
   no such command): a print that waits for a temperature keeps g-code to itself for as long as it
-  waits, and the heaters are not left on for that. A `TEMPERATURE_WAIT` for a `MINIMUM` that
-  nothing heats up to any more ends with an error then, so that the cancel has its turn; what
-  waits for something to cool down goes on until it has. A `PID_CALIBRATE` ends as well. A print
+  waits, and the heaters are not left on for that. Whatever the print waits for (a temperature, up
+  or down, a `SOAK_WAIT`, a long `G4`, the next point of a mesh) ends with an error then, so that
+  the cancel has its turn, and no further line of its file runs. A wait without a print goes on,
+  unless it is for a heater to reach a temperature. A `PID_CALIBRATE` ends as well. No other
+  file can be started until the cancel is done ("The last print is still being stopped"). A print
   that is started while the chamber is critical is stopped again, and a heater that is set while
   it is critical is turned off again. That is also a print that a host streams line by line, as
   OctoPrint does (`print_stats` says `standby` for it, the tool changer knows of it):
