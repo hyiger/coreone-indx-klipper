@@ -70,9 +70,9 @@ source); build them with the scripts above, or download them from the matching *
 of the original (this repository has no releases).
 
 ## Deployment
-(As the original has it. On the printer of this repository the host's `~/klipper` follows
-`main` here and is updated by hand with `git fetch` and a fast-forward, not from Mainsail's
-update manager.)
+(As the original has it. On a printer of this repository the host's `~/klipper` is updated by
+`coreone/install.sh`, which also pins the version in `moonraker.conf`, not from Mainsail's
+update manager: see [coreone/docs/INSTALL.md](coreone/docs/INSTALL.md#updating).)
 
 The Pi clones this fork at `/home/pi/klipper` and tracks it via Moonraker
 `[update_manager klipper]` (`git_repo`, `primary_branch: main`). Because it's a real fork with a

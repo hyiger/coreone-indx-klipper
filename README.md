@@ -9,8 +9,8 @@
 > **[Klipper](https://github.com/Klipper3d/klipper)** (GPLv3). See
 > [Where this comes from](#where-this-comes-from).
 >
-> ⚠️ **Work in progress, on one printer.** It prints with four tools at reduced speed; a good
-> part of the machine is not tuned or not tried yet — see [Status](#status). It is not
+> ⚠️ **Work in progress, on one printer.** It has printed with all eight tools at the speeds of
+> its slicer profile; a good part of the machine is not tuned or not tried yet — see [Status](#status). It is not
 > affiliated with or endorsed by Prusa Research or Bondtech. Custom firmware is at your own
 > risk.
 
@@ -91,6 +91,9 @@ PLA.
   (`M870`).
 - Load, unload, the filament change of a print (`M600`) and the guided cold pull of
   `coreone/macros`.
+- A runout during a print: the filament change (2026-12-15), and a second tool that goes on
+  with a joined spool (2026-12-23). Tool mapping, which takes the tools of a file from other
+  docks (2026-12-23).
 - The guided setup's parts, one by one: the self-test, the heater test, the search for the parts
   that not every printer has, and all nine steps of the calibration from the printer's own
   screen (2026-12-18).
@@ -202,7 +205,8 @@ guide in plain steps, from Prusa's firmware to the first print, with no commands
    own menu. It is packed for a Core One with INDX, whose bootloader refuses a file made for a
    Core One, and is for an xBuddy with a BOM id of 37 or above ([INDX.md](coreone/docs/INDX.md)
    has what is different on an early revision of the board). `coreone/build-release.sh` builds it
-   on the Raspberry Pi as well (it needs `python3-ecdsa` there). **Do not flash the extension
+   on the Raspberry Pi as well (it needs `python3-ecdsa` there, and the version of
+   `arm-none-eabi-gcc` that `coreone/build.sh` names). **Do not flash the extension
    board**: the setup described here needs Prusa's firmware on it.
 4. **Connect both** with the USB cable, and open `http://<name>.local` in a browser: Mainsail.
 5. **Set it up**: a printer that is not calibrated asks "Set up this printer" some seconds after
@@ -214,7 +218,8 @@ guide in plain steps, from Prusa's firmware to the first print, with no commands
    setup takes it from there. `coreone/docs/INDX.md` describes every section of the
    configuration.
 6. **Calibrate**: the setup goes on to `CALIBRATE_PRINTER`, which asks its way through homing,
-   docks, tools, filament sensors, waste bin, bed, nozzle offsets and vibrations. Stay beside the
+   docks, tools, bed height, filament sensors, waste bin, bed heater, nozzle offsets and
+   vibrations. Stay beside the
    printer, with a hand on the reset button ([coreone/config](coreone/config/README.md) has the
    steps by hand).
 
@@ -223,7 +228,8 @@ To return to Prusa's firmware, flash Prusa's `.bbf` from the stick.
 The image has [Dockside](https://github.com/hyiger/dockside) too, a page made for a touchscreen
 with the questions of the setup, the tools and the prints on it: `http://<name>.local/dockside/`
 in a browser (`/dockside/look` shows the printer and can not act on it). On a MainsailOS that
-`coreone/install.sh` has turned into this, `sudo ~/klipper/coreone/host/dockside-web.sh` adds it.
+`coreone/install.sh` turns into this, the same script installs Dockside too, for the browser and
+on a display that is connected.
 
 With a Raspberry Pi Touch Display 2 connected to the Raspberry Pi, the image shows Dockside on
 it by itself after the start, and it may act on the printer there. `sudo

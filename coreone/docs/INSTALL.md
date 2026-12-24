@@ -6,6 +6,10 @@
 > with nothing else to go by. The places that still have to be tried are listed
 > [at the end](#before-this-page-is-final). Until that list is empty, this is for people who can
 > help themselves when a step does not go as written.
+>
+> **No release has been published yet.** Steps 2 and 3 need the two files of a release, so until
+> the first one is on the [releases page](https://github.com/hyiger/coreone-indx-klipper/releases),
+> this page can not be followed from the start.
 
 Klipper replaces the firmware of the printer's main board and moves the thinking to a Raspberry Pi
 beside it. You operate the printer from a browser, on a computer, tablet or phone in your home
@@ -43,7 +47,8 @@ network. The printer's own screen and knob keep working for the questions of the
 - [ ] The **name and password of your Wi-Fi**. (A network cable from the Raspberry Pi to your
   router works as well, and then needs neither.)
 - [ ] From the [release](https://github.com/hyiger/coreone-indx-klipper/releases) that you
-  install, two files **of the same release**. Download both into one folder:
+  install, two files **of the same release** (there is no release yet: see the top of this page).
+  Download both into one folder:
   - `coreone-indx-klipper-<version>.bbf`, the firmware for the printer,
   - `coreone-indx-klipper-<version>.rpi-imager-manifest`, which tells Imager where the system for
     the Raspberry Pi is.
@@ -114,13 +119,14 @@ built.
 3. Put the stick into the printer and **flash the file from the printer's own menu**, as you would
    a firmware of Prusa's.
 
-**You should now see:** the printer restarts, and its screen shows Klipper's status screen instead
-of Prusa's. The knob still works: the questions of the setup can be answered with it.
+**You should now see:** the printer restarts, and its screen **keeps the last picture it showed**
+and does not change. That is right: the new firmware draws nothing by itself. The screen is drawn
+by the Raspberry Pi, so it comes alive in step 4, once the Raspberry Pi is connected.
 
 **Flash only this file.** The extension board, the head and the tool offset sensor keep the
 firmware that Prusa's firmware gave them; Klipper works with it.
 
-<!-- picture: the printer's screen while flashing, and Klipper's status screen -->
+<!-- picture: the printer's screen while flashing -->
 
 ## 4. Connect and open the printer in a browser
 
@@ -133,7 +139,9 @@ firmware that Prusa's firmware gave them; Klipper works with it.
    chose in Imager instead of `printer`).
 
 **You should now see:** Mainsail, the page of the printer, with its temperatures and a console.
-Some seconds later the printer asks **"Set up this printer"** (step 5).
+The printer's own screen now shows Klipper's status screen, and its knob works: the questions of
+the setup can be answered with it. Some seconds later the printer asks **"Set up this printer"**
+(step 5).
 
 | Address | What it is |
 |---|---|
@@ -151,9 +159,9 @@ printer's own screen.
   browser instead.
 - *The router does not list it after five minutes:* the Wi-Fi name or password given to Imager
   may be wrong. Write the card again, or use a network cable.
-- *Mainsail opens and says that Klipper can not connect to the printer:* check the USB cable, and
-  that the printer's screen shows Klipper's screen (step 3). Then press **FIRMWARE RESTART** in
-  Mainsail.
+- *Mainsail opens and says that Klipper can not connect to the printer:* check that the printer is
+  switched on and the USB cable is in at both ends. If it still does not connect, the flash of
+  step 3 may not have worked: do step 3 again. Then press **FIRMWARE RESTART** in Mainsail.
 
 <!-- picture: Mainsail and Dockside side by side -->
 
@@ -178,8 +186,8 @@ picture is upside down, [Over SSH](INSTALL_SSH.md#the-display) says how to turn 
 [Filament DB](https://github.com/hyiger/filament-db) keeps your filaments and spools. The image
 has it ready on the Raspberry Pi, switched off: a printer without it works as before. It connects
 to your own database (MongoDB Atlas) and answers on the Raspberry Pi only, not in the home
-network. Moonraker gives your filaments and spools to the pages of the printer; Dockside
-offers them in a later version.
+network. Moonraker gives your filaments and spools to the pages of the printer, and Dockside
+has a **Filament DB** page for them.
 
 To switch it on you need the **connection string** of your database, which starts with
 `mongodb+srv://`. In Atlas, allow the address of your home network under **Network Access**,
@@ -256,13 +264,15 @@ answer, that the temperature sensors read something sensible, that the load cell
 the filament sensors answer, and that every fan gets up to speed. Each fan runs at full speed for
 a few seconds, so expect some noise.
 
-**You should now see:** **"Self-test: no problems found"**, or which checks failed.
+**You should now see:** **"Self-test: no problems found"**, or which checks failed. Press
+**Continue** to go on with the setup. (When a check failed there is no **Continue**: see below.)
 
-From the result, **Test the heaters** tests the bed and the nozzle. Take everything off the bed
-first. The bed heats at full power for one minute; a bed that is warm already is left to cool
-first, which can take a quarter of an hour. The nozzle of the tool in the head goes up to 280 °C
-for a moment, and filament in it oozes out. On the first printer the nozzle took 13 seconds to get
-there.
+From the result, **Test the heaters** tests the bed, and the nozzle if a tool is in the head.
+Take everything off the bed first. The bed heats at full power for one minute; a bed that is warm
+already is left to cool first, which can take a quarter of an hour. With the head empty, as after
+step 1, the printer says that the nozzle test is skipped, and offers **Bed only**. To test a nozzle
+as well, pick up a tool first; then **Bed and nozzle** takes that nozzle up to 280 °C for a moment,
+and filament in it oozes out. On the first printer the nozzle took 13 seconds to get there.
 
 A check that fails says what it found, and the console has the details. Do not go on to print
 with a heater or a fan that failed: ask in the
@@ -271,7 +281,8 @@ with a heater or a fan that failed: ask in the
 ### The parts that not every printer has
 
 The printer looks for the **tool offset sensor** and for the **fan of the advanced filtration**,
-and shows a button for each one it found. Press it to switch the part on.
+and shows a button for each one it found: **Enable sensor** and **Enable filter**. Press it to
+switch the part on.
 
 The tool offset sensor needs one file out of Prusa's firmware. If the printer asks for it:
 
@@ -282,7 +293,8 @@ The tool offset sensor needs one file out of Prusa's firmware. If the printer as
 The printer only accepts the file of the version that it really ran. If it says the file is
 another version, download the right one from Prusa and upload that.
 
-Then press **Restart**.
+Then press **Restart**. (If you switched no part on, the button is **Continue** instead, and the
+calibration starts without a restart.)
 
 **You should now see:** Klipper restarts, and some seconds later the setup comes back by itself
 and says which parts are on.
@@ -328,8 +340,9 @@ printer.
 
 ## 7. The first print
 
-1. Load filament into a tool: `LOAD_FILAMENT` in Mainsail's console, or the tool's page in
-   Dockside.
+1. Load filament into a tool: the tool's page in Dockside, or in Mainsail's console
+   `LOAD_FILAMENT TOOL=0` (with the number of the tool; without `TOOL=` it loads the tool in the
+   head, and the head is empty now).
 2. Slice something small with one tool and send it.
 3. **Watch the whole first print.** Watch the first tool change of your first print with two
    tools as well.
@@ -348,9 +361,11 @@ Raspberry Pi, and the firmware on the printer. Do it when nothing is printing.
 
        ~/klipper/coreone/install.sh --version <version>
 
-   It updates Klipper and Dockside together, and asks for nothing on a Raspberry Pi that was made
-   from the card of a release. It ends with a check: until you have done step 3, the check says
-   that the printer's firmware is another version. That is expected.
+   It updates Klipper and Dockside together. When the part of Dockside that runs the display has
+   changed, it asks for the password of your account on the Raspberry Pi (the one you chose in
+   Imager): type it and press Enter. Nothing is shown while you type. It ends with a check: until
+   you have done step 3, the check says that the printer's firmware is another version, or that
+   it "does not fit this Klipper". That is expected.
 
    If it ends with "Done" and **no check after it**, the installer on your Raspberry Pi was an
    older one, which updates Klipper only. Type the same command once more: the new installer is
@@ -380,7 +395,7 @@ sensor again, and the printer is as it was. The appendix stays broken.
 | What you see | What to do |
 |---|---|
 | The browser does not find `http://printer.local` | See the end of step 4 |
-| Mainsail opens and says that Klipper can not connect to the printer | The USB cable, and whether the printer's screen shows Klipper's screen (step 3). Then **FIRMWARE RESTART** |
+| Mainsail opens and says that Klipper can not connect to the printer | The printer switched on, and the USB cable in at both ends. If that is right, do step 3 again. Then **FIRMWARE RESTART** |
 | Mainsail shows an error in red after a start | Read it: it names the line of the configuration that Klipper does not accept |
 | In the setup, Mainsail or Dockside suddenly says the printer is not ready | Klipper is restarting to save a measurement. Wait some seconds: the setup comes back by itself |
 | A step of the calibration says "That did not work" | Read what it says, put right what it names, and press **Try again**. **Stop** is always safe |

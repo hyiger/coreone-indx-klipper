@@ -98,7 +98,8 @@ and keeps a `printer.cfg` that is there under another name):
     curl -fLO https://raw.githubusercontent.com/hyiger/coreone-indx-klipper/main/coreone/install.sh
     bash install.sh
 
-It installs the Klipper of the newest release, Dockside for a browser and, when a display is
+It installs the Klipper of the newest release (while there is none, the newest version of
+`main`), Dockside for a browser and, when a display is
 connected, on the display. It asks for the password of the account where it has to change
 something outside your home directory. Then go on with step 3 of the guide (the firmware file of
 the **same release**). [coreone/config/README.md](../config/README.md#setting-it-up) describes

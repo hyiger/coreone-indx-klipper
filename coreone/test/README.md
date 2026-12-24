@@ -10,6 +10,10 @@ so treat them as **scratch tools, not the source of truth**.
 > position_endstop, chopper timing, the ADC fix — `xbuddy.cfg` is right. Do **not**
 > copy values out of these test files into the real config. The normal bring-up
 > runbook (`../../docs/klipper_f427_bringup.md`) uses `printer.cfg`, not these.
+>
+> In this repository `xbuddy.cfg`, `printer.cfg` and the `klipper_*.md` docs named here are not
+> there: they belong to the original port. The machine of a Core One with INDX is in
+> [`../config/`](../config/README.md).
 
 ## Files
 
@@ -24,6 +28,15 @@ so treat them as **scratch tools, not the source of truth**.
 | `sensorless.cfg` | **SUPERSEDED** — broken early snapshot; redirects to `homing.cfg`. | do not use |
 | `puppybus.cfg` | RS-485 extension first-contact probe. | abandoned approach (`../../docs/klipper_puppybus.md`) |
 | `indx/` | Tests of the INDX tool head support against a simulated head — no printer needed. | see `indx/README.md` |
+| `shaper_golden/` | Checks of the input shaping on the micro-controller against known results. | see `shaper_golden/README.md` |
+| `check_install_test.sh` | `../host/check-install.sh` (`install.sh --check`): what it says, and its exit code, for a printer that is right and for each thing that can be wrong. | stand-ins for Moonraker, the web server and `/sys` |
+| `install_version_test.sh` | Which release `../install.sh` takes when none is named. | release lists from a file |
+| `install_update_test.sh` | An update with `../install.sh`: an older installer hands over to the new one, which updates Dockside. | stand-ins for Moonraker, sudo and systemctl |
+| `install_dockside_test.sh` | Dockside in an update: `../host/dockside-web.sh` and the installer's Dockside step. | a Dockside repository of its own |
+| `filament_db_test.sh` | `../host/filament-db.sh`: connect, on, off, forget and state. | no root, no Podman, no network |
+| `filament_db_bridge_test.py` | `../host/filament_db_bridge.py`: the inventory it makes, and the bridge as a Moonraker agent. | Python only |
+| `swd_flash_test.sh` | What `../swd-flash.sh` refuses before it touches a probe. | a stand-in for openocd; Linux |
+| `ci_suites_test.py` | Every suite of `indx/run_tests.sh` runs in exactly one CI job. | |
 | `dump_tmc.py` | Helper to dump TMC2130 registers. | |
 
 ## Known staleness (why xbuddy.cfg wins)

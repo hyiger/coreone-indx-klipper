@@ -6,6 +6,14 @@
 > USB cable. This repository runs a Core One **with INDX** differently (only the xBuddy is
 > flashed, the extension board keeps Prusa's firmware): see the [README](../README.md) and
 > [docs/INDX.md](docs/INDX.md). The "Status" below is the original's, on its printer.
+>
+> Some files and docs it names are not in this repository: `boards/xbuddy.cfg`, `printer.cfg`
+> and `h5/extension.cfg` (the configuration of one printer, kept out of the repository), and
+> the `klipper_*.md` and `codegraph.md` docs of `../docs/`. The configuration an owner copies
+> here is [config/printer.cfg](config/printer.cfg). The folders this repository adds are
+> [config/](config/README.md) (the machine and the owner's `printer.cfg`),
+> [macros/](macros/README.md), `host/` (the scripts and Moonraker parts on the Raspberry Pi),
+> [slicer/](slicer/README.md) and [telemetry/](telemetry/README.md).
 
 This overlay runs **Klipper** on the Prusa Core One+ instead of stock Buddy firmware.
 The Core One+ is a **two-MCU machine**, and this port targets both:
