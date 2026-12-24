@@ -176,17 +176,6 @@ class IndxChamberVent:
         finally:
             changer._reset_gcode_position()
 
-    # Whether somebody may have a hand at a tool: None, or what waits.
-    # (The lever is moved with a tool, by whatever command.  In a print
-    # nobody has a hand there, whatever prompt was left from before it -
-    # but for the filament change of the print itself, #326, #375.  A pause
-    # with no print is none.)
-    def _get_hands_on(self):
-        changer = self.changer
-        if changer.print_or_pause(bare_pause=False):
-            return changer.get_change_waits()
-        return changer.get_hands_on()
-
     # What a print wants (Chamber::manage_ventilation_state)
     def _wanted_state(self, types):
         filaments = self.printer.lookup_object('filaments', None)
@@ -221,7 +210,7 @@ class IndxChamberVent:
             return
         # (no error: this is one of the last steps of a print, and the
         # others are to run)
-        waits = self._get_hands_on()
+        waits = self.changer.get_hands_on()
         if waits is not None:
             gcmd.respond_info("The vent of the chamber stays open: %s. M870 C"
                               " closes it." % (waits,))
@@ -236,7 +225,7 @@ class IndxChamberVent:
             raise gcmd.error("M870: O or C, not both")
         if 'O' not in params and 'C' not in params:
             return
-        waits = self._get_hands_on()
+        waits = self.changer.get_hands_on()
         if waits is not None:
             raise gcmd.error("M870: %s." % (waits,))
         self.move_vent('open' if 'O' in params else 'closed')
@@ -259,7 +248,7 @@ class IndxChamberVent:
             types = list(dict.fromkeys(
                 [t.strip().upper() for t in types.split(',') if t.strip()]))
             wanted, temp = self._wanted_state(types)
-            waits = self._get_hands_on()
+            waits = self.changer.get_hands_on()
             if (waits is not None and control == 'automatic'
                 and wanted not in (None, state)):
                 raise gcmd.error("CHAMBER_VENT: %s." % (waits,))

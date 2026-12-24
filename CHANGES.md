@@ -3631,6 +3631,20 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   (`test_start_is_a_print_at_once`, `test_clear_pause`, `test_resume_after_a_host_print`),
   `tool_commands_test.py` (`test_vent_and_hands`). — 2026-12-24
 
+- **INDX: one answer to "may somebody have a hand at a tool?" (host-side, NO reflash; ⚠ SIMULATED
+  ONLY).** The check of the commands, `RESUME`, the vent, the spool join and the start of a print each
+  had their own exceptions for a print, a pause or a host, and a command came through where two of
+  them did not agree. Now `get_hands_on()` of the tool changer says what waits, the filament change of
+  a print (`M600`) included, and all of them go by that alone. Fixed: `RESUME_BASE` typed in a console
+  in an unfinished filament change went on with the print, and so did a command under any name that a
+  macro gave it (#395); `HOST_PRINT STATE=start` made the printer forget a load or a cold pull that
+  waited, for everybody (#396): it is refused now, and the host is told to cancel; in the filament
+  change of a file, a command from the serial port was taken for a late line of the print (#401); and
+  a `CLEAR_PAUSE` in a macro made commands possible in the middle of a filament change (#402).
+  `HOST_PRINT STATE=resume` is refused while the filament change is not done. New: `hands_on_test.py`,
+  which also fails when another module answers the question for itself, and `command_gate_test.py`
+  looks at renamed commands. — 2026-12-24
+
 - **INDX: one check of which command may run now (host-side, NO reflash; ⚠ SIMULATED ONLY).** Each macro
   and module looked for itself whether a print runs or somebody has a hand at a tool, and each new one
   had to know of all the others: most faults that the reviews of this month found were a command, a

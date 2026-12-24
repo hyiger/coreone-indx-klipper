@@ -539,18 +539,14 @@ class Tests(screen.Tests):
               "a print started in the calibration: %s"
               % (self.print_state(),))
         self.asks("5 of 9: Filament sensors")
-        # A print that a host streams all the same: the question stays,
-        # and no answer to it does anything to the print
-        api.gcode_ok("HOST_PRINT STATE=start")
-        for button in ("Skip", "All empty"):
-            err = self.press(button)
-            check(err is not None and "print is running" in err
-                  and self.step() == "sensors",
-                  "'%s' in a print: %s at '%s'"
-                  % (button, err, self.step()))
-            self.asks("5 of 9: Filament sensors", "Skip", "Stop")
-        api.gcode_ok("HOST_PRINT STATE=end")
-        self.asks("5 of 9: Filament sensors")
+        # ... nor one that a host streams, which is told so (#396)
+        pos = api.output_pos()
+        self.gcode_error("HOST_PRINT STATE=start",
+                         "the calibration waits for an answer")
+        check("action:cancel" in api.output_since(pos)
+              and not self.changer()['host_print'],
+              "a host's print began in the calibration")
+        self.asks("5 of 9: Filament sensors", "Skip", "Stop")
         # A load that waits, and a button of the calibration
         api.gcode_ok("LOAD_FILAMENT TOOL=1 FILAMENT=PLA", 300.)
         self.gcode_error("_CAL_SENSORS_RUN FILAMENT=0", "waits for an answer")

@@ -75,6 +75,7 @@ class FakeChanger(indx_toolchanger.IndxToolchanger):
     # bare: a pause of klippy with no print (#262)
     def __init__(self, printer):
         self.printer, self.reactor = printer, printer.reactor
+        self.calibrating = None
         self._init_stream()
         self.host = self.typed = self.bare = False
     def _look(self, fresh=True):
@@ -586,6 +587,7 @@ def real_changer(m):
     c = indx_toolchanger.IndxToolchanger.__new__(
         indx_toolchanger.IndxToolchanger)
     c.printer, c.reactor = p, p.reactor
+    c.calibrating = None
     c._init_stream()
     c.busy, c.verified, c.tool, c.unknown_nozzle = False, True, None, False
     c.lost_count = 0

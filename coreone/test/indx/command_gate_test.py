@@ -185,15 +185,16 @@ class Changer:
     def pause_hint(self, fresh=True):
         bare = self.bench.job[2] == "none" and self.bench.pause.is_paused
         return ": CLEAR_PAUSE ends it" if bare else ""
-    # (as it is there, of the job and the M600 here)
-    def _get_change(self):
-        return self.bench.status["gcode_macro M600"]
-    get_change_waits = indx_toolchanger.IndxToolchanger.get_change_waits
-    def get_questions(self, rows=False):
+    # (what waits is as it is there, of the job and the macros here)
+    def _real(self):
         real = self.bench.status['indx_toolchanger'].real
         real.calibrating = self.bench.status['indx_toolchanger'][
             'calibrating']
-        return real.get_questions(rows)
+        return real
+    def get_change_waits(self):
+        return self._real().get_change_waits()
+    def get_questions(self):
+        return self._real().get_questions()
 
 class Bench:
     def __init__(self):
@@ -218,7 +219,7 @@ class Bench:
         self.ran = []
         self.gcode = gcode.GCodeDispatch(self)
         rules = indx_gate.build_rules(8)
-        for command in rules:
+        for command in list(rules) + list(self.renamed):
             if command not in self.gcode.ready_gcode_handlers:
                 self.gcode.register_command(command, self._take)
         indx_gate.load_config(self)
@@ -274,6 +275,12 @@ class Bench:
             return type("Macro", (), {
                 'get_status': lambda self, eventtime: status})()
         return default
+    # (macros that took the name of a command: its other name, the macro)
+    renamed = {}
+    def lookup_objects(self, module):
+        return [(module + " " + alias, type("Macro", (), {
+            'alias': alias, 'rename_existing': other})())
+                for other, alias in self.renamed.items()]
     # Sends a line as a console does.  Returns why it was refused
     def send(self, line):
         self.ran, self.macros.ran = [], []
@@ -338,6 +345,7 @@ ALL = "*"
 # Of the commands that are checked at all: which are let in, and a word of
 # what the others are told
 RUNS, PAUSED = "print is running", "print is paused: resume or cancel it"
+CHANGING = (PAUSED, RUNS, "filament change is not done")
 STATES = (
     ("idle", None, ALL, None),
     ("a file prints", job("file", "printing"), PAUSES, " print"),
@@ -351,20 +359,42 @@ STATES = (
      PAUSED),
     ("a pause without a print",
      job(None, "none", paused=True), HEAD + PAUSES, "CLEAR_PAUSE"),
-    # ... whatever question was left from before the print
-    ("a host prints and a load was left",
-     both(LOAD, job("host", "printing")), HEAD + PAUSES, RUNS),
-    # ... but for the filament change of the print
+    # ... but while something waits for a hand, whoever sends the command
+    # and whatever else goes on: nobody has said that the hand is gone (a
+    # print that is announced does not begin then, #396)
+    ("a host prints and a load waits",
+     both(LOAD, job("host", "printing")), PAUSES,
+     (RUNS, "_LOAD_FILAMENT_ABORT ends it")),
+    ("a line of a host that prints, and a load waits",
+     both(LOAD, job("host", "printing"), streamed), PAUSES,
+     (RUNS, "_LOAD_FILAMENT_ABORT ends it")),
     ("the filament change of a print",
-     both(CHANGE_600, job("file", "paused", paused=True)), PAUSES, " print"),
+     both(CHANGE_600, job("file", "paused", paused=True)), PAUSES, CHANGING),
+    # (a file has no lines that a host sent too late, #401)
+    ("a line of a host in the filament change of a file",
+     both(CHANGE_600, job("file", "paused", paused=True), streamed), PAUSES,
+     CHANGING),
+    # (a macro may have cleared the pause, #402)
+    ("the filament change of a print whose pause was cleared",
+     both(CHANGE_600, job("file", "paused")), PAUSES, CHANGING),
+    ("a line of a host whose pause was cleared in its filament change",
+     both(CHANGE_600, job("host", "printing"), streamed), PAUSES, CHANGING),
+    ("a filament change that stopped with an error",
+     both(CHANGE_600, waits("M600", step="unloading"),
+          job("file", "paused", paused=True)), PAUSES, CHANGING),
     ("a line of a host in the filament change of its print",
      both(CHANGE_600, job("host", "paused", paused=True), streamed),
      HEAD + PAUSES, PAUSED),
     ("a console in the filament change of the print of a host",
-     both(CHANGE_600, job("host", "paused", paused=True)), PAUSES, " print"),
+     both(CHANGE_600, job("host", "paused", paused=True)), PAUSES, CHANGING),
     ("a filament change of an earlier pause",
      both(CHANGE_600, waits("M600", pause=0),
-          job("file", "paused", paused=True)), HEAD + PAUSES, PAUSED),
+          job("file", "paused", paused=True)), PAUSES, CHANGING),
+    # (its host ended the print: the prompt still waits)
+    ("the filament change of a print that is over",
+     both(CHANGE_600, job(None, "none", paused=True)), "", "CLEAR_PAUSE"),
+    ("the filament change of a print that is over, and so is its pause",
+     both(CHANGE_600, job(None, "none")), ALL, None),
     ("a filament change that takes its last steps",
      both(CHANGE_600, waits("M600", step="resuming"),
           job("file", "paused", paused=True)), HEAD + PAUSES, PAUSED),
@@ -417,7 +447,11 @@ KEEPS_ITS_PAUSE = (
     "a line of a host in the filament change of its print",
     "a console in the filament change of the print of a host",
     "a filament change of an earlier pause",
-    "a filament change that takes its last steps")
+    "a filament change that takes its last steps",
+    "a line of a host in the filament change of a file",
+    "the filament change of a print whose pause was cleared",
+    "a line of a host whose pause was cleared in its filament change",
+    "a filament change that stopped with an error")
 
 def test_every_command_in_every_state():
     rules = indx_gate.build_rules(8)
@@ -449,7 +483,8 @@ def test_every_command_in_every_state():
             if command == "CLEAR_PAUSE":
                 check("CANCEL_PRINT ends " in error, "%s: %s" % (what, error))
                 continue
-            check(told in error and error.startswith(
+            words = told if isinstance(told, tuple) else (told,)
+            check(any(w in error for w in words) and error.startswith(
                 "Nothing was done: " if command[0] == "_"
                 else command + ": "), "%s, %s: said '%s'"
                 % (what, command, error))
@@ -524,6 +559,38 @@ def test_exceptions():
         check((error is None) == taken and bool(bench.ran) == taken,
               "%s, %s: %s" % (what, line, error))
     print("ok: the exceptions, each for its own tool")
+
+# A command that a macro has taken the name of has another one, and is
+# looked at under that as well: with its rule, and what is let in (#395)
+def test_renamed_commands():
+    class Renamed(Bench):
+        renamed = {"G28.7": "G28", "PROBE_BASE": "PROBE", "M870.1": "M870",
+                   "_BASE_LOAD": "LOAD_FILAMENT", "M104.1": "M104"}
+    checked = 0
+    for what, change, let_in, told in STATES:
+        for other, command in Renamed.renamed.items():
+            if other == "M870.1":
+                line = other + " C"
+            else:
+                line = other
+            errors = []
+            for sent in (LINES.get(command, command), line):
+                bench = Renamed()
+                if change is not None:
+                    change(bench)
+                bench.macros.macros = {}
+                errors.append(bench.send(sent))
+                check((errors[-1] is None) == bool(bench.ran),
+                      "%s, %s: ran %s" % (what, sent, bench.ran))
+            check((errors[0] is None) == (errors[1] is None),
+                  "%s: %s said '%s', %s '%s'"
+                  % (what, command, errors[0], other, errors[1]))
+            checked += 1
+    bench = Renamed()
+    LOAD(bench)
+    check(bench.send("M870.1") is None and bench.ran == ["M870.1"],
+          "M870 by another name does not report while a load waits")
+    print("ok: a renamed command keeps its rule, %d checks" % (checked,))
 
 ######################################################################
 # 3. The buttons of the questions that the macros ask
@@ -777,6 +844,7 @@ def main():
     test_every_command_has_a_rule()
     test_every_command_in_every_state()
     test_exceptions()
+    test_renamed_commands()
     test_buttons_of_each_question()
     test_what_is_always_let_in()
     test_steps_are_not_checked()

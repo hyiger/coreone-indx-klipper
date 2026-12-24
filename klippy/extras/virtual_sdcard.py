@@ -237,7 +237,7 @@ class VirtualSD:
                 " CANCEL_PRINT or CLEAR_PAUSE ends the pause.")
         # Somebody may have a hand at the tools (#297)
         changer = self.printer.lookup_object('indx_toolchanger', None)
-        waits = changer.get_hands_on() if changer is not None else None
+        waits = changer.get_unfinished() if changer is not None else None
         if waits is not None:
             raise gcmd.error("Cannot start an SD print: %s." % (waits,))
     def _check_change_done(self, gcmd):

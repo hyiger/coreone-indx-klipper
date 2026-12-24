@@ -857,21 +857,35 @@ class IndxToolchanger:
         self._look()
         return None if self.from_host is None else self.from_host.number
     # Whether somebody may have a hand at a tool or at the head: None, or
-    # what waits for them, and how to end it.  No print is to start then
-    # by itself or by mistake: the virtual SD card and PRINT_AFTER ask
-    # here (#297).  (A macro that the configuration does not have waits
-    # for nothing.)
+    # what waits for them, and how to end it.  All that moves the head or a
+    # tool, or lets something else move it, asks here and nowhere else, and
+    # goes by what waits alone: not by who asks (a host, a console, a macro),
+    # by whether a print is announced or by whether klippy holds its pause
+    # (#395, #396, #401, #402).  No print starts while something waits, of a
+    # file (#297) or of a host, so what waits in a print is its own.
     def get_hands_on(self):
-        for name, waits in self.get_questions(rows=True):
+        for name, waits in self.get_questions():
+            return waits
+        return None
+    # The same before a print starts, for which what is left of a row of
+    # loads after one that failed counts too.  (It waits for nobody's hand,
+    # but it would go on after the print.)
+    def get_unfinished(self, fresh=True):
+        for name, waits in self.get_questions(rows=True, fresh=fresh):
             return waits
         return None
     # The same for each that waits, the innermost first: (its macro, or
     # "dock" for a dock that is calibrated by hand; what waits, and how to
-    # end it).  rows: also what is left of a row of loads after one that
-    # failed, which waits for nobody's hand.
-    def get_questions(self, rows=False):
+    # end it).  (A macro that the configuration does not have waits for
+    # nothing.)  fresh: as for _look.
+    def get_questions(self, rows=False, fresh=True):
         eventtime = self.reactor.monotonic()
         questions = []
+        waits = self.get_change_waits(fresh)
+        if waits is None:
+            waits = self._get_left_change()
+        if waits is not None:
+            questions.append(("M600", waits))
         for name, variables, waits in HANDS_ON_MACROS:
             macro = self.printer.lookup_object("gcode_macro " + name, None)
             if macro is None:
@@ -892,10 +906,11 @@ class IndxToolchanger:
     # Whether the pause of klippy with this number (pause_count) still
     # waits for the filament change of its print (M600), wherever the
     # nozzle is: None, or why and how it goes on, for the refusal of
-    # RESUME (#328).  What is left of a change in another pause counts
-    # for nothing.  (get_hands_on() is not asked: a question from before
-    # a host's print may still be open in that print's pause.)
+    # RESUME (#328).
     def get_pause_waits(self, pause_count):
+        waits = self.get_change_waits()
+        if waits is not None:
+            return waits
         change = self._get_change()
         if not change.get('step') or change.get('pause') != pause_count:
             return None
@@ -904,8 +919,6 @@ class IndxToolchanger:
             # (a host ended its print, or began the next one, #274)
             return ("the print of the filament change is over. CLEAR_PAUSE"
                     " ends the pause")
-        if change['step'] != "resuming":
-            return self.get_change_waits()
         # The last moves of a change, once its prompt was answered, need
         # nobody: only the way out of the bin is left, if they stopped
         cleaner = self._nozzle_cleaner()
@@ -924,14 +937,29 @@ class IndxToolchanger:
     # somebody yet, and a hand may be at its tool: None, or what waits.
     # (Whether klippy still holds its pause or not: a macro may have
     # cleared that, #373.)
-    def get_change_waits(self):
+    def get_change_waits(self, fresh=True):
         change = self._get_change()
-        number, source, state = self.current_job()
+        number, source, state = self.current_job(fresh)
         if (change.get('step') in (None, "", "resuming") or state == "none"
             or change.get('job') != number):
             return None
         return ("the filament change is not done. Answer its prompt, or"
                 " M600 goes on with it")
+    # The filament change of a print that is over, as its host said, while
+    # klippy still holds the pause of that change: nobody has answered it,
+    # and the nozzle is where it was.  None, or what waits.
+    def _get_left_change(self):
+        change = self._get_change()
+        eventtime = self.reactor.monotonic()
+        if (change.get('step') in (None, "", "resuming")
+            or not self._klippy_paused(eventtime)):
+            return None
+        pause_resume = self.printer.lookup_object('pause_resume')
+        status = pause_resume.get_status(eventtime)
+        if change.get('pause') != status['pause_count']:
+            return None
+        return ("the filament change of a print that is over was not"
+                " answered. CLEAR_PAUSE or CANCEL_PRINT ends it")
     # A host that streams a print may say when it starts, is paused,
     # resumed and ends (its own scripts, as OctoPrint's GCODE scripts):
     # then the print is known from its first line on, also through a
@@ -953,6 +981,18 @@ class IndxToolchanger:
                              % (pause_temp,))
         gcode_io = self.printer.lookup_object('gcode_io', None)
         moves_run = getattr(gcode_io, 'moves_run', 0)
+        # Not while somebody may have a hand at a tool, as for a print of
+        # a file.  The host is told to stop as well: what it would send
+        # next are moves, which nothing else looks at.
+        if state == 'start':
+            waits, told = self.get_unfinished(), "cancel"
+        elif state == 'resume':
+            waits, told = self.get_hands_on(), "paused"
+        else:
+            waits = None
+        if waits is not None:
+            self.gcode.respond_info("action:%s" % (told,))
+            raise gcmd.error("HOST_PRINT STATE=%s: %s." % (state, waits))
         if state == 'start':
             self._start_host_print(True)
             self.from_host.mark_moves = moves_run
@@ -1936,7 +1976,7 @@ class IndxToolchanger:
                 'calibrating': self.calibrating,
                 # What waits for somebody who may have a hand at the
                 # tools, and how to end it (a text), or None
-                'hands_on': self.get_hands_on(),
+                'hands_on': self.get_unfinished(fresh=False),
                 'stats': dict(self.counts),
                 'last_change': dict(self.last_change),
                 'lock_pending': bool(self.finish_lock),

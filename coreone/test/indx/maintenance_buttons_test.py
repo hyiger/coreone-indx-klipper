@@ -67,10 +67,15 @@ class Changer(runner.Status):
                 return 0.
         self.__dict__['real'] = real = object.__new__(IndxToolchanger)
         real.printer, real.reactor = Objects(), Reactor()
+        real.current_job = lambda fresh=True: (
+            self.get('job'), self.get('job_source'),
+            self.get('job_state', "none"))
+        real._klippy_paused = lambda eventtime: (
+            printer.status['pause_resume']['is_paused'])
     @property
     def hands_on(self):
         self.real.calibrating = self['calibrating']
-        return self.real.get_hands_on()
+        return self.real.get_unfinished()
 
 # tool: the one in the head.  vent: whether the printer has one, which
 # opened by itself and is open
