@@ -164,6 +164,7 @@ echo "=== lost micro-controller unit test"
 echo "=== chamber protection unit test"
 "$PYTHON" "$TEST_DIR/chamber_protection_test.py"
 "$PYTHON" "$TEST_DIR/bed_wait_test.py"
+"$PYTHON" "$TEST_DIR/wait_end_test.py"
 
 echo "=== soft abort of a wait unit test"
 "$PYTHON" "$TEST_DIR/abort_wait_test.py"

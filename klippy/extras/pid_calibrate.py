@@ -76,6 +76,11 @@ class ControlAutoTune:
         self.heater.set_pwm(read_time, value)
     def temperature_update(self, read_time, temp, target_temp):
         self.temp_samples.append((read_time, temp))
+        if not target_temp:
+            # Turned off by something that does not wait for g-code: it
+            # stays off, and the calibration ends
+            self.set_pwm(read_time, 0.)
+            return
         # Check if the temperature has crossed the target and
         # enable/disable the heater if so.
         if self.heating and temp >= target_temp:

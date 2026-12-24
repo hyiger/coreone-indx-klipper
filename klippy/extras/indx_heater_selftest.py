@@ -28,6 +28,8 @@ FAN_CHECK_TIME = 3.
 TEMP_WINDOW = 1.
 TEMP_HYSTERESIS = 3.
 TEMP_RESIDENCY_TIME = 5.
+# A heater whose temperature is not read for this long is not waited for
+READING_TIMEOUT = 30.
 
 
 ######################################################################
@@ -81,6 +83,7 @@ class HeaterTest:
         self.begin_temp = None
         self.stage_start = self.heat_start = 0.
         self.last_temp = None
+        self.reading_time = 0.
         self.started = self.torn_down = False
     def running(self):
         return self.stage != "done"
@@ -113,13 +116,20 @@ class HeaterTest:
             # It is the test that heats from here on: a heater that was
             # left on would never cool down to where the test starts
             self.started = True
+            self.reading_time = now
             self.io.set_target(0.)
         self.last_temp = temp = self.io.get_temp()
-        if self.stage in ("preheat", "heat") and not self.check(now):
+        if self.stage in ("preheat", "heat"):
+            if not self.check(now):
+                return
+        elif not self.check_present():
             return
         if temp is None:
             # (wait for a reading)
+            if now - self.reading_time >= READING_TIMEOUT:
+                self.finish(FAILED, "its temperature can not be read")
             return
+        self.reading_time = now
         if self.stage == "setup":
             self.begin_temp = temp
             if temp >= self.params['start_temp']:
@@ -161,6 +171,9 @@ class HeaterTest:
         if problem is not None:
             self.finish(FAILED, problem)
         return problem is None
+    # Whether what is to be tested is still there
+    def check_present(self):
+        return True
     def start_cooldown(self):
         pass
     def end_cooldown(self):
@@ -208,8 +221,7 @@ class NozzleTest(HeaterTest):
             else:
                 self.finish(FAILED, trip)
             return False
-        if not self.io.tool_held():
-            self.finish(SKIPPED, "the nozzle left the head")
+        if not self.check_present():
             return False
         # The coil takes its full current on the way up.  Too little can
         # only be told at the end - the head regulates the power down as
@@ -219,6 +231,11 @@ class NozzleTest(HeaterTest):
             self.finish(FAILED, "the coil of the heater took %.2fA (the"
                         " limit is %.2fA)" % (self.peak_current,
                                               self.params['current_max']))
+            return False
+        return True
+    def check_present(self):
+        if not self.io.tool_held():
+            self.finish(SKIPPED, "the nozzle left the head")
             return False
         return True
     def _is_temp_reached(self, now, temp):

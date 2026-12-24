@@ -1170,6 +1170,19 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   by that. And the script of a `[homing_override]` moved by such names before it had homed anything: `G28`
   ended with "Move out of range", or moved the bed by more than it was to (`homing.py`, `gcode_move.py`,
   `homing_override.py`). An axis that is not homed keeps its name. Found by a test of the calibration. — 2026-12-17
+- **A host's line is read whole, and a wait for a heater that was turned off ends (host-side, NO reflash).**
+  Klipper decoded each block that it read from a host by itself: a block that ended within a character
+  of a comment (a degree sign) was thrown away with all of its commands, and so was the next one. Whole
+  lines are decoded now (`gcode.py`). A line that is not UTF-8 is an error of its own, with the `ok` that
+  the host waits for, and the lines around it run (#377). `TEMPERATURE_WAIT` with a `MINIMUM` went on for
+  ever when `[chamber_protection]` turned its heater off, and the cancel of the print waited behind it.
+  It ends with an error now, with and without `[soft_cancel]`, and the print is cancelled once (#384). The
+  same wait ends when the nozzle is lost, and the print is paused, as with `M109`. Waits to cool down go
+  on. So do waits for a sensor that nothing regulates, except one for a `MINIMUM` in a print that is being
+  stopped. Two more of the kind: `PID_CALIBRATE` turned a heater on again that the chamber protection had
+  turned off, and the heater self-test waited for ever for a reading or a nozzle that was gone while a
+  heater cooled down. New `gcode_input_test.py` and `wait_end_test.py`, which lists every loop of
+  `klippy/extras` that waits, with what ends it. — 2026-12-24
 - **INDX: a nozzle lost while it is heated no longer blocks g-code (host-side, NO reflash).** A lost
   nozzle turns the heater off at once and does the rest when the running g-code lets it. A running
   `M109` never did: with a target of zero the heater of the head counted as busy until the nozzle

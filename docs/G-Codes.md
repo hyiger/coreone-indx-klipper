@@ -819,6 +819,8 @@ the config file.
 `TEMPERATURE_WAIT SENSOR=<config_name> [MINIMUM=<target>]
 [MAXIMUM=<target>]`: Wait until the given temperature sensor is at or
 above the supplied MINIMUM and/or at or below the supplied MAXIMUM.
+A wait for a heater to reach the MINIMUM ends if the heater is turned
+off in the meantime (with an error if `[chamber_protection]` did it).
 
 #### SET_HEATER_TEMPERATURE
 `SET_HEATER_TEMPERATURE HEATER=<heater_name>
