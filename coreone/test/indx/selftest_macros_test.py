@@ -208,11 +208,12 @@ def test_refused():
                 printer.run(command)
             except runner.Refused as e:
                 error = str(e)
-            # (closing a question forgets what it was to lead on to, and
-            # does nothing else)
+            # (closing a question uses up its number and forgets what it
+            # was to lead on to, and does nothing else)
             effects = [line for line in printer.effects()
-                       if not line.startswith(
-                           "SET_GCODE_VARIABLE MACRO=SELFTEST_PRINTER")]
+                       if not line.startswith((
+                           "SET_GCODE_VARIABLE MACRO=SELFTEST_PRINTER",
+                           "SAVE_VARIABLE VARIABLE=selftest_asked "))]
             check(not effects and (
                 command in shows or (error and "print" in error
                                      and not printer.ran)),
@@ -239,17 +240,18 @@ def test_refused():
 
 # A button that is refused: the question that is up stays, and nothing runs
 def stays(printer, command, what, text):
-    before = prompt(printer), dict(printer.status[
+    before = prompt(printer), dict(printer.variables), dict(printer.status[
         "gcode_macro SELFTEST_PRINTER"]), len(printer.ran)
     try:
         printer.run(command)
         check(False, "%s: %s ran %s" % (what, command,
-                                        printer.ran[before[2]:]))
+                                        printer.ran[before[3]:]))
     except runner.Refused as e:
         check(text in str(e), "%s: %s: %s" % (what, command, e))
-    check(before == (prompt(printer), dict(printer.status[
-        "gcode_macro SELFTEST_PRINTER"]), len(printer.ran)),
-          "%s: %s ran %s" % (what, command, printer.ran[before[2]:]))
+    check(before == (prompt(printer), dict(printer.variables),
+                     dict(printer.status["gcode_macro SELFTEST_PRINTER"]),
+                     len(printer.ran)),
+          "%s: %s ran %s" % (what, command, printer.ran[before[3]:]))
 
 def at_heaters(tool=1):
     printer = make(tool=tool, next="CALIBRATE_PRINTER")

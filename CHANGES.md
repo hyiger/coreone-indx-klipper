@@ -3382,10 +3382,10 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `calibration.cfg`, `selftest.cfg` and `setup.cfg` now has a number, and each of its buttons
   carries it (`ASK=<n>`); those of a dock name the dock as well (`DOCK=<n>`). An answer uses the
   number up. A button of an earlier question is refused before anything is done: the question that
-  is up stays, and nothing moves, heats, saves, skips or restarts. The calibration keeps the number
-  as a saved variable (`calibrate_asked`), as Klipper restarts between its steps. Commands typed
-  without the number answer the question that is up, as before, and the Stop of that question
-  always works. **One step** is refused in a print, as the other buttons of the calibration are.
+  is up stays, and nothing moves, heats, saves, skips or restarts. The numbers are saved
+  variables (`calibrate_asked`, and `selftest_asked` for the self-test and the setup), as Klipper
+  restarts between two questions. Commands typed without the number answer the question that is up,
+  as before, and the Stop of that question always works. **One step** is refused in a print, as the other buttons of the calibration are.
   **Bed and nozzle** of the self-test was confirmed for one tool and tested whichever was in the
   head by then, also while a load or a cold pull waited for hands-on work (issue #332): it now
   names its tool (`_ST_HEAT_RUN NOZZLE=1 TOOL=<n>`) and is refused for another one; **Bed only**
@@ -3393,8 +3393,8 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   waits for a hand at a tool or at the head, and say how to end that. `coreone/docs/INDX.md` says
   so. Tests: `calibration_buttons_test.py` (a second press after the next dock, a skip, an error, a
   new start on the same dock and a restart of Klipper; every button of an earlier question at every
-  step), `selftest_macros_test.py`, `heater_selftest_test.py`; the simulator suite `calibration`
-  presses an old Measure. — 2026-12-23
+  step), `selftest_macros_test.py`, `setup_macros_test.py` (its buttons after its restart),
+  `heater_selftest_test.py`; the simulator suite `calibration` presses an old Measure. — 2026-12-23
 
 - **The self-test, the setup and the installer leave a host's print alone, and the setup keeps
   every printer.cfg (host-side, NO reflash).** A print that a host streams, and its pause, leave

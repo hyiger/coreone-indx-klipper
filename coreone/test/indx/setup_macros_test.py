@@ -130,17 +130,22 @@ def test_offer():
     printer = make(variables={'calibrate_next': "none"})
     check(offer(printer) == "Set up this printer", "after 'none'")
 
+# What the setup keeps, without the number of the question that is up
+def saved(printer):
+    return {name: value for name, value in printer.variables.items()
+            if name != 'selftest_asked'}
+
 def test_buttons():
     printer = make()
     printer.run("SETUP_PRINTER")
     selftest.press(printer, "Not now")
-    check(selftest.prompt(printer)[0] is None and not printer.variables,
-          "Not now: %s, %s" % (printer.ran, printer.variables))
+    check(selftest.prompt(printer)[0] is None and not saved(printer),
+          "Not now: %s, %s" % (printer.ran, saved(printer)))
     check(offer(printer) == "Set up this printer", "asked again later")
     selftest.press(printer, "Don't ask again")
-    check(printer.variables == {'setup_asked': 1}
+    check(saved(printer) == {'setup_asked': 1}
           and selftest.prompt(printer)[0] is None, "never: %s"
-          % (printer.variables,))
+          % (saved(printer),))
     check(offer(printer) is None, "offered after 'Don't ask again'")
     # It is still there for who asks
     printer.ran = []
@@ -150,6 +155,29 @@ def test_buttons():
     title, text, buttons = selftest.prompt(printer)
     check(title == "Calibrate the printer" and "Start" in buttons,
           "the calibration alone: %s" % ((title, buttons),))
+
+# The buttons of the setup before its restart, on a screen that slept through
+# it: Klipper has started anew, and the question is another one (#331)
+def test_buttons_after_restart():
+    seen = {}
+    printer = make(has=parts("ready", "found"))
+    for label in ("Start", "Continue", "Enable filter", "Restart"):
+        if label == "Start":
+            printer.run("SETUP_PRINTER")
+        old = selftest.prompt(printer)[2]
+        seen.update({command: name for name, command in old.items()})
+        selftest.press(printer, label)
+    check(printer.ran[-1] == "RESTART", "ran %s" % (printer.ran,))
+    printer = make(variables=printer.variables, has=parts("ready", "on"))
+    check(offer(printer) == "Set up this printer"
+          and "Calibrate" in selftest.prompt(printer)[2], "not resumed")
+    check(len(seen) >= 12, "buttons %s" % (seen,))
+    for command, name in seen.items():
+        selftest.stays(printer, command, "%s of before the restart" % (name,),
+                       "earlier question")
+    selftest.press(printer, "Calibrate")
+    check(selftest.prompt(printer)[0] == "Calibrate the printer",
+          "on to the calibration")
 
 def at_parts(**kwargs):
     printer = make(**kwargs)
@@ -182,17 +210,17 @@ def test_parts():
     selftest.check_lines(printer, "the parts, switched on")
     selftest.press(printer, "Restart")
     check(printer.ran[-1] == "RESTART"
-          and printer.variables == {'setup_resume': "calibrate"}
+          and saved(printer) == {'setup_resume': "calibrate"}
           and selftest.prompt(printer)[0] is None, "the restart: %s, %s"
-          % (printer.ran, printer.variables))
+          % (printer.ran, saved(printer)))
     # ... after which the setup goes on, once
     printer.status['indx_setup']['restart_needed'] = False
     check(offer(printer) == "Set up this printer", "after the restart")
     title, text, buttons = selftest.prompt(printer)
     check(sorted(buttons) == ["Calibrate", "Not now"]
           and "Tool offset sensor: on. Filter fan: on." in text[0]
-          and printer.variables == {'setup_resume': ""},
-          "what it says then: %s, %s" % (text, printer.variables))
+          and saved(printer) == {'setup_resume': ""},
+          "what it says then: %s, %s" % (text, saved(printer)))
     selftest.check_lines(printer, "after the restart")
     selftest.press(printer, "Calibrate")
     check(selftest.prompt(printer)[0] == "Calibrate the printer",
@@ -204,8 +232,8 @@ def test_parts():
     printer = make(variables={'setup_resume': "calibrate"})
     printer.status['print_stats'].update(state="printing")
     check(offer(printer) is None
-          and printer.variables == {'setup_resume': ""}, "busy: %s, %s"
-          % (printer.ran, printer.variables))
+          and saved(printer) == {'setup_resume': ""}, "busy: %s, %s"
+          % (printer.ran, saved(printer)))
     # The sensor without its firmware file: the .bbf has to be there
     printer = at_parts(has=parts("verify", "not found"))
     title, text, buttons = selftest.prompt(printer)
@@ -252,7 +280,7 @@ def test_parts():
         check(False, "a restart in a print")
     except runner.Refused:
         pass
-    check("RESTART" not in printer.ran and not printer.variables,
+    check("RESTART" not in printer.ran and not saved(printer),
           "in a print: %s" % (printer.ran,))
     # ... nor while a host prints or has paused, which print_stats does not
     # see (#224): the same button restarts once that is over
@@ -267,12 +295,12 @@ def test_parts():
             check(False, "a restart while a host's print is %s" % (host,))
         except runner.Refused as e:
             check("print" in str(e), str(e))
-        check(not printer.ran and not printer.variables,
+        check(not printer.ran and not saved(printer),
               "a host's print is %s: %s" % (host, printer.ran))
         runner.idle(printer)
         printer.run("_SETUP_RESTART")
         check(printer.ran[-1] == "RESTART"
-              and printer.variables == {'setup_resume': "calibrate"},
+              and saved(printer) == {'setup_resume': "calibrate"},
               "after a host's print: %s" % (printer.ran,))
     # A printer.cfg of another make has no line to switch
     printer = at_parts(has=parts("ready", "found"))
