@@ -775,8 +775,9 @@ max_temp: 80
         wait_fans([128, 102], "a chamber that has cooled to 50C")
         check(state()['state'] == "ok", "at 50C: %s" % (state(),))
         # A print that waits for a temperature keeps g-code to itself:
-        # the heaters go off all the same, and the print is cancelled
-        # when it lets go - also with a template that fails
+        # the heaters go off all the same, and the wait ends with an
+        # error (also one for something to cool down), so that the print
+        # is cancelled - also with a template that fails
         with open(os.path.join(gcodes, "wait.gcode"), "w") as f:
             f.write("SET_HEATER_TEMPERATURE HEATER=nozzle TARGET=100\n"
                     "TEMPERATURE_WAIT SENSOR=\"heater_generic nozzle\""
@@ -797,12 +798,13 @@ max_temp: 80
         ext.temperature = 66.
         wait_for(lambda: target() == 0., 4., "the heater to be off while the"
                  " print waits (target %s)" % (target(),))
-        check(print_state() == "printing" and nozzle() > 60.,
-              "the print while it still waits: '%s', nozzle %.0fC"
-              % (print_state(), nozzle()))
-        wait_for(lambda: print_state() == "cancelled", 240.,
-                 "the print to be cancelled once the wait is over ('%s',"
-                 " nozzle %.0fC)" % (print_state(), nozzle()))
+        # (it ended with an error, and CANCEL_PRINT unloads its file)
+        wait_for(lambda: print_state() == "standby", 10.,
+                 "the print to be stopped in its wait ('%s', nozzle %.0fC)"
+                 % (print_state(), nozzle()))
+        check(nozzle() > 60. and "Chamber too hot during temperature wait"
+              in api.output_since(pos), "a wait in a print that is stopped:"
+              " nozzle %.0fC\n%s" % (nozzle(), api.output_since(pos)))
         wait_for(lambda: "failed (see the log)" in api.output_since(pos), 5.,
                  "the word about the template that failed")
         check(target() == 0. and state()['state'] == "critical"

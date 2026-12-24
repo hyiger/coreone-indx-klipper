@@ -25,6 +25,7 @@
 # Load with an empty [phase_test] section in printer.cfg.
 
 import math
+from . import soft_cancel
 
 PHASE_UNITS = 1024          # phase index units per electrical period
 AMP_HARD_CAP = 160          # absolute ceiling on digital amplitude (of 255)
@@ -142,6 +143,7 @@ class PhaseTest:
         invb = gcmd.get_int('INVB', 0)
         angle = gcmd.get_int('START', 0)
         for _ in range(count):
+            soft_cancel.check_abort(self.printer, "PHASE_TEST_ROTATE")
             angle += step
             self._write_vector(tmc, angle, amp, swap, inva, invb)
             self.reactor.pause(self.reactor.monotonic() + delay)

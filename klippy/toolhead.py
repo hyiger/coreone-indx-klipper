@@ -5,6 +5,7 @@
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import math, logging, importlib
 import mcu, chelper, kinematics.extruder
+from extras import soft_cancel
 
 # Common suffixes: _d is distance (in mm), _v is velocity (in
 #   mm/second), _v2 is velocity squared (mm^2/s^2), _t is time (in
@@ -565,6 +566,12 @@ class ToolHeadCommandHelper:
     def cmd_G4(self, gcmd):
         # Dwell
         delay = gcmd.get_float('P', 0., minval=0.) / 1000.
+        while delay > 1.:
+            # In parts, each of which waits for the one before: no other
+            # g-code runs, and what stops a print needs that
+            soft_cancel.check_abort(self.printer, "dwell")
+            self.toolhead.dwell(1.)
+            delay -= 1.
         self.toolhead.dwell(delay)
     def cmd_M400(self, gcmd):
         # Wait for current moves to finish

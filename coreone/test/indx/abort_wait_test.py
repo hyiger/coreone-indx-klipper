@@ -8,7 +8,7 @@
 # are waited for to the end, if there is one.
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import os, sys
+import contextlib, os, sys
 
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
@@ -131,7 +131,7 @@ class Machine:
         # The real abort, without a config and a webhook
         self.cancel = cancel = object.__new__(soft_cancel.SoftCancel)
         cancel.printer, cancel.reactor = self.printer, self.reactor
-        cancel.aborting = False
+        cancel.aborting = cancel.cleaning = False
         cancel.pheaters = self.printer.objects['heaters']
         self.printer.objects['soft_cancel'] = cancel
     def make(self, cls, **attrs):
@@ -330,7 +330,9 @@ def test_soft_abort_host():
             self.ready_gcode_handlers = {'CANCEL_PRINT': None}
         def respond_info(self, msg, log=True):
             self.said.append(msg)
-        def run_script(self, script):
+        def get_mutex(self):
+            return contextlib.nullcontext()
+        def run_script_in_mutex(self, script):
             self.ran.append(script)
             if script == "CANCEL_PRINT":
                 self.resume.cmd_CANCEL_PRINT(self)

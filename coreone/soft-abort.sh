@@ -3,7 +3,7 @@
 #
 # WHY THIS EXISTS. `SOFT_ABORT` as a GCODE COMMAND is itself queued gcode, so while a long
 # macro is running it sits behind that macro and never executes. soft_cancel.py says so in its
-# own registration ("Mutex-bound helpers (only useful when idle / for clearing the flag)...
+# own registration ("Mutex-bound helpers (only useful when idle, or in a file)...
 # out-of-band callers should use the soft_cancel/abort webhook") — but nothing in the tree ever
 # called that webhook, so in practice the out-of-band path did not exist.
 #
@@ -19,11 +19,12 @@
 # The printer configuration needs a [soft_cancel] section (an empty one does):
 # without it klippy has no soft_cancel/abort endpoint and an abort is refused.
 # What it interrupts: the heater waits (M109, M190, M191), TEMPERATURE_WAIT,
-# SOAK_WAIT, the probes (G28 Z, BED_MESH_CALIBRATE), the waits for a
+# SOAK_WAIT, G4, the probes (G28 Z, BED_MESH_CALIBRATE), the waits for a
 # temperature of the port's own modules (the nozzle cleaner, the tool offset
 # calibration, the auto retraction, the heater self-test) and
-# LOADCELL_PA_PROBE between two measurements. A plain move or G4 runs to its
-# end first.
+# LOADCELL_PA_PROBE between two measurements. A plain move runs to its end
+# first. A file takes no further line, and no other file can be started until
+# the print is cancelled.
 #
 #   ./soft-abort.sh              # abort
 #   ./soft-abort.sh --info       # is there an abort to send? (changes nothing)
