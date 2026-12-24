@@ -775,13 +775,13 @@ class IndxNozzleCleaner:
             raise gcmd.error(
                 "The nozzle has %.0fC: the cleaner is found with a cold one"
                 " (below %.0fC, heater off)" % (temp, CALIBRATION_MAX_TEMP))
+        samples = gcmd.get_int('SAMPLES', None, minval=1)
         # Out of the bin, or to in front of it, with what is known of
         # where it is
         if self.is_inside_bin():
             self.run_sequence('exit_cleaner')
         else:
             self._approach()
-        samples = gcmd.get_int('SAMPLES', None, minval=1)
         previous = self.origin_offset
         self.origin_offset = (0., 0.)
         self.running = 'calibration'

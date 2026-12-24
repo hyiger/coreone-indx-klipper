@@ -152,8 +152,11 @@ class PhaseCogging:
         which = gcmd.get('STEPPER', 'BOTH').lower()
         names = list(self.motors) if which in ('both', 'all') else [which]
         harms = gcmd.get('HARMONICS', None)
-        harmonics = ([int(x) for x in harms.replace(' ', '').split(',')]
-                     if harms else self.harmonics)
+        try:
+            harmonics = ([int(x) for x in harms.replace(' ', '').split(',')]
+                         if harms else self.harmonics)
+        except ValueError:
+            raise gcmd.error("Unable to parse HARMONICS=%s" % (harms,))
         pes = {}
         for n in names:
             pe = self.printer.lookup_object('phase_exec %s' % (n,), None)

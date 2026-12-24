@@ -142,8 +142,15 @@ class LoadcellPAProbe:
         pa_list = []
         for tok in gcmd.get('PA_LIST', '0.0,0.03,0.06').split(','):
             tok = tok.strip()
-            if tok:
-                pa_list.append(float(tok))
+            if not tok:
+                continue
+            try:
+                pa = float(tok)
+            except ValueError:
+                pa = math.nan
+            if not math.isfinite(pa) or pa < 0.:
+                raise gcmd.error("Invalid PA_LIST: %s" % (tok,))
+            pa_list.append(pa)
         if not pa_list:
             raise gcmd.error("PA_LIST empty")
         elen = gcmd.get_float('ELEN', 4.0, above=0.)

@@ -105,7 +105,8 @@ class Printer:
         if name in self.macros:
             context = dict(self.status.get(self.sections.get(name), {}))
             context.update(printer=self.status, params=Status(params),
-                           rawparams="", action_raise_error=self._refuse)
+                           rawparams=" ".join(line.split(None, 1)[1:]),
+                           action_raise_error=self._refuse)
             self.run(self.env.from_string(self.macros[name]).render(
                 **context))
             return

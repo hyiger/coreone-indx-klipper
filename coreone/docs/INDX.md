@@ -1084,6 +1084,12 @@ every tool of a `CHANGE_ALL`, before anything is picked, unloaded or noted.
 `TEMP=` of `LOAD_FILAMENT`, `UNLOAD_FILAMENT`, `CHANGE_FILAMENT` and `PURGE_FILAMENT` is checked at
 the same point: a number from `min_extrude_temp` to `max_temp` of `[extruder]`.
 
+**Numbers that a command cannot mean** are refused in the same way, before anything moves, heats or is
+noted: `HARDENED`, `DOCK`, `ENABLE`, `EMPTIED` and `CANCEL` of the macros are `0` or `1` and nothing
+else (not `1.5`, `2` or `yes`), a tool is a whole number, and `nan` and `inf` are no numbers, for the
+macros and for every command whose decimal numbers Klipper reads (`get_float`). `SCREEN_FEED` refuses
+less than 0.001 mm.
+
 **Which filament a tool has**, beyond its material, as Prusa's filament slots keep it: its vendor,
 its name and its colour, and the filament and spool of the owner's inventory (Filament DB) it is.
 Pages and slicers read it per tool in `printer.filaments.slots`: `material`, `vendor`, `name`,

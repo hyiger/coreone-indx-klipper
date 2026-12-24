@@ -202,10 +202,17 @@ class PuppyBus:
             % (pc6_mode, pc6_af, pc7_mode, pc7_af,
                "ROUTING OK (signal is on PC6)" if ok else "ROUTING WRONG!"))
 
+    def _get_data(self, gcmd):
+        text = gcmd.get('DATA', '')
+        try:
+            return bytes.fromhex(text)
+        except ValueError:
+            raise gcmd.error("Unable to parse DATA=%s" % (text,))
+
     def cmd_PUPPY_DISCOVER(self, gcmd):
         addr = gcmd.get_int('ADDR', ADDR_XBE_BOOTLOADER, minval=0, maxval=255)
         cmd = gcmd.get_int('CMD', 0x00, minval=0, maxval=255)  # 0 = GET_PROTOCOL_VERSION
-        data = bytes.fromhex(gcmd.get('DATA', '')) if gcmd.get('DATA', '') else b''
+        data = self._get_data(gcmd)
         reset_assert = gcmd.get_int('RESET_ASSERT', 1, minval=0, maxval=1)
         reset_run = gcmd.get_int('RESET_RUN', 0, minval=0, maxval=1)
         reset_ms = gcmd.get_int('RESET_MS', 2, minval=0, maxval=100)
@@ -339,8 +346,7 @@ class PuppyBus:
     def cmd_PUPPY_RAW(self, gcmd):
         addr = gcmd.get_int('ADDR', ADDR_XBE_BOOTLOADER, minval=0, maxval=255)
         cmd = gcmd.get_int('CMD', minval=0, maxval=255)
-        data_hex = gcmd.get('DATA', '')
-        data = bytes.fromhex(data_hex) if data_hex else b''
+        data = self._get_data(gcmd)
         if self.runtime_user is not None:
             raise gcmd.error("PuppyBus is in use by [%s]"
                              % (self.runtime_user,))
