@@ -3485,6 +3485,21 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `test_z_only` in `run_tool_offset_test.py`. — 2026-12-10
 
 ## Host timing
+- **No garbage collection by command in a print of a host, no load cell left collecting, and a spool
+  join purges once (host-side, NO reflash; not yet tried on the printer).** Three faults in the
+  extras that a review found:
+  - `GC_RECLAIM` refused during a print of a file only: a print that a host streams (OctoPrint)
+    leaves `print_stats` at "standby", and a paused print, whose heaters are on, was let through as
+    well. It asks the INDX tool changer now, and `FORCE=1` still overrides it (#329).
+  - A probe whose `TARE_TIME` was refused had begun to collect samples of the load cell, and nothing
+    ended that: every batch was kept until klippy restarted (#334).
+  - A spool join with a `purge_gcode` of its own ran the template twice, once before the new tool was
+    warm to see whether there was anything to do. One that looks at the temperature was skipped for
+    the waste bin, and one that calls an action did it twice. It is run once now, at its temperature,
+    and one that is configured always takes the place of the waste bin (#339).
+  Tests: `gc_refreeze_test.py`, `print_after_host_test.py` (`test_reclaim_in_a_host_print`),
+  `probe_rest_test.py` (`test_refused_tare`), `tool_mapping_test.py`. — 2026-12-23
+
 - **INDX: `[gc_tune]` is in the configuration of the machine (host-side, NO reflash).** A print on
   the printer stopped with "Timer too close" in its bed mesh, on a host with nothing else to do.
   klippy runs Python's garbage collection itself when it looks idle, and it also looks idle between

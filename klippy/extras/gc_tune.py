@@ -86,8 +86,8 @@
 #
 # GC_RECLAIM releases the permanent generation, collects it, and re-freezes the live graph --
 # the only way to give back the cyclic garbage that periodic re-freezing makes uncollectable.
-# It REFUSES while printing, because its cost is a full level-2 pass, i.e. the exact stall
-# this module exists to prevent.
+# It REFUSES while a print (of a file or of a host) runs or is paused, because its cost is a full
+# level-2 pass, i.e. the exact stall this module exists to prevent.
 
 import gc, logging, time
 
@@ -595,9 +595,22 @@ class GCTune:
             'refreeze_last_ms': round(self._rf_last_ms, 4),
         }
 
+    def _get_print_active(self):
+        # Paused counts too: the heaters of a paused print are on, and it is their PWM clock
+        # that a stopped host post-dates. A print that a host streams line by line (OctoPrint)
+        # leaves print_stats at "standby"; the INDX tool changer knows of that one (#329).
+        # Only a command asks this: the watchdog must not (see _wd_context).
+        ps = self.printer.lookup_object('print_stats', None)
+        if getattr(ps, 'state', None) in ('printing', 'paused'):
+            return True, ""
+        changer = self.printer.lookup_object('indx_toolchanger', None)
+        if changer is None or not changer.print_or_pause():
+            return False, ""
+        return True, changer.pause_hint(fresh=False)
+
     cmd_GC_RECLAIM_help = ("Release the permanent generation, collect it, and re-freeze the "
                            "live graph. Gives back cyclic garbage that periodic re-freezing "
-                           "made uncollectable. REFUSES while printing -- it costs a full "
+                           "made uncollectable. REFUSES in a print or its pause -- it costs a full "
                            "level-2 pass (~100-270 ms), which is the stall this module exists "
                            "to prevent.")
 
@@ -605,13 +618,12 @@ class GCTune:
         # HARD REFUSAL, not a warning. This command's whole cost IS the documented failure
         # mechanism: a few hundred ms of stopped host post-dates a heater's next soft-PWM
         # clock and src/sched.c fires try_shutdown("Timer too close"). Letting an operator
-        # fire it mid-print would hand them the exact bug. Checked as a plain attribute --
-        # print_stats.get_status() mutates filament accounting (see _wd_context).
-        ps = self.printer.lookup_object('print_stats', None)
-        state = getattr(ps, 'state', None) if ps is not None else None
-        if state == 'printing' and not gcmd.get_int('FORCE', 0):
+        # fire it mid-print would hand them the exact bug.
+        active, hint = self._get_print_active()
+        if active and not gcmd.get_int('FORCE', 0):
             raise gcmd.error(
-                "GC_RECLAIM refused: a print is running. This runs a full level-2 collection"
+                "GC_RECLAIM refused: a print is running or paused" + hint + "."
+                " This runs a full level-2 collection"
                 " (~100-270 ms of stopped host), and that is exactly what post-dated a heater"
                 " PWM clock and shut the MCU down with \"Timer too close\" on 2026-09-12 and"
                 " 2026-10-12. Run it when idle. FORCE=1 overrides if you know the heaters are"

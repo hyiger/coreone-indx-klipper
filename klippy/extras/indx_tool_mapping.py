@@ -137,6 +137,8 @@ class IndxToolMapping:
             config, 'unload_gcode', '')
         self.purge_gcode = gcode_macro.load_template(
             config, 'purge_gcode', '')
+        # (whether there is one: to run it would be to act on it)
+        self.has_purge_gcode = bool(config.get('purge_gcode', '').strip())
         self.no_join_gcode = gcode_macro.load_template(
             config, 'no_join_gcode', '')
         self.join_count = 0
@@ -307,7 +309,7 @@ class IndxToolMapping:
                 self.mapper.set_enable(True)
             else:
                 changer.targets[old_tool], changer.targets[new_tool] = targets
-        if self.purge_gcode.render(self._context(context)).strip():
+        if self.has_purge_gcode:
             self._wait_for_temperature(temp)
             self._run_template(self.purge_gcode, context)
         elif cleaner is not None:

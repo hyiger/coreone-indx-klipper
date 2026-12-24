@@ -1745,9 +1745,10 @@ starts by itself on a runout, see [A spool join on a runout](#a-spool-join-on-a-
 ```
 
 The three are templates as in `[gcode_macro]`; they get `old_tool`, `new_tool` and `temperature`.
-Without a `purge_gcode`, a printer with an `[indx_nozzle_cleaner]` section purges into the waste
-bin and wipes the nozzle (`enter_cleaner`, `purge_clean`, `clean`, `exit_cleaner`); one without
-only waits for the temperature.
+`purge_gcode` is run once, when the new tool has reached its temperature; one that has nothing to
+do this time still takes the place of the waste bin. Without a `purge_gcode`, a printer with an
+`[indx_nozzle_cleaner]` section purges into the waste bin and wipes the nozzle (`enter_cleaner`,
+`purge_clean`, `clean`, `exit_cleaner`); one without only waits for the temperature.
 
 ### Commands
 
@@ -2699,7 +2700,9 @@ A configuration of your own also wants `[gc_tune]`, which `coreone/config/machin
 Klipper runs Python's garbage collection itself when it looks idle, also between the steps of a
 homing or probing move, and those are sent only 0.1 s ahead. Without the section a full collection
 took 0.055 to 0.09 s on a Raspberry Pi 5, and a print stopped with "Timer too close" in its bed
-mesh when one took 0.24 s. `GC_TUNE_STATUS` says how late the host has been at most.
+mesh when one took 0.24 s. `GC_TUNE_STATUS` says how late the host has been at most; without
+`COLLECT=0` it times a full collection for that, so not during a print. `GC_RECLAIM` is refused
+while a print runs or is paused, of a file or of a host.
 
 ### What to keep in mind
 

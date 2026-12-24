@@ -336,8 +336,10 @@ class LoadCellProbingMove:
     # pauses for the last move to complete and then
     # sets the endstop tare value and range
     def _pause_and_tare(self, gcmd, from_tare=False):
-        collector = self._start_collector()
+        # (before the collector: a TARE_TIME that is refused would leave it
+        # collecting for good)
         num_samples = self._config_helper.get_tare_samples(gcmd)
+        collector = self._start_collector()
         # use collect_min collected samples are not wasted
         results = collector.collect_min(num_samples)
         tare_samples = check_sensor_errors(results, self._printer)
