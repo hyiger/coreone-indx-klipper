@@ -2186,8 +2186,10 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         # Started with it, in the same second: read, and it goes on from there
         self.mr.start_service(began=time.time() + 0.05)
         await until(lambda: self.bridge.fresh and self.bridge.items, "read")
+        await until(lambda: self.mr.db[("filament_db", "inventory")]["adopted"],
+                    "kept")
         kept = self.mr.db[("filament_db", "inventory")]
-        self.assertEqual((kept["adopted"], len(kept["items"])), (True, 2))
+        self.assertEqual(len(kept["items"]), 2)
         # (the print of this string goes, and none of those before)
         await until(lambda: self.fdb.posted, "recorded")
         await asyncio.sleep(0.3)
@@ -2274,17 +2276,24 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         # Nothing is kept, or by a bridge that did not know of this: a file
         # that is older than the service is read at once
         await self.connected()
-        kept = dict(self.mr.db.pop(("filament_db", "inventory")))
+        key = ("filament_db", "inventory")
+        # (a bridge saves after it is fresh: what is put there before that
+        # would be overwritten)
+        saved = lambda: self.mr.db.get(key, {}).get("adopted")
+        await until(saved, "kept")
+        kept = dict(self.mr.db[key])
         del kept["adopted"], kept["before"]
         for value in (None, kept):
+            self.stop.set()
+            await asyncio.wait_for(self.task, 5)
+            self.mr.db.pop(key)
             if value:
-                self.mr.db[("filament_db", "inventory")] = value
+                self.mr.db[key] = value
             asked = self.mr.asked
             await self.restart()
-            await until(lambda: self.bridge.fresh, "read")
+            await until(saved, "read and kept")
+            self.assertTrue(self.bridge.fresh)
             self.assertGreater(self.mr.asked, asked)
-            self.assertTrue(
-                self.mr.db[("filament_db", "inventory")]["adopted"])
         # A file that changed while the bridge was not there, and the service
         # was not started with it: not taken
         self.stop.set()
