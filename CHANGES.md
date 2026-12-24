@@ -3646,6 +3646,17 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   Tests: `gc_refreeze_test.py`, `print_after_host_test.py` (`test_reclaim_in_a_host_print`),
   `probe_rest_test.py` (`test_refused_tare`), `tool_mapping_test.py`. — 2026-12-23
 
+- **Filament DB: the switch of the record is saved until it is kept, and a request that gets no
+  answer is forgotten (host-side, NO reflash).** Two faults in `coreone/host/filament_db_bridge.py`:
+  - The record of prints switched off, and Moonraker did not save that: the answer said "off", and a
+    restart of the bridge brought back "on" and the interrupted print. The switch still counts at
+    once. The record part of the status has a new field `saved`, which is false while Moonraker has
+    not kept it, the bridge saves the newest record again every 10 s and after a reconnect until
+    Moonraker takes it, and the event `state` then says so (#356).
+  - A request to Moonraker that timed out, was cancelled or could not be sent stayed in the list of
+    open requests until the connection ended (#360).
+  Tests: `filament_db_bridge_test.py`. — 2026-12-23
+
 - **INDX: `[gc_tune]` is in the configuration of the machine (host-side, NO reflash).** A print on
   the printer stopped with "Timer too close" in its bed mesh, on a host with nothing else to do.
   klippy runs Python's garbage collection itself when it looks idle, and it also looks idle between

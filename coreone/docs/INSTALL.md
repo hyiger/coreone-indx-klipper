@@ -207,7 +207,9 @@ counted that each tool fed, purges included, and the density of the filament in 
 tool counts only when you picked its spool from Filament DB; one whose spool you changed during
 the print is left out. A print is recorded only if the record of prints was already on when it
 started; if you switch it off during a print, that print is not recorded, even if you switch it
-on again before the end. Nothing is ever added to Filament DB but these records: no spools and no
+on again before the end. The switch counts at once. If Moonraker cannot save it, the bridge tries
+again until it is saved; only if the Raspberry Pi restarts before that does the old position come
+back. Nothing is ever added to Filament DB but these records: no spools and no
 filaments. You can delete a record in Filament DB, which puts its grams back. Weigh a spool now
 and then to correct it. If Filament DB does not answer at the end of a print, or answers "not
 now", the record waits and goes when it answers, on the spools it has then. While the record of
