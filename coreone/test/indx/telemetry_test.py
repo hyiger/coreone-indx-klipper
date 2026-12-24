@@ -404,11 +404,16 @@ def connected_values(lines):
     return [f['connected'] for m, t, f, ts in map(parse_line, lines)
             if m == "klipper_collector"]
 
+KEPT_SINKS = []
+
 def test_collector(tmpdir):
     path = os.path.join(tmpdir, "klippy.sock")
     klippy = FakeKlippy(path)
     klippy.start()
     sink = UdpSink()
+    # (the collector below runs until the tests end and goes on sending: the
+    # port stays taken, or the sink of a later test may be given it)
+    KEPT_SINKS.append(sink)
     recorder = kt.StatusRecorder("core one")
     # One sample
     collector = kt.Collector(path, [kt.UdpOutput(sink.address)], recorder,
