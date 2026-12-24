@@ -117,6 +117,15 @@ def test_goes_on(path):
     printer = Printer(path, 2, last)
     res, said, took = wait(lambda: printer.there, 60., printer)
     check(res == "with the end", "what comes with the end: %s" % (said,))
+    # ... or a moment after it: a print whose error cancels it
+    def cancelled(printer):
+        printer.fail()
+        printer.looks, printer.ends = 40, Printer.unload
+    printer = Printer(path, 2, cancelled)
+    res, said, took = wait(
+        lambda: printer.query("print_stats")["state"] == "standby", 60.,
+        printer)
+    check(res is True, "what comes after the end: %s" % (said,))
     # A pause is no end: what it leads to comes, and RESUME goes on
     printer = Printer(path, 2, lambda p: p.stats.update(state="paused"))
     count = []

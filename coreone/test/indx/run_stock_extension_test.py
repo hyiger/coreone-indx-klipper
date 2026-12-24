@@ -801,7 +801,7 @@ max_temp: 80
                  " print waits", api)
         # (the wait ended with an error, and CANCEL_PRINT unloads the file)
         wait_for(lambda: print_state() == "standby", 10.,
-                 "the print to be stopped in its wait")
+                 "the print to be stopped in its wait", api)
         check(nozzle() > 60. and "Chamber too hot during temperature wait"
               in api.output_since(pos), "a wait in a print that is stopped:"
               " nozzle %.0fC\n%s" % (nozzle(), api.output_since(pos)))

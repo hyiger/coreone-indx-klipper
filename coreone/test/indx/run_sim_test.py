@@ -22,6 +22,9 @@ class TestFailure(Exception):
 
 # How often a wait looks at the print that it waits for (seconds)
 PRINT_LOOK_TIME = 0.1
+# How long it goes on once that print is over: what follows from the end may
+# take a moment (an error that cancels the print is "error" before that)
+PRINT_OVER_TIME = 2.
 # How print_stats says that a print of a file runs, from the command that
 # starts it on: anything else, and it is over
 PRINT_RUNS = ("printing", "paused")
@@ -42,13 +45,19 @@ def check(cond, msg):
 def wait_for(func, timeout, msg, printer=None):
     endtime = time.monotonic() + timeout
     next_look = 0.
+    over_since = None
     while 1:
         # (first the print, then what is waited for: that may come with the
         # end.  Not each time: klippy has a print to run.)
         over = False
         if printer is not None and time.monotonic() >= next_look:
-            over = printer.print_over()
             next_look = time.monotonic() + PRINT_LOOK_TIME
+            if not printer.print_over():
+                over_since = None
+            elif over_since is None:
+                over_since = time.monotonic()
+            else:
+                over = time.monotonic() > over_since + PRINT_OVER_TIME
         res = func()
         if res:
             return res
