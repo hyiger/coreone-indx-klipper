@@ -2521,7 +2521,8 @@ line of the wall stop at 80 g, the moves along the lanes do not.
   for the extended bin. What the automatic retraction rams out with the nozzle in the bin is
   counted as there (2.8 pellets each time; `printer.indx_auto_retract.bin_rams`), and so are
   the patterns of the pressure advance calibration (a pellet for 10 mm;
-  `printer.indx_pressure_advance.bin_extruded`); the ram of an unload counts by its 19 mm. Not
+  `printer.indx_pressure_advance.bin_extruded`); the ram of an unload counts by its 19 mm, the
+  unload of a flexible filament, which has no ram, by the 2 mm it pushes out first. Not
   taken over: the pause of a print when the bin is full (a
   prompt says so), and the check before a print whether it will fit.
 - The automatic retraction after a purge (the firmware's `M1705`) is
@@ -2625,7 +2626,8 @@ nozzle before its mesh and for the retraction at the end of a print.
   do so too: a load ends with the purge of the cleaner (`G12 S20`), which pulls the filament
   back with `M1705 N` once it has purged; an unload first takes what is pulled back into
   account, makes its own ram and pull, and then marks the distance of that tool as not known
-  (`SET_INDX_RETRACTED UNKNOWN=1`). A printer with `[indx_auto_retract]` but without those
+  (`SET_INDX_RETRACTED UNKNOWN=1`). A flexible filament (TPU) is fed at half the speed and pulled
+  out slowly in one go, with no ram, as in the firmware; simulated only. A printer with `[indx_auto_retract]` but without those
   macros has no load or unload of its own: it pulls back only where the g-code or a purge of
   the cleaner asks for it.
 

@@ -191,6 +191,9 @@ echo "=== the print job of the tool changer unit test"
 echo "=== old buttons of loads, cold pulls and the cleanup of a cancel"
 "$PYTHON" "$TEST_DIR/maintenance_buttons_test.py"
 
+echo "=== loads, unloads and changes of a soft filament (TPU) unit test"
+"$PYTHON" "$TEST_DIR/soft_filament_test.py"
+
 echo "=== waste bin count unit test"
 "$PYTHON" "$TEST_DIR/wastebin_macros_test.py"
 
