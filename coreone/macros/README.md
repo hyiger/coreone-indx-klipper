@@ -76,7 +76,7 @@ Then add what you want, with what it needs before it. Each file names that at it
 
 | File | Files before it | Sections |
 |---|---|---|
-| `client.cfg` | `mainsail.cfg`, `filament.cfg` (the moves of a pause by the printer); `cancel.cfg` for its cancel hook, or the hook taken away (above) | `[indx_toolchanger]`, `[indx_nozzle_cleaner]`, `[indx_model]` |
+| `client.cfg` | `mainsail.cfg`, `filament.cfg` (the moves of a pause by the printer); `cancel.cfg` for its cancel hook, or the hook taken away (above) | `[indx_toolchanger]`, `[indx_nozzle_cleaner]`, `[indx_model]`, `[filaments]` |
 | `filament.cfg` | `client.cfg` (the pause pulls the filament 1 mm back, and `M600` counts on it) | `[respond]`, `[force_move]` with `enable_force_move`, `[indx_toolchanger]`, `[indx_gcode]` (it loads `[indx_model]`), `[indx_nozzle_cleaner]`, `[indx_auto_retract]`, `[filaments]` |
 | `cancel.cfg` | `mainsail.cfg`, `client.cfg`, `filament.cfg` | the INDX sections; `[indx_chamber_vent]` if there is one (without it the bed goes down and that is all) |
 | `autoload.cfg` | `filament.cfg` | `[respond]`, `[indx_filament_sensors]`, `[filaments]` |
@@ -113,7 +113,7 @@ file waits, it does without that file: the table has the files whose macros are 
 | `calibration.cfg` | `CALIBRATE_PRINTER [STEP=<name>]`: every calibration of a new printer, one after the other, with questions: homing, docks, tools, height of the bed, filament sensors, waste bin, heater of the bed, nozzle offsets, vibrations. It saves after each step, and goes on by itself after the restart | yes: all nine steps from the printer's own screen, on the first printer (2026-12-18) |
 | `selftest.cfg` | `SELFTEST_PRINTER`: the printer checks its boards, sensors, load cell and fans, and shows what it found; from there the heaters can be tested. Nothing moves | yes, with the heater test |
 | `setup.cfg` | `SETUP_PRINTER`: the self-test, the parts that not every printer has (tool offset sensor, fan of the filter: found and switched on in `printer.cfg`) and then the calibration, for a new printer. A printer without a calibrated dock offers it by itself after a start | its parts one by one: the self-test, the search for the parts (the tool offset sensor found), the calibration. Not tried: a part switched on, the question after a start, all of it in one go |
-| `client.cfg` | The settings of Mainsail's macros: where a pause parks (`pause_park` of `[indx_model]`, or a `custom_park_x` and `custom_park_y` of your own `_CLIENT_VARIABLE`), what a cancelled print runs. A print that is paused while its nozzle purges in the waste bin leaves the bin by the cleaner's way, and goes back in by it | the settings; the way out of the bin simulated only |
+| `client.cfg` | The settings of Mainsail's macros: where a pause parks (`pause_park` of `[indx_model]`, or a `custom_park_x` and `custom_park_y` of your own `_CLIENT_VARIABLE`), what a cancelled print runs. A print that is paused while its nozzle purges in the waste bin leaves the bin by the cleaner's way, and goes back in by it. The 1 mm that a pause pulls back and pushes forth is slower with a flexible filament (17.5 mm/s at most) | the settings; the way out of the bin and the speed for a flexible filament simulated only |
 
 Each file says at its top what its commands do, and with which moves.
 

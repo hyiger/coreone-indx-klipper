@@ -87,10 +87,10 @@ def module_commands():
             with open(os.path.join(root, name), encoding="utf-8") as f:
                 source = f.read()
             found = set(re.findall(
-                r"register_(?:mux_)?command\(\s*[\"']([A-Z][A-Z0-9_.]+)[\"']",
+                r"register_(?:mux_)?command\(\s*[\"'](_?[A-Z][A-Z0-9_.]+)[\"']",
                 source))
             # (those that are registered in a loop.  M862_3: M862.3)
-            for cmd in re.findall(r"def cmd_([A-Z][A-Z0-9_]*)\(", source):
+            for cmd in re.findall(r"def cmd_(_?[A-Z][A-Z0-9_]*)\(", source):
                 found.add(re.sub(r"^(M\d+)_(\d)$", r"\1.\2", cmd))
             for cmd in found:
                 commands[cmd] = module
@@ -151,7 +151,7 @@ def test_every_command_has_a_rule():
     # ... and no rule for a macro that is gone or has another name
     gone = [command for command in rules
             if command.startswith("_") and command not in all_macros
-            and command != "_CHAMBER_LIGHT_FOLLOW"]
+            and command not in modules and command != "_CHAMBER_LIGHT_FOLLOW"]
     check(not gone, "rules for macros that there are not: %s" % (gone,))
     print("ok: %d commands of the modules and %d of the macros have a rule"
           % (len(modules), len(macros)))

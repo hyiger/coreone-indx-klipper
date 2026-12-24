@@ -11,6 +11,8 @@ import jinja2
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 MACRO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", "macros"))
 MAINSAIL_CFG = os.path.join(TEST_DIR, "mainsail.cfg")
+EXTRAS_DIR = os.path.normpath(os.path.join(
+    TEST_DIR, "..", "..", "..", "klippy", "extras"))
 
 def check(cond, what):
     if not cond:
@@ -26,6 +28,16 @@ def read(path):
         strict=True, inline_comment_prefixes=(';',))
     parser.read_string(data, path)
     return parser
+
+# The commands of the modules that are named like a macro's own: only the
+# macros run them (_FILAMENT_MATERIAL_CHECK of filaments.py)
+def module_commands():
+    found = set()
+    for path in glob.glob(os.path.join(EXTRAS_DIR, "*.py")):
+        with open(path, encoding="utf-8") as f:
+            found.update(re.findall(
+                r'register_command\(\s*"(_[A-Z_]+)"', f.read()))
+    return found
 
 def main():
     env = jinja2.Environment('{%', '%}', '{', '}',
@@ -60,13 +72,14 @@ def main():
                     except jinja2.TemplateSyntaxError as e:
                         check(False, "%s: %s" % (what, e))
                     scripts.append((what, value))
-    calls = 0
+    calls, modules = 0, module_commands()
     for what, value in scripts:
         # What begins a line, and what a button sends
         for ident in (re.findall(r'(?m)^\s*(_[A-Z_]+)\b', value)
                       + re.findall(r'\|(_[A-Z_]+)', value)):
             calls += 1
-            check(ident in defined, "%s calls %s, which is nowhere"
+            check(ident in defined or ident in modules,
+                  "%s calls %s, which is nowhere"
                   % (what, ident))
         for ident in re.findall(r'MACRO=(\w+)', value):
             check(ident.upper() in defined, "%s sets a variable of %s"

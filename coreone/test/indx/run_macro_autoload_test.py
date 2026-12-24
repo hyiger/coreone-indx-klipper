@@ -53,6 +53,7 @@ def build_config(cfg):
                        "gcode_macro _PAUSE_PARK_PLACE",
                        "gcode_macro _PAUSE_AT_BIN",
                        "gcode_macro _PAUSE_AT_BIN_FIRST",
+                       "gcode_macro _PAUSE_FEED_SPEED",
                        "gcode_macro _PAUSED_ALREADY",
                        "gcode_macro _RESUME_AT_BIN"))
     for name in MACROS + ("idle_timeout.cfg",):

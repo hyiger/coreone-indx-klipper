@@ -1060,6 +1060,21 @@ With a `[filaments]` section, the filament of the printer is the one of the tool
 nozzle), and `SET_FILAMENT` without `TOOL=` is for that tool. With an empty head it asks for
 `TOOL=`.
 
+**Which materials a tool can be loaded with.** `LOAD_FILAMENT`, `LOAD_ALL`, `CHANGE_FILAMENT`,
+`CHANGE_ALL` and an autoload offer take a name of the list of `[filaments]`
+(`printer.filaments.available`: the presets, `TPU`, `TPE`, `NYLON` and `POLYCARBONATE`, and your own
+`[filaments NAME]` sections). They also take a preset, or one of those four, with more behind it
+that does not begin with a letter: `PETG-CF`, `PLA+`, `PA6-CF`, `FLEX-85A`, `TPU-95A`. Such a name
+is noted as it is written and has the temperatures and speeds of the material it begins with, so
+`TPU-95A` is a flexible filament. A name that goes on with a letter is another material (`PCTG` is
+not `PC`, `PAHT` is not `PA`): it is refused until it has a `[filaments NAME]` section of its own. A
+change without `FILAMENT=` gives a tool the material that it has. If that is one that cannot be
+loaded (`SET_FILAMENT` notes any name), the change asks for `FILAMENT=`. All of this is checked, for
+every tool of a `CHANGE_ALL`, before anything is picked, unloaded or noted.
+
+`TEMP=` of `LOAD_FILAMENT`, `UNLOAD_FILAMENT`, `CHANGE_FILAMENT` and `PURGE_FILAMENT` is checked at
+the same point: a number from `min_extrude_temp` to `max_temp` of `[extruder]`.
+
 **Which filament a tool has**, beyond its material, as Prusa's filament slots keep it: its vendor,
 its name and its colour, and the filament and spool of the owner's inventory (Filament DB) it is.
 Pages and slicers read it per tool in `printer.filaments.slots`: `material`, `vendor`, `name`,
@@ -2651,9 +2666,11 @@ nozzle before its mesh and for the retraction at the end of a print.
   back with `M1705 N` once it has purged; an unload first takes what is pulled back into
   account, makes its own ram and pull, and then marks the distance of that tool as not known
   (`SET_INDX_RETRACTED UNKNOWN=1`). A flexible filament (TPU) is fed at half the speed and pulled
-  out slowly in one go, with no ram, as in the firmware; simulated only. A printer with `[indx_auto_retract]` but without those
-  macros has no load or unload of its own: it pulls back only where the g-code or a purge of
-  the cleaner asks for it.
+  out slowly in one go, with no ram, as in the firmware; simulated only. The 1 mm that a pause pulls
+  back and `RESUME` pushes forth moves at 17.5 mm/s at most with such a filament, or at the
+  `speed_retract` and `speed_unretract` of `_CLIENT_VARIABLE` if they are lower. A printer with
+  `[indx_auto_retract]` but without those macros has no load or unload of its own: it pulls back
+  only where the g-code or a purge of the cleaner asks for it.
 
 ### What to keep in mind
 

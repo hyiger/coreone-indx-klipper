@@ -57,6 +57,7 @@ def status(name):
 
 def test_which_is_soft():
     for name, soft in (("TPU", True), ("FLEX", True), ("TPE", True),
+                       ("TPU-95A", True), ("FLEX-85A", True),
                        ("PLA", False), ("PETG", False), ("ASA", False),
                        ("PC", False), (filaments.NONE, False)):
         check(status(name) == soft, "%s is soft: %s" % (name, status(name)))
