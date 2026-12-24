@@ -41,8 +41,6 @@ def modules():
 # (what is marked while a command runs, and unmarked however it ends, is
 # not looked at: running, busy)
 KNOWN_ORDER = {
-    ('indx_chamber_vent.py', 'cmd_CHAMBER_VENT'):
-        "not right yet: CONTROL= is taken before STATE= is looked at",
     ('indx_head.py', 'cmd_INDX_HEAD_CLEAR_FAULTS'):
         "the head is asked to clear its faults, and its answer decides",
     ('indx_heater_selftest.py', 'cmd_INDX_HEATER_SELFTEST'):

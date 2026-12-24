@@ -3473,11 +3473,13 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   there is, of a file or of a host (host-side, NO reflash).** `M862.1` noted what it asked before
   its checks: one that was refused for the nozzle or for offsets that were not measured still held
   a spool join of the running print against it. It is noted after the checks now (#378). The same
-  order was wrong in four more places: `FILAMENT_CHECK` took the flow (`MVS=`) of a file that it
+  order was wrong in five more places: `FILAMENT_CHECK` took the flow (`MVS=`) of a file that it
   refused, so a flexible filament was purged at the rate of PLA; `M865` with an `L` that is no tool
   had changed the parameters, and a number in it that is none (`THOT`, `Tnan`, `LX`) shut Klipper
-  down, where it is an error now, as is one below 0 or above 500; `SET_INDX_HEAD_LED` kept the half that came before a value out of
-  range; `INDX_CLEANER_CALIBRATE` moved to the bin before it read `SAMPLES`. `HOST_PRINT
+  down, where it is an error now, as is one below 0 or above 500; `SET_INDX_HEAD_LED` kept the half
+  that came before a value out of range; `INDX_CLEANER_CALIBRATE` moved to the bin before it read
+  `SAMPLES`; `CHAMBER_VENT PRINT=` kept its `CONTROL` and `STATE` when somebody could have a hand at
+  a tool and it was refused. `HOST_PRINT
   STATE=start` while a file printed or was paused cleared what that file asked of the nozzles; it
   stays now, and a host that hands its print to a file still starts with nothing (#379).
   `[filaments]` asked `print_stats` alone whether there is a print: filament that left its sensor

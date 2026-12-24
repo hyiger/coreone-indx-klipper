@@ -204,8 +204,7 @@ class IndxChamberVent:
             return None, None
         return ('closed' if max(temps) > self.max_open_temp else 'open',
                 max(temps))
-    def _start_print(self, gcmd, types):
-        state, temp = self._wanted_state(types)
+    def _start_print(self, gcmd, types, state, temp):
         if state is None or state == self.state or self.control == 'off':
             return
         if self.control == 'manual':
@@ -215,9 +214,6 @@ class IndxChamberVent:
             # (asked for once, as Prusa's firmware does)
             self.state = state
             return
-        waits = self._get_hands_on()
-        if waits is not None:
-            raise gcmd.error("CHAMBER_VENT: %s." % (waits,))
         self.move_vent(state)
     def _end_print(self, gcmd):
         if (self.control != 'automatic' or not self.close_after_print
@@ -250,19 +246,28 @@ class IndxChamberVent:
         if control not in CONTROLS:
             raise gcmd.error("CONTROL is one of %s" % (", ".join(CONTROLS),))
         state = gcmd.get('STATE', None)
-        if state is not None and state.lower() not in STATES:
+        if state is None:
+            state = self.state
+        elif state.lower() in STATES:
+            state = state.lower()
+        else:
             raise gcmd.error("STATE is one of %s" % (", ".join(STATES),))
         types = gcmd.get('PRINT', None)
         print_end = gcmd.get_int('PRINT_END', 0)
-        # (all of it is right: only now is anything changed)
-        self.control = control
-        if state is not None:
-            self.state = state.lower()
         if types is not None:
             # (each once)
             types = list(dict.fromkeys(
                 [t.strip().upper() for t in types.split(',') if t.strip()]))
-            self._start_print(gcmd, types)
+            wanted, temp = self._wanted_state(types)
+            waits = self._get_hands_on()
+            if (waits is not None and control == 'automatic'
+                and wanted not in (None, state)):
+                raise gcmd.error("CHAMBER_VENT: %s." % (waits,))
+        # (all of it is right, and it may be done: only now is anything
+        # changed)
+        self.control, self.state = control, state
+        if types is not None:
+            self._start_print(gcmd, types, wanted, temp)
             return
         if print_end:
             self._end_print(gcmd)

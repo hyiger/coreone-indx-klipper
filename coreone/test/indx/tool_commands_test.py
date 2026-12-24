@@ -605,21 +605,30 @@ def test_vent_and_hands():
             check(waits in told and (error is None) == ("PRINT_END" in name),
                   "%s: %s, said %s" % (what, error, said))
     # How it stands is told, and noted, at any time.  A command with
-    # something wrong in it changes nothing
+    # something wrong in it changes nothing, and neither does one that may
+    # not move the lever now
     obj = vent(**COLD_PULL)
     for params, state, control in (
             ({}, "closed", "automatic"),
             ({'STATE': "Open"}, "open", "automatic"),
             ({'CONTROL': "Manual"}, "open", "manual"),
             ({'CONTROL': "off", 'STATE': "ajar"}, "open", "manual"),
-            ({'CONTROL': "never", 'STATE': "closed"}, "open", "manual")):
+            ({'CONTROL': "never", 'STATE': "closed"}, "open", "manual"),
+            ({'CONTROL': "automatic", 'STATE': "closed", 'PRINT': "PLA"},
+             "open", "manual"),
+            ({'CONTROL': "automatic", 'PRINT': "PLA"}, "open", "automatic"),
+            ({'PRINT': "ASA"}, "open", "automatic"),
+            ({'CONTROL': "off", 'PRINT': "ASA"}, "open", "off")):
         gcmd, error = Gcmd(**params), None
         gcmd.respond_info = lambda msg, log=True: None
         try:
             obj.cmd_CHAMBER_VENT(gcmd)
         except CommandError as e:
             error = str(e)
-        wrong = "ajar" in params.values() or "never" in params.values()
+        wrong = params in (
+            {'CONTROL': "off", 'STATE': "ajar"},
+            {'CONTROL': "never", 'STATE': "closed"}, {'PRINT': "ASA"},
+            {'CONTROL': "automatic", 'STATE': "closed", 'PRINT': "PLA"})
         check((obj.state, obj.control) == (state, control) and not obj.moved
               and (error is not None) == wrong, "CHAMBER_VENT %s: %s, %s, %s"
               % (params, obj.state, obj.control, error))
