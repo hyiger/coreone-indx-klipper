@@ -192,10 +192,13 @@ def test_refused():
     with open(CONFIGS[0]) as f:
         found = set(re.findall(
             r'action:prompt_(?:footer_)?button [^|\n]*\|([^|"]+)', f.read()))
-    buttons = sorted([re.sub(r'\{[^}]*\}', "", b).strip() for b in found])
-    check(len(buttons) >= 7 and "_ST_RUN" in buttons, "buttons %s"
+    # (the number of a question that is up: 0 before the first one)
+    buttons = sorted([re.sub(r'\{tool\}', "2", b.replace("{n}", "0")).strip()
+                      for b in found])
+    check(len(buttons) >= 7 and "_ST_RUN ASK=0" in buttons
+          and not [b for b in buttons if "ASK=0" not in b], "buttons %s"
           % (buttons,))
-    shows = ("_ST_CLOSE", "_ST_RESULT")
+    shows = ("_ST_CLOSE ASK=0", "_ST_RESULT ASK=0")
     for state in ("printing", "paused"):
         for command in buttons + ["SELFTEST_PRINTER"]:
             printer = make(tool=2, next="CALIBRATE_PRINTER",
@@ -205,11 +208,12 @@ def test_refused():
                 printer.run(command)
             except runner.Refused as e:
                 error = str(e)
-            # (closing a question forgets what it was to lead on to, and
-            # does nothing else)
+            # (closing a question uses up its number and forgets what it
+            # was to lead on to, and does nothing else)
             effects = [line for line in printer.effects()
-                       if not line.startswith(
-                           "SET_GCODE_VARIABLE MACRO=SELFTEST_PRINTER")]
+                       if not line.startswith((
+                           "SET_GCODE_VARIABLE MACRO=SELFTEST_PRINTER",
+                           "SAVE_VARIABLE VARIABLE=selftest_asked "))]
             check(not effects and (
                 command in shows or (error and "print" in error
                                      and not printer.ran)),
@@ -233,6 +237,92 @@ def test_refused():
             except runner.Refused as e:
                 check(not printer.ran, "%s during %s ran %s"
                       % (command, what, printer.ran))
+
+# A button that is refused: the question that is up stays, and nothing runs
+def stays(printer, command, what, text):
+    before = prompt(printer), dict(printer.variables), dict(printer.status[
+        "gcode_macro SELFTEST_PRINTER"]), len(printer.ran)
+    try:
+        printer.run(command)
+        check(False, "%s: %s ran %s" % (what, command,
+                                        printer.ran[before[3]:]))
+    except runner.Refused as e:
+        check(text in str(e), "%s: %s: %s" % (what, command, e))
+    check(before == (prompt(printer), dict(printer.variables),
+                     dict(printer.status["gcode_macro SELFTEST_PRINTER"]),
+                     len(printer.ran)),
+          "%s: %s ran %s" % (what, command, printer.ran[before[3]:]))
+
+def at_heaters(tool=1):
+    printer = make(tool=tool, next="CALIBRATE_PRINTER")
+    printer.run("_ST_RUN")
+    press(printer, "Test the heaters")
+    check(prompt(printer)[0] == "Test the heaters", "no question")
+    return printer
+
+# The nozzle that was confirmed is tested, and no other one (#332)
+def test_nozzle_of_the_question():
+    for tool in (2, -1, None):
+        printer = at_heaters()
+        title, text, buttons = prompt(printer)
+        check("nozzle of tool 1" in " ".join(text), "text %s" % (text,))
+        printer.status['indx_toolchanger'].tool = tool
+        stays(printer, buttons["Bed and nozzle"], "tool %s now" % (tool,),
+              "for the nozzle of tool 1")
+        # The bed alone was a choice of its own
+        printer.run(buttons["Bed only"])
+        check(printer.ran[-1] == "INDX_HEATER_SELFTEST BED=1 NOZZLE=0",
+              "bed only: %s" % (printer.ran,))
+    printer = at_heaters()
+    press(printer, "Bed and nozzle")
+    check(printer.ran[-1] == "INDX_HEATER_SELFTEST BED=1 NOZZLE=1",
+          "bed and nozzle: %s" % (printer.ran,))
+
+# Buttons of a question that is not up any more: pressed twice, or on a
+# screen that still shows it
+def test_earlier_question():
+    printer = make(tool=1, next="CALIBRATE_PRINTER")
+    printer.run("SELFTEST_PRINTER")
+    seen = dict(prompt(printer)[2])
+    printer.status["gcode_macro SELFTEST_PRINTER"].next = "CALIBRATE_PRINTER"
+    for label in ("Start", "Test the heaters", "Back", "Run again",
+                  "Test the heaters", "Bed and nozzle"):
+        old = dict(prompt(printer)[2])
+        printer.run(old[label])
+        seen.update(old)
+        for name, command in seen.items():
+            stays(printer, command, "%s after %s" % (name, label),
+                  "earlier question")
+    # ... also the same question with the same tool, asked anew
+    printer.run(printer.macros["DELAYED _ST_HEAT_SHOW"])
+    press(printer, "Back")
+    press(printer, "Test the heaters")
+    stays(printer, seen["Bed and nozzle"], "the question of before",
+          "earlier question")
+    stays(printer, seen["Bed only"], "the question of before",
+          "earlier question")
+    # The one that is up is answered, also without its number
+    printer.run("_ST_HEAT_RUN NOZZLE=1")
+    check(printer.ran[-1] == "INDX_HEATER_SELFTEST BED=1 NOZZLE=1",
+          "typed: %s" % (printer.ran,))
+
+# Something else waits for somebody with a hand at a tool or at the head:
+# its question stays, and nothing heats (#332)
+def test_hands_on():
+    printer = at_heaters()
+    printer.status['indx_toolchanger']['hands_on'] = (
+        "a cold pull waits for an answer. Answer its prompt, or"
+        " _COLD_PULL_ABORT ends it")
+    for label, command in prompt(printer)[2].items():
+        stays(printer, command, label, "_COLD_PULL_ABORT")
+    for command in ("SELFTEST_PRINTER", "_ST_RUN", "_ST_HEAT_ASK",
+                    "_ST_HEAT_RUN NOZZLE=0", "_ST_HEAT_RUN NOZZLE=1"):
+        stays(printer, command, "typed", "_COLD_PULL_ABORT")
+    # The question is still there after it
+    printer.status['indx_toolchanger']['hands_on'] = None
+    press(printer, "Bed and nozzle")
+    check(printer.ran[-1] == "INDX_HEATER_SELFTEST BED=1 NOZZLE=1",
+          "after it: %s" % (printer.ran,))
 
 def main():
     for name, func in sorted(globals().items()):

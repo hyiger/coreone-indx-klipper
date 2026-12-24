@@ -813,7 +813,11 @@ of a change and of a cold pull carries the number of what it was shown for
 still shows is refused and changes nothing, so it cannot move, feed or heat the tool of a later
 one. The same command typed without the number answers the current one. The buttons of
 `INDX_RELEASE_NOZZLE` (`RELEASE=<n>`), of a full waste bin (`WARNING=<n>`) and of an autoload offer
-(`OFFER=<n>`) do the same. Only one of a load, a change and a cold pull can wait for an answer:
+(`OFFER=<n>`) do the same. In the setup, the self-test and the calibration every question has a
+number of its own, and its buttons carry it (`_CAL_DOCK_MEASURE DOCK=<n> ASK=<n>`): a button that is
+pressed twice, or on a screen that still shows an earlier question, is refused, so a second press of
+**Measure** does not start the motors while you push the head into the next dock. Only one of a
+load, a change and a cold pull can wait for an answer:
 while it does the others do not begin, so finish or abort it first. Filament that is pushed into an
 empty tool (`autoload.cfg`) is not offered to be loaded while a print of a file or of a host runs or
 is paused, but once after it, and an offer that is answered in a print stays: the same button works
@@ -2868,7 +2872,10 @@ of each check as a prompt - on the printer's own screen, on a touchscreen and in
 From there it offers the [heater self-test](#heater-self-test): the bed alone, or the bed and the
 nozzle of the tool that is in the head. A heater test that could not be made - the fan of the
 heat break does not turn, the heater did not cool down in time - is shown as `NOT TESTED`, not as
-good.
+good. **Bed and nozzle** tests the nozzle that the question named: with another tool in the head by
+then, or none, it is refused, and nothing heats. **Bed only** does not depend on the tool. While a
+load, a filament change, a cold pull or the calibration waits for an answer, no question of the
+self-test or the setup is asked or answered.
 
 The axes, the docks and the tools are not part of it: `CALIBRATE_PRINTER` goes through them.
 
@@ -2981,7 +2988,9 @@ The current window carries a note in Prusa's sources that it is yet to be tuned 
   is tested is the one in the head, or tool `TOOL`, which is picked for it; with an empty head
   and no `TOOL`, the first tool with a calibrated dock. Not while a print runs or is paused
   (of a file, or one that a host streams): the test turns the bed off and parks the tool,
-  which the print needs as they were. The console shows
+  which the print needs as they were. Also not while something waits for somebody with a hand at a
+  tool or at the head (a load, a filament change, a cold pull, the calibration, a dock that is
+  being calibrated); the message says how to end that. The console shows
   a line every ten seconds (`Heater self-test: nozzle cooling down (132C), bed heating (45C)`)
   and the result of each heater; a heater that did not pass makes the command an error that
   says why.

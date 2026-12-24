@@ -86,7 +86,7 @@ Then add what you want, with what it needs before it. Each file names that at it
 | `print_delay.cfg` | - | `[respond]`, `[virtual_sdcard]`, `[indx_toolchanger]` (whether a print runs, also one that a host streams); `[indx_tool_mapping]` if there is one |
 | `screen.cfg` | `filament.cfg`, `cold_pull.cfg` | the INDX sections |
 | `calibration.cfg` | - (with `wastebin.cfg` it also asks which bin there is) | `[respond]`, `[force_move]` with `enable_force_move`, `[save_variables]`, the `[homing_override]` of `machine.cfg`, the INDX sections |
-| `selftest.cfg` | - | `[respond]`, `[indx_selftest]`; `[indx_heater_selftest]` for the heater test |
+| `selftest.cfg` | - | `[respond]`, `[save_variables]`, `[indx_selftest]`; `[indx_heater_selftest]` for the heater test |
 | `setup.cfg` | `selftest.cfg` and `calibration.cfg` | `[save_variables]`; `[indx_setup]` for the parts that not every printer has (without it, the setup goes on to the calibration) |
 
 The stock configuration has all of these sections but `[indx_tool_mapping]`: `machine.cfg` the

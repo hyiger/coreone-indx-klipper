@@ -321,7 +321,8 @@ def test_target_below_limit():
 
 # The test is refused in a print and in a pause of one, of a file or of
 # a host (#236), before it changes anything: it turns the bed off and
-# parks the tool, which the print needs as they were when it is resumed
+# parks the tool, which the print needs as they were when it is resumed.
+# So it is while somebody may have a hand at a tool or at the head (#332)
 def test_refused_in_print():
     class CommandError(Exception):
         pass
@@ -349,16 +350,20 @@ def test_refused_in_print():
         def get_int(self, name, default=None, **limits):
             return {'NOZZLE': 0}.get(name, default)
     def selftest(state="standby", paused=False, streamed=False,
-                 idle="Ready", changer=True, moves=0):
+                 idle="Ready", changer=True, moves=0, calibrating=None,
+                 macros={}, refusal="print is running or paused"):
         gcode_io = GcodeIO()
         printer = Printer({
             'print_stats': Status(state=state),
             'pause_resume': Status(is_paused=paused),
             'idle_timeout': Status(state=idle), 'gcode_io': gcode_io})
+        for name, status in macros.items():
+            printer.objects["gcode_macro " + name] = Status(**status)
         if changer:
             tc = object.__new__(indx_toolchanger.IndxToolchanger)
             tc.printer, tc.reactor = printer, Reactor()
             tc._init_stream()
+            tc.calibrating = calibrating
             if streamed:
                 # (what the last check of the stream saw)
                 tc._start_host_print(False)
@@ -374,8 +379,7 @@ def test_refused_in_print():
         try:
             obj.cmd_INDX_HEATER_SELFTEST(Gcmd())
         except CommandError as e:
-            check("print is running or paused" in str(e)
-                  and not obj.running, "error %s" % (e,))
+            check(refusal in str(e) and not obj.running, "error %s" % (e,))
             return False
         except Started:
             return True
@@ -394,6 +398,19 @@ def test_refused_in_print():
                    {'state': "paused", 'changer': False},
                    {'state': "printing", 'changer': False}):
         check(not selftest(**kwargs), "a test in a print: %s" % (kwargs,))
+    # Something waits for hands-on work, and how to end it is told
+    waiting = {'LOAD_FILAMENT': {'waiting': False, 'check': False},
+               'COLD_PULL': {'step': "none"},
+               'CALIBRATE_PRINTER': {'step': "none"}}
+    check(selftest(macros=waiting), "a test while nothing waits is refused")
+    for name, status, refusal in (
+            ('LOAD_FILAMENT', {'waiting': True}, "_LOAD_FILAMENT_ABORT"),
+            ('COLD_PULL', {'step': "pull"}, "_COLD_PULL_ABORT"),
+            ('CALIBRATE_PRINTER', {'step': "docks"}, "_CAL_STOP")):
+        check(not selftest(macros=dict(waiting, **{name: status}),
+                           refusal=refusal), "a test while %s waits" % (name,))
+    check(not selftest(calibrating=2, refusal="INDX_DOCK_ABORT"),
+          "a test while a dock is measured")
 
 if __name__ == "__main__":
     test_refused_in_print()
