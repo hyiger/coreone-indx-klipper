@@ -3581,7 +3581,7 @@ copyright notices and per-file license headers are **retained unchanged**; the l
 - **INDX: the tool mapping, the spool joins and a runout belong to their print (host-side and macros,
   NO reflash; ⚠ SIMULATED ONLY).** A mapping (`M863`) and joins (`M864`) stayed until somebody reset
   them, so a screen sent the resets after each print, and one that came late took the mapping of the
-  next print along (hyiger/dockside#233, #251). `indx_tool_mapping` now resets both by itself when
+  next print along (Dockside #233, #251). `indx_tool_mapping` now resets both by itself when
   their print is over, of a file or of a host, on the event of the print job; what is mapped before
   that end was noticed is the next print's, and a host that hands its print to the SD card goes on
   with the same one. `printer.indx_tool_mapping.job` is the number of the print that uses them. While
