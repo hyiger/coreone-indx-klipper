@@ -3684,7 +3684,7 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   looks at renamed commands. — 2026-12-24
 
 - **INDX: a head that was put into a dock by hand stays noted until it is out (host-side, NO reflash;
-  ⚠ SIMULATED ONLY; hyiger/dockside#232, #242, #251).** `INDX_DOCK_ABORT`, an error on the way out of
+  ⚠ SIMULATED ONLY; Dockside #232, #242, #251).** `INDX_DOCK_ABORT`, an error on the way out of
   the dock, a shutdown and a restart ended the calibration of a dock, and with it all that klippy knew
   of a head that still stood in it: the next command that homes or fetches a tool started from there.
   Only the guided calibration kept a note of its own. The tool changer notes the dock before the
