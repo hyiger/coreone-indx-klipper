@@ -3346,6 +3346,24 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   before it, and how to take away the cancel hook of `client.cfg` without `cancel.cfg`.
   — 2026-12-21
 
+- **No other command picks or heats a tool while a prompt waits for a hand at it (host-side and
+  macros, NO reflash).** `UNLOAD_FILAMENT`, `UNLOAD_ALL` and `PURGE_FILAMENT` picked and heated a
+  tool while a cold pull asked for its PTFE tube to be removed, or a load or a change waited (issue
+  #326). They are refused now, before anything moves or heats, with what waits and how to end it,
+  and so are `INDX_CLEAN_TOOLS` and, outside of a print, `M870`; a change is refused while the
+  calibration waits. The first prompt of a cold pull asks for the unload of
+  its tool: that one still works. A second `COLD_PULL` took the place of one that was not finished,
+  whose nozzle then stayed at 285 C after Stop (issue #327): it is refused too, and Abort ends a
+  cold pull only after its heater is off, so that it can be pressed again if that failed. One that
+  was left - its step ended with an error, the idle timeout turned the printer off, or a print has
+  begun since - is ended by the next `COLD_PULL`, heater first. A material button of an autoload
+  offer loaded without another look (issue #336): it now does nothing if the filament was pulled
+  out again, the sensors do not answer, or the tool has filament by now. `coreone/docs/INDX.md`
+  says so. `coreone/test/indx/maintenance_buttons_test.py` and `tool_commands_test.py`: each
+  command at each prompt, the cold pulls that are open and those that were left, and offers that
+  changed before the watch saw it.
+  — 2026-12-23
+
 - **Old Change Filament and Cold Pull buttons do nothing, and an autoload offer waits for the end of
   a host's print (macros, NO reflash).** A button of an earlier `CHANGE_FILAMENT`, `CHANGE_ALL` or
   `COLD_PULL` that another screen still showed acted on the one that waited now: it picked its tool

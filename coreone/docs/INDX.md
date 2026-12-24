@@ -821,7 +821,19 @@ load, a change and a cold pull can wait for an answer:
 while it does the others do not begin, so finish or abort it first. Filament that is pushed into an
 empty tool (`autoload.cfg`) is not offered to be loaded while a print of a file or of a host runs or
 is paused, but once after it, and an offer that is answered in a print stays: the same button works
-when the print is over.
+when the print is over. A material button of an offer looks at the sensor and at the tool again: if
+the filament was pulled out, the sensors do not answer or the tool has filament by now, it is
+refused and nothing is picked, noted or closed.
+
+While a load, a change, a cold pull or the guided calibration waits for an answer, or a dock is
+being calibrated by hand, somebody may have a hand at a tool. These commands are refused then, with
+how to end what waits: `UNLOAD_FILAMENT`, `UNLOAD_ALL`, `PURGE_FILAMENT`, `INDX_CLEAN_TOOLS`
+and, outside of a print, `M870`. (A plain `T<n>`, `P0` or `INDX_PICK_TOOL`
+is not: the procedures use them.) The first prompt of a cold pull asks for the unload of its tool,
+so `UNLOAD_FILAMENT` of that tool works there. A second `COLD_PULL` is refused as well: answer the
+prompt of the first one, or `_COLD_PULL_ABORT` ends it and turns its heater off. A cold pull that
+was left does not stop a new one, which ends it first: its step ended with an error, the idle
+timeout turned the printer off, or a print has begun since.
 
 The cleanup a second
 after a cancel (`cancel.cfg`: the bed down, the vent closed, the head parked) moves nothing when
@@ -2404,7 +2416,8 @@ the printer configuration has to include the bin.
   them with the heater off. Not while a print runs or is paused (of a file, or one that a host
   streams): nothing would pick the tool of the print again. (The command itself, typed in the
   terminal of such a host, is no print; a run of at least 20 moves that the host sent is, from
-  the last of them on.) This is what `M1970` does in Prusa's firmware.
+  the last of them on.) Nor while a load, a change, a cold pull or a calibration waits for an
+  answer. This is what `M1970` does in Prusa's firmware.
 
 A sequence that works on the brush first goes into the bin if the nozzle is outside
 (`enter_cleaner`), `enter_cleaner` from inside takes the short way, and `exit_cleaner` from

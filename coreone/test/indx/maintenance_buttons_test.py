@@ -9,15 +9,24 @@
 # cancel moves nothing when a print or somebody's work at the head has
 # come first (#238).
 # A button of an earlier load, change, cold pull, offer or release does
-# nothing in a later one (#279, #298).
+# nothing in a later one (#279, #298).  While somebody may have a hand at
+# the tools no other command picks or heats one (#326), a cold pull is not
+# replaced by another one (#327), and an offer to load is looked at again
+# when it is answered (#336).
 #
 # The macros are the real ones, run by the stand-in for klippy of
-# calibration_buttons_test.py.
+# calibration_buttons_test.py; whether a hand may be at the tools is what
+# klippy/extras/indx_toolchanger.py says of them.
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import os, re
+import importlib, os, re, sys
 import macros_test
 import calibration_buttons_test as runner
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                "..", "..", "..", "klippy"))
+IndxToolchanger = importlib.import_module(
+    "extras.indx_toolchanger").IndxToolchanger
 
 CONFIGS = tuple(os.path.join(macros_test.MACRO_DIR, name) for name in (
     "filament.cfg", "cold_pull.cfg", "cancel.cfg", "calibration.cfg",
@@ -37,6 +46,29 @@ class Vec(list):
     z = property(lambda self: self[2])
     e = property(lambda self: self[3])
 
+# The status of the tool changer, with the real look at what waits for a
+# hand at the tools
+class Changer(runner.Status):
+    def __init__(self, printer, status):
+        runner.Status.__init__(self, status)
+        class Macro:
+            def __init__(self, status):
+                self.get_status = lambda eventtime: status
+        class Objects:
+            def lookup_object(self, name, default=None):
+                if name not in printer.status:
+                    return default
+                return Macro(printer.status[name])
+        class Reactor:
+            def monotonic(self):
+                return 0.
+        self.__dict__['real'] = real = object.__new__(IndxToolchanger)
+        real.printer, real.reactor = Objects(), Reactor()
+    @property
+    def hands_on(self):
+        self.real.calibrating = self['calibrating']
+        return self.real.get_hands_on()
+
 # tool: the one in the head.  vent: whether the printer has one, which
 # opened by itself and is open
 def make(tool=0, vent=True, **state):
@@ -52,9 +84,11 @@ def make(tool=0, vent=True, **state):
     printer = runner.Printer(configs=CONFIGS, on={
         'INDX_PICK_TOOL': pick, 'G12': clean}, **state)
     st = printer.status
+    st['indx_toolchanger'] = Changer(printer, st['indx_toolchanger'])
     st['indx_toolchanger'].update(
-        tool=tool, state="ready", notice="", host_print=False,
+        tool=tool, state="ready", notice="", host_print=False, job=0,
         host_prints=0, last_change=runner.Status(id=None, completed=True))
+    st['idle_timeout'] = runner.Status(state="Ready")
     st['print_stats'].update(job_count=0)
     st['pause_resume'].update(pause_count=0)
     st['filaments'] = runner.Status(
@@ -79,7 +113,8 @@ def make(tool=0, vent=True, **state):
 def host(printer, state):
     changer = printer.status['indx_toolchanger']
     changer.update(print_active=True, host_print=True,
-                   host_prints=changer['host_prints'] + 1)
+                   host_prints=changer['host_prints'] + 1,
+                   job=changer['job'] + 1)
     printer.status['pause_resume']['is_paused'] = state == "paused"
     if state == "paused":
         printer.status['pause_resume']['pause_count'] += 1
@@ -412,7 +447,7 @@ def test_stale_change_buttons():
     # A prompt whose change is over closes, if there is no other one
     printer = unload_printer()
     stale = press(printer, several % 1)
-    press(printer, "UNLOAD_ALL TOOLS=4")
+    press(printer, stale["Abort"])
     press(printer, stale["Abort"])
     check("prompt_end" in " ".join(printer.ran) and not effects(printer),
           "Abort of a change that is over: %s" % (printer.ran,))
@@ -468,6 +503,7 @@ def test_stale_cold_pull_buttons():
                       "the buttons %s: %s" % (what, now))
                 if not stop:
                     continue
+                printer.run("_COLD_PULL_ABORT")
                 now = pull(printer, tool, prompts)[-1]
                 stop = [c for c in now.values() if "_ABORT" in c][0]
                 press(printer, stop.split()[0] if typed else stop)
@@ -514,6 +550,179 @@ def test_one_waits():
         press(printer, now["Continue"])
         check(effects(printer), "Continue of %s: %s" % (first, printer.ran))
 
+# The commands that pick a tool and heat it by themselves, while something
+# else waits for a hand at the tools or at the head, at each of its
+# prompts: refused with how to end it, and it waits on as it did.  They
+# run once it was ended (#326).
+def test_hands_on():
+    commands = ("UNLOAD_FILAMENT TOOL=2", "UNLOAD_FILAMENT",
+                "UNLOAD_ALL TOOLS=2", "UNLOAD_ALL", "PURGE_FILAMENT TOOL=2",
+                "PURGE_FILAMENT")
+    changes = ("CHANGE_FILAMENT TOOL=2", "CHANGE_ALL TOOLS=2,3")
+    waits = [("COLD_PULL TOOL=1", prompts, "_COLD_PULL_ABORT")
+             for prompts in range(1, 7)]
+    waits += [("LOAD_FILAMENT TOOL=1", 0, "_LOAD_FILAMENT_ABORT"),
+              ("LOAD_FILAMENT TOOL=1", 1, "_LOAD_FILAMENT_ABORT"),
+              ("CHANGE_FILAMENT TOOL=1", 0, "_CHANGE_FILAMENT_ABORT"),
+              ("CHANGE_ALL TOOLS=1,3", 0, "_CHANGE_ALL_ABORT"),
+              ("CALIBRATE_PRINTER STEP=docks", 0, "_CAL_STOP")]
+    for first, prompts, end in waits:
+        for command in commands + changes:
+            if command in changes and first.startswith("CHANGE"):
+                # (a change takes the place of another one)
+                continue
+            printer = unload_printer()
+            now = press(printer, first)
+            for i in range(prompts):
+                now = press(printer, now["Continue"])
+            what = "%s at prompt %d of %s" % (command, prompts + 1, first)
+            untouched(printer, command, what, "waits for an answer")
+            if command in commands:
+                untouched(printer, command, what, end)
+            printer.run(end)
+            press(printer, command)
+            check([line for line in printer.ran if line.startswith(
+                      "INDX_PICK_TOOL")] and "M109 S215.0" in printer.ran,
+                  "%s, after its end: %s" % (what, printer.ran))
+    # A dock that is calibrated by hand
+    for command in commands + changes:
+        printer = unload_printer()
+        printer.status['indx_toolchanger']['calibrating'] = 2
+        untouched(printer, command, command + " with a hand at dock 2",
+                  "calibrat")
+    # What a row of loads left when one of them failed waits for nobody
+    for command in commands:
+        printer = unload_printer()
+        printer.status["gcode_macro _FILAMENT_QUEUE"]['loads'] = [
+            "TOOL=3 FILAMENT=PLA"]
+        printer.run(command)
+        check("M109 S215.0" in printer.ran, "%s after a load that failed: %s"
+              % (command, printer.ran))
+    # The first prompt of a cold pull asks for the unload of its tool: that
+    # one is taken, of that tool only, and the cold pull goes on
+    for command in ("UNLOAD_FILAMENT TOOL=1", "UNLOAD_FILAMENT"):
+        printer = unload_printer()
+        printer.status['indx_toolchanger']['tool'] = 1
+        now = press(printer, "COLD_PULL TOOL=1")
+        for other in commands[0], "PURGE_FILAMENT TOOL=1":
+            untouched(printer, other, other + " before a cold pull of T1",
+                      "_COLD_PULL_ABORT")
+        press(printer, command)
+        check("CLEAR_FILAMENT TOOL=1" in printer.ran
+              and "prompt" not in " ".join(printer.ran),
+              "%s before its cold pull: %s" % (command, printer.ran))
+        press(printer, now["Continue"])
+        check(printer.status["gcode_macro COLD_PULL"].step == "filament",
+              "the cold pull after it: %s" % (printer.ran,))
+
+# A cold pull that is not finished is not replaced, by one of its own tool
+# or of another: its buttons go on or turn its heater off (#327)
+def test_cold_pull_is_not_replaced():
+    cp = "gcode_macro COLD_PULL"
+    off = "SET_INDX_TOOL_TEMPERATURE TOOL=1 TARGET=0"
+    for prompts, step in enumerate(PULL_STEPS[:-1]):
+        for tool in (1, 2):
+            for end in ("Continue", "Abort"):
+                what = "COLD_PULL TOOL=%d at '%s' of T1" % (tool, step)
+                printer = make()
+                now = pull(printer, 1, prompts)[-1]
+                for text in ("the cold pull of tool 1 waits for an answer",
+                             "_COLD_PULL_ABORT ends it"):
+                    untouched(printer, "COLD_PULL TOOL=%d" % (tool,), what,
+                              text)
+                if end == "Continue":
+                    press(printer, now["Continue"])
+                    check(printer.status[cp].step == PULL_STEPS[prompts + 1],
+                          "%s, Continue: %s" % (what, printer.ran))
+                    continue
+                press(printer, now.get("Abort", now.get(
+                    "Stop", "_COLD_PULL_ABORT")))
+                check(printer.status[cp].step == "none"
+                      and (off in printer.ran) == (step != "pick"),
+                      "%s, Abort: %s" % (what, printer.ran))
+                check(pull(printer, tool, 1), "a cold pull after it")
+    # An Abort that ends with an error (the heater is off after all of it
+    # only) leaves the cold pull as it was: the button works again
+    for command in ("SET_INDX_TOOL_TEMPERATURE", "M906"):
+        printer = make()
+        now = pull(printer, 1, 3)[-1]
+        def fail(p):
+            raise runner.Refused("the board does not answer")
+        printer.on[command] = fail
+        try:
+            press(printer, now["Abort"])
+            check(False, "no error of %s" % (command,))
+        except runner.Refused:
+            pass
+        check(printer.status[cp].step == "purge"
+              and "prompt_end" not in " ".join(printer.ran),
+              "an Abort that failed: %s" % (printer.ran,))
+        untouched(printer, "COLD_PULL TOOL=2", "after it", "waits for")
+        del printer.on[command]
+        press(printer, now["Abort"])
+        check(off in printer.ran and "M906 P0" in printer.ran
+              and printer.status[cp].step == "none",
+              "the Abort once more: %s" % (printer.ran,))
+
+# A cold pull that takes no answer any more does not stop the next one,
+# which turns its heater off first (#327): its step ended with an error
+# (its prompt closed when it began), the idle timeout turned the printer
+# off, or the print of a host came between and is over, or was cancelled
+def test_cold_pull_that_was_left():
+    cp = "gcode_macro COLD_PULL"
+    def failed(printer, now):
+        def fail(p):
+            raise runner.Refused("an error of the step")
+        printer.on['M109'] = fail
+        try:
+            press(printer, now["Continue"])
+            check(False, "no error of %s" % (now,))
+        except runner.Refused:
+            pass
+        del printer.on['M109']
+    def timed_out(printer, now):
+        printer.status['idle_timeout']['state'] = "Idle"
+        printer.status['toolhead']['homed_axes'] = ""
+    def printed(printer, now):
+        host(printer, "printing")
+        runner.idle(printer)
+    for what, left, first in (("a step that failed", failed, 2),
+                              ("the idle timeout", timed_out, 0),
+                              ("a host's print", printed, 0)):
+        for prompts in range(first, 7):
+            for tool in (1, 2):
+                printer = make()
+                now = pull(printer, 1, prompts)[-1]
+                step = printer.status[cp].step
+                left(printer, now)
+                check(printer.status[cp].step == step, "%s at '%s'"
+                      % (what, step))
+                shown = press(printer, "COLD_PULL TOOL=%d" % (tool,))
+                said = " ".join(printer.ran)
+                off = "SET_INDX_TOOL_TEMPERATURE TOOL=1 TARGET=0"
+                check(printer.status[cp].step == "pick"
+                      and printer.status[cp].tool == tool
+                      and (off in printer.ran) == (step != "pick")
+                      and said.rfind("prompt_end") < said.find(
+                          "prompt_begin INDX cold pull - tool %d" % (tool,)),
+                      "a cold pull after %s at '%s': %s"
+                      % (what, step, printer.ran))
+                # (it is an open one like any other, also after a step of
+                # the same name failed in the one before)
+                printer.status['idle_timeout']['state'] = "Ready"
+                untouched(printer, "COLD_PULL TOOL=3", "one more", "waits")
+                press(printer, shown["Continue"])
+                check(printer.status[cp].step == "filament",
+                      "Continue of it: %s" % (printer.ran,))
+    # One that the idle timeout turned off goes on all the same, if its
+    # prompt is answered
+    printer = make()
+    now = pull(printer, 1, 2)[-1]
+    timed_out(printer, now)
+    press(printer, now["Continue"])
+    check("M109 S285" in printer.ran and printer.status[cp].step == "purge",
+          "Continue after the idle timeout: %s" % (printer.ran,))
+
 # A nozzle that the head does not let go of: the button of an earlier
 # question would take the one that is there now to the dock of another
 # (#298)
@@ -553,7 +762,6 @@ def autoload_printer(**state):
     st['indx_filament_sensors'] = runner.Status(
         state="ok", filament_detected=[False] * 8, enabled=[True] * 8,
         sensors=["no_filament"] * 8)
-    st['idle_timeout'] = runner.Status(state="Ready")
     watch(printer)
     return printer
 
@@ -672,6 +880,49 @@ def test_stale_offer():
         check("INDX_PICK_TOOL TOOL=1 S=1" in printer.ran
               and "SET_FILAMENT TYPE=PETG TOOL=1" in printer.ran,
               "%s, typed %s: %s" % (command, typed, printer.ran))
+
+# What changed since the last look at the sensors: the button of the
+# offer that is up looks itself, before it closes a prompt, picks, or
+# tells what the tool has (#336)
+def test_offer_that_changed():
+    al = "gcode_macro AUTOLOAD"
+    def pulled_out(printer):
+        insert(printer, False)
+        printer.status['indx_filament_sensors'].sensors[1] = "no_filament"
+    def no_answer(printer):
+        printer.status['indx_filament_sensors']['state'] = "no_answer"
+    def loaded(printer):
+        printer.status['filaments'].loaded[1] = "PETG"
+    for what, change, want in (
+            ("pulled out", pulled_out, "sees no filament"),
+            ("no answer", no_answer, "do not answer"),
+            ("loaded otherwise", loaded, "has PETG by now")):
+        for typed in (False, True):
+            printer = autoload_printer()
+            insert(printer)
+            offer = watch(printer)
+            command = offer["PLA"].split(" OFFER=")[0 if typed else -1]
+            command = command if typed else offer["PLA"]
+            change(printer)
+            untouched(printer, command, "PLA, " + what, want)
+            check(printer.status[al].asking == 1, "%s: the offer" % (what,))
+            # The next look ends an offer that is over, with its prompt;
+            # one that no sensor answers for works once they do
+            watch(printer)
+            if change is no_answer:
+                check("prompt" not in " ".join(printer.ran)
+                      and printer.status[al].asking == 1,
+                      "a look, %s: %s" % (what, printer.ran))
+                printer.status['indx_filament_sensors']['state'] = "ok"
+                press(printer, command)
+                check("INDX_PICK_TOOL TOOL=1 S=1" in printer.ran
+                      and "SET_FILAMENT TYPE=PLA TOOL=1" in printer.ran,
+                      "PLA, with an answer: %s" % (printer.ran,))
+                continue
+            check(printer.status[al].asking == -1 and "prompt_end"
+                  in " ".join(printer.ran), "a look, %s: %s"
+                  % (what, printer.ran))
+            untouched(printer, command, "PLA later, " + what, "is over")
 
 # A filament change that is refused in the print of a host keeps its
 # prompt, its step and its row; the same button works once the print is
