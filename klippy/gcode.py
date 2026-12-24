@@ -109,6 +109,7 @@ class GCodeDispatch:
         # Command handling
         self.is_printer_ready = False
         self.mutex = printer.get_reactor().mutex()
+        self.script_depth = 0
         self.output_callbacks = []
         self.base_gcode_handlers = self.gcode_handlers = {}
         self.ready_gcode_handlers = {}
@@ -235,12 +236,21 @@ class GCodeDispatch:
                     raise
             gcmd.ack()
     def run_script_from_command(self, script):
-        self._process_commands(script.split('\n'), need_ack=False)
+        # (what a command runs is told from what was sent: indx_gate.py)
+        self.script_depth += 1
+        try:
+            self._process_commands(script.split('\n'), need_ack=False)
+        finally:
+            self.script_depth -= 1
     def run_script(self, script):
         with self.mutex:
             self._process_commands(script.split('\n'), need_ack=False)
     def get_mutex(self):
         return self.mutex
+    # For a timer or a button, which hold the mutex themselves
+    # (get_mutex): a script that is sent, not the steps of a command
+    def run_script_in_mutex(self, script):
+        self._process_commands(script.split('\n'), need_ack=False)
     def create_gcode_command(self, command, commandline, params):
         return GCodeCommand(self, command, commandline, params, False)
     # Response handling

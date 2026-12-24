@@ -1397,7 +1397,7 @@ class PromptPrinter:
             self.ran.append(script)
             if self.during is not None:
                 self.during()
-        p.gcode.run_script_from_command = run_script
+        p.gcode.run_script_in_mutex = run_script
         p.gcode.get_mutex = lambda: self
         p.reactor.register_callback = self.callbacks.append
         p.ui._handle_ready()

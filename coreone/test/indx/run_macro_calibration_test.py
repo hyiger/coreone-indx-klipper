@@ -523,7 +523,7 @@ class Tests(screen.Tests):
     # What other macros do while the calibration waits
     def test_others(self):
         api = self.session.api
-        self.gcode_error("SCREEN_HOME", "The calibration waits")
+        self.gcode_error("SCREEN_HOME", "the calibration waits")
         with open(os.path.join(self.gcode_dir, "later.gcode"), "w") as f:
             f.write("G4 P100\n")
         api.gcode_ok("PRINT_AFTER FILE=later.gcode SECONDS=1")
@@ -623,13 +623,13 @@ class Tests(screen.Tests):
     # One step alone: it saves, and nothing follows
     def test_one(self):
         api = self.session.api
+        api.gcode_ok("G28 X Y", 120.)
         api.gcode_ok("CALIBRATE_PRINTER")
         self.asks("Calibrate the printer", "Start")
         self.press_ok("One step")
         self.press_ok("Filament sensors")
         title = self.asks("Filament sensors", "All loaded")[0]
         check("of 9" not in title, "the title: %s" % (title,))
-        api.gcode_ok("G28 X Y", 120.)
         api.gcode_ok("_CAL_PARK", 60.)
         self.press_saves("All loaded")
         self.asks("Step complete", "Close")

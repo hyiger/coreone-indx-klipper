@@ -17,7 +17,7 @@ import os, select, sys, threading, time, tty
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TEST_DIR)
 import extension_sim, run_bed_test, run_toolchanger_test
-from run_sim_test import Session, TestFailure, check, wait_for
+from run_sim_test import OWN_MACRO, Session, TestFailure, check, wait_for
 from run_tool_offset_test import LATE_GAP
 from extension_sim import (FS_UNINITIALIZED, FS_NO_FILAMENT, FS_HAS_FILAMENT,
                            FS_DISCONNECTED)
@@ -40,7 +40,7 @@ SENSOR_SECTIONS = """[stock_extension]
 [indx_filament_sensors]
 poll_interval: %.2f
 
-""" % (POLL_INTERVAL,)
+""" % (POLL_INTERVAL,) + OWN_MACRO
 OLD_FILAMENTS = "[filaments]\ntools: 8\n"
 NEW_FILAMENTS = OLD_FILAMENTS + "".join(
     ["sensor_tool%d: filament_switch_sensor tool%d\n" % (i, i)
@@ -375,7 +375,7 @@ class Tests(run_bed_test.Tests):
         time.sleep(1.)
         errors = []
         thread = threading.Thread(
-            target=lambda: errors.append(api.gcode("T0", 90.)))
+            target=lambda: errors.append(api.gcode("BY_MACRO RUN='T0'", 90.)))
         thread.start()
         wait_for(lambda: self.changer()['busy'], 20.,
                  "the tool change to start")
@@ -508,7 +508,7 @@ class Tests(run_bed_test.Tests):
               "the print is %s after a runout with a script"
               % (self.print_state(),))
         # ... and with the tool that the script has nothing for
-        api.gcode_ok("T1", 90.)
+        api.gcode_ok("BY_MACRO RUN='T1'", 90.)
         self.set_filament(0, True)
         pos = api.output_pos()
         self.set_filament(1, False)

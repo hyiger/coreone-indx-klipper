@@ -857,7 +857,16 @@ class IndxToolchanger:
     # here (#297).  (A macro that the configuration does not have waits
     # for nothing.)
     def get_hands_on(self):
+        for name, waits in self.get_questions(rows=True):
+            return waits
+        return None
+    # The same for each that waits, the innermost first: (its macro, or
+    # "dock" for a dock that is calibrated by hand; what waits, and how to
+    # end it).  rows: also what is left of a row of loads after one that
+    # failed, which waits for nobody's hand.
+    def get_questions(self, rows=False):
         eventtime = self.reactor.monotonic()
+        questions = []
         for name, variables, waits in HANDS_ON_MACROS:
             macro = self.printer.lookup_object("gcode_macro " + name, None)
             if macro is None:
@@ -865,12 +874,16 @@ class IndxToolchanger:
             status = macro.get_status(eventtime)
             for variable in variables:
                 value = status.get(variable)
-                if value and str(value).lower() != "none":
-                    return waits
+                if (value and str(value).lower() != "none"
+                    and (rows or variable != "loads")):
+                    questions.append((name, waits))
+                    break
         if self.calibrating is not None:
-            return ("dock %d is being calibrated by hand. INDX_DOCK_ACCEPT"
-                    " or INDX_DOCK_ABORT ends that" % (self.calibrating,))
-        return None
+            questions.append((
+                "dock", "dock %d is being calibrated by hand."
+                " INDX_DOCK_ACCEPT or INDX_DOCK_ABORT ends that"
+                % (self.calibrating,)))
+        return questions
     # Whether the pause of klippy with this number (pause_count) still
     # waits for the filament change of its print (M600), wherever the
     # nozzle is: None, or why and how it goes on, for the refusal of
@@ -1934,4 +1947,6 @@ class IndxToolchanger:
                 'host_paused': host is not None and host.paused}
 
 def load_config(config):
+    # (which commands may run now: a table of all of them)
+    config.get_printer().load_object(config, 'indx_gate')
     return IndxToolchanger(config)
