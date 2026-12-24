@@ -350,7 +350,7 @@ class Tests(run_bed_test.Tests):
                     and mapping['job'] is None
                     and self.sensors()['runout_tool'] is None
                     and self.sensors()['runout_job'] is None)
-        wait_for(over, 8., "the mapping to end with its print", api)
+        wait_for(over, 8., "the mapping to end with its print")
         api.gcode_ok("SET_FILAMENT_SENSOR SENSOR=tool1 ENABLE=1")
         self.set_filament(0, True)
         self.set_filament(1, True)
