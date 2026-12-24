@@ -110,7 +110,8 @@ What this does and does not do:
 one sample. `klipper-telemetry.service` is a systemd unit to keep it running.
 
 The collector reconnects when Klipper restarts, and keeps up to ten minutes of samples while the
-database cannot be reached.
+database cannot be reached. A write whose answer is cut short counts as one that failed: it is
+sent again, and the database keeps one point for each time stamp.
 
 ## Where the record goes
 
@@ -122,7 +123,13 @@ database cannot be reached.
 | `--prusa-metrics HOST:PORT` | The metric handler that comes with Prusa's firmware (`utils/metrics` of Prusa-Firmware-Buddy), in the framing the firmware uses. A printer with Klipper then lands in the same database as printers with Prusa's firmware, next to their metrics, as measurements named `klipper_...` |
 | `--stdout` | Standard output |
 
-Several may be given at once.
+Several may be given at once; one that fails does not stop the others.
+
+A UDP datagram has at most 1200 bytes, the separators, the line end and the header for Prusa's
+handler included, so that it fits into one network packet. A point that is longer is sent in
+several lines with the same time stamp. A field that does not fit into a datagram by itself is
+left out, and the collector says so once. Both ways over UDP work like this; a write to
+`--influx` has no such limit.
 
 **User name, password, token.** They are read from the environment — `INFLUX_USERNAME` and
 `INFLUX_PASSWORD` (1.x), `INFLUX_TOKEN` (2.x) — and from nowhere else: not from the command

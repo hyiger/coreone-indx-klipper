@@ -30,6 +30,17 @@
 # in Moonraker's database (namespace "filament_db", key "inventory") and
 # given out, marked as stale, while Filament DB does not answer.
 #
+# A connection string that changed counts once Filament DB runs with it.
+# systemd says when: another instance of the service than the one that ran
+# when the change was seen, or one that began after the file was written, to
+# the microsecond.  Until then nothing is read, given out or recorded, also
+# while systemd does not say (it is asked again).  Seen once, it holds as long
+# as the file stays, and is kept with the inventory: a start of this bridge
+# with the same file does not wait.  Where Filament DB is not this service (no
+# systemd, or no such unit) nothing can say it: the string that is there when
+# this bridge starts counts, and one that changes later counts when Filament
+# DB and then this bridge were started again.
+#
 # The one thing written to Filament DB is the record of a print, and only
 # with "record" on: at the end of a print, POST /api/print-history with the
 # grams that each tool used, each on the spool of Filament DB that the tool
@@ -49,8 +60,9 @@
 #   filament_db_bridge.py [--socket <Moonraker's socket>] [--url <Filament DB>]
 #
 # coreone/host/filament-db.sh install makes it a service.
-import argparse, asyncio, datetime, hashlib, hmac, http.client, json, logging, os
-import random, re, subprocess, time, urllib.error, urllib.parse, urllib.request
+import argparse, asyncio, collections, datetime, hashlib, hmac, http.client
+import json, logging, os, random, re, subprocess, time
+import urllib.error, urllib.parse, urllib.request
 
 AGENT = "filament_db"
 VERSION = "1"
@@ -66,9 +78,15 @@ SWITCH_CHECK = 10   # s between looks at the switch
 TIMEOUT = 20        # s for an answer of Filament DB
 SERVICE_TIMEOUT = 60    # s that Moonraker gets to start, stop or restart it
 SERVICE = "filament-db"   # what Moonraker starts and stops (coreone/host/filament-db.sh)
+# s that the time of a file can be before the change of it: it is that of the
+# kernel's last tick (100 or more in a second)
+FILE_TICK = 0.01
+# The most bytes of one message of Moonraker (its own limit for this socket)
+MESSAGE_MAX = 20 * 1024 * 1024
 # What a connection string of MongoDB is, as filament-db.sh takes it
 CONNECTION_RE = re.compile(r"^mongodb(\+srv)?://\S+$")
 CONNECTION_MAX = 2048
+LABEL_MAX = 200     # what Filament DB takes as the label of a print, see cut()
 KEEP = 3600         # s: the same inventory is kept again after this long
 RECORD_KEY = "record"
 RECORD_MIN_MM = 0.5     # less than this through a tool: it was not used
@@ -197,12 +215,20 @@ def usage_of(start, end, items, diameter=FILAMENT_DIAMETER):
     return usage, skipped
 
 
+def cut(text, most):
+    """The text up to "most" characters as Filament DB counts them (as
+    JavaScript does: one beyond U+FFFF is two), and none of them in half."""
+    units = text.encode("utf-16-le", "replace")[:2 * most]
+    return units.decode("utf-16-le", "ignore")
+
+
 def record_body(rec, printer):
     """The POST of /api/print-history for a record that waits (printer: the
     id of this printer, see record_mark)."""
     tools = ", ".join(f"T{u['tool']} {u['grams']:g} g" for u in rec["usage"])
     body = {
-        "jobLabel": (os.path.basename(rec.get("file") or "") or "print")[:200],
+        "jobLabel": cut(os.path.basename(rec.get("file") or "") or "print",
+                        LABEL_MAX),
         "source": "other",
         "notes": f"{record_mark(rec['job'], printer)}: {tools}",
         "usage": [{"filamentId": u["filamentId"], "spoolId": u["spoolId"],
@@ -289,7 +315,7 @@ class Moonraker:
 
     async def connect(self):
         reader, self.writer = await asyncio.open_unix_connection(
-            self.path, limit=1 << 22)
+            self.path, limit=MESSAGE_MAX)
         self.reader_task = asyncio.ensure_future(self._read(reader))
 
     def connected(self):
@@ -304,6 +330,8 @@ class Moonraker:
                 except ValueError:
                     logging.warning("Moonraker sent what is no JSON")
                     continue
+                if not isinstance(msg, dict):
+                    continue
                 if "method" in msg:
                     if "id" in msg:
                         asyncio.ensure_future(self._answer(msg))
@@ -317,13 +345,17 @@ class Moonraker:
                         fut.set_exception(MoonrakerError(msg["error"]))
                     else:
                         fut.set_result(msg.get("result"))
-        except (asyncio.IncompleteReadError, ConnectionError):
-            pass
+        except (asyncio.IncompleteReadError, asyncio.LimitOverrunError,
+                OSError) as e:
+            # (whatever ends it: the bridge connects again)
+            logging.info("the connection to Moonraker ended: %s",
+                         type(e).__name__)
         finally:
             for fut in self.pending.values():
                 if not fut.done():
                     fut.set_exception(ConnectionError("Moonraker went away"))
             self.pending.clear()
+            self.close()
             self.writer = None
 
     async def _answer(self, msg):
@@ -374,6 +406,11 @@ class MoonrakerError(Exception):
         self.code = err.get("code") if isinstance(err, dict) else None
 
 
+# What a request to Moonraker can end with, short of an answer: an error, no
+# answer in time, or a connection that is gone, in whichever way
+MR_ERRORS = (MoonrakerError, OSError, asyncio.TimeoutError)
+
+
 def nothing_kept(e):
     """Whether an error of server.database.get_item says that nothing is kept
     under that key.  Moonraker answers 404 over HTTP, and over JSON-RPC - its
@@ -386,23 +423,48 @@ class UnknownMethod(Exception):
     pass
 
 
-def started_at(text):
-    """Seconds of systemctl show --timestamp=unix ("@1766145600"), or None
-    (not started, or no such unit)."""
-    m = re.fullmatch(r"@(\d+)", (text or "").strip())
-    return int(m.group(1)) if m else None
+# The service of Filament DB as systemd has it: "instance" is another one at
+# each start ("" while it does not run), and "began" is when that start began,
+# before it read the connection string (s)
+Run = collections.namedtuple("Run", ("instance", "began"))
+# (Filament DB is not this service here: nothing says when it started)
+NO_SERVICE = Run(None, None)
 
 
-def service_started():
-    """When the service of Filament DB started last (whole seconds), or None
-    when that cannot be told (no systemd, or no such unit)."""
-    try:
-        r = subprocess.run(["systemctl", "show", SERVICE, "--property=ActiveEnterTimestamp",
-                            "--timestamp=unix", "--value"], capture_output=True,
-                           text=True, timeout=10)
-    except (OSError, subprocess.SubprocessError):
+def run_of(text):
+    """The Run in an answer of systemctl show, or None: it does not say."""
+    props = dict(line.split("=", 1) for line in text.splitlines()
+                 if "=" in line)
+    state, at = props.get("ActiveState"), props.get("InactiveExitTimestamp")
+    if props.get("LoadState") == "not-found" and not at:
+        return NO_SERVICE
+    if state in ("inactive", "failed"):
+        return Run("", None)
+    instance = props.get("InvocationID") or at
+    if not state or not instance:
         return None
-    return started_at(r.stdout) if r.returncode == 0 else None
+    m = re.fullmatch(r"\w+ (\S+) (\S+\.\d{6}) UTC", at or "")
+    try:
+        began = m and datetime.datetime.fromisoformat(
+            f"{m.group(1)}T{m.group(2)}+00:00").timestamp()
+    except ValueError:
+        began = None
+    return Run(instance, began)
+
+
+def service_run(booted="/run/systemd/system"):
+    """The Run of the service of Filament DB now, NO_SERVICE, or None when
+    systemd does not say (which is no answer: it is asked again)."""
+    if not os.path.isdir(booted):       # (as sd_booted(3) tells it)
+        return NO_SERVICE
+    try:
+        r = subprocess.run(
+            ["systemctl", "show", SERVICE, "--timestamp=us+utc", "--property="
+             "LoadState,ActiveState,InvocationID,InactiveExitTimestamp"],
+            capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    return run_of(r.stdout) if r.returncode == 0 else None
 
 
 def _remove(path):
@@ -444,7 +506,7 @@ class Bridge:
         self.failures = 0
         self.reading = None
         self.kept = 0.
-        self.service_started = service_started    # (a stand-in in the tests)
+        self.service_run = service_run    # (a stand-in in the tests)
         self.kept_digest = None     # (of what is in Moonraker's database: a save that failed is no save)
         # The record of used filament (Moonraker's database, key "record")
         self.rec = {"on": False, "started": None, "pending": [], "last": None,
@@ -471,6 +533,12 @@ class Bridge:
         # (the connection string as it was when the inventory was read: one
         # that filament-db.sh connect changed is a new database too)
         self.conn_stamp = self._conn_stamp()
+        # (whether Filament DB was seen to run with that string: true from
+        # then on, as each later start has it too; without a file there is
+        # none to wait for.  Whether it changed in this run, and the instance
+        # that ran then, None: not known, see _not_adopted)
+        self.adopted = self.conn_stamp is None
+        self.changed, self.before = False, None
 
     # what clients ask
     def status(self):
@@ -585,7 +653,7 @@ class Bridge:
         try:
             await self.mr.call(f"machine.services.{verb}", {"service": SERVICE},
                                SERVICE_TIMEOUT)
-        except (MoonrakerError, asyncio.TimeoutError) as e:
+        except MR_ERRORS as e:
             raise BridgeError(f"Moonraker did not {verb} Filament DB: {e} (was it "
                               "restarted after the install?)")
 
@@ -641,7 +709,7 @@ class Bridge:
         # (a restart that is refused, or whose answer does not come in time,
         # changes nothing here: the string in the file is the one, and what
         # Filament DB answers counts for it only once systemd shows that it
-        # started after the file was written, see _read)
+        # started after the file was written, see _not_adopted)
         try:
             await self._new_database(restart=True)
         except BridgeError as e:
@@ -653,6 +721,7 @@ class Bridge:
         connect, which restarts the service itself).  Under self.switching."""
         self.turn += 1
         self.conn_stamp = self._conn_stamp()
+        self.adopted, self.changed, self.before = False, True, None
         # (what was read is of the database before: not given out, nor kept;
         # the list, fresh and the state change together, before anything
         # waits, so nothing sees "answering" with the list of no database)
@@ -660,6 +729,10 @@ class Bridge:
         self.digest, self.fresh, self.error = None, False, None
         if self.state != "off":
             await self._set_state("connecting")
+        # (the one that runs now may have the string before; whichever comes
+        # after it has this one)
+        run = await asyncio.to_thread(self.service_run)
+        self.before = run and run.instance
         await self._keep()
         if self.state != "off":
             await self._event("inventory", {"filaments": 0})
@@ -686,23 +759,54 @@ class Bridge:
                     self.reading = asyncio.ensure_future(self._read(self.turn))
         await asyncio.shield(self.reading)
 
-    async def _read(self, turn):
-        # A connection string counts once Filament DB was seen to start after
-        # it was written, whichever way it came (connect, filament-db.sh
-        # connect, an edit): before, Filament DB still answers with the
-        # database before, and nothing it says is taken for this one.
-        started = await asyncio.to_thread(self.service_started)
+    async def _not_adopted(self, turn):
+        """Why nothing that Filament DB says is taken for the connection
+        string in the file, or None when it runs with that one.  A string
+        counts once Filament DB was seen to start after it was written,
+        whichever way it came (connect, filament-db.sh connect, an edit):
+        before, it still answers with the database before."""
+        if self._conn_stamp() != self.conn_stamp:
+            return "the connection string changed just now"
+        if self.adopted:
+            return None
+        run = await asyncio.to_thread(self.service_run)
+        if turn != self.turn:
+            return "switched, or connected, meanwhile"
         try:
-            written = int(os.stat(self.connection).st_mtime)
+            st = os.stat(self.connection)
         except OSError:
-            written = None
-        if started is not None and written is not None and started < written:
-            if turn != self.turn or self.state == "off":
-                return
-            self.fresh = False
-            self.error = ("Filament DB was not started again with the new connection "
-                          "string yet: switch it off and on, or sudo systemctl restart "
-                          f"{SERVICE}")
+            return "there is no connection string any more"
+        if run is None:
+            return ("systemd does not say yet whether Filament DB was started "
+                    "with the new connection string")
+        if run == NO_SERVICE:
+            if self.changed:
+                return (f"Filament DB is not the service {SERVICE} here, so "
+                        "nothing says whether it was started with the new "
+                        "connection string: start it again, and then the "
+                        "bridge")
+        else:
+            # (the time of the change too, not only of what is in it: the new
+            # file is written next to the one before, and then takes its place)
+            written = max(st.st_mtime, st.st_ctime) + FILE_TICK
+            other = self.before is not None and run.instance != self.before
+            if self.before is None:
+                self.before = run.instance
+            if not run.instance or not (other or (
+                    run.began is not None and run.began >= written)):
+                return ("Filament DB was not started again with the new "
+                        "connection string yet: switch it off and on, or sudo "
+                        f"systemctl restart {SERVICE}")
+        self.adopted = True
+        self.kept_digest = False    # (kept with the next read)
+        return None
+
+    async def _read(self, turn):
+        why = await self._not_adopted(turn)
+        if turn != self.turn or self.state == "off":
+            return
+        if why:
+            self.fresh, self.error = False, why
             self.next_read = time.monotonic() + RETRY[0]
             await self._set_state("connecting")
             return
@@ -712,13 +816,14 @@ class Bridge:
             if not isinstance(rows, list) or not isinstance(places, list):
                 raise ValueError("an answer that this bridge does not know")
             items, without = make_inventory(rows, places)
-        except NET_ERRORS as e:
-            # (what Filament DB says is not passed on: it could name the
-            # database)
+        except NET_ERRORS + (AttributeError, TypeError) as e:
+            # (the last two: a list whose rows are of another shape.  What
+            # Filament DB says is not passed on: it could name the database)
             if isinstance(e, urllib.error.HTTPError):
                 why = (f"Filament DB answered {e.code}: it does not get to "
                        "its database (the connection string, or the network)")
-            elif isinstance(e, (ValueError, http.client.HTTPException)):
+            elif isinstance(e, (ValueError, http.client.HTTPException,
+                                AttributeError, TypeError)):
                 why = "Filament DB gave an answer that this bridge does not know"
             else:
                 why = "Filament DB does not answer (starting, or not running)"
@@ -731,6 +836,11 @@ class Bridge:
             await self._set_state("unreachable")
             return
         if turn != self.turn or self.state == "off":
+            return
+        if self._conn_stamp() != self.conn_stamp:
+            # (changed while it was read: it may be of either database, and
+            # the loop begins with the new one)
+            self.fresh = False
             return
         self.failures, self.fresh, self.error = 0, True, None
         self.next_read = time.monotonic() + POLL
@@ -754,12 +864,13 @@ class Bridge:
         # database is not given out after a restart)
         value = {"fetched_at": self.fetched_at, "items": self.items,
                  "filaments_without_spools": self.without,
-                 "connection": self.conn_stamp}
+                 "connection": self.conn_stamp, "adopted": self.adopted,
+                 "before": self.before}
         try:
             await self.mr.call("server.database.post_item", {
                 "namespace": NAMESPACE, "key": KEY, "value": value})
             self.kept, self.kept_digest = time.monotonic(), self.digest
-        except (MoonrakerError, ConnectionError, asyncio.TimeoutError) as e:
+        except MR_ERRORS as e:
             logging.warning("the inventory is not kept in Moonraker: %s", e)
             self.kept_digest = False    # (none that a read gives: kept at the next)
 
@@ -772,6 +883,10 @@ class Bridge:
                 raise       # (not read: again after the next connect)
             r = None        # (none kept yet)
         v = (r or {}).get("value")
+        if isinstance(v, dict) and isinstance(v.get("adopted"), bool) \
+                and v.get("connection") == self.conn_stamp:
+            # (one that a bridge kept before it knew "adopted" says nothing)
+            self.adopted, self.before = v["adopted"], v.get("before")
         if isinstance(v, dict) and isinstance(v.get("items"), list) \
                 and v.get("connection") != self._conn_stamp():
             logging.info("Filament DB: what is kept is of another connection "
@@ -879,7 +994,7 @@ class Bridge:
             return self._told(self.rec["last"])
         try:
             end = await self._klipper()
-        except (MoonrakerError, ConnectionError, asyncio.TimeoutError):
+        except MR_ERRORS:
             self._last(job, "nothing", "Klipper did not say what the tools fed")
             return self._told(self.rec["last"])
         return [lambda: self._record_print(job, start, end)]
@@ -1166,7 +1281,7 @@ class Bridge:
         try:
             await self.mr.call("server.database.post_item", {
                 "namespace": NAMESPACE, "key": RECORD_KEY, "value": self.rec})
-        except (MoonrakerError, ConnectionError, asyncio.TimeoutError) as e:
+        except MR_ERRORS as e:
             if not self.record_failed:
                 logging.warning("the record of used filament is not kept, and "
                                 "is saved again until it is: %s",
@@ -1265,7 +1380,7 @@ class Bridge:
         try:
             await self.mr.call("connection.send_event",
                                {"event": name, "data": data})
-        except (MoonrakerError, ConnectionError, asyncio.TimeoutError) as e:
+        except MR_ERRORS as e:
             logging.warning("the event %s did not go out: %s", name, e)
 
     async def _set_state(self, state):
@@ -1297,7 +1412,7 @@ class Bridge:
                 try:
                     await self._connect()
                     wait = 0
-                except (OSError, MoonrakerError, asyncio.TimeoutError) as e:
+                except MR_ERRORS as e:
                     logging.info("Moonraker is not there yet: %s", e)
                     self.mr.close()
                     wait = min(max(wait * 2, 2), 30)

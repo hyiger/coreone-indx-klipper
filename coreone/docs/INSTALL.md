@@ -200,6 +200,11 @@ your account can read it. The first start downloads Filament DB, about 70 MB.
 `~/klipper/coreone/host/filament-db.sh state` says when it answers. `off` switches it off and keeps
 the connection string, `forget` also deletes it, and `connect` takes another one.
 
+Another connection string counts once Filament DB was started with it, which `connect` and `on` do.
+Until the Raspberry Pi can tell that it was, no filaments are shown and no print is recorded, so
+that nothing of the old database is taken for the new one. If that takes longer than a minute or
+two, switch Filament DB off and on.
+
 **The filament your prints use** can be taken off your spools in Filament DB, if you switch it on
 (it is off at first). At the end of each print, finished or cancelled, the printer records it
 there: the grams each tool fed, on the spool that tool has. The grams come from what Klipper
@@ -237,6 +242,11 @@ when the printer is idle:
 
     sudo ~/klipper/coreone/host/filament-db.sh install
     sudo systemctl restart moonraker
+
+If your Filament DB is not the service that this installs (you start the bridge by hand, with
+`--url`), nothing can tell the bridge when Filament DB was started with another connection
+string. After a change of `connection.env`, restart Filament DB first and then the bridge: it
+goes by the string that is there when it starts.
 
 ## 5. Set it up
 

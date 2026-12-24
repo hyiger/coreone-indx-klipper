@@ -5,9 +5,9 @@
 # Klipper, a metric handler and an InfluxDB server that are made up here
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import base64, http.server, json, logging, os, re, socket, sys, tempfile
-import threading
-import time
+import base64, http.client, http.server, inspect, io, json, logging, os
+import random, re, socket, subprocess, sys, tempfile, threading, time
+import urllib.error, urllib.request
 
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
@@ -388,8 +388,8 @@ class UdpSink:
     def lines(self, duration=0.):
         lines = []
         for datagram in self.take(duration):
-            check(len(datagram) <= kt.MAX_DATAGRAM, "a datagram of %d bytes"
-                  % (len(datagram),))
+            check(len(datagram.encode()) <= kt.MAX_DATAGRAM,
+                  "a datagram of %d bytes" % (len(datagram.encode()),))
             check(datagram.endswith("\n"), "a datagram that ends in a line")
             lines.extend(datagram.splitlines())
         return lines
@@ -530,8 +530,8 @@ def test_prusa_metrics(prusa_dir=None):
     check(len(datagrams) > 6, "%d datagrams" % (len(datagrams),))
     msg_ids, times, got = [], [], [{}, {}, {}]
     for datagram in datagrams:
-        check(len(datagram) <= kt.MAX_DATAGRAM, "a datagram of %d bytes"
-              % (len(datagram),))
+        check(len(datagram.encode()) <= kt.MAX_DATAGRAM,
+              "a datagram of %d bytes" % (len(datagram.encode()),))
         match = SYSLOG_RE.fullmatch(datagram)
         check(match is not None and match.group('APP') == "buddy"
               and match.group('HOST') == "core_one___1",
@@ -575,13 +575,119 @@ def test_prusa_metrics(prusa_dir=None):
 
 
 ######################################################################
+# The size of a datagram: in bytes, whatever the names are
+######################################################################
+
+# What an output for datagrams sends of these points: their bytes
+def datagrams_of(output, points):
+    sent = []
+    output.send = lambda datagrams: sent.extend(
+        [datagram.encode() for datagram in datagrams])
+    output.write(points)
+    return sent
+
+def udp_outputs(printer_name):
+    yield kt.UdpOutput("127.0.0.1:9")
+    output = kt.PrusaMetricsOutput("127.0.0.1:9", printer_name)
+    # (the header gets longer with the number of the message)
+    output.msg_id = 9995
+    yield output
+
+# Each datagram is within the limit and made of whole lines, and all of the
+# fields arrive but those that have to be left out.  Returns the largest.
+def check_datagrams(output, points, left_out=()):
+    sent = datagrams_of(output, points)
+    lines = []
+    for datagram in sent:
+        check(len(datagram) <= kt.MAX_DATAGRAM, "%s: a datagram of %d bytes"
+              % (type(output).__name__, len(datagram)))
+        text = datagram.decode()
+        if isinstance(output, kt.PrusaMetricsOutput):
+            match = SYSLOG_RE.fullmatch(text)
+            check(match is not None, "the header of %r" % (text[:80],))
+            text = match.group('MSG').split(maxsplit=1)[1]
+        check(text.endswith("\n"), "a datagram that ends in a line")
+        lines.extend(text[:-1].split("\n"))
+    got = {}
+    for (measurement, tags, timestamp), fields in merge_lines(lines).items():
+        got[(measurement, dict(tags).get('name'))] = set(fields)
+    want = {}
+    for point in points:
+        fields = set(point.fields) - set(left_out)
+        if fields:
+            want[(point.measurement, point.tags.get('name'))] = fields
+    check(got == want, "%s: the fields that arrived: %s, not %s"
+          % (type(output).__name__, got, want))
+    return max([len(datagram) for datagram in sent] or [0])
+
+def test_datagram_size():
+    # A long name in Chinese, and the status of eight tools
+    status = json.loads(json.dumps(STATUS))
+    status['print_stats'] = {'filename': "\u82b1\u74f6" * 27 + ".gcode",
+                             'state': "printing", 'print_duration': 1234.5}
+    status['indx_toolchanger'].update({
+        'targets': [215.] * 8,
+        'offsets': [[.125 * i, -.25 * i, .0625] for i in range(8)],
+        'extruded': [1234.5 + i for i in range(8)]})
+    names = ["Printer", "K\u00fcche", "\u82b1\u74f6" * 20,
+             "\U0001f338 " * 30, "a\udcff\udcfe", "p" * 300]
+    largest = 0
+    for name in names:
+        points = kt.StatusRecorder(name).get_points(status, time.time())
+        for output in udp_outputs(name):
+            largest = max(largest, check_datagrams(output, points))
+    # Statuses of all kinds, with characters of 1 to 4 bytes and those that
+    # are written with a backslash
+    rnd = random.Random(383)
+    names = "ab0 ,=\\\u00fc\u82b1\U0001f338"
+    def text(most, chars=names):
+        return "x" + "".join([rnd.choice(chars)
+                              for i in range(rnd.randrange(most))]) + "x"
+    for i in range(150):
+        status = {"kind%d %s" % (j, text(20)): dict([
+            ("%02d%s" % (k, text(30)),
+             rnd.choice([text(63, names + "\"\n\udcff"), 1.5, True, [1, 2]]))
+            for k in range(rnd.randrange(1, 40))]) for j in range(4)}
+        points = kt.StatusRecorder(text(40)).get_points(status, time.time())
+        for output in udp_outputs(text(60)):
+            largest = max(largest, check_datagrams(output, points))
+    check(kt.MAX_DATAGRAM - 10 <= largest, "the largest has %d bytes only"
+          % (largest,))
+    # A field that fills a datagram to the last byte is sent, and one that
+    # is a byte longer is left out: the others of its point arrive
+    for output in udp_outputs("Printer"):
+        def fits(length):
+            point = kt.Point("klipper_x", {'printer': "p"},
+                             {'a': "1.0", "\u82b1" + "y" * length: "2.0"}, 5.)
+            output.msg_id = 100
+            sent = datagrams_of(output, [point])
+            return b"yyy" in b"".join(sent), sent, point
+        length = max([n for n in range(1000, 1200) if fits(n)[0]])
+        found, sent, point = fits(length)
+        check(max([len(d) for d in sent]) == kt.MAX_DATAGRAM,
+              "the longest field: %d bytes" % (max([len(d) for d in sent]),))
+        check_datagrams(output, [point])
+        found, sent, point = fits(length + 1)
+        check_datagrams(output, [point], [k for k in point.fields if k != 'a'])
+        # ... and with names that leave no room for any field, nothing
+        point.tags = {'printer': "\u82b1" * 500}
+        check(datagrams_of(output, [point]) == [], "a point without room")
+        # (a line for a database over HTTP has no limit)
+        check(len(kt.format_points([point])) == 1, "left out without a limit")
+    return largest
+
+
+######################################################################
 # An InfluxDB server
 ######################################################################
 
 class FakeInflux:
     def __init__(self):
         self.requests = []
+        # The codes of the answers to come, then 204; and whether they end
+        # before their length
         self.answers = []
+        self.cut = False
         fake = self
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_POST(self):
@@ -591,9 +697,10 @@ class FakeInflux:
                 fake.requests.append((self.path, dict(self.headers.items()),
                                       body, code))
                 self.send_response(code)
-                self.send_header('Content-Length', '5')
+                self.send_header('Content-Length', '64' if fake.cut else '5')
                 self.end_headers()
                 self.wfile.write(b"hello")
+                self.close_connection = True
             def log_message(self, *args):
                 pass
         self.server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
@@ -655,6 +762,198 @@ def test_influx():
     check(len(output.backlog) == kt.MAX_BACKLOG and output.failing,
           "the backlog holds %d" % (len(output.backlog),))
 
+
+######################################################################
+# What goes wrong with an output
+######################################################################
+
+# An answer that is cut short, with any code: what the server did not say
+# that it took is kept, the others get their samples, and all is sent later
+def test_cut_short(tmpdir):
+    for code in (200, 204, 429, 503):
+        influx = FakeInflux()
+        output = kt.InfluxOutput(influx.url, database="d")
+        points = [kt.Point("klipper_fan", {}, {'speed': "0.5"}, 100. + i)
+                  for i in range(4)]
+        influx.answers, influx.cut = [code, code], True
+        output.write(points[:1])
+        output.write(points[1:2])
+        # (a 204 has no text: it is whole)
+        check(len(output.backlog) == (0 if code == 204 else 2),
+              "%d: %d batches kept" % (code, len(output.backlog)))
+        influx.cut, before = False, len(influx.requests)
+        output.write(points[2:3])
+        bodies = [parse_line(r[2].strip())[3] // 10**9
+                  for r in influx.requests[before:]]
+        check(bodies == ([102] if code == 204 else [100, 101, 102])
+              and not output.backlog and not output.failing,
+              "%d: sent later: %s" % (code, bodies))
+        # What is refused is refused, however much of the reason came
+        influx.answers, influx.cut = [400], True
+        output.write(points[3:4])
+        check(not output.backlog and output.refusing, "a refused batch")
+        influx.stop()
+    # The whole collector
+    path = os.path.join(tmpdir, "klippy2.sock")
+    klippy = FakeKlippy(path)
+    klippy.start()
+    influx, sink = FakeInflux(), UdpSink()
+    KEPT_SINKS.append(sink)
+    influx.answers, influx.cut = [503] * 1000, True
+    output = kt.InfluxOutput(influx.url, database="d")
+    collector = kt.Collector(path, [output, kt.UdpOutput(sink.address)],
+                             kt.StatusRecorder("p"), kt.DEFAULT_OBJECTS,
+                             interval=0.1)
+    thread = threading.Thread(target=collector.run, daemon=True)
+    thread.start()
+    wait_for(lambda: len(output.backlog) >= 3, 5., "batches that are kept")
+    sink.take()
+    wait_for(lambda: connected_values(sink.lines()), 2., "the other output")
+    kept = len(output.backlog)
+    influx.answers, influx.cut = [], False
+    wait_for(lambda: not output.backlog and not output.failing, 5.,
+             "the batches that were kept")
+    times = [parse_line(r[2].splitlines()[0])[3] for r in influx.requests
+             if r[3] == 204]
+    check(len(times) >= kept and times == sorted(set(times)),
+          "each batch once, in their order: %s" % (times,))
+    check(thread.is_alive() and collector.connected, "the collector ended")
+
+# All that the network can come up with
+def net_errors():
+    found = [c for c in vars(http.client).values()
+             if inspect.isclass(c) and issubclass(c, http.client.HTTPException)]
+    check(len(found) > 8, "the errors of http.client: %s" % (found,))
+    made = {http.client.IncompleteRead: (b"part", 60),
+            http.client.UnknownProtocol: ("HTTP/9",),
+            http.client.LineTooLong: ("header line",),
+            http.client.BadStatusLine: ("?",)}
+    for c in found:
+        yield c(*made.get(c, ()))
+    for e in (urllib.error.URLError("no route"), ConnectionResetError(),
+              BrokenPipeError(), socket.timeout("late"),
+              socket.gaierror(8, "?"), OSError(5, "?"),
+              ValueError("Invalid header value b't0ken'"),
+              UnicodeEncodeError("idna", "", 0, 1, "label empty")):
+        yield e
+
+class FailingBody(io.BytesIO):
+    def __init__(self, error):
+        io.BytesIO.__init__(self)
+        self.error = error
+    def read(self, *args):
+        raise self.error
+
+# Every way out, with every error: none of them ends the record, or keeps a
+# sample from the output after it
+def test_failing_outputs():
+    point = kt.Point("klipper_fan", {'printer': "p"}, {'speed': "0.5"}, 100.)
+    class Last:
+        def __init__(self):
+            self.taken = 0
+        def write(self, points):
+            self.taken += 1
+    urlopen, getaddrinfo = urllib.request.urlopen, socket.getaddrinfo
+    stdout, warning = sys.stdout, logging.warning
+    said = []
+    logging.warning = lambda msg, *args: said.append(msg % args)
+    # (all that the module has: a new one is not forgotten here)
+    makers = {'StdoutOutput': kt.StdoutOutput,
+              'UdpOutput': lambda: kt.UdpOutput("printer.example:9"),
+              'PrusaMetricsOutput':
+              lambda: kt.PrusaMetricsOutput("printer.example:9", "p"),
+              'InfluxOutput': lambda: kt.InfluxOutput(
+                  "http://127.0.0.1:9", database="d", token="t0ken")}
+    classes = [name for name, c in vars(kt).items()
+               if inspect.isclass(c) and hasattr(c, "write")]
+    check(sorted(classes) == sorted(makers), "the outputs: %s" % (classes,))
+    count = 0
+    try:
+        for name in classes:
+            for error in net_errors():
+                bodies = [None]
+                if name == 'InfluxOutput':
+                    bodies = [None, 503, 429, 400]
+                for code in bodies:
+                    def fail(*args, **kwargs):
+                        if code is None:
+                            raise error
+                        raise urllib.error.HTTPError(
+                            "http://127.0.0.1", code, "?", {},
+                            FailingBody(error))
+                    class Closed:
+                        write = flush = fail
+                    urllib.request.urlopen = socket.getaddrinfo = fail
+                    output, last = makers[name](), Last()
+                    collector = kt.Collector("", [output, last], None, [])
+                    if name == 'StdoutOutput':
+                        sys.stdout = Closed
+                    collector._write([point])
+                    collector._write([point])
+                    sys.stdout = stdout
+                    what = "%s, %r, %s" % (name, error, code)
+                    check(last.taken == 2, "a sample is missing: " + what)
+                    if name == 'InfluxOutput':
+                        check(len(output.backlog) == (0 if code == 400 else 2),
+                              "%d batches kept: %s"
+                              % (len(output.backlog), what))
+                    # Standard output that nobody reads is let go
+                    gone = (name == 'StdoutOutput'
+                            and isinstance(error, BrokenPipeError))
+                    check((output in collector.outputs) != gone, what)
+                    count += 1
+        check(said and not [m for m in said if "t0ken" in m],
+              "the token is said: %s" % (said,))
+        # ... and with no other output that is the end
+        error, code = BrokenPipeError(), None
+        sys.stdout = Closed
+        try:
+            kt.Collector("", [kt.StdoutOutput()], None, [])._write([point])
+            ended = False
+        except SystemExit:
+            ended = True
+        sys.stdout = stdout
+        check(ended, "goes on without an output")
+    finally:
+        urllib.request.urlopen, socket.getaddrinfo = urlopen, getaddrinfo
+        sys.stdout, logging.warning = stdout, warning
+    return count
+
+# What Klipper's socket can say, and is no status: the collector tries again
+def test_odd_answers(tmpdir):
+    path = os.path.join(tmpdir, "odd.sock")
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    server.bind(path)
+    server.listen(1)
+    for answer in (b"[1]\x03", b"5\x03", b"null\x03", b'"id"\x03',
+                   b"\xff\x03", b"{\x03", b"", b'{"id": 1',
+                   b'{"id": 1, "error": 5}\x03',
+                   b'{"id": 1, "result": null}\x03',
+                   b'{"id": 1, "result": [1]}\x03'):
+        client = kt.KlippyClient(path)
+        conn, addr = server.accept()
+        conn.sendall(answer)
+        conn.shutdown(socket.SHUT_WR)
+        try:
+            res = client.call("objects/list")
+            raise SystemExit("FAIL %r is taken as %r" % (answer, res))
+        except (OSError, kt.KlippyError):
+            pass
+        client.close()
+        conn.close()
+    server.close()
+
+def test_arguments():
+    for args in (["--interval", "nan", "--stdout"],
+                 ["--interval", "inf", "--stdout"],
+                 ["--interval", "0", "--stdout"],
+                 ["--influx", "127.0.0.1:8086", "--database", "d"]):
+        res = subprocess.run([sys.executable, kt.__file__, "--socket",
+                              "/nothing/here", "--once"] + args,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        check(res.returncode == 2 and args[0].encode() in res.stdout,
+              "%s: %s" % (args, res.stdout.decode()))
+
 if __name__ == "__main__":
     prusa_dir = None
     if len(sys.argv) > 2 and sys.argv[1] == "--prusa":
@@ -675,5 +974,14 @@ if __name__ == "__main__":
     print("ok   telemetry: Prusa's metric handler (%d datagrams%s)"
           % (count, "" if prusa_dir is None
              else ", framing compared with its source"))
+    print("ok   telemetry: the size of datagrams (up to %d bytes)"
+          % (test_datagram_size(),))
     test_influx()
     print("ok   telemetry: InfluxDB over HTTP")
+    with tempfile.TemporaryDirectory() as tmpdir:
+        test_cut_short(tmpdir)
+        test_odd_answers(tmpdir)
+    print("ok   telemetry: outputs that fail (%d ways)"
+          % (test_failing_outputs(),))
+    test_arguments()
+    print("ok   telemetry: arguments")
