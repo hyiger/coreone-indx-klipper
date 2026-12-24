@@ -3758,6 +3758,13 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `sd_error_cancel_test.py` (a print through `PAUSE`, `M600`, the load and the resume) and
   `command_gate_test.py`. — 2026-12-23
 
+- **INDX: a sweep of the tool offset sensor of which no sample arrived is made again (host-side, NO
+  reflash; ⚠ SIMULATED ONLY).** On a computer that stood still for longer than klippy waits for the
+  samples, `INDX_TOOL_OFFSET_MEASURE` and the calibration ended with "list index out of range"
+  (`tool_offset_sensor.py`, the sensor on a CAN bus of its own; the one behind the stock extension
+  board had the check). It is an error like lost samples now, for which the sweep is repeated. New:
+  `tool_offset_capture_test.py`. — 2026-12-24
+
 - **INDX: the heights of the nozzles can be measured without the tool offset sensor (host-side,
   NO reflash; ⚠ SIMULATED ONLY).** `INDX_TOOL_OFFSET_CALIBRATE XY=0` in `indx_tool_offset.py`
   probes the bed with each tool, as the full calibration does for Z, and leaves X and Y as they
