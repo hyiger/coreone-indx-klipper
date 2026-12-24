@@ -3584,6 +3584,25 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   100). Tests: `soft_filament_test.py`; a load and an unload of TPU in `run_macro_filament_test.py`.
   — 2026-12-23
 
+- **Nothing moves the head while somebody has a hand at a tool: four gaps in the check of commands
+  (macros and host-side, NO reflash; ⚠ SIMULATED ONLY; issues #349, #350, #352, #353).** The rules of
+  `klippy/extras/indx_gate.py` were too loose in four places. (1) `LOAD_FILAMENT`, `LOAD_ALL`,
+  `CHANGE_FILAMENT` and `CHANGE_ALL` took the place of a load or a change that still waited: the head
+  went to fetch the second tool while somebody pushed filament into the first. They are refused until
+  the first one is answered or aborted, by the check and by the macros themselves. (2) A load or a cold
+  pull was taken at every question of the calibration, also while somebody tightens or loosens the screws
+  of the docks. Now only at the two that ask for filament (filament sensors, nozzle offsets, and "That did
+  not work" of these): the question says so itself (`LOADS=1` of `_CAL_BEGIN`, `takes_loads` of
+  `CALIBRATE_PRINTER`). (3) `PAUSE` at idle parked the head out of the hands of who was loading, and in
+  that pause with no print the questions counted no more, so that `T<n>` was taken: `PAUSE`, `RESUME` and
+  `M601` are refused while something waits and there is no print, and a pause with no print is no print
+  for the check. (4) `INDX_SPOOL_JOIN` looked for nobody: it is refused from outside into a file that
+  prints, and looks itself for a question that waits and for the `M600` of its print, before anything
+  is lifted. The join on a runout is as it was; the runout of a plain `[filament_switch_sensor]` in a
+  print counts as a step of that print. `command_gate_test.py` (three more states, a load behind each
+  question of the calibration, the plain sensor), `maintenance_buttons_test.py`
+  (`test_one_waits`, `test_loads_in_the_calibration`), `tool_mapping_test.py`. — 2026-12-23
+
 - **Macros: an unload, a change and a purge wait for the print of a host as well (macros, NO
   reflash; ⚠ SIMULATED ONLY; issue #256).** The guard of #224 covered `LOAD_FILAMENT` (and
   through it `LOAD_ALL` and the loads of a change), but `UNLOAD_FILAMENT`, `CHANGE_FILAMENT`,

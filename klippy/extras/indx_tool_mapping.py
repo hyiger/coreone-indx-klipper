@@ -354,7 +354,27 @@ class IndxToolMapping:
     cmd_INDX_SPOOL_JOIN_help = ("Go on with the tool that is joined to the"
                                 " one in the INDX head (its filament ran"
                                 " out)")
+    # Not while somebody has a hand at the tool in the head, before
+    # anything is lifted or changed: a load, a change, a cold pull or the
+    # calibration that waits for an answer, unless there is a print - a
+    # question that was left from before it does not stop a runout of it -
+    # and the filament change of the print itself (M600, #353).  Whoever
+    # runs it: a macro is not looked at by indx_gate.py.
+    def _check_hands_on(self):
+        changer = self.changer
+        waits = None
+        if not changer.print_or_pause(bare_pause=False):
+            for name, waits in changer.get_questions():
+                break
+        else:
+            pause_resume = self.printer.lookup_object('pause_resume', None)
+            if pause_resume is not None and pause_resume.is_paused:
+                waits = changer.get_pause_waits(pause_resume.pause_count)
+        if waits is not None:
+            raise self.printer.command_error(
+                "INDX_SPOOL_JOIN: %s." % (waits,))
     def cmd_INDX_SPOOL_JOIN(self, gcmd):
+        self._check_hands_on()
         if self.do_join():
             return
         tool = self.changer.tool

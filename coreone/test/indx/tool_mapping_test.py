@@ -243,8 +243,16 @@ class FakeChanger:
         self.verified = True
         self.heater = None
         self.targets = [0.] * count
+        self.hands_on = self.pause_waits = None
+        self.printing = False
     def _check_usable(self):
         pass
+    def print_or_pause(self, fresh=True, bare_pause=True):
+        return self.printing
+    def get_questions(self, rows=False):
+        return [("LOAD_FILAMENT", self.hands_on)] if self.hands_on else []
+    def get_pause_waits(self, pause_count):
+        return self.pause_waits if pause_count == 4 else None
     def _get_dock(self, tool):
         return (tool * 10., 200.)
     def _change_tool(self, new_tool, xy_return=True, lift=True,
@@ -298,6 +306,45 @@ class JoinTest:
             return self.mapping.do_join()
         except Failed:
             return "failed"
+
+# INDX_SPOOL_JOIN while somebody has a hand at the tool in the head: an
+# error that says what waits, and nothing has moved or changed.  A runout
+# of a print joins, whatever question was left from before it (#353)
+def test_join_hands_on():
+    class PauseResume:
+        is_paused, pause_count = True, 4
+    gcmd = FakeCommand()
+    for what, printing, paused, hands_on, pause_waits, taken in (
+            ("a load that waits", False, False, "a load waits", None, False),
+            ("a load that waits in a pause with no print", False, True,
+             "a load waits", None, False),
+            ("the filament change of the print", True, True, None,
+             "the filament change is not done", False),
+            ("a runout of a print, and a load from before it", True, False,
+             "a load waits", None, True),
+            ("a pause of a print", True, True, "a load waits", None, True),
+            ("an idle printer", False, False, None, None, True)):
+        test = JoinTest()
+        changer = test.mapping.changer
+        changer.printing, changer.hands_on = printing, hands_on
+        changer.pause_waits = pause_waits
+        pause = PauseResume()
+        pause.is_paused = paused
+        test.mapping.printer.objects['pause_resume'] = pause
+        said = None
+        try:
+            test.mapping.cmd_INDX_SPOOL_JOIN(gcmd)
+        except Failed as e:
+            said = str(e)
+        if taken:
+            check(said is None and changer.tool == 1
+                  and test.mapping.join_count == 1,
+                  "%s: %s, ran %s" % (what, said, test.ran))
+            continue
+        check(said is not None and (hands_on or pause_waits) in said
+              and not test.ran and test.state() == test.before
+              and changer.tool == 0 and test.mapping.join_count == 0,
+              "%s: %s, ran %s" % (what, said, test.ran))
 
 def test_join_failures():
     # Nothing has been exchanged: tool 0 is still in the head, or in its
@@ -621,6 +668,8 @@ if __name__ == "__main__":
     print("ok   spool joins")
     test_kept()
     print("ok   the mapping of a print that starts later")
+    test_join_hands_on()
+    print("ok   no spool join while somebody has a hand at the tool")
     test_join_failures()
     print("ok   a spool join that fails before the new tool is in the head")
     test_join_exchanged()
