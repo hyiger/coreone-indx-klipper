@@ -860,7 +860,8 @@ asks to be unloaded, `INDX_PICK_TOOL` of a cold pull's own tool (its next step s
 was put away), and `SCREEN_PICK` in the pause of a print whose nozzle was lost.
 
 What the check does not see: moves (`G0`, `G1`), what a command runs itself (a macro of your own that
-picks a tool is your macro's responsibility), and whether a line of a host's stream belongs to its print
+picks a tool is your macro's responsibility), what the printer does of its own accord about a runout, a
+lost nozzle or a chamber that is too hot, and whether a line of a host's stream belongs to its print
 or was typed there. A question that was left open before a host's print does not stop that print; a
 print of a file does not start while one is open.
 

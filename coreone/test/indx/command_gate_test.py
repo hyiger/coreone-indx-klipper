@@ -11,16 +11,17 @@
 # 3. Each question that the macros ask, with the real macros: its buttons
 #    are let in while it is up, and the ones that do something are refused
 #    once a print runs.
-# 4. What a command runs itself is not checked.
+# 4. What a command runs itself is not checked.  A timer and a press on the
+#    printer's own screen are, through their modules.
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import logging, os, re, sys
+import contextlib, logging, os, re, sys
 
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
 sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
 import gcode
-from extras import indx_gate
+from extras import delayed_gcode, ili9488_prompt, indx_gate
 import macros_test
 import calibration_buttons_test as runner
 import maintenance_buttons_test as maintenance
@@ -162,7 +163,7 @@ def test_every_command_has_a_rule():
 
 class FakeReactor:
     def mutex(self):
-        return None
+        return contextlib.nullcontext()
     def monotonic(self):
         return 0.
 
@@ -530,6 +531,56 @@ def test_steps_are_not_checked():
           "after a step that failed: G28 was taken")
     print("ok: the steps of a command are not checked, the next one is")
 
+# The modules that hold g-code (get_mutex) and also run steps of a
+# command: what they do of their own accord is not checked, and why.  A
+# module that sends what somebody else wrote or pressed has to take
+# run_script_in_mutex, which is checked.
+OWN_STEPS = {
+    'indx_filament_sensors.py': "a runout is part of the print",
+    'indx_toolchanger.py': "a nozzle that was lost pauses the print",
+    'chamber_protection.py': "a chamber that is too hot"}
+
+def test_timers_and_the_knob():
+    found = set()
+    for name in sorted(os.listdir(EXTRAS)):
+        if name.endswith(".py"):
+            with open(os.path.join(EXTRAS, name)) as f:
+                text = f.read()
+            if "get_mutex()" in text and "run_script_from_command(" in text:
+                found.add(name)
+    check(found == set(OWN_STEPS), "hold g-code and run steps: %s"
+          % (sorted(found),))
+    for what, state, taken in (("idle", None, True), ("a load", LOAD, False),
+                               ("a file prints", job("file", "printing"),
+                                False)):
+        bench = Bench()
+        bench.macros.macros = {}
+        if state is not None:
+            state(bench)
+        timer = delayed_gcode.DelayedGcode.__new__(delayed_gcode.DelayedGcode)
+        timer.reactor, timer.gcode = FakeReactor(), bench.gcode
+        timer.reactor.NEVER, timer.repeat = 9e99, False
+        timer.timer_gcode = type("Template", (), {
+            'render': lambda self: "P0"})()
+        bench.ran = []
+        timer._gcode_timer_event(0.)
+        check(bench.ran == (["P0"] if taken else []),
+              "%s, a timer with P0: %s" % (what, bench.ran))
+        # ... and a button that is pressed with the knob
+        screen = ili9488_prompt.PromptManager(bench)
+        screen.reactor = type("Reactor", (), {
+            'monotonic': lambda self: 0.,
+            'register_callback': lambda self, callback: callback(0.)})()
+        for line in ("begin A question", "button Go|UNLOAD_FILAMENT TOOL=2",
+                     "show"):
+            screen._handle_output("// action:prompt_" + line)
+        bench.ran = []
+        check(screen.key_event('click', 5., False), "no prompt")
+        check(bench.ran == (["UNLOAD_FILAMENT"] if taken else []),
+              "%s, a button on the screen: %s" % (what, bench.ran))
+        check(bench.gcode.script_depth == 0, "the depth after a button")
+    print("ok: a timer and a button on the printer's screen are checked")
+
 def main():
     logging.disable(logging.CRITICAL)
     test_every_command_has_a_rule()
@@ -537,6 +588,7 @@ def main():
     test_exceptions()
     test_buttons_of_each_question()
     test_steps_are_not_checked()
+    test_timers_and_the_knob()
 
 if __name__ == '__main__':
     main()

@@ -3546,7 +3546,8 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   button or a late reply that was taken in a state that had to refuse it. New `klippy/extras/indx_gate.py`,
   loaded by `[indx_toolchanger]`, has one table with a rule for each command of the port, and looks at
   the printer when the turn of a command comes. Only what is sent is checked, not what a command runs
-  itself; moves are not looked at (`gcode.py` counts how deep a script runs). The macros keep their own,
+  itself; moves are not looked at (`gcode.py` counts how deep a script runs, and has
+  `run_script_in_mutex` for a `[delayed_gcode]` and the buttons of the printer's own screen). The macros keep their own,
   finer checks. New refusals: `T<n>`, `P0`, `G27`, `G28`, `G12`, `INDX_PICK_TOOL`, `INDX_PARK_NOZZLE`, the bed
   mesh, the tool offset, pressure advance and other measurements while a load, a change, a cold pull,
   the calibration or the filament change of a print waits for an answer, and from outside of a file

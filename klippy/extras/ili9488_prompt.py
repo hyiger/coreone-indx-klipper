@@ -159,7 +159,7 @@ class PromptManager:
                     return
                 logging.info("ili9488: '%s' of the prompt '%s': %s",
                              button.label, prompt.title, button.gcode)
-                self.gcode.run_script_from_command(button.gcode)
+                self.gcode.run_script_in_mutex(button.gcode)
         except Exception:
             # (the g-code has said what was wrong: it is on the screen)
             logging.exception("ili9488: '%s' of the prompt '%s'",

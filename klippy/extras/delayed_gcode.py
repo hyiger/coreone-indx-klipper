@@ -41,7 +41,7 @@ class DelayedGcode:
             script = self.timer_gcode.render()
             with self.gcode.get_mutex():
                 self.started = True
-                self.gcode.run_script_from_command(script)
+                self.gcode.run_script_in_mutex(script)
         except Exception:
             logging.exception("Script running error")
         nextwake = self.reactor.NEVER

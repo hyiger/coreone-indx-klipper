@@ -32,7 +32,7 @@ class Gcode:
             self.test.before()
     def __exit__(self, *args):
         pass
-    def run_script_from_command(self, script):
+    def run_script_in_mutex(self, script):
         self.test.ran.append((self.test.reactor.now, script))
         if self.test.during is not None:
             self.test.during()

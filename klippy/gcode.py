@@ -247,6 +247,10 @@ class GCodeDispatch:
             self._process_commands(script.split('\n'), need_ack=False)
     def get_mutex(self):
         return self.mutex
+    # For a timer or a button, which hold the mutex themselves
+    # (get_mutex): a script that is sent, not the steps of a command
+    def run_script_in_mutex(self, script):
+        self._process_commands(script.split('\n'), need_ack=False)
     def create_gcode_command(self, command, commandline, params):
         return GCodeCommand(self, command, commandline, params, False)
     # Response handling

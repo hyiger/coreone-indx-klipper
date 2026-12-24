@@ -17,7 +17,9 @@
 # button, a screen, a timer, a line of a print.  What such a command runs
 # itself (a load picks its tool) is its own business, and moves (G0, G1)
 # are not looked at at all.  The check is made when the turn of the
-# command comes, not when it is sent.
+# command comes, not when it is sent.  What the printer does of its own
+# accord counts as such steps: about a runout, a nozzle that was lost, or
+# a chamber that is too hot.
 #
 # There is no section of its own: [indx_toolchanger] loads this.  The
 # macros keep their own checks, which are finer (the number of a button,
