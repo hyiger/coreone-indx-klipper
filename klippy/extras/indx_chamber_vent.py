@@ -216,6 +216,11 @@ class IndxChamberVent:
         params = gcmd.get_command_parameters()
         if 'O' in params and 'C' in params:
             raise gcmd.error("M870: O or C, not both")
+        # Not while somebody may have a hand at a tool (#326).  (In a
+        # print nobody has, whatever prompt was left from before it.)
+        waits = self.changer.get_hands_on()
+        if waits is not None and not self.changer.print_or_pause():
+            raise gcmd.error("M870: %s." % (waits,))
         if 'O' in params:
             self.move_vent('open')
         elif 'C' in params:

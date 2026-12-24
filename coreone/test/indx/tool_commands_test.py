@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 # Commands of the INDX modules that a file or a button sends, where they
 # have nothing to do, nothing to do it with, or fail half way: M109 R0,
-# G427 without a tool offset sensor, INDX_CLEAN_NOZZLE FOR_PROBING=1
-# (klippy/extras/indx_toolchanger.py, indx_tool_offset.py,
-# indx_nozzle_cleaner.py)
+# G427 without a tool offset sensor, INDX_CLEAN_NOZZLE FOR_PROBING=1;
+# INDX_CLEAN_TOOLS and M870 in a print or while somebody may have a hand
+# at the tools (klippy/extras/indx_toolchanger.py, indx_tool_offset.py,
+# indx_nozzle_cleaner.py, indx_chamber_vent.py)
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import os, sys
@@ -13,7 +14,7 @@ REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
 sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
 import threading
 from extras import indx_toolchanger, indx_tool_offset, indx_nozzle_cleaner
-from extras import indx_head
+from extras import indx_head, indx_chamber_vent
 
 def check(cond, what):
     if not cond:
@@ -408,7 +409,7 @@ def test_clean_tools_in_print():
             tc._start_host_print(False)
         gcode_io.moves_read += moves
         tc.tool, tc.tool_count, tc.heater, tc.head = 0, 8, heater, Head()
-        tc.targets = [215.] + [0.] * 7
+        tc.targets, tc.calibrating = [215.] + [0.] * 7, None
         obj = object.__new__(indx_nozzle_cleaner.IndxNozzleCleaner)
         obj.printer, obj.reactor, obj.changer = printer, tc.reactor, tc
         def started(tools, temp):
@@ -440,6 +441,66 @@ def test_clean_tools_in_print():
                    {'moves': 22, 'idle': "Printing"},
                    {'state': "paused", 'TOOLS': "0,1"}):
         check(not clean(**kwargs), "a cleaning in a print: %s" % (kwargs,))
+
+# INDX_CLEAN_TOOLS and M870 pick a tool: not while somebody may have a hand
+# at one, or at the head (#326).  (M870 of a print moves the vent: nobody
+# has a hand there then)
+def test_hands_on():
+    class Status:
+        def __init__(self, **status):
+            self.status = status
+        def get_status(self, eventtime):
+            return self.status
+    class GcodeIO:
+        moves_read = 0
+    class Gcmd(FakeGcmd):
+        def get_command_parameters(self):
+            return self.params
+    def run(command, step="none", calibrating=None, state="standby"):
+        printer = FakePrinter()
+        printer.objects.update({
+            'print_stats': Status(state=state),
+            'pause_resume': Status(is_paused=False),
+            'idle_timeout': Status(state="Ready"), 'gcode_io': GcodeIO(),
+            'gcode_macro COLD_PULL': Status(step=step)})
+        tc = object.__new__(indx_toolchanger.IndxToolchanger)
+        tc.printer, tc.reactor = printer, FakeReactor(FakeHeater())
+        tc._init_stream()
+        tc.tool, tc.tool_count, tc.calibrating = 0, 8, calibrating
+        class Head:
+            def get_max_target_temp(self):
+                return 290.
+        tc.heater, tc.head = FakeHeater(), Head()
+        done = []
+        if command == "M870":
+            obj = object.__new__(indx_chamber_vent.IndxChamberVent)
+            obj.move_vent = done.append
+            func, gcmd = obj.cmd_M870, Gcmd(C="")
+        else:
+            obj = object.__new__(indx_nozzle_cleaner.IndxNozzleCleaner)
+            obj.clean_tools = lambda tools, temp: done.append(tools)
+            func, gcmd = obj.cmd_INDX_CLEAN_TOOLS, Gcmd(TOOLS="0,1",
+                                                        TEMP=200)
+        obj.printer, obj.reactor, obj.changer = printer, tc.reactor, tc
+        try:
+            func(gcmd)
+        except CommandError as e:
+            check(not done, "%s ran and was refused" % (command,))
+            return str(e)
+        check(done, "%s did nothing" % (command,))
+        return None
+    for command in ("INDX_CLEAN_TOOLS", "M870"):
+        check(run(command) is None, "%s with nothing that waits" % (command,))
+        for step in ("pick", "filament", "dock"):
+            error = run(command, step=step)
+            check(error and error.startswith(command + ": a cold pull waits")
+                  and "_COLD_PULL_ABORT ends it" in error,
+                  "%s at '%s' of a cold pull: %s" % (command, step, error))
+        error = run(command, calibrating=2)
+        check(error and "dock 2 is being calibrated by hand" in error,
+              "%s with a hand at a dock: %s" % (command, error))
+    check(run("M870", step="filament", state="printing") is None,
+          "M870 of a print is refused")
 
 # Numbers that are no numbers (#193, #195): klippy's get_float takes
 # "nan" and "inf", and every range check is false for a NaN

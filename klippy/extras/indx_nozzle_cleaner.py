@@ -720,6 +720,10 @@ class IndxNozzleCleaner:
         if changer.print_or_pause():
             raise gcmd.error("Not available while a print is running or"
                              " paused%s" % (changer.pause_hint(False),))
+        # Nor while somebody may have a hand at a tool (#326)
+        waits = changer.get_hands_on()
+        if waits is not None:
+            raise gcmd.error("INDX_CLEAN_TOOLS: %s." % (waits,))
         tools = gcmd.get('TOOLS', None)
         if tools is None:
             if changer.tool is None:
