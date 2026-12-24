@@ -3460,6 +3460,15 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `coreone/test/indx/macro_deps_test.py`: each macro that a file runs is of a file that the
   table has before it. — 2026-12-21
 
+- **The model maker for several tools leaves its input alone and refuses numbers it can not use
+  (host-side, NO reflash).** `coreone/slicer/make_multicolor_3mf.py` opened its output at once: one
+  that was the `--stl` file as well, also through a symlink or a hard link, turned the model into a
+  3MF file and was reported as done. That is refused now, before anything is opened, and the output
+  is written next to its place and put there once it is whole, so a failure leaves a file that was
+  there as it was (#364). Tool 0 was taken, and `--checker 2.9,1,1` made 2 cells: tools and cells
+  are whole numbers from 1 up, sizes are over 0, and the error names the option (#365).
+  `checker_model_test.py`. — 2026-12-23
+
 - **INDX: what a file asks of the nozzles is not asked of the print after it (host-side, NO
   reflash).** `[indx_nozzles]` kept what `M862.1` asked until the next file was loaded or a host's
   print ended. A print that a host streamed after a file, without `HOST_PRINT STATE=start`, had

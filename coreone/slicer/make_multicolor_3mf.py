@@ -20,12 +20,16 @@
 #       cells along Z has is printed (a band of NX by NY cells has room
 #       for that many at most).
 #
+# The tools and the numbers of cells are whole numbers from 1 up.  The
+# output is a file of its own, and one that is there stays as it was when
+# anything goes wrong.
+#
 # The file is a 3MF project without settings: slice it with a
 # configuration (PrusaSlicer --load klipper.ini --export-gcode out.3mf).
 # It is for trying tool changes, not for a nice print.
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import argparse, struct, sys, zipfile
+import argparse, os, struct, sys, tempfile, zipfile
 
 CONTENT_TYPES = """<?xml version="1.0" encoding="UTF-8"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
@@ -298,14 +302,40 @@ def write_3mf(path, parts, center):
                                center[1] - .5 * (low[1] + high[1]),
                                -low[2]))
     config.append(' </object>\n</config>\n')
-    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
-        archive.writestr("[Content_Types].xml", CONTENT_TYPES)
-        archive.writestr("_rels/.rels", RELS)
-        archive.writestr("3D/3dmodel.model", "".join(model))
-        archive.writestr("Metadata/Slic3r_PE_model.config", "".join(config))
+    # (whole or not at all, as make_profile.py writes: a new file next to
+    # it, put in its place once it is written)
+    path = os.path.realpath(path)
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path),
+                               prefix=".%s." % (os.path.basename(path),))
+    try:
+        with os.fdopen(fd, "wb") as f, zipfile.ZipFile(
+                f, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("[Content_Types].xml", CONTENT_TYPES)
+            archive.writestr("_rels/.rels", RELS)
+            archive.writestr("3D/3dmodel.model", "".join(model))
+            archive.writestr("Metadata/Slic3r_PE_model.config",
+                             "".join(config))
+        if os.path.exists(path):
+            os.chmod(tmp, os.stat(path).st_mode & 0o7777)
+        else:
+            umask = os.umask(0)
+            os.umask(umask)
+            os.chmod(tmp, 0o666 & ~umask)
+        os.replace(tmp, path)
+    except BaseException:
+        os.unlink(tmp)
+        raise
 
 def float_list(text):
     return [float(v) for v in text.split(",")]
+
+# Tools, or cells: (argparse puts the option before the message)
+def whole_list(text):
+    for v in text.split(","):
+        if not v.strip().isdecimal() or int(v) < 1:
+            raise argparse.ArgumentTypeError(
+                "%r is not a whole number from 1 up" % (v,))
+    return [int(v) for v in text.split(",")]
 
 def main():
     parser = argparse.ArgumentParser(
@@ -318,18 +348,26 @@ def main():
                         help="the direction that the model is cut along")
     parser.add_argument("--block", type=float_list, metavar="X,Y,Z",
                         help="one block of this size (with --checker)")
-    parser.add_argument("--checker", type=float_list, metavar="NX,NY,NZ",
+    parser.add_argument("--checker", type=whole_list, metavar="NX,NY,NZ",
                         help="cells along X, Y and Z that take turns"
                         " between the tools")
-    parser.add_argument("--tools", default="1,2",
+    parser.add_argument("--tools", type=whole_list, default="1,2",
                         help="the tools (1 is the first), comma separated")
     parser.add_argument("--center", type=float_list, default=[125., 102.],
                         metavar="X,Y", help="where on the bed it goes")
     args = parser.parse_args()
-    tools = [int(v) for v in args.tools.split(",")]
+    tools = args.tools
+    sizes = (args.block or []) + (args.boxes or [])
+    if not all([0. < v < float("inf") for v in sizes]):
+        parser.error("--block and --boxes take sizes over 0")
+    if (args.stl is not None and os.path.exists(args.stl)
+        and os.path.exists(args.output)
+        and os.path.samefile(args.stl, args.output)):
+        parser.error("%s is the --stl file as well: the output needs a file"
+                     " of its own" % (args.output,))
     if args.checker is not None:
-        counts = [int(v) for v in args.checker]
-        if len(counts) != 3 or min(counts) < 1:
+        counts = args.checker
+        if len(counts) != 3:
             parser.error("--checker NX,NY,NZ")
         if args.block is not None and len(args.block) == 3:
             vertices, triangles = box((0., 0., 0.), args.block)

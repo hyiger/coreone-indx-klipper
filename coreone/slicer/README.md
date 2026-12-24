@@ -63,7 +63,8 @@ python3 make_multicolor_3mf.py benchy.3mf --stl 3DBenchy.stl --tools 1,2 --check
 
 Two cells that touch never have the same tool, and every tool gets a cell with some of the model
 in it - where that can not be done (more tools than cells, for one, or a model that leaves the
-cells of a tool empty) the script says so and writes nothing. It prints which tools each band
+cells of a tool empty) the script says so and writes nothing. Tools and cells are whole numbers from
+1 up, and the output is a file of its own, not the `--stl` file. It prints which tools each band
 of cells along Z has something to print for: a band of `NX` by `NY` cells has room for that many at
 most, so with two tools every layer has both, and with more a layer has some of them. A nozzle
 that is not where its offset says shows where two cells meet: a seam across X has a step along Y on the walls that it crosses (and a gap
