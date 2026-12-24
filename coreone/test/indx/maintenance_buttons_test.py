@@ -385,7 +385,8 @@ def press(printer, command):
     return buttons(printer)
 
 # The buttons of an earlier change, of one tool or of several, for
-# another tool or for the same one, whether it was aborted or not (#298)
+# another tool or for the same one, whether it was aborted or went on to
+# its load (#298)
 def test_stale_change_buttons():
     old = "an earlier change"
     one, several = "CHANGE_FILAMENT TOOL=%d", "CHANGE_ALL TOOLS=%d,3"
@@ -394,7 +395,7 @@ def test_stale_change_buttons():
                              (several % 2, 2), (several % 1, 1)):
             for abort in (True, False):
                 what = "%s, %s then %s" % (
-                    first, "aborted," if abort else "left,", second)
+                    first, "aborted," if abort else "loaded,", second)
                 printer = unload_printer()
                 stale = press(printer, first)
                 check(sorted(stale) == ["Abort", "Continue"]
@@ -402,6 +403,8 @@ def test_stale_change_buttons():
                       "the buttons of %s: %s" % (first, stale))
                 if abort:
                     printer.run(stale["Abort"])
+                else:
+                    printer.run(press(printer, stale["Continue"])["Abort"])
                 now = press(printer, second)
                 for label in ("Continue", "Abort"):
                     untouched(printer, stale[label], "%s of %s"
@@ -530,9 +533,11 @@ def test_stale_cold_pull_buttons():
     pull(printer, 1, 2)
     idles(printer, stale["Abort"], "Abort of a load in a cold pull")
 
-# While a load, a change or a cold pull waits for an answer another kind
-# of them does not begin: the buttons of the first would still move the
-# head and heat in the second (#298)
+# While a load, a change or a cold pull waits for an answer none of them
+# begins, of another kind (the buttons of the first would still move the
+# head and heat in the second, #298) or of the same (whoever has a hand at
+# the first tool does not know of the second, #349).  (A second cold pull:
+# test_cold_pull_is_not_replaced)
 def test_one_waits():
     starts = {'load': ("LOAD_FILAMENT TOOL=2", "LOAD_ALL TOOLS=2,3"),
               'change': ("CHANGE_FILAMENT TOOL=2", "CHANGE_ALL TOOLS=2,3"),
@@ -544,11 +549,99 @@ def test_one_waits():
         printer = unload_printer()
         now = press(printer, first)
         for other, commands in starts.items():
-            for command in commands if other != kind else ():
+            for command in (() if other == kind == 'pull' else commands):
                 untouched(printer, command, "%s after %s" % (command, first),
                           "waits for")
+        # (nor the same command once more)
+        if kind != 'pull':
+            untouched(printer, first, "%s twice" % (first,), "waits for")
         press(printer, now["Continue"])
         check(effects(printer), "Continue of %s: %s" % (first, printer.ran))
+    # The question whether filament came out, and the next one of a row:
+    # what is left of the row stays
+    printer = unload_printer()
+    now = press(printer, "LOAD_ALL TOOLS=1,2,3")
+    now = press(printer, now["Continue"])
+    for command in starts['load'] + starts['change'] + starts['pull']:
+        untouched(printer, command, "%s while a load asks" % (command,),
+                  "waits for")
+    now = press(printer, now["Yes"])
+    lf = printer.status["gcode_macro LOAD_FILAMENT"]
+    left = printer.status["gcode_macro _FILAMENT_QUEUE"]
+    check(lf.waiting and lf.tool == 2 and left.loads == [
+              "TOOL=3 FILAMENT=PLA"], "the next of a row: %s, %s"
+          % (lf, left))
+    for command in starts['load'] + starts['change']:
+        untouched(printer, command, "%s in a row of loads" % (command,),
+                  "waits for")
+    # After its Abort the same and another one begin, also once the idle
+    # timeout turned the motors and the heaters off
+    for first, end in (("LOAD_FILAMENT TOOL=1", "_LOAD_FILAMENT_ABORT"),
+                       ("CHANGE_FILAMENT TOOL=1", "_CHANGE_FILAMENT_ABORT"),
+                       ("CHANGE_ALL TOOLS=1,2", "_CHANGE_ALL_ABORT")):
+        for timeout in (False, True):
+            for again in (first, "LOAD_FILAMENT TOOL=2",
+                          "CHANGE_FILAMENT TOOL=2"):
+                printer = unload_printer()
+                now = press(printer, first)
+                if timeout:
+                    printer.status['toolhead']['homed_axes'] = ""
+                    printer.status['idle_timeout']['state'] = "Idle"
+                    untouched(printer, again, "%s after the timeout of %s"
+                              % (again, first), "waits for")
+                press(printer, now["Abort"])
+                press(printer, again)
+                check(effects(printer), "%s after %s of %s: %s"
+                      % (again, end, first, printer.ran))
+
+# A load and a cold pull in the calibration: at the questions that ask for
+# filament, and not while there may be a hand at the screws of the docks
+# or at the head (#350)
+def test_loads_in_the_calibration():
+    commands = ("LOAD_FILAMENT TOOL=2", "LOAD_ALL TOOLS=2,3",
+                "COLD_PULL TOOL=2")
+    order = unload_printer().status["gcode_macro CALIBRATE_PRINTER"].order
+    for step in order:
+        for command in commands:
+            printer = unload_printer()
+            press(printer, "CALIBRATE_PRINTER STEP=%s" % (step,))
+            what = "%s at '%s' of the calibration" % (command, step)
+            if step not in ("sensors", "offsets"):
+                untouched(printer, command, what, "the calibration waits")
+                printer.run("_CAL_STOP")
+            press(printer, command)
+            check(printer.status["gcode_macro LOAD_FILAMENT"].waiting
+                  or printer.status["gcode_macro COLD_PULL"].step == "pick",
+                  "%s: %s" % (what, printer.ran))
+    # The screws of the docks are to be loosened: asked before any step
+    printer = unload_printer()
+    printer.status['save_variables'].variables['calibrate_screws'] = 1
+    press(printer, "CALIBRATE_PRINTER STEP=offsets")
+    check("Loosen" in " ".join(printer.ran), "the screws: %s"
+          % (printer.ran,))
+    for command in commands:
+        untouched(printer, command, command + " at the screws of the docks",
+                  "the calibration waits")
+    # A dock that is calibrated by hand, and a cold pull that asked before
+    for command in commands:
+        printer = unload_printer()
+        printer.status['indx_toolchanger']['calibrating'] = 2
+        untouched(printer, command, command + " with a hand at dock 2",
+                  "calibrat")
+    printer = unload_printer()
+    now = press(printer, "COLD_PULL TOOL=2")
+    printer.status['indx_toolchanger']['calibrating'] = 3
+    untouched(printer, now["Continue"], "Continue of a cold pull with a hand"
+              " at dock 3", "calibration waits")
+    # What failed for want of filament
+    for step, asks in (("offsets", True), ("sensors", True),
+                       ("height", False)):
+        printer = unload_printer()
+        press(printer, "CALIBRATE_PRINTER STEP=%s" % (step,))
+        printer.status["gcode_macro CALIBRATE_PRINTER"]['running'] = True
+        printer.run("_CAL_WATCHED")
+        check(printer.status["gcode_macro CALIBRATE_PRINTER"].takes_loads
+              == asks, "after '%s' failed" % (step,))
 
 # The commands that pick a tool and heat it by themselves, while something
 # else waits for a hand at the tools or at the head, at each of its
@@ -568,9 +661,6 @@ def test_hands_on():
               ("CALIBRATE_PRINTER STEP=docks", 0, "_CAL_STOP")]
     for first, prompts, end in waits:
         for command in commands + changes:
-            if command in changes and first.startswith("CHANGE"):
-                # (a change takes the place of another one)
-                continue
             printer = unload_printer()
             now = press(printer, first)
             for i in range(prompts):

@@ -21,7 +21,8 @@ TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
 sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
 import gcode
-from extras import delayed_gcode, ili9488_prompt, indx_gate
+from extras import delayed_gcode, filament_switch_sensor, ili9488_prompt
+from extras import indx_gate
 import macros_test
 import calibration_buttons_test as runner
 import maintenance_buttons_test as maintenance
@@ -178,7 +179,8 @@ class Changer:
     def current_job(self, fresh=True):
         return self.bench.job
     def print_or_pause(self, fresh=True, bare_pause=True):
-        return self.bench.job[2] != "none" or self.bench.pause.is_paused
+        return (self.bench.job[2] != "none"
+                or (bare_pause and self.bench.pause.is_paused))
     def pause_hint(self, fresh=True):
         bare = self.bench.job[2] == "none" and self.bench.pause.is_paused
         return ": CLEAR_PAUSE ends it" if bare else ""
@@ -277,13 +279,13 @@ def by_hand(bench):
     bench.status['indx_toolchanger']['calibrating'] = 3
 
 LOAD = waits("LOAD_FILAMENT", waiting=True, tool=2)
-CALIBRATION = waits("CALIBRATE_PRINTER", step="bed")
+CALIBRATION = waits("CALIBRATE_PRINTER", step="docks")
+CAL_FILAMENT = waits("CALIBRATE_PRINTER", step="offsets", takes_loads=True)
 PULL = waits("COLD_PULL", step="filament", tool=2)
 CHANGE_600 = waits("M600", step="unloaded", job=3, pause=1)
 
 LOADS = "LOAD_FILAMENT LOAD_ALL"
 LOAD_BUTTONS = "_LOAD_FILAMENT_RUN _LOAD_FILAMENT_AGAIN _LOAD_FILAMENT_DONE"
-CHANGES = "CHANGE_FILAMENT CHANGE_ALL"
 CHANGE_BUTTONS = "_CHANGE_FILAMENT_LOAD _CHANGE_ALL_LOAD"
 PULL_BUTTONS = ("_COLD_PULL_PICK _COLD_PULL_FILAMENT _COLD_PULL_FLUSH"
                 " _COLD_PULL_PURGE _COLD_PULL_PACK _COLD_PULL_PULL"
@@ -301,7 +303,10 @@ INDX_FINISH_LOCK G12 G750 INDX_CLEAN_NOZZLE INDX_RETRACT_FOR_PROBING
 INDX_AUTO_RETRACT M1705 G427 INDX_TOOL_OFFSET_CALIBRATE
 INDX_TOOL_OFFSET_MEASURE INDX_PA_CALIBRATE M574 G28 COREXY_HOME
 PRECISE_HOME MSCNT_HOME G29 BED_MESH_CALIBRATE LOAD_CELL_TOUCH
-NOZZLE_CLEAN_GATE PROBE PROBE_ACCURACY SHAPER_CALIBRATE TEST_RESONANCES"""
+NOZZLE_CLEAN_GATE PROBE PROBE_ACCURACY SHAPER_CALIBRATE TEST_RESONANCES
+INDX_SPOOL_JOIN"""
+# What is the print's, if there is one
+PAUSES = " PAUSE M601 RESUME"
 ALL = "*"
 
 # Of the commands that are checked at all: which are let in, and a word of
@@ -309,47 +314,55 @@ ALL = "*"
 RUNS, PAUSED = "print is running", "print is paused: resume or cancel it"
 STATES = (
     ("idle", None, ALL, None),
-    ("a file prints", job("file", "printing"), "", " print"),
+    ("a file prints", job("file", "printing"), PAUSES, " print"),
     ("a line of the file that prints",
-     job("file", "printing", from_sd=True), HEAD, RUNS),
-    ("a file that M25 paused", job("file", "paused"), HEAD, PAUSED),
-    ("a file is paused", job("file", "paused", paused=True), HEAD, PAUSED),
-    ("a host prints", job("host", "printing"), HEAD, RUNS),
-    ("a host is paused", job("host", "paused", paused=True), HEAD, PAUSED),
+     job("file", "printing", from_sd=True), HEAD + PAUSES, RUNS),
+    ("a file that M25 paused", job("file", "paused"), HEAD + PAUSES, PAUSED),
+    ("a file is paused", job("file", "paused", paused=True), HEAD + PAUSES,
+     PAUSED),
+    ("a host prints", job("host", "printing"), HEAD + PAUSES, RUNS),
+    ("a host is paused", job("host", "paused", paused=True), HEAD + PAUSES,
+     PAUSED),
     ("a pause without a print",
-     job(None, "none", paused=True), HEAD, "CLEAR_PAUSE"),
+     job(None, "none", paused=True), HEAD + PAUSES, "CLEAR_PAUSE"),
     # ... whatever question was left from before the print
     ("a host prints and a load was left",
-     both(LOAD, job("host", "printing")), HEAD, RUNS),
+     both(LOAD, job("host", "printing")), HEAD + PAUSES, RUNS),
     # ... but for the filament change of the print
     ("the filament change of a print",
-     both(CHANGE_600, job("file", "paused", paused=True)), "", " print"),
+     both(CHANGE_600, job("file", "paused", paused=True)), PAUSES, " print"),
     ("a line of a host in the filament change of its print",
-     both(CHANGE_600, job("host", "paused", paused=True), streamed), HEAD,
-     PAUSED),
+     both(CHANGE_600, job("host", "paused", paused=True), streamed),
+     HEAD + PAUSES, PAUSED),
     ("a console in the filament change of the print of a host",
-     both(CHANGE_600, job("host", "paused", paused=True)), "", " print"),
+     both(CHANGE_600, job("host", "paused", paused=True)), PAUSES, " print"),
     ("a filament change of an earlier pause",
      both(CHANGE_600, waits("M600", pause=0),
-          job("file", "paused", paused=True)), HEAD, PAUSED),
+          job("file", "paused", paused=True)), HEAD + PAUSES, PAUSED),
     ("a filament change that takes its last steps",
      both(CHANGE_600, waits("M600", step="resuming"),
-          job("file", "paused", paused=True)), HEAD, PAUSED),
-    # Somebody may have a hand at a tool
-    ("a load waits", LOAD, LOADS + " " + LOAD_BUTTONS,
-     "_LOAD_FILAMENT_ABORT ends it"),
+          job("file", "paused", paused=True)), HEAD + PAUSES, PAUSED),
+    # Somebody may have a hand at a tool: nothing of the kind that waits
+    # is begun a second time either (#349), and no pause parks the head
+    # (#352)
+    ("a load waits", LOAD, LOAD_BUTTONS, "_LOAD_FILAMENT_ABORT ends it"),
     ("a load asks how it went", waits("LOAD_FILAMENT", check=True),
-     LOADS + " " + LOAD_BUTTONS, "_LOAD_FILAMENT_ABORT ends it"),
+     LOAD_BUTTONS, "_LOAD_FILAMENT_ABORT ends it"),
     ("a change waits", waits("CHANGE_FILAMENT", waiting=True),
-     " ".join((CHANGES, CHANGE_BUTTONS, LOAD_BUTTONS)),
+     " ".join((CHANGE_BUTTONS, LOAD_BUTTONS)),
      "_CHANGE_FILAMENT_ABORT ends it"),
     ("a change of several tools waits",
      waits("_FILAMENT_QUEUE", waiting=True),
-     " ".join((CHANGES, CHANGE_BUTTONS, LOAD_BUTTONS)),
-     "_CHANGE_ALL_ABORT ends it"),
+     " ".join((CHANGE_BUTTONS, LOAD_BUTTONS)), "_CHANGE_ALL_ABORT ends it"),
     ("a cold pull waits", PULL, "COLD_PULL " + PULL_BUTTONS,
      "_COLD_PULL_ABORT ends it"),
-    ("the calibration asks", CALIBRATION,
+    # ... also in a pause that is no print's, one that a host left, say
+    ("a load waits in a pause without a print",
+     both(LOAD, job(None, "none", paused=True)), "", " ends it"),
+    # The calibration: a load only where it asks for filament (#350)
+    ("the calibration asks", CALIBRATION, "CALIBRATE_PRINTER " + CAL_BUTTONS,
+     "_CAL_STOP ends it"),
+    ("the calibration asks for filament", CAL_FILAMENT,
      " ".join((LOADS, LOAD_BUTTONS, "CALIBRATE_PRINTER COLD_PULL",
                PULL_BUTTONS, CAL_BUTTONS)), "_CAL_STOP ends it"),
     ("a dock is calibrated by hand", by_hand,
@@ -357,9 +370,9 @@ STATES = (
     ("a dock of the calibration", both(CALIBRATION, by_hand),
      "CALIBRATE_PRINTER " + CAL_BUTTONS, " ends "),
     # (the load first)
-    ("a load in the calibration", both(CALIBRATION, LOAD),
-     LOADS + " " + LOAD_BUTTONS, " ends it"),
-    ("a cold pull in the calibration", both(CALIBRATION, PULL),
+    ("a load in the calibration", both(CAL_FILAMENT, LOAD),
+     LOAD_BUTTONS, " ends it"),
+    ("a cold pull in the calibration", both(CAL_FILAMENT, PULL),
      "COLD_PULL " + PULL_BUTTONS, " ends it"),
     # Nobody's hand is there: what is left of a row of loads, a load that
     # ended with an error
@@ -419,9 +432,11 @@ def test_exceptions():
              waits("COLD_PULL", step="pick", tool=1), "UNLOAD_FILAMENT",
              True),
             ("the first question of a cold pull in the calibration",
-             both(CALIBRATION, first), "UNLOAD_FILAMENT TOOL=2", True),
+             both(CAL_FILAMENT, first), "UNLOAD_FILAMENT TOOL=2", True),
             ("the first question of a cold pull in the calibration",
-             both(CALIBRATION, first), "UNLOAD_FILAMENT TOOL=1", False),
+             both(CAL_FILAMENT, first), "UNLOAD_FILAMENT TOOL=1", False),
+            ("the first question of a cold pull, and the docks",
+             both(CALIBRATION, first), "UNLOAD_FILAMENT TOOL=2", False),
             ("the first question of a cold pull, and a load",
              both(LOAD, first), "UNLOAD_FILAMENT TOOL=2", False),
             ("the first question of a cold pull, and a print",
@@ -436,8 +451,10 @@ def test_exceptions():
             ("the calibration, after a cold pull of long ago",
              both(CALIBRATION, waits("COLD_PULL", step="none", tool=2)),
              "INDX_PICK_TOOL TOOL=2", False),
-            ("a cold pull in the calibration", both(CALIBRATION, PULL),
+            ("a cold pull in the calibration", both(CAL_FILAMENT, PULL),
              "INDX_PICK_TOOL TOOL=2", True),
+            ("a cold pull, and the docks", both(CALIBRATION, PULL),
+             "INDX_PICK_TOOL TOOL=2", False),
             ("a pause", paused, "SCREEN_PICK TOOL=2", False),
             ("a pause, the nozzle lost", both(paused, lost),
              "SCREEN_PICK TOOL=2", True),
@@ -498,6 +515,15 @@ def test_buttons_of_each_question():
         check(error is None and buttons, "%s: %s, %s"
               % (line, error, bench.macros.ran))
         bench.macros.macros = {}
+        # A load or a cold pull behind it: where the calibration asks for
+        # filament, and nowhere else
+        if line.startswith("_CAL_GO"):
+            asks = line.split("=")[1] in ("sensors", "offsets")
+            for command in ("LOAD_FILAMENT TOOL=2", "LOAD_ALL TOOLS=2",
+                            "COLD_PULL TOOL=2", "_COLD_PULL_PICK"):
+                error = bench.send(command)
+                check((error is None) == asks and bool(bench.ran) == asks,
+                      "%s behind %s: %s" % (command, line, error))
         for button in buttons:
             count += 1
             error = bench.send(button)
@@ -545,6 +571,7 @@ def test_steps_are_not_checked():
 # module that sends what somebody else wrote or pressed has to take
 # run_script_in_mutex, which is checked.
 OWN_STEPS = {
+    'filament_switch_sensor.py': "a runout is part of the print",
     'indx_filament_sensors.py': "a runout is part of the print",
     'indx_toolchanger.py': "a nozzle that was lost pauses the print",
     'chamber_protection.py': "a chamber that is too hot"}
@@ -590,6 +617,45 @@ def test_timers_and_the_knob():
         check(bench.gcode.script_depth == 0, "the depth after a button")
     print("ok: a timer and a button on the printer's screen are checked")
 
+# A sensor of klippy's own (not one of [indx_filament_sensors]): what it
+# does about a runout is a step of the print, and what it does otherwise
+# is checked
+def test_runout_of_a_plain_sensor():
+    template = lambda script: type("Template", (), {
+        'render': lambda self: script})()
+    paused = job("file", "paused", paused=True)
+    for what, state, event, script, ran in (
+            ("a file prints", job("file", "printing"), "runout",
+             "INDX_SPOOL_JOIN", ["INDX_SPOOL_JOIN"]),
+            ("a file prints", job("file", "printing"), "runout", "T1",
+             ["T1"]),
+            ("a file is paused", paused, "runout", "INDX_SPOOL_JOIN",
+             ["INDX_SPOOL_JOIN"]),
+            ("a load", LOAD, "runout", "PAUSE", []),
+            ("a load", LOAD, "runout", "INDX_SPOOL_JOIN", []),
+            ("a load", LOAD, "insert", "LOAD_FILAMENT TOOL=1", []),
+            ("idle", lambda bench: None, "insert", "LOAD_FILAMENT TOOL=1",
+             ["LOAD_FILAMENT"]),
+            ("the filament change of a print", both(CHANGE_600, paused),
+             "insert", "P0", [])):
+        bench = Bench()
+        bench.macros.macros = {}
+        state(bench)
+        sensor = filament_switch_sensor.RunoutHelper.__new__(
+            filament_switch_sensor.RunoutHelper)
+        sensor.printer, sensor.gcode = bench, bench.gcode
+        sensor.reactor, sensor.event_delay = FakeReactor(), 3.
+        sensor.runout_pause = False
+        sensor.runout_gcode = sensor.insert_gcode = template(script)
+        bench.gcode.register_command("M400", lambda gcmd: None)
+        bench.ran = []
+        (sensor._runout_event_handler if event == "runout"
+         else sensor._insert_event_handler)(0.)
+        check(bench.ran == ran, "%s, %s with %s: ran %s"
+              % (what, event, script, bench.ran))
+        check(bench.gcode.script_depth == 0, "the depth after a runout")
+    print("ok: the runout of a plain sensor is a step of the print")
+
 def main():
     logging.disable(logging.CRITICAL)
     test_every_command_has_a_rule()
@@ -598,6 +664,7 @@ def main():
     test_buttons_of_each_question()
     test_steps_are_not_checked()
     test_timers_and_the_knob()
+    test_runout_of_a_plain_sensor()
 
 if __name__ == '__main__':
     main()
