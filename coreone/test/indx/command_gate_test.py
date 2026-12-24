@@ -1,0 +1,529 @@
+#!/usr/bin/env python3
+# Every command of the port in every state of the printer: the one check
+# in klippy/extras/indx_gate.py.
+#
+# 1. Each command that the port has, of its modules and of its macros, and
+#    each button of a prompt has a rule in the table there.  A new one that
+#    has none fails here.
+# 2. Each of them in each state, through klippy's own dispatch: what is let
+#    in while something waits is written down here once more, by state.  A
+#    command that is refused has run nothing, and says what is going on.
+# 3. Each question that the macros ask, with the real macros: its buttons
+#    are let in while it is up, and the ones that do something are refused
+#    once a print runs.
+# 4. What a command runs itself is not checked.
+#
+# This file may be distributed under the terms of the GNU GPLv3 license.
+import logging, os, re, sys
+
+TEST_DIR = os.path.dirname(os.path.abspath(__file__))
+REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
+sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
+import gcode
+from extras import indx_gate
+import macros_test
+import calibration_buttons_test as runner
+import maintenance_buttons_test as maintenance
+
+EXTRAS = os.path.join(REPO_DIR, "klippy", "extras")
+CONFIGS = tuple(os.path.join(macros_test.MACRO_DIR, name)
+                for name in sorted(os.listdir(macros_test.MACRO_DIR))
+                if name.endswith(".cfg") and name != "indx.cfg")
+
+def check(cond, what):
+    if not cond:
+        raise SystemExit("FAIL %s" % (what,))
+
+######################################################################
+# 1. Every command has a rule
+######################################################################
+
+# The modules of klippy itself.  Any other one is the port's, and its
+# commands need a rule
+KLIPPER = set("""
+ad5206 adc_scaled adc_temperature ads1220 ads131m0x ads1x1x adxl345 aht10
+angle axis_twist_compensation bed_mesh bed_screws bed_tilt bltouch bme280
+bmi160 board_pins bulk_sensor bus buttons canbus_ids canbus_stats
+controller_fan dac084S085 delayed_gcode delta_calibrate display
+display_status dotstar ds18b20 duplicate_pin_override endstop_phase
+error_mcu exclude_object extruder_stepper fan fan_generic
+filament_motion_sensor filament_switch_sensor firmware_retraction force_move
+garbage_collection gcode_arcs gcode_button gcode_macro gcode_move
+hall_filament_width_sensor heater_bed heater_fan heater_generic heaters
+homing homing_heaters homing_override htu21d hx71x icm20948 idle_timeout
+input_shaper ldc1612 led lis2dw lis3dh lm75 load_cell load_cell_probe
+manual_probe manual_stepper mcp4018 mcp4451 mcp4728 motion_queuing
+motion_report mpu9250 multi_pin neopixel output_pin palette2 pause_resume
+pca9533 pca9632 pid_calibrate print_stats probe probe_eddy_current
+pulse_counter pwm_cycle_time pwm_tool quad_gantry_level query_adc
+query_endstops replicape resonance_tester respond safe_z_home samd_sercom
+save_variables screws_tilt_adjust sdcard_loop servo shaper_calibrate
+shaper_defs sht3x skew_correction smart_effector spi_temperature
+static_digital_output static_pwm_clock statistics stepper_enable sx1509
+temperature_combined temperature_fan temperature_host temperature_mcu
+temperature_probe temperature_sensor thermistor tmc tmc2130 tmc2208 tmc2209
+tmc2240 tmc2660 tmc5160 tmc_uart trigger_analog
+tsl1401cl_filament_width_sensor tuning_tower verify_heater virtual_sdcard
+z_thermal_adjust z_tilt
+""".split())
+# Found by the search below, and no commands: the names of functions that
+# a mux command calls, and of examples
+NO_COMMANDS = set("""
+CALIBRATE SNAP_CALIBRATE CALIBRATE_SGT CAL CURRENT_INFO SEG_STATS SEG_TEST
+SET_BLEND SET_COGGING SET_CORRECTION SET_IDLE SET_KEEPALIVE SET_LEAD
+SHAPE_STATS START STATS STOP SWEEP TRAJECTORY TRAPQ_DISENGAGE TRAPQ_ENGAGE
+XY_CHECK DISABLE ENABLE ROTATE VECTOR
+""".split())
+
+def module_commands():
+    commands = {}
+    for root, dirs, files in os.walk(EXTRAS):
+        for name in files:
+            module = os.path.relpath(os.path.join(root, name), EXTRAS)
+            if (not name.endswith(".py")
+                or re.split(r"[/.]", module)[0] in KLIPPER):
+                continue
+            with open(os.path.join(root, name), encoding="utf-8") as f:
+                source = f.read()
+            found = set(re.findall(
+                r"register_(?:mux_)?command\(\s*[\"']([A-Z][A-Z0-9_.]+)[\"']",
+                source))
+            # (those that are registered in a loop.  M862_3: M862.3)
+            for cmd in re.findall(r"def cmd_([A-Z][A-Z0-9_]*)\(", source):
+                found.add(re.sub(r"^(M\d+)_(\d)$", r"\1.\2", cmd))
+            for cmd in found:
+                commands[cmd] = module
+    return commands
+
+# The macros that somebody may send: those without a "_" in front, the
+# buttons of all prompts, what a message or a guide says to type, and what
+# a timer runs.  (The others are steps that these run.)
+def macro_commands():
+    commands, macros = {}, set()
+    for config in CONFIGS:
+        name = os.path.basename(config)
+        with open(config, encoding="utf-8") as f:
+            text = f.read()
+        for macro in re.findall(r"^\[gcode_macro ([^\]]+)\]", text, re.M):
+            macros.add(macro)
+            if not macro.startswith("_"):
+                commands[macro] = name
+        for command in re.findall(
+                r'action:prompt_(?:footer_)?button [^|\n]*\|([^|"\s]+)',
+                text):
+            if not command.startswith("{"):
+                commands[command] = "a button of " + name
+        for line in re.findall(r'^.*(?:MSG="|raise_error).*$', text, re.M):
+            if "action:prompt" not in line:
+                line = re.sub(r"gcode_macro \w+", "", line)
+                for command in re.findall(r"\b_[A-Z][A-Z_]+[A-Z]\b", line):
+                    commands[command] = "a message of " + name
+        for body in re.findall(
+                r"^\[delayed_gcode [^\]]+\]\n(.*?)(?=^\[|\Z)", text,
+                re.M | re.S):
+            for command in re.findall(r"^\s+(_[A-Z][A-Z_]+)\b", body, re.M):
+                commands[command] = "a timer of " + name
+    for command in list(commands):
+        if command.startswith("_") and command not in macros:
+            del commands[command]
+    for command in ("RESPOND", "_CLIENT_VARIABLE"):
+        commands.pop(command, None)
+    return commands, macros
+
+def test_every_command_has_a_rule():
+    rules = indx_gate.build_rules(8)
+    modules = module_commands()
+    macros, all_macros = macro_commands()
+    check(len(modules) > 150 and len(macros) > 70
+          and "INDX_PICK_TOOL" in modules and "M862.3" in modules
+          and "_CAL_DOCK_MEASURE" in macros and "UNLOAD_ALL" in macros
+          and "_PRINT_AFTER_START" in macros,
+          "what was found: %s, %s" % (sorted(modules), sorted(macros)))
+    # ("T%d" is a command for each tool)
+    for command in NO_COMMANDS | {"T"}:
+        modules.pop(command, None)
+    missing = ["%s (%s)" % (command, where)
+               for command, where in sorted(modules.items())
+               + sorted(macros.items()) if command not in rules]
+    check(not missing, "without a rule in klippy/extras/indx_gate.py: %s"
+          % (", ".join(missing),))
+    # ... and no rule for a macro that is gone or has another name
+    gone = [command for command in rules
+            if command.startswith("_") and command not in all_macros
+            and command != "_CHAMBER_LIGHT_FOLLOW"]
+    check(not gone, "rules for macros that there are not: %s" % (gone,))
+    print("ok: %d commands of the modules and %d of the macros have a rule"
+          % (len(modules), len(macros)))
+
+######################################################################
+# The printer: klippy's dispatch, the macros, the tool changer's look at
+# what waits
+######################################################################
+
+class FakeReactor:
+    def mutex(self):
+        return None
+    def monotonic(self):
+        return 0.
+
+class Changer:
+    tool_count = 8
+    def __init__(self, bench):
+        self.bench = bench
+    @property
+    def tool(self):
+        tool = self.bench.status['indx_toolchanger']['tool']
+        return None if tool < 0 else tool
+    def current_job(self, fresh=True):
+        return self.bench.job
+    def print_or_pause(self, fresh=True, bare_pause=True):
+        return self.bench.job[2] != "none" or self.bench.pause.is_paused
+    def pause_hint(self, fresh=True):
+        bare = self.bench.job[2] == "none" and self.bench.pause.is_paused
+        return ": CLEAR_PAUSE ends it" if bare else ""
+    def get_questions(self, rows=False):
+        real = self.bench.status['indx_toolchanger'].real
+        real.calibrating = self.bench.status['indx_toolchanger'][
+            'calibrating']
+        return real.get_questions(rows)
+
+class Bench:
+    def __init__(self):
+        maintenance.CONFIGS = CONFIGS
+        self.macros = maintenance.make(tool=1)
+        self.status = st = self.macros.status
+        st['indx_selftest'] = runner.Status(running=False, failed=[],
+                                            results={}, messages={})
+        st['indx_heater_selftest'] = runner.Status(running=False,
+                                                   results={})
+        st.update(maintenance.unload_printer_status())
+        self.pause = st['pause_resume']
+        self.job, self.from_sd = (0, None, "none"), False
+        self.changer, self.ready = Changer(self), []
+        self.ran = []
+        self.gcode = gcode.GCodeDispatch(self)
+        rules = indx_gate.build_rules(8)
+        for command in rules:
+            if command not in self.gcode.ready_gcode_handlers:
+                self.gcode.register_command(command, self._take)
+        indx_gate.load_config(self)
+        for callback in self.ready:
+            callback()
+        self.gcode.gcode_handlers = self.gcode.ready_gcode_handlers
+        self.gcode.is_printer_ready = True
+    def _take(self, gcmd):
+        self.ran.append(gcmd.get_command())
+        if gcmd.get_command() in self.macros.macros:
+            self.macros.run(gcmd.get_commandline())
+    # What klippy is asked by the two modules
+    def get_printer(self):
+        return self
+    def get_start_args(self):
+        return {}
+    def get_reactor(self):
+        return FakeReactor()
+    def register_event_handler(self, event, callback):
+        if event == "klippy:ready" and self.__dict__.get('gcode'):
+            self.ready.append(callback)
+    def send_event(self, event, *params):
+        pass
+    def invoke_shutdown(self, msg):
+        check(False, msg)
+    def is_cmd_from_sd(self):
+        return self.from_sd
+    def lookup_object(self, name, default=None):
+        if name == 'gcode':
+            return self.gcode
+        if name == 'indx_toolchanger':
+            return self.changer
+        if name == 'virtual_sdcard':
+            return self
+        if name == 'pause_resume':
+            return self.pause
+        if name in self.status:
+            status = self.status[name]
+            return type("Macro", (), {
+                'get_status': lambda self, eventtime: status})()
+        return default
+    # Sends a line as a console does.  Returns why it was refused
+    def send(self, line):
+        self.ran, self.macros.ran = [], []
+        try:
+            self.gcode._process_commands([line], need_ack=False)
+        except gcode.CommandError as e:
+            return str(e)
+        return None
+    def macro(self, name, **values):
+        self.status["gcode_macro " + name].update(values)
+
+######################################################################
+# 2. Every command in every state
+######################################################################
+
+def job(source, state, paused=False, from_sd=False):
+    def change(bench):
+        bench.job, bench.from_sd = (3, source, state), from_sd
+        bench.pause.update(is_paused=paused, pause_count=int(paused))
+    return change
+def waits(name, **values):
+    return lambda bench: bench.macro(name, **values)
+def both(*changes):
+    return lambda bench: [change(bench) for change in changes]
+def by_hand(bench):
+    bench.status['indx_toolchanger']['calibrating'] = 3
+
+LOAD = waits("LOAD_FILAMENT", waiting=True, tool=2)
+CALIBRATION = waits("CALIBRATE_PRINTER", step="bed")
+PULL = waits("COLD_PULL", step="filament", tool=2)
+CHANGE_600 = waits("M600", step="unloaded", job=3, pause=1)
+
+LOADS = "LOAD_FILAMENT LOAD_ALL"
+LOAD_BUTTONS = "_LOAD_FILAMENT_RUN _LOAD_FILAMENT_AGAIN _LOAD_FILAMENT_DONE"
+CHANGES = "CHANGE_FILAMENT CHANGE_ALL"
+CHANGE_BUTTONS = "_CHANGE_FILAMENT_LOAD _CHANGE_ALL_LOAD"
+PULL_BUTTONS = ("_COLD_PULL_PICK _COLD_PULL_FILAMENT _COLD_PULL_FLUSH"
+                " _COLD_PULL_PURGE _COLD_PULL_PACK _COLD_PULL_PULL"
+                " _COLD_PULL_DOCK")
+CAL_BUTTONS = """
+_CAL_LIST _CAL_GO _CAL_AGAIN _CAL_SKIP _CAL_SAVE _CAL_BED_DOWN
+_CAL_HOME_FIND _CAL_HOME_MEASURE _CAL_DOCKS_START _CAL_DOCK_MEASURE
+_CAL_DOCK_SKIP _CAL_DOCK_ASIDE _CAL_DOCKS_DONE _CAL_TOOLS_FIRST
+_CAL_TOOLS_REST _CAL_HEIGHT_RUN _CAL_SENSORS_RUN _CAL_BIN_RUN _CAL_BED_RUN
+_CAL_OFFSETS_RUN _CAL_SHAPER_RUN"""
+# What moves the head and is a line of a print as well
+HEAD = """
+T0 T1 T2 T3 T4 T5 T6 T7 P0 G27 M1984 INDX_PICK_TOOL INDX_PARK_NOZZLE
+INDX_FINISH_LOCK G12 G750 INDX_CLEAN_NOZZLE INDX_RETRACT_FOR_PROBING
+INDX_AUTO_RETRACT M1705 G427 INDX_TOOL_OFFSET_CALIBRATE
+INDX_TOOL_OFFSET_MEASURE INDX_PA_CALIBRATE M574 G28 COREXY_HOME
+PRECISE_HOME MSCNT_HOME G29 BED_MESH_CALIBRATE LOAD_CELL_TOUCH
+NOZZLE_CLEAN_GATE PROBE PROBE_ACCURACY SHAPER_CALIBRATE TEST_RESONANCES"""
+ALL = "*"
+
+# Of the commands that are checked at all: which are let in, and a word of
+# what the others are told
+RUNS, PAUSED = "print is running", "print is paused: resume or cancel it"
+STATES = (
+    ("idle", None, ALL, None),
+    ("a file prints", job("file", "printing"), "", " print"),
+    ("a line of the file that prints",
+     job("file", "printing", from_sd=True), HEAD, RUNS),
+    ("a file that M25 paused", job("file", "paused"), HEAD, PAUSED),
+    ("a file is paused", job("file", "paused", paused=True), HEAD, PAUSED),
+    ("a host prints", job("host", "printing"), HEAD, RUNS),
+    ("a host is paused", job("host", "paused", paused=True), HEAD, PAUSED),
+    ("a pause without a print",
+     job(None, "none", paused=True), HEAD, "CLEAR_PAUSE"),
+    # ... whatever question was left from before the print
+    ("a host prints and a load was left",
+     both(LOAD, job("host", "printing")), HEAD, RUNS),
+    # ... but for the filament change of the print
+    ("the filament change of a print",
+     both(CHANGE_600, job("file", "paused", paused=True)), "", " print"),
+    ("a filament change of an earlier pause",
+     both(CHANGE_600, waits("M600", pause=0),
+          job("file", "paused", paused=True)), HEAD, PAUSED),
+    ("a filament change that takes its last steps",
+     both(CHANGE_600, waits("M600", step="resuming"),
+          job("file", "paused", paused=True)), HEAD, PAUSED),
+    # Somebody may have a hand at a tool
+    ("a load waits", LOAD, LOADS + " " + LOAD_BUTTONS,
+     "_LOAD_FILAMENT_ABORT ends it"),
+    ("a load asks how it went", waits("LOAD_FILAMENT", check=True),
+     LOADS + " " + LOAD_BUTTONS, "_LOAD_FILAMENT_ABORT ends it"),
+    ("a change waits", waits("CHANGE_FILAMENT", waiting=True),
+     " ".join((CHANGES, CHANGE_BUTTONS, LOAD_BUTTONS)),
+     "_CHANGE_FILAMENT_ABORT ends it"),
+    ("a change of several tools waits",
+     waits("_FILAMENT_QUEUE", waiting=True),
+     " ".join((CHANGES, CHANGE_BUTTONS, LOAD_BUTTONS)),
+     "_CHANGE_ALL_ABORT ends it"),
+    ("a cold pull waits", PULL, "COLD_PULL " + PULL_BUTTONS,
+     "_COLD_PULL_ABORT ends it"),
+    ("the calibration asks", CALIBRATION,
+     " ".join((LOADS, LOAD_BUTTONS, "CALIBRATE_PRINTER COLD_PULL",
+               PULL_BUTTONS, CAL_BUTTONS)), "_CAL_STOP ends it"),
+    ("a dock is calibrated by hand", by_hand,
+     "CALIBRATE_PRINTER " + CAL_BUTTONS, "INDX_DOCK_ABORT ends that"),
+    ("a dock of the calibration", both(CALIBRATION, by_hand),
+     "CALIBRATE_PRINTER " + CAL_BUTTONS, " ends "),
+    # (the load first)
+    ("a load in the calibration", both(CALIBRATION, LOAD),
+     LOADS + " " + LOAD_BUTTONS, " ends it"),
+    ("a cold pull in the calibration", both(CALIBRATION, PULL),
+     "COLD_PULL " + PULL_BUTTONS, " ends it"),
+    # Nobody's hand is there: what is left of a row of loads, a load that
+    # ended with an error
+    ("a row of loads was left",
+     waits("_FILAMENT_QUEUE", loads=["TOOL=1"]), ALL, None),
+    ("a load ended with an error", waits("LOAD_FILAMENT", active=True),
+     ALL, None),
+)
+# With parameters that make them what the state is about
+LINES = {"M574": "M574 T215 F4 I"}
+
+def test_every_command_in_every_state():
+    rules = indx_gate.build_rules(8)
+    checked = [c for c in rules if rules[c][0] != indx_gate.FREE]
+    count = 0
+    for what, change, let_in, told in STATES:
+        let_in = checked if let_in == ALL else let_in.split()
+        check(set(let_in) <= set(checked), "%s: no such commands: %s"
+              % (what, sorted(set(let_in) - set(checked))))
+        bench = Bench()
+        if change is not None:
+            change(bench)
+        # (the gate alone here: what the macros themselves say to it is
+        # for the tests of each)
+        bench.macros.macros = {}
+        before = repr(bench.status)
+        for command in rules:
+            count += 1
+            error = bench.send(LINES.get(command, command))
+            if command in let_in or rules[command][0] == indx_gate.FREE:
+                check(error is None and bench.ran == [command],
+                      "%s, %s: refused: %s" % (what, command, error))
+                continue
+            check(error is not None and not bench.ran,
+                  "%s, %s: was taken" % (what, command))
+            check(told in error and error.startswith(
+                "Nothing was done: " if command[0] == "_"
+                else command + ": "), "%s, %s: said '%s'"
+                % (what, command, error))
+        check(before == repr(bench.status), "%s: something changed" % (what,))
+    print("ok: %d commands in %d states, %d checks"
+          % (len(rules), len(STATES), count))
+
+# What is let in after all, each for one tool or one parameter
+def test_exceptions():
+    first = waits("COLD_PULL", step="pick", tool=2)
+    lost = lambda bench: bench.status['indx_toolchanger'].update(tool=-1)
+    paused = job("file", "paused", paused=True)
+    for what, change, line, taken in (
+            ("the first question of a cold pull", first,
+             "UNLOAD_FILAMENT TOOL=2", True),
+            ("the first question of a cold pull", first,
+             "UNLOAD_FILAMENT TOOL=1", False),
+            ("the first question of a cold pull", first,
+             "UNLOAD_FILAMENT", False),
+            ("the first question of a cold pull, and a print",
+             both(first, job("host", "printing")),
+             "UNLOAD_FILAMENT TOOL=2", False),
+            ("a later question of a cold pull", PULL,
+             "UNLOAD_FILAMENT TOOL=2", False),
+            ("a cold pull", PULL, "INDX_PICK_TOOL TOOL=2", True),
+            ("a cold pull", PULL, "INDX_PICK_TOOL TOOL=1", False),
+            ("a cold pull", PULL, "INDX_PICK_TOOL TOOL=x", False),
+            ("a load", LOAD, "INDX_PICK_TOOL TOOL=2", False),
+            ("a pause", paused, "SCREEN_PICK TOOL=2", False),
+            ("a pause, the nozzle lost", both(paused, lost),
+             "SCREEN_PICK TOOL=2", True),
+            ("a pause, the nozzle lost", both(paused, lost),
+             "SCREEN_PARK", False),
+            ("a print, the nozzle lost",
+             both(job("file", "printing"), lost), "SCREEN_PICK TOOL=2",
+             False),
+            ("a load, the nozzle lost", both(LOAD, lost),
+             "SCREEN_PICK TOOL=2", False),
+            ("a load", LOAD, "M574 T215 F4", True),
+            ("a load", LOAD, "M574 T215 F4 I", False)):
+        bench = Bench()
+        change(bench)
+        bench.macros.macros = {}
+        error = bench.send(line)
+        check((error is None) == taken and bool(bench.ran) == taken,
+              "%s, %s: %s" % (what, line, error))
+    print("ok: the exceptions, each for its own tool")
+
+######################################################################
+# 3. The buttons of the questions that the macros ask
+######################################################################
+
+def shown(bench):
+    buttons = []
+    for line in bench.macros.ran:
+        if "action:prompt_begin" in line or "action:prompt_end" in line:
+            buttons = []
+        m = re.search(r"action:prompt_(?:footer_)?button [^|]*\|([^|\"]+)",
+                      line)
+        if m is not None:
+            buttons.append(m.group(1).strip())
+    return buttons
+
+def test_buttons_of_each_question():
+    rules = indx_gate.build_rules(8)
+    order = Bench().status["gcode_macro CALIBRATE_PRINTER"].order
+    questions = [
+        ("LOAD_FILAMENT TOOL=2", None),
+        ("CHANGE_FILAMENT TOOL=2", None),
+        ("CHANGE_ALL TOOLS=1,2", None),
+        ("COLD_PULL TOOL=2", None),
+        ("SETUP_PRINTER", None),
+        ("SELFTEST_PRINTER", None),
+        ("CALIBRATE_PRINTER", None),
+        ("_CAL_LIST", None),
+        ("INDX_RELEASE_NOZZLE", lambda bench: bench.status[
+            'indx_head'].update(nozzle_present="present"))]
+    questions += [("_CAL_GO STEP=%s" % (step,), None) for step in order]
+    count = 0
+    for line, change in questions:
+        bench = Bench()
+        if change is not None:
+            change(bench)
+        error = bench.send(line)
+        buttons = shown(bench)
+        check(error is None and buttons, "%s: %s, %s"
+              % (line, error, bench.macros.ran))
+        bench.macros.macros = {}
+        for button in buttons:
+            count += 1
+            error = bench.send(button)
+            check(error is None and (bench.ran or button.startswith(
+                "RESPOND ")), "%s: its button %s: %s" % (line, button, error))
+        # (a print of a host begins: the question is still on a screen)
+        job("host", "printing")(bench)
+        for button in buttons:
+            name = button.split()[0]
+            error = bench.send(button)
+            check((error is None) == (
+                name not in rules or rules[name][0] == indx_gate.FREE),
+                  "%s: its button %s in a print: %s" % (line, button, error))
+    print("ok: %d buttons of %d questions" % (count, len(questions)))
+
+######################################################################
+# 4. What a command runs itself
+######################################################################
+
+def test_steps_are_not_checked():
+    bench = Bench()
+    LOAD(bench)
+    ran = []
+    def outer(gcmd):
+        bench.gcode.run_script_from_command("G28\nT2\nUNLOAD_FILAMENT TOOL=2")
+        ran.extend(bench.ran)
+    def failing(gcmd):
+        bench.gcode.run_script_from_command("G28\nFAILS_HERE")
+    def fails(gcmd):
+        raise gcmd.error("it failed")
+    bench.macros.macros = {}
+    bench.gcode.register_command("OUTER", outer)
+    bench.gcode.register_command("FAILING", failing)
+    bench.gcode.register_command("FAILS_HERE", fails)
+    check(bench.send("OUTER") is None
+          and ran == ["G28", "T2", "UNLOAD_FILAMENT"], "steps: %s" % (ran,))
+    check(bench.send("G28") is not None, "after a macro: G28 was taken")
+    check(bench.send("FAILING") == "it failed", "a step that fails")
+    check(bench.gcode.script_depth == 0 and bench.send("G28") is not None,
+          "after a step that failed: G28 was taken")
+    print("ok: the steps of a command are not checked, the next one is")
+
+def main():
+    logging.disable(logging.CRITICAL)
+    test_every_command_has_a_rule()
+    test_every_command_in_every_state()
+    test_exceptions()
+    test_buttons_of_each_question()
+    test_steps_are_not_checked()
+
+if __name__ == '__main__':
+    main()

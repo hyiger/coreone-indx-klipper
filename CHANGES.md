@@ -3540,6 +3540,21 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   (end, cancel and a new start, at both prompts), `test_new_print_in_pause`, `test_host_pause`,
   and the buttons of an SD print's change in `test_sd_print`. — 2026-12-22
 
+- **INDX: one check of which command may run now (host-side, NO reflash; ⚠ SIMULATED ONLY).** Each macro
+  and module looked for itself whether a print runs or somebody has a hand at a tool, and each new one
+  had to know of all the others: most faults that the reviews of this month found were a command, a
+  button or a late reply that was taken in a state that had to refuse it. New `klippy/extras/indx_gate.py`,
+  loaded by `[indx_toolchanger]`, has one table with a rule for each command of the port, and looks at
+  the printer when the turn of a command comes. Only what is sent is checked, not what a command runs
+  itself; moves are not looked at (`gcode.py` counts how deep a script runs). The macros keep their own,
+  finer checks. New refusals: `T<n>`, `P0`, `G27`, `G28`, `G12`, `INDX_PICK_TOOL`, `INDX_PARK_NOZZLE`, the bed
+  mesh, the tool offset, pressure advance and other measurements while a load, a change, a cold pull,
+  the calibration or the filament change of a print waits for an answer, and from outside of a file
+  while that file prints; the calibrations of the cleaner, a dock, the filament sensors and the homing
+  in a print and while something waits. `command_gate_test.py` sends every command in 24 states of the
+  printer, presses every button of every question, and fails for a command that has no rule; what a
+  console may send is in `run_macro_screen_test.py`. — 2026-12-23
+
 - **Macros: TPU is loaded and unloaded gently (macros, NO reflash; ⚠ SIMULATED ONLY).** `LOAD_FILAMENT`,
   `UNLOAD_FILAMENT` and the filament change of a print (`M600`) moved a flexible filament as they move
   PLA: pushed in at 15 mm/s, and rammed at up to 35 mm/s before it was pulled out. Between the drive

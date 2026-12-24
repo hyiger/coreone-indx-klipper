@@ -839,12 +839,33 @@ when the print is over. A material button of an offer looks at the sensor and at
 the filament was pulled out, the sensors do not answer or the tool has filament by now, it is
 refused and nothing is picked, noted or closed.
 
+### Which command may run now
+
 While a load, a change, a cold pull or the guided calibration waits for an answer, or a dock is
-being calibrated by hand, somebody may have a hand at a tool. These commands are refused then, with
-how to end what waits: `UNLOAD_FILAMENT`, `UNLOAD_ALL`, `PURGE_FILAMENT`, `INDX_CLEAN_TOOLS`
-and, outside of a print, `M870`. (A plain `T<n>`, `P0` or `INDX_PICK_TOOL`
-is not: the procedures use them.) The first prompt of a cold pull asks for the unload of its tool,
-so `UNLOAD_FILAMENT` of that tool works there. A second `COLD_PULL` is refused as well: answer the
+being calibrated by hand, somebody may have a hand at a tool. And in the middle of a print a
+command from a console or a button can ruin it. One check looks at every command that is sent,
+from a screen, a console, a timer or a file, when its turn comes
+(`klippy/extras/indx_gate.py`, loaded by `[indx_toolchanger]`; there is nothing to configure):
+
+| Commands | In a print or its pause | While something waits for an answer |
+|---|---|---|
+| Loads, unloads, changes, purges, cold pulls, `SCREEN_*`, the setup, the self-test, the calibration and each measurement of it (`COREXY_HOME_CALIBRATE`, `INDX_DOCK_CALIBRATE`, `INDX_CLEANER_CALIBRATE`, `INDX_FILAMENT_SENSOR_CALIBRATE`, ...), and the buttons of their questions | refused | refused, except the answer to the question itself, the same command again, and a load or a cold pull while the calibration asks |
+| What a print does too: `T<n>`, `P0`, `G27`, `INDX_PICK_TOOL`, `INDX_PARK_NOZZLE`, `G28`, `COREXY_HOME`, `G12`, `INDX_CLEAN_NOZZLE`, `BED_MESH_CALIBRATE`, `G427`, `INDX_TOOL_OFFSET_CALIBRATE`, `INDX_PA_CALIBRATE`, `SHAPER_CALIBRATE`, ... | taken from the file that prints, refused from anywhere else while it prints; taken in a pause, unless the filament change of the print (`M600`) waits for an answer | refused |
+| What ends something (every Abort, Close and Stop, `CANCEL_PRINT`), and what moves nothing (temperatures, settings, reports) | taken | taken |
+
+A refusal changes nothing, leaves the open question open, and says what is going on and how to end
+it: "T3: a filament load waits for an answer. Answer its prompt, or _LOAD_FILAMENT_ABORT ends it."
+Three things are taken after all: `UNLOAD_FILAMENT` of the tool that the first prompt of a cold pull
+asks to be unloaded, `INDX_PICK_TOOL` of a cold pull's own tool (its next step says so if the tool
+was put away), and `SCREEN_PICK` in the pause of a print whose nozzle was lost.
+
+What the check does not see: moves (`G0`, `G1`), what a command runs itself (a macro of your own that
+picks a tool is your macro's responsibility), and whether a line of a host's stream belongs to its print
+or was typed there. A question that was left open before a host's print does not stop that print; a
+print of a file does not start while one is open.
+
+`UNLOAD_ALL` and `PURGE_FILAMENT` follow the first row, and so does `INDX_CLEAN_TOOLS`. `M870` is
+refused while something waits, outside of a print. A second `COLD_PULL` is refused as well: answer the
 prompt of the first one, or `_COLD_PULL_ABORT` ends it and turns its heater off. A cold pull that
 was left does not stop a new one, which ends it first: its step ended with an error, the idle
 timeout turned the printer off, or a print has begun since.

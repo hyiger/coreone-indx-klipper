@@ -27,6 +27,11 @@ ALL = ("SCREEN_HOME", "SCREEN_HOME AXES=XY", "SCREEN_PICK TOOL=1",
        "SCREEN_PARK", "SCREEN_MOVE X=1", "SCREEN_MOVE Z=1",
        "SCREEN_FEED TOOL=0 LENGTH=1", "INDX_RELEASE_NOZZLE",
        "_RELEASE_NOZZLE_RUN DOCK=0")
+# What a console or another screen may send (indx_gate.py looks at all of
+# them; coreone/test/indx/command_gate_test.py has the whole table)
+RAW = ("T1", "P0", "INDX_PICK_TOOL TOOL=1", "INDX_PARK_NOZZLE", "G28",
+       "G12 S90", "INDX_TOOL_OFFSET_CALIBRATE", "BED_MESH_CALIBRATE",
+       "INDX_CLEAN_TOOLS")
 
 def build_config(cfg):
     extra = sections(os.path.join(MACRO_DIR, "screen.cfg"))
@@ -52,6 +57,12 @@ class Tests(cancel.Tests):
         return self.session.api.query("toolhead")['homed_axes']
     def tool(self):
         return self.changer()['tool']
+    # (of RAW, what this printer has)
+    def raw(self):
+        commands = self.session.api.query("gcode")['commands']
+        raw = tuple(c for c in RAW if c.split()[0] in commands)
+        check(len(raw) >= 7 and raw[-1] == RAW[-1], "commands: %s" % (raw,))
+        return raw
     def in_bin(self):
         self.ok("G12 S90")
         x, y = self.settled(self.machine.position)
@@ -222,14 +233,14 @@ class Tests(cancel.Tests):
         for var in ("MACRO=CHANGE_FILAMENT VARIABLE=waiting",
                     "MACRO=_FILAMENT_QUEUE VARIABLE=waiting"):
             api.gcode_ok("SET_GCODE_VARIABLE %s VALUE=True" % (var,))
-            self.refused(ALL, "filament change waits", var)
+            self.refused(ALL + self.raw(), "waits for an answer", var)
             api.gcode_ok("SET_GCODE_VARIABLE %s VALUE=False" % (var,))
         for dock in (0, 2):
             self.ok("INDX_DOCK_CALIBRATE DOCK=%d" % (dock,), 90.)
             wait_for(lambda: not machine.motors_enabled(), 1.,
                      "the motors to be turned off")
             self.seen()
-            self.refused(ALL, "calibrated by hand",
+            self.refused(ALL + self.raw(), "calibrated by hand",
                          "dock %d calibrated by hand" % (dock,))
             with open(os.path.join(self.gcode_dir, "later.gcode"), "w") as f:
                 f.write("G4 P100\n")
@@ -342,6 +353,13 @@ class Tests(cancel.Tests):
         time.sleep(1.)
         self.seen()
         self.refused(ALL, "while a print is running", "in a print")
+        # Into the moves of a file from outside: the print goes on with its
+        # own tool.  (Its own T0 and G28 were taken.)
+        self.refused(self.raw()[:-1], "only the print itself moves the head",
+                     "a file prints")
+        check(self.print_state() == "printing" and self.tool() == 0,
+              "after what was sent into the print: '%s', tool %s"
+              % (self.print_state(), self.tool()))
         # A load that waited when the print was started does not go on
         for name, scripts in (("waiting", ["_LOAD_FILAMENT_RUN"]),
                               ("check", ["_LOAD_FILAMENT_AGAIN",

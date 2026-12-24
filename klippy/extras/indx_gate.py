@@ -1,0 +1,289 @@
+# Which command may run now: one check for all of them
+#
+# Copyright (C) 2026  hyiger
+#
+# This file may be distributed under the terms of the GNU GPLv3 license.
+#
+# Most of what goes wrong between a printer and the people at it is a
+# command that comes at the wrong time: a button of a question that a
+# screen still shows, a tool that is picked in a console while somebody
+# pushes filament into another one, a calibration that is started in a
+# print.  The macros and the modules each look for that themselves, and
+# each new one had to know of all the others.  Here is one table of what
+# the port has, with a rule for each command, and one place that looks at
+# the printer.
+#
+# Only a command that somebody sends is checked: from the console, a
+# button, a screen, a timer, a line of a print.  What such a command runs
+# itself (a load picks its tool) is its own business, and moves (G0, G1)
+# are not looked at at all.  The check is made when the turn of the
+# command comes, not when it is sent.
+#
+# There is no section of its own: [indx_toolchanger] loads this.  The
+# macros keep their own checks, which are finer (the number of a button,
+# the step that is due).
+#
+# The rules:
+#   IDLE    begins something of its own: no print, and nobody has a hand
+#           at a tool
+#   ANSWER  the button of a question: no print, and nothing else that was
+#           begun since waits for an answer
+#   HEAD    moves the head or feeds, and a print does it too: not while
+#           somebody has a hand at a tool, and not from outside into a
+#           file that prints
+#   FREE    no check here: it touches nothing, it ends something, or it
+#           looks itself (the table says which)
+#
+# A command of the port that is not in the table fails the test
+# coreone/test/indx/command_gate_test.py.
+
+IDLE, ANSWER, HEAD, FREE = "idle", "answer", "head", "free"
+
+# What waits for an answer, by the macro that asks (HANDS_ON_MACROS of
+# indx_toolchanger.py), a dock that is calibrated by hand, and the filament
+# change of a print
+LOAD, CHANGE, SEVERAL = "LOAD_FILAMENT", "CHANGE_FILAMENT", "_FILAMENT_QUEUE"
+PULL, CALIBRATION = "COLD_PULL", "CALIBRATE_PRINTER"
+DOCK, PRINT_CHANGE = "dock", "M600"
+
+# rule, what may wait meanwhile, the commands.  (A question that may wait
+# is one that the command answers, begins anew, or is a step of.)
+TABLE = (
+    # Filament
+    (IDLE, (), "UNLOAD_FILAMENT UNLOAD_ALL PURGE_FILAMENT"),
+    # (the load that waits is begun anew; the calibration asks for loads)
+    (IDLE, (LOAD, CALIBRATION), "LOAD_FILAMENT LOAD_ALL"),
+    (IDLE, (CHANGE, SEVERAL), "CHANGE_FILAMENT CHANGE_ALL"),
+    # (the macro knows whether the cold pull that waits was left)
+    (IDLE, (PULL, CALIBRATION), "COLD_PULL"),
+    (IDLE, (), "_AUTOLOAD_LOAD"),
+    (ANSWER, (LOAD, CHANGE, SEVERAL, CALIBRATION),
+     "_LOAD_FILAMENT_RUN _LOAD_FILAMENT_AGAIN _LOAD_FILAMENT_DONE"),
+    (ANSWER, (CHANGE, SEVERAL),
+     "_CHANGE_FILAMENT_LOAD _CHANGE_ALL_LOAD"),
+    (ANSWER, (PULL, CALIBRATION),
+     "_COLD_PULL_PICK _COLD_PULL_FILAMENT _COLD_PULL_FLUSH"
+     " _COLD_PULL_PURGE _COLD_PULL_PACK _COLD_PULL_PULL _COLD_PULL_DOCK"),
+    # The touchscreen
+    (IDLE, (), "SCREEN_HOME SCREEN_PICK SCREEN_PARK SCREEN_MOVE SCREEN_FEED"
+     " INDX_RELEASE_NOZZLE _RELEASE_NOZZLE_RUN"),
+    # The setup, the self-test and the calibration
+    (IDLE, (), "SETUP_PRINTER _SETUP_START _SETUP_PARTS _SETUP_PART_ON"
+     " _SETUP_FIRMWARE _SETUP_RESTART _SETUP_CALIBRATE"),
+    (IDLE, (), "SELFTEST_PRINTER _ST_RUN _ST_NEXT _ST_HEAT_ASK _ST_HEAT_RUN"),
+    (IDLE, (CALIBRATION, DOCK), "CALIBRATE_PRINTER"),
+    (ANSWER, (CALIBRATION, DOCK),
+     "_CAL_LIST _CAL_GO _CAL_AGAIN _CAL_SKIP _CAL_SAVE _CAL_BED_DOWN"
+     " _CAL_HOME_FIND _CAL_HOME_MEASURE _CAL_DOCKS_START _CAL_DOCK_MEASURE"
+     " _CAL_DOCK_SKIP _CAL_DOCK_ASIDE _CAL_DOCKS_DONE _CAL_TOOLS_FIRST"
+     " _CAL_TOOLS_REST _CAL_HEIGHT_RUN _CAL_SENSORS_RUN _CAL_BIN_RUN"
+     " _CAL_BED_RUN _CAL_OFFSETS_RUN _CAL_SHAPER_RUN"),
+    # What they run, as commands of its own
+    (IDLE, (), "INDX_SELFTEST INDX_HEATER_SELFTEST INDX_SETUP_DETECT"
+     " INDX_SETUP_PART INDX_SETUP_SENSOR_FIRMWARE INDX_CLEAN_TOOLS"
+     " INDX_CLEANER_CALIBRATE INDX_FILAMENT_SENSOR_CALIBRATE"
+     " INDX_DOCK_CALIBRATE COREXY_HOME_CALIBRATE COREXY_HOME_MEASURE"),
+    # What the printer is measured with
+    (IDLE, (), "BELT_TUNE CALIBRATE_PHASE_COGGING MSCNT_HOME_CALIBRATE"
+     " MSCNT_SNAP_CALIBRATE CALIBRATE_HOMING_SGT SG_PROFILE"
+     " LOADCELL_PA_PROBE STOCK_TOOL_OFFSET_SENSOR_TEST"),
+    # The tool changer, the cleaner, homing and probing.  T0 to T<n> are
+    # added to these.  (A start macro may measure the tools of its print.)
+    (HEAD, (), "P0 G27 M1984 INDX_PICK_TOOL INDX_PARK_NOZZLE INDX_FINISH_LOCK"
+     " G12 G750 INDX_CLEAN_NOZZLE INDX_RETRACT_FOR_PROBING INDX_AUTO_RETRACT"
+     " M1705"
+     " G427 INDX_TOOL_OFFSET_CALIBRATE INDX_TOOL_OFFSET_MEASURE"
+     " INDX_PA_CALIBRATE M574"
+     " G28 COREXY_HOME PRECISE_HOME MSCNT_HOME"
+     " G29 BED_MESH_CALIBRATE LOAD_CELL_TOUCH NOZZLE_CLEAN_GATE"
+     " PROBE PROBE_ACCURACY SHAPER_CALIBRATE TEST_RESONANCES"),
+    # They end something: always, whatever else goes on
+    (FREE, (), "_LOAD_FILAMENT_ABORT _CHANGE_FILAMENT_ABORT _CHANGE_ALL_ABORT"
+     " _COLD_PULL_ABORT _COLD_PULL_FINISH _AUTOLOAD_DISMISS _CAL_STOP"
+     " _CAL_CLOSE _ST_CLOSE _SETUP_LATER _SETUP_NEVER _PRINT_AFTER_CLEAR"
+     " INDX_DOCK_ABORT CANCEL_PRINT SOFT_ABORT SOFT_ABORT_RESET"),
+    # They know better themselves: the job and the pause that they belong
+    # to, the dock that is measured, the vent and its hand
+    (FREE, (), "M600 _PRINT_CHANGE_LOAD _PRINT_CHANGE_PURGE"
+     " _PRINT_CHANGE_RESUME INDX_SPOOL_JOIN M24 PRINT_AFTER HOST_PRINT"
+     " INDX_DOCK_ACCEPT M870 CHAMBER_VENT GC_RECLAIM"
+     " SDCARD_PRINT_FILE PAUSE RESUME CLEAR_PAUSE"),
+    # Timers, which look before they begin
+    (FREE, (), "_AUTOLOAD_OFFER _AUTOLOAD_OVER _CAL_RESUMED _CAL_WATCHED"
+     " _PAUSE_PARK_PLACE _PRINT_AFTER_START _SETUP_OFFER _ST_HEAT_RESULT"
+     " _AFTER_CANCEL_CLEANUP _WASTEBIN_LOOK _CHAMBER_LIGHT_FOLLOW"),
+    # Nothing moves: what is noted, set, heated, waited for or reported
+    (FREE, (), "AUTOLOAD WASTEBIN _WASTEBIN_EMPTIED _WASTEBIN_EXTENDED"
+     " _ST_RESULT"
+     " INDX_SET_TOOL INDX_TOOLCHANGER_STATUS SET_INDX_TOOL_OFFSET"
+     " SET_INDX_TOOL_TEMPERATURE SET_HEATER_TEMPERATURE M104 M109 M190"
+     " TEMPERATURE_WAIT SOAK_WAIT SET_INDX_CLEANER_ACCEL"
+     " INDX_HEAD_STATUS INDX_HEAD_QUERY_NOZZLE INDX_HEAD_CLEAR_FAULTS"
+     " SET_INDX_HEAD_LED INDX_HOTEND_MODEL_STATUS"
+     " INDX_AUTO_RETRACT_STATUS SET_INDX_RETRACTED"
+     " INDX_FILAMENT_SENSORS QUERY_FILAMENT_SENSOR SET_FILAMENT_SENSOR"
+     " INDX_TOOL_MAPPING M863 M864 M573 M572 M555 M862.1 M862.2 M862.3"
+     " QUERY_NOZZLES SET_NOZZLE"
+     " SET_FILAMENT CLEAR_FILAMENT QUERY_FILAMENT LIST_FILAMENTS"
+     " SET_FILAMENT_SPOOL FILAMENT_PURGED FILAMENT_CHECK M865"
+     " SET_SHEET LIST_SHEETS APPLY_SHEET SHEET_SAVE_Z"
+     " M106 M107 M141 M191 SET_CHAMBER_TEMPERATURE CHAMBER_COOLING_STATUS"
+     " CHAMBER_PROTECTION_STATUS CHAMBER_FILTRATION CHAMBER_FILTER_CHANGED"
+     " M147 M148 M84 M201 M204 M906"
+     " STOCK_EXTENSION_STATUS STOCK_TOOL_OFFSET_SENSOR_STATUS"
+     " TOOL_OFFSET_SENSOR_STATUS GC_TUNE_STATUS"
+     " CRASH_DETECT ESTALL_DETECT ESTALL_BLOCK ESTALL_STATS M591"
+     " FSENSOR_READ FSENSOR_CALIBRATE MSCNT_READ"
+     " TOUCH_ENABLE TOUCH_STATUS TOUCH_TEST DISPLAY_HEALTH"
+     " DISPLAY_WEDGE_TEST DUMP_DISPLAY_FB SET_DISPLAY_BACKLIGHT"
+     " SET_MENU_CELLS"),
+    # For the workbench: whoever types them knows what the printer does
+    (FREE, (), "PUPPY_DEBUG PUPPY_DISCOVER PUPPY_FLASH PUPPY_FLASH_VERIFY"
+     " PUPPY_HWINFO PUPPY_PININFO PUPPY_POWER PUPPY_PRECHARGE"
+     " PUPPY_PROTO_VERSION PUPPY_RAW PUPPY_READ_FLASH PUPPY_START"
+     " PHASE_CURRENT_INFO PHASE_DMA_STATS PHASE_EXEC_START PHASE_EXEC_STOP"
+     " PHASE_EXEC_TRAJECTORY PHASE_SEG_STATS PHASE_SEG_TEST"
+     " PHASE_SHAPE_STATS PHASE_SWEEP PHASE_TRAPQ_DISENGAGE"
+     " PHASE_TRAPQ_ENGAGE PHASE_XY_CHECK SET_PHASE_BLEND SET_PHASE_COGGING"
+     " SET_PHASE_CORRECTION SET_PHASE_IDLE SET_PHASE_KEEPALIVE"
+     " SET_PHASE_LEAD PHASE_TEST_DISABLE PHASE_TEST_ENABLE"
+     " PHASE_TEST_ROTATE PHASE_TEST_VECTOR"),
+)
+
+def build_rules(tool_count):
+    rules = {}
+    for rule, may_wait, commands in TABLE:
+        for command in commands.split():
+            if command in rules:
+                raise ValueError("%s has two rules" % (command,))
+            rules[command] = (rule, may_wait)
+    for tool in range(tool_count):
+        rules["T%d" % (tool,)] = (HEAD, ())
+    return rules
+
+# The steps of a filament change of a print (M600) that ask for a hand
+PRINT_CHANGE_ASKS = ("unloaded", "loaded")
+
+class IndxGate:
+    def __init__(self, config):
+        self.printer = config.get_printer()
+        self.gcode = self.printer.lookup_object('gcode')
+        self.changer = None
+        self.rules = {}
+        # What is allowed after all, of a command that its rule refuses
+        # (each says for what, below)
+        self.exceptions = {
+            "UNLOAD_FILAMENT": self._unload_for_cold_pull,
+            "INDX_PICK_TOOL": self._tool_of_cold_pull,
+            "SCREEN_PICK": self._lost_nozzle,
+            "M574": self._noted_only}
+        self.printer.register_event_handler("klippy:ready",
+                                            self._handle_ready)
+    # Once every module and macro has its commands, and the macros that
+    # take the name of a command have it (klippy:connect)
+    def _handle_ready(self):
+        self.changer = self.printer.lookup_object('indx_toolchanger')
+        self.rules = build_rules(self.changer.tool_count)
+        handlers = self.gcode.ready_gcode_handlers
+        for command, (rule, may_wait) in self.rules.items():
+            if rule != FREE and command in handlers:
+                handlers[command] = self._checked(command, handlers[command])
+    def _checked(self, command, handler):
+        def run(gcmd):
+            if not self.gcode.script_depth:
+                reason = self.refusal(command, gcmd)
+                if reason is not None:
+                    raise gcmd.error(reason)
+            handler(gcmd)
+        return run
+    # Why this command is not to run now, or None
+    def refusal(self, command, gcmd):
+        rule, may_wait = self.rules[command]
+        exception = self.exceptions.get(command)
+        job = self.changer.print_or_pause()
+        if rule == HEAD:
+            reason = self._head(job)
+        elif job:
+            reason = self._print()
+        else:
+            reason = self._waits(may_wait)
+        if reason is None or (exception is not None and exception(gcmd)):
+            return None
+        if command.startswith('_'):
+            # (a button: its command says nothing to who pressed it)
+            return "Nothing was done: %s." % (reason,)
+        return "%s: %s." % (command, reason)
+    def _print(self):
+        state = self.changer.current_job(False)[2]
+        if state == "printing":
+            return "not while a print is running"
+        if state == "paused":
+            return "not while a print is paused: resume or cancel it first"
+        return ("not while the printer is paused%s"
+                % (self.changer.pause_hint(False),))
+    # Not while a hand may be at a tool or at the head.  In a print
+    # nobody has one there, whatever question was left from before it,
+    # but for its own filament change.  And a file that prints moves the
+    # head itself: what comes from elsewhere in between is a mistake.
+    # (The print of a host is not told from what its user types there.)
+    def _head(self, job):
+        if not job:
+            return self._waits(())
+        if self._print_change_asks():
+            return ("the filament change of the print waits for an answer."
+                    " Answer its prompt first")
+        number, source, state = self.changer.current_job(False)
+        if source == "file" and state == "printing" and not self._from_sd():
+            return ("a file is printing, and only the print itself moves the"
+                    " head. PAUSE it first")
+        return None
+    def _from_sd(self):
+        sdcard = self.printer.lookup_object('virtual_sdcard', None)
+        return sdcard is not None and sdcard.is_cmd_from_sd()
+    def _waits(self, may_wait):
+        for name, waits in self.changer.get_questions():
+            if name not in may_wait:
+                return waits
+        return None
+    def _macro(self, name):
+        macro = self.printer.lookup_object("gcode_macro " + name, None)
+        if macro is None:
+            return {}
+        return macro.get_status(self.printer.get_reactor().monotonic())
+    def _print_change_asks(self):
+        change = self._macro(PRINT_CHANGE)
+        pause_resume = self.printer.lookup_object('pause_resume', None)
+        return (change.get('step') in PRINT_CHANGE_ASKS
+                and pause_resume is not None and pause_resume.is_paused
+                and change.get('pause') == pause_resume.pause_count
+                and change.get('job') == self.changer.current_job(False)[0])
+    # The tool that a command names, None for one that it does not.  (The
+    # parameters are read once more by the command itself.)
+    def _tool_param(self, gcmd):
+        tool = self.gcode._get_extended_params(gcmd).get('TOOL', "").strip()
+        return int(tool) if tool.isdigit() else None
+    # The exceptions.  The first question of a cold pull asks for its tool
+    # to be unloaded: nobody has a hand there yet
+    def _unload_for_cold_pull(self, gcmd):
+        pull = self._macro(PULL)
+        return (pull.get('step') == "pick" and not self.changer.print_or_pause()
+                and self._tool_param(gcmd) == pull.get('tool')
+                and self._waits((PULL,)) is None)
+    # A cold pull whose tool was put away says that this takes it again
+    def _tool_of_cold_pull(self, gcmd):
+        pull = self._macro(PULL)
+        return (not self.changer.print_or_pause()
+                and self._tool_param(gcmd) == pull.get('tool')
+                and self._waits((PULL, CALIBRATION)) is None)
+    # In the pause of a print whose nozzle was lost the head may get one
+    def _lost_nozzle(self, gcmd):
+        pause_resume = self.printer.lookup_object('pause_resume', None)
+        paused = (self.changer.current_job(False)[2] == "paused"
+                  or (pause_resume is not None and pause_resume.is_paused))
+        return paused and self.changer.tool is None
+    # (measures only with I; otherwise it asks for a measurement later)
+    def _noted_only(self, gcmd):
+        return 'I' not in gcmd.get_command_parameters()
+
+def load_config(config):
+    return IndxGate(config)
