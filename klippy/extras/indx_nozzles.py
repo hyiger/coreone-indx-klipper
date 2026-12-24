@@ -155,15 +155,13 @@ class IndxNozzles:
     # A print of a host begins or ends.  One that its host announced
     # (HOST_PRINT) begins before its first line; one that is only seen
     # by its moves is seen after the M862.1 lines of its start g-code,
-    # which are kept.  One that ends while the file prints that it was
-    # handed to leaves that file's.
+    # which are kept.  While a file prints or is paused, neither is about
+    # the print that there is: what the file asked stays (a host that
+    # hands its print to a file ends its own, #379).
     def _handle_host_print(self, state, marked=False):
         self.host_printing = state == "start"
-        if self.host_printing:
-            over = marked
-        else:
-            over = self.changer.current_job(fresh=False)[1] != "file"
-        if over:
+        if ((marked or state == "end")
+            and self.changer.current_job(fresh=False)[1] != "file"):
             self.required.clear()
     def _persist(self, tool):
         if self.save_variables is None:
@@ -342,14 +340,7 @@ class IndxNozzles:
         required = (gcmd.get_float('P', None, above=0.),
                     bool(gcmd.get_int('F', 0, minval=0, maxval=1)),
                     bool(gcmd.get_int('A', 0, minval=0, maxval=1)))
-        # (the tool of the file, which a spool join may give to another
-        # tool later; without T it is the one in the head, not known)
         gcode_tool = gcmd.get_int('T', None, minval=0)
-        if gcode_tool is not None:
-            # (the end of the print before may not have been seen yet: it
-            # would take this along)
-            self.changer.current_job()
-            self.required[gcode_tool] = required
         needs = self._needs(nozzle, required)
         if needs and self.check != 'off':
             self._report(gcmd, self.check, "Tool %d nozzle mismatch: the"
@@ -360,6 +351,14 @@ class IndxNozzles:
             self._report(gcmd, self.stale_check, "Tool %d: %s. Measure them"
                          " (INDX_TOOL_OFFSET_CALIBRATE STALE=1) and"
                          " SAVE_CONFIG." % (tool, self._why_stale(tool)))
+        # Remembered once nothing refused it (#378), for the tool of the
+        # file, which a spool join may give to another tool later.
+        # (Without T it is the one in the head, not known.)
+        if gcode_tool is not None:
+            # (the end of the print before may not have been seen yet: it
+            # would take this along)
+            self.changer.current_job()
+            self.required[gcode_tool] = required
     # What a file needs and a nozzle has not
     def _needs(self, nozzle, required):
         diameter, high_flow, abrasive = required

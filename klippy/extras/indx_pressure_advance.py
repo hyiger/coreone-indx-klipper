@@ -182,10 +182,11 @@ class IndxPressureAdvance:
         self.bin_extruded = 0.
         printer.register_event_handler("klippy:connect",
                                        self._handle_connect)
-        # A print starts without the results of the one before (a file
-        # that is loaded for a print resets the one that was)
+        # A print starts without the results of the one before
         printer.register_event_handler("virtual_sdcard:reset_file",
-                                       self.reset)
+                                       self._handle_reset_file)
+        printer.register_event_handler("indx_toolchanger:host_print",
+                                       self._handle_host_print)
         self.gcode.register_command("M574", self.cmd_M574,
                                     desc=self.cmd_M574_help)
         self.gcode.register_command("M573", self.cmd_M573,
@@ -213,8 +214,20 @@ class IndxPressureAdvance:
         return stepper
     def is_enabled(self):
         return self.enabled
+    # A file is loaded for a print (while a host prints, the results are
+    # those of its print)
+    def _handle_reset_file(self):
+        if self.changer.current_job(fresh=False)[1] != "host":
+            self.reset()
+    # A print of a host begins (its host said so, with HOST_PRINT) or ends,
+    # but not while a file prints or is paused.  (One that is only seen by
+    # its moves has asked for its calibrations by then.)
+    def _handle_host_print(self, state, marked=False):
+        if ((marked or state == "end")
+            and self.changer.current_job(fresh=False)[1] != "file"):
+            self.reset()
     # Forget all the requests and calibrated values
-    def reset(self, *args):
+    def reset(self):
         count = len(self.requests)
         self.requests = [None] * count
         self.results = [None] * count

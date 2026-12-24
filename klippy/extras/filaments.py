@@ -453,13 +453,13 @@ class Filaments:
            (ch B idle, ch A while probing), so mid-print readings are not trustworthy
            enough to erase state on. A false 'absent' during a print would silently
            forget the material and take the chamber/bed reconciliation with it.
+           (A print of a file or of a host, running or paused: see _printing.)
         2. A tool with no configured sensor never auto-clears.
 
         Insert does NOT auto-set a material -- the printer cannot see colour or type, so
         it waits to be told (SET_FILAMENT / the LCD menu / PRINT_START's MATERIAL=).
         """
         if self.clear_on_removal:
-            printing = self._print_state() in ('printing', 'paused')
             for i, obj in enumerate(self._sensor_objs):
                 if obj is None:
                     continue
@@ -468,9 +468,10 @@ class Filaments:
                 except Exception:
                     continue
                 prev, self._present[i] = self._present[i], present
-                if prev and not present:
-                    self.changes[i] += 1
-                if prev and not present and not printing and self.loaded[i] != NONE:
+                if not prev or present:
+                    continue
+                self.changes[i] += 1
+                if self.loaded[i] != NONE and not self._printing():
                     gone = self.loaded[i]
                     # swapped=True: whatever goes in next is UNIDENTIFIED, and the
                     # printer must not later guess it from a gcode file.
@@ -481,14 +482,23 @@ class Filaments:
                         "not start until you do)." % (i, gone))
         return eventtime + 2.
 
-    def _print_state(self):
+    def _printing(self):
+        """Whether a print runs or is paused: one of a file, or one that a host streams
+        line by line. print_stats says 'standby' for that one, [indx_toolchanger] knows
+        of it (#376). A pause of klippy with no print at all is none: nobody prints."""
+        changer = self.printer.lookup_object('indx_toolchanger', None)
+        if changer is not None:
+            # (fresh=False: this is asked by a timer, and the check of the host's
+            # stream is the changer's own)
+            return changer.current_job(fresh=False)[2] != 'none'
         ps = self.printer.lookup_object('print_stats', None)
         if ps is None:
-            return 'standby'
+            return False
+        eventtime = self.printer.get_reactor().monotonic()
         try:
-            return ps.get_status(self.printer.get_reactor().monotonic())['state']
+            return ps.get_status(eventtime)['state'] in ('printing', 'paused')
         except Exception:
-            return 'standby'
+            return False
 
     def _set(self, tool, name, swapped=False):
         if self.loaded[tool] != name:
@@ -930,14 +940,14 @@ class Filaments:
               on loaded PLA). ON_MISMATCH=WARN downgrades it.
         """
         tool = self._resolve_tool(gcmd)
-        # Applied in the finally below, NOT here: _set() drops a stale MVS when the
-        # material changes, so recording it first would let the adopt path wipe it.
+        # Applied after the check, NOT here: _set() drops a stale MVS when the material
+        # changes, so recording it first would let the adopt path wipe it. And a file that
+        # is refused says nothing of the filament that stays loaded: its MVS is not that
+        # filament's (a PLA file would have the FLEX purged at the rate of PLA).
         mvs = self._sane_mvs(gcmd.get('MVS', None))
-        try:
-            self._check(gcmd, tool)
-        finally:
-            if mvs is not None:
-                self.mvs[tool] = mvs
+        self._check(gcmd, tool)
+        if mvs is not None:
+            self.mvs[tool] = mvs
 
     def _check(self, gcmd, tool):
         raw = gcmd.get('MATERIAL', None)
@@ -1038,6 +1048,11 @@ class Filaments:
             return
         if name == NONE:
             raise gcmd.error("M865: no material to act on (tool is empty)")
+        # (before anything changes: a command that is refused changes no parameters)
+        if lslot is not None:
+            tool = int(lslot)
+            if tool < 0 or tool >= self.tools:
+                raise gcmd.error("M865 L%d: out of range 0..%d" % (tool, self.tools - 1))
 
         reset = bool(re.search(r'(?:^|\s)R(?:\s|$)', line, re.I))
         prev = dict(self.overrides.get(name, {}))
@@ -1065,9 +1080,6 @@ class Filaments:
                     self._persist(self._var_ovr(name, field), 'None')
 
         if lslot is not None:
-            tool = int(lslot)
-            if tool < 0 or tool >= self.tools:
-                raise gcmd.error("M865 L%d: out of range 0..%d" % (tool, self.tools - 1))
             self._set(tool, name)
         gcmd.respond_info("M865 %s%s\n%s"
                           % (name,

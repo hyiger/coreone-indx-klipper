@@ -3,8 +3,10 @@
 # have nothing to do, nothing to do it with, or fail half way: M109 R0,
 # G427 without a tool offset sensor, INDX_CLEAN_NOZZLE FOR_PROBING=1;
 # INDX_CLEAN_TOOLS and M870 in a print or while somebody may have a hand
-# at the tools (klippy/extras/indx_toolchanger.py, indx_tool_offset.py,
-# indx_nozzle_cleaner.py, indx_chamber_vent.py)
+# at the tools; SET_INDX_HEAD_LED and INDX_CLEANER_CALIBRATE with a value
+# that is out of range (klippy/extras/indx_toolchanger.py,
+# indx_tool_offset.py, indx_nozzle_cleaner.py, indx_chamber_vent.py,
+# indx_head.py)
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import os, sys
@@ -575,6 +577,76 @@ def test_not_a_number():
             raise SystemExit("FAIL the head heater took %s" % (value,))
     heater.set_temp(0.)
     check(heater.set == [0.], "the head heater was set to %s" % (heater.set,))
+
+# Parameters that are out of range: none of the command is done then.  Not
+# the half of the LEDs that came before (it would go to the head with
+# whatever is sent next), and no way into the bin (#378)
+class LimitGcmd(FakeGcmd):
+    def _limited(self, name, value, minval=None, maxval=None):
+        if value is not None and (
+                (minval is not None and value < minval)
+                or (maxval is not None and value > maxval)):
+            raise CommandError("%s is out of range" % (name,))
+        return value
+    def get_float(self, name, default=None, **limits):
+        return self._limited(name, FakeGcmd.get_float(self, name, default),
+                             **limits)
+    def get_int(self, name, default=None, **limits):
+        return self._limited(name, FakeGcmd.get_int(self, name, default),
+                             **limits)
+
+def test_refused_leds():
+    head = object.__new__(indx_head.IndxHead)
+    head._check_ready = lambda: None
+    sent = []
+    leds = lambda: (head.cfg_led_mode, head.cfg_led_color,
+                    head.cfg_led_color2, head.cfg_led_delay)
+    head._update_config = lambda: sent.append(leds())
+    before = (head.cfg_led_mode, head.cfg_led_color, head.cfg_led_color2,
+              head.cfg_led_delay) = (indx_head.LED_MODES['solid'],
+                                     (1., 1., 1.), (0., 0., 0.), 500)
+    for params in ({'MODE': "solid", 'RED': 2.}, {'MODE': "none"},
+                   {'MODE': "pulsing", 'RED': 0.5, 'GREEN2': 2.},
+                   {'MODE': "pulsing", 'BLUE': 0., 'DELAY': 70000}):
+        try:
+            head.cmd_SET_INDX_HEAD_LED(LimitGcmd(**params))
+        except CommandError:
+            check(leds() == before and not sent, "%s is refused, and the"
+                  " LEDs are %s" % (params, leds()))
+        else:
+            check(False, "%s is not refused" % (params,))
+    head.cmd_SET_INDX_HEAD_LED(LimitGcmd(MODE="Pulsing", RED=0.5, BLUE2=1.,
+                                         DELAY=100))
+    check(sent == [(indx_head.LED_MODES['pulsing'], (0.5, 1., 1.),
+                    (0., 0., 1.), 100)], "the LEDs: %s" % (sent,))
+
+def test_refused_cleaner_calibration():
+    class Tip:
+        def has_tip(self):
+            return True
+    class Changer:
+        tool = 0
+        heater = FakeHeater()
+        def _check_usable(self):
+            pass
+    for inside in (False, True):
+        obj = object.__new__(indx_nozzle_cleaner.IndxNozzleCleaner)
+        obj.printer = FakePrinter()
+        obj.printer.objects['load_cell_touch'] = Tip()
+        obj.changer, obj.running = Changer(), None
+        obj.reactor = FakeReactor(obj.changer.heater)
+        moves = []
+        obj._check_homed = lambda: None
+        obj.is_inside_bin = lambda: inside
+        obj.run_sequence = moves.append
+        obj._approach = lambda: moves.append("approach")
+        try:
+            obj.cmd_INDX_CLEANER_CALIBRATE(LimitGcmd(SAMPLES=0))
+        except CommandError as e:
+            check("SAMPLES" in str(e) and not moves,
+                  "SAMPLES=0: %s, moves %s" % (e, moves))
+        else:
+            check(False, "SAMPLES=0 is not refused")
 
 def main():
     for name, func in sorted(globals().items()):

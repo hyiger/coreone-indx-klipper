@@ -238,10 +238,10 @@ class IndxGcode:
             eventtime = self.reactor.pause(eventtime + 1.)
     # M106 P<n> is another fan than the print fan in Prusa's firmware.
     # 6 is the fan of the docks; the others are not in reach here.
-    def _in_print(self, eventtime):
-        print_stats = self.printer.lookup_object('print_stats', None)
-        return (print_stats is not None and print_stats.get_status(
-            eventtime)['state'] in ("printing", "paused"))
+    # (In a print: of a file, or of a host, which print_stats does not
+    # know of.  A pause of klippy without either is none.)
+    def _in_print(self, fresh=True):
+        return self.changer.current_job(fresh)[2] != "none"
     def _set_dock_fan(self, value):
         if value:
             value = max(DOCK_FAN_MIN, min(1., value))
@@ -250,14 +250,14 @@ class IndxGcode:
         # the end g-code of the file says (and a print that is cancelled
         # does not get to its end g-code)
         now = self.reactor.monotonic()
-        self.dock_fan_in_print = bool(value) and self._in_print(now)
+        self.dock_fan_in_print = bool(value) and self._in_print()
         if self.dock_fan_in_print:
             self.reactor.update_timer(self.dock_fan_timer,
                                       now + DOCK_FAN_CHECK_TIME)
     def _check_dock_fan(self, eventtime):
         if not self.dock_fan_in_print:
             return self.reactor.NEVER
-        if self._in_print(eventtime):
+        if self._in_print(fresh=False):
             return eventtime + DOCK_FAN_CHECK_TIME
         self.dock_fan_in_print = False
         self.dock_fan.fan.set_speed(0.)

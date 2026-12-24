@@ -101,7 +101,9 @@ class IndxAutoRetract:
         self.changer.set_auto_retract(self)
         printer.register_event_handler("klippy:ready", self._new_job)
         printer.register_event_handler("virtual_sdcard:reset_file",
-                                       self._new_job)
+                                       self._handle_reset_file)
+        printer.register_event_handler("indx_toolchanger:host_print",
+                                       self._handle_host_print)
         printer.register_event_handler("klippy:disconnect", self.save)
         # (once g-code has come to rest: after a move by hand, at the
         # end of a print)
@@ -181,6 +183,19 @@ class IndxAutoRetract:
         self.by_gcode = [0.] * self.tool_count
         self.dirty.clear()
         self._write_state()
+    # A new print is a file that is loaded, but not while a host prints
+    # (a retraction of that print is its own to undo) ...
+    def _handle_reset_file(self):
+        if self.changer.current_job(fresh=False)[1] != "host":
+            self._new_job()
+    # ... or one of a host, but not while a file prints or is paused.  It
+    # begins when its host says so (HOST_PRINT); one that is only seen by
+    # its moves has pushed forth and pulled back by then, so what is left
+    # of the one before is taken over when that one ends.
+    def _handle_host_print(self, state, marked=False):
+        if ((marked or state == "end")
+            and self.changer.current_job(fresh=False)[1] != "file"):
+            self._new_job()
 
     # Called by the tool changer for every move of the extruder that
     # g-code makes.  Before the move: what the printer pulled back is
