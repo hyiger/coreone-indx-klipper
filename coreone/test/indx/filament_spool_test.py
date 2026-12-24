@@ -12,8 +12,10 @@ import os, shlex, sys, tempfile
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
 sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
+sys.path.insert(0, TEST_DIR)
 from extras import filaments as fm
 from extras import save_variables as sv_module
+import print_job_test
 
 def check(cond, what):
     if not cond:
@@ -179,6 +181,178 @@ def test_changes(varfile):
           "filament out and in, in a print: %d changes, %s"
           % (changes(3) - n, slot(f, 3)))
     print("ok   the changes of a spool are counted")
+
+# The filament out of the sensor of tool 3: whether the tool still has its
+# material and its spool then.  (Out of a print the printer forgets them.)
+class PresenceSensor:
+    present = True
+    def get_status(self, eventtime):
+        return {'filament_detected': self.present}
+
+def kept_after_removal(varfile, objects, reactor, before=None):
+    f, gcode = start(varfile)
+    f.printer.objects.update(objects)
+    f.printer.get_reactor = lambda: reactor
+    f.clear_on_removal = True
+    f._sensor_objs, f._present = [None] * 8, [None] * 8
+    f._sensor_objs[3] = sensor = PresenceSensor()
+    gcode.run('SET_FILAMENT TOOL=3 TYPE=PETG SPOOL_ID=spool-b')
+    n = f.get_status(0)['slots'][3]['changes']
+    if before is not None:
+        before(f)
+    f._poll(0.)
+    sensor.present = False
+    f._poll(0.)
+    now = slot(f, 3)
+    kept = (now['material'], now['spool_id']) == ('PETG', 'spool-b')
+    forgotten = ((now['material'], now['spool_id'], f.swapped[3])
+                 == (fm.NONE, None, True))
+    if (kept == forgotten
+        or f.get_status(0)['slots'][3]['changes'] <= n):
+        raise SystemExit("FAIL half forgotten, or not counted: %s"
+                         % (f.get_status(0)['slots'][3],))
+    return kept
+
+# A print is one of a file or one that a host streams (#376), which
+# print_stats does not know of: the tool changer does
+def test_removal_in_print(varfile):
+    def nothing(m):
+        pass
+    def file_prints(m):
+        m.objects['print_stats'].start()
+    def file_paused(m):
+        file_prints(m)
+        m.objects['print_stats'].state = "paused"
+    def file_over(m):
+        file_prints(m)
+        m.look()
+        m.objects['print_stats'].state = "complete"
+    def announced(m):
+        m.host_print('start')
+    def seen(m):
+        m.host_streams()
+        m.poll()
+    def host_paused(m):
+        seen(m)
+        m.host_print('pause')
+    def klippy_paused(m):
+        seen(m)
+        m.objects['pause_resume'].is_paused = True
+        m.stops()
+        m.poll()
+    def host_over(m):
+        announced(m)
+        m.host_streams()
+        m.poll()
+        m.host_print('end')
+    def handed_over(m):
+        announced(m)
+        file_prints(m)
+        m.look()
+    def handed_over_ended(m):
+        handed_over(m)
+        m.objects['print_stats'].state = "complete"
+    # (PAUSE typed at idle, or what a cancel in the host left: nobody
+    # prints, so it is as at idle)
+    def bare_pause(m):
+        m.objects['pause_resume'].is_paused = True
+    for prepare, kept in (
+            (nothing, False), (file_prints, True), (file_paused, True),
+            (file_over, False), (announced, True), (seen, True),
+            (host_paused, True), (klippy_paused, True), (host_over, False),
+            (handed_over, True), (handed_over_ended, False),
+            (bare_pause, False)):
+        m = print_job_test.Machine()
+        prepare(m)
+        got = kept_after_removal(varfile, {
+            'indx_toolchanger': m.changer,
+            'print_stats': m.objects['print_stats']}, m.reactor)
+        check(got == kept, "%s: the filament is %s" % (
+            prepare.__name__, "kept" if kept else "forgotten"))
+    # A printer without the tool changer has print_stats alone
+    for state, kept in (("standby", False), ("printing", True),
+                        ("paused", True), ("complete", False)):
+        m = print_job_test.Machine()
+        m.objects['print_stats'].state = state
+        got = kept_after_removal(
+            varfile, {'print_stats': m.objects['print_stats']}, m.reactor)
+        check(got == kept, "%s, without a tool changer: %s" % (
+            state, "kept" if kept else "forgotten"))
+    check(not kept_after_removal(varfile, {}, print_job_test.Reactor()),
+          "with nothing that knows of prints: forgotten")
+
+# The timer asks the tool changer only when filament left a sensor, and
+# leaves the check of the host's stream to the changer
+def test_removal_and_stream(varfile):
+    m = print_job_test.Machine()
+    m.host_streams()
+    asked = []
+    current_job = m.changer.current_job
+    def note(fresh=True):
+        asked.append(fresh)
+        return current_job(fresh)
+    m.changer.current_job = note
+    stream = lambda: (m.changer.stream_count, m.changer.stream_run,
+                      m.changer.host_prints, m.changer.from_host)
+    before = stream()
+    def polls(f):
+        for i in range(5):
+            f._poll(0.)
+        check(asked == [], "nothing is asked while the filament stays")
+    kept_after_removal(varfile, {'indx_toolchanger': m.changer}, m.reactor,
+                       polls)
+    check(asked == [False] and stream() == before,
+          "one question, and the stream is as it was: %s, %s"
+          % (asked, stream()))
+
+# A command that is refused changes nothing: the flow of a file that is not
+# printed is not that of the filament that is loaded, and M865 with a tool
+# that there is not changes no parameters
+def test_refused(varfile):
+    f, gcode = start(varfile)
+    flow = lambda: f._effective_mvs(1)
+    gcode.run('SET_FILAMENT TOOL=1 TYPE=FLEX')
+    check(flow() == 2.5, "a flexible filament flows at 2.5mm^3/s")
+    msg = fails(gcode, 'FILAMENT_CHECK TOOL=1 MATERIAL=PLA MVS=15')
+    check("FILAMENT MISMATCH" in (msg or "") and flow() == 2.5,
+          "... also once a file for PLA was refused: %s" % (flow(),))
+    gcode.run('FILAMENT_CHECK TOOL=1 MATERIAL=FLEX MVS=2')
+    check(flow() == 2., "a file for it has its own: %s" % (flow(),))
+    gcode.run('FILAMENT_CHECK TOOL=1 MATERIAL=PLA MVS=3 ON_MISMATCH=WARN')
+    check(flow() == 3., "and so has one that is only warned of: %s"
+          % (flow(),))
+    # (one that is adopted, and a file without a material)
+    gcode.run('CLEAR_FILAMENT TOOL=1')
+    gcode.run('FILAMENT_CHECK TOOL=1 MATERIAL=PLA MVS=9')
+    check(f.loaded[1] == 'PLA' and flow() == 9., "adopted with its flow")
+    gcode.run('FILAMENT_CHECK TOOL=1 MVS=8')
+    check(flow() == 8., "a file that names no material")
+    # M865
+    for line in ('M865 L8 S"PLA" T190', 'M865 L8 S"PLA" R',
+                 'M865 L-1 S"PLA" T190', 'M865 LX S"PLA" T190',
+                 'M865 L1.5 S"PLA" T190', 'M865 L S"PLA" T190',
+                 'M865 I8 T190', 'M865 IX T190', 'M865 Inan', 'M865 I1.5',
+                 # (also with one that is right before it)
+                 'M865 S"PLA" THOT', 'M865 S"PLA" Tnan', 'M865 S"PLA" Tinf',
+                 'M865 S"PLA" T-5', 'M865 S"PLA" T190.5',
+                 'M865 S"PLA" T501', 'M865 S"PLA" T190 Bnan',
+                 'M865 S"PLA" T190 F2', 'M865 S"PLA" T190 Ayes',
+                 'M865 S"PLA" T190 G-1', 'M865 S"PLA" R T1e999'):
+        gcode.run('M865 S"PLA" T205')
+        before = (dict(f.overrides), list(f.loaded))
+        check("a whole number from 0 to " in (fails(gcode, line) or "")
+              and (f.overrides, f.loaded) == before
+              and f.params('PLA')['nozzle'] == 205,
+              "'%s' is refused and changes nothing" % (line,))
+    f, gcode = start(varfile)
+    check(f.params('PLA')['nozzle'] == 205, "nor after a restart")
+    gcode.run('M865 S"PLA" T"215.0" B60 F1 A0')
+    check([f.params('PLA')[p] for p in ('nozzle', 'bed', 'filtration',
+                                        'abrasive')] == [215, 60, True, False],
+          "M865 with parameters that are right: %s" % (f.params('PLA'),))
+    gcode.run('M865 L7 S"PLA" T190')
+    check(f.params('PLA')['nozzle'] == 190 and f.loaded[7] == 'PLA',
+          "M865 with a tool that there is")
 
 # What a tool may be loaded with: a name of the list, or one of its presets
 # and aliases with more behind it that is no letter.  And the parameters are
@@ -350,6 +524,9 @@ def main():
                          'filament_id': None, 'spool_id': None},
           "a material adopted from the G-code has no spool")
     test_changes(os.path.join(tmp, "changes.cfg"))
+    test_removal_in_print(os.path.join(tmp, "removal.cfg"))
+    test_removal_and_stream(os.path.join(tmp, "stream.cfg"))
+    test_refused(os.path.join(tmp, "refused.cfg"))
     test_materials(os.path.join(tmp, "materials.cfg"))
     print("PASSED")
 

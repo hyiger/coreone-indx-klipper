@@ -790,13 +790,101 @@ def test_before_host_seen():
     m.host_print('end')
     m.expect(True, "after its end")
 
+# HOST_PRINT while a file prints or is paused is about no print of its own:
+# what the file asked stays (#379).  Without it, or once the file is over,
+# a host that says that it begins starts with nothing.
+def test_host_marks_in_file():
+    for paused in (False, True):
+        for states in (('start',), ('end',), ('start', 'end'),
+                       ('start', 'start'), ('pause', 'end')):
+            what = "%s in a %s file" % (", ".join(states),
+                                        "paused" if paused else "printing")
+            m = JobMachine()
+            m.loads()
+            m.file_starts()
+            m.asks()
+            if paused:
+                m.objects['print_stats'].state = "paused"
+            for state in states:
+                m.host_print(state)
+                m.expect(False, what)
+            m.poll()
+            check(m.look()[1] == "file", "no file any more: %s, %s"
+                  % (what, m.look()))
+            m.expect(False, "later, " + what)
+            m.file_ends()
+            m.poll()
+            m.expect(True, "the end of the file, " + what)
+            # What a host asks after its next start is its own
+            m.host_print('start')
+            m.asks()
+            m.host_print('start')
+            m.expect(True, "the next start, " + what)
+
+# A requirement of M862.1 that is refused is none (#378): what was asked
+# before stays, and with it whether a tool may take over
+def test_refused_requirement():
+    def make_stale():
+        printer, nozzles, changer = make({'stale_offsets': 'error'})
+        run(printer, "SET_NOZZLE", TOOL=0, HARDENED=1)
+        return printer, nozzles
+    # The nozzle: nothing was asked before, then something
+    printer, nozzles, changer = make()
+    fails(printer, "M862.1", "nozzle mismatch", T=0, P=0.6)
+    check(nozzles.required == {} and nozzles.check_join(0, 0, 1),
+          "a refused M862.1 is remembered: %s" % (nozzles.required,))
+    run(printer, "M862.1", T=0, P=0.4)
+    for params in ({'P': 0.6}, {'P': 0.4, 'A': 1}, {'F': 1}):
+        fails(printer, "M862.1", "nozzle mismatch", T=0, **params)
+        check(nozzles.required == {0: (0.4, False, False)}
+              and nozzles.check_join(0, 0, 1),
+              "a refused M862.1 (%s) is remembered: %s"
+              % (params, nozzles.required))
+    # The offsets of its nozzle
+    printer, nozzles = make_stale()
+    fails(printer, "M862.1", "Tool 0", T=0, P=0.4, A=1)
+    check(nozzles.required == {}, "one of a tool that was not measured is"
+          " remembered: %s" % (nozzles.required,))
+    # What is out of range, and a tool that there is not
+    printer, nozzles, changer = make()
+    run(printer, "M862.1", T=0, P=0.4)
+    for params in ({'T': 0, 'P': 0.}, {'T': 0, 'P': 0.6, 'F': 2},
+                   {'T': 9, 'P': 0.4}):
+        fails(printer, "M862.1", "", **params)
+    # ... and a question changes nothing
+    run(printer, "M862.1", T=0, Q="")
+    run(printer, "M862.1", T=0, P=0.6, Q="")
+    check(nozzles.required == {0: (0.4, False, False)},
+          "after a query: %s" % (nozzles.required,))
+    # One that is only warned of is what the print goes on with
+    for options in ({'check': 'warn'}, {'check': 'off'}):
+        printer, nozzles, changer = make(options)
+        out = run(printer, "M862.1", T=0, P=0.6)
+        check(("mismatch" in out) == (options['check'] == 'warn')
+              and nozzles.required == {0: (0.6, False, False)},
+              "with %s: '%s', %s" % (options, out, nozzles.required))
+    # A line that did not come from the file that prints: the last one
+    # that passed holds, whoever sent it
+    m = JobMachine()
+    m.loads()
+    m.file_starts()
+    m.asks()
+    try:
+        run(m.fake, "M862.1", T=0, P=0.6)
+    except CommandError:
+        pass
+    m.expect(False, "the file, after a line that was refused")
+    run(m.fake, "M862.1", T=0, P=0.4)
+    m.expect(True, "the file, after a line that passed")
+
 if __name__ == "__main__":
     for test in (test_defaults, test_set_nozzle, test_stale,
                  test_sensor_moved, test_file_check, test_reference,
                  test_stale_tools, test_not_a_number, test_host_prints,
                  test_file_then_host, test_host_then_file,
                  test_file_then_file, test_host_then_host, test_handoff,
-                 test_before_host_seen):
+                 test_before_host_seen, test_host_marks_in_file,
+                 test_refused_requirement):
         test()
         print("ok   %s" % (test.__name__,))
     print("PASSED")

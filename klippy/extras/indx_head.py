@@ -1232,19 +1232,25 @@ class IndxHead:
     cmd_SET_INDX_HEAD_LED_help = "Set the LEDs of the INDX head"
     def cmd_SET_INDX_HEAD_LED(self, gcmd):
         self._check_ready()
+        led_mode = self.cfg_led_mode
         mode = gcmd.get('MODE', None)
         if mode is not None:
             if mode.lower() not in LED_MODES:
                 raise gcmd.error("MODE must be one of: %s"
                                  % (", ".join(sorted(LED_MODES)),))
-            self.cfg_led_mode = LED_MODES[mode.lower()]
+            led_mode = LED_MODES[mode.lower()]
         def get_color(suffix, default):
             return tuple([gcmd.get_float(n + suffix, d, minval=0., maxval=1.)
                           for n, d in zip(("RED", "GREEN", "BLUE"), default)])
-        self.cfg_led_color = get_color("", self.cfg_led_color)
-        self.cfg_led_color2 = get_color("2", self.cfg_led_color2)
-        self.cfg_led_delay = gcmd.get_int('DELAY', self.cfg_led_delay,
-                                          minval=0, maxval=65535)
+        color = get_color("", self.cfg_led_color)
+        color2 = get_color("2", self.cfg_led_color2)
+        delay = gcmd.get_int('DELAY', self.cfg_led_delay,
+                             minval=0, maxval=65535)
+        # (all of it, or nothing if one is refused: what is set here goes
+        # to the head with whatever is sent to it next)
+        self.cfg_led_mode = led_mode
+        self.cfg_led_color, self.cfg_led_color2 = color, color2
+        self.cfg_led_delay = delay
         self._update_config()
     def get_status(self, eventtime):
         # (every key is there from the start: a client that subscribes

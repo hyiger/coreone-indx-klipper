@@ -3493,6 +3493,31 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   are whole numbers from 1 up, sizes are over 0, and the error names the option (#365).
   `checker_model_test.py`. — 2026-12-23
 
+- **INDX: a refused command changes nothing, and what is kept for a print goes by the print that
+  there is, of a file or of a host (host-side, NO reflash).** `M862.1` noted what it asked before
+  its checks: one that was refused for the nozzle or for offsets that were not measured still held
+  a spool join of the running print against it. It is noted after the checks now (#378). The same
+  order was wrong in five more places: `FILAMENT_CHECK` took the flow (`MVS=`) of a file that it
+  refused, so a flexible filament was purged at the rate of PLA; `M865` with an `L` that is no tool
+  had changed the parameters, and a number in it that is none (`THOT`, `Tnan`, `LX`) shut Klipper
+  down, where it is an error now, as is one below 0 or above 500; `SET_INDX_HEAD_LED` kept the half
+  that came before a value out of range; `INDX_CLEANER_CALIBRATE` moved to the bin before it read
+  `SAMPLES`; `CHAMBER_VENT PRINT=` kept its `CONTROL` and `STATE` when somebody could have a hand at
+  a tool and it was refused. `HOST_PRINT
+  STATE=start` while a file printed or was paused cleared what that file asked of the nozzles; it
+  stays now, and a host that hands its print to a file still starts with nothing (#379).
+  `[filaments]` asked `print_stats` alone whether there is a print: filament that left its sensor
+  in a print that a host streams, or in the pause of one, cost the tool its material and spool. The
+  print job of the tool changer decides now, and a pause without a print is none (#376). Three more
+  went by files alone: the dock fan (`M106 P6`) stayed on after a host's print; and
+  `[indx_auto_retract]` and `[indx_pressure_advance]` did not know a host's next print, so filament
+  that the last one left pulled back was missing at its start, and `M573 R` used the last one's
+  results. They take a host's print from `HOST_PRINT STATE=start` and from its end, and a file that
+  is loaded while a host prints no longer resets them. `coreone/docs/INDX.md` says so. New
+  `new_print_test.py`, and `print_state_rules_test.py`, which searches the source of the modules
+  for both kinds of mistake; more cases in `nozzles_test.py`, `filament_spool_test.py` and
+  `tool_commands_test.py`. Not tried on a printer. — 2026-12-24
+
 - **INDX: what a file asks of the nozzles is not asked of the print after it (host-side, NO
   reflash).** `[indx_nozzles]` kept what `M862.1` asked until the next file was loaded or a host's
   print ended. A print that a host streamed after a file, without `HOST_PRINT STATE=start`, had

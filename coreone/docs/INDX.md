@@ -1117,7 +1117,9 @@ Pages and slicers read it per tool in `printer.filaments.slots`: `material`, `ve
 - **Whatever sets a tool's material forgets its spool**: `SET_FILAMENT` without the five, a load
   (`LOAD_FILAMENT` sets the material), `M865 L`, a print that adopts its material, a removal that
   a filament sensor sees, `CLEAR_FILAMENT`. A tool that was loaded again holds a spool that nobody
-  has named yet.
+  has named yet. A removal while a print runs or is paused, of a file or of a
+  [host](#tool-changing), forgets nothing: a filament change of the print names what goes in. A
+  `PAUSE` without a print is no print here.
 - G-code takes `#` and `;` for a comment: a colour goes without its `#` (or quoted), and a name
   in quotes when it has spaces. A name loses `"`, `'`, `\`, `;`, `%` and control characters (they
   cannot be kept in `save_variables`) and is cut at 80 characters; an id is letters, digits, `-`
@@ -1997,6 +1999,7 @@ is refused then as well. A pause that the host announced
 #                               # INDX_FILAMENT_SENSOR_CALIBRATE and SAVE_CONFIG
 
 [filaments]                     # forgets what a tool had loaded when its filament is pulled out
+                                # (not in a print, or in the pause of one)
 sensor_tool0: filament_switch_sensor tool0
 sensor_tool1: filament_switch_sensor tool1
 # ...
@@ -2664,7 +2667,8 @@ before the next extrusion, at 15 mm/s, without the g-code noticing. A retraction
 is the g-code's to undo — the tool change of the slicer profile pulls 8 mm back on the way to
 the dock (`G27 ... R8`) and pushes them forth when the tool is back — but only within the print
 that made it: what a print leaves pulled back is the printer's to push forth in the next one
-(a new file on the virtual SD card, or a restart of Klipper). What g-code pulls back on top of
+(a new file on the virtual SD card, `HOST_PRINT STATE=start` of a host, the end of a host's
+print, or a restart of Klipper). What g-code pulls back on top of
 a retraction of the printer (`by_gcode`) stays the g-code's as well: a print that is paused
 before its first extrusion after a purge has the 1 mm of the pause pushed forth by the resume,
 and the printer pushes only its own 8 mm before that. (The lock of a nozzle that is tightened
@@ -2688,9 +2692,9 @@ nozzle before its mesh and for the retraction at the end of a print.
   at the end, and when g-code comes to rest after moves by hand - not with every move. Until
   then the file says "not known" for that tool, and that is what is left of it if Klipper
   stops in between.
-- A print that is streamed by a host has no file on the virtual SD card to tell one print from
-  the next: what it leaves pulled back is pushed forth after a restart of Klipper, or after
-  `SET_INDX_RETRACTED`.
+- A print that is streamed by a host without `HOST_PRINT STATE=start` is seen only once it
+  moves. What an earlier print of a file left pulled back is not pushed forth in it; what an
+  earlier print of a host left is, as that one's end was seen.
 - The firmware retracts after a load and before an unload. The load and unload of the macros
   ([`coreone/macros`](../macros/README.md#what-there-is): `LOAD_FILAMENT`, `UNLOAD_FILAMENT`)
   do so too: a load ends with the purge of the cleaner (`G12 S20`), which pulls the filament
@@ -2789,7 +2793,8 @@ print. (Checked on a printer on 2026-12-11: off after a restart, about 5800 rpm 
 `M106 P6` is simulated only.) Prusa's firmware has no rule of its own for this fan either: it
 does what `M106 P6` says, gives it no less than 9 % when it is to run, and turns it off when a
 print is over. `[indx_gcode]` does the same; "over" is a print from the virtual SD card that is
-complete, cancelled or in error, and the fan stays on while a print is paused. When the fan runs
+complete, cancelled or in error, or the end of a print that a host streams, and the fan stays on
+while a print is paused. When the fan runs
 is the slicer's business: Prusa's profile, and the one of `coreone/slicer`, turn it on at full
 speed from the second layer for a print with more than one tool that has PLA, PVA, BVOH, PVB or
 a flexible filament in it, at `S100` from the fourth layer for one with PETG, CPE or PCTG, and
@@ -3264,10 +3269,12 @@ nozzles for plain ones.
   g-code sends it for every tool of a print: the diameter it was sliced for, an abrasive
   filament (`A1`: the nozzle has to be hardened), a high flow nozzle (`F1`). A file for a
   plain nozzle is fine on a high flow one. `M862.1 Q` reports the nozzle. What a print asks
-  with `T` is remembered for that g-code tool until that print is over: a
+  with `T` is remembered for that g-code tool until that print is over (a line that is refused
+  is not: what was asked before it stays): a
   [spool join](#tool-mapping-and-spool-join) holds the tool that takes over against it, with
   the same `check`. The next print, of a file or of a host, starts with nothing remembered, and
-  so does a file that is loaded and a host that says `HOST_PRINT STATE=start`. Two things are
+  so does a file that is loaded and a host that says `HOST_PRINT STATE=start` (while a file
+  prints or is paused, `HOST_PRINT` changes nothing of what that file asked). Two things are
   kept (see "A print of a host"): what a host asks in its start g-code before Klipper sees its
   print by the moves, and what a host asks after `HOST_PRINT STATE=start` and before the `M24`
   that hands its print to the SD card, which is then asked of that file.
@@ -3392,7 +3399,8 @@ A calibration that has no result says why ("force does not follow the flow", "me
 disagree", "out of range", ...) and is no error: a print goes on with the pressure advance of
 its slicer. That goes for a pattern that the extruder is not allowed to make as well
 (`max_extrude_cross_section`); `INDX_PA_CALIBRATE` and `M574 I` end with an error then, which
-says what to set. The results are forgotten when a file is loaded for a print.
+says what to set. The results are forgotten when a file is loaded for a print, when a host says
+`HOST_PRINT STATE=start`, and at the end of a print that a host streams.
 
 ### Where it differs from the firmware
 

@@ -194,6 +194,8 @@ echo "=== delayed print beside a host's print unit test"
 
 echo "=== the print job of the tool changer unit test"
 "$PYTHON" "$TEST_DIR/print_job_test.py"
+"$PYTHON" "$TEST_DIR/new_print_test.py"
+"$PYTHON" "$TEST_DIR/print_state_rules_test.py"
 
 echo "=== old buttons of loads, cold pulls and the cleanup of a cancel"
 "$PYTHON" "$TEST_DIR/maintenance_buttons_test.py"

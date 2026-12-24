@@ -770,6 +770,7 @@ class IndxNozzleCleaner:
                     "The cleaner is found with a nozzle of %.1f mm, and tool"
                     " %d has one of %.2f mm"
                     % (CALIBRATION_NOZZLE, tool, diameter))
+        samples = gcmd.get_int('SAMPLES', None, minval=1)
         temp, target = changer.heater.get_temp(self.reactor.monotonic())
         if target or temp > CALIBRATION_MAX_TEMP:
             raise gcmd.error(
@@ -781,7 +782,6 @@ class IndxNozzleCleaner:
             self.run_sequence('exit_cleaner')
         else:
             self._approach()
-        samples = gcmd.get_int('SAMPLES', None, minval=1)
         previous = self.origin_offset
         self.origin_offset = (0., 0.)
         self.running = 'calibration'
