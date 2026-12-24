@@ -211,13 +211,16 @@ class IndxFilamentSensors:
     # types).
     def _print_state(self):
         now = self.reactor.monotonic()
+        changer = self.printer.lookup_object('indx_toolchanger', None)
+        if changer is not None:
+            # (its pause, not one that is left of the print before, #408)
+            if changer.current_job(False)[2] == "paused":
+                return "paused"
+            return "printing" if changer.is_printing() else "standby"
         pause_resume = self.printer.lookup_object('pause_resume', None)
         if (pause_resume is not None
             and pause_resume.get_status(now)['is_paused']):
             return "paused"
-        changer = self.printer.lookup_object('indx_toolchanger', None)
-        if changer is not None:
-            return "printing" if changer.is_printing() else "standby"
         print_stats = self.printer.lookup_object('print_stats', None)
         if print_stats is None:
             return "standby"

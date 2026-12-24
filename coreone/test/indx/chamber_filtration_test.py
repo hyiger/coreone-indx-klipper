@@ -84,7 +84,7 @@ class FakeChanger(indx_toolchanger.IndxToolchanger):
         elif not seen and self.from_host is not None:
             self._end_host_print()
         self._update_job()
-    def _klippy_paused(self, eventtime):
+    def _klippy_paused(self, eventtime, own=False):
         return self.bare
 
 class FakeSaveVariables:

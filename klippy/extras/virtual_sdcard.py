@@ -49,6 +49,8 @@ class VirtualSD:
         self.gcode.register_command(
             "SDCARD_PRINT_FILE", self.cmd_SDCARD_PRINT_FILE,
             desc=self.cmd_SDCARD_PRINT_FILE_help)
+        self.gcode.register_command(
+            "_SDCARD_CHECK_RESUME", self.cmd__SDCARD_CHECK_RESUME)
         self.printer.register_event_handler("klippy:analyze_shutdown",
                                             self._handle_analyze_shutdown)
     def _handle_analyze_shutdown(self, msg, details):
@@ -300,8 +302,8 @@ class VirtualSD:
         self.file_position = 0
         self.file_size = fsize
         self.print_stats.set_current_file(filename)
-    def cmd_M24(self, gcmd):
-        # Start/resume SD print
+    def _check_M24(self, gcmd):
+        # What M24 is refused for, before anything of it is done
         pause_resume = self.printer.lookup_object('pause_resume', None)
         if (pause_resume is not None and pause_resume.is_sd_paused()
             and not pause_resume.is_sd_print_gone()):
@@ -317,7 +319,15 @@ class VirtualSD:
                 self._check_change_done(gcmd)
             else:
                 self._check_can_start(gcmd, handoff=True)
+    def cmd_M24(self, gcmd):
+        # Start/resume SD print
+        self._check_M24(gcmd)
         self.do_resume()
+    # For a macro in place of M24 that does something before the M24 here,
+    # as heat the nozzle again (idle_timeout.cfg): an error if that M24
+    # would be refused now (#397)
+    def cmd__SDCARD_CHECK_RESUME(self, gcmd):
+        self._check_M24(gcmd)
     def cmd_M25(self, gcmd):
         # Pause SD print
         self.do_pause()

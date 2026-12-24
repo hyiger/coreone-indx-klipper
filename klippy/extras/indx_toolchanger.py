@@ -719,7 +719,7 @@ class IndxToolchanger:
             return host.homed or not host.marked
         if host.marked:
             return False
-        if self._klippy_paused(eventtime):
+        if self._klippy_paused(eventtime, own=True):
             return False
         pheaters = self.printer.lookup_object('heaters', None)
         if pheaters is None:
@@ -732,10 +732,14 @@ class IndxToolchanger:
             return True
         homed = toolhead.get_status(eventtime)['homed_axes']
         return 'x' in homed and 'y' in homed
-    def _klippy_paused(self, eventtime):
+    # Whether klippy holds a pause.  own: one of the print of the host
+    # that there is, not what is left of the pause of one before (#408)
+    def _klippy_paused(self, eventtime, own=False):
         pause_resume = self.printer.lookup_object('pause_resume', None)
-        return (pause_resume is not None
-                and pause_resume.get_status(eventtime)['is_paused'])
+        if pause_resume is None:
+            return False
+        status = pause_resume.get_status(eventtime)
+        return status['is_paused'] and not (own and status.get('print_gone'))
     # (marked: its host said so with HOST_PRINT)
     def _start_host_print(self, marked):
         if self.from_host is not None:
@@ -774,7 +778,7 @@ class IndxToolchanger:
         if host is None:
             return None, "none", file_count
         state = "printing"
-        if host.paused or self._klippy_paused(eventtime):
+        if host.paused or self._klippy_paused(eventtime, own=True):
             state = "paused"
         return ("host", host.number), state, file_count
     # The print job for other sections: (number, source, state), as in
@@ -785,14 +789,16 @@ class IndxToolchanger:
         return job.number, job.source, job.state
     # Whether there is a print to pause: a file that the printer prints,
     # or one of such a host that is not paused - then as a filament
-    # sensor of klippy tells it, by a printer that is moving.  (host: a
-    # host's print that was seen before, too.)
+    # sensor of klippy tells it, by a printer that is moving.  A file
+    # that is paused is the print, also for a host that handed it over
+    # (#404).  (host: a host's print that was seen before, too.)
     def _is_printing(self, host=False):
         eventtime = self.reactor.monotonic()
         print_stats = self.printer.lookup_object('print_stats', None)
-        if (print_stats is not None
-            and print_stats.get_status(eventtime)['state'] == "printing"):
-            return True
+        if print_stats is not None:
+            state = print_stats.get_status(eventtime)['state']
+            if state in ("printing", "paused"):
+                return state == "printing"
         if self.from_host is None:
             if not host:
                 return False
@@ -853,8 +859,10 @@ class IndxToolchanger:
         return "running"
     # The print of a host that runs or is paused, by its number (as
     # host_prints counts them), or None: for a pause, that belongs to it
-    def get_host_print(self):
-        self._look()
+    # (look: it may have begun or ended since the last look)
+    def get_host_print(self, look=True):
+        if look:
+            self._look()
         return None if self.from_host is None else self.from_host.number
     # Whether somebody may have a hand at a tool or at the head: None, or
     # what waits for them, and how to end it.  No print is to start then

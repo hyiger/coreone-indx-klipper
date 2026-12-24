@@ -94,6 +94,7 @@ class Machine:
     _update_job = indx_toolchanger.IndxToolchanger._update_job
     _find_job = indx_toolchanger.IndxToolchanger._find_job
     _klippy_paused = indx_toolchanger.IndxToolchanger._klippy_paused
+    current_job = indx_toolchanger.IndxToolchanger.current_job
 
 class Printer(runner.Printer):
     def __init__(self, machine):
