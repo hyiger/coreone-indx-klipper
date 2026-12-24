@@ -5,7 +5,7 @@
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import sys, logging, math, bisect
 import mcu, mathutil
-from . import ldc1612, trigger_analog, probe, manual_probe
+from . import ldc1612, trigger_analog, probe, manual_probe, soft_cancel
 
 
 ######################################################################
@@ -972,6 +972,7 @@ class EddyScanningProbe:
             toolhead = self._printer.lookup_object("toolhead")
             toolhead.get_last_move_time()
         results = self._gather.pull_probed()
+        soft_cancel.check_abort(self._printer, "probe")
         # Allow axis_twist_compensation to update results
         self._printer.send_event("probe:update_results", results)
         return results

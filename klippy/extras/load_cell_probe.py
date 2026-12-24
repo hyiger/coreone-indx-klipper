@@ -374,8 +374,7 @@ class LoadCellProbingMove:
             if self._printer.is_shutdown():
                 raise self._printer.command_error(
                     "Probing failed due to printer shutdown")
-            if soft_cancel.is_aborting(self._printer):
-                raise self._printer.command_error("Soft abort during probe")
+            soft_cancel.check_abort(self._printer, "probe")
             if eventtime >= endtime:
                 return
             eventtime = reactor.pause(min(endtime, eventtime + REST_POLL))
@@ -559,6 +558,7 @@ class LoadCellProbeCommands:
         gcmd.respond_info("Tap the load cell %s times:" % (taps,))
         reactor = self._printer.get_reactor()
         for i in range(0, taps):
+            soft_cancel.check_abort(self._printer, "tap test")
             result = self._load_cell_probing_move.probing_test(gcmd, timeout)
             if result == 0.:
                 # notify of error, likely due to timeout

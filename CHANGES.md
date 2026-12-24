@@ -3857,6 +3857,22 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   adds the section itself. `printer_config_test.py`. NOT YET RUN WITH INDX. — 2026-12-23
 
 ## Printing / SD card
+- **One question for all that waits in a print that is to stop (host-side, NO reflash).** A soft
+  abort and a chamber that is too hot each reached only a part of what runs. A `SOAK_WAIT` and a
+  wait for something to cool down did not know of the chamber (#400), and a long `G4` of neither.
+  A command that took no notice of a soft abort let the file go on: its next lines ran, heaters
+  included, and a short file ended as "complete" (#398; with a critical chamber as well). The
+  cleanup of a soft abort took whatever print there was by then, and cancelled one that was
+  started since (#399). `get_stop_reason()` of `soft_cancel.py` now says whether what runs is
+  being stopped, and why, with or without a `[soft_cancel]` section. Every loop that waits asks
+  it, also one that waits for something to cool down, and so does the virtual SD card before each
+  line of a file. No file can be selected, started or resumed while a stop is not done; the
+  message says so. What a stop runs itself (`CANCEL_PRINT`, `on_error_gcode`) may wait. Found on
+  the way: a chamber that was critical while g-code was busy, without a print, cancelled a print
+  started since even if it had cooled down; a soft abort without a `CANCEL_PRINT` that works left
+  the file loaded; `SOFT_ABORT_RESET` could call off half an abort, and does not any more.
+  `wait_end_test.py` fails for a new loop that does not ask. NOT YET RUN ON THE PRINTER.
+  — 2026-12-24
 - **One print-job record for files and hosts (host-side, NO reflash).** Each fix for prints of a
   host (#222 to #284: #272, #273, #274, #276, #277, #278 among them) added a flag or a counter
   to `indx_toolchanger.py`, and each section sampled them in its own way, so two prints back to

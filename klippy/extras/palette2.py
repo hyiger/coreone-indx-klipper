@@ -14,6 +14,7 @@ try:
     from queue import Queue, Empty
 except ImportError:
     from Queue import Queue, Empty
+from . import soft_cancel
 
 COMMAND_HEARTBEAT = "O99"
 COMMAND_CUT = "O10 D5"
@@ -224,6 +225,7 @@ class Palette2:
         while self.heartbeat is None or (self.heartbeat < (
             currTs - SETUP_TIMEOUT) and startTs > (
                 currTs - SETUP_TIMEOUT)):
+            soft_cancel.check_abort(self.printer, "wait for the Palette 2")
             currTs = self.reactor.pause(currTs + 1.)
 
         if self.heartbeat < (currTs - SETUP_TIMEOUT):
