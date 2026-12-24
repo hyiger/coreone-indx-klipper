@@ -11,6 +11,13 @@ import os, sys
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
 sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
+# (the sensor imports the code that talks to a micro-controller, and that
+# python modules which this test does not need: it runs without them)
+for name in ("serial", "cffi", "greenlet"):
+    try:
+        __import__(name)
+    except ImportError:
+        sys.modules[name] = type(sys)(name)
 import gcode
 from extras import indx_tool_offset, tool_offset_sensor, tool_offset_sweep
 
