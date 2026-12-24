@@ -502,6 +502,126 @@ def test_hands_on():
     check(run("M870", step="filament", state="printing") is None,
           "M870 of a print is refused")
 
+# (#375) The lever of the vent is moved with a tool: by M870 and by the
+# start and the end of a print (CHAMBER_VENT PRINT, PRINT_END).  None of
+# them does that while somebody may have a hand at a tool: at the question
+# of a load, a cold pull or a dock, also in a pause with no print, and in
+# the filament change of the print itself.
+def test_vent_and_hands():
+    class Status:
+        def __init__(self, **status):
+            self.status = status
+        def get_status(self, eventtime):
+            return self.status
+    class GcodeIO:
+        moves_read = 0
+    class Gcmd(FakeGcmd):
+        def get_command_parameters(self):
+            return self.params
+    class Filaments:
+        def known(self, name):
+            return True
+        def params(self, name):
+            return {'chamber_target': {"PLA": 20., "ASA": 55.}[name]}
+    COLD_PULL = {'gcode_macro COLD_PULL': Status(step="filament")}
+    DONE_CHANGE = Status(step="resuming", job=1, pause=1)
+    CHANGE = Status(step="unloaded", job=1, pause=1)
+    def vent(state="standby", is_paused=False, calibrating=None, **objects):
+        printer = FakePrinter()
+        printer.objects.update({
+            'print_stats': Status(state=state, job_count=1),
+            'pause_resume': Status(is_paused=is_paused, pause_count=1),
+            'idle_timeout': Status(state="Ready"), 'gcode_io': GcodeIO(),
+            'filaments': Filaments()})
+        printer.objects.update(objects)
+        tc = object.__new__(indx_toolchanger.IndxToolchanger)
+        tc.printer, tc.reactor = printer, FakeReactor(FakeHeater())
+        tc._init_stream()
+        tc.tool, tc.tool_count, tc.calibrating = 0, 8, calibrating
+        obj = object.__new__(indx_chamber_vent.IndxChamberVent)
+        obj.printer, obj.reactor, obj.changer = printer, tc.reactor, tc
+        obj.control, obj.close_after_print = "automatic", True
+        obj.max_open_temp, obj.state, obj.tool = 45., "closed", 3
+        obj.moved = []
+        def move_vent(state):
+            obj.moved.append(state)
+            obj.state = state
+        obj.move_vent = move_vent
+        return obj
+    # What each does: (the vent before, the command, where it goes)
+    ways = (("closed", "M870 O", lambda v, g: v.cmd_M870(g), {'O': ""},
+             "open"),
+            ("open", "M870 C", lambda v, g: v.cmd_M870(g), {'C': ""},
+             "closed"),
+            ("closed", "CHAMBER_VENT PRINT", lambda v, g: v.cmd_CHAMBER_VENT(
+                g), {'PRINT': "PLA"}, "open"),
+            ("open", "CHAMBER_VENT PRINT", lambda v, g: v.cmd_CHAMBER_VENT(g),
+             {'PRINT': "PLA,ASA"}, "closed"),
+            ("open", "CHAMBER_VENT PRINT_END",
+             lambda v, g: v.cmd_CHAMBER_VENT(g), {'PRINT_END': 1}, "closed"))
+    # (what is so, whether somebody may have a hand there)
+    places = (
+        ({}, None),
+        (COLD_PULL, "a cold pull waits"),
+        ({'calibrating': 2}, "dock 2 is being calibrated by hand"),
+        (dict(COLD_PULL, is_paused=True), "a cold pull waits"),
+        ({'is_paused': True}, None),
+        # In a print nobody has one at what was left from before it
+        ({'state': "printing"}, None),
+        (dict(COLD_PULL, state="printing"), None),
+        (dict(COLD_PULL, state="paused", is_paused=True), None),
+        # ... but in its own filament change, until its last moves
+        ({'state': "paused", 'is_paused': True,
+          'gcode_macro M600': CHANGE}, "the filament change is not done"),
+        ({'state': "paused", 'gcode_macro M600': CHANGE},
+         "the filament change is not done"),
+        ({'state': "paused", 'is_paused': True,
+          'gcode_macro M600': DONE_CHANGE}, None),
+        # ... and not in that of a print before this one
+        ({'state': "printing", 'gcode_macro M600': Status(
+            step="unloaded", job=0, pause=1)}, None))
+    for before, name, run, params, to in ways:
+        for place, waits in places:
+            obj = vent(**place)
+            obj.state = before
+            what = "%s with %s" % (name, sorted(place))
+            gcmd, error = Gcmd(**params), None
+            said = []
+            gcmd.respond_info = lambda msg, log=True: said.append(msg)
+            try:
+                run(obj, gcmd)
+            except CommandError as e:
+                error = str(e)
+            if waits is None:
+                check(error is None and obj.moved == [to], "%s: %s, moved %s"
+                      % (what, error, obj.moved))
+                continue
+            check(not obj.moved and obj.state == before,
+                  "%s moved the lever: %s" % (what, obj.moved))
+            # The end of a print goes on with its other steps
+            told = " ".join(said) if "PRINT_END" in name else error or ""
+            check(waits in told and (error is None) == ("PRINT_END" in name),
+                  "%s: %s, said %s" % (what, error, said))
+    # How it stands is told, and noted, at any time.  A command with
+    # something wrong in it changes nothing
+    obj = vent(**COLD_PULL)
+    for params, state, control in (
+            ({}, "closed", "automatic"),
+            ({'STATE': "Open"}, "open", "automatic"),
+            ({'CONTROL': "Manual"}, "open", "manual"),
+            ({'CONTROL': "off", 'STATE': "ajar"}, "open", "manual"),
+            ({'CONTROL': "never", 'STATE': "closed"}, "open", "manual")):
+        gcmd, error = Gcmd(**params), None
+        gcmd.respond_info = lambda msg, log=True: None
+        try:
+            obj.cmd_CHAMBER_VENT(gcmd)
+        except CommandError as e:
+            error = str(e)
+        wrong = "ajar" in params.values() or "never" in params.values()
+        check((obj.state, obj.control) == (state, control) and not obj.moved
+              and (error is not None) == wrong, "CHAMBER_VENT %s: %s, %s, %s"
+              % (params, obj.state, obj.control, error))
+
 # Numbers that are no numbers (#193, #195): klippy's get_float takes
 # "nan" and "inf", and every range check is false for a NaN
 NAN, INF = float("nan"), float("inf")

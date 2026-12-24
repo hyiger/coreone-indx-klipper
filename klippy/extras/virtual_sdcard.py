@@ -137,6 +137,11 @@ class VirtualSD:
         if self.work_timer is not None:
             raise self.gcode.error("SD busy")
         self.must_pause_work = False
+        # The print runs from here on, for all that asks: its first line is
+        # only read once the g-code that runs now is done, and what is
+        # still in that must not get the head in between (#372)
+        if self.current_file is not None:
+            self.print_stats.note_start()
         self.work_timer = self.reactor.register_timer(
             self.work_handler, self.reactor.NOW)
     def do_cancel(self):
@@ -235,6 +240,15 @@ class VirtualSD:
         waits = changer.get_hands_on() if changer is not None else None
         if waits is not None:
             raise gcmd.error("Cannot start an SD print: %s." % (waits,))
+    def _check_change_done(self, gcmd):
+        # A filament change of this print (M600) that is not done, whose
+        # pause a macro has cleared: the nozzle may be in the waste bin and
+        # somebody's hand at it, and the place to go back to is lost (#373)
+        changer = self.printer.lookup_object('indx_toolchanger', None)
+        if changer is not None and changer.get_change_waits() is not None:
+            raise gcmd.error(
+                "The filament change of this print is not done, and its pause"
+                " was cleared: the print can not go on. CANCEL_PRINT ends it.")
     def cmd_SDCARD_PRINT_FILE(self, gcmd):
         filename = gcmd.get("FILENAME")
         if filename.startswith('/'):
@@ -300,6 +314,7 @@ class VirtualSD:
         if self.current_file is not None and self.work_timer is None:
             if self.print_stats.state == 'paused':
                 self._check_host_job(gcmd, handoff=True)
+                self._check_change_done(gcmd)
             else:
                 self._check_can_start(gcmd, handoff=True)
         self.do_resume()
@@ -357,7 +372,6 @@ class VirtualSD:
         except Exception as e:
             logging.exception("virtual_sdcard seek")
             read_error = e
-        self.print_stats.note_start()
         gcode_mutex = self.gcode.get_mutex()
         partial_input = ""
         lines = []

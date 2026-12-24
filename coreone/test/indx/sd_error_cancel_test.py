@@ -20,8 +20,8 @@ import collections, logging, os, re, sys, tempfile
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
 sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
-from extras import (gcode_macro, indx_toolchanger, virtual_sdcard,
-                    pause_resume, print_stats)
+from extras import (gcode_macro, indx_gate, indx_toolchanger,
+                    virtual_sdcard, pause_resume, print_stats)
 import gcode as klippy_gcode
 # (the stand-in for klippy that runs the real macros)
 import calibration_buttons_test as harness
@@ -122,12 +122,15 @@ class FakePrinter:
         return self.objects.get(name, default)
     def send_event(self, event, *params):
         self.events.append(event)
+        if event == "indx_toolchanger:host_print":
+            self.objects['pause_resume'].handle_host_print(*params)
 
 class Machine:
     def __init__(self, sd_dir):
         self.printer = FakePrinter()
         self.gcode = FakeGcode()
         self.reactor = FakeReactor()
+        self.printer.get_reactor = lambda: self.reactor
         stats = print_stats.PrintStats.__new__(print_stats.PrintStats)
         stats.gcode_move = FakeGcodeMove()
         stats.reactor = self.reactor
@@ -148,7 +151,7 @@ class Machine:
         pr.printer, pr.gcode, pr.v_sd = self.printer, self.gcode, sd
         pr.recover_velocity = 50.
         pr.is_paused = pr.sd_paused = pr.pause_command_sent = False
-        pr.pause_count = 0
+        pr.pause_count, pr.host_print = 0, None
         self.pr = self.printer.objects['pause_resume'] = pr
     def gcmd(self, raw="", **params):
         return FakeGcmd(self.gcode, raw, **params)
@@ -1867,7 +1870,7 @@ def test_resume_after_the_print_of_a_change(m):
                 p.run("G12 S91")
             resume_declined(m, p, dispatch, "after the host's end, a new"
                             " print %s, out of the bin %s" % (again, out),
-                            "is over", "CLEAR_PAUSE")
+                            *GONE)
             m.pr.cmd_CLEAR_PAUSE(m.gcmd())
             resume_declined(m, p, dispatch, "after that CLEAR_PAUSE",
                             "Print is not paused")
@@ -1879,6 +1882,192 @@ def test_resume_after_the_print_of_a_change(m):
             del m.gcode.responses[:]
             dispatch.run_script_from_command("RESUME")
             goes_on(m, "a host's print", "RESUME in the next pause")
+
+# (#374) RESUME of a plain PAUSE, once the host has ended that print, also
+# when it has begun the next one: nothing is heated, fed or moved back, and
+# the host is not told to go on
+def test_resume_after_a_host_print(m):
+    sd_dir = m.sd.sdcard_dirname
+    for idle in (False, True):
+        for later in (["end"], ["end", "start"], ["start"],
+                      ["pause", "end"], ["pause", "end", "start", "pause"]):
+            m, tc, p, dispatch = resume_machine(sd_dir)
+            host_print(m, tc, "start")
+            p.run("PAUSE")
+            if idle:
+                p.idle()
+            for state in later:
+                host_print(m, tc, state)
+            what = "of a host's print, idle %s, then %s" % (idle, later)
+            resume_declined(m, p, dispatch, what, *GONE)
+            m.pr.cmd_CLEAR_PAUSE(m.gcmd())
+            resume_declined(m, p, dispatch, what + ", after CLEAR_PAUSE",
+                            "Print is not paused")
+            # The next pause is one of its own (in a print that has heated)
+            if later[-1] == "end":
+                host_print(m, tc, "start")
+            p.status['extruder'].update(target=215., temperature=215.)
+            p.run("PAUSE")
+            del m.gcode.responses[:]
+            dispatch.run_script_from_command("RESUME")
+            goes_on(m, "a host's print", "RESUME in the next print")
+    # The same print goes on, whatever its host said in between, also if
+    # it is seen only after the pause
+    for before, later in ((["start"], ["pause"]), (["start"], []), ([], []),
+                          ([], ["pause"]), (["start", "pause"], ["pause"])):
+        m, tc, p, dispatch = resume_machine(sd_dir)
+        for state in before:
+            host_print(m, tc, state)
+        p.run("PAUSE")
+        for state in later:
+            host_print(m, tc, state)
+        del m.gcode.responses[:]
+        dispatch.run_script_from_command("RESUME")
+        goes_on(m, "a host's print", "RESUME, the host said %s, PAUSE, %s"
+                % (before, later))
+    # ... but one that a host begins after a PAUSE at idle is another one,
+    # and so is what is left of the one before
+    for later in (["start"], ["pause", "end"]):
+        m, tc, p, dispatch = resume_machine(sd_dir)
+        p.run("PAUSE")
+        for state in later:
+            host_print(m, tc, state)
+        resume_declined(m, p, dispatch, "of a PAUSE at idle, then %s"
+                        % (later,), *GONE)
+
+# The one check of klippy/extras/indx_gate.py, on the printer of a Machine:
+# why a command that somebody sends would be refused now, or None
+def gate_says(m, tc, command, **params):
+    gate = indx_gate.IndxGate.__new__(indx_gate.IndxGate)
+    gate.printer, gate.changer = m.printer, tc
+    gate.rules, gate.exceptions = indx_gate.build_rules(8), {}
+    return gate.refusal(command, m.gcmd(**params))
+
+# (#372) A file that was told to print is a print from then on, also while
+# the g-code that told it goes on: the rest of a script, a second command
+# of the same request
+def test_start_is_a_print_at_once(m):
+    sd_dir = m.sd.sdcard_dirname
+    good = ["G1 X2", "G1 X3"]
+    begins = ("LOAD_FILAMENT", "CHANGE_FILAMENT", "COLD_PULL",
+              "CALIBRATE_PRINTER", "INDX_DOCK_CALIBRATE", "T1")
+    for how in ("SDCARD_PRINT_FILE", "M24"):
+        for then in ("run", "reset", "M25"):
+            m = Machine(sd_dir)
+            tc = host_changer(m)
+            add_maintenance(m)
+            m.printer.objects['print_stats'] = m.stats
+            m.printer.objects['virtual_sdcard'] = m.sd
+            what = "%s, then %s" % (how, then)
+            check(gate_says(m, tc, "LOAD_FILAMENT") is None, "at idle")
+            if how == "M24":
+                m.sd.cmd_M23(m.gcmd(raw="good.gcode"))
+                check(gate_says(m, tc, "LOAD_FILAMENT") is None,
+                      "a file that is only selected")
+                m.sd.cmd_M24(m.gcmd())
+            else:
+                m.sd.cmd_SDCARD_PRINT_FILE(m.gcmd(FILENAME="good.gcode"))
+            check(not m.gcode.ran and m.sd.is_active()
+                  and tc.current_job() == (1, "file", "printing")
+                  and m.stats.job_count == 1, "%s: %s, job %s, ran %s"
+                  % (what, m.stats.state, tc.current_job(), m.gcode.ran))
+            for command in begins:
+                check("print" in (gate_says(m, tc, command) or ""),
+                      "%s: %s is let in" % (what, command))
+            if then == "run":
+                m.reactor.run()
+                check(m.gcode.ran == good and m.stats.state == 'complete',
+                      "%s: ran %s, %s" % (what, m.gcode.ran, m.stats.state))
+            else:
+                # (do_pause waits for the worker)
+                m.reactor.pause = lambda waketime: m.reactor.run()
+                if then == "reset":
+                    m.sd.cmd_SDCARD_RESET_FILE(m.gcmd())
+                else:
+                    m.sd.cmd_M25(m.gcmd())
+                    check(tc.current_job() == (1, "file", "paused"),
+                          "%s: job %s" % (what, tc.current_job()))
+                    # ... and M24 goes on with it, at once too
+                    m.sd.cmd_M24(m.gcmd())
+                    check(tc.current_job() == (1, "file", "printing"),
+                          "%s, M24: job %s" % (what, tc.current_job()))
+                    m.reactor.run()
+                    check(m.gcode.ran == good, "%s: ran %s"
+                          % (what, m.gcode.ran))
+            check(tc.current_job()[2] == "none" and m.stats.job_count == 1
+                  and gate_says(m, tc, "LOAD_FILAMENT") is None,
+                  "%s, at the end: job %s, %d jobs, a load: %s"
+                  % (what, tc.current_job(), m.stats.job_count,
+                     gate_says(m, tc, "LOAD_FILAMENT")))
+    # A file that is gone, or cut short, before its first line: a print
+    # that failed, and the printer is free again
+    m = Machine(sd_dir)
+    tc = host_changer(m)
+    m.printer.objects['print_stats'] = m.stats
+    m.sd.cmd_SDCARD_PRINT_FILE(m.gcmd(FILENAME="good.gcode"))
+    m.sd.file_size += 100
+    m.sd.current_file.seek(0, os.SEEK_END)
+    m.sd.file_position = m.sd.current_file.tell()
+    m.reactor.run()
+    check(m.stats.state == 'error' and tc.current_job()[2] == "none"
+          and m.stats.job_count == 1, "a start that failed: %s, job %s"
+          % (m.stats.state, tc.current_job()))
+
+# (#373) The pause of a print that is still there is not cleared by a
+# command, and a file whose filament change is not done does not go on if a
+# macro has cleared it: the head would leave the waste bin through its wall,
+# with a hand at the tool
+def test_clear_pause(m):
+    sd_dir = m.sd.sdcard_dirname
+    for how in ("a file", "M25", "a host's print"):
+        for step in ("unloaded", "loaded"):
+            m, tc, p, dispatch, change = paused_change(sd_dir, how, step)
+            what = "at '%s' in %s" % (step, how)
+            said = gate_says(m, tc, "CLEAR_PAUSE") or ""
+            check("not done" in said and "CANCEL_PRINT" in said,
+                  "CLEAR_PAUSE %s: '%s'" % (what, said))
+            m.pr.cmd_CLEAR_PAUSE(m.gcmd())
+            if how != "a host's print":
+                sd_refused(m, m.sd.cmd_M24, "M24 after a macro's CLEAR_PAUSE "
+                           + what, "not done", "CANCEL_PRINT")
+                check(p.status['indx_nozzle_cleaner'].in_cleaner, "the bin")
+                m.cancel()
+                m.start("good.gcode")
+                check(m.gcode.ran[-2:] == ["G1 X2", "G1 X3"],
+                      "a print after that: %s" % (m.gcode.ran,))
+    # A change whose last moves stopped, and that RESUME went on with, is
+    # done: a later M25 of that print goes on with M24, also in the bin
+    m, tc, p, dispatch, change = paused_change(sd_dir, "M25", "loaded")
+    change['step'] = "resuming"
+    p.run("G12 S91")
+    dispatch.run_script_from_command("RESUME")
+    m.sd.do_pause = lambda: None
+    p.status['indx_nozzle_cleaner']['in_cleaner'] = True
+    check(tc.get_change_waits() is None, "a change that is done")
+    # A plain pause of a file: RESUME or a cancel ends it.  Once the file
+    # is unloaded, and for a host's, CLEAR_PAUSE does
+    for how in ("PAUSE", "M25 and PAUSE"):
+        m = Machine(sd_dir)
+        tc = host_changer(m)
+        m.printer.objects['print_stats'] = m.stats
+        paused_print(m, how)
+        said = gate_says(m, tc, "CLEAR_PAUSE") or ""
+        check("RESUME" in said and "CANCEL_PRINT" in said,
+              "CLEAR_PAUSE after %s: '%s'" % (how, said))
+        m.sd.cmd_SDCARD_RESET_FILE(m.gcmd())
+        check(gate_says(m, tc, "CLEAR_PAUSE") is None,
+              "CLEAR_PAUSE after %s and a reset" % (how,))
+    for states in ([], ["start"], ["start", "pause"], ["start", "end"]):
+        m = Machine(sd_dir)
+        tc = host_changer(m)
+        m.printer.objects['print_stats'] = m.stats
+        for state in states[:1]:
+            host_print(m, tc, state)
+        m.pr.cmd_PAUSE(m.gcmd())
+        for state in states[1:]:
+            host_print(m, tc, state)
+        check(gate_says(m, tc, "CLEAR_PAUSE") is None,
+              "CLEAR_PAUSE of a host's %s" % (states,))
 
 # (#361) All moves of the extruder alone, from the pause of a print to where
 # it goes on: with a flexible filament none pushes or pulls faster than

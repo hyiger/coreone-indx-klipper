@@ -11,6 +11,7 @@
 # 3. Each question that the macros ask, with the real macros: its buttons
 #    are let in while it is up, and the ones that do something are refused
 #    once a print runs.
+#    ... and what is always let in moves nothing behind them.
 # 4. What a command runs itself is not checked.  A timer and a press on the
 #    printer's own screen are, through their modules.
 #
@@ -22,7 +23,7 @@ REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
 sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
 import gcode
 from extras import delayed_gcode, filament_switch_sensor, ili9488_prompt
-from extras import indx_gate
+from extras import indx_gate, indx_toolchanger
 import macros_test
 import calibration_buttons_test as runner
 import maintenance_buttons_test as maintenance
@@ -184,6 +185,10 @@ class Changer:
     def pause_hint(self, fresh=True):
         bare = self.bench.job[2] == "none" and self.bench.pause.is_paused
         return ": CLEAR_PAUSE ends it" if bare else ""
+    # (as it is there, of the job and the M600 here)
+    def _get_change(self):
+        return self.bench.status["gcode_macro M600"]
+    get_change_waits = indx_toolchanger.IndxToolchanger.get_change_waits
     def get_questions(self, rows=False):
         real = self.bench.status['indx_toolchanger'].real
         real.calibrating = self.bench.status['indx_toolchanger'][
@@ -200,8 +205,14 @@ class Bench:
         st['indx_heater_selftest'] = runner.Status(running=False,
                                                    results={})
         st.update(maintenance.unload_printer_status())
+        st['indx_nozzle_cleaner'].update(sequence_counts={'purge_clean': 0})
+        st['indx_auto_retract'].update(bin_rams=0)
+        st['gcode_macro RESUME'] = runner.Status(
+            last_extruder_temp=runner.Status(restore=False, temp=0))
         self.pause = st['pause_resume']
         self.job, self.from_sd = (0, None, "none"), False
+        self.pause.update(is_sd_print_gone=lambda: False, is_sd_paused=(
+            lambda: self.job[1] == "file" and self.pause.is_paused))
         self.is_dispatching = False
         self.changer, self.ready = Changer(self), []
         self.ran = []
@@ -218,7 +229,21 @@ class Bench:
     def _take(self, gcmd):
         self.ran.append(gcmd.get_command())
         if gcmd.get_command() in self.macros.macros:
-            self.macros.run(gcmd.get_commandline())
+            try:
+                self.macros.run(gcmd.get_commandline())
+            except runner.Refused as e:
+                raise gcmd.error(str(e))
+    # What the macros read of the print, as the tool changer says it
+    def sync(self):
+        number, source, state = self.job
+        active = self.changer.print_or_pause()
+        self.status['print_stats'].update(
+            state=state if source == "file" else "standby", job_count=number)
+        self.status['indx_toolchanger'].update(
+            job=number, job_source=source, job_state=state,
+            print_active=active, host_print=source == "host",
+            pause_without_print=active and state == "none",
+            pause_hint=self.changer.pause_hint(), stats={'print_picks': 0})
     # What klippy is asked by the two modules
     def get_printer(self):
         return self
@@ -252,6 +277,7 @@ class Bench:
     # Sends a line as a console does.  Returns why it was refused
     def send(self, line):
         self.ran, self.macros.ran = [], []
+        self.sync()
         try:
             self.gcode._process_commands([line], need_ack=False)
         except gcode.CommandError as e:
@@ -304,7 +330,7 @@ INDX_AUTO_RETRACT M1705 G427 INDX_TOOL_OFFSET_CALIBRATE
 INDX_TOOL_OFFSET_MEASURE INDX_PA_CALIBRATE M574 G28 COREXY_HOME
 PRECISE_HOME MSCNT_HOME G29 BED_MESH_CALIBRATE LOAD_CELL_TOUCH
 NOZZLE_CLEAN_GATE PROBE PROBE_ACCURACY SHAPER_CALIBRATE TEST_RESONANCES
-INDX_SPOOL_JOIN"""
+INDX_SPOOL_JOIN M870 CHAMBER_VENT"""
 # What is the print's, if there is one
 PAUSES = " PAUSE M601 RESUME"
 ALL = "*"
@@ -382,7 +408,16 @@ STATES = (
      ALL, None),
 )
 # With parameters that make them what the state is about
-LINES = {"M574": "M574 T215 F4 I"}
+LINES = {"M574": "M574 T215 F4 I", "M870": "M870 C",
+         "CHAMBER_VENT": "CHAMBER_VENT PRINT_END=1"}
+# CLEAR_PAUSE is let in but where the print of the pause is still there: a
+# file's, or one of a host in its filament change (#373)
+KEEPS_ITS_PAUSE = (
+    "a file is paused", "the filament change of a print",
+    "a line of a host in the filament change of its print",
+    "a console in the filament change of the print of a host",
+    "a filament change of an earlier pause",
+    "a filament change that takes its last steps")
 
 def test_every_command_in_every_state():
     rules = indx_gate.build_rules(8)
@@ -390,6 +425,8 @@ def test_every_command_in_every_state():
     count = 0
     for what, change, let_in, told in STATES:
         let_in = checked if let_in == ALL else let_in.split()
+        if what not in KEEPS_ITS_PAUSE:
+            let_in = let_in + ["CLEAR_PAUSE"]
         check(set(let_in) <= set(checked), "%s: no such commands: %s"
               % (what, sorted(set(let_in) - set(checked))))
         bench = Bench()
@@ -398,6 +435,7 @@ def test_every_command_in_every_state():
         # (the gate alone here: what the macros themselves say to it is
         # for the tests of each)
         bench.macros.macros = {}
+        bench.sync()
         before = repr(bench.status)
         for command in rules:
             count += 1
@@ -408,6 +446,9 @@ def test_every_command_in_every_state():
                 continue
             check(error is not None and not bench.ran,
                   "%s, %s: was taken" % (what, command))
+            if command == "CLEAR_PAUSE":
+                check("CANCEL_PRINT ends " in error, "%s: %s" % (what, error))
+                continue
             check(told in error and error.startswith(
                 "Nothing was done: " if command[0] == "_"
                 else command + ": "), "%s, %s: said '%s'"
@@ -466,7 +507,16 @@ def test_exceptions():
             ("a load, the nozzle lost", both(LOAD, lost),
              "SCREEN_PICK TOOL=2", False),
             ("a load", LOAD, "M574 T215 F4", True),
-            ("a load", LOAD, "M574 T215 F4 I", False)):
+            ("a load", LOAD, "M574 T215 F4 I", False),
+            ("a load", LOAD, "M870", True),
+            ("a load", LOAD, "M870 O", False),
+            ("a load", LOAD, "CHAMBER_VENT", True),
+            ("a load", LOAD, "CHAMBER_VENT STATE=open", True),
+            ("a load", LOAD, "CHAMBER_VENT CONTROL=manual", True),
+            ("a load", LOAD, 'CHAMBER_VENT PRINT="PLA,PETG"', False),
+            ("a load", LOAD, 'chamber_vent control=off print="PLA"', False),
+            ("a print, from a console", job("file", "printing"),
+             "CHAMBER_VENT", True)):
         bench = Bench()
         change(bench)
         bench.macros.macros = {}
@@ -538,6 +588,72 @@ def test_buttons_of_each_question():
                 name not in rules or rules[name][0] == indx_gate.FREE),
                   "%s: its button %s in a print: %s" % (line, button, error))
     print("ok: %d buttons of %d questions" % (count, len(questions)))
+
+# What is always let in ends something, answers for itself, or moves
+# nothing.  Each such macro, in each state and behind each question that the
+# real macros ask, also once a print began behind it: which of them moves the
+# head or feeds, and where that is right, is written down here.
+MAY_MOVE = {
+    # The change of a print that is paused begins (whatever question was
+    # left from before the print), or goes back to its place in the bin
+    # with the prompt that it shows again
+    "M600": lambda what, bench: bench.job[2] == "paused",
+    # A second after a cancel, if nothing waits and nothing prints
+    "_AFTER_CANCEL_CLEANUP": lambda what, bench: (
+        bench.job[2] == "none" and not bench.pause.is_paused
+        and not bench.changer.get_questions()),
+    # Who has the hand at the tool ends the load, and the tool is docked
+    "_LOAD_FILAMENT_ABORT": lambda what, bench: (
+        bench.job[2] == "none"
+        and what.startswith(("LOAD_FILAMENT ", "LOAD_ALL ")))}
+NEEDS = {"_AUTOLOAD_OFFER": "_AUTOLOAD_OFFER TOOL=2"}
+
+def test_what_is_always_let_in():
+    rules = indx_gate.build_rules(8)
+    moves = [c for c in rules if rules[c][0] == indx_gate.HEAD]
+    moves += ["G0", "G1", "G2", "G3"]
+    order = Bench().status["gcode_macro CALIBRATE_PRINTER"].order
+    cases = [(what, None, change) for what, change, let_in, told in STATES]
+    for question in ["LOAD_FILAMENT TOOL=2", "LOAD_ALL TOOLS=1,2",
+                     "CHANGE_FILAMENT TOOL=2", "CHANGE_ALL TOOLS=1,2",
+                     "COLD_PULL TOOL=2", "SETUP_PRINTER", "SELFTEST_PRINTER",
+                     "CALIBRATE_PRINTER"] + [
+                         "_CAL_GO STEP=%s" % (step,) for step in order]:
+        cases += [
+            (question, question, None),
+            (question + ", a host prints", question, job("host", "printing")),
+            (question + ", a file prints", question, job("file", "printing")),
+            (question + ", a host is paused", question,
+             job("host", "paused", paused=True))]
+    always = [c for c in sorted(rules) if rules[c][0] == indx_gate.FREE
+              and c in Bench().macros.macros]
+    check("_CAL_STOP" in always and "M600" in always
+          and "_WASTEBIN_LOOK" in always, "always let in: %s" % (always,))
+    moved = set()
+    for what, question, change in cases:
+        bench, before = None, None
+        for command in always:
+            # (the same printer again, where the last one changed nothing)
+            if bench is None or repr(bench.status) != before:
+                bench = Bench()
+                if question is not None:
+                    check(bench.send(question) is None, question)
+                if change is not None:
+                    change(bench)
+                bench.sync()
+                before = repr(bench.status)
+            may_move = command in MAY_MOVE and MAY_MOVE[command](what, bench)
+            bench.send(NEEDS.get(command, command))
+            ran = [line for line in bench.macros.ran
+                   if line.split()[0].upper() in moves]
+            check(not ran or may_move, "%s, %s: ran %s"
+                  % (what, command, ran))
+            if ran:
+                moved.add(command)
+    check(moved == set(MAY_MOVE), "moves nothing anywhere: %s"
+          % (sorted(set(MAY_MOVE) - moved),))
+    print("ok: %d macros that are always let in, in %d places"
+          % (len(always), len(cases)))
 
 ######################################################################
 # 4. What a command runs itself
@@ -662,6 +778,7 @@ def main():
     test_every_command_in_every_state()
     test_exceptions()
     test_buttons_of_each_question()
+    test_what_is_always_let_in()
     test_steps_are_not_checked()
     test_timers_and_the_knob()
     test_runout_of_a_plain_sensor()

@@ -176,6 +176,17 @@ class IndxChamberVent:
         finally:
             changer._reset_gcode_position()
 
+    # Whether somebody may have a hand at a tool: None, or what waits.
+    # (The lever is moved with a tool, by whatever command.  In a print
+    # nobody has a hand there, whatever prompt was left from before it -
+    # but for the filament change of the print itself, #326, #375.  A pause
+    # with no print is none.)
+    def _get_hands_on(self):
+        changer = self.changer
+        if changer.print_or_pause(bare_pause=False):
+            return changer.get_change_waits()
+        return changer.get_hands_on()
+
     # What a print wants (Chamber::manage_ventilation_state)
     def _wanted_state(self, types):
         filaments = self.printer.lookup_object('filaments', None)
@@ -204,11 +215,22 @@ class IndxChamberVent:
             # (asked for once, as Prusa's firmware does)
             self.state = state
             return
+        waits = self._get_hands_on()
+        if waits is not None:
+            raise gcmd.error("CHAMBER_VENT: %s." % (waits,))
         self.move_vent(state)
-    def _end_print(self):
-        if (self.control == 'automatic' and self.close_after_print
-            and self.state == 'open'):
-            self.move_vent('closed')
+    def _end_print(self, gcmd):
+        if (self.control != 'automatic' or not self.close_after_print
+            or self.state != 'open'):
+            return
+        # (no error: this is one of the last steps of a print, and the
+        # others are to run)
+        waits = self._get_hands_on()
+        if waits is not None:
+            gcmd.respond_info("The vent of the chamber stays open: %s. M870 C"
+                              " closes it." % (waits,))
+            return
+        self.move_vent('closed')
 
     # Commands
     cmd_M870_help = "Open (O) or close (C) the vent of the chamber"
@@ -216,37 +238,34 @@ class IndxChamberVent:
         params = gcmd.get_command_parameters()
         if 'O' in params and 'C' in params:
             raise gcmd.error("M870: O or C, not both")
-        # Not while somebody may have a hand at a tool (#326).  (In a
-        # print nobody has, whatever prompt was left from before it.)
-        waits = self.changer.get_hands_on()
-        if waits is not None and not self.changer.print_or_pause():
+        if 'O' not in params and 'C' not in params:
+            return
+        waits = self._get_hands_on()
+        if waits is not None:
             raise gcmd.error("M870: %s." % (waits,))
-        if 'O' in params:
-            self.move_vent('open')
-        elif 'C' in params:
-            self.move_vent('closed')
+        self.move_vent('open' if 'O' in params else 'closed')
     cmd_CHAMBER_VENT_help = "The vent of the chamber: for a print, or status"
     def cmd_CHAMBER_VENT(self, gcmd):
-        control = gcmd.get('CONTROL', None)
-        if control is not None:
-            if control.lower() not in CONTROLS:
-                raise gcmd.error("CONTROL is one of %s"
-                                 % (", ".join(CONTROLS),))
-            self.control = control.lower()
+        control = gcmd.get('CONTROL', self.control).lower()
+        if control not in CONTROLS:
+            raise gcmd.error("CONTROL is one of %s" % (", ".join(CONTROLS),))
         state = gcmd.get('STATE', None)
-        if state is not None:
-            if state.lower() not in STATES:
-                raise gcmd.error("STATE is one of %s" % (", ".join(STATES),))
-            self.state = state.lower()
+        if state is not None and state.lower() not in STATES:
+            raise gcmd.error("STATE is one of %s" % (", ".join(STATES),))
         types = gcmd.get('PRINT', None)
+        print_end = gcmd.get_int('PRINT_END', 0)
+        # (all of it is right: only now is anything changed)
+        self.control = control
+        if state is not None:
+            self.state = state.lower()
         if types is not None:
             # (each once)
             types = list(dict.fromkeys(
                 [t.strip().upper() for t in types.split(',') if t.strip()]))
             self._start_print(gcmd, types)
             return
-        if gcmd.get_int('PRINT_END', 0):
-            self._end_print()
+        if print_end:
+            self._end_print(gcmd)
             return
         gcmd.respond_info(
             "vent of the chamber: %s, control: %s"

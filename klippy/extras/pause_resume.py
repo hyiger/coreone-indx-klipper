@@ -16,9 +16,14 @@ class PauseResume:
         self.sd_paused = False
         # (the file of the print that sd_paused is about)
         self.sd_file = None
+        # (the print of a host that the pause is about, as the INDX tool
+        # changer counts them, from 1; None: of none that is known)
+        self.host_print = None
         self.pause_command_sent = False
         self.printer.register_event_handler("klippy:connect",
                                             self.handle_connect)
+        self.printer.register_event_handler("indx_toolchanger:host_print",
+                                            self.handle_host_print)
         self.printer.register_event_handler("klippy:ready",
                                             self.handle_ready)
         self.gcode.register_command("PAUSE", self.cmd_PAUSE,
@@ -45,6 +50,17 @@ class PauseResume:
         self.prev_resume = self.gcode.register_command("RESUME", None)
         if self.prev_resume is not None:
             self.gcode.register_command("RESUME", self.cmd_RESUME_checked)
+    # The print of a host that runs or is paused now, or None
+    def _find_host_print(self):
+        changer = self.printer.lookup_object('indx_toolchanger', None)
+        return changer.get_host_print() if changer is not None else None
+    # A print of a host that is only seen now is the one that was paused in
+    # its first lines.  But one whose host says that it begins (marked) is
+    # another print than that of the pause, or came after a PAUSE at idle
+    def handle_host_print(self, what, marked):
+        if (what == "start" and self.is_pause_held() and not self.sd_paused
+            and self.host_print is None):
+            self.host_print = 0 if marked else self._find_host_print()
     def _handle_cancel_request(self, web_request):
         self.gcode.run_script("CANCEL_PRINT")
     def _handle_pause_request(self, web_request):
@@ -66,6 +82,11 @@ class PauseResume:
     # was unloaded since, whatever file (or the same one) is selected now
     def is_sd_print_gone(self):
         return self.sd_paused and self.v_sd.current_file is not self.sd_file
+    # The same for the print that a host streams: its host said that it is
+    # over, or has begun the next one (#374)
+    def is_host_print_gone(self):
+        return (self.host_print is not None
+                and self._find_host_print() != self.host_print)
     # Whether klipper holds a pause (or will, as above), of whatever: the
     # place that RESUME goes back to is kept until it ends
     def is_pause_held(self):
@@ -75,6 +96,7 @@ class PauseResume:
         # the difference between pause_command_sent and is_paused, the
         # module isn't officially paused until the PAUSE gcode executes.
         if not self.pause_command_sent:
+            self.host_print = None
             if self.is_sd_active():
                 # Printing from virtual sd, run pause command
                 self.sd_paused = True
@@ -88,6 +110,7 @@ class PauseResume:
                 self.sd_file = self.v_sd.current_file
             else:
                 self.sd_paused = False
+                self.host_print = self._find_host_print()
                 self.gcode.respond_info("action:paused")
             self.pause_command_sent = True
     cmd_PAUSE_help = ("Pauses the current print")
@@ -108,6 +131,7 @@ class PauseResume:
             self.sd_paused = False
         else:
             self.gcode.respond_info("action:resumed")
+        self.host_print = None
         self.pause_command_sent = False
     def _check_resume(self, gcmd):
         # (no error: it stops nothing, and a host's script may send one
@@ -117,8 +141,9 @@ class PauseResume:
             return False
         # Without its print there is nothing to go back to, and somebody
         # may have a hand at the tools: nothing is moved, and the file
-        # that is selected now is not started (#296)
-        if self.is_sd_print_gone():
+        # that is selected now is not started (#296), nor is a print of a
+        # host heated for or moved back that is over (#374)
+        if self.is_sd_print_gone() or self.is_host_print_gone():
             raise gcmd.error("The print of this pause is gone. CANCEL_PRINT"
                              " or CLEAR_PAUSE ends the pause.")
         return True
@@ -151,6 +176,7 @@ class PauseResume:
         # (also the pause of a print from the virtual sdcard: else the
         # CANCEL_PRINT of a later print of a host would not tell it)
         self.is_paused = self.pause_command_sent = self.sd_paused = False
+        self.host_print = None
     cmd_CANCEL_PRINT_help = ("Cancel the current print")
     def cmd_CANCEL_PRINT(self, gcmd):
         if self.is_sd_active() or self.sd_paused:
