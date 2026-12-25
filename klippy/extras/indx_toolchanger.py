@@ -2013,6 +2013,12 @@ class IndxToolchanger:
                 # the head is left
                 self._move(x=pos[0] - self.home_clearance, speed=speed)
             self.toolhead.wait_moves()
+            # (which returns at a shutdown as well: nobody knows then how
+            # far the head has come)
+            if self.printer.is_shutdown():
+                raise self.printer.command_error(
+                    "The printer was shut down on the way out of dock %d"
+                    % (dock_id,))
             self._note_in_dock(None)
             if not stalled:
                 raise gcmd.error(

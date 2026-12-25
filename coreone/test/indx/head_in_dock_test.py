@@ -175,6 +175,18 @@ def test_accept_fails(state_file):
         bench.held(2, "%s fails" % (step,))
         bench.ok("INDX_DOCK_ASIDE")
 
+    # The printer is shut down on the way out: the wait for the moves ends
+    # without an error, and the head may have come nowhere
+    bench = in_dock(state_file)
+    def shutdown():
+        bench.printer.is_shutdown = lambda: True
+    bench.toolhead.wait_moves = shutdown
+    error = bench.home("INDX_DOCK_ACCEPT")
+    check("was shut down" in str(error) and bench.saved() == 2
+          and 2 not in bench.changer.docks, "a shutdown on the way out: %s,"
+          " saved %s" % (error, bench.saved()))
+    Bench(state_file).held(2, "after a shutdown on the way out")
+
 def test_state_file(state_file):
     # What cannot be noted does not begin
     bench = Bench(state_file)
