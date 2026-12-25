@@ -37,8 +37,8 @@ the rest of the electronics alone:
   Nothing is written to the head, the extension board or the tool offset sensor.
 - **One USB cable** goes from the host to the xBuddy.
 - **Going back to Prusa's firmware** is flashing Prusa's `.bbf` from a USB stick, as with any
-  firmware update. The one permanent change is the broken appendix of the xBuddy (see
-  [Installation](#installation)).
+  firmware update. (It has not been done from this Klipper yet.) The one permanent change is the
+  broken appendix of the xBuddy (see [Installation](#installation)).
 
 ## Where this comes from
 
@@ -89,8 +89,13 @@ PLA.
 - A home from in front of the waste bin and from inside it, with a nozzle in the head; the
   nozzle cleaner found with the load cell; the vent of the chamber opened and closed by hand
   (`M870`).
+- The fans of the chamber and its vent in a print: `[chamber_cooling]` ran the fans towards the
+  temperature that the file asked for, and the vent opened at the start and closed at the end by
+  itself (2026-12-17).
 - Load, unload, the filament change of a print (`M600`) and the guided cold pull of
   `coreone/macros`.
+- A pause and going on, a print that starts later (2026-12-23), and a cancelled print, after which
+  the bed goes down and the tool goes back to its dock (2026-12-17).
 - A runout during a print: the filament change (2026-12-15), and a second tool that goes on
   with a joined spool (2026-12-23). Tool mapping, which takes the tools of a file from other
   docks (2026-12-23).
@@ -106,11 +111,12 @@ PLA.
   starts its home with a step away from it. Not covered is a nozzle that was pushed by hand
   between the lane of the nozzle cleaner and the wall of the bin, and a home from inside a dock
   has not been tried on the printer: move the head by hand first then.
-- **The chamber in a print**: `[chamber_protection]` (fans at full power in a chamber that is
-  too hot), `[chamber_cooling]` (the temperature that a file asks for) and
-  `[chamber_filtration]` (the fan of the filter) follow Prusa's firmware and have run in the
-  simulator; on the printer the fans were started once, without a print. The same goes for a
-  print that moves the vent by itself.
+- **A chamber that is too hot, and the filter**: `[chamber_protection]` (fans at full power, then
+  the print stopped) and `[chamber_filtration]` (the fan of the filter) follow Prusa's firmware and
+  have run in the simulator only.
+- **What Prusa's firmware does and this setup does not**: going on with a print after a power cut,
+  noticing a crash of the head or filament that is stuck, and Prusa Connect. (The original has a
+  detection of crashes and clogs; the configuration here does not use it.)
 - **Phase stepping**, inherited from the original, is not enabled on this printer and has
   never been tried with INDX. The same goes for the other features of the original that the
   list above does not name.
@@ -118,7 +124,8 @@ PLA.
 - **A release.** The repository has an installer for the Raspberry Pi, a `printer.cfg` to
   copy, and GitHub builds a firmware file and an SD card image of them. None of these has been
   used on a printer yet, and nothing is published: until then the installer takes `main`, and
-  the firmware is built on the Raspberry Pi. See [Installation](#installation).
+  the firmware is
+  [built on the Raspberry Pi](coreone/docs/INSTALL_SSH.md#while-there-is-no-release).
 
 One print was lost to a USB link that dropped (a 3 m cable); the same print then ran through
 on another cable. Use a short, good USB cable between the host and the xBuddy.
@@ -170,7 +177,8 @@ documents for building and flashing.
 
 - **Printer:** a Prusa Core One with INDX, as Prusa's firmware left it: the head, the
   extension board and the tool offset sensor run the firmware that Prusa's firmware installed
-  (a 9.1.0 build on the printer this was developed on).
+  (a 9.1.0 build on the printer this was developed on; Prusa's 9.2.0 of December 2026 has not
+  been tried).
 - **Host:** a Raspberry Pi 5 with Klipper, Moonraker and Mainsail (MainsailOS) is what is
   used. The original's README has measurements on what smaller hosts can do.
 - **A short USB cable** from the host to the xBuddy, and a USB stick to flash from.
@@ -188,7 +196,7 @@ guide in plain steps, from Prusa's firmware to the first print, with no commands
 (updates, the display, an SSD, an existing MainsailOS). In outline:
 
 1. **Break the appendix** of the xBuddy, once
-   ([Prusa's guide](https://help.prusa3d.com/article/zoiw36imrs-flashing-custom-firmware)).
+   ([Prusa's guide for the Core One](https://help.prusa3d.com/article/flashing-custom-firmware-core-one-l-core-one-mk4-s-mk3-9-s-mk3-5-s_814967)).
    It is permanent; Prusa's firmware still runs afterwards. And have Prusa's firmware put the tool
    away: the calibration begins with an empty head and every nozzle in its dock.
 2. **Make the SD card** for the Raspberry Pi. (As long as there is no release: the image of
@@ -201,12 +209,13 @@ guide in plain steps, from Prusa's firmware to the first print, with no commands
    [MainsailOS](https://docs.mainsail.xyz/mainsailos) with the Klipper of this repository in it.
    An existing MainsailOS is turned into the same by `coreone/install.sh`, see
    [coreone/config](coreone/config/README.md).
-3. **Flash the xBuddy**: the `.bbf` of the *same* release on a USB stick, and then in the printer's
-   own menu. It is packed for a Core One with INDX, whose bootloader refuses a file made for a
-   Core One, and is for an xBuddy with a BOM id of 37 or above ([INDX.md](coreone/docs/INDX.md)
+3. **Flash the xBuddy**: the `.bbf` of the *same* release on a USB stick, the reset button, the knob
+   once when the printer's logo appears, and **FLASH**. (The printer offers a file by itself only
+   when its version is newer than what it runs; this one is 1.0.0.) It is packed for a Core One with
+   INDX, whose bootloader refuses a file made for a Core One, and is for an xBuddy with a BOM id of 37 or above ([INDX.md](coreone/docs/INDX.md)
    has what is different on an early revision of the board). `coreone/build-release.sh` builds it
-   on the Raspberry Pi as well (it needs `python3-ecdsa` there, and the version of
-   `arm-none-eabi-gcc` that `coreone/build.sh` names). **Do not flash the extension
+   on the Raspberry Pi as well ([INSTALL_SSH.md](coreone/docs/INSTALL_SSH.md#while-there-is-no-release)
+   has the commands). **Do not flash the extension
    board**: the setup described here needs Prusa's firmware on it.
 4. **Connect both** with the USB cable, and open `http://<name>.local` in a browser: Mainsail.
 5. **Set it up**: a printer that is not calibrated asks "Set up this printer" some seconds after
@@ -223,7 +232,8 @@ guide in plain steps, from Prusa's firmware to the first print, with no commands
    printer, with a hand on the reset button ([coreone/config](coreone/config/README.md) has the
    steps by hand).
 
-To return to Prusa's firmware, flash Prusa's `.bbf` from the stick.
+To return to Prusa's firmware, flash Prusa's `.bbf` from the stick in the same way
+([not tried yet](coreone/docs/INSTALL.md#going-back-to-prusas-firmware)).
 
 The image has [Dockside](https://github.com/hyiger/dockside) too, a page made for a touchscreen
 with the questions of the setup, the tools and the prints on it: `http://<name>.local/dockside/`
@@ -240,7 +250,8 @@ it by itself after the start, and it may act on the printer there. `sudo
 
 Prusa's profile for the printer is written for Prusa's firmware. `coreone/slicer` has the
 start, tool change and end g-code in a form that Klipper takes, a script that makes a Klipper
-configuration out of Prusa's, and one that makes multi-colour test models. See
+configuration out of Prusa's, and one that makes multi-colour test models. The profile can be made
+[by hand in PrusaSlicer](coreone/slicer/README.md#by-hand-in-prusaslicer) as well. See
 [coreone/slicer/README.md](coreone/slicer/README.md).
 
 ## Testing

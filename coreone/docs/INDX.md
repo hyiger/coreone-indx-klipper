@@ -4,12 +4,13 @@ Support for the Prusa / Bondtech **INDX** tool head on a Core One: Klipper talks
 way Prusa's firmware does, and the head keeps running its **stock Prusa firmware**.
 
 > ⚠ **One printer runs this, since 2026-12-10**: a Core One with INDX and eight tools, its
-> extension board on Prusa's stock firmware. As of 2026-12-13 it homes, calibrates its docks and
-> its tool offsets, changes tools and prints from PrusaSlicer with four tools (the longest print:
-> 886 tool changes, none failed) — in PLA, at 50 mm/s and 500 mm/s². On 2026-12-18 it ran the
-> guided self-test, the heater test and all nine steps of the guided calibration from its own
-> screen. The last column of the table says what has run there. Everything else has only run against a simulated head and machine
-> (below) and is checked against Prusa's own sources. What one printer shows is not what another
+> extension board on Prusa's stock firmware. It homes, calibrates its docks and its tool offsets,
+> changes tools and prints from PrusaSlicer — in PLA only. The longest print had four tools and 886
+> tool changes, none failed, at 50 mm/s and 500 mm/s² (2026-12-13); prints with all eight tools ran
+> at 350 mm/s and 7000 mm/s² since then. On 2026-12-18 it ran the guided self-test, the heater test
+> and all nine steps of the guided calibration from its own screen. The last column of the table says
+> what has run there. Everything else has only run against a simulated head and machine (below) and
+> is checked against Prusa's own sources. What one printer shows is not what another
 > one does: read [Not yet verified on hardware](#not-yet-verified-on-hardware) before powering a
 > head with this.
 
@@ -41,16 +42,16 @@ All of it runs in simulation. "On the printer" is the first printer, as of 2026-
 | Screen | The tool in the head, the tools and their filaments, tool changes, dock calibration and errors on the printer's screen and in its menu — see [Screen](#screen) | the status screen and the knob, and the questions of macros: the whole guided calibration was answered there; of the menu little |
 | Accelerometer | `[indx_accelerometer]`: the accelerometer of the head, for `[resonance_tester]` and the `ACCELEROMETER_*` commands — see [Accelerometer](#accelerometer) | yes: the input shaper of the first printer was measured with it |
 | The nozzle of each tool | `[indx_nozzles]`: the diameter and the kind of the nozzle of every tool (`SET_NOZZLE`), held against what a file was sliced for (`M862.1`), and which tools have offsets of another nozzle — see [The nozzle of each tool](#the-nozzle-of-each-tool) | partly: `SET_NOZZLE`, `M862.1` and `STALE=1` (2026-12-14); not yet a 0.25 mm nozzle measured, or a print with another nozzle |
-| Pressure advance calibration | `[indx_pressure_advance]`: the pressure advance of a tool, measured with the load cell while it extrudes into the waste bin (`M574`, `M573`, `INDX_PA_CALIBRATE`) — see [Pressure advance calibration](#pressure-advance-calibration) | the measurement; not yet in a print |
+| Pressure advance calibration | `[indx_pressure_advance]`: the pressure advance of a tool, measured with the load cell while it extrudes into the waste bin (`M574`, `M573`, `INDX_PA_CALIBRATE`) — see [Pressure advance calibration](#pressure-advance-calibration) | yes, at the start of prints since 2026-12-17 |
 | Self-test | `[indx_selftest]`: `INDX_SELFTEST` checks the boards, the temperatures, the load cell, the filament sensors and the fans without moving or heating anything, and `SELFTEST_PRINTER` asks and shows it — see [Self-test](#self-test) | yes, all five checks passed (2026-12-18) |
 | Heater self-test | `[indx_heater_selftest]`: `INDX_HEATER_SELFTEST` heats the nozzle and the bed and says whether they behave — see [Heater self-test](#heater-self-test) | yes, the bed and a nozzle passed (2026-12-18) |
 | The parts that not every printer has | `[indx_setup]`: `INDX_SETUP_DETECT` looks for the tool offset sensor and the fan of the filter, `INDX_SETUP_PART` switches them on in `printer.cfg` — see [The parts that not every printer has](#the-parts-that-not-every-printer-has) | the search: the sensor was found; switching a part on, no |
 | Guided setup and calibration | `SETUP_PRINTER` and `CALIBRATE_PRINTER` (`coreone/macros/setup.cfg`, `calibration.cfg`): the self-test, the parts and the nine calibrations of a new printer, with questions on the printer's screen, in Dockside and in Mainsail | the nine calibrations from the printer's screen (2026-12-18); the setup in one go on a new printer, no |
 | Telemetry | Bus statistics and tool change times in the status, and a collector with a Grafana dashboard that runs next to Klipper — see [Telemetry](#telemetry) | no |
 | Chamber protection | `[chamber_protection]`: the fans of the chamber at full power from 60 °C, the print stopped and the heaters off from 65 °C, as Prusa's firmware does it — see [Head power](#head-power) | no |
-| Chamber temperature | `[chamber_cooling]`: `M141` and `M191`, and the fans of the chamber run towards the target as Prusa's firmware runs them — see [Head power](#head-power) | partly: `M141` by hand ran the fans of the chamber (2026-12-15); not yet in a print |
+| Chamber temperature | `[chamber_cooling]`: `M141` and `M191`, and the fans of the chamber run towards the target as Prusa's firmware runs them — see [Head power](#head-power) | yes: `M141` by hand (2026-12-15) and in a print (2026-12-17) |
 | Chamber filtration | `[chamber_filtration]`: the fan of the filter for filaments that need it, in a print and for a while after it, `M147`, `M148`, and the hours of the filter — see [Head power](#head-power) | no |
-| Chamber vent | `[indx_chamber_vent]`: the lever of the vent, moved with tool 3 (`M870`), open or closed by the filaments of a print as in Prusa's firmware — see [Head power](#head-power) | no |
+| Chamber vent | `[indx_chamber_vent]`: the lever of the vent, moved with tool 3 (`M870`), open or closed by the filaments of a print as in Prusa's firmware — see [Head power](#head-power) | yes: by hand (2026-12-15) and by a print (2026-12-17) |
 | Fans and lights of the printer | `[stock_extension]`: the cooling fans of the chamber, the filtration fan, the white lights and the RGBW strip as pins of other sections, on an extension board with its stock firmware — see [Head power](#head-power) | yes |
 | Head LEDs | `SET_INDX_HEAD_LED` | yes |
 | Faults | Thermal faults shut Klipper down and lock the heater out until acknowledged | none has come up |
@@ -59,10 +60,11 @@ All of it runs in simulation. "On the printer" is the first printer, as of 2026-
 
 - **Parts of Prusa's tool changer.** Docking, picking, dock calibration, tool offset calibration,
   the check that a dock is free before an unknown nozzle is parked in it, tool mapping, spool
-  join and the nozzle cleaner are ported (below). Not ported: the speed limits of stealth mode,
-  the calibration of the cleaner's position, the fill level of the waste bin, and the dialogs —
-  an error here ends the command (and with it a print) with a message. The [screen](#screen)
-  shows that message; it does not ask.
+  join and the nozzle cleaner with the calibration of its position are ported (below), and
+  `coreone/macros` counts what goes into the waste bin (`wastebin.cfg`). Not ported: the speed
+  limits of stealth mode, and the dialogs of a failed tool change — an error here ends the command
+  (and with it a print) with a message. The [screen](#screen) shows that message. (The questions of
+  the macros it does ask.)
 - **The filament procedures of Prusa's firmware** (load, unload, the change of a filament that
   ran out): they are g-code of the printer configuration. (The automatic retraction is
   [ported](#automatic-retraction).)
@@ -71,8 +73,9 @@ All of it runs in simulation. "On the printer" is the first printer, as of 2026-
 - **Parts of the hotend temperature model.** The compensation, the runaway check and the heater
   self-test are ported (below). Not ported: the look at the filament named in the G-code file
   when nothing is known about the filament in a tool.
-- The rest of Prusa's self-test (fans, axes, load cell, the wizard around them) and anything the
-  self-test stores: the printer does not refuse to print because a test has not been run.
+- The self-test of the axes, and anything the self-test stores: the printer does not refuse to
+  print because a test has not been run. (Fans, load cell, boards and sensors are in the port's own
+  [self-test](#self-test).)
 - The machine differences (motion limits that include the dock area and the waste bin, homing
   directions) are a matter of the printer configuration.
 - Updating the firmware of the head or of the tool offset sensor. Use Prusa's firmware for that.
@@ -2817,8 +2820,9 @@ nozzle before its mesh and for the retraction at the end of a print.
 
 ## Printing from PrusaSlicer
 
-> On the first printer (2026-12-11 to 13): boxes and a checkerboard block with two tools, and a
-> Benchy with four (886 tool changes, 5 h 41 min, no fault) — PLA, 50 mm/s, 500 mm/s². See
+> On the first printer: boxes and a checkerboard block with two tools, and a Benchy with four (886
+> tool changes, 5 h 41 min, no fault) at 50 mm/s and 500 mm/s² (2026-12-11 to 13); since then prints
+> with up to eight tools at the 350 mm/s and 7000 mm/s² of the profile. All of it PLA. See
 > `coreone/slicer/README.md`. `run_print_test.py` prints a file that PrusaSlicer made with the
 > profile of `coreone/slicer` on the simulated machine.
 
@@ -3425,8 +3429,8 @@ leaves the tool not measured in what it left out.
 > falls in a line with the pressure advance, and the result is there in under a minute a tool.
 > Tool 0 three times over: 0.025, 0.025, 0.026. Four tools from recordings of the same
 > pattern: 0.028, 0.030, 0.032 and - a filament that takes twice the force - 0.046, where the
-> slicer profile has 0.027 for all of them. **Not run yet: a print that asks for it (`M574`)
-> and uses it (`M573 R`).**
+> slicer profile has 0.027 for all of them. Prints ask for it (`M574`) and use it (`M573 R`) since
+> 2026-12-17: 0.0239 and 0.0285 for the two tools of the first one.
 
 The pressure in a nozzle follows the extruder with a delay, and pressure advance makes the
 extruder lead by a time: the right value is the one with which the force on the nozzle changes
@@ -4107,11 +4111,11 @@ Of the filament sensors:
 - **A runout that only pauses** (`PAUSE`, no `runout_gcode`): where the head is then, and what
   the `PAUSE` of the printer configuration does there.
 
-Of printing from PrusaSlicer, the first printer has printed PLA with up to four tools at
-50 mm/s and 500 mm/s² (see [Printing from PrusaSlicer](#printing-from-prusaslicer)). The
+Of printing from PrusaSlicer, the first printer has printed PLA with up to eight tools, at the
+speeds of the profile as well (see [Printing from PrusaSlicer](#printing-from-prusaslicer)). The
 simulated print shows that klippy takes the file and that the nozzles end up where the file
-sends them, not that plastic sticks. Open on any other printer, and on this one at the speeds
-of the profile and with other materials:
+sends them, not that plastic sticks. Open on any other printer, and on this one with other
+materials:
 
 - **The start**: Z homed and the bed probed with a nozzle that has old filament on it; how
   long the bed and the nozzle take; the prime in the bin.
@@ -4173,7 +4177,7 @@ configuration of the first printer):
 - That the head fades between compensations as its sources say (6 seconds), so that a
   compensation that changes ten times a second does no harm.
 
-Of the tool offset calibration: the first printer measures four tools with the sensor behind
+Of the tool offset calibration: the first printer measures all eight tools with the sensor behind
 the stock firmware of the extension board (`[stock_tool_offset_sensor]`, see
 [the sensor](#the-sensor)). The first three points below are about the other way to the sensor,
 an extension board on this fork's firmware (`[tool_offset_sensor]`), which has not seen a

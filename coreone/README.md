@@ -115,4 +115,3 @@ bootloader is irreplaceable. Then flash + connect the front USB-C. Plan + pin ma
 **`codegraph.md`** (structural code-search indexes for both trees) ·
 **`klipper_limitations.md`** (what Klipper can't replicate vs Prusa + TODOs) ·
 `ref/MK4-xBuddyExtension-06.pdf` (extension schematic).
-</content>

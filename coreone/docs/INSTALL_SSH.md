@@ -58,7 +58,8 @@ As the guide's [Updating](INSTALL.md#updating) says:
 
     ~/klipper/coreone/install.sh --version <version>
 
-and then the firmware file of that release with the USB stick. The script updates Klipper and
+and then the firmware file of that release with the USB stick
+([step 3 of the guide](INSTALL.md#3-put-the-firmware-on-the-printer)). The script updates Klipper and
 Dockside, restarts the display if there is one, and ends with the check above. It stops, and
 does not touch the Klipper that runs, while a print runs or is paused, also one that a host such
 as OctoPrint streams. `--unchecked` does not change that: it is for when nothing says whether a
@@ -104,6 +105,33 @@ connected, on the display. It asks for the password of the account where it has 
 something outside your home directory. Then go on with step 3 of the guide (the firmware file of
 the **same release**). [coreone/config/README.md](../config/README.md#setting-it-up) describes
 what it does and its options.
+
+### While there is no release
+
+There is no firmware file to download then, and the script installs the newest version of `main`.
+The Raspberry Pi can make the file that fits it. This is for people who know Klipper: `main`
+changes every day, and the firmware file that it makes has not run on a printer yet (the first one
+runs a build of 2026-12-12).
+
+1. Make a card with plain [MainsailOS](https://docs.mainsail.xyz/mainsailos) for a Raspberry Pi (64
+   bit, version 3), start the Raspberry Pi with it, and run the two commands above on it.
+2. Make the firmware file, on the Raspberry Pi:
+
+       sudo apt install python3-ecdsa gcc-arm-none-eabi binutils-arm-none-eabi libnewlib-arm-none-eabi
+       ~/klipper/coreone/build-release.sh
+
+   Its last line says where the file is: `~/klipper/coreone/out/release/`, with a name that ends in
+   `.bbf`. It takes a minute or two. The script stops if the compiler is not the version that it
+   wants; the one of Debian 13, which MainsailOS 3 has, is the right one.
+3. Copy it to your computer, in a command window **of the computer** (not the one on the
+   Raspberry Pi):
+
+       scp "anna@printer.local:klipper/coreone/out/release/*.bbf" .
+
+4. Go on with steps 1 and 3 of the guide, with this file.
+
+After an update with `install.sh --version main`, make the file again and flash it: the two belong
+together. (Tried so far: step 2, in a container with Debian 13 on 2026-12-25.)
 
 ## An SSD instead of a card
 
