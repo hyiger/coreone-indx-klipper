@@ -136,9 +136,22 @@ class MatchTest(unittest.TestCase):
         rows = [dict(self.items[1], name=name)]
         self.assertEqual(self.match(rows, name=name[:31])["match"], "filament")
         self.assertIsNone(self.match(rows, name=name[:30])["match"])
+        # (a tag with all of the name is not cut: another end is another one)
+        self.assertIsNone(self.match(
+            rows, name="Examplevendor PLA Ocean Blue Glitter Glossy")["match"])
+        self.assertEqual(self.match(rows, name=name)["match"], "filament")
         # Two that are called the same up to there: neither
         rows.append(dict(rows[0], id="v9", name=name[:31] + " and another end"))
         self.assertIsNone(self.match(rows, name=name[:31])["match"])
+        # ... but the one that has just that name, or the whole of it
+        self.assertEqual(self.match(rows, name=name)["spool"]["filament_id"], "v1")
+        rows.append(dict(rows[0], id="v10", name=name[:31]))
+        self.assertEqual(self.match(rows, name=name[:31])["spool"]["filament_id"], "v10")
+        # A longer tag, cut where the specification ends, and a vendor
+        long = "Examplevendor PLA " + "Ocean Blue " * 6
+        rows = [dict(self.items[1], name=long, vendor="The Example Filament Works of the World")]
+        self.assertEqual(self.match(rows, name=long[:63], vendor=rows[0]["vendor"][:31])
+                         ["match"], "filament")
 
     def test_the_tag_alone(self):
         want = {"match": None, "spool": {k: TAG[k] for k in (

@@ -104,7 +104,9 @@ CONNECTION_MAX = 2048
 LABEL_MAX = 200     # what Filament DB takes as the label of a print, see cut()
 KEEP = 3600         # s: the same inventory is kept again after this long
 SCAN_READ = 6       # s that a scan waits for a new read of Filament DB
-TAG_TEXT = 31       # characters of a name that a tag has room for
+# Characters of a name on a tag that may have been cut off there: Filament DB
+# writes 31, and the specification of OpenPrintTag allows 63
+TAG_CUTS = (31, 63)
 RECORD_KEY = "record"
 RECORD_MIN_MM = 0.5     # less than this through a tool: it was not used
 RECORD_WAIT = 7 * 86400  # s that a record waits for Filament DB at most
@@ -200,10 +202,16 @@ def match_tag(items, tag):
                 return {"match": "spool", "spool": make_stock(
                     [dict(item, spools=[sp])])[0]}
     def words(text):
-        return " ".join((text or "").split()).lower()[:TAG_TEXT].rstrip()
-    same = [x for x in items if tag["name"] and tag["vendor"]
-            and words(x.get("name")) == words(tag["name"])
-            and words(x.get("vendor")) == words(tag["vendor"])]
+        return " ".join((text or "").split()).lower()
+    def called(text, tagged, cut):
+        return words(text) == tagged or (
+            cut and len(tagged) in TAG_CUTS and words(text).startswith(tagged))
+    name, vendor, same = words(tag["name"]), words(tag["vendor"]), []
+    # (as it is written there, or else as far as the tag has it)
+    for cut in (False, True):
+        same = same or [x for x in items if name and vendor
+                        and called(x.get("name"), name, cut)
+                        and called(x.get("vendor"), vendor, cut)]
     if len(same) == 1:
         spool = make_stock([dict(same[0], spools=[{}])])[0]
         return {"match": "filament", "spool": spool}
