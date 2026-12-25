@@ -318,6 +318,9 @@ class Tests(run_bed_test.Tests):
         check("The filament of tool 0 ran out" in out
               and "Joining spools: tool 1 goes on for tool 0" in out,
               "a join: %s" % (out,))
+        # (it counts once the head is back over the print)
+        wait_for(lambda: api.query("indx_tool_mapping")['join_count'] == 1,
+                 60., "the join to end", api)
         # The runout and the mapping are those of the print that runs
         job = self.changer()['job']
         mapping = api.query("indx_tool_mapping")
