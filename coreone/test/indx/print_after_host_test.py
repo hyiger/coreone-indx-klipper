@@ -450,8 +450,9 @@ def test_mapping():
     told = "are for that print now"
     m = machine()
     out = m.run("PRINT_AFTER FILE=%s MINUTES=10" % (FILE,))
-    check(sent(out) == ["KEEP=1"] and told in "\n".join(out),
-          "set: %s" % (out,))
+    check(sent(out) == ["KEEP=1"] and told in "\n".join(out)
+          and "INDX_TOOL_MAPPING KEEP=1 ID=%d" % (m.printer.status[PA].id,)
+          in out, "set: %s" % (out,))
     out = m.fire()
     check(sent(out) == ["RESTORE=1"] and STARTED in out
           and out.index("INDX_TOOL_MAPPING RESTORE=1") < out.index(STARTED),

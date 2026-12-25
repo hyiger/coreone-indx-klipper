@@ -150,7 +150,7 @@ class IndxToolMapping:
         self.declined = None
         # The mapping and the joins that a print which starts later was
         # set with (PRINT_AFTER): mapping on, its table, the joins
-        self.kept = None
+        self.kept = self.kept_id = None
         # The number of the print that uses them (PrintJob of the tool
         # changer), None while they are for the next one
         self.job = None
@@ -425,7 +425,9 @@ class IndxToolMapping:
     # chosen for it, and no other print is: KEEP=1 puts away what there
     # is, RESTORE=1 puts that back, once, whatever was mapped or joined in
     # between, and DROP=1 forgets it.  (M863 can not say all of it: a
-    # g-code tool without a tool, whose own tool nobody else has.)
+    # g-code tool without a tool, whose own tool nobody else has.)  ID=<n>
+    # with KEEP is the number of that print (variable "id" of
+    # PRINT_AFTER), for a screen that looks whose tools are kept.
     cmd_INDX_TOOL_MAPPING_help = (
         "Put the tool mapping and the spool joins away for a print that"
         " starts later (KEEP=1), put them back (RESTORE=1), or forget them"
@@ -433,18 +435,19 @@ class IndxToolMapping:
     def cmd_INDX_TOOL_MAPPING(self, gcmd):
         self._look()
         if gcmd.get_int('KEEP', 0, minval=0, maxval=1):
+            self.kept_id = gcmd.get_int('ID', None, minval=0)
             self.kept = (self.mapper.enabled,
                          list(self.mapper.gcode_to_tool),
                          list(self.joins.joins))
             self._reset()
         elif gcmd.get_int('DROP', 0, minval=0, maxval=1):
-            self.kept = None
+            self.kept = self.kept_id = None
         elif gcmd.get_int('RESTORE', 0, minval=0, maxval=1):
             if self.kept is None:
                 raise gcmd.error("No tool mapping was noted:"
                                  " INDX_TOOL_MAPPING KEEP=1 does that")
             enabled, table, joins = self.kept
-            self.kept = None
+            self.kept = self.kept_id = None
             self.mapper.enabled = enabled
             self.mapper.gcode_to_tool = table
             self.joins.joins = joins
@@ -452,12 +455,24 @@ class IndxToolMapping:
             raise gcmd.error("INDX_TOOL_MAPPING KEEP=1, RESTORE=1 or"
                              " DROP=1")
     def get_status(self, eventtime):
+        # What is kept, as that print will have it (a mapping that is
+        # switched off changes no tool)
+        kept_tools = kept_joins = None
+        if self.kept is not None:
+            enabled, table, joins = self.kept
+            kept_tools = [-1 if t is None else t for t in table]
+            if not enabled:
+                kept_tools = list(range(self.mapper.count))
+            kept_joins = [list(j) for j in joins]
         return {'enabled': self.mapper.is_enabled(),
                 'gcode_to_tool': [-1 if t is None else t
                                   for t in self.mapper.gcode_to_tool],
                 'joins': [list(j) for j in self.joins.joins],
                 'join_count': self.join_count,
                 'kept': self.kept is not None,
+                'kept_id': self.kept_id,
+                'kept_tools': kept_tools,
+                'kept_joins': kept_joins,
                 'job': self.job}
 
 def load_config(config):

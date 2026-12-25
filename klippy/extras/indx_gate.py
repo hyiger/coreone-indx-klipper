@@ -119,7 +119,8 @@ TABLE = (
     (CLEAR, (), "CLEAR_PAUSE"),
     # The tools of a print, its motors and its file.  (What a screen sends
     # to tidy up after one print may come when the next one runs)
-    (OWN, (), "M863 INDX_TOOL_MAPPING M84 M18 SDCARD_RESET_FILE"),
+    (OWN, (), "M863 INDX_TOOL_MAPPING M84 M18 SET_STEPPER_ENABLE"
+     " SDCARD_RESET_FILE"),
     # They end something: always, whatever else goes on
     (FREE, (), "_LOAD_FILAMENT_ABORT _CHANGE_FILAMENT_ABORT _CHANGE_ALL_ABORT"
      " _COLD_PULL_ABORT _COLD_PULL_FINISH _AUTOLOAD_DISMISS _CAL_STOP"
@@ -203,6 +204,7 @@ class IndxGate:
             "INDX_TOOL_MAPPING": self._mapping_dropped,
             "M84": self._not_the_axes,
             "M18": self._not_the_axes,
+            "SET_STEPPER_ENABLE": self._no_axis,
             "SDCARD_RESET_FILE": self._no_file}
         self.printer.register_event_handler("klippy:ready",
                                             self._handle_ready)
@@ -396,6 +398,10 @@ class IndxGate:
             return True
         params = gcmd.get_command_parameters()
         return 'E' in params and not any([a in params for a in "XYZ"])
+    def _no_axis(self, gcmd):
+        params = self.gcode._get_extended_params(gcmd)
+        return not params.get('STEPPER', '').startswith(
+            ("stepper_x", "stepper_y", "stepper_z"))
     # (a print of a host has no file to lose)
     def _no_file(self, gcmd):
         return self.changer.current_job(False)[1] != "file"

@@ -113,10 +113,14 @@ def test_kept():
     mapping.mapper = tm.ToolMapper(8)
     mapping.joins = tm.SpoolJoin(8)
     mapping.join_count = 0
-    mapping.kept = mapping.job = None
+    mapping.kept = mapping.kept_id = mapping.job = None
     mapping.changer = NoPrint()
     run = lambda **params: mapping.cmd_INDX_TOOL_MAPPING(FakeCommand(**params))
     state = lambda: mapping.get_status(0.)
+    kept = lambda: [state()['kept' + n] for n in ("", "_id", "_tools",
+                                                 "_joins")]
+    nothing = [False, None, None, None]
+    check(kept() == nothing, "nothing is kept: %s" % (kept(),))
     for params in ({}, {'RESTORE': 1}):
         try:
             run(**params)
@@ -133,8 +137,9 @@ def test_kept():
     table = [2, -1, -1, 3, 4, 5, 6, 7]
     check(state()['gcode_to_tool'] == table and not state()['kept'],
           "before: %s" % (state(),))
-    run(KEEP=1)
-    check(state()['kept'] and not state()['enabled']
+    run(KEEP=1, ID=12)
+    check(kept() == [True, 12, table, [[3, 4]]], "kept: %s" % (kept(),))
+    check(not state()['enabled']
           and state()['gcode_to_tool'] == list(range(8))
           and not state()['joins'], "put away: %s" % (state(),))
     # Somebody maps for another print meanwhile
@@ -143,7 +148,7 @@ def test_kept():
     run(RESTORE=1)
     now = state()
     check(now['enabled'] and now['gcode_to_tool'] == table
-          and now['joins'] == [[3, 4]] and not now['kept'],
+          and now['joins'] == [[3, 4]] and kept() == nothing,
           "put back: %s" % (now,))
     # ... and what is put back is not tied to what was noted
     check(mapper.set_mapping(1, 1), "a mapping after it")
@@ -157,11 +162,18 @@ def test_kept():
     mapper.reset()
     mapping.joins.reset()
     run(KEEP=1)
+    check(kept() == [True, None, list(range(8)), []], "kept: %s" % (kept(),))
     check(mapper.set_mapping(0, 7), "a mapping")
     mapper.set_enable(True)
     run(RESTORE=1)
     check(not state()['enabled']
           and state()['gcode_to_tool'] == list(range(8)), "nothing mapped")
+    # A mapping that is switched off changes no tool of that print either
+    check(mapper.set_mapping(0, 7), "a mapping")
+    run(KEEP=1, ID=13)
+    check(kept() == [True, 13, list(range(8)), []], "kept: %s" % (kept(),))
+    run(DROP=1)
+    check(kept() == nothing, "dropped: %s" % (kept(),))
 
 # A spool join (do_join) that fails on its way: the mapping and the
 # targets say which tool is in the head

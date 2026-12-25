@@ -3586,10 +3586,12 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   that end was noticed is the next print's, and a host that hands its print to the SD card goes on
   with the same one. `printer.indx_tool_mapping.job` is the number of the print that uses them. While
   a print runs or is paused, only the print itself changes its mapping, turns its motors off (`M84`,
-  `M18`; not `M84 E`) or unloads its file (`SDCARD_RESET_FILE`): a new rule of `indx_gate.py`. The
+  `M18`, `SET_STEPPER_ENABLE`; not the extruder's) or unloads its file (`SDCARD_RESET_FILE`): a new
+  rule of `indx_gate.py`. The
   idle timeout may still turn the motors off (`idle_timeout.py` tells when its g-code runs).
   `PRINT_AFTER` puts the mapping away with its print instead of leaving it for a print that starts
-  before (`INDX_TOOL_MAPPING KEEP=1`, and the new `DROP=1` when the print does not come), says when it
+  before (`INDX_TOOL_MAPPING KEEP=1`, and the new `DROP=1` when the print does not come; `kept_id`,
+  `kept_tools` and `kept_joins` tell a screen what is put away, #246), says when it
   takes the place of one that waits, and with `AFTER=<id>` refuses that (#251).
   `printer.indx_filament_sensors.runout_tool` is the runout of the print that runs, no longer the last
   one there ever was, and `runout_job` its number (#236). New unit test `print_bound_test.py`; not

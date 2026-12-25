@@ -445,11 +445,13 @@ STATES = (
 # With parameters that make them what the state is about
 LINES = {"M574": "M574 T215 F4 I", "M870": "M870 C",
          "CHAMBER_VENT": "CHAMBER_VENT PRINT_END=1", "M863": "M863 R",
-         "INDX_TOOL_MAPPING": "INDX_TOOL_MAPPING RESTORE=1"}
+         "INDX_TOOL_MAPPING": "INDX_TOOL_MAPPING RESTORE=1",
+         "SET_STEPPER_ENABLE": "SET_STEPPER_ENABLE STEPPER=stepper_x"}
 # The mapping of a print, its motors and its file are its own while it is
 # there: let in from anywhere else but in these states (Dockside #233).  A
 # print of a host has no file
-OWN = ["M863", "INDX_TOOL_MAPPING", "M84", "M18", "SDCARD_RESET_FILE"]
+OWN = ["M863", "INDX_TOOL_MAPPING", "M84", "M18", "SET_STEPPER_ENABLE",
+       "SDCARD_RESET_FILE"]
 A_FILE_IS_THERE = (
     "a file prints", "a file that M25 paused", "a file is paused",
     "the filament change of a print",
@@ -602,6 +604,12 @@ def test_exceptions():
             ("a pause", paused, "M84 X E", False),
             ("a pause", paused, "M84 Z", False),
             ("a pause", paused, "M84", False),
+            ("a pause", paused,
+             "SET_STEPPER_ENABLE STEPPER=stepper_y ENABLE=0", False),
+            ("a pause", paused,
+             "SET_STEPPER_ENABLE STEPPER=stepper_z1 ENABLE=0", False),
+            ("a pause", paused,
+             "SET_STEPPER_ENABLE STEPPER=extruder ENABLE=0", True),
             ("a print of a host that has stalled", job("host", "printing"),
              "M84", False),
             ("the idle timeout in a print of a host that has stalled",

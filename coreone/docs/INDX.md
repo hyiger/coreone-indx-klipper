@@ -897,7 +897,7 @@ from a screen, a console, a timer or a file, when its turn comes
 | What a print does too: `T<n>`, `P0`, `G27`, `INDX_PICK_TOOL`, `INDX_PARK_NOZZLE`, `G28`, `COREXY_HOME`, `G12`, `INDX_CLEAN_NOZZLE`, `BED_MESH_CALIBRATE`, `G427`, `INDX_TOOL_OFFSET_CALIBRATE`, `INDX_PA_CALIBRATE`, `SHAPER_CALIBRATE`, `INDX_SPOOL_JOIN`, `M870 O` and `C`, `CHAMBER_VENT PRINT=` and `PRINT_END=1`, ... | taken from the file that prints, refused from anywhere else while it prints; taken in a pause | refused, also in a print; and until the filament change of the print (`M600`) is done |
 | `PAUSE`, `RESUME` and `M601` | taken | refused: with no print, `PAUSE` would park the head all the same |
 | `CLEAR_PAUSE` | refused while the paused file is loaded or the filament change of the print is not done | taken |
-| What the print can not do without: its tool mapping (`M863` with a change, `INDX_TOOL_MAPPING KEEP=1` and `RESTORE=1`), its motors (`M84`, `M18`) and its file (`SDCARD_RESET_FILE`) | taken from the print itself, refused from anywhere else, also in its pause | taken |
+| What the print can not do without: its tool mapping (`M863` with a change, `INDX_TOOL_MAPPING KEEP=1` and `RESTORE=1`), its motors (`M84`, `M18`, `SET_STEPPER_ENABLE`) and its file (`SDCARD_RESET_FILE`) | taken from the print itself, refused from anywhere else, also in its pause | taken |
 | What ends something (every Abort, Close and Stop, `CANCEL_PRINT`), and what moves nothing (temperatures, settings, reports) | taken | taken |
 
 A refusal changes nothing, leaves the open question open, and says what is going on and how to end
@@ -915,7 +915,7 @@ knew of the pause for the filament change; it would be missing in the print.
 
 The row about what the print can not do without is there for what a screen sends to tidy up after
 one print, and that comes when the next one runs already. Taken all the same: `M863` alone (it
-lists the mapping), `M84 E` (the motor of the extruder), `M84` of the idle timeout, and
+lists the mapping), `M84 E` (the motor of the extruder, also by its name), `M84` of the idle timeout, and
 `SDCARD_RESET_FILE` in the print of a host, which has no file. Spool joins (`M864`) may be made and
 taken back in a print. Heaters are never refused: `TURN_OFF_HEATERS`, `M104 S0` and `M140 S0` turn
 them off in any state. To end a print whose host has gone without a word, send `CANCEL_PRINT`.
@@ -1923,7 +1923,10 @@ do this time still takes the place of the waste bin. Without a `purge_gcode`, a 
   `RESTORE=1` puts them back, once, in the place of what there is, and `DROP=1` forgets them. For a
   print that starts later (`PRINT_AFTER` of [coreone/macros](../macros/README.md)): it prints with
   the tools that were chosen for it, whatever somebody mapped while it waited, and a print that
-  starts before it does not. `printer.indx_tool_mapping.kept` says whether something is put away.
+  starts before it does not. `printer.indx_tool_mapping.kept` says whether something is put away;
+  `kept_tools` and `kept_joins` are the tools and the joins that this print will have, as
+  `gcode_to_tool` and `joins`, and `kept_id` is the number of `KEEP=1 ID=<n>`: the `id` of
+  `PRINT_AFTER`. All three are `None` when nothing is put away.
 
 **The mapping and the joins are of one print.** What is set while nothing prints is for the next
 print, of a file or of a host. When that print is over (done, cancelled, ended by an error, or by
