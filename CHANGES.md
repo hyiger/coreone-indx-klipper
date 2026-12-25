@@ -3612,6 +3612,18 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `test_resume_after_interrupted_last_moves`, `test_resume_after_the_print_of_a_change`.
   — 2026-12-23
 
+- **A pause belongs to its print (host-side and macros, NO reflash; ⚠ SIMULATED ONLY).** What a pause
+  or an idle timeout keeps was used for whatever print there was. `M24` heated the nozzle again before
+  it was known whether the print may go on, and forgot the temperature even if not (#397): the macro
+  asks `_SDCARD_CHECK_RESUME` first, and forgets once the print goes on. `M600` in the next print of a
+  host, while Klipper still held the pause of the one before, unloaded at that print's temperature and
+  could not end (#408): it is refused before anything moves, and says that `CLEAR_PAUSE` ends that
+  pause. And a runout started a filament change in a file that `M25` had paused, if a host had handed
+  it over and the printer still moved (#404). New: `printer.pause_resume.print_gone`. Also fixed: in
+  such an old pause the next print counted as paused, so that `PAUSE` did not stop it ("already
+  paused"), its runout was not looked at, and the idle timeout noted its temperature for the wrong
+  resume; `PAUSE` now pauses the print that runs. — 2026-12-24
+
 - **Macros: no filament change for an SD print that is gone, also while its host has not ended it
   (macros, NO reflash; ⚠ SIMULATED ONLY; issue #300).** After a host handed its print to the SD
   card (OctoPrint's Print from SD) and that SD print was reset in the pause of an `M600`, the

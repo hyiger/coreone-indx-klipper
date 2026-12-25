@@ -50,10 +50,11 @@ class PauseResume:
         self.prev_resume = self.gcode.register_command("RESUME", None)
         if self.prev_resume is not None:
             self.gcode.register_command("RESUME", self.cmd_RESUME_checked)
-    # The print of a host that runs or is paused now, or None
-    def _find_host_print(self):
+    # The print of a host that runs or is paused now, or None.  (look: the
+    # tool changer looks for one first, which asks for the status here)
+    def _find_host_print(self, look=True):
         changer = self.printer.lookup_object('indx_toolchanger', None)
-        return changer.get_host_print() if changer is not None else None
+        return changer.get_host_print(look) if changer is not None else None
     # A print of a host that is only seen now is the one that was paused in
     # its first lines.  But one whose host says that it begins (marked) is
     # another print than that of the pause, or came after a PAUSE at idle
@@ -68,9 +69,13 @@ class PauseResume:
     def _handle_resume_request(self, web_request):
         self.gcode.run_script("RESUME")
     def get_status(self, eventtime):
+        # print_gone: klipper still holds the pause of a print that is
+        # over.  What it kept (a temperature, the place) is not the next
+        # print's (#408).
         return {
             'is_paused': self.is_paused,
-            'pause_count': self.pause_count
+            'pause_count': self.pause_count,
+            'print_gone': self.is_print_gone(look=False)
         }
     def is_sd_active(self):
         return self.v_sd is not None and self.v_sd.is_active()
@@ -84,9 +89,20 @@ class PauseResume:
         return self.sd_paused and self.v_sd.current_file is not self.sd_file
     # The same for the print that a host streams: its host said that it is
     # over, or has begun the next one (#374)
-    def is_host_print_gone(self):
+    def is_host_print_gone(self, look=True):
         return (self.host_print is not None
-                and self._find_host_print() != self.host_print)
+                and self._find_host_print(look) != self.host_print)
+    # Either, while klipper holds the pause of that print.  (look: as
+    # for _find_host_print)
+    def is_print_gone(self, look=True):
+        return self.is_pause_held() and (self.is_sd_print_gone()
+                                         or self.is_host_print_gone(look))
+    # The pause of a print that is over does not stand in the way of a
+    # pause of the next one, which would go on ("already paused")
+    def _drop_old_pause(self):
+        if self.is_print_gone() and (self.is_sd_active()
+                                     or self._find_host_print() is not None):
+            self._forget_pause()
     # Whether klipper holds a pause (or will, as above), of whatever: the
     # place that RESUME goes back to is kept until it ends
     def is_pause_held(self):
@@ -95,6 +111,7 @@ class PauseResume:
         # This sends the appropriate pause command from an event.  Note
         # the difference between pause_command_sent and is_paused, the
         # module isn't officially paused until the PAUSE gcode executes.
+        self._drop_old_pause()
         if not self.pause_command_sent:
             self.host_print = None
             if self.is_sd_active():
@@ -115,6 +132,7 @@ class PauseResume:
             self.pause_command_sent = True
     cmd_PAUSE_help = ("Pauses the current print")
     def cmd_PAUSE(self, gcmd):
+        self._drop_old_pause()
         if self.is_paused:
             gcmd.respond_info("Print already paused")
             return
@@ -181,6 +199,8 @@ class PauseResume:
     cmd_CLEAR_PAUSE_help = (
         "Clears the current paused state without resuming the print")
     def cmd_CLEAR_PAUSE(self, gcmd):
+        self._forget_pause()
+    def _forget_pause(self):
         # (also the pause of a print from the virtual sdcard: else the
         # CANCEL_PRINT of a later print of a host would not tell it)
         self.is_paused = self.pause_command_sent = self.sd_paused = False

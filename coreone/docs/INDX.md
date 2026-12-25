@@ -831,6 +831,12 @@ wherever the head is, with a hand still at the tool.) A macro may clear the paus
 if that happens in the middle of a filament change, `M24` does not go on with the file, and
 `CANCEL_PRINT` ends the print.
 
+The pause of a print that is gone counts for no other print. While the next print of a host runs in it,
+`M600` is refused before anything is heated or moved ("Klipper still holds the pause of a print that is
+over. CLEAR_PAUSE ends that pause, then M600 again."), `PAUSE` (also that of a runout) ends the old
+pause and pauses the print that runs, and the idle timeout turns off what a print that is gone left on.
+`printer.pause_resume.print_gone` says that the pause is such a one.
+
 A pause of Klipper with no print (`pause_resume` paused, no file printing or paused, and no print
 of a host seen) is **a pause with no print**: `PAUSE` typed at idle, or the pause that is left when
 a host's print that Klipper had paused (`M600`) is cancelled in the host. It holds the place that

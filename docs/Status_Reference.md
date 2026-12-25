@@ -402,6 +402,8 @@ The following information is available in the
 [pause_resume](Config_Reference.md#pause_resume) object:
 - `is_paused`: Returns true if a PAUSE command has been executed
   without a corresponding RESUME.
+- `print_gone`: Returns true if that is the pause of a print that is
+  over or was unloaded since: RESUME does not go on with it.
 
 ## print_stats
 

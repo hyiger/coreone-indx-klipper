@@ -20,8 +20,9 @@ import collections, contextlib, logging, os, re, sys, tempfile
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
 sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
-from extras import (gcode_macro, indx_gate, indx_toolchanger,
-                    virtual_sdcard, pause_resume, print_stats)
+from extras import (gcode_macro, indx_filament_sensors, indx_gate,
+                    indx_toolchanger, virtual_sdcard, pause_resume,
+                    print_stats)
 import gcode as klippy_gcode
 # (the stand-in for klippy that runs the real macros)
 import calibration_buttons_test as harness
@@ -125,6 +126,8 @@ class FakePrinter:
         self.objects = {}
     def lookup_object(self, name, default=None):
         return self.objects.get(name, default)
+    def is_shutdown(self):
+        return False
     def send_event(self, event, *params):
         self.events.append(event)
         if event == "indx_toolchanger:host_print":
@@ -638,6 +641,8 @@ class Macros(harness.Printer):
         harness.Printer.__init__(self, configs=MACRO_FILES, on={
             "PAUSE_BASE": lambda p: m.pr.cmd_PAUSE(m.gcmd()),
             "RESUME_BASE": self._resume, "M24.1": self._m24,
+            "_SDCARD_CHECK_RESUME":
+                lambda p: m.sd.cmd__SDCARD_CHECK_RESUME(m.gcmd()),
             "M104": self._heat, "M109": self._heat,
             "TURN_OFF_HEATERS": self._off, "M84": self._motors_off,
             "G12": self._cleaner})
@@ -2241,6 +2246,288 @@ def test_hands_on_sd_start(m):
         m.start("good.gcode")
         check(m.gcode.ran == good * 2, "SDCARD_PRINT_FILE after %s: ran %s"
               % (end, m.gcode.ran))
+
+# The same as start_m25() with a file that a host hands to the SD card
+def start_handed_m25(m, tc):
+    gcode_io = m.printer.objects['gcode_io']
+    gcode_io.is_dispatching = True
+    host_print(m, tc, "start")
+    m.sd.cmd_M23(m.gcmd(raw="m25.gcode"))
+    m.gcode.on_line = lambda script: (
+        script == "M25" and m.sd.cmd_M25(m.gcmd()))
+    m.sd.cmd_M24(m.gcmd())
+    m.reactor.run()
+    m.gcode.on_line = None
+    gcode_io.is_dispatching = False
+    check(m.stats.state == 'paused' and tc.host_job() == "running",
+          "M25 in a host's file: %s" % (m.stats.state,))
+    del m.gcode.ran[:], m.gcode.responses[:]
+
+# (#397) An M24 that is refused heats nothing, also after the idle timeout
+# has switched the nozzle off in the M25: the temperature stays noted for
+# the M24 that goes on with the print
+def test_m24_refused_is_cold(m):
+    sd_dir = m.sd.sdcard_dirname
+    def change(m, tc, p):
+        p.status["gcode_macro M600"].update(step="unloaded", job=tc.job.number)
+    def host(*states):
+        def begin(m, tc, p):
+            for state in states:
+                host_print(m, tc, state)
+        return begin
+    end = lambda m, tc, p: host_print(m, tc, "end")
+    done = lambda m, tc, p: p.status["gcode_macro M600"].update(step="")
+    class Aborting:
+        aborting, cleaning = True, False
+    def stop(m, tc, p):
+        m.printer.objects['soft_cancel'] = Aborting()
+    stopped = lambda m, tc, p: m.printer.objects.pop('soft_cancel')
+    for what, begin, over, said in (
+            ("a host prints", host("start"), end, "running"),
+            ("a host's print is paused", host("start", "pause"), end,
+             "paused"),
+            ("a filament change is not done", change, done,
+             "filament change"),
+            ("a print is being stopped", stop, stopped, "being stopped")):
+        m, tc, p, dispatch = resume_machine(sd_dir)
+        tc.job = tc.print_job
+        start_m25(m)
+        p.status['extruder'].update(target=239.)
+        p.idle()
+        note = dict(p.status["gcode_macro M24"])
+        check(p.status['extruder'].target == 0. and note['temp'] == 239.,
+              "the timeout in the M25: %s" % (note,))
+        begin(m, tc, p)
+        position = m.sd.file_position
+        for again in range(2):
+            del p.ran[:]
+            msg = refused(p.run, "M24")
+            check(msg is not None and said in msg
+                  and p.ran == ["_SDCARD_CHECK_RESUME"]
+                  and p.status['extruder'].target == 0.
+                  and dict(p.status["gcode_macro M24"]) == note
+                  and m.stats.state == 'paused' and not m.sd.is_active()
+                  and m.sd.file_position == position,
+                  "M24 while %s: '%s', ran %s, %s"
+                  % (what, msg, p.ran, p.status["gcode_macro M24"]))
+        over(m, tc, p)
+        del p.ran[:]
+        p.run("M24")
+        m.reactor.run()
+        check([l for l in p.ran if l.startswith("M")]
+              == ["M109 S239.0", "M24.1"]
+              and p.status["gcode_macro M24"].temp == 0,
+              "M24 after %s: %s" % (what, p.ran))
+        ran_rest(m, "M24 after " + what)
+    # The wait for the temperature that ends with an error (the nozzle is
+    # lost, a soft abort): the next M24 heats again
+    m, tc, p, dispatch = resume_machine(sd_dir)
+    start_m25(m)
+    p.idle()
+    heat = p.on["M109"]
+    def fail(p):
+        raise CommandError("no heat")
+    p.on["M109"] = fail
+    check(refused(p.run, "M24") == "no heat"
+          and p.status["gcode_macro M24"].temp == 215.
+          and m.stats.state == 'paused', "an M24 whose wait ends: %s"
+          % (p.status["gcode_macro M24"],))
+    p.on["M109"] = heat
+    p.run("M24")
+    m.reactor.run()
+    ran_rest(m, "the M24 after that")
+    # The host itself goes on with the print that it handed to the SD card
+    m, tc, p, dispatch = resume_machine(sd_dir)
+    start_handed_m25(m, tc)
+    p.idle()
+    msg = refused(p.run, "M24")
+    check(msg is not None and "running" in msg
+          and p.status['extruder'].target == 0., "M24 of somebody else: %s,"
+          " %s" % (msg, p.ran))
+    m.printer.objects['gcode_io'].is_dispatching = True
+    p.run("M24")
+    m.reactor.run()
+    check("M109 S215.0" in p.ran, "the host's M24: %s" % (p.ran,))
+    ran_rest(m, "the host's M24 after the idle timeout")
+
+# (#408) What klipper keeps of the pause of a print that its host has
+# ended is not the next print's: no filament change begins on it, and
+# PAUSE pauses the print that runs
+def test_next_print_in_an_old_pause(m):
+    sd_dir = m.sd.sdcard_dirname
+    def old_pause(idle=True, *states):
+        m, tc, p, dispatch = resume_machine(sd_dir)
+        class Heater:
+            def get_temp(self, eventtime):
+                target = p.status['extruder'].target
+                return target, target
+        tc.heater, tc.gcode = Heater(), dispatch
+        host_print(m, tc, "start")
+        p.status['extruder'].update(target=239., temperature=239.)
+        p.run("PAUSE")
+        if idle:
+            p.idle()
+        for state in states or ("end", "start"):
+            host_print(m, tc, state)
+        p.status['extruder'].update(target=205., temperature=205.)
+        del p.ran[:], m.gcode.responses[:]
+        return m, tc, p, dispatch
+    status = lambda m: m.pr.get_status(0.)
+    for idle in (False, True):
+        for states in (("end", "start"), ("start",)):
+            what = "(idle %s, %s)" % (idle, states)
+            m, tc, p, dispatch = old_pause(idle, *states)
+            check(status(m)['print_gone'] and status(m)['is_paused']
+                  and tc.current_job()[1:] == ("host", "printing"),
+                  "the next print %s: %s, %s"
+                  % (what, status(m), tc.current_job()))
+            change = dict(p.status["gcode_macro M600"])
+            for command in ("M600", "M600 TOOL=0"):
+                try:
+                    msg = p.run(command)
+                except harness.Refused as e:
+                    msg = str(e)
+                check(msg is not None and "CLEAR_PAUSE" in msg and not p.ran
+                      and dict(p.status["gcode_macro M600"]) == change
+                      and p.status['extruder'].target == 205.,
+                      "%s in the next print %s: '%s', ran %s"
+                      % (command, what, msg, p.ran))
+            # As it says, and as a runout does it: a pause of this print
+            for command in ("CLEAR_PAUSE", "PAUSE", "send_pause_command"):
+                m, tc, p, dispatch = old_pause(idle, *states)
+                count = m.pr.pause_count
+                if command == "CLEAR_PAUSE":
+                    m.pr.cmd_CLEAR_PAUSE(m.gcmd())
+                    check(not status(m)['is_paused']
+                          and not status(m)['print_gone'], "CLEAR_PAUSE")
+                else:
+                    if command == "send_pause_command":
+                        m.pr.send_pause_command()
+                    p.run("PAUSE")
+                    check(status(m) == {'is_paused': True, 'pause_count':
+                                        count + 1, 'print_gone': False}
+                          and "action:paused" in " ".join(m.gcode.responses)
+                          and tc.current_job()[1:] == ("host", "paused"),
+                          "%s in the next print %s: %s, %s"
+                          % (command, what, status(m), tc.current_job()))
+                p.run("M600")
+                change = p.status["gcode_macro M600"]
+                check(change.step == "unloaded" and change.temp == 205.
+                      and change.pause == count + 1
+                      and change.job == tc.current_job()[0]
+                      and "M109 S239.0" not in p.ran,
+                      "M600 after %s %s: %s" % (command, what, change))
+                p.run("_PRINT_CHANGE_LOAD PAUSE=%d" % (change.pause,))
+                del m.gcode.responses[:]
+                p.run("_PRINT_CHANGE_RESUME PAUSE=%d" % (change.pause,))
+                goes_on(m, "a host's print", "the end of that change " + what)
+    # A pause whose print is gone, with no print: PAUSE has nothing to do
+    m, tc, p, dispatch = old_pause(True, "end")
+    count = m.pr.pause_count
+    m.pr.cmd_PAUSE(m.gcmd())
+    check(m.pr.pause_count == count and status(m)['print_gone'],
+          "PAUSE after the print: %s" % (status(m),))
+    # ... and the idle timeout turns off what is left on
+    check("TURN_OFF_HEATERS" in p.idle(), "the timeout after the print: %s"
+          % (p.ran,))
+    # The timeout in the pause that the next print has in its host: noted
+    # for that one (HOST_PRINT STATE=resume), not for RESUME
+    m, tc, p, dispatch = old_pause(False)
+    host_print(m, tc, "pause")
+    p.status['indx_toolchanger'].update(host_paused=True)
+    check(p.idle() == ["HOST_PRINT STATE=pause TEMP=205.0", "M104 S0"],
+          "the timeout in the host's pause: %s" % (p.ran,))
+    # A PAUSE at idle is the pause of the print that is only seen later
+    m, tc, p, dispatch = resume_machine(sd_dir)
+    host_print(m, tc, "pause")
+    p.run("PAUSE")
+    host_print(m, tc, "resume")
+    check(not status(m)['print_gone']
+          and tc.current_job()[1:] == ("host", "paused"),
+          "a pause of the same print: %s, %s"
+          % (status(m), tc.current_job()))
+
+# (#404) A file that M25 has paused is no print that a runout stops, also
+# if a host handed it to the SD card and the printer still moves.  Once it
+# goes on, the runout is found, once.
+class NoFilament:
+    state, enabled = "no_filament", True
+    def __init__(self, tool):
+        self.tool = tool
+class RunoutGcode:
+    create_template_context = dict
+    def render(self, context):
+        return "M600 TOOL=%d" % (context['tool'],)
+# The filament sensors of a printer that moves, whose tools are all empty.
+# Returns them, and their next look with what it asks for.
+def runout_sensors(m, tc):
+    tc.tool, tc.busy = 0, False
+    m.printer.objects['idle_timeout'].status['state'] = "Printing"
+    m.gcode.mutex = PtyMutex()
+    m.reactor.register_callback = (
+        lambda cb: m.reactor.register_timer(cb, 0.))
+    s = object.__new__(indx_filament_sensors.IndxFilamentSensors)
+    s.gcode, s.reactor, s.printer, s.name = (m.gcode, m.reactor, m.printer,
+                                             "test")
+    s.sensors = [NoFilament(tool) for tool in range(8)]
+    s.handled, s.was_printing = set(), True
+    s.runout_gcode, s.runout_pause = RunoutGcode(), True
+    def look():
+        s._check_runout()
+        work, m.reactor.timers = m.reactor.timers, []
+        for callback in work:
+            callback(0.)
+    return s, look
+
+def test_runout_in_m25(m):
+    sd_dir = m.sd.sdcard_dirname
+    for handed in (False, True):
+        m, tc, p, dispatch = resume_machine(sd_dir)
+        if handed:
+            start_handed_m25(m, tc)
+        else:
+            start_m25(m)
+        s, look = runout_sensors(m, tc)
+        ran = lambda: [l for l in m.gcode.ran if "M600" in l]
+        for i in range(3):
+            look()
+        what = "(handed over by a host: %s)" % (handed,)
+        check(not ran() and tc.current_job()[1:] == ("file", "paused")
+              and not m.pr.is_paused, "a runout in the M25 %s: %s, %s"
+              % (what, m.gcode.ran, tc.current_job()))
+        # A runout that was seen just before the M25, and has its turn now
+        s.handled.add(0)
+        s._runout(0)
+        check(not ran() and 0 not in s.handled, "a runout seen before the"
+              " M25 %s: %s" % (what, m.gcode.ran))
+        # The operator may change the filament in it all the same
+        # (test_m600_after_m25).  The print goes on, and is stopped once.
+        m.stats.note_start()
+        for i in range(3):
+            look()
+        check(ran() == ["M600 TOOL=0\nM400"], "the runout after the M24 %s:"
+              " %s" % (what, m.gcode.ran))
+
+# (#408) The runout of a print that runs in the old pause of another one
+# is found, and stops it: M600 is refused, and PAUSE pauses that print
+def test_runout_in_an_old_pause(m):
+    m, tc, p, dispatch = resume_machine(m.sd.sdcard_dirname)
+    host_print(m, tc, "start")
+    p.run("PAUSE")
+    host_print(m, tc, "end")
+    host_print(m, tc, "start")
+    s, look = runout_sensors(m, tc)
+    m.gcode.on_line = lambda script: p.run(script.split("\n")[0])
+    del p.ran[:], m.gcode.ran[:]
+    look()
+    ran = lambda: [l for l in m.gcode.ran if "STATE" not in l]
+    check(ran() == ["M600 TOOL=0\nM400", "PAUSE\nM400"]
+          and not [l for l in p.ran if l.startswith("G12")]
+          and tc.current_job()[1:] == ("host", "paused")
+          and not m.pr.get_status(0.)['print_gone'] and s.handled == {0},
+          "the runout: %s, %s, %s" % (m.gcode.ran, tc.current_job(), p.ran))
+    look()
+    check(len(ran()) == 2, "a second time: %s" % (m.gcode.ran,))
 
 # (#304) A name that is missing or empty is an error of the command, as
 # klippy's parser of commands tells it: klippy goes on, and the file that
