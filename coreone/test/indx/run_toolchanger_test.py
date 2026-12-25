@@ -451,7 +451,10 @@ class Tests:
         self.press(machine_sim.BUTTON_CLICK)
         wait_for(lambda: self.changer()['calibrating'] is None, 5.,
                  "the menu to give the calibration up")
-        # (the same line says now that the head is out of the dock)
+        # The same line tells then that the head is out of the dock, once
+        # the screen says so: it is drawn every half second, and a line
+        # does what it said when it was drawn
+        time.sleep(1.5)
         self.press(machine_sim.BUTTON_CLICK)
         wait_for(lambda: self.changer()['head_in_dock'] is None, 5.,
                  "the menu to tell that the head is out of the dock")

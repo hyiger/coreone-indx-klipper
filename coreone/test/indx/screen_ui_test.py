@@ -1330,6 +1330,21 @@ def test_menu_docks(options):
           and changer.head_in_dock is None
           and printer.menu_rows() == idle_rows,
           "the head is out of the dock")
+    # Pressed again before the screen shows what the line is now: it does
+    # what it said, and nobody has told that the head is out of the dock
+    printer.menu_click("Calibrate dock 2")
+    printer.menu_select("Cancel calibration")
+    for i in range(2):
+        printer.menu.press()
+        check(printer.menu.gcode_queue == ["INDX_DOCK_ABORT"],
+              "press %d: %s" % (i + 1, printer.menu.gcode_queue))
+        if not i:
+            printer.run_menu_gcode()
+    del printer.menu.gcode_queue[:]
+    printer.flush()
+    check(changer.head_in_dock == 2, "the head is noted in its dock")
+    check(printer.menu_click("Head out of dock") == ["INDX_DOCK_ASIDE"]
+          and changer.head_in_dock is None, "and is out of it")
     printer.menu_click("Calibrate dock 2")
     check(printer.menu_click("Accept dock 2") == ["INDX_DOCK_ACCEPT"]
           and changer.docks[2] is not None and changer.calibrating is None,
