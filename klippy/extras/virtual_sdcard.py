@@ -32,6 +32,7 @@ class VirtualSD:
         # Work timer
         self.reactor = self.printer.get_reactor()
         self.must_pause_work = self.cmd_from_sd = False
+        self.paused_by_file = False
         self.next_file_position = 0
         self.work_timer = None
         # Error handling
@@ -134,6 +135,8 @@ class VirtualSD:
                 and self.print_stats.state == 'paused')
     def do_pause(self):
         if self.work_timer is not None:
+            # (a line of the file asks for it, and nobody else)
+            self.paused_by_file = self.cmd_from_sd
             self.must_pause_work = True
             while self.work_timer is not None and not self.cmd_from_sd:
                 self.reactor.pause(self.reactor.monotonic() + .001)
@@ -500,12 +503,21 @@ class VirtualSD:
         logging.info("Exiting SD card print (position %d)", self.file_position)
         self.work_timer = None
         self.cmd_from_sd = False
+        # (indx_beeper.py: the print stopped, and nobody stopped it)
+        by_itself = False
         if error_message is not None:
             self.print_stats.note_error(error_message)
+            by_itself = not soft_cancel.is_aborting(self.printer)
         elif self.current_file is not None:
             self.print_stats.note_pause()
+            by_itself = self.must_pause_work and self.paused_by_file
         else:
             self.print_stats.note_complete()
+            if self.print_stats.state == "complete":
+                self.printer.send_event("indx_beeper:print_done")
+        self.paused_by_file = False
+        if by_itself:
+            self.printer.send_event("indx_beeper:needs_user")
         return self.reactor.NEVER
 
 def load_config(config):

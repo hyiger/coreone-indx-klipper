@@ -176,6 +176,7 @@ class Printer:
         self.handlers, self.callbacks, self.commands = {}, [], {}
         self.said, self.raw, self.ran, self.flushes = [], [], [], []
         self.fails = ()
+        self.beeps = 0
         self.client = None
         self.shutdown = False
         text = "[indx_stuck_filament]\n" + options
@@ -198,6 +199,10 @@ class Printer:
         return self
     def register_event_handler(self, event, callback):
         self.handlers[event] = callback
+    def send_event(self, event, *params):
+        check(event == "indx_beeper:needs_user" and self.state == "paused",
+              event)
+        self.beeps += 1
     def is_shutdown(self):
         return self.shutdown
     def monotonic(self):
@@ -312,7 +317,7 @@ def test_record():
     check(when is not None and tight < when < tight + 1.25,
           "a filament that was held stopped the print after %s s, it was"
           " tight after %.1f s" % (when, tight))
-    check(p.ran == ["(pause)", "PAUSE\nM400"]
+    check(p.ran == ["(pause)", "PAUSE\nM400"] and p.beeps == 1
           and "filament of tool 0 is stuck" in p.said[0],
           "a filament that was held: %s, %s" % (p.ran, p.said))
     status = p.module.get_status(0.)
@@ -485,7 +490,7 @@ def test_empty():
     when = p.purge(EMPTY)
     status = p.module.get_status(0.)
     check(when is not None and p.ran == ["(pause)", "PAUSE\nM400"]
-          and "Tool 3 feeds no filament" in p.said[0]
+          and p.beeps == 1 and "Tool 3 feeds no filament" in p.said[0]
           and (status['stuck_tool'], status['stuck_job'], status['cause'])
           == (3, 1, "empty") and -300 < status['purge_pull'][3] < 400,
           "a tool that feeds nothing: %s, %s, %s" % (when, p.said, status))

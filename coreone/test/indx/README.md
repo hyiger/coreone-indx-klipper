@@ -89,6 +89,7 @@ coreone/test/indx/run_tests.sh --sim --emu --prusa ~/src/Prusa-Firmware-Buddy
 | `nozzles_test.py` | The nozzle of each tool (`indx_nozzles.py`), and the tool offsets of some tools measured against one that keeps its own |
 | `number_params_test.py` | Numbers that no command can mean (`nan`, `inf`, `1.5` or `yes` for a 0 or 1, just out of range): every numeric parameter of every macro and button, found in the macros, is refused before anything of it runs, or becomes what was given, as klippy's own parser reads it; also `get_float` of klippy and what the modules make a number of by themselves. A new parameter counts as a 0 or 1 until the tables of the test say what it is |
 | `pa_estimator_test.py` | The math of the pressure advance calibration (`pa_estimator.py`), the firmware's unit tests ported case by case |
+| `beeper_test.py` | The buzzer (`klippy/extras/indx_beeper.py`): what the board gets for a beep and when, the switch that is kept, and which end or pause of a file (`virtual_sdcard.py`) beeps |
 | `print_after_host_test.py` | A print that starts later (`print_delay.cfg`) and a print that a host streams to klippy: the delayed print does not start while the host prints |
 | `print_change_test.py` | `M600`, the filament change of a print (`filament.cfg`) |
 | `print_job_test.py` | The print job of the tool changer: one record of the print that runs or is paused, from a file or streamed by a host |

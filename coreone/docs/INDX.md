@@ -33,6 +33,7 @@ All of it runs in simulation. "On the printer" is the first printer, as of 2026-
 | Tool offset calibration | `[indx_tool_offset]`: `INDX_TOOL_OFFSET_CALIBRATE` / `G427` measure where each nozzle is — Z with the load cell on the bed, X and Y with the tool offset sensor — see [Tool offset calibration](#tool-offset-calibration) | yes, all eight tools (2026-12-18) |
 | Tool mapping, spool join | `[indx_tool_mapping]`: `M863`, `M864` and `INDX_SPOOL_JOIN` — the tools of a g-code file taken from other docks, and a second tool that goes on when the first runs out — see [Tool mapping and spool join](#tool-mapping-and-spool-join) | yes (2026-12-23) |
 | Filament sensors | `[indx_filament_sensors]`: the sensors of the eight tools, read from the extension board while the head is polled; a runout starts the filament change (`M600` of the stock configuration), or joins a spool or pauses the print — see [Filament sensors](#filament-sensors) | yes; a runout with `M600` (2026-12-15) and with a joined spool (2026-12-23) |
+| Beeper | `[indx_beeper]`: the buzzer of the xBuddy, three short beeps when a print stopped by itself and needs somebody, a long one when it is done; `BEEPER` — see [Beeper](#beeper) | no |
 | Stuck filament | `[indx_stuck_filament]`: the load cell sees the pull of the extruder at a filament that does not come from its spool, or that a tool feeds nothing in its purge, and the print is paused; `M591` — see [Stuck filament](#stuck-filament). **Off** in the stock configuration | the pull was measured with a filament held by hand (2026-12-25); the pause: no |
 | Printing from PrusaSlicer | `[indx_gcode]`, `G27`, `M109 R`/`C` and a printer profile for Klipper in `coreone/slicer` — see [Printing from PrusaSlicer](#printing-from-prusaslicer) | yes, with up to eight tools (2026-12-14) |
 | Automatic retraction | `[indx_auto_retract]`: the nozzle of a tool that is not printing is kept empty — the filament is pulled back after a purge and a print and before the bed is probed, and pushed forth before the next extrusion — see [Automatic retraction](#automatic-retraction) | yes, in the prints since 2026-12-12 |
@@ -3371,6 +3372,43 @@ A heater whose temperature is not read for 30 seconds has failed.
   that takes little current — is still there: look at how the nozzle sits before the next print.
 - `bed_heat_min_temp` and `bed_heat_max_temp` describe the bed of a Core One on its own power
   supply. Another bed, or another mains voltage, wants other numbers.
+
+## Beeper
+
+> Simulated only: the pin, the tone and the volume are those of Prusa's firmware.
+
+The xBuddy has a buzzer, and `[indx_beeper]` uses it when the printer needs somebody.
+
+| | When |
+|---|---|
+| Three short beeps | A print stopped by itself: a `PAUSE` or `M600` in its file, filament that ran out or [is stuck](#stuck-filament), a tool that feeds nothing, a nozzle that the head lost, a chamber that got too hot, an error. Also when a print that was to start later asks whether the plate is clear |
+| One long beep | A file was printed to its end |
+
+They come once the printer has done its part and waits: with `M600` after the unload, when the
+filament can be pulled out. What somebody does at a screen or at the printer (a pause, a cancel, a
+load, a calibration) does not beep. There is no second beep when nobody comes.
+
+A print that a host streams line by line beeps for what the printer stops, but not for a pause in
+its own g-code or for its end: Klipper can not tell those from what somebody does at the host.
+
+**After a shutdown of Klipper the printer is silent**, whatever the reason: nothing drives the
+buzzer then. The beeps do not take part in the moves of a print, and never hold one up.
+
+- `BEEPER ENABLE=<0|1>` switches it off or on. The printer keeps that (`beeper_enabled` in
+  `[save_variables]`), also over a restart.
+- `BEEPER TEST=1` beeps once, also when it is off. `BEEPER` alone says which it is.
+- `BEEPER NOW=1` is for macros: three short beeps, unless it is off.
+
+```
+[indx_beeper]
+pin: PA0
+#enable: True       # until BEEPER ENABLE was used once
+#volume: 0.35       # 0 to 1
+#frequency: 950     # Hz
+```
+
+`printer.indx_beeper` has `enabled`, `kept` (whether a restart keeps the switch) and how often it
+beeped since the start: `needs_user` and `done`.
 
 ## Screen
 

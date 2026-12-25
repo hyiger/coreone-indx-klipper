@@ -77,7 +77,8 @@ def build_config(cfg):
     # (the profile empties a nozzle before the mesh and after the print)
     # (and a tool that feeds nothing in its purge pauses the print)
     return (cfg + "\n[indx_auto_retract]\n"
-            "\n[indx_stuck_filament]\nenable: True\n")
+            "\n[indx_stuck_filament]\nenable: True\n"
+            "\n[indx_beeper]\npin: gpio17\n")
 
 class PrintSession(Session):
     def read_config(self):
@@ -225,6 +226,9 @@ class Tests(run_filament_test.Tests):
         api.gcode_ok("M400")
         self.check_clean()
         machine.set_nozzle_pressure(None)
+        beeper = api.query("indx_beeper")
+        check(beeper['done'] == 1 and beeper['needs_user'] == 0,
+              "the beeps of the print: %s" % (beeper,))
         # Each tool was seen to feed in its purges
         feed = api.query("indx_stuck_filament")
         check(feed['enabled'] and feed['cause'] is None
@@ -349,6 +353,8 @@ class Tests(run_filament_test.Tests):
               and feed()['stuck_tool'] == PRINT_TOOLS[0],
               "a tool that feeds nothing: the print is '%s', %s\n%s"
               % (self.print_state(), feed(), out[-1000:]))
+        wait_for(lambda: api.query("indx_beeper")['needs_user'] == 1, 8.,
+                 "the beeps of that pause")
         check(machine.printed == printed, "it printed before that: %s, then"
               " %s" % (printed, machine.printed))
         api.gcode_ok("CANCEL_PRINT", 60.)

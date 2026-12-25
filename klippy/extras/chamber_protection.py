@@ -403,6 +403,7 @@ class ChamberProtection:
                 if critical and stop:
                     self.cancelling = True
                     self._cancel_print()
+                    self.printer.send_event("indx_beeper:needs_user")
                     # (again, and as the command, which other sections
                     # may have more to do for: what ran until g-code was
                     # free may have set a heater)
