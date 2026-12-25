@@ -2168,7 +2168,10 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         await self.ask("connect", {"connection_string": "mongodb://example/db"})
         await self.ask("switch", {"on": True})
         await self.ask("record", {"on": True})
-        await until(lambda: self.bridge.state == "answering", "answering")
+        # (its event too: that one is still on its way when the state is
+        # there, and would come after the events were cleared)
+        await until(lambda: any(e == "state" and d["state"] == "answering"
+                                for e, d in self.mr.events), "answering")
 
     async def test_not_proven_is_not_started(self):
         await self.connected()

@@ -397,7 +397,7 @@ def test_file_check():
     # of a command would stop klippy.)
     fake, mapping = changer.mapping, object.__new__(
         indx_tool_mapping.IndxToolMapping)
-    mapping.printer = printer
+    mapping.printer, mapping.changer = printer, changer
     mapping.mapper = indx_tool_mapping.ToolMapper(8)
     changer.mapping = mapping
     for enable in (False, True):

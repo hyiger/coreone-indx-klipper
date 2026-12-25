@@ -213,15 +213,19 @@ class VirtualSD:
         # guard can reach.
         #
         # Both commands of the message end such a job: CANCEL_PRINT also one
-        # that stopped with an error (see cancel_stopped_job()).
+        # that stopped with an error (see cancel_stopped_job()).  With an INDX
+        # only CANCEL_PRINT ends a paused one (indx_gate.py).
         if self.work_timer is not None:
             raise gcmd.error("SD busy")
         self._check_stop_done()
         state = self.print_stats.state
         if state not in PRINT_START_STATES:
+            way = "SDCARD_RESET_FILE (or CANCEL_PRINT)"
+            if state == 'paused':
+                way = "CANCEL_PRINT"
             raise gcmd.error(
                 "Cannot load a file while the previous print is in state '%s'."
-                " Use SDCARD_RESET_FILE (or CANCEL_PRINT) first." % (state,))
+                " Use %s first." % (state, way))
     def _check_host_job(self, gcmd, handoff=False):
         # A print that a host streams to the pseudo-terminal (OctoPrint)
         # leaves the SD worker and print_stats idle: the INDX tool changer

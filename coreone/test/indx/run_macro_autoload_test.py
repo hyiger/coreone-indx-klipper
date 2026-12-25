@@ -402,7 +402,8 @@ class Tests(run_filament_sensor_test.Tests):
         start = time.monotonic()
         api.gcode_ok("PRINT_AFTER FILE=%s MINUTES=0.1" % (PRINT_FILE,))
         api.gcode_ok("M863 R\nM864 R\nM863 M P7 L5\nM864 J A6 B5")
-        check(mapping()['kept'] and mapping()['gcode_to_tool'][5] == 7,
+        check(mapping()['kept'] and mapping()['gcode_to_tool']
+              == [0, 1, 2, 3, 4, 7, 6, -1],
               "the mapping while the print waits: %s" % (mapping(),))
         time.sleep(3.)
         check(self.print_state() != "printing", "the delayed print started at"
@@ -424,7 +425,10 @@ class Tests(run_filament_sensor_test.Tests):
               and "Starting the delayed print" in out,
               "the delayed print started after %.1fs:\n%s"
               % (delay, out[-1200:]))
-        api.gcode_ok("M863 R\nM864 R")
+        # They end with their print
+        wait_for(lambda: mapping()['gcode_to_tool'] == list(range(8))
+                 and not mapping()['joins'], 8.,
+                 "the mapping of the delayed print to end with it")
         self.check_clean()
         print("     %d offers of autoload; a delayed print started after %.1fs"
               % (self.offers, delay))
@@ -642,10 +646,14 @@ class Tests(run_filament_sensor_test.Tests):
                                machine.tight_need, machine.take_violations()))
         self.set_filament(0, True)
         self.wait_sensors(["has_filament"] * 8)
-        api.gcode_ok("CANCEL_PRINT" if False else "SDCARD_RESET_FILE", 30.)
-        # (RESUME has no print to go on with: refused before Mainsail's
-        # macro does anything, also with that file selected again, #296.
-        # The moves that were queued when the print was paused run first.)
+        # (what tidies up after a print does not end a paused one, and no
+        # file is selected in its place)
+        self.gcode_error("SDCARD_RESET_FILE", "print is paused")
+        self.gcode_error("M23 %s" % (PRINT_FILE,), "Use CANCEL_PRINT first")
+        api.gcode_ok("BY_MACRO RUN='SDCARD_RESET_FILE'", 30.)
+        # (RESUME has no print to go on with, also with that file selected
+        # again, #296: refused before Mainsail's macro does anything.  The
+        # moves that were queued when the print was paused run first.)
         api.gcode_ok("M400", 30.)
         place = self.settled(machine.position)
         api.gcode_ok("M23 %s" % (PRINT_FILE,))

@@ -392,6 +392,102 @@ def test_times():
               "%s: %s" % (times, out))
         check(STARTED in m.fire(), "%s: not started" % (times,))
 
+# One print waits at a time.  A screen that looked, and says so with
+# AFTER, replaces none that somebody else has set since (Dockside #251)
+def test_one_waits():
+    def refused(m, line, words):
+        before = dict(m.printer.status[PA])
+        try:
+            m.run(line)
+        except harness.Refused as e:
+            check(words in str(e), "%s: said '%s'" % (line, e))
+        else:
+            check(False, "%s was taken" % (line,))
+        # (the macro has said it before it did anything)
+        check(before == dict(m.printer.status[PA]) and not m.printer.ran,
+              "%s changed something: %s" % (line, m.printer.ran))
+    m = Machine()
+    after = "PRINT_AFTER FILE=other.gcode MINUTES=5 AFTER=%s"
+    m.run(after % (m.printer.status[PA].id,))
+    first = m.printer.status[PA].id
+    check(m.printer.status[PA].file == "other.gcode" and first > 0,
+          "with the number that was seen: %s" % (m.printer.status[PA],))
+    # While it waits: with its number, and with the one before
+    for seen in (first, 0):
+        refused(m, after % (seen,), "the print of other.gcode waits already")
+    # Dropped: the number is the last one's still, an older one is not
+    m.run("PRINT_AFTER CANCEL=1 ID=%d" % (first,))
+    refused(m, after % (0,), "another print was set")
+    m.run(after % (first,))
+    second = m.printer.status[PA].id
+    check(second == first + 1, "its number: %s" % (second,))
+    # It began and is over: a screen that saw nothing wait before it
+    m.fire()
+    refused(m, after % (first,), "another print was set")
+    m.run(after % (second,))
+    # Without AFTER, as it is typed: it takes the place, and says so
+    out = m.run("PRINT_AFTER FILE=%s MINUTES=10" % (FILE,))
+    check(m.printer.status[PA].file == FILE
+          and "print of other.gcode is dropped" in "\n".join(out),
+          "a print in the place of another one: %s" % (out,))
+    out = Machine().run("PRINT_AFTER FILE=%s MINUTES=10" % (FILE,))
+    check("dropped" not in "\n".join(out), "nothing waited: %s" % (out,))
+
+# The tools that were mapped for it: put away, put back when it starts,
+# and gone with a print that does not come
+def test_mapping():
+    def machine():
+        m = Machine()
+        m.map = m.printer.status['indx_tool_mapping'] = Status(
+            enabled=True, joins=[], kept=False)
+        def put(printer):
+            word = printer.ran[-1].split()[1]
+            m.map.update(kept=word == "KEEP=1", enabled=word == "RESTORE=1")
+        m.printer.on['INDX_TOOL_MAPPING'] = put
+        return m
+    sent = lambda out: [line.split()[1] for line in out
+                        if line.startswith("INDX_TOOL_MAPPING")]
+    told = "are for that print now"
+    m = machine()
+    out = m.run("PRINT_AFTER FILE=%s MINUTES=10" % (FILE,))
+    check(sent(out) == ["KEEP=1"] and told in "\n".join(out)
+          and "INDX_TOOL_MAPPING KEEP=1 ID=%d" % (m.printer.status[PA].id,)
+          in out, "set: %s" % (out,))
+    out = m.fire()
+    check(sent(out) == ["RESTORE=1"] and STARTED in out
+          and out.index("INDX_TOOL_MAPPING RESTORE=1") < out.index(STARTED),
+          "started: %s" % (out,))
+    # (nothing is mapped: nothing is said about it)
+    m = machine()
+    m.map.update(enabled=False)
+    out = m.run("PRINT_AFTER FILE=%s MINUTES=10" % (FILE,))
+    check(sent(out) == ["KEEP=1"] and told not in "\n".join(out),
+          "set without a mapping: %s" % (out,))
+    # Cancelled, or its time comes in another print or at a question
+    def cancelled(m):
+        return m.run("PRINT_AFTER CANCEL=1")
+    def in_a_print(m):
+        m.objects['print_stats'].state = "printing"
+        m.objects['print_stats'].job_count += 1
+        return m.fire()
+    def at_a_question(m):
+        m.changer.calibrating = 2
+        return m.fire()
+    for drop in (cancelled, in_a_print, at_a_question):
+        m = machine()
+        m.run("PRINT_AFTER FILE=%s MINUTES=10" % (FILE,))
+        out = drop(m)
+        check(sent(out) == ["DROP=1"] and STARTED not in out
+              and not m.map.kept, "%s: %s" % (drop.__name__, out))
+    # The question about the plate keeps them
+    m = machine()
+    m.run("PRINT_AFTER FILE=%s MINUTES=10" % (FILE,))
+    m.objects['print_stats'].job_count += 1
+    out = m.fire()
+    check(asked(out) and not sent(out) and m.map.kept, "asks: %s" % (out,))
+    out = m.run(m.clear_button(out))
+    check(sent(out) == ["RESTORE=1"] and STARTED in out, "clear: %s" % (out,))
+
 # A print of a host counts once, however often it is looked at
 def test_counted_once():
     m = Machine()

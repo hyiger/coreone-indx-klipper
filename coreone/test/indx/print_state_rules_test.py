@@ -299,6 +299,8 @@ KNOWN_QUESTIONS = {
         "a file, then the print of a host (from_host)",
     ('indx_gate.py', '_from_sd'):
         "whose line this is, and not whether there is a print",
+    ('indx_gate.py', '_not_the_axes'):
+        "whether the g-code of the idle timeout sends this",
     ('filament_switch_sensor.py', 'note_filament_present'):
         "Klipper's own: whether anything moves, also a host's print",
 }

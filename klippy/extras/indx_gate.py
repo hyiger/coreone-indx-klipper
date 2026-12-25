@@ -37,6 +37,8 @@
 #           print it moves the head all the same: not while somebody has a
 #           hand at a tool
 #   CLEAR   ends a pause: not one whose print is still there
+#   OWN     belongs to the print while there is one, which would be ruined
+#           from outside: only a line of the print itself
 #   FREE    no check here: it touches nothing, it ends something, or it
 #           looks itself (the table says which)
 #
@@ -44,7 +46,7 @@
 # coreone/test/indx/command_gate_test.py.
 
 IDLE, ANSWER, HEAD, FREE = "idle", "answer", "head", "free"
-PRINT, CLEAR = "print", "clear"
+PRINT, CLEAR, OWN = "print", "clear", "own"
 
 # What waits for an answer, by the macro that asks (HANDS_ON_MACROS of
 # indx_toolchanger.py), a dock that is calibrated by hand, and the filament
@@ -115,6 +117,10 @@ TABLE = (
     (PRINT, (), "PAUSE M601 RESUME"),
     # Without its pause a print can not go back to where it was
     (CLEAR, (), "CLEAR_PAUSE"),
+    # The tools of a print, its motors and its file.  (What a screen sends
+    # to tidy up after one print may come when the next one runs)
+    (OWN, (), "M863 INDX_TOOL_MAPPING M84 M18 SET_STEPPER_ENABLE"
+     " SDCARD_RESET_FILE"),
     # They end something: always, whatever else goes on
     (FREE, (), "_LOAD_FILAMENT_ABORT _CHANGE_FILAMENT_ABORT _CHANGE_ALL_ABORT"
      " _COLD_PULL_ABORT _COLD_PULL_FINISH _AUTOLOAD_DISMISS _CAL_STOP"
@@ -139,7 +145,7 @@ TABLE = (
      " SET_INDX_HEAD_LED INDX_HOTEND_MODEL_STATUS"
      " INDX_AUTO_RETRACT_STATUS SET_INDX_RETRACTED"
      " INDX_FILAMENT_SENSORS QUERY_FILAMENT_SENSOR SET_FILAMENT_SENSOR"
-     " INDX_TOOL_MAPPING M863 M864 M573 M572 M555 M862.1 M862.2 M862.3"
+     " M864 M573 M572 M555 M862.1 M862.2 M862.3"
      " QUERY_NOZZLES SET_NOZZLE"
      " SET_FILAMENT CLEAR_FILAMENT QUERY_FILAMENT LIST_FILAMENTS"
      " SET_FILAMENT_SPOOL FILAMENT_PURGED FILAMENT_CHECK M865"
@@ -147,7 +153,7 @@ TABLE = (
      " SET_SHEET LIST_SHEETS APPLY_SHEET SHEET_SAVE_Z"
      " M106 M107 M141 M191 SET_CHAMBER_TEMPERATURE CHAMBER_COOLING_STATUS"
      " CHAMBER_PROTECTION_STATUS CHAMBER_FILTRATION CHAMBER_FILTER_CHANGED"
-     " M147 M148 M84 M201 M204 M906"
+     " M147 M148 M201 M204 M906"
      " STOCK_EXTENSION_STATUS STOCK_TOOL_OFFSET_SENSOR_STATUS"
      " TOOL_OFFSET_SENSOR_STATUS GC_TUNE_STATUS"
      " CRASH_DETECT ESTALL_DETECT ESTALL_BLOCK ESTALL_STATS M591"
@@ -193,7 +199,13 @@ class IndxGate:
             "SCREEN_PICK": self._lost_nozzle,
             "M574": self._noted_only,
             "M870": self._vent_stays,
-            "CHAMBER_VENT": self._vent_stays}
+            "CHAMBER_VENT": self._vent_stays,
+            "M863": self._mapping_report,
+            "INDX_TOOL_MAPPING": self._mapping_dropped,
+            "M84": self._not_the_axes,
+            "M18": self._not_the_axes,
+            "SET_STEPPER_ENABLE": self._no_axis,
+            "SDCARD_RESET_FILE": self._no_file}
         self.printer.register_event_handler("klippy:ready",
                                             self._handle_ready)
     # Once every module and macro has its commands, and the macros that
@@ -237,6 +249,8 @@ class IndxGate:
             reason = None if real_job else self._waits(())
         elif rule == CLEAR:
             reason = self._clear()
+        elif rule == OWN:
+            reason = self._own()
         elif job:
             reason = self._print()
         else:
@@ -286,6 +300,17 @@ class IndxGate:
             return ("the print is paused, not over. RESUME goes on with it,"
                     " CANCEL_PRINT ends it")
         return None
+    # What is of the print that runs or is paused: from that print only.
+    # (What is left of a host's print after the file that it handed it to
+    # is none.  A line that somebody types in the terminal of a host is
+    # not told from the lines of its print.)
+    def _own(self):
+        number, source, state = self.changer.current_job(False)
+        if state == "none":
+            return None
+        if self._from_sd() if source == "file" else self._from_stream():
+            return None
+        return self._print()
     # Whether this is a line of the file that prints, or one that came to
     # the pseudo-terminal, as a host streams them
     def _from_sd(self):
@@ -356,6 +381,30 @@ class IndxGate:
         params = self.gcode._get_extended_params(gcmd)
         return (params.get('PRINT', None) is None
                 and params.get('PRINT_END', None) is None)
+    # (M863 alone lists the mapping)
+    def _mapping_report(self, gcmd):
+        params = gcmd.get_command_parameters()
+        return not any([p in params for p in "PLER"])
+    # (what was put away for a print that starts later is not of this one)
+    def _mapping_dropped(self, gcmd):
+        params = self.gcode._get_extended_params(gcmd)
+        params = params.get_command_parameters()
+        return 'KEEP' not in params and 'RESTORE' not in params
+    # The extruder has no position to lose: M84 E.  And the idle timeout
+    # turns off what nobody uses, also in a print that has stalled.
+    def _not_the_axes(self, gcmd):
+        idle_timeout = self.printer.lookup_object('idle_timeout', None)
+        if getattr(idle_timeout, 'timing_out', False):
+            return True
+        params = gcmd.get_command_parameters()
+        return 'E' in params and not any([a in params for a in "XYZ"])
+    def _no_axis(self, gcmd):
+        params = self.gcode._get_extended_params(gcmd)
+        return not params.get('STEPPER', '').startswith(
+            ("stepper_x", "stepper_y", "stepper_z"))
+    # (a print of a host has no file to lose)
+    def _no_file(self, gcmd):
+        return self.changer.current_job(False)[1] != "file"
 
 def load_config(config):
     return IndxGate(config)

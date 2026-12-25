@@ -8,6 +8,10 @@
 # another dock.  Spool join: when the filament of a tool runs out, the
 # print goes on with another tool.  Both follow Prusa's firmware
 # (tool_mapper.cpp, spool_join.cpp, M863, M864).
+#
+# Both are of one print, as there: what is set before it is used by the
+# next print, of a file or of a host, and is gone when that one is over,
+# however it ended.
 import logging
 
 # The tools that the g-code of a print names -> the tools of the printer
@@ -146,8 +150,13 @@ class IndxToolMapping:
         self.declined = None
         # The mapping and the joins that a print which starts later was
         # set with (PRINT_AFTER): mapping on, its table, the joins
-        self.kept = None
+        self.kept = self.kept_id = None
+        # The number of the print that uses them (PrintJob of the tool
+        # changer), None while they are for the next one
+        self.job = None
         self.changer.set_tool_mapping(self)
+        self.printer.register_event_handler("indx_toolchanger:job",
+                                            self._handle_job)
         self.gcode.register_command("M863", self.cmd_M863,
                                     desc=self.cmd_M863_help)
         self.gcode.register_command("M864", self.cmd_M864,
@@ -158,11 +167,37 @@ class IndxToolMapping:
         self.gcode.register_command("INDX_TOOL_MAPPING",
                                     self.cmd_INDX_TOOL_MAPPING,
                                     desc=self.cmd_INDX_TOOL_MAPPING_help)
+    # A print begins, changes or ends.  With its end go its mapping and
+    # its joins: nobody has to send that, late, into the next print.  (The
+    # job of a host also ends where it hands its print to a file: that is
+    # the same print.)
+    def _handle_job(self, number, source, state, prev_state):
+        if state != "none":
+            self.job = number
+            return
+        if source == "host" and self.changer.from_host is not None:
+            return
+        self.job = None
+        if self._reset():
+            self.gcode.respond_info(
+                "The print is over, and so are its tool mapping and its"
+                " spool joins (M863, M864)")
+    # Returns whether there was something that a print would have used
+    def _reset(self):
+        used = self.mapper.is_enabled() or bool(self.joins.joins)
+        self.mapper.reset()
+        self.joins.reset()
+        return used
+    # The end of the print before may not have been seen yet: it would
+    # take along what is set now, or leave what is not of this print
+    def _look(self):
+        self.changer.current_job()
     # For the tool changer: the tool that a g-code means
     def map_tool(self, gcode_tool):
         if gcode_tool not in range(self.mapper.count):
             raise self.printer.command_error("There is no tool %d"
                                              % (gcode_tool,))
+        self._look()
         tool = self.mapper.to_tool(gcode_tool)
         if tool is None:
             raise self.printer.command_error(
@@ -177,6 +212,7 @@ class IndxToolMapping:
         # As in Prusa's firmware: "M863 M P<tool> L<g-code tool>",
         # "M863 E<0|1>", "M863 R"
         params = gcmd.get_command_parameters()
+        self._look()
         if 'M' in params and 'P' in params and 'L' in params:
             gcode_tool = self._get_tool(gcmd, 'L')
             tool = self._get_tool(gcmd, 'P')
@@ -198,6 +234,7 @@ class IndxToolMapping:
     def cmd_M864(self, gcmd):
         # As in Prusa's firmware: "M864 J A<tool> B<tool>", "M864 R"
         params = gcmd.get_command_parameters()
+        self._look()
         if 'J' in params and 'A' in params and 'B' in params:
             spool_1 = self._get_tool(gcmd, 'A')
             spool_2 = self._get_tool(gcmd, 'B')
@@ -385,36 +422,58 @@ class IndxToolMapping:
             msg += " (M864)"
         raise gcmd.error(msg)
     # A print that starts later is to print with the tools that were
-    # chosen for it, whatever was mapped or joined in between: KEEP=1
-    # notes what there is, RESTORE=1 puts that back, once.  (M863 can not
-    # say all of it: a g-code tool without a tool, whose own tool nobody
-    # else has.)
+    # chosen for it, and no other print is: KEEP=1 puts away what there
+    # is, RESTORE=1 puts that back, once, whatever was mapped or joined in
+    # between, and DROP=1 forgets it.  (M863 can not say all of it: a
+    # g-code tool without a tool, whose own tool nobody else has.)  ID=<n>
+    # with KEEP is the number of that print (variable "id" of
+    # PRINT_AFTER), for a screen that looks whose tools are kept.
     cmd_INDX_TOOL_MAPPING_help = (
-        "Note the tool mapping and the spool joins as they are (KEEP=1),"
-        " or put back what was noted (RESTORE=1)")
+        "Put the tool mapping and the spool joins away for a print that"
+        " starts later (KEEP=1), put them back (RESTORE=1), or forget them"
+        " (DROP=1)")
     def cmd_INDX_TOOL_MAPPING(self, gcmd):
+        self._look()
         if gcmd.get_int('KEEP', 0, minval=0, maxval=1):
+            self.kept_id = gcmd.get_int('ID', None, minval=0)
             self.kept = (self.mapper.enabled,
                          list(self.mapper.gcode_to_tool),
                          list(self.joins.joins))
+            self._reset()
+        elif gcmd.get_int('DROP', 0, minval=0, maxval=1):
+            self.kept = self.kept_id = None
         elif gcmd.get_int('RESTORE', 0, minval=0, maxval=1):
             if self.kept is None:
                 raise gcmd.error("No tool mapping was noted:"
                                  " INDX_TOOL_MAPPING KEEP=1 does that")
             enabled, table, joins = self.kept
-            self.kept = None
+            self.kept = self.kept_id = None
             self.mapper.enabled = enabled
             self.mapper.gcode_to_tool = table
             self.joins.joins = joins
         else:
-            raise gcmd.error("INDX_TOOL_MAPPING KEEP=1 or RESTORE=1")
+            raise gcmd.error("INDX_TOOL_MAPPING KEEP=1, RESTORE=1 or"
+                             " DROP=1")
     def get_status(self, eventtime):
+        # What is kept, as that print will have it (a mapping that is
+        # switched off changes no tool)
+        kept_tools = kept_joins = None
+        if self.kept is not None:
+            enabled, table, joins = self.kept
+            kept_tools = [-1 if t is None else t for t in table]
+            if not enabled:
+                kept_tools = list(range(self.mapper.count))
+            kept_joins = [list(j) for j in joins]
         return {'enabled': self.mapper.is_enabled(),
                 'gcode_to_tool': [-1 if t is None else t
                                   for t in self.mapper.gcode_to_tool],
                 'joins': [list(j) for j in self.joins.joins],
                 'join_count': self.join_count,
-                'kept': self.kept is not None}
+                'kept': self.kept is not None,
+                'kept_id': self.kept_id,
+                'kept_tools': kept_tools,
+                'kept_joins': kept_joins,
+                'job': self.job}
 
 def load_config(config):
     return IndxToolMapping(config)

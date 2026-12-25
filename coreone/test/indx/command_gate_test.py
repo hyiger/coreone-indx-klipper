@@ -215,6 +215,7 @@ class Bench:
         self.pause.update(is_sd_print_gone=lambda: False, is_sd_paused=(
             lambda: self.job[1] == "file" and self.pause.is_paused))
         self.is_dispatching = False
+        self.idle_timeout = type("IdleTimeout", (), {'timing_out': False})()
         self.changer, self.ready = Changer(self), []
         self.ran = []
         self.gcode = gcode.GCodeDispatch(self)
@@ -270,6 +271,8 @@ class Bench:
             return self
         if name == 'pause_resume':
             return self.pause
+        if name == 'idle_timeout':
+            return self.idle_timeout
         if name in self.status:
             status = self.status[name]
             return type("Macro", (), {
@@ -310,6 +313,8 @@ def streamed(bench):
     bench.is_dispatching = True
 def by_hand(bench):
     bench.status['indx_toolchanger']['calibrating'] = 3
+def timed_out(bench):
+    bench.idle_timeout.timing_out = True
 
 LOAD = waits("LOAD_FILAMENT", waiting=True, tool=2)
 CALIBRATION = waits("CALIBRATE_PRINTER", step="docks")
@@ -439,7 +444,25 @@ STATES = (
 )
 # With parameters that make them what the state is about
 LINES = {"M574": "M574 T215 F4 I", "M870": "M870 C",
-         "CHAMBER_VENT": "CHAMBER_VENT PRINT_END=1"}
+         "CHAMBER_VENT": "CHAMBER_VENT PRINT_END=1", "M863": "M863 R",
+         "INDX_TOOL_MAPPING": "INDX_TOOL_MAPPING RESTORE=1",
+         "SET_STEPPER_ENABLE": "SET_STEPPER_ENABLE STEPPER=stepper_x"}
+# The mapping of a print, its motors and its file are its own while it is
+# there: let in from anywhere else but in these states (Dockside #233).  A
+# print of a host has no file
+OWN = ["M863", "INDX_TOOL_MAPPING", "M84", "M18", "SET_STEPPER_ENABLE",
+       "SDCARD_RESET_FILE"]
+A_FILE_IS_THERE = (
+    "a file prints", "a file that M25 paused", "a file is paused",
+    "the filament change of a print",
+    "a line of a host in the filament change of a file",
+    "the filament change of a print whose pause was cleared",
+    "a filament change that stopped with an error",
+    "a filament change of an earlier pause",
+    "a filament change that takes its last steps")
+A_HOST_IS_THERE = (
+    "a host prints", "a host is paused", "a host prints and a load waits",
+    "a console in the filament change of the print of a host")
 # CLEAR_PAUSE is let in but where the print of the pause is still there: a
 # file's, or one of a host in its filament change (#373)
 KEEPS_ITS_PAUSE = (
@@ -461,6 +484,10 @@ def test_every_command_in_every_state():
         let_in = checked if let_in == ALL else let_in.split()
         if what not in KEEPS_ITS_PAUSE:
             let_in = let_in + ["CLEAR_PAUSE"]
+        if what in A_HOST_IS_THERE:
+            let_in = let_in + ["SDCARD_RESET_FILE"]
+        elif what not in A_FILE_IS_THERE:
+            let_in = let_in + OWN
         check(set(let_in) <= set(checked), "%s: no such commands: %s"
               % (what, sorted(set(let_in) - set(checked))))
         bench = Bench()
@@ -484,6 +511,8 @@ def test_every_command_in_every_state():
                 check("CANCEL_PRINT ends " in error, "%s: %s" % (what, error))
                 continue
             words = told if isinstance(told, tuple) else (told,)
+            if command in OWN:
+                words = (RUNS, PAUSED)
             check(any(w in error for w in words) and error.startswith(
                 "Nothing was done: " if command[0] == "_"
                 else command + ": "), "%s, %s: said '%s'"
@@ -551,7 +580,45 @@ def test_exceptions():
             ("a load", LOAD, 'CHAMBER_VENT PRINT="PLA,PETG"', False),
             ("a load", LOAD, 'chamber_vent control=off print="PLA"', False),
             ("a print, from a console", job("file", "printing"),
-             "CHAMBER_VENT", True)):
+             "CHAMBER_VENT", True),
+            # What is a print's own: a report, the motor of the extruder,
+            # what is put away for another print
+            ("a print", job("file", "printing"), "M863", True),
+            ("a print", job("file", "printing"), "M863 M P2 L0", False),
+            ("a print", job("file", "printing"), "M863 E0", False),
+            ("a print", job("file", "printing"), "M863 R", False),
+            ("a line of a print", job("file", "printing", from_sd=True),
+             "M863 R", True),
+            ("a pause", paused, "M863 E1", False),
+            ("a print", job("host", "printing"), "M863 E1", False),
+            ("a line of a print of a host",
+             both(job("host", "printing"), streamed), "M863 E1", True),
+            ("a line of a host while a file prints",
+             both(job("file", "printing"), streamed), "M863 E1", False),
+            ("a print", job("file", "printing"),
+             "INDX_TOOL_MAPPING DROP=1", True),
+            ("a print", job("file", "printing"),
+             "INDX_TOOL_MAPPING KEEP=1", False),
+            ("a pause", paused, "M84 E", True),
+            ("a pause", paused, "M18 E", True),
+            ("a pause", paused, "M84 X E", False),
+            ("a pause", paused, "M84 Z", False),
+            ("a pause", paused, "M84", False),
+            ("a pause", paused,
+             "SET_STEPPER_ENABLE STEPPER=stepper_y ENABLE=0", False),
+            ("a pause", paused,
+             "SET_STEPPER_ENABLE STEPPER=stepper_z1 ENABLE=0", False),
+            ("a pause", paused,
+             "SET_STEPPER_ENABLE STEPPER=extruder ENABLE=0", True),
+            ("a print of a host that has stalled", job("host", "printing"),
+             "M84", False),
+            ("the idle timeout in a print of a host that has stalled",
+             both(job("host", "printing"), timed_out), "M84", True),
+            ("the idle timeout in a pause", both(paused, timed_out), "M84",
+             True),
+            ("a pause", paused, "SDCARD_RESET_FILE", False),
+            ("a pause without a print", job(None, "none", paused=True),
+             "SDCARD_RESET_FILE", True)):
         bench = Bench()
         change(bench)
         bench.macros.macros = {}

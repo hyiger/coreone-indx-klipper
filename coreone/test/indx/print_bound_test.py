@@ -1,0 +1,337 @@
+#!/usr/bin/env python3
+# What belongs to one print ends with it: its tool mapping and its spool
+# joins (klippy/extras/indx_tool_mapping.py) and its runout
+# (klippy/extras/indx_filament_sensors.py), with the real print job of
+# the tool changer.
+#
+# - each end of a print, of a file and of a host, and what is no end: a
+#   pause, and a host that hands its print to the SD card
+# - what is mapped right after the end, before the tool changer has seen
+#   it, is the next print's; and a print that starts without a mapping
+#   right after one that had one does not get that
+# - what is put away for a print that starts later is not for one before
+# - a runout is one of the print that runs, or none
+#
+# This file may be distributed under the terms of the GNU GPLv3 license.
+import os, sys
+
+TEST_DIR = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(TEST_DIR, "..", "..", "..", "klippy"))
+from extras import indx_filament_sensors, indx_tool_mapping
+import print_job_test
+
+SWAPPED = [2, 1, -1, 3]
+NONE = [0, 1, 2, 3]
+
+def check(cond, what):
+    if not cond:
+        raise SystemExit("FAIL %s" % (what,))
+
+class Refused(Exception):
+    pass
+
+class Gcode:
+    def __init__(self):
+        self.said = []
+    def register_command(self, name, func, desc=None):
+        pass
+    def respond_info(self, msg, log=True):
+        self.said.append(msg)
+
+class Gcmd:
+    error = Refused
+    def __init__(self, **params):
+        self.params = params
+    def get_command_parameters(self):
+        return self.params
+    def get_int(self, name, default=None, minval=None, maxval=None):
+        value = self.params.get(name, default)
+        return value if value is None else int(value)
+    def respond_info(self, msg):
+        pass
+
+# The configuration, of a printer without any macros
+class Config:
+    error = Refused
+    def __init__(self, machine):
+        self.machine = machine
+    def get_printer(self):
+        return self.machine
+    def get_name(self):
+        return "indx_tool_mapping"
+    def get(self, name, default=None):
+        return default
+    def getfloat(self, name, default=None, **limits):
+        return default
+
+class Machine(print_job_test.Machine):
+    command_error = Refused
+    def __init__(self):
+        self.handlers = {}
+        self.gcode = Gcode()
+        print_job_test.Machine.__init__(self)
+        self.objects.update({
+            'gcode': self.gcode, 'indx_toolchanger': self.changer,
+            'gcode_macro': type("Macros", (), {
+                'load_template': lambda self, config, name, default="": None
+            })()})
+        self.mapping = indx_tool_mapping.IndxToolMapping(Config(self))
+        self.stats = self.objects['print_stats']
+        # The sensors, as they are once klippy runs
+        s = indx_filament_sensors.IndxFilamentSensors.__new__(
+            indx_filament_sensors.IndxFilamentSensors)
+        s.printer, s.reactor, s.name = self, self.reactor, "sensors"
+        s.state, s.gcode, s.hold = "ok", self.gcode, 0
+        s.handled, s.was_printing = set(), False
+        s.runout_tool = s.runout_job = None
+        s.runout_gcode, s.runout_pause = None, False
+        s.sensors = [type("Sensor", (), {
+            'state': "has_filament", 'detected': True, 'enabled': True,
+            'tool': tool})() for tool in range(4)]
+        self.sensors = s
+        self.register_event_handler("indx_toolchanger:job", s._handle_job)
+    def load_object(self, config, name):
+        return self.objects[name]
+    def register_event_handler(self, event, callback):
+        self.handlers.setdefault(event, []).append(callback)
+    def send_event(self, event, *params):
+        print_job_test.Machine.send_event(self, event, *params)
+        for callback in self.handlers.get(event, []):
+            callback(*params)
+    def m863(self, **params):
+        self.mapping.cmd_M863(Gcmd(**params))
+    def m864(self, **params):
+        self.mapping.cmd_M864(Gcmd(**params))
+    def tool_mapping(self, **params):
+        self.mapping.cmd_INDX_TOOL_MAPPING(Gcmd(**params))
+    # A screen or a start g-code maps for a print: tool 0 is tool 2, and
+    # tool 3 goes on when that one runs out
+    def map(self):
+        self.m863(M="", P=2, L=0)
+        self.m863(E=1)
+        self.m864(J="", A=2, B=3)
+    def state(self):
+        st = self.mapping.get_status(self.reactor.now)
+        return st['enabled'], st['gcode_to_tool'], st['joins']
+    def mapped(self, what):
+        check(self.state() == (True, SWAPPED, [[2, 3]]),
+              "%s: the mapping is gone: %s" % (what, self.state()))
+        check(self.mapping.map_tool(0) == 2, "%s: tool 0" % (what,))
+    def unmapped(self, what):
+        check(self.mapping.map_tool(0) == 0, "%s: tool 0 is tool %s"
+              % (what, self.mapping.map_tool(0)))
+        check(self.state() == (False, NONE, []),
+              "%s: there is still a mapping: %s" % (what, self.state()))
+    def number(self):
+        return self.mapping.get_status(self.reactor.now)['job']
+    def told(self):
+        said, self.gcode.said = self.gcode.said, []
+        return len([msg for msg in said if "The print is over" in msg])
+
+# The mapping of a file lasts as long as its print, whatever ends it
+def test_file():
+    for end in ("complete", "cancelled", "error", "standby"):
+        m = Machine()
+        m.map()
+        check(m.number() is None, "a mapping for a print to come: %s"
+              % (m.number(),))
+        for i in range(3):
+            m.poll()
+        m.mapped("before the print")
+        m.stats.start()
+        m.poll()
+        m.mapped("in the print")
+        check(m.number() == m.look()[0] == 1, "its number: %s" % (m.number(),))
+        for state in ("paused", "printing", "paused"):
+            m.stats.state = state
+            m.poll()
+            m.mapped("a file that is %s" % (state,))
+            check(m.number() == 1, "its number, %s" % (state,))
+        check(m.told() == 0, "an end was told in the print")
+        m.stats.state = end
+        m.poll()
+        m.unmapped("after a print that ended '%s'" % (end,))
+        check(m.number() is None and m.told() == 1, "the end '%s' is told"
+              " once" % (end,))
+        # The next one is as it was sliced, and nothing is told of it
+        m.stats.start()
+        m.poll()
+        m.unmapped("the print after '%s'" % (end,))
+        m.stats.state = "complete"
+        m.poll()
+        check(m.told() == 0, "the end of a print without a mapping")
+
+# Nobody has looked since the end: what is mapped then is the next
+# print's, and what is left of the one before is not
+def test_between_two_looks():
+    m = Machine()
+    m.map()
+    m.stats.start()
+    m.poll()
+    m.stats.state = "complete"
+    # (a screen maps for the next print at once, with other tools)
+    m.m863(M="", P=1, L=3)
+    m.m863(E=1)
+    m.m864(J="", A=0, B=2)
+    want = (True, [0, -1, 2, 1], [[0, 2]])
+    check(m.state() == want, "mapped after the end: %s" % (m.state(),))
+    m.stats.start()
+    m.poll()
+    check(m.state() == want and m.number() == 2,
+          "in the next print: %s" % (m.state(),))
+    # The next print starts right after the last line of this one, with
+    # no mapping: its first tool is its own
+    m.stats.state = "complete"
+    m.stats.start()
+    check(m.mapping.map_tool(3) == 3, "tool 3 of the print after")
+    m.unmapped("back to back")
+    # A join alone
+    m.stats.state = "complete"
+    m.m864(J="", A=0, B=1)
+    check(m.state()[2] == [[0, 1]], "a join after the end")
+    # A short print that nobody has seen takes the mapping along
+    m.map()
+    m.stats.start()
+    m.stats.state = "complete"
+    m.unmapped("after a print between two looks")
+
+# A print of a host: its own end, one that it does not tell, the next one
+def test_host():
+    m = Machine()
+    m.map()
+    m.host_print('start')
+    m.host_streams()
+    m.poll()
+    m.mapped("a host prints")
+    check(m.number() == 1, "its number")
+    m.host_print('pause')
+    m.mapped("a pause of the host")
+    m.host_print('resume')
+    m.host_print('end')
+    m.unmapped("its end")
+    m.map()
+    m.host_print('start')
+    m.poll()
+    m.mapped("the next one")
+    # (it ends with the start of another one)
+    m.host_print('start')
+    m.unmapped("a start without an end before it")
+    m.host_print('end')
+    # One that is only seen by its moves, after the lines that map
+    m.map()
+    m.host_streams()
+    m.poll()
+    check(m.look()[1:] == ("host", "printing"), "a print by its moves")
+    m.mapped("a print that is seen by its moves")
+    m.stops()
+    m.nozzle.target = 0.
+    m.poll()
+    m.unmapped("its heaters are off")
+
+# A host that hands its print to the SD card: one print, with the end of
+# the file
+def test_handoff():
+    for looked in (True, False):
+        m = Machine()
+        m.host_print('start')
+        m.map()
+        m.stats.start()
+        if looked:
+            m.poll()
+        m.mapped("the file of a host")
+        check(m.look()[1] == "file" and m.number() == m.look()[0] == 2,
+              "the number of the file: %s" % (m.number(),))
+        check(m.told() == 0, "the hand-off is no end")
+        m.stats.state = "complete"
+        m.unmapped("the end of that file")
+        check(m.told() == 1, "the end is told")
+        m.host_print('end')
+        m.unmapped("the end of the host's")
+
+# What is put away for a print that starts later is not used before, and
+# what is mapped in between does not come with it
+def test_put_away():
+    m = Machine()
+    m.map()
+    m.tool_mapping(KEEP=1)
+    m.unmapped("while it waits")
+    check(m.mapping.get_status(0.)['kept'], "nothing was put away")
+    m.stats.start()
+    m.poll()
+    m.unmapped("another print meanwhile")
+    m.stats.state = "complete"
+    m.m863(M="", P=1, L=3)
+    m.m863(E=1)
+    m.tool_mapping(RESTORE=1)
+    m.mapped("put back")
+    m.stats.start()
+    m.poll()
+    m.mapped("in its print")
+    m.stats.state = "complete"
+    m.poll()
+    m.unmapped("after its print")
+    # Dropped with its print
+    m.map()
+    m.tool_mapping(KEEP=1)
+    m.tool_mapping(DROP=1)
+    check(not m.mapping.get_status(0.)['kept'], "it was not dropped")
+    try:
+        m.tool_mapping(RESTORE=1)
+    except Refused:
+        pass
+    else:
+        check(False, "what was dropped came back")
+    m.unmapped("dropped")
+
+# A runout is one of the print that runs: not of the one before
+def test_runout():
+    m = Machine()
+    def status():
+        st = m.sensors.get_status(m.reactor.now)
+        return st['runout_tool'], st['runout_job']
+    def runs_out(tool):
+        m.changer.tool = tool
+        m.objects['idle_timeout'].state = "Printing"
+        m.sensors.sensors[tool].state = "no_filament"
+        m.sensors._handle_runout(tool)
+        m.sensors.sensors[tool].state = "has_filament"
+    m.gcode.run_script_from_command = lambda script: None
+    check(status() == (None, None), "at the start: %s" % (status(),))
+    m.stats.start()
+    m.poll()
+    runs_out(0)
+    check(status() == (0, 1), "tool 0 ran out: %s" % (status(),))
+    for state in ("paused", "printing"):
+        m.stats.state = state
+        m.poll()
+        check(status() == (0, 1), "%s: %s" % (state, status()))
+    runs_out(3)
+    check(status() == (3, 1), "tool 3 ran out: %s" % (status(),))
+    m.stats.state = "complete"
+    m.poll()
+    check(status() == (None, None), "after the print: %s" % (status(),))
+    # Back to back, and in the second one before anybody looked
+    m.stats.start()
+    m.poll()
+    runs_out(1)
+    m.stats.state = "complete"
+    m.stats.start()
+    m.poll()
+    check(status() == (None, None), "the next print: %s" % (status(),))
+    m.stats.state = "complete"
+    m.stats.start()
+    runs_out(2)
+    check(status() == (2, m.look()[0]), "a runout before a look: %s"
+          % (status(),))
+    m.poll()
+    check(status()[0] == 2, "... stays: %s" % (status(),))
+
+def main():
+    for name, func in sorted(globals().items()):
+        if name.startswith("test_"):
+            func()
+            print("ok   %s" % (name,))
+    print("PASSED")
+
+if __name__ == "__main__":
+    main()

@@ -135,9 +135,11 @@ class IndxFilamentSensors:
         # Moves that end on a sensor of the head are not to be delayed
         self.hold = 0
         self.head = None
-        # Tools whose runout was acted on, and the one it was for last
+        # Tools whose runout was acted on, and the one it was for last in
+        # the print that runs, with the number of that print (PrintJob of
+        # the tool changer)
         self.handled = set()
-        self.runout_tool = None
+        self.runout_tool = self.runout_job = None
         self.was_printing = False
         printer.register_event_handler("klippy:ready", self._handle_ready)
         printer.register_event_handler("klippy:shutdown",
@@ -146,6 +148,8 @@ class IndxFilamentSensors:
                                        self._handle_homing_move_begin)
         printer.register_event_handler("homing:homing_move_end",
                                        self._handle_homing_move_end)
+        printer.register_event_handler("indx_toolchanger:job",
+                                       self._handle_job)
         self.gcode.register_command(
             "INDX_FILAMENT_SENSORS", self.cmd_INDX_FILAMENT_SENSORS,
             desc=self.cmd_INDX_FILAMENT_SENSORS_help)
@@ -181,6 +185,10 @@ class IndxFilamentSensors:
             self.head.aux_wait_idle()
     def _handle_homing_move_end(self, hmove):
         self.hold = max(0, self.hold - 1)
+    # A runout says nothing about the print after the one that it was in
+    def _handle_job(self, number, source, state, prev_state):
+        if state == "none" or number != self.runout_job:
+            self.runout_tool = self.runout_job = None
     def _note_raw(self, raw):
         for sensor, value, polarity in zip(self.sensors, raw, self.polarity):
             sensor.note_raw(value, polarity)
@@ -272,6 +280,10 @@ class IndxFilamentSensors:
             or not sensor.enabled or self._print_state() != "printing"):
             self.handled.discard(tool)
             return
+        changer = self.printer.lookup_object('indx_toolchanger', None)
+        self.runout_job = None
+        if changer is not None:
+            self.runout_job = changer.current_job(False)[0]
         self.runout_tool = tool
         logging.info("%s: the filament of tool %d ran out", self.name, tool)
         self.gcode.respond_info("The filament of tool %d ran out" % (tool,))
@@ -389,7 +401,8 @@ class IndxFilamentSensors:
                 'sensors': [s.state for s in self.sensors],
                 'filament_detected': [s.detected for s in self.sensors],
                 'enabled': [s.enabled for s in self.sensors],
-                'runout_tool': self.runout_tool}
+                'runout_tool': self.runout_tool,
+                'runout_job': self.runout_job}
 
 def load_config(config):
     return IndxFilamentSensors(config)
