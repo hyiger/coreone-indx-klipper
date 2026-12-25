@@ -81,8 +81,9 @@ class Machine:
                     name, default)
     def is_shutdown(self):
         return self.shutdown
+    start_args = {}
     def get_start_args(self):
-        return {}
+        return self.start_args
     def send_event(self, event, *args):
         pass
     # Reactor
@@ -199,6 +200,7 @@ def home(tries, at=None, **options):
     machine = make(tries, at, options)
     # (the endstop of a probe is at its z_offset: HomingViaProbeHelper)
     machine.z_offset = z_offset = options.get('z_offset', 0.)
+    machine.start_args = options.get('start_args', {})
     endstop = Value(get_position_endstop=lambda: z_offset)
     info = Value(speed=8., second_homing_speed=1.2, retract_dist=2.,
                  retract_speed=8.)
@@ -325,6 +327,11 @@ def test_passes_differ():
         error, m = home([first, high], z_offset=z_offset, home_retries=0)
         check("1.500mm apart" in error, "z_offset %s: '%s'"
               % (z_offset, error))
+    # Batch mode has no probe: every pass ends where its move ends
+    error, m = home([first, high], start_args={'debuginput': 'x.gcode'})
+    check(not error, "batch mode: '%s'" % (error,))
+    check_tries("batch mode", m, 2)
+    check(not m.messages, "batch mode: %s" % (m.messages,))
     # In the end it is an error
     for retries in (2, 1, 0):
         for bad, want in ((air, homing.NO_TRIGGER), (high, "1.500mm apart")):

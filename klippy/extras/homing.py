@@ -280,6 +280,9 @@ class Homing:
                 or self.printer.is_shutdown()):
                 raise
             return str(e)
+        if self.printer.get_start_args().get('debuginput') is not None:
+            # (batch mode: a pass ends where its move ends)
+            return None
         logging.info("homing: the passes of a home via probe are %.3fmm"
                      " apart", diff)
         if tolerance is None or abs(diff) <= tolerance:
