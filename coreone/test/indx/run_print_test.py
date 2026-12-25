@@ -208,6 +208,10 @@ class Tests(run_filament_test.Tests):
         # (the load cell sees the filament being pushed, as it is on the
         # printer: some 0.5 kg for each mm/s)
         machine.set_nozzle_pressure(PRESSURE_TAU, PULL_COUNTS)
+        # (the filament of the first tool is known to be at the tip of its
+        # nozzle, as after a load; of the other one nothing is known)
+        api.gcode_ok("SET_INDX_RETRACTED TOOL=%d DISTANCE=0"
+                     % (PRINT_TOOLS[0],))
         api.gcode_ok("SDCARD_PRINT_FILE FILENAME=%s" % (PRINT_FILE,), 30.)
         dock_fan = []
         def ended():
@@ -229,11 +233,15 @@ class Tests(run_filament_test.Tests):
         beeper = api.query("indx_beeper")
         check(beeper['done'] == 1 and beeper['needs_user'] == 0,
               "the beeps of the print: %s" % (beeper,))
-        # Each tool was seen to feed in its purges
+        # The first tool was seen to feed, when it was cleaned for the
+        # mesh and in the purges of the file.  (Those of the second one
+        # say nothing until its filament is known: 25 mm of it.)
         feed = api.query("indx_stuck_filament")
+        pulls = [feed['purge_pull'][tool] for tool in PRINT_TOOLS]
         check(feed['enabled'] and feed['cause'] is None
-              and all([feed['purge_pull'][tool] > 2. * feed['min_pull']
-                       for tool in PRINT_TOOLS]),
+              and pulls[0] is not None
+              and all([pull > 1.5 * feed['min_pull'] for pull in pulls
+                       if pull is not None]),
               "the purges of the print: %s" % (feed,))
         # The file told its layers (the print status of Klipper)
         info = api.query("print_stats")['info']

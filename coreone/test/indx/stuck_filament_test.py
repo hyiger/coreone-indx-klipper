@@ -13,7 +13,9 @@
 #   alone;
 # - the message goes when the print goes on or is over, and not before;
 # - a tool that feeds nothing in its purge, also recorded there, is found
-#   out before it prints, and one that feeds is not taken for it
+#   out before it prints, and one that feeds is not taken for it: not for
+#   filament that was pulled back and only comes forth again, by whomever
+#   and however far;
 # - M591 switches it for the moves that follow, until the end of the print,
 #   and the highest pull of each tool is noted also while it is off.
 #
@@ -169,7 +171,13 @@ class Printer:
     counts_per_gram = 78.
     tool_count = 8
     diameter = .4
+    step_dist = .0025
     def __init__(self, options=""):
+        # What was pulled back before a purge: 8.8 mm in the record
+        self.auto_retract, self.retracted = self, [8.8] * self.tool_count
+        # From when on klippy counts the extruder from somewhere else, and
+        # how far that is off (a move of force_move)
+        self.shifts_at, self.shift = None, 17.
         self.now, self.e, self.speed = 100., 0., 5.3
         self.path = []
         self.tool, self.job, self.state = 0, 1, "none"
@@ -258,8 +266,16 @@ class Printer:
         self.flushes = []
     def get_extruder(self):
         return self
-    def find_past_position(self, print_time):
+    def _place(self, print_time):
         return min(self.path, key=lambda p: abs(p[0] - print_time))[1]
+    def find_past_position(self, print_time):
+        shifted = self.shifts_at is not None and self.now >= self.shifts_at
+        return self._place(print_time) + (self.shift if shifted else 0.)
+    e_stepper = property(lambda self: self)
+    def get_past_mcu_position(self, print_time):
+        return int(self._place(print_time) / self.step_dist)
+    def get_step_dist(self):
+        return self.step_dist
     # the load cell
     def add_client(self, callback):
         self.client = callback
@@ -546,7 +562,17 @@ def test_not_empty():
     quiet(Printer(ON), "a short purge", EMPTY[:110], places=PURGED[:110])
     # It pushes only what it pulled back before
     back = [-(i % 40) * .2 for i in range(200)]
-    quiet(Printer(ON), "back and forth", [0.] * 264, places=[0.] * 64 + back)
+    p = Printer(ON)
+    p.retracted = [0.] * 8
+    quiet(p, "back and forth", [0.] * 264, places=[0.] * 64 + back)
+    # How far the filament is from the tip is not known, or nothing on
+    # this printer keeps track of it
+    p = Printer(ON)
+    p.retracted = [None] * 8
+    quiet(p, "a filament that is anywhere")
+    p = Printer(ON)
+    p.auto_retract = None
+    quiet(p, "no automatic retraction")
     # A purge that is too short, and then the print, with less of a pull:
     # it is no part of the purge (none is with the nozzle out of the bin)
     p = Printer(ON)
@@ -570,6 +596,63 @@ def test_not_empty():
     check(not p.ran and p.purge_pull() == [None] * 8, "not a purge")
     print("ok   what is no tool that feeds nothing")
 
+# Moves of the extruder, (mm, mm/s) each, or (0, s) for a rest, and a pull
+# of 0.5 kg for each mm/s of what leaves the nozzle - none for filament
+# that is not at its tip, or that the tool does not have.  Returns the
+# force and the places.
+def extrude(back, moves, feeds=True):
+    places, force = [0.] * 64, [0.] * 64
+    place, tip = 0., back
+    for dist, speed in moves:
+        seconds = abs(dist) / speed if dist else speed
+        count = max(1, int(round(seconds * RATE / 4.)))
+        for i in range(count):
+            place += dist / count
+            places.append(place)
+            out = feeds and dist > 0. and place > tip
+            force.append(-500. * speed if out else 0.)
+        tip = max(tip, place)
+    return force, places
+
+# Filament that was pulled back pulls at nothing until it is at the tip of
+# the nozzle again: whoever pulled it back, a tool that feeds is none that
+# does not, and one that does not is still found
+def test_pulled_back():
+    flush = ((1.6, 20.), (6., 3.))
+    for what, back, moves, shifts in (
+        # (the printer pushes it forth by itself, ahead of the first move of
+        # the file: the first purge of a print)
+        ("the printer", 8., ((8., 15.),) + flush, True),
+        ("the file", 8.8, ((8., 20.), (.8, 20.)) + flush, False),
+        ("both", 14.8, ((8., 15.), (6.8, 20.)) + flush, True),
+        ("the file, in the purge", 8.,
+         ((-7., 40.), (0., .5), (15., 15.)) + flush, False),
+        ("nobody", 0., flush, False)):
+        for feeds in (True, False):
+            p = Printer(ON)
+            p.retracted = [back] * 8
+            if shifts:
+                # (a moment after the first push has begun)
+                p.shifts_at = p.now + .8
+            force, places = extrude(back, moves, feeds)
+            when, pull = p.purge(force, places=places), p.purge_pull()[0]
+            check(pull is not None and (when is None) == feeds
+                  and (1400. < pull < 10000. if feeds else pull == 0.),
+                  "pulled back by %s, a tool that feeds: %s - paused: %s, %s"
+                  % (what, feeds, when, pull))
+        # Too short to tell: nothing is said, and the next purge that is
+        # long enough does
+        p = Printer(ON)
+        p.retracted = [back] * 8
+        force, places = extrude(back, moves[:-1] + ((1., 3.),), False)
+        check(p.purge(force, places=places) is None
+              and p.purge_pull()[0] is None, "pulled back by %s, a short"
+              " purge: %s, %s" % (what, p.ran, p.purge_pull()))
+        force, places = extrude(back, moves, False)
+        check(p.purge(force, places=places) is not None,
+              "pulled back by %s, the purge after a short one" % (what,))
+    print("ok   filament that was pulled back, and only comes forth again")
+
 def main():
     logging.disable(logging.CRITICAL)
     test_record()
@@ -579,6 +662,7 @@ def main():
     test_M591()
     test_empty()
     test_not_empty()
+    test_pulled_back()
     print("PASSED")
 
 if __name__ == "__main__":

@@ -2277,22 +2277,28 @@ gears is the other way round: the extruder turns and pulls at nothing. The senso
 sees filament all the same. On 2026-12-25 a tool printed air for a quarter of an hour that way,
 after its filament had been tangled in the print before.
 
-That is looked for each time a tool purges into the waste bin, so before it prints. The first
-5 mm of a purge only fill the nozzle again. In the 5 mm after them the pull has to be higher than
-it was with the extruder at rest, by `min_pull` at the least:
+That is looked for each time a tool purges into the waste bin, so before it prints. The pull has
+to be higher than it was with the extruder at rest, by `min_pull` at the least. Only filament that
+leaves the nozzle counts: what was pulled back before the purge comes forth to the tip again
+first, 8 mm after a print or a cleaning and 9 mm after a tool change, and may do so without much
+of a pull. [`[indx_auto_retract]`](#automatic-retraction) knows how far that is. Then 1 mm more is
+left out, and the next 2 mm that go in at 2.5 mm/s or faster are measured:
 
 | Purges, PLA, 0.4 mm nozzles, 4 to 20 mm/s of filament | Pull over the one at rest |
 |---|---|
-| 92 of three tools that fed | 1.9 to 5.8 kg |
-| 8 of the tool that did not | 0.4 kg at most |
+| 92 of three tools that fed | 2.1 to 6.7 kg |
+| 8 of the tool that did not | 0.5 kg at most |
 
 If it is not, the print is paused with the nozzle out of the waste bin, and a message asks to load
 the tool again (`_FILAMENT_EMPTY`, with `M600` on its button). What is not checked:
 
-- A purge of less than about 10 mm. The first one of a tool in a print is long enough when the
-  pressure advance is measured in it, as in the stock configuration. With
-  `[indx_pressure_advance] calibrate_in_print: False` it is 6 to 7 mm, and the tool is checked
-  from its second purge on.
+- A purge that has less than about 3.5 mm of new filament, or that is slower. The first one of a
+  tool in a print is long enough when the pressure advance is measured in it, as in the stock
+  configuration. With `[indx_pressure_advance] calibrate_in_print: False` it is 6 to 7 mm, and how
+  much of that is fast enough depends on the filament profile.
+- A tool of which it is not known how far its filament is pulled back
+  (`INDX_AUTO_RETRACT_STATUS`), until 25 mm have gone through it, and any tool without
+  `[indx_auto_retract]`.
 - A tool with a nozzle wider than 0.4 mm: its pressure has not been measured.
 - A print with one tool after its start: it does not purge again.
 
