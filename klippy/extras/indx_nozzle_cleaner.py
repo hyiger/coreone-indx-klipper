@@ -440,6 +440,7 @@ class IndxNozzleCleaner:
     def set_purge_position_callback(self, callback):
         self.purge_position_callback = callback
     def _at_purge_position(self):
+        self.printer.send_event("indx_nozzle_cleaner:purge_position")
         if self.purge_position_callback is not None:
             self.purge_position_callback()
     # Things that are made of sequences

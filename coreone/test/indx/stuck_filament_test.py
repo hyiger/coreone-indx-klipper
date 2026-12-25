@@ -12,6 +12,8 @@
 #   and pauses when that fails; a tool change that came first is left
 #   alone;
 # - the message goes when the print goes on or is over, and not before;
+# - a tool that feeds nothing in its purge, also recorded there, is found
+#   out before it prints, and one that feeds is not taken for it
 # - M591 switches it for the moves that follow, until the end of the print,
 #   and the highest pull of each tool is noted also while it is off.
 #
@@ -69,8 +71,68 @@ HELD = """
 -1266 -1266 -1263 -1263 -1258 -1262 -1269 -1273 -1272 -1253 -1203 -1127 -1090
 -1113 -1111 -1121 -1191 -1269 -1299 -1300 -1291 -1292 -1267 -1211 -1134 -1102
 """
-FREE, HELD = [[10. * float(v) for v in text.split()]
-              for text in (FREE, HELD)]
+# The purge of a tool change, from 0.7 s before the extruder begins on: of
+# a tool that feeds ...
+FEEDS = """
+-297 -297 -296 -296 -297 -295 -296 -295 -296 -296 -296 -296 -295 -295 -296 -295
+-294 -295 -295 -295 -296 -294 -295 -294 -295 -293 -294 -294 -295 -294 -292 -294
+-293 -294 -294 -296 -293 -295 -296 -296 -294 -293 -295 -296 -297 -296 -296 -293
+-294 -294 -295 -298 -295 -295 -293 -295 -294 -294 -295 -294 -294 -295 -294 -294
+-295 -294 -294 -299 -301 -301 -304 -305 -309 -314 -317 -322 -325 -334 -341 -344
+-349 -353 -357 -359 -361 -367 -370 -373 -378 -380 -386 -389 -395 -399 -403 -405
+-414 -420 -426 -433 -440 -448 -457 -479 -489 -475 -463 -487 -534 -579 -593 -575
+-549 -521 -496 -485 -493 -500 -506 -510 -515 -519 -523 -529 -530 -536 -536 -537
+-537 -536 -541 -546 -551 -557 -561 -565 -571 -576 -583 -584 -589 -590 -611 -644
+-678 -701 -717 -730 -737 -745 -750 -753 -750 -747 -753 -754 -756 -761 -761 -762
+-764 -767 -768 -770 -768 -768 -765 -764 -762 -761 -757 -755 -756 -758 -757 -761
+-759 -758 -756 -756 -754 -752 -751 -750 -749 -748 -747 -744 -739 -731 -736 -733
+-733 -737 -736 -741 -740 -738 -740 -741 -738 -736 -733 -733 -732 -732 -725 -718
+-722 -725 -728 -730 -730 -732 -731 -734 -733 -733 -721 -675 -639 -614 -596 -579
+-566 -556 -547 -541 -535 -527 -525 -520 -517 -514 -510 -508 -506 -505 -503 -501
+-499 -498 -496 -495 -494 -493 -492 -492 -491 -490 -488 -488 -487 -486 -486 -485
+-486 -485 -484 -483 -482 -484 -482 -483 -480 -480 -479 -480 -477 -478 -468
+"""
+# ... and of one whose filament did not reach the gears.  (It printed air
+# for a quarter of an hour, 2026-12-25.)
+EMPTY = """
+-166 -167 -167 -165 -167 -165 -164 -164 -164 -166 -165 -164 -164 -165 -162 -165
+-164 -163 -163 -164 -164 -164 -162 -163 -162 -165 -165 -163 -162 -164 -163 -164
+-163 -164 -163 -164 -164 -164 -163 -164 -163 -165 -163 -163 -162 -161 -164 -162
+-162 -162 -163 -162 -164 -161 -164 -162 -162 -162 -165 -165 -164 -163 -163 -164
+-162 -162 -164 -162 -163 -163 -160 -160 -159 -159 -158 -158 -158 -157 -156 -152
+-153 -152 -152 -152 -152 -146 -145 -146 -146 -145 -145 -143 -144 -142 -144 -144
+-142 -144 -143 -144 -145 -144 -145 -145 -145 -145 -145 -143 -143 -143 -145 -145
+-146 -143 -138 -133 -132 -131 -132 -133 -133 -134 -134 -137 -138 -137 -138 -138
+-137 -141 -140 -143 -142 -143 -144 -146 -146 -145 -148 -149 -148 -149 -149 -148
+-149 -152 -153 -152 -151 -152 -152 -152 -152 -151 -151 -151 -153 -152 -154 -153
+-154 -152 -152 -151 -153 -153 -154 -153 -153 -153 -155 -152 -155 -155 -154 -153
+-155 -152 -153 -153 -155 -152 -151 -153 -152 -152 -152 -152 -149 -150 -149 -150
+-150 -150 -149 -150 -150 -150 -149 -148 -150 -148 -147 -147 -149 -148 -148 -145
+-146 -144 -144 -142 -143 -143 -143 -143 -144 -147 -148 -148 -148 -148 -147 -149
+-149 -148 -148 -149 -149 -148 -147 -148 -148 -147 -148 -147 -148 -149 -147 -149
+-148 -149 -149 -149 -148 -147 -147 -149 -148 -148 -148 -148 -150 -147 -148 -147
+-150 -148 -148 -147 -147 -150 -149 -147 -148 -147 -148 -147 -148 -147 -149
+"""
+# How far the extruder was in both (0.01 mm)
+PURGED = """
+0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 2 17 39 61 82 104 126
+148 170 192 214 235 257 279 301 323 345 366 388 410 432 454 476 497 519 541 563
+585 607 629 650 672 694 716 738 760 781 797 801 814 836 857 875 880 880 880 880
+881 883 885 888 890 892 895 897 899 902 904 906 909 911 913 915 918 920 922 925
+927 929 932 934 936 939 941 944 949 953 958 963 967 972 977 981 986 990 995
+1000 1004 1009 1014 1018 1023 1028 1032 1037 1041 1046 1051 1055 1060 1065 1069
+1074 1078 1083 1088 1092 1097 1102 1106 1111 1116 1120 1125 1129 1134 1139 1143
+1148 1153 1157 1162 1166 1171 1176 1180 1185 1190 1194 1199 1203 1208 1213 1217
+1222 1227 1231 1236 1241 1245 1250 1254 1259 1264 1268 1273 1278 1282 1287 1291
+1296 1296 1296 1296 1296 1296 1296 1296 1296 1296 1296 1296 1296 1296 1296 1296
+1296 1296 1296 1296 1296 1296 1296 1296 1296 1296 1296 1296 1296 1296 1296 1296
+1296 1296 1296 1296 1296 1296 1296 1296 1296 1296 1296 1296 1296 1296 1296 1296
+1296 1296 1296 1296 1296
+"""
+FREE, HELD, FEEDS, EMPTY = [[10. * float(v) for v in text.split()]
+                            for text in (FREE, HELD, FEEDS, EMPTY)]
+PURGED = [.01 * float(v) for v in PURGED.split()]
 
 def check(cond, what):
     if not cond:
@@ -106,6 +168,7 @@ class Printer:
     config_error = command_error = CommandError
     counts_per_gram = 78.
     tool_count = 8
+    diameter = .4
     def __init__(self, options=""):
         self.now, self.e, self.speed = 100., 0., 5.3
         self.path = []
@@ -137,6 +200,12 @@ class Printer:
         self.handlers[event] = callback
     def is_shutdown(self):
         return self.shutdown
+    def monotonic(self):
+        return self.now
+    def estimated_print_time(self, eventtime):
+        return eventtime
+    def get_nozzle(self, tool):
+        return self
     def register_callback(self, callback):
         self.callbacks.append(callback)
     def run_callbacks(self):
@@ -161,7 +230,7 @@ class Printer:
         self.ran.append(script)
         if command in self.fails:
             raise CommandError(command)
-        if command in ("PAUSE", "_FILAMENT_STUCK"):
+        if command in ("PAUSE", "_FILAMENT_STUCK", "_FILAMENT_EMPTY"):
             self.set_state("paused")
     def M591(self, **params):
         self.commands["M591"](Gcmd(self, **params))
@@ -192,14 +261,19 @@ class Printer:
     # So many seconds of a force, one that changes (values in turn), or
     # one that stays.  Returns when the print was paused, from the start
     # of it (s), or None
-    def play(self, force, seconds=None, scale=1., rate=RATE / 4.):
-        start = self.now
+    def play(self, force, seconds=None, scale=1., rate=RATE / 4.,
+             places=None):
+        start, e_start = self.now, self.e
         count = int((seconds if seconds is not None
                      else len(force) / rate) * RATE)
         paused, data = None, []
         for i in range(count):
             self.now += 1. / RATE
             self.e += self.speed / RATE
+            if places is not None:
+                at = i / RATE * rate
+                near = places[int(at):int(at) + 2]
+                self.e = e_start + near[0] + (at % 1.) * (near[-1] - near[0])
             self.path.append((self.now, self.e))
             value = force
             if isinstance(force, list):
@@ -214,6 +288,12 @@ class Printer:
                     paused = self.now - start
         self.path = self.path[-int(2. * RATE):]
         return paused
+    # A tool purges into the waste bin
+    def purge(self, force, places=PURGED):
+        self.handlers["indx_nozzle_cleaner:purge_position"]()
+        return self.play(force, places=places)
+    def purge_pull(self):
+        return self.module.get_status(0.)['purge_pull']
 
 ON = "enable: True\n"
 
@@ -391,6 +471,90 @@ def test_M591():
     check(not any(p.module.peaks), "the pull of the print before")
     print("ok   M591 S1, S0, R and the report")
 
+def test_empty():
+    # A tool that feeds, in many purges
+    p = Printer(ON)
+    for i in range(10):
+        check(p.purge(FEEDS) is None, "a tool that feeds: %s" % (p.said,))
+    pull = p.purge_pull()
+    check(3000 < pull[0] < 5000 and pull[1:] == [None] * 7,
+          "the pull of a tool that feeds: %s" % (pull,))
+    # ... and one that does not: a pause before its purge is over
+    p = Printer(ON)
+    p.tool = 3
+    when = p.purge(EMPTY)
+    status = p.module.get_status(0.)
+    check(when is not None and p.ran == ["(pause)", "PAUSE\nM400"]
+          and "Tool 3 feeds no filament" in p.said[0]
+          and (status['stuck_tool'], status['stuck_job'], status['cause'])
+          == (3, 1, "empty") and -300 < status['purge_pull'][3] < 400,
+          "a tool that feeds nothing: %s, %s, %s" % (when, p.said, status))
+    print("ok   a tool that feeds nothing stops the print %.1f s after its"
+          " extruder began; the pull went up by %d g, and by %d g of one that"
+          " feeds" % (when - .7, status['purge_pull'][3], pull[0]))
+    # The message goes when the print goes on, and the next purge of a
+    # tool that feeds nothing still stops it
+    p.set_state("printing")
+    status = p.module.get_status(0.)
+    check(status['cause'] is None and status['stuck_tool'] is None
+          and p.raw == ["// action:prompt_end"], "after RESUME: %s" % (p.raw,))
+    check(p.purge(EMPTY) is not None, "the second purge")
+    # The script of the configuration
+    p = Printer(ON + "empty_gcode: _FILAMENT_EMPTY TOOL={tool}\n"
+                "stuck_gcode: _FILAMENT_STUCK TOOL={tool}\n")
+    p.purge(EMPTY)
+    check(p.ran == ["_FILAMENT_EMPTY TOOL=0\nM400"], "the script: %s"
+          % (p.ran,))
+    # Off: only noted
+    p = Printer()
+    check(p.purge(EMPTY) is None and not p.ran and p.purge_pull()[0] < 400,
+          "with the detection off: %s, %s" % (p.ran, p.purge_pull()))
+    p.purge(FEEDS)
+    check(p.purge_pull()[0] < 400, "the lowest pull is not kept: %s"
+          % (p.purge_pull(),))
+    p.said = []
+    p.M591()
+    check("Lowest pull in a purge: T0 " in p.said[0], "%s" % (p.said,))
+    # The next print begins with none
+    p.set_state("none")
+    p.set_state("printing", 2)
+    check(p.purge_pull() == [None] * 8, "the purges of the print before")
+    print("ok   the script, the detection off, the report, the next print")
+
+def test_not_empty():
+    def quiet(p, what, force=EMPTY, **kwargs):
+        check(p.purge(force, **kwargs) is None and not p.ran
+              and p.purge_pull() == [None] * 8,
+              "%s: %s, %s" % (what, p.ran, p.purge_pull()))
+    # What is not looked for, or was not measured
+    quiet(Printer(ON + "min_pull: 0\n"), "min_pull 0")
+    p = Printer(ON)
+    p.diameter = .6
+    quiet(p, "a wide nozzle")
+    p = Printer(ON)
+    p.set_state("none")
+    quiet(p, "a purge without a print")
+    # The extruder did not rest before, so that there is nothing to hold
+    # the pull against
+    quiet(Printer(ON), "no rest", EMPTY[64:], places=PURGED[64:])
+    # Too little filament
+    quiet(Printer(ON), "a short purge", EMPTY[:110], places=PURGED[:110])
+    # It pushes only what it pulled back before
+    back = [-(i % 40) * .2 for i in range(200)]
+    quiet(Printer(ON), "back and forth", [0.] * 264, places=[0.] * 64 + back)
+    # Another tool is in the head by now
+    p = Printer(ON)
+    p.purge(EMPTY[:110], places=PURGED[:110])
+    p.tool = 1
+    p.play(EMPTY[110:], places=[v - PURGED[110] for v in PURGED[110:]])
+    check(not p.ran and p.purge_pull() == [None] * 8,
+          "a tool change in the purge: %s" % (p.ran,))
+    # Without a purge, nothing is looked for: a print may take little
+    p = Printer(ON)
+    p.play(EMPTY, places=PURGED)
+    check(not p.ran and p.purge_pull() == [None] * 8, "not a purge")
+    print("ok   what is no tool that feeds nothing")
+
 def main():
     logging.disable(logging.CRITICAL)
     test_record()
@@ -398,6 +562,8 @@ def main():
     test_action()
     test_message()
     test_M591()
+    test_empty()
+    test_not_empty()
     print("PASSED")
 
 if __name__ == "__main__":

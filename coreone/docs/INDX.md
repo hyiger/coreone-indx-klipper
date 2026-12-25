@@ -33,7 +33,7 @@ All of it runs in simulation. "On the printer" is the first printer, as of 2026-
 | Tool offset calibration | `[indx_tool_offset]`: `INDX_TOOL_OFFSET_CALIBRATE` / `G427` measure where each nozzle is — Z with the load cell on the bed, X and Y with the tool offset sensor — see [Tool offset calibration](#tool-offset-calibration) | yes, all eight tools (2026-12-18) |
 | Tool mapping, spool join | `[indx_tool_mapping]`: `M863`, `M864` and `INDX_SPOOL_JOIN` — the tools of a g-code file taken from other docks, and a second tool that goes on when the first runs out — see [Tool mapping and spool join](#tool-mapping-and-spool-join) | yes (2026-12-23) |
 | Filament sensors | `[indx_filament_sensors]`: the sensors of the eight tools, read from the extension board while the head is polled; a runout starts the filament change (`M600` of the stock configuration), or joins a spool or pauses the print — see [Filament sensors](#filament-sensors) | yes; a runout with `M600` (2026-12-15) and with a joined spool (2026-12-23) |
-| Stuck filament | `[indx_stuck_filament]`: the load cell sees the pull of the extruder at a filament that does not come from its spool, and the print is paused; `M591` — see [Stuck filament](#stuck-filament). **Off** in the stock configuration | the pull was measured with a filament held by hand (2026-12-25); the pause: no |
+| Stuck filament | `[indx_stuck_filament]`: the load cell sees the pull of the extruder at a filament that does not come from its spool, or that a tool feeds nothing in its purge, and the print is paused; `M591` — see [Stuck filament](#stuck-filament). **Off** in the stock configuration | the pull was measured with a filament held by hand (2026-12-25); the pause: no |
 | Printing from PrusaSlicer | `[indx_gcode]`, `G27`, `M109 R`/`C` and a printer profile for Klipper in `coreone/slicer` — see [Printing from PrusaSlicer](#printing-from-prusaslicer) | yes, with up to eight tools (2026-12-14) |
 | Automatic retraction | `[indx_auto_retract]`: the nozzle of a tool that is not printing is kept empty — the filament is pulled back after a purge and a print and before the bed is probed, and pushed forth before the next extrusion — see [Automatic retraction](#automatic-retraction) | yes, in the prints since 2026-12-12 |
 | Nozzle cleaner | `[indx_nozzle_cleaner]`: `G12`, `G750`, `INDX_CLEAN_NOZZLE`, `INDX_CLEAN_TOOLS` — purging into the waste bin, wiping on the brush, and a nozzle that is cleaned before it is measured — see [Nozzle cleaner](#nozzle-cleaner) | yes: the bin, the brush, a purge |
@@ -2259,9 +2259,6 @@ while its extruder stands still. A mean pull of more than `limit` over `window` 
 the extruder pushed, counts as stuck filament. The 12 kg of the default were passed in each of
 the three holds, 0.2 to 0.4 s later than 10 kg, and never without one.
 
-**It does not see a tool that has no filament at the gears.** The extruder pulls at nothing then,
-and the force does not rise at all.
-
 **What happens then.** The `stuck_gcode` runs, between two commands of the print. In the stock
 configuration that is `_FILAMENT_STUCK` of [coreone/macros](../macros/README.md): the print is
 paused as with `PAUSE`, and a message names the tool. Without a `stuck_gcode`, or when it fails,
@@ -2271,6 +2268,32 @@ filament that is still held stops it again.
 What Klipper had already sent to the motors when the filament went tight is still carried out,
 about a second of the print. The extruder slips meanwhile, so that piece gets too little
 filament.
+
+### A tool that feeds nothing
+
+A filament that broke, that the gears have ground down, or that was never pushed in as far as the
+gears is the other way round: the extruder turns and pulls at nothing. The sensor at the inlet
+sees filament all the same. On 2026-12-25 a tool printed air for a quarter of an hour that way,
+after its filament had been tangled in the print before.
+
+That is looked for each time a tool purges into the waste bin, so before it prints. The first
+5 mm of a purge only fill the nozzle again. In the 5 mm after them the pull has to be higher than
+it was with the extruder at rest, by `min_pull` at the least:
+
+| Purges, PLA, 0.4 mm nozzles, 4 to 20 mm/s of filament | Pull over the one at rest |
+|---|---|
+| 92 of three tools that fed | 1.9 to 5.8 kg |
+| 8 of the tool that did not | 0.4 kg at most |
+
+If it is not, the print is paused with the nozzle out of the waste bin, and a message asks to load
+the tool again (`_FILAMENT_EMPTY`, with `M600` on its button). What is not checked:
+
+- A purge of less than about 10 mm. The first one of a tool in a print is long enough when the
+  pressure advance is measured in it, as in the stock configuration. With
+  `[indx_pressure_advance] calibrate_in_print: False` it is 6 to 7 mm, and the tool is checked
+  from its second purge on.
+- A tool with a nozzle wider than 0.4 mm: its pressure has not been measured.
+- A print with one tool after its start: it does not purge again.
 
 ### Configuration
 
@@ -2283,10 +2306,12 @@ enable: True
 
 | Option | Default | |
 |---|---|---|
-| `enable` | `False` | Whether the detection is on when a print starts |
+| `enable` | `False` | Whether the detection of both is on when a print starts |
 | `limit` | 12000 | The pull that no free filament needs (g) |
 | `window` | 0.25 | The time that the pull is averaged over (s) |
-| `stuck_gcode` | none: `PAUSE` | What to do; `{tool}` is the tool. The stock configuration has `_FILAMENT_STUCK TOOL={tool}` |
+| `min_pull` | 1000 | By how much the pull has to go up in a purge (g); 0: a tool that feeds nothing is not looked for |
+| `stuck_gcode` | none: `PAUSE` | What to do about filament that is stuck; `{tool}` is the tool. The stock configuration has `_FILAMENT_STUCK TOOL={tool}` |
+| `empty_gcode` | none: `PAUSE` | What to do about a tool that feeds nothing. The stock configuration has `_FILAMENT_EMPTY TOOL={tool}` |
 | `load_cell` | `load_cell_probe` | The section of the load cell |
 
 ### Commands
@@ -2297,11 +2322,13 @@ enable: True
 
 **To find out whether the limit suits your filaments**, leave the detection off and print. The
 highest pull of each tool is noted all the same: `M591` shows it, and so does the log at the end
-of a print (`highest pull in the print`). It should stay well below 12 kg.
+of a print (`highest pull in the print`). It should stay well below 12 kg. The same goes for the
+lowest pull in a purge, which should stay well above 1 kg.
 
-`printer.indx_stuck_filament` has `enabled`, `limit`, `stuck_tool` and `stuck_job` (the tool whose
-filament is stuck in the pause that there is, and the number of its print, else `None`), and
-`highest_pull` (g, one number for each tool, 0: none noted).
+`printer.indx_stuck_filament` has `enabled`, `limit`, `min_pull`, `stuck_tool`, `stuck_job` and
+`cause` (the tool that the pause is about, the number of its print, and `stuck` or `empty`, else
+`None`), and for each tool `highest_pull` (g, 0: none noted) and `purge_pull` (the lowest one, g,
+`None`: none noted).
 
 ### Where it differs from Prusa's firmware
 
