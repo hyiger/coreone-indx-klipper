@@ -556,6 +556,11 @@ class ToolOffsetSensor:
             raise self.printer.command_error(
                 "Samples of the tool offset sensor were lost%s"
                 % (self._describe_trouble(),))
+        if not capture.frames:
+            # (none before wait_capture() gave up)
+            raise self.printer.command_error(
+                "The tool offset sensor sent no samples%s"
+                % (self._describe_trouble(),))
         return capture.get_samples()
     def _describe_trouble(self):
         status = self.status
