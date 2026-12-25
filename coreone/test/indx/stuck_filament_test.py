@@ -365,6 +365,18 @@ def test_M591():
     p.flush(p.now)
     p.play(-5000., .1)
     check(p.play(-15000., 1.) is not None, "M591 R")
+    # A switch that the end of its print overtakes does not come through
+    # in the next one
+    p = Printer(ON)
+    p.M591(S="0")
+    p.set_state("none")
+    p.flush(p.now)
+    p.set_state("printing", 2)
+    p.play(-5000., .1)
+    check(p.module.enabled and p.play(-15000., 1.) is not None,
+          "M591 S0 of the print before")
+    p = Printer(ON)
+    p.play(-12100., 1.)
     try:
         p.M591(S="2")
         check(False, "M591 S2 is taken")

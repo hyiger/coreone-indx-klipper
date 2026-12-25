@@ -94,6 +94,7 @@ class IndxStuckFilament:
         # with: it takes effect with the moves that come after it
         self.enabled = self.watching = self.default
         self.switches = collections.deque()
+        self.prints_over = 0
         # A filament that was found stuck, and is being dealt with
         self.acting = False
         # The one of the pause that there is, or None, with the number of
@@ -136,6 +137,7 @@ class IndxStuckFilament:
                              " kg)", self.name, self._describe_peaks(),
                              self.limit / 1000.)
             # (what is still on its way of it does not matter)
+            self.prints_over += 1
             self.switches.clear()
             self.enabled = self.watching = self.default
         if self.stuck_tool is not None and (state != "paused"
@@ -234,9 +236,14 @@ class IndxStuckFilament:
 
     def _switch(self, enable):
         self.enabled = enable
+        # (a switch that is still on its way when its print ends must not
+        # come through afterwards, into the next print)
+        prints = self.prints_over
+        def on_time(print_time):
+            if prints == self.prints_over:
+                self.switches.append((print_time, enable))
         toolhead = self.printer.lookup_object('toolhead')
-        toolhead.register_lookahead_callback(
-            lambda print_time: self.switches.append((print_time, enable)))
+        toolhead.register_lookahead_callback(on_time)
     cmd_M591_help = ("Detection of stuck filament: S1 on, S0 off, R as in"
                      " the configuration; without a parameter: report")
     def cmd_M591(self, gcmd):
