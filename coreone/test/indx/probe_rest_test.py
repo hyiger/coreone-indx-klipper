@@ -170,8 +170,9 @@ class Machine:
         return None
     def get_probe_params(self, gcmd):
         return {'probe_speed': 8.}
+    z_offset = 0.
     def get_offsets(self):
-        return 0., 0., 0.
+        return 0., 0., self.z_offset
 
 class ProbingMove(load_cell_probe.LoadCellProbingMove):
     def _pause_and_tare(self, gcmd, from_tare=False):
@@ -196,14 +197,16 @@ def make(tries, at=None, options={}):
 # A home of Z ("" or its error), and the printer after it
 def home(tries, at=None, **options):
     machine = make(tries, at, options)
-    endstop = Value(get_position_endstop=lambda: 0.)
+    # (the endstop of a probe is at its z_offset: HomingViaProbeHelper)
+    machine.z_offset = z_offset = options.get('z_offset', 0.)
+    endstop = Value(get_position_endstop=lambda: z_offset)
     info = Value(speed=8., second_homing_speed=1.2, retract_dist=2.,
                  retract_speed=8.)
     rail = Value(get_endstops=lambda: [(endstop, "stepper_z")],
                  get_homing_info=lambda: info)
     try:
         homing.Homing(machine).home_rails([rail], [None, None, START_Z],
-                                          [None, None, 0.])
+                                          [None, None, z_offset])
     except CommandError as e:
         return str(e), machine
     return "", machine
@@ -306,6 +309,22 @@ def test_passes_differ():
     error, m = home([first, close, first, second], home_retry_tolerance=.5)
     check(not error and len(m.messages) == 1, "a tolerance of 0.5: %s %s"
           % (error, m.messages))
+    # A probe with an offset: how far apart the passes are does not change
+    for z_offset in (-1.5, -.2, .7, 1.5):
+        for tries, count in (([first, second], 0), ([first, close], 0),
+                             ([first, (450, 450)], 0),
+                             ([first, high, first, second], 1),
+                             ([first, low, first, second], 1),
+                             ([first, air, first, second], 1)):
+            what = "z_offset %s, %s" % (z_offset, tries)
+            error, m = home(tries, z_offset=z_offset)
+            check(not error, "%s: '%s'" % (what, error))
+            check_tries(what, m, len(tries))
+            check(len(m.messages) == count and abs(m.pos[2] - z_offset) < 1e-9,
+                  "%s: %s, Z %s" % (what, m.messages, m.pos[2]))
+        error, m = home([first, high], z_offset=z_offset, home_retries=0)
+        check("1.500mm apart" in error, "z_offset %s: '%s'"
+              % (z_offset, error))
     # In the end it is an error
     for retries in (2, 1, 0):
         for bad, want in ((air, homing.NO_TRIGGER), (high, "1.500mm apart")):

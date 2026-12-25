@@ -268,12 +268,12 @@ class Homing:
     # first one did.  A probe that triggered in the air (a load cell can)
     # leaves the first pass far above the bed: the second then meets
     # nothing, or something elsewhere.  Returns what is wrong, or None.
-    # 'rise': how far the bed was moved away from where the first pass ended
+    # 'rise': how far _retract_move went, and by how much it then renamed
+    # the place where Z is.  So the bed, at 0 after the first pass, is at
+    # 'rise' for the second one (whatever the z_offset of the probe is).
     def _check_second_pass(self, probe_session, homing_info, rise, tolerance):
-        # (_retract_move has given the place where Z is a new name)
-        first_z = self.toolhead.get_position()[2] - rise
         try:
-            diff = first_z - self._probing_home(
+            diff = rise - self._probing_home(
                 probe_session, 2, homing_info.second_homing_speed)
         except self.printer.command_error as e:
             if (tolerance is None or NO_TRIGGER not in str(e)
