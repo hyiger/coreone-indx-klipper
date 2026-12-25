@@ -3408,6 +3408,19 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `wastebin_macros_test.py`: the old buttons at each prompt of a later run, with the same tool and
   another one, the current ones and the typed commands; offers in and after a print. — 2026-12-22
 
+- **A load that is aborted before it fed anything leaves the tool as it was (macros, NO reflash).**
+  `LOAD_FILAMENT` noted the material in `[filaments]` before it asked for the filament, and its
+  Abort left it there. An empty tool then counted as loaded: autoload offered nothing when
+  filament was pushed into it, and a screen showed it with a material (seen on the first printer on
+  2026-12-25; Dockside clears the tool itself after an Abort of its own). The material is now noted
+  after **Continue**, when the filament is fed, so an Abort before that, a restart of Klipper while
+  the prompt waits, and a Continue that is refused because X and Y are not homed any more leave the
+  material, the spool and the "was removed" mark of the tool alone. The Abort says which of the two
+  it was. A load that was typed while autoload asked about the same tool ends that offer at once; it
+  ended because the tool had a material. New variables of `LOAD_FILAMENT`: `material`, `fed`.
+  Tests: `maintenance_buttons_test.py` `test_load_notes_when_it_feeds`,
+  `test_autoload_after_an_abort`; `run_macro_autoload_test.py`. ⚠ SIMULATED ONLY. — 2026-12-25
+
 - **The Abort of a filament load docks the tool (macros, NO reflash).** An aborted load left the
   tool in the head, inside the waste bin, until somebody parked it (seen on the first printer on
   2026-12-23): after the idle timeout the head stood in the bin with its motors off.

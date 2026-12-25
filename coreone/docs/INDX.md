@@ -858,7 +858,11 @@ open, the change still waits, the tools of a `CHANGE_ALL` all stay queued, and a
 Abort of a load (`_LOAD_FILAMENT_ABORT`) turns the nozzle off, takes it out of the waste bin and
 puts the tool into its dock, so keep clear of the head when you press it; a hot nozzle is wiped
 first. For a load started with `LOAD_FILAMENT ... DOCK=0`, the abort leaves the tool in the
-head, outside the bin. If the prompt waited until the
+head, outside the bin. `[filaments]` gets the material when the filament is fed, after **Continue**:
+a load that is aborted before that leaves the tool as it was, an empty one empty, and filament that
+is pushed into it later is offered again. After an abort at the question whether filament came out,
+the tool keeps the material, as there may be filament in it: `CLEAR_FILAMENT TOOL=<n>` if there is
+none. If the prompt waited until the
 idle timeout turned X and Y off, or a step of the load ended with an error and the nozzle is not in
 the bin, nothing is moved, and the message says how to dock the tool. Each button of a load,
 of a change and of a cold pull carries the number of what it was shown for
@@ -1159,7 +1163,7 @@ Pages and slicers read it per tool in `printer.filaments.slots`: `material`, `ve
   before (`SET_FILAMENT_SPOOL TOOL=0 COLOR=ff0000` leaves vendor, name and both ids empty), as a
   spool that went in is another one.
 - **Whatever sets a tool's material forgets its spool**: `SET_FILAMENT` without the five, a load
-  (`LOAD_FILAMENT` sets the material), `M865 L`, a print that adopts its material, a removal that
+  (`LOAD_FILAMENT` sets the material when it begins to feed), `M865 L`, a print that adopts its material, a removal that
   a filament sensor sees, `CLEAR_FILAMENT`. A tool that was loaded again holds a spool that nobody
   has named yet. A removal while a print runs or is paused, of a file or of a
   [host](#tool-changing), forgets nothing: a filament change of the print names what goes in. A
