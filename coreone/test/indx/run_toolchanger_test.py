@@ -238,6 +238,7 @@ class Tests:
         self.session.wait_state("ready")
         status = self.wait_checked()
         check(status['tool'] == -1, "state %s" % (status,))
+        api = self.session.api
         # The restart does not either
         check(status['head_in_dock'] == 3 and self.stored_state() == {
             'tool': None, 'changing': False, 'head_in_dock': 3},

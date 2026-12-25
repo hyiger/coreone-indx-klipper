@@ -492,10 +492,10 @@ class Tests(screen.Tests):
         self.check_clean()
         wait_for(lambda: "did not work" in (self.prompt()[0] or ""), 10.,
                  "the question after the error")
+        # (it was moved away from the docks: nobody has to push it)
+        check(self.changer()['head_in_dock'] is None,
+              "still noted in dock %s" % (self.changer()['head_in_dock'],))
         self.press_ok("Skip")
-        self.asks("Push the head to the middle", "It is in the middle")
-        self.middle()
-        self.press_ok("It is in the middle")
         for i in range(2):
             self.asks("Loosen the dock screws", "All are loosened")
             api.gcode_ok("CALIBRATE_PRINTER")
