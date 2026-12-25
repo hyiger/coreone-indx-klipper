@@ -105,6 +105,9 @@ echo "=== what ends with its print: mapping, joins, runout, unit test"
 echo "=== whether a hand may be at a tool, asked in one place, unit test"
 "$PYTHON" "$TEST_DIR/hands_on_test.py"
 
+echo "=== a head that was left in a dock unit test"
+"$PYTHON" "$TEST_DIR/head_in_dock_test.py"
+
 echo "=== tool commands unit test"
 "$PYTHON" "$TEST_DIR/tool_commands_test.py"
 "$PYTHON" "$TEST_DIR/g29_phase_test.py"

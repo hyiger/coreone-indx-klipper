@@ -49,6 +49,8 @@ KNOWN_ORDER = {
         "the reader of .bbf files, loaded when it is first needed",
     ('indx_toolchanger.py', 'cmd_INDX_DOCK_ACCEPT'):
         "the calibration by hand is over, also when nothing is stored",
+    ('indx_toolchanger.py', 'cmd_INDX_DOCK_ASIDE'):
+        "the motors go off, so that the head can be pushed, and it says so",
     ('indx_tool_offset.py', '_set_dump'):
         "every measurement sets the folder for itself when it begins",
     ('indx_tool_offset.py', 'cmd_INDX_TOOL_OFFSET_CALIBRATE'):

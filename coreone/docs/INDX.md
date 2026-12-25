@@ -1068,11 +1068,12 @@ a shorter `unlock_y_offset`; they are marked as provisional there and are not de
 - `SET_INDX_TOOL_OFFSET TOOL=<n> [X=] [Y=] [Z=]`, then `SAVE_CONFIG`. The
   [calibration](#tool-offset-calibration) does this by itself.
 - `INDX_TOOLCHANGER_STATUS`
-- `INDX_DOCK_CALIBRATE DOCK=<n>`, `INDX_DOCK_ACCEPT`, `INDX_DOCK_ABORT` — below.
+- `INDX_DOCK_CALIBRATE DOCK=<n>`, `INDX_DOCK_ACCEPT`, `INDX_DOCK_ABORT`, `INDX_DOCK_ASIDE` — below.
 
 `printer.indx_toolchanger` has `state` (`unchecked`, `ready`, `unknown_nozzle`), `tool` (-1: none),
 `head_open`, `busy` (a tool change is under way), `notice` (a lost nozzle, until the head holds a
-tool again), `targets`, `docks`, `offsets`, `calibrating`, and for a record of how it does:
+tool again), `targets`, `docks`, `offsets`, `calibrating`, `head_in_dock` (the dock that the head
+was put into by hand, until it is out), and for a record of how it does:
 
 - `stats` — since Klipper started: `changes`, `print_picks` (the changes of them that fetched a
   tool for a print), `failed_changes` (a tool change that did not end with the tool that was
@@ -1182,7 +1183,9 @@ The measurement lets the dock position the head, as Prusa's wizard does:
    and `[mscnt_home]`), the screen's commands, a print from the virtual SD card and a delayed
    print (`PRINT_AFTER`) are refused, and a print that a host streams stops at its first home.
    Klipper's low-level commands check nothing: don't use `FORCE_MOVE`, `STEPPER_BUZZ`,
-   `SET_STEPPER_ENABLE` or `SET_KINEMATIC_POSITION` with a hand on the head.
+   `SET_STEPPER_ENABLE` or `SET_KINEMATIC_POSITION` with a hand on the head. (If the X or Y motor
+   was turned on, `INDX_DOCK_ACCEPT` measures nothing: it turns them off again and asks for the
+   head to be pushed in once more.)
 3. `INDX_DOCK_ACCEPT` backs off by `calibration_backoff`, pushes `calibration_push` into the dock
    at `calibration_current` and expects the motors to stall there (the Y end stop of the
    configuration, i.e. sensorless homing). It then retreats, finds out where the head is and
@@ -1190,6 +1193,20 @@ The measurement lets the dock position the head, as Prusa's wizard does:
    result.
 4. A dock that is further than `dock_tolerance` from where it is expected is refused. Otherwise
    the position is used from now on, and `SAVE_CONFIG` keeps it.
+
+**A calibration that is given up leaves the head where it was pushed.** The tool changer notes the
+dock before it turns the motors off (`printer.indx_toolchanger.head_in_dock`, in its state file),
+and the note stays over `INDX_DOCK_ABORT`, an error on the way out, a shutdown and a restart. While
+it is there the same is refused as with a hand on the head: homes, tools, a file or a delayed print
+that is to start. Push the head out of the docks, to the middle of the bed, and say so with
+`INDX_DOCK_ASIDE` (or "Head out of dock" in the menu of the screen, under the docks; the guided
+calibration asks by itself). A dock that was measured, or in which the head met no stop, clears the
+note: the motors have taken the head out.
+
+`INDX_DOCK_ACCEPT`, `INDX_DOCK_ABORT` and `INDX_DOCK_ASIDE` take `DOCK=<n>`, for the button of a
+screen: they are refused when it is another dock that waits. `INDX_DOCK_ACCEPT` and
+`INDX_DOCK_ASIDE` are also refused when a motor of X or Y was on, as nobody can have pushed the head
+then: the motors go off, and the same question waits again.
 
 **The steps from the dock only say where it is if none are lost on the way**, and a home
 against the frame loses some: whole cycles of a motor that the other one pushes back while both

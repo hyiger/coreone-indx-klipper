@@ -49,11 +49,11 @@ IDLE, ANSWER, HEAD, FREE = "idle", "answer", "head", "free"
 PRINT, CLEAR, OWN = "print", "clear", "own"
 
 # What waits for an answer, by the macro that asks (HANDS_ON_MACROS of
-# indx_toolchanger.py), a dock that is calibrated by hand, and the filament
-# change of a print
+# indx_toolchanger.py), a dock that is calibrated by hand, a head that was
+# left in one, and the filament change of a print
 LOAD, CHANGE, SEVERAL = "LOAD_FILAMENT", "CHANGE_FILAMENT", "_FILAMENT_QUEUE"
 PULL, CALIBRATION = "COLD_PULL", "CALIBRATE_PRINTER"
-DOCK, PRINT_CHANGE = "dock", "M600"
+DOCK, ASIDE, PRINT_CHANGE = "dock", "aside", "M600"
 # (the calibration, but only at a question that asks for filament itself:
 # at another one there may be a hand at the docks or at the head)
 CAL_LOADS = "a question of the calibration that asks for filament"
@@ -84,8 +84,9 @@ TABLE = (
     (IDLE, (), "SETUP_PRINTER _SETUP_START _SETUP_PARTS _SETUP_PART_ON"
      " _SETUP_FIRMWARE _SETUP_RESTART _SETUP_CALIBRATE"),
     (IDLE, (), "SELFTEST_PRINTER _ST_RUN _ST_NEXT _ST_HEAT_ASK _ST_HEAT_RUN"),
-    (IDLE, (CALIBRATION, DOCK), "CALIBRATE_PRINTER"),
-    (ANSWER, (CALIBRATION, DOCK),
+    # (which ask for a head that was left in a dock themselves)
+    (IDLE, (CALIBRATION, DOCK, ASIDE), "CALIBRATE_PRINTER"),
+    (ANSWER, (CALIBRATION, DOCK, ASIDE),
      "_CAL_LIST _CAL_GO _CAL_AGAIN _CAL_SKIP _CAL_SAVE _CAL_BED_DOWN"
      " _CAL_HOME_FIND _CAL_HOME_MEASURE _CAL_DOCKS_START _CAL_DOCK_MEASURE"
      " _CAL_DOCK_SKIP _CAL_DOCK_ASIDE _CAL_DOCKS_DONE _CAL_TOOLS_FIRST"
@@ -125,7 +126,8 @@ TABLE = (
     (FREE, (), "_LOAD_FILAMENT_ABORT _CHANGE_FILAMENT_ABORT _CHANGE_ALL_ABORT"
      " _COLD_PULL_ABORT _COLD_PULL_FINISH _AUTOLOAD_DISMISS _CAL_STOP"
      " _CAL_CLOSE _ST_CLOSE _SETUP_LATER _SETUP_NEVER _PRINT_AFTER_CLEAR"
-     " INDX_DOCK_ABORT CANCEL_PRINT SOFT_ABORT SOFT_ABORT_RESET"),
+     " INDX_DOCK_ABORT INDX_DOCK_ASIDE"
+     " CANCEL_PRINT SOFT_ABORT SOFT_ABORT_RESET"),
     # They know better themselves: the job and the pause that they belong
     # to, the dock that is measured
     (FREE, (), "M600 _PRINT_CHANGE_LOAD _PRINT_CHANGE_PURGE"

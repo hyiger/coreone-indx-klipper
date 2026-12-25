@@ -345,8 +345,13 @@ class DirectHomes:
         self.toolhead = toolhead = NotedToolhead()
         toolhead.homed.update(homed)
         class StepperEnable:
+            steppers = {'stepper_x': False, 'stepper_y': False}
             def set_motors_enable(self, names, enable):
+                self.steppers = dict(self.steppers,
+                                     **{name: enable for name in names})
                 did.append("motors " + ("on" if enable else "off"))
+            def get_status(self, eventtime):
+                return {'steppers': self.steppers}
         class Homing:
             def cmd_G28(self, gcmd):
                 did.append("home")
@@ -387,6 +392,8 @@ class DirectHomes:
         tc = self.changer = object.__new__(indx_toolchanger.IndxToolchanger)
         tc.printer, tc.toolhead, tc.gcode = printer, toolhead, gc
         tc.name, tc.calibrating, tc.busy = "indx_toolchanger", None, False
+        tc.tool_count, tc.state_file, tc.stored = 8, None, {'tool': None}
+        tc.auto_retract = None
         tc.xy_steppers = steppers
         tc.nominal_docks, tc.docks = [(37. * i, -29.) for i in range(8)], {}
         tc.home_clearance_docks, tc.dock_tolerance = (7,), 1.
