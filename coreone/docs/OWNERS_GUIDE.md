@@ -25,7 +25,7 @@ There are two **independent** MCUs: the **F427** "main" board and the **H503**
 > while attached it loads the SWD line, so an ST-Link can't connect. **Snap it off** to
 > enable *both* unsigned firmware and SWD; this is required for **every** F427 path below
 > (USB-BBF and SWD). One-way mod — follow Prusa's guide:
-> <https://help.prusa3d.com/article/zoiw36imrs-flashing-custom-firmware>. The H503 needs
+> <https://help.prusa3d.com/article/flashing-custom-firmware-core-one-l-core-one-mk4-s-mk3-9-s-mk3-5-s_814967>. The H503 needs
 > no such step (it ships product-state Open).
 
 > 🔧 **SWD tooling.** Any SWD path needs a **genuine STLINK-V3** *and* the **STM32CubeIDE build of
@@ -101,7 +101,9 @@ expected). No tools.
 On a **Core One with INDX** the bootloader expects another printer version in the BBF (10, as
 Prusa's `COREONE_INDX` firmware has it) and refuses the default with error **#36611**
 ("Firmware/printer versions do not match"). `coreone/build-release.sh` builds and packs the file
-for it, `coreone/out/release/coreone-indx-klipper-<version>.bbf`. The firmware in it is the
+for it, `coreone/out/release/coreone-indx-klipper-<version>.bbf`. Its version is 1.0.0, older than
+any of Prusa's, so the bootloader does not offer it by itself: after the reset, press the knob once
+when the printer's logo appears, and choose **FLASH**. The firmware in it is the
 coexist one, with two more pins set from power-on (`build.sh indx`: the head in reset, the dock
 fan off). An image that is already built is packed with `PRINTER_VERSION=10 pack-bbf.sh <image>`.
 

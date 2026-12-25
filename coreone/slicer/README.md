@@ -4,7 +4,9 @@
 > boxes with two tools on 2026-12-11, and on 2026-12-12 a checkerboard block with two tools
 > (PLA, 24 tool changes, 44 minutes, no fault), and on 2026-12-13 a Benchy cut into a
 > checkerboard of four tools (PLA, 886 tool changes, 5 h 41 min at 50 mm/s and 500 mm/s², no
-> fault). One printer and PLA: that is all that is known.
+> fault). Prints with all eight tools since then (PLA, 97 tool changes) ran with the limits of the
+> profile, 350 mm/s and 7000 mm/s², in about 35 minutes each. One printer and PLA: that is all that
+> is known.
 
 Prusa's profile for the printer is written for Prusa's firmware: its start, tool change and end
 g-code use commands that only that firmware has. This directory has those three sequences in a
@@ -17,7 +19,41 @@ PrusaSlicer.
 | `make_profile.py` | Makes a configuration for Klipper out of one for Prusa's firmware |
 | `make_multicolor_3mf.py` | Makes a model that is printed with several tools, to try tool changes with |
 
-## Making the profile
+## By hand, in PrusaSlicer
+
+This needs no command window. It makes the same changes as the script below, which is how the
+profile of the first printer was made; **this way by hand has not been tried yet**. The names are
+those of PrusaSlicer 2.9.8.
+
+1. In PrusaSlicer choose Prusa's printer profile for the Core One **INDX** with your nozzle, and
+   switch the mode at the top right to **Expert**.
+2. Open **Printer Settings**, **Machine limits**, and set **How to apply limits** to **Use for time
+   estimate**.
+3. In **General** set **G-code flavor** to **Klipper**, and switch **Supports binary G-code** off.
+4. In **Custom G-code** replace the whole text of five fields. Open each file, press the button that
+   copies the raw file (two small squares, above the text at the right), click into the field,
+   select all of its text and paste:
+
+   | Field | File |
+   |---|---|
+   | **Start G-code** | [klipper_start.gcode](klipper_start.gcode) |
+   | **End G-code** | [klipper_end.gcode](klipper_end.gcode) |
+   | **Before layer change G-code** | [klipper_before_layer.gcode](klipper_before_layer.gcode) |
+   | **After layer change G-code** | [klipper_layer.gcode](klipper_layer.gcode) |
+   | **Tool change G-code** | [klipper_toolchange.gcode](klipper_toolchange.gcode) |
+
+5. On the same page write `M600` into **Color Change G-code** and `PAUSE` into **Pause Print
+   G-code**, in the place of what is there.
+6. Save the profile under a name of its own, for example with "(Klipper)" at the end. Prusa's stays
+   as it is.
+
+**To check it:** slice something small, export the G-code and open the file in a text editor. It
+can be read as text, and it has a line that begins with `SET_PRINT_STATS_INFO TOTAL_LAYER=`.
+
+Print and filament profiles stay Prusa's. After an update of these files (a new release says so)
+step 4 has to be done again.
+
+## Making the profile with the script
 
 Export the configuration that you print with on Prusa's firmware (printer, print and filament
 profile in one file), and convert it:

@@ -57,9 +57,10 @@ By hand it is `cp ~/klipper/coreone/config/printer.cfg ~/printer_data/config/`, 
 The xBuddy needs the firmware for INDX (see [INDX.md](../docs/INDX.md)). With the pins as they are
 here it has to be an xBuddy with a BOM id of 37 or above.
 
-**What is in `machine.cfg` and `machine-common.cfg` is what the first printer runs, and it has run on
-that one only.** Keep a
-hand at the reset button for the first home and for the calibrations.
+**What is in `machine.cfg` and `machine-common.cfg` are the values of the first printer, the only one
+that they were tried on.** That printer has them in a `printer.cfg` of its own, with an older homing
+script: these files themselves have not run on a printer yet. Keep a hand at the reset button for the
+first home and for the calibrations.
 
 ## Calibrating
 
