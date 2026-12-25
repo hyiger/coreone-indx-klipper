@@ -40,7 +40,7 @@ PRINT_TIME = PRINT_MOVES * 2 * 40. / 20.
 PUSH_GCODE = ("G90\nM83\nG1 X100 Y100 F6000\n"
               + "G1 X140 Y100 E4 F1200\nG1 X100 Y100 E4 F1200\n"
               * PRINT_MOVES)
-STUCK_PULL = 12000.
+STUCK_PULL = 15000.
 COUNTS_PER_GRAM = 100.
 
 SENSOR_SECTIONS = """[stock_extension]
@@ -322,10 +322,11 @@ class Tests(run_bed_test.Tests):
             self.sim.force_at_func = (
                 (lambda when: -STUCK_PULL * COUNTS_PER_GRAM) if held
                 else None)
+        tool = self.changer()['tool']
         self.start_print(PUSH_GCODE)
         hold(True)
-        wait_for(lambda: stuck()['highest_pull'][0] > .9 * STUCK_PULL, 10.,
-                 "the pull to be noted", api)
+        wait_for(lambda: stuck()['highest_pull'][tool] > .9 * STUCK_PULL,
+                 10., "the pull to be noted", api)
         time.sleep(1.)
         check(self.print_state() == "printing" and not stuck()['enabled'],
               "the print is '%s' with the detection off: %s"
@@ -336,8 +337,8 @@ class Tests(run_bed_test.Tests):
         wait_for(lambda: self.print_state() == "paused", 10.,
                  "the print to be paused", api)
         self.stuck_time = time.monotonic() - start
-        check("The filament of tool 0 is stuck" in api.output_since(pos)
-              and stuck()['stuck_tool'] == 0,
+        check("The filament of tool %d is stuck" % (tool,)
+              in api.output_since(pos) and stuck()['stuck_tool'] == tool,
               "after a filament that is stuck: %s" % (stuck(),))
         # A print that goes on with it is stopped again
         api.gcode_ok("RESUME", 30.)

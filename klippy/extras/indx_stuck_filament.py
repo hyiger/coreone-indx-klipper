@@ -6,11 +6,12 @@
 #
 # The load cell of the head sees how hard the extruder pulls.  While
 # filament comes freely, that is what the nozzle and the way from the
-# spool take: up to 7 kg with PLA at 13 mm^3/s on the first printer.  A
-# filament that is held goes tight within a millimeter or two, and the
-# pull goes up until the gears slip on it, at 13 to 18 kg, and again and
-# again after that.  So a pull that no free filament needs, for a quarter
-# of a second in which the extruder pushed, is a filament that is stuck.
+# spool take: up to 9 kg with PLA on the first printer, and not the same
+# for each tool.  A filament that is held goes tight within a millimeter
+# or two, and the pull goes up until the gears slip on it, at 13 to 18 kg,
+# and again and again after that.  So a pull that no free filament needs,
+# for a quarter of a second in which the extruder pushed, is a filament
+# that is stuck.
 #
 # The print is then paused between two commands, or a script of the
 # printer's own runs (stuck_gcode).  What was on its way already is still
@@ -81,7 +82,7 @@ class IndxStuckFilament:
         self.load_cell_name = config.get('load_cell', 'load_cell_probe')
         self.load_cell = None
         self.default = config.getboolean('enable', False)
-        self.limit = config.getfloat('limit', 10000., above=0.)
+        self.limit = config.getfloat('limit', 12000., above=0.)
         window = config.getfloat('window', .25, minval=.05, maxval=5.)
         self.window = PullWindow(window, MAX_SAMPLE * self.limit)
         self.stuck_gcode = None

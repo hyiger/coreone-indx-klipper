@@ -45,27 +45,29 @@ FREE = """
 -633 -635 -634
 """
 # ... and here its filament was held between two fingers: it goes tight in
-# the last second
+# the last one and a half seconds
 HELD = """
--573 -571 -573 -567 -564 -569 -573 -576 -578 -579 -571 -530 -457 -397 -399
--405 -376 -391 -409 -408 -443 -514 -549 -540 -490 -423 -392 -420 -500 -569
--577 -576 -571 -570 -568 -569 -570 -565 -560 -564 -570 -571 -575 -577 -582
--582 -582 -563 -511 -433 -380 -402 -473 -531 -555 -538 -477 -408 -404 -468
--553 -591 -589 -583 -575 -573 -570 -563 -567 -569 -573 -570 -576 -575 -579
--576 -580 -581 -569 -539 -476 -400 -392 -402 -345 -214 -106 -64 -73 -85 -88
--91 -95 -102 -104 -112 -114 -117 -118 -121 -122 -123 -124 -126 -123 -154
--229 -307 -347 -409 -438 -412 -426 -492 -522 -481 -426 -408 -458 -551 -602
--599 -585 -579 -570 -568 -573 -573 -579 -573 -579 -575 -577 -578 -580 -573
--565 -573 -574 -568 -521 -446 -387 -394 -459 -523 -524 -479 -425 -431 -500
--582 -601 -592 -585 -586 -589 -588 -590 -588 -593 -591 -597 -596 -596 -590
--601 -612 -619 -633 -632 -609 -549 -483 -473 -491 -476 -478 -512 -507 -521
--601 -684 -707 -698 -659 -598 -541 -543 -617 -705 -736 -732 -724 -728 -725
--726 -723 -715 -717 -718 -726 -723 -729 -724 -728 -736 -731 -685 -613 -543
--548 -636 -732 -780 -799 -773 -709 -624 -606 -677 -769 -824 -840 -841 -847
--852 -853 -861 -880 -899 -914 -926 -940 -964 -976 -985 -982 -978 -941 -881
+-573 -571 -573 -567 -564 -569 -573 -576 -578 -579 -571 -530 -457 -397 -399 -405
+-376 -391 -409 -408 -443 -514 -549 -540 -490 -423 -392 -420 -500 -569 -577 -576
+-571 -570 -568 -569 -570 -565 -560 -564 -570 -571 -575 -577 -582 -582 -582 -563
+-511 -433 -380 -402 -473 -531 -555 -538 -477 -408 -404 -468 -553 -591 -589 -583
+-575 -573 -570 -563 -567 -569 -573 -570 -576 -575 -579 -576 -580 -581 -569 -539
+-476 -400 -392 -402 -345 -214 -106 -64 -73 -85 -88 -91 -95 -102 -104 -112 -114
+-117 -118 -121 -122 -123 -124 -126 -123 -154 -229 -307 -347 -409 -438 -412 -426
+-492 -522 -481 -426 -408 -458 -551 -602 -599 -585 -579 -570 -568 -573 -573 -579
+-573 -579 -575 -577 -578 -580 -573 -565 -573 -574 -568 -521 -446 -387 -394 -459
+-523 -524 -479 -425 -431 -500 -582 -601 -592 -585 -586 -589 -588 -590 -588 -593
+-591 -597 -596 -596 -590 -601 -612 -619 -633 -632 -609 -549 -483 -473 -491 -476
+-478 -512 -507 -521 -601 -684 -707 -698 -659 -598 -541 -543 -617 -705 -736 -732
+-724 -728 -725 -726 -723 -715 -717 -718 -726 -723 -729 -724 -728 -736 -731 -685
+-613 -543 -548 -636 -732 -780 -799 -773 -709 -624 -606 -677 -769 -824 -840 -841
+-847 -852 -853 -861 -880 -899 -914 -926 -940 -964 -976 -985 -982 -978 -941 -881
 -806 -806 -831 -828 -877 -987 -1101 -1149 -1165 -1146 -1090 -1005 -940 -973
--1069 -1144 -1169 -1164 -1176 -1185 -1188 -1200 -1221 -1247 -1261 -1269
--1262 -1260 -1251 -1259 -1257 -1239 -1179
+-1069 -1144 -1169 -1164 -1176 -1185 -1188 -1200 -1221 -1247 -1261 -1269 -1262
+-1260 -1251 -1259 -1257 -1239 -1179 -1097 -1056 -1101 -1188 -1264 -1297 -1298
+-1285 -1236 -1172 -1107 -1105 -1169 -1231 -1260 -1265 -1266 -1270 -1271 -1269
+-1266 -1266 -1263 -1263 -1258 -1262 -1269 -1273 -1272 -1253 -1203 -1127 -1090
+-1113 -1111 -1121 -1191 -1269 -1299 -1300 -1291 -1292 -1267 -1211 -1134 -1102
 """
 FREE, HELD = [[10. * float(v) for v in text.split()]
               for text in (FREE, HELD)]
@@ -227,7 +229,7 @@ def test_record():
     # (more than a print without a hand at the filament has needed)
     tight = [v < -7000. for v in HELD].index(True) / (RATE / 4.)
     when = p.play(HELD)
-    check(when is not None and tight < when < tight + 1.,
+    check(when is not None and tight < when < tight + 1.25,
           "a filament that was held stopped the print after %s s, it was"
           " tight after %.1f s" % (when, tight))
     check(p.ran == ["(pause)", "PAUSE\nM400"]
@@ -250,8 +252,8 @@ def test_no_alarm():
     p = Printer(ON)
     check(p.play(15000., 2.) is None, "an alarm of a nozzle on the bed")
     # Up to the limit, and over it
-    check(p.play(-9900., 2.) is None, "an alarm below the limit")
-    check(p.play(-10100., 2.) is not None, "none over the limit")
+    check(p.play(-11900., 2.) is None, "an alarm below the limit")
+    check(p.play(-12100., 2.) is not None, "none over the limit")
     # Samples that are wrong
     p = Printer(ON)
     for i in range(10):
@@ -283,16 +285,16 @@ def test_action():
     script = ON + "stuck_gcode:\n    _FILAMENT_STUCK TOOL={tool}\n"
     p = Printer(script)
     p.tool = 3
-    p.play(-12000., 2.)
+    p.play(-15000., 2.)
     check(p.ran == ["_FILAMENT_STUCK TOOL=3\nM400"], "ran %s" % (p.ran,))
     # ... an empty one is none, and one that fails leaves the print paused
     p = Printer(ON + "stuck_gcode:\n")
-    p.play(-12000., 1.)
+    p.play(-15000., 1.)
     check(p.ran == ["(pause)", "PAUSE\nM400"], "an empty script: %s"
           % (p.ran,))
     p = Printer(script)
     p.fails = ("_FILAMENT_STUCK",)
-    p.play(-12000., .4)
+    p.play(-15000., .4)
     check(p.ran[1:] == ["(pause)", "PAUSE\nM400"] and p.state == "paused",
           "a script that failed: %s" % (p.ran,))
     # The turn of the pause comes late: after a tool change, or the end
@@ -301,7 +303,7 @@ def test_action():
         p = Printer(ON)
         register, late = p.register_callback, []
         p.register_callback = late.append
-        p.play(-12000., .5)
+        p.play(-15000., .5)
         check(len(late) == 1, "%d turns for one filament" % (len(late),))
         p.tool, p.state = tool, state
         late[0](p.now)
@@ -310,7 +312,7 @@ def test_action():
     # ... and the next one is found again
     p.register_callback = register
     p.tool, p.state = 1, "printing"
-    check(p.play(-12000., 1.) is not None, "the next one is not found")
+    check(p.play(-15000., 1.) is not None, "the next one is not found")
     print("ok   a pause, a script, and a turn that came late")
 
 def test_message():
@@ -319,13 +321,13 @@ def test_message():
     p.set_state("none")
     p.set_state("printing", 2)
     check(p.raw == [], "it closes a message that is not its own")
-    p.play(-12000., 1.)
+    p.play(-15000., 1.)
     check(p.state == "paused" and p.raw == [], "the message is gone at once")
     p.set_state("printing")
     check(p.raw == [end] and p.module.stuck_tool is None,
           "RESUME: %s" % (p.raw,))
     # Still stuck: the next message, which stays
-    check(p.play(-12000., 1.) is not None and p.raw == [end],
+    check(p.play(-15000., 1.) is not None and p.raw == [end],
           "a filament that is still stuck: %s, %s" % (p.state, p.raw))
     p.set_state("none")
     check(p.raw == [end] * 2 and p.module.stuck_tool is None,
@@ -334,24 +336,24 @@ def test_message():
 
 def test_M591():
     p = Printer()
-    check(p.play(-12000., 1.) is None and not p.module.enabled,
+    check(p.play(-15000., 1.) is None and not p.module.enabled,
           "on without a word of the configuration")
-    check(round(p.module.peaks[0]) == 12000, "the pull is not noted: %s"
+    check(round(p.module.peaks[0]) == 15000, "the pull is not noted: %s"
           % (p.module.peaks,))
     # On for the moves that come after it: the ones before it are in
     # the queue still
     p.M591(S="1")
-    p.play(-12000., 1.)
+    p.play(-15000., 1.)
     check(p.module.enabled and not p.ran, "M591 S1 came too early")
     p.flush(p.now + .5)
-    when = p.play(-12000., 1.5)
+    when = p.play(-15000., 1.5)
     check(when is not None and .6 < when < 1.,
           "M591 S1 for what comes in 0.5 s: %s" % (when,))
     p.set_state("printing")
     p.M591(S="0")
     p.flush(p.now)
     p.play(-5000., .1)
-    check(p.play(-12000., 1.) is None, "M591 S0")
+    check(p.play(-15000., 1.) is None, "M591 S0")
     # ... until the print is over, which is as M591 R
     p.M591(S="1")
     p.set_state("none")
@@ -362,7 +364,7 @@ def test_M591():
     p.M591(R="")
     p.flush(p.now)
     p.play(-5000., .1)
-    check(p.play(-12000., 1.) is not None, "M591 R")
+    check(p.play(-15000., 1.) is not None, "M591 R")
     try:
         p.M591(S="2")
         check(False, "M591 S2 is taken")
@@ -370,7 +372,7 @@ def test_M591():
         pass
     p.said = []
     p.M591()
-    check("on" in p.said[0] and "T0 10." in p.said[0], "%s" % (p.said,))
+    check("on" in p.said[0] and "T0 12." in p.said[0], "%s" % (p.said,))
     # The next print begins with none
     p.set_state("none")
     p.set_state("printing", 2)

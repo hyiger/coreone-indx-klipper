@@ -3772,8 +3772,9 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   macro, NO reflash).** On 2026-12-25 a print on the first printer had to be given up because the
   filament of a tool was tangled on its spool: the sensor at the inlet still sees filament then.
   `[indx_stuck_filament]` watches the pull of the extruder with the load cell of the head. A
-  filament that was held by hand went from 3 to 7 kg up to 13 to 18 kg, and a mean pull over 10 kg
-  in a quarter of a second, with the extruder pushing, now counts as stuck. The print is paused
+  filament that was held by hand went from 3 to 7 kg up to 13 to 18 kg. Three tools with a PLA each
+  took 9.3 kg at most in 79 minutes of another print. A mean pull over 12 kg in a quarter of a
+  second, with the extruder pushing, now counts as stuck. The print is paused
   (`stuck_gcode`; the stock configuration has the new macro `_FILAMENT_STUCK`, which names the
   tool). `M591 S1`, `S0` and `R` switch it as in Prusa's firmware, and `M591` alone reports; it was
   ignored before. The filter of Prusa's firmware, a jerk from one sample to the next, comes to half

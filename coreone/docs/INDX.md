@@ -2237,7 +2237,7 @@ acted on last in the print that runs or is paused, and the number of that print
 
 ## Stuck filament
 
-> **Off in the stock configuration**, and new: the limit comes from one tool and one PLA on the
+> **Off in the stock configuration**, and new: the limit comes from three tools with PLA on the
 > first printer (2026-12-25). The pause itself has run on the simulated machine only.
 
 A tangled spool, or one that does not turn, holds the filament while the extruder goes on. The
@@ -2252,9 +2252,15 @@ and once for 30:
 |---|---|
 | The same print with nobody at the filament (5.3 mm/s of filament, 13 mm³/s) | 2.6 to 6.8 kg |
 | Filament held | up to 13 to 18 kg: the gears slip, grip and slip again |
+| 79 minutes of a print with several tools, each with a PLA of its own | up to 7.5 kg (tool 0), 9.3 kg (tool 1), 6.2 kg (tool 2) |
 
-The pull passed 10 kg within half a second of the filament going tight. So a mean pull of more
-than `limit` over `window` seconds, in which the extruder pushed, counts as stuck filament.
+The tools differ, as each spool and tube has a drag of its own: tool 1 is pulled at with 3 kg
+while its extruder stands still. A mean pull of more than `limit` over `window` seconds, in which
+the extruder pushed, counts as stuck filament. The 12 kg of the default were passed in each of
+the three holds, 0.2 to 0.4 s later than 10 kg, and never without one.
+
+**It does not see a tool that has no filament at the gears.** The extruder pulls at nothing then,
+and the force does not rise at all.
 
 **What happens then.** The `stuck_gcode` runs, between two commands of the print. In the stock
 configuration that is `_FILAMENT_STUCK` of [coreone/macros](../macros/README.md): the print is
@@ -2278,7 +2284,7 @@ enable: True
 | Option | Default | |
 |---|---|---|
 | `enable` | `False` | Whether the detection is on when a print starts |
-| `limit` | 10000 | The pull that no free filament needs (g) |
+| `limit` | 12000 | The pull that no free filament needs (g) |
 | `window` | 0.25 | The time that the pull is averaged over (s) |
 | `stuck_gcode` | none: `PAUSE` | What to do; `{tool}` is the tool. The stock configuration has `_FILAMENT_STUCK TOOL={tool}` |
 | `load_cell` | `load_cell_probe` | The section of the load cell |
@@ -2291,7 +2297,7 @@ enable: True
 
 **To find out whether the limit suits your filaments**, leave the detection off and print. The
 highest pull of each tool is noted all the same: `M591` shows it, and so does the log at the end
-of a print (`highest pull in the print`). It should stay well below 10 kg.
+of a print (`highest pull in the print`). It should stay well below 12 kg.
 
 `printer.indx_stuck_filament` has `enabled`, `limit`, `stuck_tool` and `stuck_job` (the tool whose
 filament is stuck in the pause that there is, and the number of its print, else `None`), and
