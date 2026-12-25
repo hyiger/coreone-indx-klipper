@@ -208,10 +208,42 @@ def stock_prompts():
         maintenance.press(printer, vendors["Exa"])
         yield "which one, none left", printer
 
+# What was held to the NFC reader while the offer is up, and every way that
+# it can be none (the longest names are those that a tag has room for)
+def scanned_prompts():
+    reader = {'reader': True}
+    spool = filament_stock_test.spool
+    long = spool("s1", "Tough Recycled Dark Slate Grey M",
+                 "The Example Filament Works of 3D")
+    cases = [("one of the inventory", {'match': "spool", 'spool': spool(
+        "s1", "%s PLA %s" % (vendor, color), vendor)})
+        for vendor in VENDORS for color in COLORS]
+    for material in ("PLA", "PCTG", ""):
+        for match in ("spool", "filament", None):
+            cases.append(("%s, %s" % (material or "no material", match),
+                          {'match': match, 'spool': dict(
+                              long, type=material)}))
+    cases += [(problem, {'problem': problem})
+              for problem in filament_stock_test.filament_stock.PROBLEMS]
+    with tempfile.TemporaryDirectory() as folder:
+        printer, offer = maintenance.stock_printer(folder, [], **reader)
+        yield "an offer with a reader", printer
+        for name, params in cases:
+            maintenance.scan(printer, **params)
+            yield "scanned: " + name, printer
+        printer.materials._set_spool(3, {'spool_id': "s1"})
+        printer.on['SET_FILAMENT']()
+        maintenance.scan(printer, match="spool", spool=long)
+        yield "scanned: in another tool", printer
+
+# (of texts that are alternatives, {% if %} and {% else %}, each one)
 def static_prompts(path):
-    prompt = None
+    prompt, others = None, []
     with open(path) as f:
         for line in f:
+            if (re.match(r"\s*\{% (elif|else)\b", line) and prompt
+                    and prompt[-1].startswith("text ")):
+                others.append((len(prompt) - 1, prompt.pop()))
             m = re.search(r'action:prompt_(\w+)\s?(.*?)"\s*$', line.rstrip())
             if not m:
                 continue
@@ -221,9 +253,11 @@ def static_prompts(path):
             args = re.sub(r"\{[^{}]*file[^{}]*\}", "a_file_name.gcode", args)
             args = re.sub(r"\{[^{}]*\}", "7", args)
             if kind == "begin":
-                prompt = ["begin " + args]
+                prompt, others = ["begin " + args], []
             elif prompt is not None and kind == "show":
                 yield prompt[0][6:], prompt
+                for i, text in others:
+                    yield prompt[0][6:], prompt[:i] + [text] + prompt[i + 1:]
                 prompt = None
             elif prompt is not None and kind != "end":
                 prompt.append("%s %s" % (kind, args))
@@ -242,7 +276,8 @@ def all_prompts():
                                                printer.ran[-3:]))
         if prompt is not None:
             yield "calibration.cfg, " + name, prompt
-    for prompts in (selftest_prompts(), setup_prompts(), stock_prompts()):
+    for prompts in (selftest_prompts(), setup_prompts(), stock_prompts(),
+                    scanned_prompts()):
         # (a printer goes on to its next prompt after this one)
         for name, printer in prompts:
             prompt = shown(printer)

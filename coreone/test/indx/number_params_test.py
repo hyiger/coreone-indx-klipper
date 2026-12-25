@@ -79,7 +79,7 @@ FLAGS = {("_CAL_SENSORS_RUN", "FILAMENT")}
 # The numbers of what is asked or offered: a button of anything else than
 # what is up now does nothing, and what is no number is no such button
 COUNTS = {"ASK", "LOAD", "CHANGE", "PULL", "OFFER", "RELEASE", "WARNING",
-          "ID", "JOBS", "AFTER"}
+          "ID", "JOBS", "AFTER", "SCAN"}
 # (nothing at all is what a macro passes on if it was not given this)
 MAY_BE_EMPTY = {"ASK", ("_CAL_DOCK_MEASURE", "DOCK"),
                 ("_CAL_DOCK_SKIP", "DOCK"), ("_ST_HEAT_RUN", "TOOL")}
@@ -212,6 +212,12 @@ def offer(printer):
     maintenance.watch(printer)
     printer.status['indx_filament_sensors'].filament_detected[2] = True
     maintenance.watch(printer)
+def held_to_the_reader(printer):
+    printer.status['filament_stock'] = gate.SCANNED
+def scanned(printer):
+    offer(printer)
+    held_to_the_reader(printer)
+    maintenance.watch(printer)
 def due_print(printer):
     printer.run("PRINT_AFTER FILE=a.gcode MINUTES=5")
     printer.status['print_stats'].job_count = 1
@@ -263,6 +269,7 @@ TYPED = [
     ("LOAD_FILAMENT TOOL=2 FILAMENT=PETG NOZZLE=0.4HF HARDENED=1 TEMP=230"
      " DOCK=0", nothing),
     ("LOAD_FILAMENT TOOL=2 FILAMENT=PLA QUEUED=1", row),
+    ("LOAD_FILAMENT TOOL=2 SCAN=1", held_to_the_reader),
     ("CHANGE_FILAMENT TOOL=2 FILAMENT=PETG NOZZLE=0.25 HARDENED=0 TEMP=230",
      nothing),
     ("CHANGE_FILAMENT TOOL=2 HARDENED=1 TEMP=230", empty_tool),
@@ -295,8 +302,8 @@ PROMPTS = [
     ("_ST_RESULT", results), ("SETUP_PRINTER", no_docks),
     ("_SETUP_PARTS_SHOW", set_up(sensor="found", filter_fan="found")),
     ("_SETUP_PARTS_SHOW", set_up(sensor="found", restart=True)),
-    ("", offer), ("", due_print), ("", full_bin), ("", failed_step),
-    ("", heater_results)]
+    ("", offer), ("", scanned), ("", due_print), ("", full_bin),
+    ("", failed_step), ("", heater_results)]
 PROMPTS += [("_CAL_GO STEP=" + step, nothing) for step in make().status[
     runner.CAL].order]
 

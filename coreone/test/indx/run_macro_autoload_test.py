@@ -752,6 +752,18 @@ class Tests(run_filament_sensor_test.Tests):
     # Which filament it is, asked after the material when the printer has
     # an inventory (klippy/extras/filament_stock.py, over the same request
     # as the bridge of Filament DB uses), and noted when the load feeds
+    # The prompt that came since pos, whole: its buttons
+    def prompt(self, pos, title, timeout=12.):
+        api = self.session.api
+        def whole():
+            out = api.output_since(pos)
+            return title in out and ("action:prompt_show"
+                                     in out[out.index(title):])
+        wait_for(whole, timeout, "the prompt '%s'" % (title,))
+        out = api.output_since(pos)
+        return dict(re.findall(r"action:prompt_(?:footer_)?button"
+                               r" ([^|\n]+)\|([^|\n]+)\|",
+                               out[out.index(title):]))
     def test_which_filament(self):
         api = self.session.api
         def spool(spool_id, vendor, color, material="PLA"):
@@ -773,22 +785,11 @@ class Tests(run_filament_sensor_test.Tests):
         self.pull(1)
         pos = api.output_pos()
         self.insert(1)
-        # The buttons of the prompt that came since then
-        def prompt(pos, title, timeout=12.):
-            def whole():
-                out = api.output_since(pos)
-                return title in out and ("action:prompt_show"
-                                         in out[out.index(title):])
-            wait_for(whole, timeout, "the prompt '%s'" % (title,))
-            out = api.output_since(pos)
-            return dict(re.findall(r"action:prompt_(?:footer_)?button"
-                                   r" ([^|\n]+)\|([^|\n]+)\|",
-                                   out[out.index(title):]))
         def press(command, title):
             pos = api.output_pos()
             api.gcode_ok(command, 400.)
-            return prompt(pos, title)
-        offer = prompt(pos, "action:prompt_begin Filament in tool 1")
+            return self.prompt(pos, title)
+        offer = self.prompt(pos, "action:prompt_begin Filament in tool 1")
         vendors = press(offer["PLA"], "Who makes the PLA?")
         check(sorted(vendors) == ["Back", "Examplevendor", "Not listed",
                                   "Not now", "Othervendor"]
@@ -813,12 +814,74 @@ class Tests(run_filament_sensor_test.Tests):
               "what the tool has after the load: %s" % (slot,))
         api.gcode_ok("_LOAD_FILAMENT_DONE", 300.)
         self.check_clean()
+    # A spool that is held to an NFC reader, as the bridge says it
+    def test_scan(self):
+        api = self.session.api
+        def scan(**params):
+            pos = api.output_pos()
+            number = api.query("filament_stock")['scan']['number']
+            res = api.call("filament_stock/scan", params)
+            check(res == {'number': number + 1}, "the scan: %s" % (res,))
+            return pos
+        spool = {"spool_id": "s8", "filament_id": "f-s8", "type": "PLA",
+                 "vendor": "Examplevendor", "name": "Examplevendor PLA Green",
+                 "color": "#00a050", "left_g": 512}
+        api.call("filament_stock/reader", {"ready": True})
+        api.gcode_ok("SET_FILAMENT TYPE=PLA TOOL=1")
+        api.gcode_ok("CLEAR_FILAMENT TOOL=4")
+        self.pull(4)
+        # With no offer: nothing
+        pos = scan(match="spool", spool=spool)
+        time.sleep(4.)
+        check(not self.prompts(pos, "action:") and self.autoload()[
+            'asking'] == -1, "a scan with no offer: %s"
+              % (api.output_since(pos),))
+        # With one: which spool it is, and nothing moves or heats
+        self.insert(4)
+        offer = self.prompt(pos, "action:prompt_begin Filament in tool 4")
+        check("Hold its spool to the reader" in api.output_since(pos)
+              and "PLA" in offer, "the offer: %s" % (offer,))
+        time.sleep(2.)
+        check(self.prompts(pos, "action:prompt_begin") == 1,
+              "the scan of before: %s" % (api.output_since(pos),))
+        self.prompt(scan(problem="unreadable"), "could not be read")
+        now = self.prompt(scan(match="spool", spool=spool),
+                          "action:prompt_begin PLA in tool 4")
+        check(sorted(now) == ["Another", "Load", "Not now"], "%s" % (now,))
+        time.sleep(3.)
+        check(self.changer()['tool'] == -1 and not self.loaded()[4]
+              and self.autoload()['asking'] == 4
+              and api.query("extruder")['target'] == 0.,
+              "a scan began a load: tool %s, %s"
+              % (self.changer()['tool'], self.loaded()))
+        # Load, as for a choice by hand; a scan while it waits is nothing
+        pos = api.output_pos()
+        api.gcode_ok(now["Load"], 400.)
+        load = self.prompt(pos, "action:prompt_begin Load PLA into tool 4")
+        pos = scan(match="spool", spool=dict(spool, spool_id="s9"))
+        time.sleep(3.)
+        check(not self.prompts(pos, "action:"), "a scan in a load: %s"
+              % (api.output_since(pos),))
+        api.gcode_ok(load["Continue"], 500.)
+        slot = api.query("filaments")['slots'][4]
+        check([slot[k] for k in ("material", "vendor", "name", "color",
+                                 "filament_id", "spool_id")]
+              == ["PLA", "Examplevendor", "Examplevendor PLA Green",
+                  "#00a050", "f-s8", "s8"],
+              "what the tool has after the load: %s" % (slot,))
+        api.gcode_ok("_LOAD_FILAMENT_DONE", 300.)
+        self.check_clean()
+        # What is no scan is refused, over the real API
+        for params in ({}, {"match": "spool"}, {"spool": 7}):
+            res = api.wait(api.send("filament_stock/scan", params))
+            check("error" in res, "%s was taken: %s" % (params, res))
     def get_tests(self):
         return [self.test_startup, self.test_calibrate, self.test_autoload,
                 self.test_direct_load, self.test_wastebin,
                 self.test_print_after, self.test_plate,
                 self.test_stale_answers, self.test_runout,
-                self.test_sensor_off, self.test_which_filament]
+                self.test_sensor_off, self.test_which_filament,
+                self.test_scan]
 
 if __name__ == "__main__":
     sys.setswitchinterval(0.0005)

@@ -3,7 +3,7 @@
 # (klippy/extras/filament_stock.py): what is taken from a list that comes
 # over Moonraker, how a spool is called in a prompt, and that what a load
 # notes of it is what [filaments] keeps (SET_FILAMENT, with G-code's
-# quoting).
+# quoting).  And what is kept of a spool that was held to an NFC reader.
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import json, os, sys, tempfile
@@ -14,10 +14,17 @@ import filament_spool_test
 from extras import filament_stock, filaments
 check = filament_spool_test.check
 
+class Refused(Exception):
+    pass
+
+NEEDED = object()
 class Request:
+    error = Refused
     def __init__(self, params):
         self.params, self.sent = params, None
-    def get(self, item, types=None):
+    def get(self, item, default=NEEDED, types=None):
+        if item not in self.params and default is not NEEDED:
+            return default
         value = self.params[item]
         if types is not None and type(value) not in types:
             raise ValueError("Invalid Argument Type [%s]" % (item,))
@@ -34,20 +41,37 @@ class Webhooks:
 class Config:
     def __init__(self):
         self.webhooks = Webhooks()
+        self.filaments = object.__new__(filaments.Filaments)
+        self.filaments.overrides = {}
     def get_printer(self):
         return self
     def lookup_object(self, name, default=None):
-        return {'webhooks': self.webhooks}.get(name, default)
+        return {'webhooks': self.webhooks,
+                'filaments': self.filaments}.get(name, default)
+    def ask(self, path, params):
+        request = Request(json.loads(json.dumps(params)))
+        self.webhooks.endpoints["filament_stock/" + path](request)
+        return request.sent
 
 # The list as Moonraker passes it on: through JSON
 def stock(spools):
     config = Config()
     st = filament_stock.load_config(config)
-    request = Request(json.loads(json.dumps({'spools': spools})))
-    config.webhooks.endpoints["filament_stock/set"](request)
-    check(request.sent == {'spools': len(st.spools)},
-          "the answer: %s" % (request.sent,))
+    st.ask = config.ask
+    st.config = config
+    sent = st.ask("set", {'spools': spools})
+    check(sent == {'spools': len(st.spools)}, "the answer: %s" % (sent,))
     return st
+
+# The status with a scan, as the bridge gives it to Klipper
+def scanned(st, **params):
+    st.ask("scan", params)
+    return st.get_status(0.)['scan']
+
+def stock_status(**params):
+    st = stock([])
+    scanned(st, **params)
+    return st.get_status(0.)
 
 def spool(spool_id, name, vendor="Examplevendor", material="PLA", **more):
     return dict({'spool_id': spool_id, 'filament_id': "f1", 'type': material,
@@ -98,7 +122,10 @@ def test_what_is_taken():
                            "\u4f8b\u5b50")]
     check(len(set(keys)) == 4 and not [k for k in keys if " " in k],
           "a key for each vendor: %s" % (keys,))
-    check(st.get_status(0.) == {'spools': st.spools}, "the status")
+    check(st.get_status(0.) == {
+        'spools': st.spools, 'reader': False,
+        'scan': {'number': 0, 'match': None, 'problem': None, 'spool': None,
+                 'loadable': False}}, "the status: %s" % (st.get_status(0.),))
     for left, want in ((0, 0), (12.6, 13), (-1, None), (True, None),
                        (float("inf"), None), (float("nan"), None)):
         got = stock([spool("s1", "Red", left_g=left)]).spools[0]['left_g']
@@ -107,7 +134,7 @@ def test_what_is_taken():
 def test_replaced():
     config = Config()
     st = filament_stock.load_config(config)
-    check(st.get_status(0.) == {'spools': []}, "none at first")
+    check(st.get_status(0.)['spools'] == [], "none at first")
     send = lambda spools: config.webhooks.endpoints["filament_stock/set"](
         Request({'spools': spools}))
     send([spool("s1", "Red"), spool("s2", "Blue")])
@@ -141,8 +168,95 @@ def test_noted():
                       "%s of %s: %r, not %r" % (field, sp['spool_id'],
                                                 slot[field], sp[field]))
 
+def test_scan():
+    st = stock([])
+    config = st.config
+    def scan(want, what, **params):
+        got = scanned(st, **params)
+        for key, value in want.items():
+            have = got[key] if key in got else got['spool'][key]
+            check(have == value, "%s: %s is %r, not %r"
+                  % (what, key, have, value))
+        return got
+    one = spool("s1", "Examplevendor PLA Ocean Blue")
+    first = scan({'number': 1, 'match': "spool", 'problem': None,
+                  'loadable': True, 'spool_id': "s1", 'filament_id': "f1",
+                  'type': "PLA", 'vendor': "Examplevendor",
+                  'name': "Examplevendor PLA Ocean Blue",
+                  'color': "#1f5fa8", 'left_g': 740,
+                  'label': "Ocean Blue"},
+                 "one of the inventory", match="spool", spool=one)
+    # (the same one again is another scan; a status that was given out stays)
+    scan({'number': 2, 'spool_id': "s1"}, "again", match="spool", spool=one)
+    check(first['number'] == 1, "a status that changes: %s" % (first,))
+    # Only a spool of the inventory has a number there
+    scan({'match': "filament", 'spool_id': None, 'filament_id': "f1",
+          'left_g': None, 'loadable': True}, "the filament alone",
+         match="filament", spool=one)
+    scan({'match': "filament", 'spool_id': None}, "a spool without an id",
+         match="spool", spool=dict(one, spool_id=None))
+    tag = {'type': "PETG", 'vendor': "Examplevendor", 'name': "Black",
+           'color': None}
+    for match in (None, "spool", "filament", "x", 7):
+        scan({'match': None, 'spool_id': None, 'filament_id': None,
+              'type': "PETG", 'name': "Black", 'color': None,
+              'loadable': True}, "the tag alone, %s" % (match,),
+             match=match, spool=tag)
+    # What it leaves out, and what no prompt or G-code can hold
+    scan({'type': "", 'vendor': "", 'name': "", 'label': "", 'color': None,
+          'loadable': False}, "a tag that says little", match=None, spool={})
+    scan({'type': "PLA", 'name': "A b cd ef", 'color': None},
+         "odd fields", match=None,
+         spool=dict(tag, type=" pla", name='A "b" \\c;d|e%f\n', color="red"))
+    # What a tool can be loaded with: also PLA with fibers, but not every
+    # material that there is
+    for material, loadable in (("PLA-CF", True), ("ASA", True),
+                               ("PCTG", False), ("---", False), (None, False)):
+        scan({'loadable': loadable}, "%s" % (material,), match="spool",
+             spool=dict(one, type=material))
+    config.filaments.overrides = {'PCTG': {}}
+    scan({'loadable': True}, "PCTG with a section", match="spool",
+         spool=dict(one, type="PCTG"))
+    config.filaments = None
+    scan({'loadable': False}, "without [filaments]", match="spool", spool=one)
+    # A tag that says nothing
+    number = st.get_status(0.)['scan']['number']
+    for i, (said, want) in enumerate((
+            ("unreadable", "unreadable"), ("not_filament", "not_filament"),
+            ("not_openprinttag", "not_openprinttag"), ("x", "unreadable"))):
+        scan({'number': number + i + 1, 'problem': want, 'match': None,
+              'loadable': False}, said, problem=said, match="spool",
+             spool=one)
+        check(st.get_status(0.)['scan']['spool'] is None, "%s: a spool"
+              % (said,))
+    # Nothing that could be shown: refused, and no scan
+    before = st.get_status(0.)
+    for params in ({}, {'match': "spool"}, {'spool': None}, {'spool': "x"},
+                   {'spool': [one]}):
+        try:
+            config.ask("scan", params)
+        except Refused:
+            pass
+        else:
+            check(False, "%s was taken" % (params,))
+        check(st.get_status(0.) == before, "%s: %s"
+              % (params, st.get_status(0.)))
+    # Whether there is a reader
+    for ready in (True, False, True):
+        check(config.ask("reader", {'ready': ready}) == {'ready': ready}
+              and st.get_status(0.)['reader'] is ready, "a reader")
+    try:
+        config.ask("reader", {'ready': "yes"})
+    except ValueError:
+        pass
+    check(st.get_status(0.)['reader'] is True, "no answer whether there is")
+    # (the list of spools is another matter)
+    config.ask("set", {'spools': []})
+    check(st.get_status(0.)['scan'] == before['scan'], "the list took it")
+
 def main():
     test_labels()
+    test_scan()
     test_what_is_taken()
     test_replaced()
     test_noted()
