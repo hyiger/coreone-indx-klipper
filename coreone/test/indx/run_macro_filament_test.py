@@ -94,6 +94,14 @@ class Tests(run_print_test.Tests):
         self.bed_stop = threading.Event()
         self.bed_thread = None
         self.print_time = 0.
+    # The load cell sees the filament being pushed, as in test_print: a
+    # tool whose purge pulls at nothing pauses the print (#421)
+    def feel_filament(self, feel=True):
+        if feel:
+            self.machine.set_nozzle_pressure(run_print_test.PRESSURE_TAU,
+                                             run_print_test.PULL_COUNTS)
+        else:
+            self.machine.set_nozzle_pressure(None)
     def m600(self):
         return self.session.api.query("gcode_macro M600")
     def retracted(self, tool):
@@ -290,6 +298,7 @@ class Tests(run_print_test.Tests):
         check(err is not None and "CHANGE_FILAMENT" in err,
               "M600 without a print: %s" % (err,))
         pos = api.output_pos()
+        self.feel_filament()
         api.gcode_ok("SDCARD_PRINT_FILE FILENAME=%s" % (PRINT_FILE,), 30.)
         # The second layer, a tool over its box
         x0 = PRINT_CENTER[0] - BOX_SIZE[0]
@@ -438,6 +447,7 @@ class Tests(run_print_test.Tests):
               "the print ended as '%s':\n%s"
               % (self.print_state(), out[-2000:]))
         api.gcode_ok("M400")
+        self.feel_filament(False)
         self.check_clean()
         for tool_ in PRINT_TOOLS:
             printed = machine.printed.get(tool_, 0.)
@@ -509,6 +519,7 @@ class Tests(run_print_test.Tests):
                 machine.printed = {}
             pos = api.output_pos()
             self.sim.max_fifo_gap = 0.
+            self.feel_filament()
             api.gcode_ok("SDCARD_PRINT_FILE FILENAME=%s" % (name,), 30.)
             wait_for(lambda: self.print_state() != "printing", 1200.,
                      "the colour change of the file", api)
@@ -596,6 +607,7 @@ class Tests(run_print_test.Tests):
               "the print ended as '%s':\n%s"
               % (self.print_state(), out[-2000:]))
         api.gcode_ok("M400")
+        self.feel_filament(False)
         self.check_clean()
         for tool_ in PRINT_TOOLS:
             printed = machine.printed.get(tool_, 0.)
