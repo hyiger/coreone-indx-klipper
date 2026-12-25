@@ -106,10 +106,11 @@ coexist one, with two more pins set from power-on (`build.sh indx`: the head in 
 fan off). An image that is already built is packed with `PRINTER_VERSION=10 pack-bbf.sh <image>`.
 
 `pack-bbf.sh` refuses an image that is not whole or was linked for another place: every vector of
-it has to point into the bytes that are there, and an image with a `.layout` file from `build.sh`
-has to be the one that file describes. `verify-bbf.py` and `bbf-to-swd.py` look at the vectors of
-the firmware in a `.bbf` in the same way. When one of them refuses, the file it would have written
-stays as it was.
+it has to point into the bytes that are there, the address of a handler has to have its lowest bit
+set (Thumb code, the only kind that these processors run), and an image with a `.layout` file from
+`build.sh` has to be the one that file describes. `verify-bbf.py` and `bbf-to-swd.py` look at the
+vectors of the firmware in a `.bbf` in the same way. When one of them refuses, the file it would
+have written stays as it was.
 
 After the flash the screen goes on showing the bootloader's last picture: the firmware draws
 nothing by itself, the display is driven from the Klipper host once it connects. Whether the
@@ -222,11 +223,11 @@ Our `G28` jogs Y+15 before homing X, which clears the X *sweep* — but that jog
   `flash-noboot.sh` ask `swd-image-check.py`: the `.layout` file that `build.sh` writes next
   to each image says where it was linked (and of which file that is said, by SHA-256); for
   an image without one, the image's own vector base is looked for in it. Vectors that point
-  outside the image at the address of the write (linked for another address, or cut short; the
-  check is `firmware_image.py`, as for a `.bbf`), or an image whose layout cannot be told,
-  stop the script before the probe is used. `SWD_ALLOW_UNVERIFIED=1` is for an image that
-  is not a Klipper build and that you know belongs there. The same holds for the H503:
-  `klipper-h503-noboot.bin` and the combined image of `h5/build-autoboot.sh` go to
+  outside the image at the address of the write (linked for another address, or cut short), a
+  handler without the Thumb bit (both checks are in `firmware_image.py`, as for a `.bbf`), or an
+  image whose layout cannot be told, stop the script before the probe is used.
+  `SWD_ALLOW_UNVERIFIED=1` is for an image that is not a Klipper build and that you know belongs
+  there. The same holds for the H503: `klipper-h503-noboot.bin` and the combined image of `h5/build-autoboot.sh` go to
   `0x08000000`, and `klipper-h503-puppy.bin` - the app behind the puppy bootloader, for
   RS-485 - is refused there: it would overwrite the bootloader.
 - The H503 is powered only by the F427's PG2 rail — don't reset the F427 mid-H503-flash.

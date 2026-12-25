@@ -688,8 +688,17 @@ class FakeInflux:
         # before their length
         self.answers = []
         self.cut = False
+        # Where an answer from 300 to 399 leads to: a page that is there
+        self.location = None
         fake = self
         class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                fake.requests.append((self.path, dict(self.headers.items()),
+                                      None, 200))
+                self.send_response(200)
+                self.send_header('Content-Length', '5')
+                self.end_headers()
+                self.wfile.write(b"login")
             def do_POST(self):
                 length = int(self.headers.get('Content-Length', 0))
                 body = self.rfile.read(length).decode()
@@ -698,6 +707,8 @@ class FakeInflux:
                                       body, code))
                 self.send_response(code)
                 self.send_header('Content-Length', '64' if fake.cut else '5')
+                if fake.location is not None and 300 <= code < 400:
+                    self.send_header('Location', fake.location)
                 self.end_headers()
                 self.wfile.write(b"hello")
                 self.close_connection = True
@@ -761,6 +772,38 @@ def test_influx():
     output.write(points[:1])
     check(len(output.backlog) == kt.MAX_BACKLOG and output.failing,
           "the backlog holds %d" % (len(output.backlog),))
+
+
+# Every answer that is an error: a batch that the server can not read or
+# finds too large is dropped, and all else keeps it (408: the server did not
+# get all of it in time, #406).  What is kept is sent again before what came
+# after it, each sample with its own time, and nothing else is sent: a
+# redirect leads nowhere, and with the token least of all.
+def test_answers():
+    codes = [int(code) for code in http.HTTPStatus if code >= 300]
+    check(len(codes) > 40 and {301, 307, 401, 403, 404, 408, 425, 429, 503}
+          < set(codes), "the codes: %s" % (codes,))
+    points = [kt.Point("klipper_fan", {}, {'speed': "0.5"}, 100. + i)
+              for i in range(3)]
+    influx = FakeInflux()
+    for code in codes:
+        for location in ((None, "/login") if code < 400 else (None,)):
+            influx.requests, influx.location = [], location
+            output = kt.InfluxOutput(influx.url, bucket="b", token="t0ken")
+            influx.answers = [code, code]
+            for point in points:
+                output.write([point])
+            sent = [(body and parse_line(body.strip())[3] // 10**9, answer)
+                    for path, headers, body, answer in influx.requests]
+            want = [(100, code), (100, code), (100, 204), (101, 204),
+                    (102, 204)]
+            if code in (400, 413, 422):
+                want = [(100, code), (101, code), (102, 204)]
+            check(sent == want and not output.backlog and not output.failing
+                  and not output.refusing, "%d, to %s: sent %s"
+                  % (code, location, sent))
+    influx.stop()
+    return len(codes)
 
 
 ######################################################################
@@ -853,7 +896,8 @@ def test_failing_outputs():
             self.taken = 0
         def write(self, points):
             self.taken += 1
-    urlopen, getaddrinfo = urllib.request.urlopen, socket.getaddrinfo
+    opener = urllib.request.OpenerDirector
+    urlopen, getaddrinfo = opener.open, socket.getaddrinfo
     stdout, warning = sys.stdout, logging.warning
     said = []
     logging.warning = lambda msg, *args: said.append(msg % args)
@@ -873,7 +917,7 @@ def test_failing_outputs():
             for error in net_errors():
                 bodies = [None]
                 if name == 'InfluxOutput':
-                    bodies = [None, 503, 429, 400]
+                    bodies = [None, 503, 429, 408, 401, 302, 400]
                 for code in bodies:
                     def fail(*args, **kwargs):
                         if code is None:
@@ -883,7 +927,7 @@ def test_failing_outputs():
                             FailingBody(error))
                     class Closed:
                         write = flush = fail
-                    urllib.request.urlopen = socket.getaddrinfo = fail
+                    opener.open = socket.getaddrinfo = fail
                     output, last = makers[name](), Last()
                     collector = kt.Collector("", [output, last], None, [])
                     if name == 'StdoutOutput':
@@ -915,7 +959,7 @@ def test_failing_outputs():
         sys.stdout = stdout
         check(ended, "goes on without an output")
     finally:
-        urllib.request.urlopen, socket.getaddrinfo = urlopen, getaddrinfo
+        opener.open, socket.getaddrinfo = urlopen, getaddrinfo
         sys.stdout, logging.warning = stdout, warning
     return count
 
@@ -977,7 +1021,8 @@ if __name__ == "__main__":
     print("ok   telemetry: the size of datagrams (up to %d bytes)"
           % (test_datagram_size(),))
     test_influx()
-    print("ok   telemetry: InfluxDB over HTTP")
+    print("ok   telemetry: InfluxDB over HTTP (%d answers that are errors)"
+          % (test_answers(),))
     with tempfile.TemporaryDirectory() as tmpdir:
         test_cut_short(tmpdir)
         test_odd_answers(tmpdir)

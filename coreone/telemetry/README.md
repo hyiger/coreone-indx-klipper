@@ -110,8 +110,11 @@ What this does and does not do:
 one sample. `klipper-telemetry.service` is a systemd unit to keep it running.
 
 The collector reconnects when Klipper restarts, and keeps up to ten minutes of samples while the
-database cannot be reached. A write whose answer is cut short counts as one that failed: it is
-sent again, and the database keeps one point for each time stamp.
+database cannot be reached or does not take them: a time-out of the server (408), one that is busy,
+an address that redirects or is wrong, a user or a token that it does not know yet. They are sent
+again in their order, with the times they were taken at. Only what the database cannot read or finds
+too large (400, 413, 422) is dropped. A write whose answer is cut short counts as one that failed: it
+is sent again, and the database keeps one point for each time stamp.
 
 ## Where the record goes
 

@@ -251,6 +251,21 @@ class PrusaMetricsOutput(UdpOutput):
             self.msg_id += 1
         self.send(datagrams)
 
+# The answers with which a server refuses the batch itself: it can not read
+# it (400, 422) or it is too large (413), and will not take it later either.
+# Every other error is about the server, the way to it or the setup, and
+# goes away without a change of the batch: 408, 425, 429 and 5xx, a wrong
+# address (a redirect, 404), a user or a token that is not there yet (401,
+# 403).  Those are bounded by the backlog.
+REFUSED = (400, 413, 422)
+
+# A redirect is an error like the others: urllib would follow it with a GET
+# that has no batch in it, and take the page that it gets for a success (and
+# would send the token wherever it leads)
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
 # The HTTP write API of InfluxDB: 1.x with a database, 2.x and later
 # with a bucket and an organization
 class InfluxOutput:
@@ -273,6 +288,7 @@ class InfluxOutput:
             self.headers["Authorization"] = (
                 "Basic " + base64.b64encode(auth.encode()).decode())
         self.timeout = timeout
+        self.opener = urllib.request.build_opener(NoRedirect)
         self.backlog = collections.deque(maxlen=MAX_BACKLOG)
         # Whether the last write failed (the batch is kept), and whether
         # the server refused the last batch (it is not)
@@ -280,7 +296,7 @@ class InfluxOutput:
     def _post(self, body):
         req = urllib.request.Request(self.url, data=body.encode(),
                                      headers=self.headers, method="POST")
-        with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+        with self.opener.open(req, timeout=self.timeout) as resp:
             resp.read()
     # What the server says of an error.  The code of it stands without that:
     # the text can be cut short, or not come at all.
@@ -301,15 +317,14 @@ class InfluxOutput:
                 self._post(self.backlog[0])
             except urllib.error.HTTPError as e:
                 detail = self._detail(e)
-                if e.code < 500 and e.code != 429:
-                    # The server will not take this batch later either
+                if e.code in REFUSED:
                     if not self.refusing:
                         logging.warning("influxdb refuses what it is sent"
                                         " (%d): %s", e.code, detail)
                     self.refusing = True
                     self.backlog.popleft()
                     continue
-                self._note_failure("%d %s" % (e.code, detail))
+                self._note_failure("%d %s" % (e.code, detail or e.reason))
                 return
             except NET_ERRORS as e:
                 # (also an answer that was cut short: whether the batch was

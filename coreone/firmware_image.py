@@ -8,7 +8,8 @@
 #
 # An image that was cut short still starts as it should: its stack pointer
 # is RAM, and its reset vector is an address that a whole image would have.
-# So the vectors are held against the bytes that are really there, and,
+# So the vectors are held against the bytes that are really there (and an
+# address of a handler has to be one that the processor can run), and,
 # where build.sh wrote "<image>.layout", the image against its SHA-256.
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
@@ -18,8 +19,12 @@ RAM = {'f427': ((0x20000000, 0x20030000), (0x10000000, 0x10010000)),
        'h503': ((0x20000000, 0x20008000),)}
 
 # The stack pointer, and the 15 system vectors behind it: reset, faults,
-# SVCall, PendSV, SysTick (some are reserved, and zero)
+# SVCall, PendSV, SysTick.  Number 7 to 10 and 13 are reserved on both
+# processors (7 is SecureFault where there is TrustZone, which the H503 has
+# not): the core never reads them, and they are zero, or in a Klipper image
+# its default handler.
 VECTORS = 15
+RESERVED_VECTORS = (7, 8, 9, 10, 13)
 TABLE_SIZE = 4 * (1 + VECTORS)
 
 def is_ram(target, value):
@@ -50,6 +55,11 @@ def vector_problem(data, addr, voff=0):
                     " vector %d is 0x%08X, outside of 0x%08X..0x%08X where"
                     " this image would sit" % (number, vector, vectors_at,
                                                end))
+        # (a Cortex-M runs Thumb code only, and takes that from bit 0)
+        if vector and not vector & 1 and number not in RESERVED_VECTORS:
+            return ("has a broken vector table: vector %d is 0x%08X, without"
+                    " the bit 0 that every handler has (Thumb)"
+                    % (number, vector))
     return None
 
 # ... and what build.sh says of it in "<image>.layout": the address of the

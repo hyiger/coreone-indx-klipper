@@ -1614,19 +1614,22 @@ class Tests:
         with open(os.path.join(self.gcode_dir, "lost.gcode"), "w") as f:
             f.write("G4 P250\n" * 240)
         api.gcode_ok("SDCARD_PRINT_FILE FILENAME=lost.gcode")
-        wait_for(lambda: print_state() == "printing", 2., "the print")
+        wait_for(lambda: print_state() == "printing", 2., "the print", api)
         pos = api.output_pos()
         lost = self.changer()['stats']['lost_nozzles']
         machine.remove_nozzle()
-        wait_for(lambda: sim.target == 0, 15., "the heater to be turned off")
-        wait_for(lambda: self.changer()['tool'] == -1, 2., "the tool state")
+        wait_for(lambda: sim.target == 0, 15., "the heater to be turned off",
+                 api)
+        wait_for(lambda: self.changer()['tool'] == -1, 2., "the tool state",
+                 api)
         check("lost its nozzle" in api.output_since(pos), "no report")
         check(self.changer()['notice'] == "The head lost the nozzle of T1",
               "no notice for a screen")
         check(self.changer()['stats']['lost_nozzles'] == lost + 1,
               "the lost nozzle was not counted")
         # The print is paused, and g-code is taken as before
-        wait_for(lambda: print_state() == "paused", 2., "the print to pause")
+        wait_for(lambda: print_state() == "paused", 2., "the print to pause",
+                 api)
         self.gcode_error("M104 S200", "no nozzle", 10.)
         api.gcode_ok("CANCEL_PRINT", 10.)
         check(print_state() == "cancelled", "print %s" % (print_state(),))
@@ -1729,12 +1732,13 @@ class Tests:
         with open(os.path.join(self.gcode_dir, "heat.gcode"), "w") as f:
             f.write("M109 S215\n" + "G4 P250\n" * 240)
         api.gcode_ok("SDCARD_PRINT_FILE FILENAME=heat.gcode")
-        wait_for(lambda: sim.target == 215, 2., "the target")
+        wait_for(lambda: sim.target == 215, 2., "the target", api)
         sim.stuck_temp = 40.
         machine.remove_nozzle()
         wait_for(lambda: self.changer()['tool'] == -1, 6.,
-                 "the nozzle to be found missing during M109")
-        wait_for(lambda: print_state() == "paused", 2., "the print to pause")
+                 "the nozzle to be found missing during M109", api)
+        wait_for(lambda: print_state() == "paused", 2., "the print to pause",
+                 api)
         check(sim.target == 0, "the heater is on (%d)" % (sim.target,))
         api.gcode_ok("CANCEL_PRINT", 10.)
         check(self.session.state()[0] == "ready", "klippy stopped")

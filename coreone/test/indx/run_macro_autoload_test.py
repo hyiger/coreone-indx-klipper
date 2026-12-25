@@ -178,7 +178,7 @@ class Tests(run_filament_sensor_test.Tests):
         self.start_print()
         self.insert(3)
         wait_for(lambda: self.print_state() == "complete", PRINT_TIME + 30.,
-                 "the print to end")
+                 "the print to end", api)
         check(self.prompts(pos, offer + " 3") == 0 or True, "")
         wait_for(lambda: self.prompts(pos, offer + " 3") == 1, 10.,
                  "the offer for tool 3 after the print")
@@ -260,7 +260,7 @@ class Tests(run_filament_sensor_test.Tests):
             f.write("P0 S1\nT0 S1\nP0 S1\nT1 S1\nP0 S1\n")
         api.gcode_ok("SDCARD_PRINT_FILE FILENAME=picks.gcode", 30.)
         wait_for(lambda: self.print_state() == "complete", 300.,
-                 "the print with two picks to end")
+                 "the print with two picks to end", api)
         check(fill() == before, "the bin was looked at too early")
         api.gcode_ok("T0 S1\nP0 S1", 300.)
         api.gcode_ok("SET_GCODE_VARIABLE MACRO=WASTEBIN VARIABLE=interval"
@@ -315,7 +315,7 @@ class Tests(run_filament_sensor_test.Tests):
                 f.write(text)
             api.gcode_ok("SDCARD_PRINT_FILE FILENAME=picks.gcode", 30.)
             wait_for(lambda: self.print_state() == "complete", 300.,
-                     "the print to end")
+                     "the print to end", api)
         api.gcode_ok(var % ("interval", 1000))
         time.sleep(4.)
         purged = api.query("gcode_macro WASTEBIN")['purged']
@@ -417,7 +417,7 @@ class Tests(run_filament_sensor_test.Tests):
               "the delayed print started with the mapping %s, it was set"
               " with %s" % (got, want))
         wait_for(lambda: self.print_state() == "complete", PRINT_TIME + 30.,
-                 "the delayed print to end")
+                 "the delayed print to end", api)
         out = api.output_since(pos)
         check(5. < delay < 12. and "!!" not in out
               and "Unknown command" not in out
@@ -448,7 +448,7 @@ class Tests(run_filament_sensor_test.Tests):
             api.gcode_ok("SDCARD_PRINT_FILE FILENAME=%s" % (short,), 30.)
             if reset:
                 wait_for(lambda: self.print_state() == "complete", 5.,
-                         "the short print to end")
+                         "the short print to end", api)
                 api.gcode_ok("SDCARD_RESET_FILE")
             wait_for(lambda: ask in api.output_since(pos), 10.,
                      "the question for the plate after a short print"
@@ -487,7 +487,7 @@ class Tests(run_filament_sensor_test.Tests):
             api.gcode_ok("PRINT_AFTER FILE=%s SECONDS=25" % (PRINT_FILE,))
             api.gcode_ok("SDCARD_PRINT_FILE FILENAME=%s" % (name,), 30.)
             wait_for(lambda: self.print_state() == "complete", 30.,
-                     "the other print to end")
+                     "the other print to end", api)
             wait_for(lambda: ask in api.output_since(pos), 30.,
                      "the question for the plate")
             time.sleep(3.)
@@ -507,7 +507,7 @@ class Tests(run_filament_sensor_test.Tests):
                   and "action:prompt_end" in out.split(ask)[1],
                   "%s: %s" % (answer, out[-1200:]))
         wait_for(lambda: self.print_state() == "complete", PRINT_TIME + 30.,
-                 "the delayed print to end")
+                 "the delayed print to end", api)
         self.check_clean()
     # Answers that a screen sends to a question that is over leave what
     # waits now alone (#186, #191)
@@ -523,7 +523,7 @@ class Tests(run_filament_sensor_test.Tests):
             api.gcode_ok("PRINT_AFTER FILE=%s SECONDS=25" % (PRINT_FILE,))
             api.gcode_ok("SDCARD_PRINT_FILE FILENAME=other.gcode", 30.)
             wait_for(lambda: self.print_state() == "complete", 30.,
-                     "the other print to end")
+                     "the other print to end", api)
             # (to its end: the buttons come after its first line, and the
             # output may have the one and not yet the others)
             def shown():
@@ -552,7 +552,7 @@ class Tests(run_filament_sensor_test.Tests):
         new, seen = pa()['id'], jobs()
         api.gcode_ok("SDCARD_PRINT_FILE FILENAME=other.gcode", 30.)
         wait_for(lambda: self.print_state() == "complete", 30.,
-                 "a print while the question waits")
+                 "a print while the question waits", api)
         pos = api.output_pos()
         api.gcode_ok("_PRINT_AFTER_CLEAR ID=%d JOBS=%d" % (new, seen), 30.)
         time.sleep(2.)
@@ -631,10 +631,10 @@ class Tests(run_filament_sensor_test.Tests):
         time.sleep(3.)
         self.set_filament(0, False)
         wait_for(lambda: self.print_state() == "paused", 30.,
-                 "the print to be paused")
+                 "the print to be paused", api)
         # (M600 refuses, and the port pauses the print by itself)
         wait_for(lambda: "the print is paused" in api.output_since(pos), 10.,
-                 "the port to say that it paused the print")
+                 "the port to say that it paused the print", api)
         check(self.session.api.query("gcode_macro M600")['step'] == "",
               "a change was started without a homed Z")
         print("     after the first pause: lock_pending %s, the machine needs"
@@ -668,11 +668,11 @@ class Tests(run_filament_sensor_test.Tests):
         try:
             wait_for(lambda: self.print_state() != "printing"
                      and m600()['step'] not in ("", "unloading"), 400.,
-                     "the change after the runout")
-        except Exception:
-            check(False, "no change after the runout: print '%s', %s, nozzle"
+                     "the change after the runout", api)
+        except Exception as e:
+            check(False, "no change after the runout: %s; %s, nozzle"
                   " %s, the machine: %s\n%s"
-                  % (self.print_state(), m600(), api.query("extruder"),
+                  % (e, m600(), api.query("extruder"),
                      machine.take_violations(),
                      api.output_since(pos)[-1500:]))
         took = time.monotonic() - start
@@ -700,7 +700,7 @@ class Tests(run_filament_sensor_test.Tests):
         self.check_clean()
         api.gcode_ok(button(api, "_PRINT_CHANGE_RESUME"), 120.)
         wait_for(lambda: self.print_state() not in ("printing", "paused"),
-                 PRINT_TIME + 60., "the print to end")
+                 PRINT_TIME + 60., "the print to end", api)
         out = api.output_since(pos)
         check(self.print_state() == "complete" and "!!" not in out
               and "Unknown command" not in out,

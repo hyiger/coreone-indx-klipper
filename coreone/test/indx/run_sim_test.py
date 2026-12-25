@@ -20,6 +20,15 @@ import head_sim
 class TestFailure(Exception):
     pass
 
+# How often a wait looks at the print that it waits for (seconds)
+PRINT_LOOK_TIME = 0.1
+# How long it goes on once that print is over: what follows from the end may
+# take a moment (an error that cancels the print is "error" before that)
+PRINT_OVER_TIME = 2.
+# How print_stats says that a print of a file runs, from the command that
+# starts it on: anything else, and it is over
+PRINT_RUNS = ("printing", "paused")
+
 # The longest path a Unix socket can have
 MAX_SOCKET_PATH = 107
 
@@ -27,13 +36,37 @@ def check(cond, msg):
     if not cond:
         raise TestFailure(msg)
 
-def wait_for(func, timeout, msg):
+# Wait until func() says so.  What a print is to lead to, or its end, is
+# waited for with the "printer" (its ApiClient) that runs it: once that print
+# is over without it, it does not come any more, and the failure says how the
+# print ended (#403).  A print that is paused is not over.  Without a
+# "printer": what does not come from a print, comes after its end, or is the
+# start of a print that something else starts.
+def wait_for(func, timeout, msg, printer=None):
     endtime = time.monotonic() + timeout
+    next_look = 0.
+    over_since = None
     while 1:
+        # (first the print, then what is waited for: that may come with the
+        # end.  Not each time: klippy has a print to run.)
+        over = False
+        if printer is not None and time.monotonic() >= next_look:
+            next_look = time.monotonic() + PRINT_LOOK_TIME
+            if not printer.print_over():
+                over_since = None
+            elif over_since is None:
+                over_since = time.monotonic()
+            else:
+                over = time.monotonic() > over_since + PRINT_OVER_TIME
         res = func()
         if res:
             return res
+        if over:
+            raise TestFailure("the print is over, waiting for %s: %s"
+                              % (msg, printer.print_report()))
         if time.monotonic() > endtime:
+            if printer is not None:
+                msg = "%s: %s" % (msg, printer.print_report())
             raise TestFailure("timeout waiting for %s" % (msg,))
         time.sleep(0.01)
 
@@ -122,6 +155,33 @@ class ApiClient:
     def output_pos(self):
         with self.lock:
             return len(self.gcode_output)
+    # The print of a file: is it over, and where and how it ended (or is).
+    def print_over(self):
+        return self.query("print_stats")["state"] not in PRINT_RUNS
+    def print_report(self):
+        stats = self.query("print_stats")
+        sdcard = self.query("virtual_sdcard")
+        pos, step = sdcard["file_position"], ""
+        try:
+            # (no file any more once it is cancelled or done)
+            with open(sdcard["file_path"] or "", "rb") as f:
+                before = f.read(pos)
+                step = ", line %d: '%s'" % (
+                    before.count(b"\n") + 1,
+                    f.readline().decode(errors="replace").strip())
+        except OSError:
+            pass
+        # What was said since that file was selected: its last errors
+        with self.lock:
+            said = "\n".join(self.gcode_output)
+        said = said[max(0, said.rfind("File opened:")):].split("\n")
+        errors = [line for line in said if line.startswith("!!")][-3:]
+        if stats["message"] and stats["message"] not in "\n".join(errors):
+            errors.append(stats["message"])
+        return "'%s' is '%s' at byte %d of %d%s; %s" % (
+            stats["filename"], stats["state"], pos, sdcard["file_size"], step,
+            "its last errors: " + " / ".join(errors) if errors
+            else "no errors, the last output: " + " / ".join(said[-3:]))
     def close(self):
         self.sock.close()
 

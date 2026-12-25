@@ -38,6 +38,15 @@ def write_stl(path, vertices, triangles):
                 f.write(struct.pack("<3f", *vertices[v]))
             f.write(bytes(2))
 
+# The same as the lines of a text
+def stl_lines(vertices, triangles):
+    lines = ["solid box"]
+    for triangle in triangles:
+        lines += ["facet normal 0 0 1", "outer loop"]
+        lines += ["vertex %g %g %g" % tuple(vertices[v]) for v in triangle]
+        lines += ["endloop", "endfacet"]
+    return lines + ["endsolid box"]
+
 def test_volumes():
     vertices, triangles = maker.box((0., 0., 0.), (20., 10., 6.))
     volumes = maker.cell_volumes(vertices, triangles, (2, 2, 3))
@@ -320,7 +329,8 @@ def test_models():
         vertices, triangles = maker.box((0., 0., 0.), (10., 10., 10.))
         def with_point(value):
             return [(value, 10., 10.)] + vertices[1:], triangles
-        text = "solid t\n" + "vertex 0 0 0\nvertex 1 0 %s\nvertex 0 1 0\n"
+        text = "\n".join(stl_lines(vertices, triangles)).replace(
+            "vertex 0 0 0", "vertex 0 0 %s", 1)
         cases = [("a point that is %s" % (value,), with_point(value))
                  for value in (float("nan"), float("inf"), -float("inf"))]
         cases += [("nothing", ([], [])), ("one line", ([
@@ -358,8 +368,100 @@ def test_models():
                   and read(out) == b"what was there",
                   "%s: %s %s" % (args, code, said))
 
+# A model that is not whole is refused, wherever in the file something is
+# missing: with one line less, the vertices of the triangles after it were
+# taken for those of others, and a triangle was left out (#407)
+def test_whole():
+    vertices, triangles = maker.box((0., 0., 0.), (10., 20., 30.))
+    lines = stl_lines(vertices, triangles)
+    binary = bytes(80) + struct.pack("<I", len(triangles)) + b"".join(
+        [struct.pack("<12fH", 0., 0., 1., *sum([vertices[v] for v in t], ()),
+                     0) for t in triangles])
+    def text(lines, end="\n"):
+        return (end.join(lines) + end).encode()
+    # (the vertices are numbered as they come)
+    want = maker.box_parts((10., 20., 30.), [1])[0][3:]
+    def shape(model):
+        return [[model[0][v] for v in t] for t in model[1]]
+    def with_line(number, line):
+        return text(lines[:number] + [line] + lines[number + 1:])
+    def float_at(offset, value):
+        data = bytearray(binary)
+        struct.pack_into("<f", data, offset, value)
+        return bytes(data)
+    middle = 1 + 7 * 5              # a facet in the middle
+    check(lines[middle].startswith("facet"), "the lines of the test")
+    good = [("a binary one", binary),
+            ("a binary one that says solid", b"solid" + binary[5:]),
+            ("a binary one with a normal that is none",
+             float_at(84, float("nan"))),
+            ("a text", text(lines)),
+            ("a text without a last line end", text(lines)[:-1]),
+            ("a text of another system", text(lines, "\r\n")),
+            ("a text with blank and indented lines",
+             text(["", " \t"] + ["  " + line + " " for line in lines],
+                  "\n\n")),
+            ("a text without a name", with_line(0, "solid")),
+            ("a text with a normal that is none",
+             with_line(middle, "facet normal -nan -nan -nan")),
+            ("a text of two solids", text(
+                lines[:middle] + ["endsolid box", "solid", "endsolid",
+                                  "solid more"] + lines[middle:]))]
+    bad = [("a text without line %d" % (i + 1,),
+            text(lines[:i] + lines[i + 1:])) for i in range(len(lines))]
+    bad += [("a text with line %d twice" % (i + 1,),
+             text(lines[:i + 1] + lines[i:])) for i in range(len(lines))]
+    bad += [("a text of %d lines" % (i,), text(lines[:i]))
+            for i in range(len(lines))]
+    bad += [("the line '%s'" % (line,), with_line(middle + 3, line))
+            for line in ("vertex", "vertex 1", "vertex 1 2", "vertex 1 2 3 4",
+                         "vertex 1 2 x", "vertex 1 2 nan", "vertex 1 -inf 3",
+                         "vertex 1 2 1e999", "1 2 3", "ver")]
+    bad += [("a binary one of %d bytes" % (size,), binary[:size])
+            for size in (0, 5, 80, 83, 84, 134, len(binary) - 1)]
+    bad += [("a binary one with more behind it", binary + b"\0"),
+            ("a binary one that says solid, and is cut short",
+             b"solid" + binary[5:-50])]
+    bad += [("a count of %d" % (count,),
+             binary[:80] + struct.pack("<I", count) + binary[84:])
+            for count in (0, 11, 13, 0xffffffff)]
+    bad += [("a binary one with %s" % (value,), float_at(
+        84 + 50 * 5 + 12 + 4 * 7, value))
+            for value in (float("nan"), float("inf"), -float("inf"))]
+    with tempfile.TemporaryDirectory() as workdir:
+        out = os.path.join(workdir, "out.3mf")
+        stl = os.path.join(workdir, "model.stl")
+        def write(path, data):
+            with open(path, "wb") as f:
+                f.write(data)
+        for what, data in good:
+            write(stl, data)
+            check(shape(maker.read_stl(stl)) == shape(want),
+                  "%s: another model" % (what,))
+        for what, data in bad:
+            write(stl, data)
+            try:
+                maker.read_stl(stl)
+            except ValueError as e:
+                check(stl in str(e), "%s: %s" % (what, e))
+                continue
+            check(False, "%s was taken" % (what,))
+        # ... which the script says, and leaves the output that is there
+        for what, data in bad[::9] + bad[-24:]:
+            write(stl, data)
+            write(out, b"what was there")
+            code, said = script(workdir, "out.3mf", "--stl", stl)
+            check(code == 2 and "Traceback" not in said and " STL model: "
+                  in said and read(out) == b"what was there",
+                  "%s: %s %s" % (what, code, said))
+        write(stl, text(lines[:middle + 3] + lines[middle + 4:]))
+        code, said = script(workdir, "out.3mf", "--stl", stl)
+        check("line %d is 'endloop', and 'vertex' belongs there"
+              % (middle + 5,) in said, "where it is: %s" % (said,))
+
 def main():
     test_volumes()
+    test_whole()
     test_script()
     test_same_file()
     test_output()

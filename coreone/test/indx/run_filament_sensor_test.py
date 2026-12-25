@@ -105,7 +105,7 @@ class Tests(run_bed_test.Tests):
             f.write(PRINT_GCODE)
         api.gcode_ok("SDCARD_PRINT_FILE FILENAME=%s" % (PRINT_FILE,), 30.)
         wait_for(lambda: self.print_state() == "printing", 5.,
-                 "the print to start")
+                 "the print to start", api)
 
     def test_startup(self):
         api, ext = self.session.api, self.ext
@@ -284,7 +284,7 @@ class Tests(run_bed_test.Tests):
         start = time.monotonic()
         self.set_filament(0, False)
         wait_for(lambda: self.print_state() == "paused", 10.,
-                 "the print to be paused")
+                 "the print to be paused", api)
         self.runout_time = time.monotonic() - start
         check("The filament of tool 0 ran out" in api.output_since(pos)
               and self.sensors()['runout_tool'] == 0,
@@ -292,12 +292,12 @@ class Tests(run_bed_test.Tests):
         # A print that goes on without filament is stopped again
         api.gcode_ok("RESUME", 30.)
         wait_for(lambda: self.print_state() == "paused", 10.,
-                 "the print to be paused again")
+                 "the print to be paused again", api)
         self.set_filament(0, True)
         self.wait_sensors(["has_filament"] * 8)
         api.gcode_ok("RESUME", 30.)
         wait_for(lambda: self.print_state() == "complete", PRINT_TIME + 20.,
-                 "the print to end")
+                 "the print to end", api)
         api.gcode_ok("M400")
         self.check_clean()
     # ... or goes on with the tool whose spool is joined to it.  A
@@ -312,7 +312,7 @@ class Tests(run_bed_test.Tests):
         self.set_filament(0, False)
         wait_for(lambda: self.changer()['tool'] == 1
                  and not self.changer()['busy'], 120.,
-                 "tool 1 to take over")
+                 "tool 1 to take over", api)
         self.join_time = time.monotonic() - start
         out = api.output_since(pos)
         check("The filament of tool 0 ran out" in out
@@ -321,7 +321,7 @@ class Tests(run_bed_test.Tests):
         api.gcode_ok("SET_FILAMENT_SENSOR SENSOR=tool1 ENABLE=0")
         self.set_filament(1, False)
         wait_for(lambda: self.print_state() == "complete", PRINT_TIME + 60.,
-                 "the print to end (it is %s)" % (self.print_state(),))
+                 "the print to end", api)
         check(machine.head_nozzle == 1 and not self.tool_sensor(1)['enabled']
               and self.sensors()['runout_tool'] == 0
               and api.query("indx_tool_mapping")['join_count'] == 1,
@@ -347,7 +347,7 @@ class Tests(run_bed_test.Tests):
         pos = api.output_pos()
         self.set_filament(1, False)
         wait_for(lambda: self.print_state() == "paused", 15.,
-                 "the print to be paused (it is %s)" % (self.print_state(),))
+                 "the print to be paused", api)
         out = api.output_since(pos)
         check("The filament of tool 1 ran out" in out
               and "the print is paused" in out and machine.head_nozzle == 1
@@ -359,7 +359,7 @@ class Tests(run_bed_test.Tests):
         self.wait_sensors(["has_filament"] * 8)
         api.gcode_ok("RESUME", 30.)
         wait_for(lambda: self.print_state() == "complete", PRINT_TIME + 30.,
-                 "the print to end (it is %s)" % (self.print_state(),))
+                 "the print to end", api)
         api.gcode_ok("M400")
         self.check_clean()
     # A filament that runs out while its tool is put away is not the
@@ -378,7 +378,7 @@ class Tests(run_bed_test.Tests):
             target=lambda: errors.append(api.gcode("BY_MACRO RUN='T0'", 90.)))
         thread.start()
         wait_for(lambda: self.changer()['busy'], 20.,
-                 "the tool change to start")
+                 "the tool change to start", api)
         self.set_filament(1, False)
         thread.join()
         check(errors == [None], "the tool change: %s" % (errors,))
@@ -396,7 +396,7 @@ class Tests(run_bed_test.Tests):
         api.gcode_ok("M864 R")
         api.gcode_ok("M863 R")
         wait_for(lambda: self.print_state() == "complete", PRINT_TIME + 30.,
-                 "the print to end (it is %s)" % (self.print_state(),))
+                 "the print to end", api)
         api.gcode_ok("M400")
         self.check_clean()
     # A host that prints a file itself sends its g-code to klippy line
@@ -501,7 +501,7 @@ class Tests(run_bed_test.Tests):
         time.sleep(1.)
         self.set_filament(0, False)
         wait_for(lambda: api.query("save_variables")['variables'].get(
-            'runout_seen') == 10, 10., "the script of a runout to run")
+            'runout_seen') == 10, 10., "the script of a runout to run", api)
         time.sleep(2.)
         check(self.print_state() == "printing"
               and not api.query("pause_resume")['is_paused'],
@@ -513,7 +513,7 @@ class Tests(run_bed_test.Tests):
         pos = api.output_pos()
         self.set_filament(1, False)
         wait_for(lambda: self.print_state() == "paused", 15.,
-                 "the print to be paused (it is %s)" % (self.print_state(),))
+                 "the print to be paused", api)
         out = api.output_since(pos)
         check("The filament of tool 1 ran out" in out
               and "the print is paused" in out
@@ -523,7 +523,7 @@ class Tests(run_bed_test.Tests):
         self.wait_sensors(["has_filament"] * 8)
         api.gcode_ok("RESUME", 30.)
         wait_for(lambda: self.print_state() == "complete", PRINT_TIME + 30.,
-                 "the print to end (it is %s)" % (self.print_state(),))
+                 "the print to end", api)
         api.gcode_ok("M400")
         self.check_clean()
     # A micro-controller whose firmware can not ask the board while it

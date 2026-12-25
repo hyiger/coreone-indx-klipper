@@ -93,7 +93,8 @@ class Tests(filament.Tests):
                      and self.vent() == "open"
                      and abs(self.machine.position()[1] - 100.) < 0.2
                      and abs(self.machine.position()[0] - 120.) < 0.2,
-                     180., "the print to get to its place")
+                     180., "the print to get to its place, to be %s"
+                     % (what,), self.session.api)
             if paused:
                 self.session.api.gcode_ok("PAUSE", 60.)
             self.cancel(what)
@@ -103,7 +104,7 @@ class Tests(filament.Tests):
         self.start("bin.gcode", START % ("PLA",) + "G12 S90\nG91\n" + WAIT)
         wait_for(lambda: self.machine.position()[0] > 255.
                  and self.machine.position()[1] > 120., 180.,
-                 "the nozzle to be in the waste bin")
+                 "the nozzle to be in the waste bin", self.session.api)
         time.sleep(1.)
         self.cancel("cancelled in the waste bin")
         self.closed("cancelled in the waste bin")
@@ -119,7 +120,7 @@ class Tests(filament.Tests):
         def in_bin():
             x, y = machine.position()
             return x > 255. and 135. < y < 160.
-        wait_for(in_bin, 180., "the nozzle to purge")
+        wait_for(in_bin, 180., "the nozzle to purge", api)
         time.sleep(2.)
         for change in (False, True):
             what = "a pause in the bin"
@@ -165,7 +166,7 @@ class Tests(filament.Tests):
             check(in_bin() and abs(x - 260.35) < 1.,
                   "%s: the print goes on at %.2f, %.2f" % (what, x, y))
         wait_for(lambda: self.print_state() != "printing", 120.,
-                 "the print to end")
+                 "the print to end", api)
         # (but for the PAUSE and the M24 that were refused)
         out = "\n".join([l for l in self.output().split("\n")
                          if "paused already" not in l
@@ -181,7 +182,7 @@ class Tests(filament.Tests):
                    + WAIT)
         wait_for(lambda: self.changer()['tool'] == 0
                  and abs(self.machine.position()[1] - 100.) < 0.2, 180.,
-                 "the print to get to its place")
+                 "the print to get to its place", self.session.api)
         self.seen()
         self.cancel("cancelled with a closed vent")
         check(self.seen() == [] and self.changer()['tool'] == 0,
@@ -197,7 +198,7 @@ class Tests(filament.Tests):
                 self.session.api.query("gcode_move")['gcode_position'][2])
                 < 0.001 and self.session.api.query("gcode_move")[
                     'position'][2] > z - 1., 180., "the print to get to Z%.0f"
-                % (z,))
+                % (z,), self.session.api)
             api = self.session.api
             # (the g-code is ahead of the bed)
             api.gcode_ok("M400", 60.)
@@ -224,7 +225,8 @@ class Tests(filament.Tests):
                    + "G1 X120 Y100 Z0.5 F6000\nG92 X0 Y105 Z275\n"
                    + "M221 S150\nM220 S150\n" + WAIT)
         wait_for(lambda: abs(api.query("gcode_move")['gcode_position'][2]
-                             - 275.) < 0.001, 180., "the print to get there")
+                             - 275.) < 0.001, 180., "the print to get there",
+                 api)
         api.gcode_ok("M400", 60.)
         z = self.settled(self.machine.z_position)
         e = api.query("toolhead")['position'][3]
@@ -267,7 +269,7 @@ class Tests(filament.Tests):
                        + "G1 X120 Y100 Z0.5 F6000\n" + shift + "\n" + WAIT)
             wait_for(lambda: abs(api.query("gcode_move")['homing_origin'][1]
                                  + 60.) < 0.001, 180.,
-                     "the print to get there")
+                     "the print to get there, for %s" % (what,), api)
             api.gcode_ok("M400", 60.)
             self.check_head_at((120., 100.), "the print before %s" % (what,),
                                0.3)
@@ -302,7 +304,7 @@ class Tests(filament.Tests):
         self.start("error.gcode", START % ("PLA",) + "G4 P500\nG1 X999\n"
                    + WAIT)
         wait_for(lambda: self.print_state() not in ("printing", "standby"),
-                 180., "the print to stop")
+                 180., "the print to stop", self.session.api)
         time.sleep(3.)
         self.idle()
         out = self.output()
@@ -316,7 +318,8 @@ class Tests(filament.Tests):
         failed = self.session.api.query("gcode_macro _AFTER_CANCEL")['failed']
         check(not failed, "the error is remembered")
         self.start("again.gcode", "G4 P200\n" * 600)
-        wait_for(lambda: self.print_state() == "printing", 10., "the print")
+        wait_for(lambda: self.print_state() == "printing", 10., "the print",
+                 self.session.api)
         time.sleep(0.5)
         self.cancel("cancelled after a print that failed")
         # (the bed was at 100 from the first one: 50 further down)
@@ -325,10 +328,11 @@ class Tests(filament.Tests):
         self.start("pick.gcode", START % ("PLA",) + "P0\nG4 P3000\nT1\n"
                    + WAIT)
         wait_for(lambda: self.changer()['tool'] == -1 and "parked in 0"
-                 in self.events_so_far(), 180., "tool 0 to be parked")
+                 in self.events_so_far(), 180., "tool 0 to be parked",
+                 self.session.api)
         machine.fail_pickups = 10
         wait_for(lambda: self.print_state() not in ("printing", "standby"),
-                 180., "the print to stop")
+                 180., "the print to stop", self.session.api)
         time.sleep(3.)
         self.idle()
         machine.fail_pickups = 0
@@ -358,7 +362,7 @@ class Tests(filament.Tests):
                    "G1 X120 Y100 F9000\n" + WAIT)
         wait_for(lambda: self.changer()['tool'] == 0
                  and abs(self.machine.position()[1] - 100.) < 0.2,
-                 240., "the print to get to its place")
+                 240., "the print to get to its place", api)
         api.gcode_ok("SET_GCODE_VARIABLE MACRO=COLD_PULL VARIABLE=step"
                      " VALUE='\"pick\"'")
         for script in ("_COLD_PULL_ABORT", "_COLD_PULL_ABORT",
@@ -384,7 +388,8 @@ class Tests(filament.Tests):
         # (these were errors that had to come: cancel() wants none)
         self.pos = api.output_pos()
         api.gcode_ok("RESUME", 120.)
-        wait_for(lambda: self.print_state() == "printing", 10., "the print")
+        wait_for(lambda: self.print_state() == "printing", 10., "the print",
+                 api)
         # ... and one that is cancelled takes its filament change with it
         api.gcode_ok("PAUSE", 60.)
         set_m600(pause=count + 1)

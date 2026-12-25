@@ -130,6 +130,21 @@ def test_images(workdir):
     cases += [("vector %d behind its end" % (number,), False,
                patched(whole, 4 * number, ADDR + len(whole) + 1))
               for number in range(1, 16)]
+    # (... and without the Thumb bit: of a handler, each of which this image
+    # has.  The core never reads the ones between them, see PM0214 and the
+    # vector tables of ST: 7 to 10 and 13.  Prusa's firmware has zeros in
+    # them, and Klipper the address of its default handler)
+    reserved = (7, 8, 9, 10, 13)
+    for number in range(1, 16):
+        cases.append(("vector %d without the Thumb bit" % (number,),
+                      number in reserved,
+                      patched(whole, 4 * number, ADDR + 0x200)))
+    for value in (0, ADDR + 0x201):
+        filled = whole
+        for number in reserved:
+            filled = patched(filled, 4 * number, value)
+        cases.append(("0x%08X in the reserved vectors" % (value,), True,
+                      filled))
     for what, want, firmware in cases:
         for name, ask in sorted(TOOLS.items()):
             taken, said = ask(workdir, firmware)
