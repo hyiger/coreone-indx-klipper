@@ -3773,9 +3773,11 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   printed air for a quarter of an hour: its filament had been tangled in the print before, and did
   not reach the gears any more. The sensor at the inlet still saw it. At each purge into the waste
   bin the pull of the extruder is now compared with the one at rest, by the load cell: it went up
-  by 1.9 to 5.8 kg in 92 purges of the tools that fed, and by 0.4 kg at most in 8 of the one that
+  by 2.1 to 6.7 kg in 92 purges of the tools that fed, and by 0.5 kg at most in 8 of the one that
   did not. Less than `min_pull` (1 kg) pauses the print, and the new macro `_FILAMENT_EMPTY` offers
-  to load the tool again (`M600`). It is switched on with `[indx_stuck_filament] enable`, and is
+  to load the tool again (`M600`). Filament that was pulled back and only comes forth to the tip of
+  the nozzle again is not judged; how far that is `[indx_auto_retract]` knows, and where it does
+  not, the purge is not judged at all. It is switched on with `[indx_stuck_filament] enable`, and is
   **off by default** as that is. Nozzles wider than 0.4 mm are not checked. New in
   `printer.indx_stuck_filament`: `min_pull`, `cause`, `purge_pull`.
   Tests: `stuck_filament_test.py` (with the record), `run_print_test.py` `test_empty`.
