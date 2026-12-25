@@ -1736,6 +1736,25 @@ calibration. **Host-side, no reflash. Unit tests only so far.**
   starts from there: until `trigger_force` more than at its tare, and that is taken for the bed.
 - A shutdown and a soft abort end the rest.
 
+A trigger may also come later, while the bed is on its way up. On 2026-12-24 a print ended at its
+`G28 Z` with "No trigger on probe after full movement": the first pass had triggered after 82 mm,
+about 20 seconds after the pickup and with the bed still some 20 mm away from the nozzle, and the
+second pass then found nothing on its 9 mm. What moved the load cell was not recorded. The same print, started again,
+homed Z at the first try.
+
+So the two passes of a home of Z have to agree. If the second one meets nothing, or something more
+than 1 mm from where the first one triggered, Z is homed again from where it is, up to three times,
+and the console says so. After that it is an error. Prusa's firmware does the same, up to ten times
+and from 0.1 mm on; how far apart good passes are here is in `klippy.log` ("the passes of a home
+via probe are ... apart"). A first pass that meets nothing, `RAW_RANGE` and any other error end the
+home at once, as before. **Host-side, no reflash. Unit tests only so far.**
+
+```ini
+[load_cell_probe]
+#home_retries: 3             # 0: an error at once
+#home_retry_tolerance: 1.0   # mm between the two passes
+```
+
 ### The mesh
 
 Prusa's firmware probes seven by seven points of the sheet (250 by 205.5 mm; `GRID_MAJOR_POINTS`)

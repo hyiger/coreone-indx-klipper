@@ -320,9 +320,16 @@ class LoadCellProbingMove:
                                                   minval=0)
         self._no_movement_rest = config.getfloat('no_movement_rest', 4.,
                                                  minval=0.)
+        # A home of Z whose two passes do not agree (see homing.py)
+        self._home_retries = (
+            config.getint('home_retries', 3, minval=0),
+            config.getfloat('home_retry_tolerance', 1., above=0.))
         self._start_steps = []
         # internal state tracking
         self._tare_counts = 0
+
+    def get_home_retries(self):
+        return self._home_retries
 
     def _start_collector(self):
         toolhead = self._printer.lookup_object('toolhead')
@@ -622,6 +629,10 @@ class LoadCellPrinterProbe:
 
     def get_probe_params(self, gcmd=None):
         return self._param_helper.get_probe_params(gcmd)
+
+    # (for homing.py) How often, and from how many mm between the passes
+    def get_home_retries(self):
+        return self._probing_move.get_home_retries()
 
     def get_offsets(self, gcmd=None):
         return self._probe_offsets.get_offsets(gcmd)

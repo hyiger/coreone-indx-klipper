@@ -5385,6 +5385,15 @@ sensor_type:
 #   With 0 it is an error at once. The default is 3.
 #no_movement_rest: 4.0
 #   The time (in seconds) to wait before each of these. The default is 4.
+#home_retries: 3
+#   How many times a home of Z is made again when its two passes do not
+#   agree: the second one met nothing, or something further than
+#   home_retry_tolerance from where the first one had triggered. One of
+#   them has then triggered in the air. With 0 it is an error at once.
+#   The default is 3.
+#home_retry_tolerance: 1.0
+#   The distance (in mm) between the two passes from which a home is made
+#   again. The default is 1.
 #z_offset:
 #speed:
 #samples:
