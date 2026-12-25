@@ -3799,6 +3799,19 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   100). Tests: `soft_filament_test.py`; a load and an unload of TPU in `run_macro_filament_test.py`.
   — 2026-12-23
 
+- **An NFC reader on the Raspberry Pi says which spool is held to it (host-side, NO reflash).** The
+  bridge of Filament DB reads the OpenPrintTag of a spool with an ACS ACR1552U (new
+  `coreone/host/nfc_reader.py`, over `pcscd`), looks for the spool in the inventory by the number on
+  the tag, and gives it to Klipper for the load that asks (`printer.filament_stock.scan`). For one that
+  is not there, or without Filament DB, it gives what the tag says and no spool. Nothing is added to
+  Filament DB or written to a tag, and no number of a tag is in a log. The reader can be plugged in and
+  pulled out at any time; the status of the bridge has it as `nfc`. New: `coreone/host/nfc-reader.sh`,
+  which installs `pcscd` and gives the user of Klipper the right to use the reader. A Klipper that does
+  not know these requests is left alone, and without a reader all is as before. The bridge has to be
+  restarted once for it (the install does). Tests: `nfc_reader_test.py`, `nfc_reader_install_test.sh`,
+  `filament_db_bridge_test.py` (`MatchTest`, `NfcTest`). ⚠ NOT RUN WITH A REAL READER YET. —
+  2026-12-25
+
 - **Nothing moves the head while somebody has a hand at a tool: four gaps in the check of commands
   (macros and host-side, NO reflash; ⚠ SIMULATED ONLY; issues #349, #350, #352, #353).** The rules of
   `klippy/extras/indx_gate.py` were too loose in four places. (1) `LOAD_FILAMENT`, `LOAD_ALL`,

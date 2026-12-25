@@ -35,6 +35,8 @@ so treat them as **scratch tools, not the source of truth**.
 | `install_dockside_test.sh` | Dockside in an update: `../host/dockside-web.sh`, also with a full disk, and the installer's Dockside step. | a Dockside repository of its own |
 | `filament_db_test.sh` | `../host/filament-db.sh`: connect, on, off, forget and state, and what `remove` leaves of Moonraker's list of services. | no root, no Podman, no network |
 | `filament_db_bridge_test.py` | `../host/filament_db_bridge.py`: the inventory it makes, and the bridge as a Moonraker agent. | Python only |
+| `nfc_reader_test.py` | `../host/nfc_reader.py`: what an OpenPrintTag says, and a reader that is unplugged and whose tags are taken away. | a stand-in for `pcscd`; Python only |
+| `nfc_reader_install_test.sh` | `../host/nfc-reader.sh`: what `install` and `remove` do. | stand-ins for apt-get and systemctl; no root, no reader |
 | `swd_flash_test.sh` | What `../swd-flash.sh` refuses before it touches a probe. | a stand-in for openocd; Linux |
 | `ci_suites_test.py` | Every suite of `indx/run_tests.sh` runs in exactly one CI job. | |
 | `dump_tmc.py` | Helper to dump TMC2130 registers. | |

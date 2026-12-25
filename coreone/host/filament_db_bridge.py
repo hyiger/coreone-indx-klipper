@@ -36,6 +36,14 @@
 # While Filament DB is off it gets an empty list.  A Klipper that does not
 # know that request does without.
 #
+# With an NFC reader (coreone/host/nfc-reader.sh, nfc_reader.py) it also
+# gives Klipper the spool that somebody holds to it, for a load that asks for
+# its filament (printer.filament_stock.scan): the spool of the inventory with
+# the number that is on the tag, or what the tag says of its filament when
+# there is none, or no Filament DB.  Whether there is a reader is in the
+# status, as nfc: "ready", "no_reader", "no_service" (no pcscd), "denied" or
+# null (this bridge was started without).
+#
 # A connection string that changed counts once Filament DB runs with it.
 # systemd says when: another instance of the service than the one that ran
 # when the change was seen, or one that began after the file was written, to
@@ -69,6 +77,7 @@
 import argparse, asyncio, collections, datetime, hashlib, hmac, http.client
 import json, logging, os, random, re, subprocess, time
 import urllib.error, urllib.parse, urllib.request
+import nfc_reader
 
 AGENT = "filament_db"
 VERSION = "1"
@@ -94,6 +103,8 @@ CONNECTION_RE = re.compile(r"^mongodb(\+srv)?://\S+$")
 CONNECTION_MAX = 2048
 LABEL_MAX = 200     # what Filament DB takes as the label of a print, see cut()
 KEEP = 3600         # s: the same inventory is kept again after this long
+SCAN_READ = 6       # s that a scan waits for a new read of Filament DB
+TAG_TEXT = 31       # characters of a name that a tag has room for
 RECORD_KEY = "record"
 RECORD_MIN_MM = 0.5     # less than this through a tool: it was not used
 RECORD_WAIT = 7 * 86400  # s that a record waits for Filament DB at most
@@ -175,6 +186,29 @@ def make_stock(items):
              "name": x.get("name"), "color": x.get("color"),
              "left_g": s.get("left_g")}
             for x in items for s in x.get("spools") or []]
+
+
+def match_tag(items, tag):
+    """What an inventory knows of a tag (nfc_reader.decode), as Klipper takes
+    it: the spool that has its number, or else the filament that is called
+    the same, or else what the tag itself says.  A spool is never guessed: the
+    grams of a print go to it."""
+    number = tag["instance_id"].lower()
+    for item in items if number else ():
+        for sp in item.get("spools") or []:
+            if (sp.get("instance_id") or "").lower() == number:
+                return {"match": "spool", "spool": make_stock(
+                    [dict(item, spools=[sp])])[0]}
+    def words(text):
+        return " ".join((text or "").split()).lower()[:TAG_TEXT].rstrip()
+    same = [x for x in items if tag["name"] and tag["vendor"]
+            and words(x.get("name")) == words(tag["name"])
+            and words(x.get("vendor")) == words(tag["vendor"])]
+    if len(same) == 1:
+        spool = make_stock([dict(same[0], spools=[{}])])[0]
+        return {"match": "filament", "spool": spool}
+    return {"match": None, "spool": {
+        k: tag[k] for k in ("type", "vendor", "name", "color")}}
 
 
 # --- what a print used ----------------------------------------------------------
@@ -508,7 +542,7 @@ def _now():
 
 
 class Bridge:
-    def __init__(self, socket_path, url, switch):
+    def __init__(self, socket_path, url, switch, reader=None):
         self.url, self.switch = url.rstrip("/"), switch
         self.etc = os.path.dirname(switch)
         self.connection = os.path.join(self.etc, "connection.env")
@@ -529,6 +563,11 @@ class Bridge:
         # (what Klipper was given last, None: it has to be given again; when
         # to try that once more after a fault, and how long to wait then)
         self.stock_given, self.stock_again, self.stock_wait = None, None, 0
+        # The NFC reader (a class as nfc_reader.Reader, or None: without one),
+        # what it is now, what Klipper was told of it last (None: it has to be
+        # told again), and the number of the last tag: only that one counts
+        self.reader, self.nfc = reader, None
+        self.nfc_given, self.scans = None, 0
         # The record of used filament (Moonraker's database, key "record")
         self.rec = {"on": False, "started": None, "pending": [], "last": None,
                     "done": [], "printer": new_printer_id()}
@@ -583,6 +622,7 @@ class Bridge:
                        # (false: it is as said here, but a restart of this
                        # bridge would bring back the one before)
                        "saved": not self._record_unsaved()},
+            "nfc": self.nfc,
             # (then a connection string sent through Moonraker would be in
             # its log: a client does not send one, filament-db.sh connect does
             # it over SSH)
@@ -923,6 +963,78 @@ class Bridge:
             # (a list that nobody can send does not end the bridge)
             logging.exception("the list of spools for Klipper")
 
+    # The NFC reader.  (Its calls come from a thread of its own)
+    def _start_reader(self):
+        loop, tasks = asyncio.get_running_loop(), set()
+        def begin(handler, args):
+            # (asyncio itself keeps no task that nobody waits for)
+            task = asyncio.ensure_future(handler(*args))
+            tasks.add(task)
+            task.add_done_callback(tasks.discard)
+        def later(handler):
+            def call(*args):
+                try:
+                    loop.call_soon_threadsafe(begin, handler, args)
+                except RuntimeError:
+                    pass        # (the bridge ends)
+            return call
+        self.reader = self.reader(later(self._nfc_state), later(self._scanned))
+        self.reader.start()
+
+    async def _nfc_state(self, state):
+        logging.info("NFC reader: %s", state)
+        self.nfc = state
+        if self.mr.connected():
+            await self._give_reader()
+            await self._event("state", self.status())
+
+    async def _give_reader(self):
+        """Whether there is a reader, to Klipper: its question says so."""
+        ready = self.nfc == nfc_reader.READY
+        if self.nfc is None or self.nfc_given == ready:
+            return
+        # (before it is sent, as the list of spools)
+        self.nfc_given = ready
+        try:
+            await self.mr.call("printer.filament_stock.reader",
+                               {"ready": ready}, 10)
+        except MR_ERRORS as e:
+            if not (isinstance(e, MoonrakerError) and nothing_kept(e)):
+                self.nfc_given = None       # (again at the next look)
+
+    async def _scanned(self, tag, problem):
+        """A tag was held to the reader."""
+        self.scans += 1
+        scan = self.scans
+        if tag is None:
+            logging.info("NFC: a tag that says nothing: %s", problem)
+            out = {"problem": problem}
+        else:
+            out = self._match(tag)
+            if out["match"] != "spool" and self.state == "answering":
+                # (a spool that was entered just now)
+                try:
+                    await asyncio.wait_for(self.read(), SCAN_READ)
+                except asyncio.TimeoutError:
+                    pass
+                except Exception:
+                    logging.exception("Filament DB: a read for a scan")
+                out = self._match(tag)
+            logging.info("NFC: a tag, %s", {
+                "spool": "a spool of the inventory",
+                "filament": "a filament of the inventory, not which spool"
+                }.get(out["match"], "none of the inventory"))
+        if scan != self.scans:
+            return      # (another one was held to it meanwhile)
+        # (once: a scan that Klipper does not take is made again by hand)
+        try:
+            await self.mr.call("printer.filament_stock.scan", out, 10)
+        except MR_ERRORS as e:
+            logging.info("Klipper did not take the scan: %s", e)
+
+    def _match(self, tag):
+        return match_tag(self.items if self.state != "off" else [], tag)
+
     async def _load(self):
         try:
             r = await self.mr.call("server.database.get_item",
@@ -953,7 +1065,7 @@ class Bridge:
     # The record of used filament
     async def notified(self, method, params):
         if method == "notify_klippy_ready":
-            self.stock_given = None
+            self.stock_given = self.nfc_given = None
             return
         if method != "notify_history_changed" or not isinstance(params, list) \
                 or not params or not isinstance(params[0], dict):
@@ -1446,7 +1558,7 @@ class Bridge:
     # running
     async def _connect(self):
         await self.mr.connect()
-        self.stock_given = None
+        self.stock_given = self.nfc_given = None
         await self.mr.call("server.connection.identify", {
             "client_name": AGENT, "version": VERSION, "type": "agent",
             "url": "https://github.com/hyiger/coreone-indx-klipper"})
@@ -1459,6 +1571,8 @@ class Bridge:
 
     async def run(self, stop=None):
         wait = 0
+        if self.reader is not None:
+            self._start_reader()
         while stop is None or not stop.is_set():
             if not self.mr.connected():
                 await asyncio.sleep(wait)
@@ -1500,11 +1614,14 @@ class Bridge:
                     self.next_read = time.monotonic() + RETRY[1]
             if self.mr.connected():
                 await self._give_stock()
+                await self._give_reader()
             try:
                 await asyncio.wait_for(asyncio.shield(self.mr.reader_task),
                                        SWITCH_CHECK)
             except asyncio.TimeoutError:
                 pass
+        if self.reader is not None:
+            self.reader.stop()
         self.mr.close()
 
 
@@ -1516,7 +1633,8 @@ def main():
     p.add_argument("--switch", default="/etc/filament-db/on")
     a = p.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(message)s")
-    asyncio.run(Bridge(a.socket, a.url, a.switch).run())
+    asyncio.run(Bridge(a.socket, a.url, a.switch,
+                       reader=nfc_reader.Reader).run())
 
 
 if __name__ == "__main__":
