@@ -148,7 +148,7 @@ class Tests(run_filament_sensor_test.Tests):
         api.gcode_ok("_AUTOLOAD_LOAD TOOL=2 FILAMENT=PETG", 500.)
         lf = api.query("gcode_macro LOAD_FILAMENT")
         check(lf['waiting'] and lf['tool'] == 2 and self.changer()['tool'] == 2
-              and self.loaded()[2] == "PETG",
+              and lf['material'] == "PETG" and not self.loaded()[2],
               "the load from the offer: %s, tool %s, %s"
               % (lf, self.changer()['tool'], self.loaded()))
         self.check_clean()
@@ -215,10 +215,21 @@ class Tests(run_filament_sensor_test.Tests):
               > out.rfind("action:prompt_end")
               and api.query("gcode_macro LOAD_FILAMENT")['waiting'],
               "the prompt of a load that was typed: %s" % (out[-900:],))
-        # (the abort leaves the waste bin and docks the tool)
+        # (the abort leaves the waste bin and docks the tool, which is as
+        # empty as before)
         api.gcode_ok("_LOAD_FILAMENT_ABORT", 120.)
-        check(self.changer()['tool'] == -1, "an aborted load is not docked")
+        check(self.changer()['tool'] == -1 and not self.loaded()[1],
+              "an aborted load is not docked, or noted: %s"
+              % (self.loaded(),))
         self.check_clean()
+        # ... so that filament which is pushed in is offered again
+        pos = api.output_pos()
+        self.pull(1)
+        self.insert(1)
+        wait_for(lambda: self.prompts(
+            pos, "action:prompt_begin Filament in tool 1") == 1, 8.,
+            "the offer for tool 1 after an abort")
+        api.gcode_ok("_AUTOLOAD_DISMISS")
     def test_wastebin(self):
         api = self.session.api
         def fill():

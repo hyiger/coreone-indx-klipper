@@ -210,14 +210,15 @@ def test_load_abort():
 # load that is done does: what is sent, in this order, and what is said.
 # (Dockside goes by "Load aborted. Tool <n>".)
 def test_load_abort_parks():
-    def abort(printer, tool=1):
+    def abort(printer, tool=1, fed=False):
         printer.ran = []
         printer.run("_LOAD_FILAMENT_ABORT")
         lf = printer.status["gcode_macro LOAD_FILAMENT"]
         said = [line for line in printer.ran if "Load aborted" in line]
         check(not (lf.waiting or lf.check or lf.active) and len(said) == 1
               and '"Load aborted. Tool %d ' % (tool,) in said[0]
-              and "CLEAR_FILAMENT TOOL=%d" % (tool,) in said[0],
+              and ("CLEAR_FILAMENT TOOL=%d" % (tool,) in said[0]) == fed
+              and ("Nothing was fed" in said[0]) != fed,
               "Abort: %s" % (printer.ran,))
         return said[0]
     def order(printer, *commands):
@@ -241,7 +242,7 @@ def test_load_abort_parks():
     printer.run("_LOAD_FILAMENT_RUN")
     check(printer.status["gcode_macro LOAD_FILAMENT"].check, "no question")
     printer.status['extruder'].update(temperature=215., target=230.)
-    abort(printer)
+    abort(printer, fed=True)
     order(printer, off, "G12 S1", "G12 S91", "G1 Y2 F6000", "P0 S1 L0 D0")
     # DOCK=0: out of the bin, and the tool stays in the head
     printer = make()
@@ -277,6 +278,91 @@ def test_load_abort_parks():
           and "INDX_PICK_TOOL TOOL=2 S=1" not in printer.ran,
           "the row went on: %s" % (printer.ran,))
     order(printer, off, "G12 S91", "G1 Y2 F6000", "P0 S1 L0 D0")
+
+# A tool gets its material when its filament is fed, and not before: a load
+# that is aborted at the first prompt leaves the tool as it was, whatever
+# it had, and filament that is pushed into an empty one is offered again
+# (2026-12-25: the tool was taken for loaded, and nothing was offered)
+def test_load_notes_when_it_feeds():
+    spool = {'vendor': "Maker", 'name': "Blue", 'color': "#0102ff"}
+    def record(printer):
+        fil = printer.materials
+        return fil.loaded[1], fil.spool[1], fil.swapped[1]
+    with tempfile.TemporaryDirectory() as folder:
+        for had, named, swapped in (("---", None, False),
+                                    ("---", None, True),
+                                    ("PETG", spool, False)):
+            def start():
+                printer = material_printer(folder, {1: had})
+                printer.materials._set(1, had, swapped=swapped)
+                printer.materials._set_spool(1, named)
+                before = record(printer)
+                check(before == (had, named, swapped), "%s" % (before,))
+                now = press(printer, "LOAD_FILAMENT TOOL=1 FILAMENT=PLA")
+                check(record(printer) == before, "a load that waits, of a tool"
+                      " with %s: %s" % (had, record(printer)))
+                return printer, before, now
+            # Abort at the first prompt
+            printer, before, now = start()
+            press(printer, now["Abort"])
+            check(record(printer) == before
+                  and "Nothing was fed" in " ".join(printer.ran),
+                  "Abort, a tool with %s: %s, %s" % (had, record(printer),
+                                                     printer.ran))
+            # Continue that feeds nothing: X and Y are not homed any more
+            printer, before, now = start()
+            printer.status['toolhead']['homed_axes'] = ""
+            try:
+                press(printer, now["Continue"])
+            except runner.Refused as e:
+                check("not homed any more" in str(e), str(e))
+            else:
+                check(False, "Continue, not homed: %s" % (printer.ran,))
+            press(printer, now["Abort"])
+            check(record(printer) == before
+                  and "Nothing was fed" in " ".join(printer.ran),
+                  "Abort after it: %s, %s" % (record(printer), printer.ran))
+            # Continue, and Abort at the question whether it came out:
+            # there is filament in the tool
+            printer, before, now = start()
+            now = press(printer, now["Continue"])
+            want = ("PLA", None, False)
+            check(record(printer) == want and printer.ran.index(
+                      "SET_FILAMENT TYPE=PLA TOOL=1")
+                  < printer.ran.index("M109 S215.0"),
+                  "Continue: %s, %s" % (record(printer), printer.ran))
+            press(printer, "_LOAD_FILAMENT_ABORT")
+            check(record(printer) == want
+                  and "CLEAR_FILAMENT TOOL=1 if" in " ".join(printer.ran),
+                  "Abort of what was fed: %s, %s" % (record(printer),
+                                                     printer.ran))
+
+# ... and so is a load that was typed while autoload asked about that tool:
+# the offer is over with it, and the next filament is offered
+def test_autoload_after_an_abort():
+    al = "gcode_macro AUTOLOAD"
+    for typed in (False, True):
+        printer = autoload_printer()
+        insert(printer)
+        offer = watch(printer)
+        now = press(printer, "LOAD_FILAMENT TOOL=1" if typed
+                    else offer["PLA"])
+        check(printer.status[al].asking == -1, "the offer, typed %s: %s"
+              % (typed, printer.ran))
+        press(printer, now["Abort"])
+        for i in range(2):
+            check(not watch(printer), "offered at once: %s" % (printer.ran,))
+        insert(printer, False)
+        watch(printer)
+        insert(printer)
+        check(sorted(watch(printer)) == ["Not now", "PETG", "PLA"],
+              "no offer after an abort, typed %s: %s" % (typed, printer.ran))
+    # (the offer for another tool stays)
+    printer = autoload_printer()
+    insert(printer)
+    watch(printer)
+    press(printer, "LOAD_FILAMENT TOOL=2")
+    check(printer.status[al].asking == 1, "the offer for another tool")
 
 # A printer whose tools can be unloaded too
 def unload_printer():
@@ -987,7 +1073,8 @@ def test_stale_offer():
         command = watch(printer)["PETG"]
         press(printer, command.split(" OFFER=")[0] if typed else command)
         check("INDX_PICK_TOOL TOOL=1 S=1" in printer.ran
-              and "SET_FILAMENT TYPE=PETG TOOL=1" in printer.ran,
+              and "prompt_begin Load PETG into tool 1"
+              in " ".join(printer.ran),
               "%s, typed %s: %s" % (command, typed, printer.ran))
 
 # What changed since the last look at the sensors: the button of the
@@ -1025,7 +1112,8 @@ def test_offer_that_changed():
                 printer.status['indx_filament_sensors']['state'] = "ok"
                 press(printer, command)
                 check("INDX_PICK_TOOL TOOL=1 S=1" in printer.ran
-                      and "SET_FILAMENT TYPE=PLA TOOL=1" in printer.ran,
+                      and "prompt_begin Load PLA into tool 1"
+                      in " ".join(printer.ran),
                       "PLA, with an answer: %s" % (printer.ran,))
                 continue
             check(printer.status[al].asking == -1 and "prompt_end"
@@ -1143,10 +1231,10 @@ def test_material_variants():
                           == (noted and soft), "the unload of %s: %s"
                           % (command, printer.ran))
                     now = press(printer, now["Continue"])
+                now = press(printer, now["Continue"])
                 check("SET_FILAMENT TYPE=%s TOOL=1" % (name,) in printer.ran
                       and printer.materials.loaded[1] == name,
                       "%s of %s: %s" % (command, name, printer.ran))
-                now = press(printer, now["Continue"])
                 check("M109 S%.1f" % (temp,) in printer.ran
                       and all([line in printer.ran for line in soft_feed])
                       == soft, "the feed of %s, %s: %s"
@@ -1154,13 +1242,15 @@ def test_material_variants():
                 if "ALL" not in command:
                     continue
                 # (the other tool of the row)
-                press(printer, now["Yes"])
+                now = press(printer, now["Yes"])
+                press(printer, now["Continue"])
                 check(printer.materials.loaded[2] == ("PLA" if noted
                                                       else name),
                       "the next tool of %s: %s" % (command, printer.ran))
         # A tool with nothing noted
         printer = material_printer(folder, {1: "---"})
         now = press(printer, "CHANGE_FILAMENT TOOL=1")
+        now = press(printer, now["Continue"])
         press(printer, now["Continue"])
         check("SET_FILAMENT TYPE=PLA TOOL=1" in printer.ran,
               "a change of an empty tool: %s" % (printer.ran,))
@@ -1202,7 +1292,7 @@ def test_unknown_materials():
               "FILAMENT=PCTG: not a material")
     check(printer.status["gcode_macro AUTOLOAD"].asking == 1, "the offer")
     press(printer, offer.replace("=PLA", "=PETG-CF"))
-    check("SET_FILAMENT TYPE=PETG-CF TOOL=1" in printer.ran,
+    check("prompt_begin Load PETG-CF into tool 1" in " ".join(printer.ran),
           "an offer, PETG-CF: %s" % (printer.ran,))
 
 # TEMP= is a temperature that the nozzle can be set to and that is hot
@@ -1493,7 +1583,7 @@ def test_buttons_after_a_restart():
     check(not printer.ran and state(printer) == before,
           "Not now before a restart: %s" % (printer.ran,))
     press(printer, now["PETG"])
-    check("SET_FILAMENT TYPE=PETG TOOL=1" in printer.ran,
+    check("prompt_begin Load PETG into tool 1" in " ".join(printer.ran),
           "PETG after a restart: %s" % (printer.ran,))
     check(count >= 40, "%d buttons only" % (count,))
 
