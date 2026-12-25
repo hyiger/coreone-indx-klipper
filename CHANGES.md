@@ -3768,6 +3768,21 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   and `print_change_test.py` (`test_buttons_after_a_restart`), `print_after_host_test.py`
   (`test_answer_before_a_restart`), `wastebin_macros_test.py`. — 2026-12-23
 
+- **A tangled spool pauses the print, where that is switched on (new `indx_stuck_filament.py` and a
+  macro, NO reflash).** On 2026-12-25 a print on the first printer had to be given up because the
+  filament of a tool was tangled on its spool: the sensor at the inlet still sees filament then.
+  `[indx_stuck_filament]` watches the pull of the extruder with the load cell of the head. A
+  filament that was held by hand went from 3 to 7 kg up to 13 to 18 kg, and a mean pull over 10 kg
+  in a quarter of a second, with the extruder pushing, now counts as stuck. The print is paused
+  (`stuck_gcode`; the stock configuration has the new macro `_FILAMENT_STUCK`, which names the
+  tool). `M591 S1`, `S0` and `R` switch it as in Prusa's firmware, and `M591` alone reports; it was
+  ignored before. The filter of Prusa's firmware, a jerk from one sample to the next, comes to half
+  of its limit in the same record, so it is not used (`[estall_detect]` has it, for the head without
+  INDX). **Off by default** (`enable: False`), with the highest pull of each tool noted all the
+  same, for the limit to be checked with more filaments. New: `printer.indx_stuck_filament`.
+  Tests: `stuck_filament_test.py` (with the record), `run_filament_sensor_test.py` `test_stuck`.
+  ⚠ THE PAUSE IS SIMULATED ONLY. — 2026-12-25
+
 - **A load on the printer's own screen asks for the vendor and the color (host-side and macros, NO
   reflash).** After the material of an autoload offer the load began at once, and the tool had a
   material and no name, color or spool (seen on the first printer on 2026-12-25; Dockside asks for

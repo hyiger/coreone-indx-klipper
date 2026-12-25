@@ -124,7 +124,8 @@ They are Prusa's, step for step, with these differences:
   detection (`M591`), the chamber (`M141`, `M191`), the driver mode of the extruder (`M569`)
   and `G29 G`. Some of them are not Prusa's alone: a file sliced with Prusa's profile still gets
   the check of the printer model (`M862.2`, `M862.3`: `[indx_model]`, a warning for a file of
-  another printer), the print area for the mesh (`M555`, `[indx_gcode]`) and the chamber
+  another printer), the print area for the mesh (`M555`, `[indx_gcode]`), the switch of the
+  stuck filament detection (`M591`: `[indx_stuck_filament]`) and the chamber
   (`M141`, `M191`: `[chamber_cooling]`), all in the stock configuration of `coreone/config`.
   The others do nothing there: `[indx_gcode]` takes them without a word, and `M115 U` is
   Klipper's `M115`, which reports its version. (PrusaSlicer writes an `M141` with the chamber
