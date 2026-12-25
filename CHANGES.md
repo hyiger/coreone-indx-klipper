@@ -3299,6 +3299,16 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `_MACHINE_BEGIN` / `_MACHINE_END` (`_SCREEN_ASIDE_RUN`), with the Z50 clearance as before.
   `homing_override_test.py`: `test_names` (offsets of X and Y, also a home of Z alone after a
   pickup), `test_screen_home`; `run_macro_screen_test.py`: `test_home`. — 2026-12-22
+- **A home of Z whose two passes do not agree is made again (host-side, NO reflash).** On the first
+  printer a print ended at its `G28 Z` with "No trigger on probe after full movement": the load cell
+  had triggered in the air in the first pass, with the bed still 20 mm away, and the second met
+  nothing. `_do_home_z_via_probe` of `homing.py` now homes again from there when the second pass
+  meets nothing, or something more than 1 mm from where the first one triggered (a trigger in the
+  air in the second pass was taken for the bed), up to three times: `home_retries` and
+  `home_retry_tolerance` in `[load_cell_probe]`. Prusa's firmware does so up to ten times, from
+  0.1 mm on (`HOMING_MAX_ATTEMPTS`). The distance between the passes is in the log. Every other
+  error ends the home as before, and other probes home as they did. `probe_rest_test.py`:
+  `test_passes_differ`. UNIT TESTS ONLY. — 2026-12-24
 - **A home of Z waits for a load cell that is not at rest (host-side, NO reflash).** On the first
   printer a print ended at its `G28 Z` with "Probe triggered prior to movement": six seconds after
   the pickup, with the nozzle heating from 26 to 120 °C, the load cell was not at rest and

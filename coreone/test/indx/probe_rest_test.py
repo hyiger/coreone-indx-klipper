@@ -3,7 +3,9 @@
 # triggers before the bed has made a step, which is no contact, and the
 # probe is made again after a rest (probing_move of
 # klippy/extras/load_cell_probe.py).  The home, the homing move and its
-# "prior to movement" are those of klippy/extras/homing.py.
+# "prior to movement" are those of klippy/extras/homing.py.  And a home
+# whose first pass triggered in the air: its second pass meets nothing,
+# or something elsewhere, and the home is made again.
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import os, sys
@@ -48,7 +50,7 @@ class Config:
         return self.printer
     def get_name(self):
         return "load_cell_probe"
-    def getint(self, name, default, minval=None):
+    def getint(self, name, default, minval=None, above=None):
         return self.options.get(name, default)
     getfloat = getint
 
@@ -79,8 +81,9 @@ class Machine:
                     name, default)
     def is_shutdown(self):
         return self.shutdown
+    start_args = {}
     def get_start_args(self):
-        return {}
+        return self.start_args
     def send_event(self, event, *args):
         pass
     # Reactor
@@ -96,6 +99,8 @@ class Machine:
     # G-code
     def create_gcode_command(self, command, commandline, params):
         return Gcmd(self)
+    def respond_info(self, msg, log=True):
+        self.messages.append(msg)
     # Tool head
     def get_position(self):
         return list(self.pos)
@@ -166,8 +171,9 @@ class Machine:
         return None
     def get_probe_params(self, gcmd):
         return {'probe_speed': 8.}
+    z_offset = 0.
     def get_offsets(self):
-        return 0., 0., 0.
+        return 0., 0., self.z_offset
 
 class ProbingMove(load_cell_probe.LoadCellProbingMove):
     def _pause_and_tare(self, gcmd, from_tare=False):
@@ -183,6 +189,8 @@ def make(tries, at=None, options={}):
     pmove = ProbingMove(config, machine, machine, machine, None, None)
     tap = Value(run_tap=lambda gcmd: (pmove.probing_move(gcmd)[0], True))
     machine.probe = load_cell_probe.TapSession(config, tap, machine, None)
+    if not options.get('no_home_retries'):
+        machine.probe.get_home_retries = pmove.get_home_retries
     machine.homing = object.__new__(homing.PrinterHoming)
     machine.homing.printer = machine
     return machine
@@ -190,14 +198,17 @@ def make(tries, at=None, options={}):
 # A home of Z ("" or its error), and the printer after it
 def home(tries, at=None, **options):
     machine = make(tries, at, options)
-    endstop = Value(get_position_endstop=lambda: 0.)
+    # (the endstop of a probe is at its z_offset: HomingViaProbeHelper)
+    machine.z_offset = z_offset = options.get('z_offset', 0.)
+    machine.start_args = options.get('start_args', {})
+    endstop = Value(get_position_endstop=lambda: z_offset)
     info = Value(speed=8., second_homing_speed=1.2, retract_dist=2.,
                  retract_speed=8.)
     rail = Value(get_endstops=lambda: [(endstop, "stepper_z")],
                  get_homing_info=lambda: info)
     try:
         homing.Homing(machine).home_rails([rail], [None, None, START_Z],
-                                          [None, None, 0.])
+                                          [None, None, z_offset])
     except CommandError as e:
         return str(e), machine
     return "", machine
@@ -269,6 +280,80 @@ def test_no_retry():
     error, m = home([(0, 0), (RAW_RANGE, 0)])
     check(RAW_RANGE in error, "the limit after a rest: '%s'" % (error,))
     check_tries("the limit after a rest", m, 2)
+
+# A first pass that triggered in the air: the second one meets nothing on
+# its way down to Z_MIN, or it meets something elsewhere.  The home is made
+# again from where Z is, and Z ends as after a home at the first try.
+def test_passes_differ():
+    first, second = (400, 402), (800, 800)
+    air, high, low = None, (200, 200), (1500, 1500)
+    for bad in ([air], [high], [low], [air, air], [high, air, low]):
+        tries = [t for b in bad for t in (first, b)] + [first, second]
+        what = "second passes %s" % (bad,)
+        error, m = home(tries)
+        check(not error, "%s: '%s'" % (what, error))
+        check_tries(what, m, len(tries))
+        check(abs(m.pos[2]) < 1e-9, "%s: Z is %s" % (what, m.pos[2]))
+        check(len(m.messages) == len(bad)
+              and "(%d of 3)" % (len(bad),) in m.messages[-1],
+              "%s: %s" % (what, m.messages))
+        for i, b in enumerate(bad):
+            # Up to the next approach: nothing after a pass in the air,
+            # and off the bed after one that met something
+            up = m.approaches[2 * i + 2][1] - (
+                m.approaches[2 * i + 1][1] - (b or (0, 1000))[1])
+            check(up == (800 if b else 0), "%s: %d steps up" % (what, up))
+    # Less than the tolerance is the same place, as ever
+    for close in ((450, 450), (1150, 1150)):
+        error, m = home([first, close])
+        check(not error and not m.messages and abs(m.pos[2]) < 1e-9,
+              "%s: %s %s" % (close, error, m.messages))
+    error, m = home([first, close, first, second], home_retry_tolerance=.5)
+    check(not error and len(m.messages) == 1, "a tolerance of 0.5: %s %s"
+          % (error, m.messages))
+    # A probe with an offset: how far apart the passes are does not change
+    for z_offset in (-1.5, -.2, .7, 1.5):
+        for tries, count in (([first, second], 0), ([first, close], 0),
+                             ([first, (450, 450)], 0),
+                             ([first, high, first, second], 1),
+                             ([first, low, first, second], 1),
+                             ([first, air, first, second], 1)):
+            what = "z_offset %s, %s" % (z_offset, tries)
+            error, m = home(tries, z_offset=z_offset)
+            check(not error, "%s: '%s'" % (what, error))
+            check_tries(what, m, len(tries))
+            check(len(m.messages) == count and abs(m.pos[2] - z_offset) < 1e-9,
+                  "%s: %s, Z %s" % (what, m.messages, m.pos[2]))
+        error, m = home([first, high], z_offset=z_offset, home_retries=0)
+        check("1.500mm apart" in error, "z_offset %s: '%s'"
+              % (z_offset, error))
+    # Batch mode has no probe: every pass ends where its move ends
+    error, m = home([first, high], start_args={'debuginput': 'x.gcode'})
+    check(not error, "batch mode: '%s'" % (error,))
+    check_tries("batch mode", m, 2)
+    check(not m.messages, "batch mode: %s" % (m.messages,))
+    # In the end it is an error
+    for retries in (2, 1, 0):
+        for bad, want in ((air, homing.NO_TRIGGER), (high, "1.500mm apart")):
+            error, m = home([first, bad] * (retries + 1),
+                            home_retries=retries)
+            check(want in error, "%d retries: '%s'" % (retries, error))
+            check_tries("%d retries" % (retries,), m, 2 * retries + 2)
+            check(len(m.messages) == retries, str(m.messages))
+    # A first pass that meets nothing, and any other error, at once
+    for last, want in ((air, homing.NO_TRIGGER), ((RAW_RANGE, 5), RAW_RANGE)):
+        error, m = home([first, air, last])
+        check(want in error, "a first pass after that: '%s'" % (error,))
+        check_tries("a first pass after that", m, 3)
+    error, m = home([first, (RAW_RANGE, 5)])
+    check(RAW_RANGE in error, "the limit in the second pass: '%s'" % (error,))
+    check_tries("the limit in the second pass", m, 2)
+    # Another probe than a load cell: as it was
+    error, m = home([first, air], no_home_retries=True)
+    check(homing.NO_TRIGGER in error, "another probe: '%s'" % (error,))
+    error, m = home([first, high], no_home_retries=True)
+    check(not error and not m.messages and abs(m.pos[2]) < 1e-9,
+          "another probe, passes apart: '%s'" % (error,))
 
 # A shutdown and a soft abort end the rest
 def test_rest_ends():
@@ -408,6 +493,7 @@ def main():
     test_home()
     test_never_at_rest()
     test_no_retry()
+    test_passes_differ()
     test_rest_ends()
     test_probe()
     test_refused_tare()

@@ -8,6 +8,7 @@ import logging, math
 HOMING_START_DELAY = 0.001
 ENDSTOP_SAMPLE_TIME = .000015
 ENDSTOP_SAMPLE_COUNT = 4
+NO_TRIGGER = "No trigger on"
 
 # Return a completion that completes when all completions in a list complete
 def multi_complete(printer, completions):
@@ -116,7 +117,7 @@ class HomingMove:
             if trigger_time > 0.:
                 trigger_times[name] = trigger_time
             elif check_triggered and error is None:
-                error = "No trigger on %s after full movement" % (name,)
+                error = "%s %s after full movement" % (NO_TRIGGER, name)
         # Determine stepper halt positions
         self.toolhead.flush_step_generation()
         for sp in self.stepper_positions:
@@ -262,6 +263,36 @@ class Homing:
         curpos = self.toolhead.get_position()
         curpos[2] -= ppos.bed_z
         self.toolhead.set_position(curpos)
+        return ppos.bed_z
+    # The second pass of a home via probe has to find the bed where the
+    # first one did.  A probe that triggered in the air (a load cell can)
+    # leaves the first pass far above the bed: the second then meets
+    # nothing, or something elsewhere.  Returns what is wrong, or None.
+    # 'rise': how far _retract_move went, and by how much it then renamed
+    # the place where Z is.  So the bed, at 0 after the first pass, is at
+    # 'rise' for the second one (whatever the z_offset of the probe is).
+    def _check_second_pass(self, probe_session, homing_info, rise, tolerance):
+        try:
+            diff = rise - self._probing_home(
+                probe_session, 2, homing_info.second_homing_speed)
+        except self.printer.command_error as e:
+            if (tolerance is None or NO_TRIGGER not in str(e)
+                or self.printer.is_shutdown()):
+                raise
+            return str(e)
+        if self.printer.get_start_args().get('debuginput') is not None:
+            # (batch mode: a pass ends where its move ends)
+            return None
+        logging.info("homing: the passes of a home via probe are %.3fmm"
+                     " apart", diff)
+        if tolerance is None or abs(diff) <= tolerance:
+            return None
+        # (this one may have left the nozzle on the bed)
+        pos = self.toolhead.get_position()
+        pos[2] += homing_info.retract_dist
+        self.toolhead.move(pos, homing_info.retract_speed)
+        return ("The two passes of the home met something %.3fmm apart"
+                % (abs(diff),))
     def _do_home_z_via_probe(self, rails, forcepos, movepos):
         if movepos[0] is not None or movepos[1] is not None:
             raise self.printer.command_error(
@@ -272,16 +303,30 @@ class Homing:
         probe = self.printer.lookup_object("probe")
         gcmd = self._create_probe_gcmd(1, homing_info.speed)
         probe_session = probe.start_probe_session(gcmd)
-        # Alter kinematics class to think printer is at forcepos
-        self._set_start_position(forcepos)
-        # Perform first home
-        self._probing_home(probe_session, 1, homing_info.speed)
-        # Perform second home
-        if homing_info.retract_dist:
+        # How often a home whose passes do not agree is made again
+        retries, tolerance = 0, None
+        if hasattr(probe, 'get_home_retries'):
+            retries, tolerance = probe.get_home_retries()
+        for attempt in range(1, retries + 2):
+            # Alter kinematics class to think printer is at forcepos
+            self._set_start_position(forcepos)
+            # Perform first home
+            self._probing_home(probe_session, 1, homing_info.speed)
+            if not homing_info.retract_dist:
+                break
+            # Perform second home
             self._retract_move(homing_info, forcepos, movepos)
-            # Home again
-            self._probing_home(probe_session, 2,
-                               homing_info.second_homing_speed)
+            rise = min(homing_info.retract_dist,
+                       abs(movepos[2] - forcepos[2]))
+            error = self._check_second_pass(probe_session, homing_info,
+                                            rise, tolerance)
+            if error is None:
+                break
+            if attempt > retries:
+                raise self.printer.command_error(error)
+            self.printer.lookup_object('gcode').respond_info(
+                "%s. One of the two passes may have triggered in the air:"
+                " homing Z once more (%d of %d)" % (error, attempt, retries))
         probe_session.end_probe_session()
         # (no "home_rails_end": there is no trigger position of a stepper
         # for those who look at that)
