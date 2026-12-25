@@ -357,12 +357,14 @@ class Tests(filament.Tests):
         api.gcode_ok("_COLD_PULL_ABORT", 60.)
         # (a little filament into the waste bin first: the lock is tight and
         # the nozzle full before it is paused)
+        self.feel_filament()
         self.start("old.gcode", START % ("ASA",) + "M109 S215\nM83\n"
                    "G12 S90\nG12 S30\nG1 E15 F180\nM400\nG12 S91\n"
                    "G1 X120 Y100 F9000\n" + WAIT)
         wait_for(lambda: self.changer()['tool'] == 0
                  and abs(self.machine.position()[1] - 100.) < 0.2,
                  240., "the print to get to its place", api)
+        self.feel_filament(False)
         api.gcode_ok("SET_GCODE_VARIABLE MACRO=COLD_PULL VARIABLE=step"
                      " VALUE='\"pick\"'")
         for script in ("_COLD_PULL_ABORT", "_COLD_PULL_ABORT",
