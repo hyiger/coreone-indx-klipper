@@ -372,6 +372,7 @@ class IndxNozzleCleaner:
         elif name == 'exit_cleaner':
             if not self.is_inside_bin():
                 return
+            self.printer.send_event("indx_nozzle_cleaner:leaves_bin")
         elif name != 'enter_cleaner_from_inside':
             if not self.is_inside_bin():
                 self.run_sequence('enter_cleaner')

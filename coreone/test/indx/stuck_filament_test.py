@@ -542,6 +542,16 @@ def test_not_empty():
     # It pushes only what it pulled back before
     back = [-(i % 40) * .2 for i in range(200)]
     quiet(Printer(ON), "back and forth", [0.] * 264, places=[0.] * 64 + back)
+    # A purge that is too short, and then the print, with less of a pull:
+    # it is no part of the purge (none is with the nozzle out of the bin)
+    p = Printer(ON)
+    p.speed = 3.
+    check(p.purge(FEEDS[:110], places=PURGED[:110]) is None, "a short purge")
+    p.handlers["indx_nozzle_cleaner:leaves_bin"]()
+    p.flush(p.now)
+    check(p.play(-3500., 8.) is None and p.purge_pull() == [None] * 8
+          and p.module.purge is None, "the print after a short purge: %s"
+          % (p.said,))
     # Another tool is in the head by now
     p = Printer(ON)
     p.purge(EMPTY[:110], places=PURGED[:110])

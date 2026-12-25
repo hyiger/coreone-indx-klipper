@@ -69,10 +69,12 @@ MAX_NOZZLE = .4
 # The purge of a tool.  feed() takes the samples batch by batch, as the
 # mean pull and the time and the place of the extruder at both ends.  It
 # returns by how much the pull went up from rest when enough filament
-# has gone in, else None.  (done: there is nothing more to come)
+# has gone in, else None.  (done: there is nothing more to come; end: when
+# the nozzle leaves the waste bin, once that is known.  What it extrudes
+# after that is no purge, also when the purge was too short.)
 class PurgeCheck:
     def __init__(self, tool, begin):
-        self.tool, self.begin = tool, begin
+        self.tool, self.begin, self.end = tool, begin, None
         self.rest = collections.deque()
         self.rest_pull = self.first = self.top = None
         self.pull_time = self.time = self.length = 0.
@@ -185,6 +187,8 @@ class IndxStuckFilament:
                                        self._handle_job)
         printer.register_event_handler("indx_nozzle_cleaner:purge_position",
                                        self._handle_purge_position)
+        printer.register_event_handler("indx_nozzle_cleaner:leaves_bin",
+                                       self._handle_leaves_bin)
         self.gcode.register_command("M591", self.cmd_M591,
                                     desc=self.cmd_M591_help)
     def _handle_connect(self):
@@ -240,6 +244,15 @@ class IndxStuckFilament:
         mcu = self.printer.lookup_object('mcu')
         self.purge = PurgeCheck(
             tool, mcu.estimated_print_time(self.reactor.monotonic()))
+    # ... and it leaves the bin, after the moves that are queued now
+    def _handle_leaves_bin(self):
+        purge = self.purge
+        if purge is None:
+            return
+        def note_end(print_time):
+            purge.end = print_time
+        self.printer.lookup_object('toolhead').register_lookahead_callback(
+            note_end)
 
     # The samples of the load cell, some 40 at a time.  (The load cell
     # drops a client that answers False, and a client that fails would
@@ -283,7 +296,8 @@ class IndxStuckFilament:
         purge, start, end = self.purge, data[0][0], data[-1][0]
         if start < purge.begin or end <= start:
             return
-        if self.changer.tool != purge.tool or not self._is_printing():
+        if (self.changer.tool != purge.tool or not self._is_printing()
+            or (purge.end is not None and end > purge.end)):
             self.purge = None
             return
         extruder = self.printer.lookup_object('toolhead').get_extruder()
