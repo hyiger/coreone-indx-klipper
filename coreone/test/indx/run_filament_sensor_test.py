@@ -7,7 +7,8 @@
 # learns which reading of which sensor means "filament", forgets what a
 # tool had loaded when its filament is pulled out, and - in a print -
 # pauses when the filament of the tool in the head runs out, or goes on
-# with the tool whose spool is joined to it.
+# with the tool whose spool is joined to it.  It also pauses when the load
+# cell sees that the filament is stuck ([indx_stuck_filament]).
 #
 #   run_filament_sensor_test.py --mcu out/klipper.elf --gpio-sim gpio_sim.so
 #
@@ -34,11 +35,20 @@ PRINT_MOVES = 8
 PRINT_GCODE = ("G90\nG1 X100 Y100 F6000\n"
                + "G1 X140 Y100 F1200\nG1 X100 Y100 F1200\n" * PRINT_MOVES)
 PRINT_TIME = PRINT_MOVES * 2 * 40. / 20.
+# The same with the extruder pushing 2 mm/s of filament, and what the load
+# cell reads then with a filament that is stuck (g, and its counts)
+PUSH_GCODE = ("G90\nM83\nG1 X100 Y100 F6000\n"
+              + "G1 X140 Y100 E4 F1200\nG1 X100 Y100 E4 F1200\n"
+              * PRINT_MOVES)
+STUCK_PULL = 15000.
+COUNTS_PER_GRAM = 100.
 
 SENSOR_SECTIONS = """[stock_extension]
 
 [indx_filament_sensors]
 poll_interval: %.2f
+
+[indx_stuck_filament]
 
 """ % (POLL_INTERVAL,) + OWN_MACRO
 OLD_FILAMENTS = "[filaments]\ntools: 8\n"
@@ -80,6 +90,7 @@ class Tests(run_bed_test.Tests):
         self.ext = extension_sim.ExtensionSim()
         self.sim.extension = self.ext
         self.runout_time = self.join_time = self.stream_runout_time = 0.
+        self.stuck_time = 0.
         self.idle_gap = 0.
         self.probe_requests = 0
     def sensors(self):
@@ -99,10 +110,10 @@ class Tests(run_bed_test.Tests):
         wait_for(lambda: self.sensors()['sensors'] == want, timeout,
                  "the sensors to be %s (they are %s)"
                  % (want, self.sensors()['sensors']))
-    def start_print(self):
+    def start_print(self, gcode=PRINT_GCODE):
         api = self.session.api
         with open(os.path.join(self.gcode_dir, PRINT_FILE), "w") as f:
-            f.write(PRINT_GCODE)
+            f.write(gcode)
         api.gcode_ok("SDCARD_PRINT_FILE FILENAME=%s" % (PRINT_FILE,), 30.)
         wait_for(lambda: self.print_state() == "printing", 5.,
                  "the print to start", api)
@@ -299,6 +310,48 @@ class Tests(run_bed_test.Tests):
         wait_for(lambda: self.print_state() == "complete", PRINT_TIME + 20.,
                  "the print to end", api)
         api.gcode_ok("M400")
+        self.check_clean()
+    # A filament that does not come from its spool: the extruder pulls at
+    # it, and the load cell sees that.  Noted only while the detection is
+    # off, a pause while it is on.
+    def test_stuck(self):
+        api = self.session.api
+        def stuck():
+            return api.query("indx_stuck_filament")
+        def hold(held):
+            self.sim.force_at_func = (
+                (lambda when: -STUCK_PULL * COUNTS_PER_GRAM) if held
+                else None)
+        tool = self.changer()['tool']
+        self.start_print(PUSH_GCODE)
+        hold(True)
+        wait_for(lambda: stuck()['highest_pull'][tool] > .9 * STUCK_PULL,
+                 10., "the pull to be noted", api)
+        time.sleep(1.)
+        check(self.print_state() == "printing" and not stuck()['enabled'],
+              "the print is '%s' with the detection off: %s"
+              % (self.print_state(), stuck()))
+        pos = api.output_pos()
+        start = time.monotonic()
+        api.gcode_ok("M591 S1")
+        wait_for(lambda: self.print_state() == "paused", 10.,
+                 "the print to be paused", api)
+        self.stuck_time = time.monotonic() - start
+        check("The filament of tool %d is stuck" % (tool,)
+              in api.output_since(pos) and stuck()['stuck_tool'] == tool,
+              "after a filament that is stuck: %s" % (stuck(),))
+        # A print that goes on with it is stopped again
+        api.gcode_ok("RESUME", 30.)
+        wait_for(lambda: self.print_state() == "paused", 10.,
+                 "the print to be paused again", api)
+        hold(False)
+        api.gcode_ok("RESUME", 30.)
+        wait_for(lambda: self.print_state() == "complete", PRINT_TIME + 20.,
+                 "the print to end", api)
+        api.gcode_ok("M400")
+        wait_for(lambda: (stuck()['stuck_tool'] is None
+                          and not stuck()['enabled']), 5.,
+                 "the detection to be off again")
         self.check_clean()
     # ... or goes on with the tool whose spool is joined to it.  A
     # sensor that is switched off stops nothing.
@@ -587,14 +640,16 @@ class Tests(run_bed_test.Tests):
               "reports with an old firmware: %s" % (out,))
         self.check_clean()
         print("     a runout paused the print after %.1fs (one that a host"
-              " streams: %.1fs), a join took %.0fs; a board that does not"
+              " streams: %.1fs), a filament that is stuck after %.1fs, a"
+              " join took %.0fs; a board that does not"
               " answer kept the head waiting for up to %.1fms, and was"
               " asked at most %d times in a probe"
-              % (self.runout_time, self.stream_runout_time, self.join_time,
-                 self.idle_gap * 1000., self.probe_requests))
+              % (self.runout_time, self.stream_runout_time, self.stuck_time,
+                 self.join_time, self.idle_gap * 1000., self.probe_requests))
     def get_tests(self):
         return [self.test_startup, self.test_calibrate, self.test_removal,
                 self.test_probing, self.test_runout, self.test_join,
+                self.test_stuck,
                 self.test_join_fails, self.test_change, self.test_streamed,
                 self.test_runout_gcode, self.test_old_firmware]
     def get_setup_tests(self):

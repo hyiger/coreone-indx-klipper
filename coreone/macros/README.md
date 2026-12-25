@@ -48,6 +48,9 @@ They need the INDX sections of [INDX.md](../docs/INDX.md) - `[indx_toolchanger]`
   ```
   This joins no spools. For a print that goes on with a joined spool, see "A spool join on a
   runout" in [INDX.md](../docs/INDX.md#a-spool-join-on-a-runout).
+- **A filament that is stuck** (a tangled spool) pauses the print and says which spool to look at,
+  with `_FILAMENT_STUCK` of `filament.cfg`. That is off until you switch it on: see "Stuck
+  filament" in [INDX.md](../docs/INDX.md#stuck-filament).
 
 ### Only some of the files
 

@@ -823,6 +823,7 @@ def test_steps_are_not_checked():
 OWN_STEPS = {
     'filament_switch_sensor.py': "a runout is part of the print",
     'indx_filament_sensors.py': "a runout is part of the print",
+    'indx_stuck_filament.py': "a filament that is stuck pauses the print",
     'indx_toolchanger.py': "a nozzle that was lost pauses the print",
     'chamber_protection.py': "a chamber that is too hot"}
 

@@ -33,6 +33,7 @@ All of it runs in simulation. "On the printer" is the first printer, as of 2026-
 | Tool offset calibration | `[indx_tool_offset]`: `INDX_TOOL_OFFSET_CALIBRATE` / `G427` measure where each nozzle is — Z with the load cell on the bed, X and Y with the tool offset sensor — see [Tool offset calibration](#tool-offset-calibration) | yes, all eight tools (2026-12-18) |
 | Tool mapping, spool join | `[indx_tool_mapping]`: `M863`, `M864` and `INDX_SPOOL_JOIN` — the tools of a g-code file taken from other docks, and a second tool that goes on when the first runs out — see [Tool mapping and spool join](#tool-mapping-and-spool-join) | yes (2026-12-23) |
 | Filament sensors | `[indx_filament_sensors]`: the sensors of the eight tools, read from the extension board while the head is polled; a runout starts the filament change (`M600` of the stock configuration), or joins a spool or pauses the print — see [Filament sensors](#filament-sensors) | yes; a runout with `M600` (2026-12-15) and with a joined spool (2026-12-23) |
+| Stuck filament | `[indx_stuck_filament]`: the load cell sees the pull of the extruder at a filament that does not come from its spool, and the print is paused; `M591` — see [Stuck filament](#stuck-filament). **Off** in the stock configuration | the pull was measured with a filament held by hand (2026-12-25); the pause: no |
 | Printing from PrusaSlicer | `[indx_gcode]`, `G27`, `M109 R`/`C` and a printer profile for Klipper in `coreone/slicer` — see [Printing from PrusaSlicer](#printing-from-prusaslicer) | yes, with up to eight tools (2026-12-14) |
 | Automatic retraction | `[indx_auto_retract]`: the nozzle of a tool that is not printing is kept empty — the filament is pulled back after a purge and a print and before the bed is probed, and pushed forth before the next extrusion — see [Automatic retraction](#automatic-retraction) | yes, in the prints since 2026-12-12 |
 | Nozzle cleaner | `[indx_nozzle_cleaner]`: `G12`, `G750`, `INDX_CLEAN_NOZZLE`, `INDX_CLEAN_TOOLS` — purging into the waste bin, wiping on the brush, and a nozzle that is cleaned before it is measured — see [Nozzle cleaner](#nozzle-cleaner) | yes: the bin, the brush, a purge |
@@ -69,7 +70,8 @@ All of it runs in simulation. "On the printer" is the first printer, as of 2026-
   ran out): they are g-code of the printer configuration. (The automatic retraction is
   [ported](#automatic-retraction).)
   The [sensors of the tools](#filament-sensors) are read, and a runout starts the filament
-  change of the macros (`M600`), or joins a spool or pauses the print.
+  change of the macros (`M600`), or joins a spool or pauses the print. [Stuck
+  filament](#stuck-filament) pauses the print where that is switched on.
 - **Parts of the hotend temperature model.** The compensation, the runaway check and the heater
   self-test are ported (below). Not ported: the look at the filament named in the G-code file
   when nothing is known about the filament in a tool.
@@ -2213,8 +2215,9 @@ acted on last in the print that runs or is paused, and the number of that print
   printer configuration.
 - The sensor is where the filament enters the printer. The print stops (or joins) when the end
   of the filament passes it; what is still in the tube to the nozzle is not printed.
-- Not ported: the check for filament before a print starts, the remapping of sensors to tools,
-  and the detection of stuck filament. Autoload is not part of this section: the macros of
+- Not ported: the check for filament before a print starts, and the remapping of sensors to
+  tools. Filament that is stuck has [a section of its own](#stuck-filament). Autoload is not
+  part of this section: the macros of
   `coreone/macros/autoload.cfg` offer to load filament that is pushed into an empty tool.
 
 ### What to keep in mind
@@ -2231,6 +2234,91 @@ acted on last in the print that runs or is paused, and the number of that print
 - The register is read as Prusa's firmware of 2026 has it (the status of the board is 15
   registers, the sensors are the sixth). A firmware of the board with another layout is not
   recognized.
+
+## Stuck filament
+
+> **Off in the stock configuration**, and new: the limit comes from three tools with PLA on the
+> first printer (2026-12-25). The pause itself has run on the simulated machine only.
+
+A tangled spool, or one that does not turn, holds the filament while the extruder goes on. The
+nozzle runs empty, the filament sensor still sees filament, and the print goes on in the air.
+`[indx_stuck_filament]` sees it by the load cell of the head, which feels how hard the extruder
+pulls.
+
+On the first printer the filament of a print was held by hand three times, twice for 15 seconds
+and once for 30:
+
+| | Pull on the head |
+|---|---|
+| The same print with nobody at the filament (5.3 mm/s of filament, 13 mm³/s) | 2.6 to 6.8 kg |
+| Filament held | up to 13 to 18 kg: the gears slip, grip and slip again |
+| 79 minutes of a print with several tools, each with a PLA of its own | up to 7.5 kg (tool 0), 9.3 kg (tool 1), 6.2 kg (tool 2) |
+
+The tools differ, as each spool and tube has a drag of its own: tool 1 is pulled at with 3 kg
+while its extruder stands still. A mean pull of more than `limit` over `window` seconds, in which
+the extruder pushed, counts as stuck filament. The 12 kg of the default were passed in each of
+the three holds, 0.2 to 0.4 s later than 10 kg, and never without one.
+
+**It does not see a tool that has no filament at the gears.** The extruder pulls at nothing then,
+and the force does not rise at all.
+
+**What happens then.** The `stuck_gcode` runs, between two commands of the print. In the stock
+configuration that is `_FILAMENT_STUCK` of [coreone/macros](../macros/README.md): the print is
+paused as with `PAUSE`, and a message names the tool. Without a `stuck_gcode`, or when it fails,
+the print is paused (`PAUSE`). Free the filament, close the message, and resume the print. A
+filament that is still held stops it again.
+
+What Klipper had already sent to the motors when the filament went tight is still carried out,
+about a second of the print. The extruder slips meanwhile, so that piece gets too little
+filament.
+
+### Configuration
+
+To switch it on, write this into `printer.cfg`, after the includes:
+
+```
+[indx_stuck_filament]
+enable: True
+```
+
+| Option | Default | |
+|---|---|---|
+| `enable` | `False` | Whether the detection is on when a print starts |
+| `limit` | 12000 | The pull that no free filament needs (g) |
+| `window` | 0.25 | The time that the pull is averaged over (s) |
+| `stuck_gcode` | none: `PAUSE` | What to do; `{tool}` is the tool. The stock configuration has `_FILAMENT_STUCK TOOL={tool}` |
+| `load_cell` | `load_cell_probe` | The section of the load cell |
+
+### Commands
+
+- `M591 S1`, `M591 S0` — switch the detection on or off for the moves that follow, until the end
+  of the print. `M591 R` goes back to what the configuration has. `M591` alone reports the state
+  and the highest pull of each tool in the last print.
+
+**To find out whether the limit suits your filaments**, leave the detection off and print. The
+highest pull of each tool is noted all the same: `M591` shows it, and so does the log at the end
+of a print (`highest pull in the print`). It should stay well below 12 kg.
+
+`printer.indx_stuck_filament` has `enabled`, `limit`, `stuck_tool` and `stuck_job` (the tool whose
+filament is stuck in the pause that there is, and the number of its print, else `None`), and
+`highest_pull` (g, one number for each tool, 0: none noted).
+
+### Where it differs from Prusa's firmware
+
+- The firmware looks for the jerk of a gear that slips, a step in the force from one sample to
+  the next, and not for the pull. In the record of the three holds its filter comes to 345,000
+  at most, and it reports from 700,000 on. (For an INDX the firmware has its detection off by
+  default.)
+- `M591 P` does not save anything: the setting is that of the configuration. `M591 I` and `F` do
+  nothing.
+
+### What to keep in mind
+
+- A soft filament (TPU), and one that the gears grip badly, may slip before the pull reaches the
+  limit. It is not noticed then.
+- A clogged nozzle has not been tried.
+- A roll that turns hard, or a tight bend of the tube, adds to the pull. If the highest pull of a
+  tool comes near the limit, look at the way of its filament first.
 
 ## Tool offset calibration
 
@@ -2887,7 +2975,8 @@ includes it and the macros.
 | `M141`, `M191` | Stock: the target of the chamber with `[chamber_cooling]` (`machine.cfg`). Nothing without it |
 | `M147`, `M148` | Filter the chamber for this print, or do not, with `[chamber_filtration]` (`filtration.cfg`, optional). Nothing without it |
 | `M870 O`, `M870 C` | Open or close the vent of the chamber with `[indx_chamber_vent]` (a line of the `printer.cfg` of `coreone/config`, to be switched on once dock 3 is calibrated). Nothing without it, and `CHAMBER_VENT` neither |
-| `M862.4`–`M862.6`, `M569`, `M591`, `M142`, `M75`–`M77`, `M17`, `M900`, `M203`, `M205`, `M302`, `M486` | Nothing (`printer.indx_gcode.ignored` counts them). `M591` is `[estall_detect]`'s where a configuration has that section; the stock one does not |
+| `M591` | Stock: switches the detection of [stuck filament](#stuck-filament) on (`S1`), off (`S0`) or back to the configuration (`R`), with `[indx_stuck_filament]` (`machine.cfg`). Nothing without that section |
+| `M862.4`–`M862.6`, `M569`, `M142`, `M75`–`M77`, `M17`, `M900`, `M203`, `M205`, `M302`, `M486` | Nothing (`printer.indx_gcode.ignored` counts them). |
 
 A command that another section of the configuration already has is left to it; `M84`, `M18`,
 `M190`, `M106` and `M107` are wrapped, and do what they did before for anything but the cases
@@ -2958,7 +3047,7 @@ while a print runs or is paused, of a file or of a host.
   configuration has the section for it, as that of `coreone/config` does; the filtration (`M147`,
   `M148`) is an optional part of it (`filtration.cfg`). The check of the printer model
   (`M862.2`, `M862.3`) is made, as a warning. The checks of the firmware (`M862.4` to `M862.6`)
-  and stuck filament detection (`M591`) are ignored, not done.
+  are ignored, not done.
 - **The fan of the docks knows nothing of temperatures.** It runs when the file says so, as with
   Prusa's firmware. A fan that does not turn is not noticed (Prusa's firmware warns).
 - **The printer configuration has the last word on speed.** A move is never faster than

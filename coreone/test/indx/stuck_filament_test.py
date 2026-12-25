@@ -1,0 +1,404 @@
+#!/usr/bin/env python3
+# Filament that is stuck in a print ([indx_stuck_filament],
+# klippy/extras/indx_stuck_filament.py), with the load cell and the
+# extruder played to it:
+#
+# - a filament that was held by hand on the first printer (2026-12-25) is
+#   found within half a second, and the print before that is no alarm;
+# - not while the extruder stands or pulls back, not for a sample or two
+#   that are wrong, not across a hole in the samples, and not without a
+#   print;
+# - it pauses the print once, runs a script of the printer's own instead,
+#   and pauses when that fails; a tool change that came first is left
+#   alone;
+# - the message goes when the print goes on or is over, and not before;
+# - M591 switches it for the moves that follow, until the end of the print,
+#   and the highest pull of each tool is noted also while it is off.
+#
+# This file may be distributed under the terms of the GNU GPLv3 license.
+import contextlib, logging, os, sys
+
+TEST_DIR = os.path.dirname(os.path.abspath(__file__))
+REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
+sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
+import configfile
+from extras import indx_stuck_filament
+
+RATE = 366.2
+BATCH = 36
+# The record of a print with 1.75 mm PLA at 5.3 mm/s of filament (0.4 mm
+# nozzle, 220 C), force in 10 g, 91.5 values in a second.  Tool 0 prints
+# (2 s) ...
+FREE = """
+-662 -656 -650 -639 -636 -641 -642 -642 -618 -562 -481 -431 -464 -552 -621
+-637 -630 -618 -611 -607 -611 -611 -614 -607 -577 -500 -422 -408 -477 -580
+-646 -656 -649 -650 -656 -657 -652 -654 -656 -644 -596 -518 -448 -465 -536
+-609 -628 -622 -621 -624 -624 -630 -631 -631 -628 -600 -539 -459 -449 -470
+-460 -488 -568 -629 -655 -652 -652 -651 -644 -646 -637 -637 -634 -629 -599
+-538 -465 -442 -489 -576 -628 -634 -629 -621 -620 -615 -617 -612 -587 -527
+-453 -412 -441 -528 -617 -649 -652 -652 -655 -652 -652 -649 -642 -644 -650
+-637 -577 -497 -452 -487 -573 -633 -643 -636 -632 -629 -624 -615 -617 -606
+-569 -484 -433 -463 -466 -470 -536 -627 -663 -667 -659 -658 -645 -640 -639
+-643 -645 -648 -647 -640 -600 -531 -454 -456 -530 -609 -637 -625 -614 -616
+-620 -616 -611 -568 -497 -427 -421 -491 -586 -643 -657 -652 -652 -654 -655
+-658 -656 -664 -666 -669 -664 -633 -567 -487 -463 -518 -598 -632 -639 -638
+-633 -635 -634
+"""
+# ... and here its filament was held between two fingers: it goes tight in
+# the last one and a half seconds
+HELD = """
+-573 -571 -573 -567 -564 -569 -573 -576 -578 -579 -571 -530 -457 -397 -399 -405
+-376 -391 -409 -408 -443 -514 -549 -540 -490 -423 -392 -420 -500 -569 -577 -576
+-571 -570 -568 -569 -570 -565 -560 -564 -570 -571 -575 -577 -582 -582 -582 -563
+-511 -433 -380 -402 -473 -531 -555 -538 -477 -408 -404 -468 -553 -591 -589 -583
+-575 -573 -570 -563 -567 -569 -573 -570 -576 -575 -579 -576 -580 -581 -569 -539
+-476 -400 -392 -402 -345 -214 -106 -64 -73 -85 -88 -91 -95 -102 -104 -112 -114
+-117 -118 -121 -122 -123 -124 -126 -123 -154 -229 -307 -347 -409 -438 -412 -426
+-492 -522 -481 -426 -408 -458 -551 -602 -599 -585 -579 -570 -568 -573 -573 -579
+-573 -579 -575 -577 -578 -580 -573 -565 -573 -574 -568 -521 -446 -387 -394 -459
+-523 -524 -479 -425 -431 -500 -582 -601 -592 -585 -586 -589 -588 -590 -588 -593
+-591 -597 -596 -596 -590 -601 -612 -619 -633 -632 -609 -549 -483 -473 -491 -476
+-478 -512 -507 -521 -601 -684 -707 -698 -659 -598 -541 -543 -617 -705 -736 -732
+-724 -728 -725 -726 -723 -715 -717 -718 -726 -723 -729 -724 -728 -736 -731 -685
+-613 -543 -548 -636 -732 -780 -799 -773 -709 -624 -606 -677 -769 -824 -840 -841
+-847 -852 -853 -861 -880 -899 -914 -926 -940 -964 -976 -985 -982 -978 -941 -881
+-806 -806 -831 -828 -877 -987 -1101 -1149 -1165 -1146 -1090 -1005 -940 -973
+-1069 -1144 -1169 -1164 -1176 -1185 -1188 -1200 -1221 -1247 -1261 -1269 -1262
+-1260 -1251 -1259 -1257 -1239 -1179 -1097 -1056 -1101 -1188 -1264 -1297 -1298
+-1285 -1236 -1172 -1107 -1105 -1169 -1231 -1260 -1265 -1266 -1270 -1271 -1269
+-1266 -1266 -1263 -1263 -1258 -1262 -1269 -1273 -1272 -1253 -1203 -1127 -1090
+-1113 -1111 -1121 -1191 -1269 -1299 -1300 -1291 -1292 -1267 -1211 -1134 -1102
+"""
+FREE, HELD = [[10. * float(v) for v in text.split()]
+              for text in (FREE, HELD)]
+
+def check(cond, what):
+    if not cond:
+        raise SystemExit("FAIL %s" % (what,))
+
+class CommandError(Exception):
+    pass
+
+class Gcmd:
+    error = CommandError
+    def __init__(self, printer, **params):
+        self.printer, self.params = printer, params
+    def get_command_parameters(self):
+        return self.params
+    def get_int(self, name, default=None, minval=None, maxval=None):
+        value = int(self.params[name])
+        if not minval <= value <= maxval:
+            raise CommandError(name)
+        return value
+    def respond_info(self, msg, log=True):
+        self.printer.said.append(msg)
+
+class Template:
+    def __init__(self, script):
+        self.script = script
+    def create_template_context(self):
+        return {}
+    def render(self, context):
+        return self.script.replace("{tool}", str(context['tool']))
+
+# Klippy, the tool changer, the extruder and the load cell in one
+class Printer:
+    config_error = command_error = CommandError
+    counts_per_gram = 78.
+    tool_count = 8
+    def __init__(self, options=""):
+        self.now, self.e, self.speed = 100., 0., 5.3
+        self.path = []
+        self.tool, self.job, self.state = 0, 1, "none"
+        self.handlers, self.callbacks, self.commands = {}, [], {}
+        self.said, self.raw, self.ran, self.flushes = [], [], [], []
+        self.fails = ()
+        self.client = None
+        self.shutdown = False
+        text = "[indx_stuck_filament]\n" + options
+        fileconfig = configfile.ConfigFileReader().build_fileconfig(
+            text, "printer.cfg")
+        self.module = indx_stuck_filament.load_config(
+            configfile.ConfigWrapper(self, fileconfig, {},
+                                     "indx_stuck_filament"))
+        for event in ("klippy:connect", "klippy:ready"):
+            self.handlers[event]()
+        self.run_callbacks()
+        check(self.client is not None, "it does not ask the load cell")
+        self.set_state("printing")
+    # klippy
+    def get_reactor(self):
+        return self
+    def lookup_object(self, name, default=None):
+        return self
+    def load_object(self, config, name):
+        return self
+    def register_event_handler(self, event, callback):
+        self.handlers[event] = callback
+    def is_shutdown(self):
+        return self.shutdown
+    def register_callback(self, callback):
+        self.callbacks.append(callback)
+    def run_callbacks(self):
+        while self.callbacks:
+            self.callbacks.pop(0)(self.now)
+    def load_template(self, config, option):
+        return Template(config.get(option).strip())
+    # the g-code
+    def register_command(self, name, func, desc=None):
+        self.commands[name] = func
+    @contextlib.contextmanager
+    def get_mutex(self):
+        yield
+    def respond_info(self, msg, log=True):
+        self.said.append(msg)
+    def respond_raw(self, msg):
+        self.raw.append(msg)
+    def send_pause_command(self):
+        self.ran.append("(pause)")
+    def run_script_from_command(self, script):
+        command = script.split()[0]
+        self.ran.append(script)
+        if command in self.fails:
+            raise CommandError(command)
+        if command in ("PAUSE", "_FILAMENT_STUCK"):
+            self.set_state("paused")
+    def M591(self, **params):
+        self.commands["M591"](Gcmd(self, **params))
+    # the tool changer
+    def current_job(self, fresh=True):
+        return self.job, "file", self.state
+    def is_printing(self):
+        return self.state == "printing"
+    def set_state(self, state, job=None):
+        if job is not None:
+            self.job = job
+        prev, self.state = self.state, state
+        self.handlers["indx_toolchanger:job"](self.job, "file", state, prev)
+    # the motion: what is sent now is done when flush() says so
+    def register_lookahead_callback(self, callback):
+        self.flushes.append(callback)
+    def flush(self, print_time):
+        for callback in self.flushes:
+            callback(print_time)
+        self.flushes = []
+    def get_extruder(self):
+        return self
+    def find_past_position(self, print_time):
+        return min(self.path, key=lambda p: abs(p[0] - print_time))[1]
+    # the load cell
+    def add_client(self, callback):
+        self.client = callback
+    # So many seconds of a force, one that changes (values in turn), or
+    # one that stays.  Returns when the print was paused, from the start
+    # of it (s), or None
+    def play(self, force, seconds=None, scale=1., rate=RATE / 4.):
+        start = self.now
+        count = int((seconds if seconds is not None
+                     else len(force) / rate) * RATE)
+        paused, data = None, []
+        for i in range(count):
+            self.now += 1. / RATE
+            self.e += self.speed / RATE
+            self.path.append((self.now, self.e))
+            value = force
+            if isinstance(force, list):
+                value = force[int(i / RATE * rate) % len(force)]
+            data.append([self.now, scale * value, 0, 0])
+            if len(data) == BATCH or i == count - 1:
+                check(self.client({'data': data, 'errors': 0,
+                                   'overflows': 0}), "it left the load cell")
+                data = []
+                self.run_callbacks()
+                if paused is None and self.state == "paused":
+                    paused = self.now - start
+        self.path = self.path[-int(2. * RATE):]
+        return paused
+
+ON = "enable: True\n"
+
+def test_record():
+    p = Printer(ON)
+    for i in range(20):
+        check(p.play(FREE) is None, "an alarm in a print: %s" % (p.said,))
+    peak = p.module.get_status(0.)['highest_pull']
+    check(6000 < peak[0] < 6700 and not any(peak[1:]),
+          "the highest pull of the print: %s" % (peak,))
+    print("ok   40 s of a print: no alarm, highest pull %.1f kg"
+          % (peak[0] / 1000.,))
+    # (more than a print without a hand at the filament has needed)
+    tight = [v < -7000. for v in HELD].index(True) / (RATE / 4.)
+    when = p.play(HELD)
+    check(when is not None and tight < when < tight + 1.25,
+          "a filament that was held stopped the print after %s s, it was"
+          " tight after %.1f s" % (when, tight))
+    check(p.ran == ["(pause)", "PAUSE\nM400"]
+          and "filament of tool 0 is stuck" in p.said[0],
+          "a filament that was held: %s, %s" % (p.ran, p.said))
+    status = p.module.get_status(0.)
+    check(status['stuck_tool'] == 0 and status['stuck_job'] == 1,
+          "after the pause: %s" % (status,))
+    print("ok   a filament that was held stops the print, once: %.1f s"
+          " after it went tight" % (when - tight,))
+
+def test_no_alarm():
+    # The same pull, but the extruder stands, or pulls back
+    for speed in (0., -5.):
+        p = Printer(ON)
+        p.speed = speed
+        check(p.play(-15000., 2.) is None, "an alarm at %.0f mm/s" % (speed,))
+        check(not any(p.module.peaks), "a pull at %.0f mm/s counts" % (speed,))
+    # A nozzle that is pressed up, as by a probe
+    p = Printer(ON)
+    check(p.play(15000., 2.) is None, "an alarm of a nozzle on the bed")
+    # Up to the limit, and over it
+    check(p.play(-11900., 2.) is None, "an alarm below the limit")
+    check(p.play(-12100., 2.) is not None, "none over the limit")
+    # Samples that are wrong
+    p = Printer(ON)
+    for i in range(10):
+        check(p.play(-5000., .3) is None and p.play(-1e6, .02) is None,
+              "an alarm of a few samples")
+    # Nothing is known of what was between two pieces
+    p = Printer(ON)
+    for i in range(10):
+        p.now += .2
+        check(p.play(-15000., .15) is None, "an alarm across a hole")
+    # No print, no tool, no calibration
+    for state in ("none", "paused"):
+        p = Printer(ON)
+        p.state = state
+        p.play(-15000., 1.)
+        check(not p.ran and not any(p.module.peaks), "state %s" % (state,))
+    p = Printer(ON)
+    p.tool = None
+    p.play(-15000., 1.)
+    check(not p.ran, "an alarm without a tool")
+    p = Printer(ON)
+    check(p.client({'data': [[1., None, 0, None]] * 40}), "no calibration")
+    check(p.play(-15000., 1.) is not None, "nothing after that")
+    print("ok   no alarm without a push, without a print, or from a few"
+          " samples")
+
+def test_action():
+    # A script of the printer's own
+    script = ON + "stuck_gcode:\n    _FILAMENT_STUCK TOOL={tool}\n"
+    p = Printer(script)
+    p.tool = 3
+    p.play(-15000., 2.)
+    check(p.ran == ["_FILAMENT_STUCK TOOL=3\nM400"], "ran %s" % (p.ran,))
+    # ... an empty one is none, and one that fails leaves the print paused
+    p = Printer(ON + "stuck_gcode:\n")
+    p.play(-15000., 1.)
+    check(p.ran == ["(pause)", "PAUSE\nM400"], "an empty script: %s"
+          % (p.ran,))
+    p = Printer(script)
+    p.fails = ("_FILAMENT_STUCK",)
+    p.play(-15000., .4)
+    check(p.ran[1:] == ["(pause)", "PAUSE\nM400"] and p.state == "paused",
+          "a script that failed: %s" % (p.ran,))
+    # The turn of the pause comes late: after a tool change, or the end
+    for tool, state in ((1, "printing"), (None, "printing"), (0, "none"),
+                        (0, "paused")):
+        p = Printer(ON)
+        register, late = p.register_callback, []
+        p.register_callback = late.append
+        p.play(-15000., .5)
+        check(len(late) == 1, "%d turns for one filament" % (len(late),))
+        p.tool, p.state = tool, state
+        late[0](p.now)
+        check(not p.ran and p.module.stuck_tool is None,
+              "tool %s, %s: %s" % (tool, state, p.ran))
+    # ... and the next one is found again
+    p.register_callback = register
+    p.tool, p.state = 1, "printing"
+    check(p.play(-15000., 1.) is not None, "the next one is not found")
+    print("ok   a pause, a script, and a turn that came late")
+
+def test_message():
+    end = "// action:prompt_end"
+    p = Printer(ON)
+    p.set_state("none")
+    p.set_state("printing", 2)
+    check(p.raw == [], "it closes a message that is not its own")
+    p.play(-15000., 1.)
+    check(p.state == "paused" and p.raw == [], "the message is gone at once")
+    p.set_state("printing")
+    check(p.raw == [end] and p.module.stuck_tool is None,
+          "RESUME: %s" % (p.raw,))
+    # Still stuck: the next message, which stays
+    check(p.play(-15000., 1.) is not None and p.raw == [end],
+          "a filament that is still stuck: %s, %s" % (p.state, p.raw))
+    p.set_state("none")
+    check(p.raw == [end] * 2 and p.module.stuck_tool is None,
+          "CANCEL_PRINT: %s" % (p.raw,))
+    print("ok   the message goes with its pause")
+
+def test_M591():
+    p = Printer()
+    check(p.play(-15000., 1.) is None and not p.module.enabled,
+          "on without a word of the configuration")
+    check(round(p.module.peaks[0]) == 15000, "the pull is not noted: %s"
+          % (p.module.peaks,))
+    # On for the moves that come after it: the ones before it are in
+    # the queue still
+    p.M591(S="1")
+    p.play(-15000., 1.)
+    check(p.module.enabled and not p.ran, "M591 S1 came too early")
+    p.flush(p.now + .5)
+    when = p.play(-15000., 1.5)
+    check(when is not None and .6 < when < 1.,
+          "M591 S1 for what comes in 0.5 s: %s" % (when,))
+    p.set_state("printing")
+    p.M591(S="0")
+    p.flush(p.now)
+    p.play(-5000., .1)
+    check(p.play(-15000., 1.) is None, "M591 S0")
+    # ... until the print is over, which is as M591 R
+    p.M591(S="1")
+    p.set_state("none")
+    p.flush(p.now)
+    check(not p.module.enabled, "it stays on after the print")
+    p = Printer(ON)
+    p.M591(S="0")
+    p.M591(R="")
+    p.flush(p.now)
+    p.play(-5000., .1)
+    check(p.play(-15000., 1.) is not None, "M591 R")
+    # A switch that the end of its print overtakes does not come through
+    # in the next one
+    p = Printer(ON)
+    p.M591(S="0")
+    p.set_state("none")
+    p.flush(p.now)
+    p.set_state("printing", 2)
+    p.play(-5000., .1)
+    check(p.module.enabled and p.play(-15000., 1.) is not None,
+          "M591 S0 of the print before")
+    p = Printer(ON)
+    p.play(-12100., 1.)
+    try:
+        p.M591(S="2")
+        check(False, "M591 S2 is taken")
+    except CommandError:
+        pass
+    p.said = []
+    p.M591()
+    check("on" in p.said[0] and "T0 12." in p.said[0], "%s" % (p.said,))
+    # The next print begins with none
+    p.set_state("none")
+    p.set_state("printing", 2)
+    check(not any(p.module.peaks), "the pull of the print before")
+    print("ok   M591 S1, S0, R and the report")
+
+def main():
+    logging.disable(logging.CRITICAL)
+    test_record()
+    test_no_alarm()
+    test_action()
+    test_message()
+    test_M591()
+    print("PASSED")
+
+if __name__ == "__main__":
+    main()
