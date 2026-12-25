@@ -271,8 +271,9 @@ class Moonraker:
         self.path, self.db, self.events, self.identified = path, {}, [], []
         self.services, self.refuse = [], set()
         self.klipper = {}       # printer.objects.query: object -> its status
-        # The lists of printer.filament_stock.set; None: a Klipper without it
-        self.stock = []
+        # The lists of printer.filament_stock.set; None: a Klipper without it.
+        # And how many of them are refused first, as while Klipper is busy
+        self.stock, self.stock_refused = [], 0
         self.refuse_keys = set()    # (namespace, key) that the database does not take
         self.drop_at_get = set()    # (namespace, key): the connection goes, once
         self.error_at_get = set()   # (namespace, key): a 500, once
@@ -365,6 +366,9 @@ class Moonraker:
                 elif m == "printer.objects.query":
                     out = {"result": {"eventtime": 1., "status": {
                         k: v for k, v in self.klipper.items() if k in p["objects"]}}}
+                elif m == "printer.filament_stock.set" and self.stock_refused:
+                    self.stock_refused -= 1
+                    out = {"error": {"code": 503, "message": "Klippy Request Timed Out"}}
                 elif m == "printer.filament_stock.set" and self.stock is not None:
                     self.stock.append(p["spools"])
                     out = {"result": {"spools": len(p["spools"])}}
@@ -598,6 +602,18 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         await until(lambda: len(self.mr.stock) == 5, "off")
         self.assertEqual(self.mr.stock[4], [])
 
+    # A list that can not be made does not end the bridge
+    async def test_an_odd_inventory_and_klipper(self):
+        await until(lambda: self.mr.stock == [[]], "none while it is off")
+        self.switch_on()
+        await until(lambda: len(self.mr.stock) == 2, "the list")
+        with self.assertLogs(level="ERROR"):
+            self.bridge.items = ["x"]
+            await until(lambda: self.bridge.stock_given == ["x"], "the odd one")
+        self.fdb.rows = [VARIANT, TEMPLATE]
+        await until(lambda: len(self.mr.stock) == 3, "the next one")
+        self.assertEqual(len(self.mr.stock[2]), 2)
+
     # A Klipper that does not know the list, or does not run: the bridge goes
     # on, and does not ask it again and again
     async def test_a_klipper_without_the_list(self):
@@ -607,12 +623,31 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
             await until(lambda: self.bridge.state == "answering", "answering")
             reads = len(self.fdb.gets)
             await until(lambda: len(self.fdb.gets) >= reads + 4, "more reads")
-        said = [x for x in log.output if "did not take the list" in x]
-        self.assertLessEqual(len(said), 2, said)
+        said = [x for x in log.output if "takes no list" in x]
+        self.assertIn(len(said), (1, 2), said)
         self.mr.stock = []
         await self.mr.notify("notify_klippy_ready")
         await until(lambda: len(self.mr.stock) == 1, "the list, once it can")
         self.assertEqual(len(self.mr.stock[0]), 3)
+
+    # A list that was not taken is given again, though nothing changed: the
+    # spools, and the empty one of a Filament DB that is off
+    async def test_a_list_that_klipper_did_not_take(self):
+        await until(lambda: self.mr.stock == [[]], "none while it is off")
+        self.mr.stock_refused = 3
+        with self.assertLogs(level="INFO") as log:
+            self.switch_on()
+            await until(lambda: len(self.mr.stock) == 2, "the list, at last")
+        self.assertEqual((self.mr.stock_refused, len(self.mr.stock[1])), (0, 3))
+        said = [x for x in log.output if "is tried again" in x]
+        self.assertIn(len(said), (1, 2), said)
+        self.mr.stock_refused = 2
+        os.remove(self.switch)
+        await until(lambda: len(self.mr.stock) == 3, "the empty one, at last")
+        self.assertEqual((self.mr.stock_refused, self.mr.stock[2]), (0, []))
+        # (once it was taken, it is not sent again)
+        await asyncio.sleep(0.5)
+        self.assertEqual(len(self.mr.stock), 3)
 
     async def test_unreachable_gives_the_kept_one(self):
         # What was kept before this start
@@ -630,6 +665,11 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((inv["state"], inv["stale"], inv["fetched_at"]),
                          ("unreachable", True, "2026-12-01T10:00:00+00:00"))
         self.assertEqual([x["id"] for x in inv["items"]], ["old"])
+        # (Klipper gets the kept one too: this is one of a bridge that kept
+        # less of each filament)
+        await until(lambda: [s["spool_id"] for s in self.mr.stock[-1]] == ["k1"],
+                    "the kept list for Klipper")
+        self.assertEqual(self.mr.stock[-1][0]["color"], None)
         self.assertIn("500", inv["error"])
         self.assertNotIn("secret-cluster", json.dumps(inv), "Filament DB's words were passed on")
         # It tries again, and gets there when Filament DB answers

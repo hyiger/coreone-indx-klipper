@@ -3776,7 +3776,7 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   the load feeds. The inventory is a new object, `printer.filament_stock`
   (`klippy/extras/filament_stock.py`), which `[filaments]` loads and which the bridge of Filament DB
   (`coreone/host/filament_db_bridge.py`) fills over Moonraker after each change and each start of
-  Klipper; an older Klipper without it is left alone. `LOAD_FILAMENT` has a new parameter
+  Klipper, again if it was not taken; an older Klipper without it is left alone. `LOAD_FILAMENT` has a new parameter
   `SPOOL=<spool_id>`. On the ILI9488 screen a prompt with more buttons than there is room for keeps
   its footer in view and says "3 of 29", and long labels get fewer buttons in a row. Dockside asks
   for the filament itself and is not asked again (`CHOOSE=1` is only in the printer's own buttons).
