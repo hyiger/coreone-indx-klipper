@@ -25,6 +25,7 @@ import importlib, os, re, sys, tempfile
 import macros_test
 import calibration_buttons_test as runner
 import filament_spool_test
+import filament_stock_test
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                 "..", "..", "..", "klippy"))
@@ -363,6 +364,188 @@ def test_autoload_after_an_abort():
     watch(printer)
     press(printer, "LOAD_FILAMENT TOOL=2")
     check(printer.status[al].asking == 1, "the offer for another tool")
+
+# Which filament it is, asked after the material when there is an inventory
+# (printer.filament_stock): the vendor, the color, and the load notes them
+def stock_printer(folder, spools):
+    printer = material_printer(folder, {1: "---"})
+    printer.status['indx_filament_sensors'] = runner.Status(
+        state="ok", filament_detected=[False] * 8, enabled=[True] * 8,
+        sensors=["filament"] * 8)
+    printer.status['filament_stock'] = runner.Status(
+        filament_stock_test.stock(spools).get_status(0.))
+    watch(printer)
+    insert(printer)
+    return printer, watch(printer)
+
+def test_offer_asks_which():
+    al, load = "gcode_macro AUTOLOAD", "gcode_macro LOAD_FILAMENT"
+    spool = filament_stock_test.spool
+    spools = [spool("s1", "Examplevendor PLA Ocean Blue"),
+              spool("s2", "Examplevendor PLA Ocean Blue", left_g=90),
+              spool("s3", "Examplevendor PLA Red", color=None),
+              spool("s4", "Othervendor PLA Black", "Othervendor"),
+              spool("s5", "Othervendor PETG Black", "Othervendor", "PETG"),
+              spool("s6", "Nothing said", "", "ASA")]
+    foot = ["Back", "Not listed", "Not now"]
+    def slot(printer):
+        got = printer.materials.get_status(0.)['slots'][1]
+        return tuple([got[k] for k in ("material", "vendor", "name",
+                                       "color", "spool_id")])
+    none = ("---", None, None, None, None)
+    def asked(printer, command, labels, text):
+        ran = press(printer, command)
+        check(sorted(ran) == sorted(labels + foot)
+              and text in " ".join(printer.ran) and not effects(printer)
+              and printer.status[al].asking == 1 and slot(printer) == none,
+              "%s: %s, %s" % (command, ran, printer.ran))
+        return ran
+    def loads(printer, command, want):
+        now = press(printer, command)
+        check("INDX_PICK_TOOL TOOL=1 S=1" in printer.ran
+              and printer.status[load].waiting
+              and printer.status[al].asking == -1 and slot(printer) == none,
+              "%s: %s" % (command, printer.ran))
+        press(printer, now["Continue"])
+        check(slot(printer) == want, "%s: the tool has %s, not %s"
+              % (command, slot(printer), want))
+    with tempfile.TemporaryDirectory() as folder:
+        # The vendor, then the color; two spools of one color by weight
+        printer, offer = stock_printer(folder, spools)
+        first = asked(printer, offer["PLA"], ["Examplevendor", "Othervendor"],
+                      "Who makes the PLA?")
+        second = asked(printer, first["Examplevendor"],
+                       ["Ocean Blue 90 g", "Ocean Blue 740 g", "Red"],
+                       "Which PLA from Examplevendor is it?")
+        # (Back is one question back, and from the first one to the offer)
+        first = asked(printer, second["Back"],
+                      ["Examplevendor", "Othervendor"], "Who makes")
+        offer = press(printer, first["Back"])
+        check("PLA" in offer and "PETG" in offer and "Not now" in offer
+              and printer.status[al].asking == 1, "Back to the materials: %s"
+              % (printer.ran,))
+        untouched(printer, first["Not listed"], "a button of before Back",
+                  "is over")
+        first = press(printer, offer["PLA"])
+        second = press(printer, first["Examplevendor"])
+        loads(printer, second["Ocean Blue 90 g"],
+              ("PLA", "Examplevendor", "Examplevendor PLA Ocean Blue",
+               "#1f5fa8", "s2"))
+        untouched(printer, second["Red"], "the question of before the load",
+                  "is over")
+        # One vendor: only the color.  A vendor that is not known
+        printer, offer = stock_printer(folder, spools)
+        now = asked(printer, offer["PETG"], ["Black"],
+                    "Which PETG from Othervendor is it?")
+        check("PLA" in press(printer, now["Back"]), "Back, one vendor")
+        printer, offer = stock_printer(folder, spools)
+        now = asked(printer, offer["ASA"], ["Nothing said"],
+                    "Which ASA is it?")
+        loads(printer, now["Nothing said"],
+              ("ASA", None, "Nothing said", "#1f5fa8", "s6"))
+        # (one without a vendor beside others, and one in another alphabet)
+        example = "\u041f\u0440\u0438\u043c\u0435\u0440"
+        for label, vendor in (("No vendor", ""), (example, example)):
+            printer, offer = stock_printer(folder, spools + [
+                spool("s7", "Plain", ""), spool("s8", "Green", example)])
+            now = press(printer, offer["PLA"])
+            now = press(printer, now[label])
+            loads(printer, now["Plain" if not vendor else "Green"],
+                  ("PLA", vendor or None, "Green" if vendor else "Plain",
+                   "#1f5fa8", "s8" if vendor else "s7"))
+        # Not listed, at either question
+        for steps in (["PLA"], ["PLA", "Examplevendor"]):
+            printer, now = stock_printer(folder, spools)
+            for step in steps:
+                now = press(printer, now[step])
+            loads(printer, now["Not listed"], ("PLA", None, None, None, None))
+        # Not now ends it; so does filament that is pulled out again
+        for pulled in (False, True):
+            printer, offer = stock_printer(folder, spools)
+            now = press(printer, offer["PLA"])
+            if pulled:
+                insert(printer, False)
+                watch(printer)
+            else:
+                press(printer, now["Not now"])
+            check(printer.status[al].asking == -1
+                  and "prompt_end" in " ".join(printer.ran),
+                  "the end of the question: %s" % (printer.ran,))
+            untouched(printer, now["Othervendor"], "after its end", "is over")
+        # Nothing of that material, no list, and the command that Dockside
+        # sends (it has asked itself): the load at once
+        for what, list_, command in (
+                ("no TPU", spools, "TPU"), ("an empty list", [], "PLA"),
+                ("Dockside", spools,
+                 "_AUTOLOAD_LOAD TOOL=1 OFFER=1 FILAMENT=PLA"),
+                ("no list", None, "PLA")):
+            printer, offer = stock_printer(folder, list_ or [])
+            if list_ is None:
+                del printer.status['filament_stock']
+            loads(printer, offer.get(command, command),
+                  ("TPU" if command == "TPU" else "PLA",
+                   None, None, None, None))
+        # A spool that another tool has is not offered, nor taken from a
+        # button of before; without another one the load begins at once
+        printer, offer = stock_printer(folder, spools)
+        first = press(printer, offer["PLA"])
+        second = press(printer, first["Othervendor"])
+        printer.materials._set_spool(3, {'spool_id': "s4"})
+        printer.on['SET_FILAMENT']()
+        untouched(printer, second["Black"], "a spool of T3", "another tool")
+        now = press(printer, second["Back"])
+        check(sorted(now) == sorted(["Ocean Blue 90 g", "Ocean Blue 740 g",
+                                     "Red"] + foot),
+              "without the spool of T3: %s" % (now,))
+        printer.materials._set_spool(3, {'spool_id': "s5"})
+        printer.on['SET_FILAMENT']()
+        press(printer, now["Back"])
+        loads(printer, buttons(printer)["PETG"],
+              ("PETG", None, None, None, None))
+        # The list changes while a question waits: what is noted is what
+        # was chosen, and what is gone is not taken
+        printer, offer = stock_printer(folder, spools)
+        first = press(printer, offer["PLA"])
+        second = press(printer, first["Othervendor"])
+        printer.status['filament_stock']['spools'] = []
+        untouched(printer, second["Black"], "a spool that is gone",
+                  "not in the inventory any more")
+        press(printer, first["Othervendor"])
+        check(sorted(buttons(printer)) == foot and "There is no PLA"
+              in " ".join(printer.ran), "nothing left: %s" % (printer.ran,))
+        printer, offer = stock_printer(folder, spools)
+        first = press(printer, offer["PLA"])
+        second = press(printer, first["Othervendor"])
+        now = press(printer, second["Black"])
+        printer.status['filament_stock']['spools'] = []
+        press(printer, now["Continue"])
+        check(slot(printer) == ("PLA", "Othervendor",
+                                "Othervendor PLA Black", "#1f5fa8", "s4"),
+              "the list went while the load waited: %s" % (slot(printer),))
+        press(printer, buttons(printer)["Yes"])
+        # (the next load has none of it)
+        now = press(printer, "LOAD_FILAMENT TOOL=2 FILAMENT=PLA")
+        check(not printer.status[load].spool, "the spool of the load before")
+
+# ... and typed
+def test_load_spool():
+    with tempfile.TemporaryDirectory() as folder:
+        spool = filament_stock_test.spool
+        printer, offer = stock_printer(folder, [
+            spool("s1", "Red"), spool("s2", "Black", material="PETG")])
+        for command, want in (
+                ("LOAD_FILAMENT TOOL=1 SPOOL=s9", "no spool of the inventory"),
+                ("LOAD_FILAMENT TOOL=1 SPOOL=", "no spool of the inventory"),
+                ("LOAD_FILAMENT TOOL=1 FILAMENT=PLA SPOOL=s2",
+                 "that spool is PETG, not PLA")):
+            untouched(printer, command, command, want)
+        now = press(printer, "LOAD_FILAMENT TOOL=1 SPOOL=s2")
+        check("Load PETG into tool 1" in " ".join(printer.ran),
+              "the material of the spool: %s" % (printer.ran,))
+        press(printer, now["Continue"])
+        slot = printer.materials.get_status(0.)['slots'][1]
+        check((slot['material'], slot['name']) == ("PETG", "Black"),
+              "LOAD_FILAMENT SPOOL=s2: %s" % (slot,))
 
 # A printer whose tools can be unloaded too
 def unload_printer():

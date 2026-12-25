@@ -662,19 +662,30 @@ class GraphicUI:
         # side by side, the footer has a row of its own.
         body = [(i, b) for i, b in enumerate(prompt.buttons) if not b.footer]
         foot = [(i, b) for i, b in enumerate(prompt.buttons) if b.footer]
-        rows = []
-        for part in (body, foot):
-            # (four in a row are 98 pixels each: room for a number, not
-            # for a word.  Nine are the steps of the calibration.)
-            cols = 3 if len(part) <= 9 else 4
-            rows += [part[i:i + cols] for i in range(0, len(part), cols)]
-        # More than there is room for: the ones around the chosen one
-        sel = [n for n, row in enumerate(rows)
-               if prompt.selected in [i for i, b in row]]
-        first = 0
-        if len(rows) > PROMPT_MAX_ROWS:
-            first = min(max(sel[0] - 1, 0), len(rows) - PROMPT_MAX_ROWS)
-        return rows[first:first + PROMPT_MAX_ROWS]
+        body, foot = [self._prompt_columns(part) for part in (body, foot)]
+        # More than there is room for: the footer stays, and of the others
+        # the ones around the chosen one
+        if len(foot) > PROMPT_MAX_ROWS - 2:
+            body, foot = body + foot, []
+        room = PROMPT_MAX_ROWS - len(foot)
+        sel = [n for n, row in enumerate(body)
+               if prompt.selected in [i for i, b in row]] or [len(body)]
+        first = min(max(sel[0] - 1, 0), max(len(body) - room, 0))
+        return body[first:first + room] + foot
+    # A part of the buttons in rows of as many as their labels have room
+    # for: the names of filaments are longer than most
+    def _prompt_columns(self, part):
+        # (four in a row are 98 pixels each: room for a number, not for a
+        # word.  Nine are the steps of the calibration.)
+        cols = 3 if len(part) <= 9 else 4
+        if not part:
+            return []
+        font = get_font(PROMPT_LABEL_FONTS[-1])
+        widest = max([font.width(b.label) for i, b in part])
+        while (cols > 1 and widest > self._prompt_button_width(part[:cols])
+               - 2 * PROMPT_LABEL_PAD):
+            cols -= 1
+        return [part[i:i + cols] for i in range(0, len(part), cols)]
     # (the last button of a row is some pixels wider: what the division
     # leaves)
     def _prompt_button_width(self, row):
@@ -756,6 +767,10 @@ class GraphicUI:
             w.fill(k + 'below', 0, y, width, PROMPT_GAP, BG)
             y += PROMPT_GAP
         hint = "Turn and press the knob  \xb7  hold it to hide this"
+        if sum([len(row) for row in rows]) < len(prompt.buttons):
+            # (some are not on the screen: say that there are more)
+            hint = "%d of %d  \xb7  turn and press the knob" % (
+                prompt.selected + 1, len(prompt.buttons))
         if not rows:
             hint = "Press the knob to close this"
         w.text('prompt.hint', 0, y, width, self.height - y, hint, 'small',

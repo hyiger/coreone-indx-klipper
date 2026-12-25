@@ -122,7 +122,8 @@ class Tests(run_filament_sensor_test.Tests):
                  "the offer for tool 2")
         out = api.output_since(pos)
         check(self.autoload()['asking'] == 2
-              and "_AUTOLOAD_LOAD TOOL=2 FILAMENT=PETG" in out
+              and "_AUTOLOAD_LOAD TOOL=2 FILAMENT=PETG OFFER=" in out
+              and " CHOOSE=1|" in out
               and "Not now|_AUTOLOAD_DISMISS" in out,
               "the offer: %s\n%s" % (self.autoload(), out[-1200:]))
         api.gcode_ok("_AUTOLOAD_DISMISS")
@@ -748,12 +749,76 @@ class Tests(run_filament_sensor_test.Tests):
         check(self.changer()['tool'] == -1, "an aborted load is not docked")
         api.gcode_ok("SET_FILAMENT_SENSOR SENSOR=tool1 ENABLE=1")
         self.check_clean()
+    # Which filament it is, asked after the material when the printer has
+    # an inventory (klippy/extras/filament_stock.py, over the same request
+    # as the bridge of Filament DB uses), and noted when the load feeds
+    def test_which_filament(self):
+        api = self.session.api
+        def spool(spool_id, vendor, color, material="PLA"):
+            return {"spool_id": spool_id, "filament_id": "f-" + spool_id,
+                    "type": material, "vendor": vendor,
+                    "name": "%s %s %s" % (vendor, material, color),
+                    "color": "#1f5fa8", "left_g": 740}
+        api.call("filament_stock/set", {"spools": [
+            spool("s1", "Examplevendor", "Ocean Blue"),
+            spool("s2", "Examplevendor", "Red"),
+            spool("s3", "Othervendor", "Black"),
+            spool("s4", "Othervendor", "Black", "PETG")]})
+        check(len(api.query("filament_stock")['spools']) == 4,
+              "the inventory: %s" % (api.query("filament_stock"),))
+        for script in ["SET_FILAMENT TYPE=PLA TOOL=%d" % (t,)
+                       for t in range(8) if t != 1] + [
+                "CLEAR_FILAMENT TOOL=1", "AUTOLOAD ENABLE=1"]:
+            api.gcode_ok(script)
+        self.pull(1)
+        pos = api.output_pos()
+        self.insert(1)
+        # The buttons of the prompt that came since then
+        def prompt(pos, title, timeout=12.):
+            def whole():
+                out = api.output_since(pos)
+                return title in out and ("action:prompt_show"
+                                         in out[out.index(title):])
+            wait_for(whole, timeout, "the prompt '%s'" % (title,))
+            out = api.output_since(pos)
+            return dict(re.findall(r"action:prompt_(?:footer_)?button"
+                                   r" ([^|\n]+)\|([^|\n]+)\|",
+                                   out[out.index(title):]))
+        def press(command, title):
+            pos = api.output_pos()
+            api.gcode_ok(command, 400.)
+            return prompt(pos, title)
+        offer = prompt(pos, "action:prompt_begin Filament in tool 1")
+        vendors = press(offer["PLA"], "Who makes the PLA?")
+        check(sorted(vendors) == ["Back", "Examplevendor", "Not listed",
+                                  "Not now", "Othervendor"]
+              and self.changer()['tool'] == -1,
+              "the vendors: %s" % (vendors,))
+        colors = press(vendors["Examplevendor"],
+                       "Which PLA from Examplevendor is it?")
+        check(sorted(colors) == ["Back", "Not listed", "Not now",
+                                 "Ocean Blue", "Red"],
+              "the colors: %s" % (colors,))
+        load = press(colors["Ocean Blue"],
+                     "action:prompt_begin Load PLA into tool 1")
+        check(self.changer()['tool'] == 1 and not self.loaded()[1],
+              "the load: tool %s, %s" % (self.changer()['tool'],
+                                         self.loaded()))
+        api.gcode_ok(load["Continue"], 500.)
+        slot = api.query("filaments")['slots'][1]
+        check([slot[k] for k in ("material", "vendor", "name", "color",
+                                 "filament_id", "spool_id")]
+              == ["PLA", "Examplevendor", "Examplevendor PLA Ocean Blue",
+                  "#1f5fa8", "f-s1", "s1"],
+              "what the tool has after the load: %s" % (slot,))
+        api.gcode_ok("_LOAD_FILAMENT_DONE", 300.)
+        self.check_clean()
     def get_tests(self):
         return [self.test_startup, self.test_calibrate, self.test_autoload,
                 self.test_direct_load, self.test_wastebin,
                 self.test_print_after, self.test_plate,
                 self.test_stale_answers, self.test_runout,
-                self.test_sensor_off]
+                self.test_sensor_off, self.test_which_filament]
 
 if __name__ == "__main__":
     sys.setswitchinterval(0.0005)

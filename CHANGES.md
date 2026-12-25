@@ -3768,6 +3768,24 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   and `print_change_test.py` (`test_buttons_after_a_restart`), `print_after_host_test.py`
   (`test_answer_before_a_restart`), `wastebin_macros_test.py`. — 2026-12-23
 
+- **A load on the printer's own screen asks for the vendor and the color (host-side and macros, NO
+  reflash).** After the material of an autoload offer the load began at once, and the tool had a
+  material and no name, color or spool (seen on the first printer on 2026-12-25; Dockside asks for
+  them). With an inventory the printer now asks who makes the filament and which one it is, with
+  **Not listed**, **Back** and **Not now**, and the tool gets the vendor, name, color and spool when
+  the load feeds. The inventory is a new object, `printer.filament_stock`
+  (`klippy/extras/filament_stock.py`), which `[filaments]` loads and which the bridge of Filament DB
+  (`coreone/host/filament_db_bridge.py`) fills over Moonraker after each change and each start of
+  Klipper, again if it was not taken; an older Klipper without it is left alone. `LOAD_FILAMENT` has a new parameter
+  `SPOOL=<spool_id>`. On the ILI9488 screen a prompt with more buttons than there is room for keeps
+  its footer in view and says "3 of 29", and long labels get fewer buttons in a row. Dockside asks
+  for the filament itself and is not asked again (`CHOOSE=1` is only in the printer's own buttons).
+  The bridge has to be restarted once for it, as the Raspberry Pi does at its next start. Tests:
+  `filament_stock_test.py`; `maintenance_buttons_test.py` `test_offer_asks_which`,
+  `test_load_spool`; `screen_ui_test.py` `test_prompt_many`; `prompt_fit_test.py`;
+  `filament_db_bridge_test.py` `test_klipper_gets_the_spools`, `test_a_klipper_without_the_list`;
+  `run_macro_autoload_test.py` `test_which_filament`. ⚠ SIMULATED ONLY. — 2026-12-25
+
 - **Macros: TPU is loaded and unloaded gently (macros, NO reflash; ⚠ SIMULATED ONLY).** `LOAD_FILAMENT`,
   `UNLOAD_FILAMENT` and the filament change of a print (`M600`) moved a flexible filament as they move
   PLA: pushed in at 15 mm/s, and rammed at up to 35 mm/s before it was pulled out. Between the drive

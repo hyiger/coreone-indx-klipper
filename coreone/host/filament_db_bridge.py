@@ -30,6 +30,12 @@
 # in Moonraker's database (namespace "filament_db", key "inventory") and
 # given out, marked as stale, while Filament DB does not answer.
 #
+# Klipper gets the spools of it too (printer.filament_stock.set, see
+# klippy/extras/filament_stock.py), for a load that is started at the
+# printer's own screen: after each change, and each time that Klipper starts.
+# While Filament DB is off it gets an empty list.  A Klipper that does not
+# know that request does without.
+#
 # A connection string that changed counts once Filament DB runs with it.
 # systemd says when: another instance of the service than the one that ran
 # when the change was seen, or one that began after the file was written, to
@@ -158,6 +164,17 @@ def make_inventory(rows, locations):
     items.sort(key=lambda x: (x["type"].lower(), x["vendor"].lower(),
                               x["name"].lower()))
     return items, without
+
+
+def make_stock(items):
+    """The spools of an inventory as Klipper takes them (one entry each).
+    (The kept one may be of another version of this bridge: what it does not
+    have is None.)"""
+    return [{"spool_id": s.get("id"), "filament_id": x.get("id"),
+             "type": x.get("type"), "vendor": x.get("vendor"),
+             "name": x.get("name"), "color": x.get("color"),
+             "left_g": s.get("left_g")}
+            for x in items for s in x.get("spools") or []]
 
 
 # --- what a print used ----------------------------------------------------------
@@ -413,9 +430,10 @@ MR_ERRORS = (MoonrakerError, OSError, asyncio.TimeoutError)
 
 def nothing_kept(e):
     """Whether an error of server.database.get_item says that nothing is kept
-    under that key.  Moonraker answers 404 over HTTP, and over JSON-RPC - its
-    Unix socket, which this bridge uses - it turns that 404 into -32601
-    (moonraker/common.py).  Any other error is no answer."""
+    under that key, or one of a request to Klipper that it has no such request.
+    Moonraker answers 404 over HTTP, and over JSON-RPC - its Unix socket, which
+    this bridge uses - it turns that 404 into -32601 (moonraker/common.py).  Any
+    other error is no answer."""
     return e.code in (404, -32601)
 
 
@@ -508,6 +526,9 @@ class Bridge:
         self.kept = 0.
         self.service_run = service_run    # (a stand-in in the tests)
         self.kept_digest = None     # (of what is in Moonraker's database: a save that failed is no save)
+        # (what Klipper was given last, None: it has to be given again; when
+        # to try that once more after a fault, and how long to wait then)
+        self.stock_given, self.stock_again, self.stock_wait = None, None, 0
         # The record of used filament (Moonraker's database, key "record")
         self.rec = {"on": False, "started": None, "pending": [], "last": None,
                     "done": [], "printer": new_printer_id()}
@@ -874,6 +895,34 @@ class Bridge:
             logging.warning("the inventory is not kept in Moonraker: %s", e)
             self.kept_digest = False    # (none that a read gives: kept at the next)
 
+    # Klipper's list of the spools
+    async def _give_stock(self):
+        items = self.items if self.state != "off" else []
+        if self.stock_given != items:
+            self.stock_wait = 0
+        elif self.stock_again is None or time.monotonic() < self.stock_again:
+            return
+        # (before it is sent: a Klipper that starts meanwhile gets it again)
+        self.stock_given, self.stock_again = items, None
+        try:
+            await self.mr.call("printer.filament_stock.set",
+                               {"spools": make_stock(items)}, 10)
+        except MR_ERRORS as e:
+            if isinstance(e, MoonrakerError) and nothing_kept(e):
+                # (a Klipper of a version without it: asked again when it
+                # was started again)
+                logging.info("this Klipper takes no list of spools: %s", e)
+                return
+            # (not taken, or nobody knows: the same list once more, later)
+            if not self.stock_wait:
+                logging.info("Klipper did not take the list of spools, which "
+                             "is tried again: %s", e)
+            self.stock_wait = min(max(self.stock_wait * 2, RETRY[0]), RETRY[1])
+            self.stock_again = time.monotonic() + self.stock_wait
+        except Exception:
+            # (a list that nobody can send does not end the bridge)
+            logging.exception("the list of spools for Klipper")
+
     async def _load(self):
         try:
             r = await self.mr.call("server.database.get_item",
@@ -903,6 +952,9 @@ class Bridge:
 
     # The record of used filament
     async def notified(self, method, params):
+        if method == "notify_klippy_ready":
+            self.stock_given = None
+            return
         if method != "notify_history_changed" or not isinstance(params, list) \
                 or not params or not isinstance(params[0], dict):
             return
@@ -1394,6 +1446,7 @@ class Bridge:
     # running
     async def _connect(self):
         await self.mr.connect()
+        self.stock_given = None
         await self.mr.call("server.connection.identify", {
             "client_name": AGENT, "version": VERSION, "type": "agent",
             "url": "https://github.com/hyiger/coreone-indx-klipper"})
@@ -1445,6 +1498,8 @@ class Bridge:
                     # (one round that went wrong does not end the bridge)
                     logging.exception("Filament DB: a read, or a record sent")
                     self.next_read = time.monotonic() + RETRY[1]
+            if self.mr.connected():
+                await self._give_stock()
             try:
                 await asyncio.wait_for(asyncio.shield(self.mr.reader_task),
                                        SWITCH_CHECK)
