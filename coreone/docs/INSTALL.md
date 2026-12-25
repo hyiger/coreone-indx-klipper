@@ -484,6 +484,8 @@ page. Each point is either confirmed and its line removed, or the step is correc
   the warning about a firmware that is not Prusa's, each on Prusa's firmware and on Klipper.
 - The firmware file of a release. The first printer runs a build of 2026-12-12, which was made by
   hand; the program for the main board has had one small change since then.
+- The configuration that the installation brings (`coreone/config`). The first printer has the same
+  values in a file of its own, with an older homing script.
 - Prusa's firmware 9.2.0 on the head and the other boards. The first printer has a build of 9.1.0.
 - Going back to Prusa's firmware, and that the head and the other boards work with it again.
 - What the printer's screen shows after the flash and before the Raspberry Pi is connected.
