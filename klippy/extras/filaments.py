@@ -175,6 +175,35 @@ NONE = '---'          # Prusa's own name for "nothing loaded" (none_filament_par
 NO_TOOL = -1          # INDX idles here; Marlin calls it NoTool
 
 
+def material_name(raw):
+    """A material as it is noted: PLA for 'pla ', NONE for nothing."""
+    name = re.sub(r'[^A-Za-z0-9+_-]', '', (raw or '').strip()).upper()
+    return name or NONE
+
+
+def clean_spool(raw):
+    """The fields of a spool as they may be kept: names without what G-code and
+    save_variables cannot carry, ids of letters, digits, '-' and '_', a colour
+    as #rrggbb. A field that is not like that is left out. None when nothing is
+    left."""
+    out = {}
+    for f in SPOOL_FIELDS:
+        v = raw.get(f)
+        if v is None:
+            continue
+        v = str(v).strip()
+        if f in ('vendor', 'name'):
+            v = ' '.join(SPOOL_TEXT_DROP.sub('', v).split())[:SPOOL_TEXT_MAX]
+        elif f == 'color':
+            m = SPOOL_COLOR_RE.match(v)
+            v = '#' + m.group(1).lower() if m else ''
+        elif not SPOOL_ID_RE.match(v):
+            v = ''
+        if v:
+            out[f] = v
+    return out or None
+
+
 class Filaments:
     def __init__(self, config):
         self.printer = config.get_printer()
@@ -266,8 +295,8 @@ class Filaments:
         it has no parameters, but it can still catch a gcode-vs-loaded mismatch,
         which is the higher-value half of knowing what is loaded.
         """
-        name = re.sub(r'[^A-Za-z0-9+_-]', '', (raw or '').strip()).upper()
-        if not name or name == NONE:
+        name = material_name(raw)
+        if name == NONE:
             return NONE, None
         # ORDER IS LOAD-BEARING. This used to read `if name in self.overrides or name in
         # PRESETS`, which made an override on a NON-preset name return itself as the base --
@@ -397,7 +426,7 @@ class Filaments:
                 self.swapped[i] = bool(v.get(self._var_swapped(i), 0))
                 sp = v.get(self._var_spool(i))
                 if isinstance(sp, dict) and self.loaded[i] != NONE:
-                    self.spool[i] = self._clean_spool(sp)
+                    self.spool[i] = clean_spool(sp)
             # Restore persisted per-material overrides (M865-set).
             prefix = 'fil_ovr_'
             for key, val in v.items():
@@ -519,28 +548,6 @@ class Filaments:
             self._persist(self._var_swapped(tool), '1' if swapped else '0')
 
     # --- which filament ------------------------------------------------------------
-    def _clean_spool(self, raw):
-        """The fields of a spool as they may be kept: names without what G-code and
-        save_variables cannot carry, ids of letters, digits, '-' and '_', a colour
-        as #rrggbb. A field that is not like that is left out. None when nothing is
-        left."""
-        out = {}
-        for f in SPOOL_FIELDS:
-            v = raw.get(f)
-            if v is None:
-                continue
-            v = str(v).strip()
-            if f in ('vendor', 'name'):
-                v = ' '.join(SPOOL_TEXT_DROP.sub('', v).split())[:SPOOL_TEXT_MAX]
-            elif f == 'color':
-                m = SPOOL_COLOR_RE.match(v)
-                v = '#' + m.group(1).lower() if m else ''
-            elif not SPOOL_ID_RE.match(v):
-                v = ''
-            if v:
-                out[f] = v
-        return out or None
-
     def _spool_from(self, gcmd):
         """The spool fields of a command, as given (None: none of them given)."""
         given = {f: gcmd.get(p, None) for p, f in SPOOL_PARAMS.items()}
@@ -556,7 +563,7 @@ class Filaments:
         return given
 
     def _set_spool(self, tool, raw):
-        sp = self._clean_spool(raw) if raw else None
+        sp = clean_spool(raw) if raw else None
         if sp == self.spool[tool]:
             return
         self.spool[tool] = sp
@@ -1097,6 +1104,8 @@ class Filaments:
 
 
 def load_config(config):
+    # (the owner's spools, if somebody sends them: printer.filament_stock)
+    config.get_printer().load_object(config, 'filament_stock')
     return Filaments(config)
 
 

@@ -887,6 +887,16 @@ when the print is over. A material button of an offer looks at the sensor and at
 the filament was pulled out, the sensors do not answer or the tool has filament by now, it is
 refused and nothing is picked, noted or closed.
 
+**Which filament it is** comes after the material on the printer's own screen when the printer has
+your [filaments from Filament DB](INSTALL.md#your-filaments-from-filament-db-if-you-use-it): first
+the vendor, then the color or name. With one vendor the first question is left out, and two spools
+of the same color show the grams that are left on them. The tool gets the vendor, name, color and
+spool together with its material when the load feeds, as from Dockside. **Not listed** loads it with
+the material alone, **Back** goes back one question, and **Not now** ends the offer. A spool that
+another tool has is not offered. Without such a list, or with none of that material in it, the load
+begins after the material. A page that asks this itself, as Dockside does, answers the offer with
+`_AUTOLOAD_LOAD` without the `CHOOSE=1` of the printer's own buttons, and is not asked again.
+
 ### Which command may run now
 
 While a load, a change, a cold pull or the guided calibration waits for an answer, or a dock is
@@ -1157,6 +1167,13 @@ Pages and slicers read it per tool in `printer.filaments.slots`: `material`, `ve
 
 - `SET_FILAMENT TOOL=<n> TYPE=<material> VENDOR="<vendor>" NAME="<name>" COLOR=<rrggbb>
   FILAMENT_ID=<id> SPOOL_ID=<id>` sets the material with its spool; each of the five is optional.
+- `LOAD_FILAMENT TOOL=<n> SPOOL=<spool_id>` loads a spool of the inventory and notes all of it when
+  the load feeds. The inventory is `printer.filament_stock.spools`: `spool_id`, `filament_id`,
+  `type`, `vendor`, `name`, `color`, `left_g`, and for prompts `label` (the name without vendor and
+  material) and `vendor_key`. The bridge of Filament DB sends it with the request
+  `filament_stock/set` (in Moonraker `printer.filament_stock.set`, `{"spools": [...]}`, at most
+  1000), which replaces the whole list. Klipper keeps it in memory only: it is empty after a start
+  until the bridge sends it again, and while Filament DB is switched off.
 - `SET_FILAMENT_SPOOL TOOL=<n> …` the same five alone: the spool of the material that the tool has,
   after a load or for a new spool of the same material in a filament change. With none of them it
   forgets which spool it was. **A call names the whole spool**: what it leaves out is not kept from

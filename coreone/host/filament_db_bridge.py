@@ -30,6 +30,12 @@
 # in Moonraker's database (namespace "filament_db", key "inventory") and
 # given out, marked as stale, while Filament DB does not answer.
 #
+# Klipper gets the spools of it too (printer.filament_stock.set, see
+# klippy/extras/filament_stock.py), for a load that is started at the
+# printer's own screen: after each change, and each time that Klipper starts.
+# While Filament DB is off it gets an empty list.  A Klipper that does not
+# know that request does without.
+#
 # A connection string that changed counts once Filament DB runs with it.
 # systemd says when: another instance of the service than the one that ran
 # when the change was seen, or one that began after the file was written, to
@@ -158,6 +164,14 @@ def make_inventory(rows, locations):
     items.sort(key=lambda x: (x["type"].lower(), x["vendor"].lower(),
                               x["name"].lower()))
     return items, without
+
+
+def make_stock(items):
+    """The spools of an inventory as Klipper takes them (one entry each)."""
+    return [{"spool_id": s["id"], "filament_id": x["id"], "type": x["type"],
+             "vendor": x["vendor"], "name": x["name"], "color": x["color"],
+             "left_g": s["left_g"]}
+            for x in items for s in x["spools"]]
 
 
 # --- what a print used ----------------------------------------------------------
@@ -508,6 +522,8 @@ class Bridge:
         self.kept = 0.
         self.service_run = service_run    # (a stand-in in the tests)
         self.kept_digest = None     # (of what is in Moonraker's database: a save that failed is no save)
+        # (what Klipper was given last, None: it has to be given again)
+        self.stock_given = None
         # The record of used filament (Moonraker's database, key "record")
         self.rec = {"on": False, "started": None, "pending": [], "last": None,
                     "done": [], "printer": new_printer_id()}
@@ -874,6 +890,23 @@ class Bridge:
             logging.warning("the inventory is not kept in Moonraker: %s", e)
             self.kept_digest = False    # (none that a read gives: kept at the next)
 
+    # Klipper's list of the spools
+    async def _give_stock(self):
+        items = self.items if self.state != "off" else []
+        if self.stock_given == items:
+            return
+        # (before it is sent: a Klipper that starts meanwhile gets it again)
+        self.stock_given = items
+        try:
+            await self.mr.call("printer.filament_stock.set",
+                               {"spools": make_stock(items)}, 10)
+        except MR_ERRORS as e:
+            # (Klipper does not run - it gets the list when it does - or is
+            # of a version without it)
+            logging.info("Klipper did not take the list of spools: %s", e)
+        except Exception:
+            logging.exception("the list of spools for Klipper")
+
     async def _load(self):
         try:
             r = await self.mr.call("server.database.get_item",
@@ -903,6 +936,9 @@ class Bridge:
 
     # The record of used filament
     async def notified(self, method, params):
+        if method == "notify_klippy_ready":
+            self.stock_given = None
+            return
         if method != "notify_history_changed" or not isinstance(params, list) \
                 or not params or not isinstance(params[0], dict):
             return
@@ -1394,6 +1430,7 @@ class Bridge:
     # running
     async def _connect(self):
         await self.mr.connect()
+        self.stock_given = None
         await self.mr.call("server.connection.identify", {
             "client_name": AGENT, "version": VERSION, "type": "agent",
             "url": "https://github.com/hyiger/coreone-indx-klipper"})
@@ -1445,6 +1482,8 @@ class Bridge:
                     # (one round that went wrong does not end the bridge)
                     logging.exception("Filament DB: a read, or a record sent")
                     self.next_read = time.monotonic() + RETRY[1]
+            if self.mr.connected():
+                await self._give_stock()
             try:
                 await asyncio.wait_for(asyncio.shield(self.mr.reader_task),
                                        SWITCH_CHECK)

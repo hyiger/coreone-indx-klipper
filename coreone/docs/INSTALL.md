@@ -187,7 +187,8 @@ picture is upside down, [Over SSH](INSTALL_SSH.md#the-display) says how to turn 
 has it ready on the Raspberry Pi, switched off: a printer without it works as before. It connects
 to your own database (MongoDB Atlas) and answers on the Raspberry Pi only, not in the home
 network. Moonraker gives your filaments and spools to the pages of the printer, and Dockside
-has a **Filament DB** page for them.
+has a **Filament DB** page for them. The printer's own screen asks for the vendor and the color too
+when you push filament into an empty tool.
 
 To switch it on you need the **connection string** of your database, which starts with
 `mongodb+srv://`. In Atlas, allow the address of your home network under **Network Access**,

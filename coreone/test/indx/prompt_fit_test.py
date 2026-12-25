@@ -16,9 +16,11 @@
 # Needs what screen_ui_test.py needs (the python modules of klippy).
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import os, re, sys
+import os, re, sys, tempfile
 import macros_test
 import calibration_buttons_test as runner
+import filament_stock_test
+import maintenance_buttons_test as maintenance
 import selftest_macros_test as selftest
 import setup_macros_test as setup
 import screen_ui_test as screen
@@ -180,6 +182,32 @@ def setup_prompts():
     printer.run(printer.macros["DELAYED _SETUP_FIRST_START"])
     yield "setup, after the restart", printer
 
+# Which filament it is (autoload.cfg): an inventory of a hundred spools,
+# with names as long as those of makers are
+COLORS = ("Black", "Jet Black", "Ocean Blue", "Galaxy Silver Glitter",
+          "Natural Transparent", "High Speed Matte Pastel Peanut",
+          "Tough Recycled Dark Slate Grey Metallic")
+VENDORS = ("Exa", "Examplevendor", "Another Example", "Example Polymers 3D",
+           "The Example Filament Works", "Third")
+def stock_prompts():
+    spools = [filament_stock_test.spool(
+        "s%d" % (n,), "%s %s %s" % (vendor, material, color), vendor,
+        material, left_g=1000 - n)
+        for n, (vendor, material, color) in enumerate(
+            [(v, m, c) for m in ("PLA", "PETG") for v in VENDORS
+             for c in COLORS + ("Black",)] + [("Exa", "TPU", "Black")])]
+    with tempfile.TemporaryDirectory() as folder:
+        printer, offer = maintenance.stock_printer(folder, spools)
+        yield "which one, no choice", printer
+        vendors = maintenance.press(printer, offer["PLA"])
+        yield "which vendor", printer
+        for vendor in VENDORS:
+            maintenance.press(printer, vendors[vendor])
+            yield "which one, " + vendor, printer
+        printer.status['filament_stock']['spools'] = []
+        maintenance.press(printer, vendors["Exa"])
+        yield "which one, none left", printer
+
 def static_prompts(path):
     prompt = None
     with open(path) as f:
@@ -214,7 +242,7 @@ def all_prompts():
                                                printer.ran[-3:]))
         if prompt is not None:
             yield "calibration.cfg, " + name, prompt
-    for prompts in (selftest_prompts(), setup_prompts()):
+    for prompts in (selftest_prompts(), setup_prompts(), stock_prompts()):
         # (a printer goes on to its next prompt after this one)
         for name, printer in prompts:
             prompt = shown(printer)

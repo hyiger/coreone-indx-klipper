@@ -1547,6 +1547,49 @@ def test_prompt(options):
     say(printer, "show", "text x", "nonsense")
     check(pp.layout() == 'status', "other messages")
 
+# More buttons than there is room for: the footer stays in view, the others
+# scroll, and the hint says how many there are.  Long labels get as many
+# buttons in a row as they have room for
+def test_prompt_many(options):
+    pp = PromptPrinter(loaded=["PLA"] * 8)
+    printer = pp.printer
+    def rows():
+        printer.flush()
+        found = {}
+        for key, sig in printer.ui.shown.items():
+            m = re.match(r'prompt\.row(\d+)\.b(\d+)$', key)
+            if m:
+                found.setdefault(int(m.group(1)), {})[int(m.group(2))] = sig[4]
+        return [[found[r][b] for b in sorted(found[r])]
+                for r in sorted(found)]
+    names = ["Color %d of a long name" % (i,) for i in range(1, 27)]
+    say(printer, "begin PLA in tool 3", "text Which PLA is it?",
+        *(["button %s|G4 P%d" % (name, i) for i, name in enumerate(names)]
+          + ["footer_button %s|G4" % (name,)
+             for name in ("Not listed", "Back", "Not now")] + ["show"]))
+    check_tiling(printer, "a prompt with 26 long labels")
+    save(printer, options, "prompt_many")
+    seen = []
+    for i in range(29):
+        shown, chosen = rows(), pp.chosen()
+        check(shown[-1] == ["Not listed", "Back", "Not now"],
+              "the footer is in view at button %d: %r" % (i, shown))
+        check(chosen in [label for row in shown for label in row]
+              and max([len(row) for row in shown[:-1]]) == 2,
+              "two in a row, with the chosen one: %r" % (shown,))
+        check(printer.texts()['prompt.hint'].startswith("%d of 29 "
+                                                        % (i + 1,)),
+              "the hint at button %d: %r" % (i, printer.texts()))
+        seen.append(chosen)
+        pp.key('down')
+    check(seen == names + ["Not listed", "Back", "Not now"],
+          "all of them, in their order: %r" % (seen,))
+    # (a prompt that has room for all of its buttons does not count them)
+    say(printer, *AUTOLOAD)
+    check([len(row) for row in rows()] == [3, 3, 1]
+          and " of " not in printer.texts()['prompt.hint'],
+          "a prompt with room: %r" % (rows(),))
+
 # What keeps a press from doing what nobody wanted
 def test_prompt_safety(options):
     pp = PromptPrinter(loaded=["PLA"] * 8)
@@ -1811,6 +1854,7 @@ def main():
     test_menu_docks(options)
     test_menu_commands()
     test_prompt(options)
+    test_prompt_many(options)
     test_prompt_safety(options)
     test_prompt_sizes(options)
     test_prompt_speed(options)
