@@ -355,21 +355,11 @@ class IndxToolMapping:
                                 " one in the INDX head (its filament ran"
                                 " out)")
     # Not while somebody has a hand at the tool in the head, before
-    # anything is lifted or changed: a load, a change, a cold pull or the
-    # calibration that waits for an answer, unless there is a print - a
-    # question that was left from before it does not stop a runout of it -
-    # and the filament change of the print itself (M600, #353).  Whoever
-    # runs it: a macro is not looked at by indx_gate.py.
+    # anything is lifted or changed (#353).  Whoever runs it: a macro is
+    # not looked at by indx_gate.py.  (After a runout, what fails here
+    # pauses the print.)
     def _check_hands_on(self):
-        changer = self.changer
-        waits = None
-        if not changer.print_or_pause(bare_pause=False):
-            for name, waits in changer.get_questions():
-                break
-        else:
-            pause_resume = self.printer.lookup_object('pause_resume', None)
-            if pause_resume is not None and pause_resume.is_paused:
-                waits = changer.get_pause_waits(pause_resume.pause_count)
+        waits = self.changer.get_hands_on()
         if waits is not None:
             raise self.printer.command_error(
                 "INDX_SPOOL_JOIN: %s." % (waits,))

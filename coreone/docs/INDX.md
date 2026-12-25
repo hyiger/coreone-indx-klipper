@@ -762,6 +762,11 @@ the line, and the `ok` that it waits for; the lines around it run.
   Keep what these scripts already have (the cancel script turns the heaters and the motors off) and
   add the line to it.
 
+  `STATE=start` is refused while somebody may have a hand at the tools, as the start of a file is
+  (see below), and `STATE=resume` while the filament change of the print is not done. The error says
+  what waits, and the host is told to cancel (`action:cancel`) or to stay paused (`action:paused`):
+  what it would send next are moves, and those are not checked.
+
 While a print of a host runs or is paused, the virtual SD card starts no print of its own:
 `SDCARD_PRINT_FILE`, and `M24` of a file selected with `M23` (before that print or during it), are
 refused with "Cannot start an SD print while a print streamed by a host is running" (or "is
@@ -815,6 +820,9 @@ more cases:
   are interrupted, `G12 S91` takes the nozzle out of the bin, and then `RESUME` goes on with the
   print; before that it is refused and says so. After a change whose print the host has ended,
   `CLEAR_PAUSE` ends the pause.
+
+Klipper's own `RESUME` is still there under the name that the macro gave it (`RESUME_BASE`), and is
+refused in the same cases when somebody sends it.
 
 `CLEAR_PAUSE` ends a pause whose print is gone, or that never had one. While the file that was paused
 is still loaded it is refused, and so it is in the filament change of any print that is not done:
@@ -880,7 +888,7 @@ from a screen, a console, a timer or a file, when its turn comes
 | Commands | In a print or its pause | While something waits for an answer |
 |---|---|---|
 | Loads, unloads, changes, purges, cold pulls, `SCREEN_*`, the setup, the self-test, the calibration and each measurement of it (`COREXY_HOME_CALIBRATE`, `INDX_DOCK_CALIBRATE`, `INDX_CLEANER_CALIBRATE`, `INDX_FILAMENT_SENSOR_CALIBRATE`, ...), and the buttons of their questions | refused | refused, except the answer to the question itself, `COLD_PULL` and `CALIBRATE_PRINTER` once more (they show or explain their own question), and a load or a cold pull at the two questions of the calibration that ask for filament (filament sensors, nozzle offsets) |
-| What a print does too: `T<n>`, `P0`, `G27`, `INDX_PICK_TOOL`, `INDX_PARK_NOZZLE`, `G28`, `COREXY_HOME`, `G12`, `INDX_CLEAN_NOZZLE`, `BED_MESH_CALIBRATE`, `G427`, `INDX_TOOL_OFFSET_CALIBRATE`, `INDX_PA_CALIBRATE`, `SHAPER_CALIBRATE`, `INDX_SPOOL_JOIN`, `M870 O` and `C`, `CHAMBER_VENT PRINT=` and `PRINT_END=1`, ... | taken from the file that prints, refused from anywhere else while it prints; taken in a pause, unless the filament change of the print (`M600`) waits for an answer | refused |
+| What a print does too: `T<n>`, `P0`, `G27`, `INDX_PICK_TOOL`, `INDX_PARK_NOZZLE`, `G28`, `COREXY_HOME`, `G12`, `INDX_CLEAN_NOZZLE`, `BED_MESH_CALIBRATE`, `G427`, `INDX_TOOL_OFFSET_CALIBRATE`, `INDX_PA_CALIBRATE`, `SHAPER_CALIBRATE`, `INDX_SPOOL_JOIN`, `M870 O` and `C`, `CHAMBER_VENT PRINT=` and `PRINT_END=1`, ... | taken from the file that prints, refused from anywhere else while it prints; taken in a pause | refused, also in a print; and until the filament change of the print (`M600`) is done |
 | `PAUSE`, `RESUME` and `M601` | taken | refused: with no print, `PAUSE` would park the head all the same |
 | `CLEAR_PAUSE` | refused while the paused file is loaded or the filament change of the print is not done | taken |
 | What ends something (every Abort, Close and Stop, `CANCEL_PRINT`), and what moves nothing (temperatures, settings, reports) | taken | taken |
@@ -890,16 +898,24 @@ it: "T3: a filament load waits for an answer. Answer its prompt, or _LOAD_FILAME
 A load does not take the place of one that waits, and a change not that of another change: whoever has
 a hand at the first tool does not know of the second. Abort the first one, then start the other. A
 pause with no print (`PAUSE` at idle, or one that a host left) is no print here: what waits for an
-answer still counts in it.
+answer still counts in it. The filament change of a print whose host ended it waits until
+`CLEAR_PAUSE` or `CANCEL_PRINT` ends its pause.
+
+It does not matter who sends the command, whether Klipper still holds the pause, or by which name a
+command is sent: what a macro renamed (`rename_existing`) has the rule of the command it was. The
+one line that is let in beside an open question is one that a host sent for its own print before it
+knew of the pause for the filament change; it would be missing in the print.
+
 Three things are taken after all: `UNLOAD_FILAMENT` of the tool that the first prompt of a cold pull
 asks to be unloaded, `INDX_PICK_TOOL` of a cold pull's own tool (its next step says so if the tool
 was put away), and `SCREEN_PICK` in the pause of a print whose nozzle was lost.
 
 What the check does not see: moves (`G0`, `G1`), what a command runs itself (a macro of your own that
-picks a tool is your macro's responsibility; `INDX_SPOOL_JOIN` looks itself, whoever runs it), what
-the printer does of its own accord about a runout, a lost nozzle or a chamber that is too hot, and whether a line of a host's stream belongs to its print
-or was typed there. A question that was left open before a host's print does not stop that print; a
-print of a file does not start while one is open.
+picks a tool is your macro's responsibility; `INDX_SPOOL_JOIN` and the lever of the vent look
+themselves, whoever runs them), what the printer does of its own accord about a runout, a lost nozzle
+or a chamber that is too hot, and whether a line of a host's stream belongs to its print or was typed
+there. No print starts while a question is open, of a file or of a host that announces it
+(`HOST_PRINT`).
 
 `UNLOAD_ALL` and `PURGE_FILAMENT` follow the first row, and so does `INDX_CLEAN_TOOLS`. A second `COLD_PULL` is refused as well: answer the
 prompt of the first one, or `_COLD_PULL_ABORT` ends it and turns its heater off. A cold pull that
@@ -1065,8 +1081,8 @@ tool again), `targets`, `docks`, `offsets`, `calibrating`, and for a record of h
   `pause_hint` is then what a refusal adds: " (a pause with no print: CANCEL_PRINT or
   CLEAR_PAUSE ends it)", and empty otherwise.
 - `hands_on` — somebody may have a hand at the tools: what waits for an answer (a load, a change, a
-  cold pull, the calibration, a dock calibrated by hand) and how to end it, as a text for a
-  refusal; `None` when nothing waits. No print from the virtual SD card starts then (see above).
+  cold pull, the calibration, a dock calibrated by hand, the filament change of a print) and how to
+  end it, as a text for a refusal; `None` when nothing waits. No print starts then (see above).
 - `host_print` — a print of a host runs or is paused.
 - `host_paused` — that print is paused, as its host said with `HOST_PRINT STATE=pause`.
 - `host_prints` — how many prints of such a host there were since Klipper started, each counted

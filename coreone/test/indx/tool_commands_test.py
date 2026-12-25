@@ -501,8 +501,12 @@ def test_hands_on():
         error = run(command, calibrating=2)
         check(error and "dock 2 is being calibrated by hand" in error,
               "%s with a hand at a dock: %s" % (command, error))
-    check(run("M870", step="filament", state="printing") is None,
+    check(run("M870", state="printing") is None,
           "M870 of a print is refused")
+    # (also in a print: nobody has said that the hand is gone)
+    error = run("M870", step="filament", state="printing")
+    check(error and error.startswith("M870: a cold pull waits"),
+          "M870 of a print at a cold pull: %s" % (error,))
 
 # (#375) The lever of the vent is moved with a tool: by M870 and by the
 # start and the end of a print (CHAMBER_VENT PRINT, PRINT_END).  None of
@@ -568,11 +572,12 @@ def test_vent_and_hands():
         ({'calibrating': 2}, "dock 2 is being calibrated by hand"),
         (dict(COLD_PULL, is_paused=True), "a cold pull waits"),
         ({'is_paused': True}, None),
-        # In a print nobody has one at what was left from before it
+        # In a print as well: nobody has said that the hand is gone
         ({'state': "printing"}, None),
-        (dict(COLD_PULL, state="printing"), None),
-        (dict(COLD_PULL, state="paused", is_paused=True), None),
-        # ... but in its own filament change, until its last moves
+        (dict(COLD_PULL, state="printing"), "a cold pull waits"),
+        (dict(COLD_PULL, state="paused", is_paused=True),
+         "a cold pull waits"),
+        # In its own filament change, until its last moves
         ({'state': "paused", 'is_paused': True,
           'gcode_macro M600': CHANGE}, "the filament change is not done"),
         ({'state': "paused", 'gcode_macro M600': CHANGE},

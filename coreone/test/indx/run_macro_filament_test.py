@@ -565,7 +565,7 @@ class Tests(run_print_test.Tests):
         self.check_clean()
         # Taken out by hand: no filament over the bed, no print that goes on
         # without its filament (#328), and M600 brings it back
-        self.gcode_error("G12 S91", "waits for an answer")
+        self.gcode_error("G12 S91", "filament change is not done")
         api.gcode_ok("BY_MACRO RUN='G12 S91'\nG1 X125 Y105 F6000\nM400", 60.)
         # (the head is off that place by the offsets of the tool)
         outside = self.settled(machine.position)

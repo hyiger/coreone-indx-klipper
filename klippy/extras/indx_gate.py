@@ -179,9 +179,6 @@ def build_rules(tool_count):
         rules["T%d" % (tool,)] = (HEAD, ())
     return rules
 
-# The steps of a filament change of a print (M600) that ask for a hand
-PRINT_CHANGE_ASKS = ("unloaded", "loaded")
-
 class IndxGate:
     def __init__(self, config):
         self.printer = config.get_printer()
@@ -208,6 +205,16 @@ class IndxGate:
         for command, (rule, may_wait) in self.rules.items():
             if rule != FREE and command in handlers:
                 handlers[command] = self._checked(command, handlers[command])
+        # A command that a macro has taken the name of is still there with
+        # another one (rename_existing), and does the same (#395)
+        for name, macro in self.printer.lookup_objects('gcode_macro'):
+            renamed = getattr(macro, 'rename_existing', None)
+            if (renamed in handlers and renamed not in self.rules
+                and self.rules.get(macro.alias, (FREE,))[0] != FREE):
+                self.rules[renamed] = self.rules[macro.alias]
+                handlers[renamed] = self._checked(renamed, handlers[renamed])
+                if macro.alias in self.exceptions:
+                    self.exceptions[renamed] = self.exceptions[macro.alias]
     def _checked(self, command, handler):
         def run(gcmd):
             if not self.gcode.script_depth:
@@ -248,21 +255,15 @@ class IndxGate:
             return "not while a print is paused: resume or cancel it first"
         return ("not while the printer is paused%s"
                 % (self.changer.pause_hint(False),))
-    # Not while a hand may be at a tool or at the head.  In a print
-    # nobody has one there, whatever question was left from before it,
-    # but for its own filament change.  And a file that prints moves the
-    # head itself: what comes from elsewhere in between is a mistake.
-    # (The print of a host is not told from what its user types there.
-    # A pause with no print is no job: a load that waits still does.)
+    # Not while a hand may be at a tool or at the head, whoever sends it.
+    # And a file that prints moves the head itself: what comes from
+    # elsewhere in between is a mistake.  (The print of a host is not told
+    # from what its user types there.)
     def _head(self, job):
-        if not job:
-            return self._waits(())
+        reason = self._waits(())
+        if reason is not None and not (job and self._late_host_line()):
+            return reason
         number, source, state = self.changer.current_job(False)
-        # (a host may have sent a line more before it knew of the pause:
-        # one that is lost would be missing in its print)
-        if self._print_change_asks() and not self._from_stream():
-            return ("the filament change of the print waits for an answer."
-                    " Answer its prompt first")
         if source == "file" and state == "printing" and not self._from_sd():
             return ("a file is printing, and only the print itself moves the"
                     " head. PAUSE it first")
@@ -293,6 +294,15 @@ class IndxGate:
     def _from_stream(self):
         gcode_io = self.printer.lookup_object('gcode_io', None)
         return getattr(gcode_io, 'is_dispatching', False)
+    # The one thing that is let in at a question: a host may have sent a
+    # line more of its print before it knew of the pause for its filament
+    # change, and one that is lost would be missing in the print.  (Not in
+    # the print of a file, which has no lines there, #401.)
+    def _late_host_line(self):
+        return (self.changer.current_job(False)[1:] == ("host", "paused")
+                and self._from_stream()
+                and self.changer.get_change_waits() is not None
+                and self._waits((PRINT_CHANGE,)) is None)
     def _waits(self, may_wait):
         for name, waits in self.changer.get_questions():
             if name == CALIBRATION and CAL_LOADS in may_wait:
@@ -306,13 +316,6 @@ class IndxGate:
         if macro is None:
             return {}
         return macro.get_status(self.printer.get_reactor().monotonic())
-    def _print_change_asks(self):
-        change = self._macro(PRINT_CHANGE)
-        pause_resume = self.printer.lookup_object('pause_resume', None)
-        return (change.get('step') in PRINT_CHANGE_ASKS
-                and pause_resume is not None and pause_resume.is_paused
-                and change.get('pause') == pause_resume.pause_count
-                and change.get('job') == self.changer.current_job(False)[0])
     # The tool that a command names, None for one that it does not.  (The
     # parameters are read once more by the command itself.)
     def _tool_param(self, gcmd):
@@ -347,7 +350,8 @@ class IndxGate:
     # (says how the vent stands, or is told: the lever is not moved)
     def _vent_stays(self, gcmd):
         params = gcmd.get_command_parameters()
-        if gcmd.get_command() == "M870":
+        if self.gcode.is_traditional_gcode(gcmd.get_command()):
+            # (M870)
             return 'O' not in params and 'C' not in params
         params = self.gcode._get_extended_params(gcmd)
         return (params.get('PRINT', None) is None

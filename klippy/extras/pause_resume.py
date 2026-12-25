@@ -147,23 +147,31 @@ class PauseResume:
             raise gcmd.error("The print of this pause is gone. CANCEL_PRINT"
                              " or CLEAR_PAUSE ends the pause.")
         return True
-    def cmd_RESUME_checked(self, gcmd):
-        if not self._check_resume(gcmd):
-            return
-        # The pause may be that of a filament change which still needs
-        # the operator (#328).  (Asked before the macro only: the macro
-        # itself may take the nozzle back into the waste bin.)
+    # The pause may be that of a filament change which still needs the
+    # operator (#328).  step: the client's macro has got to the RESUME
+    # here, whose way back is the same (#395); that the nozzle is out of
+    # the waste bin was asked before the macro, which may take it back
+    # there itself.
+    def _check_hands_off(self, gcmd, step=False):
         changer = self.printer.lookup_object('indx_toolchanger', None)
-        waits = None
-        if changer is not None:
+        if changer is None:
+            return
+        waits = changer.get_hands_on()
+        if waits is None and not step:
             waits = changer.get_pause_waits(self.pause_count)
         if waits is not None:
             raise gcmd.error("Cannot resume the print: %s." % (waits,))
+    def cmd_RESUME_checked(self, gcmd):
+        if not self._check_resume(gcmd):
+            return
+        self._check_hands_off(gcmd)
         self.prev_resume(gcmd)
     cmd_RESUME_help = ("Resumes the print from a pause")
     def cmd_RESUME(self, gcmd):
         if not self._check_resume(gcmd):
             return
+        # (sent by its other name, RESUME_BASE say, it is no step)
+        self._check_hands_off(gcmd, step=self.gcode.script_depth > 0)
         velocity = gcmd.get_float('VELOCITY', self.recover_velocity)
         self.gcode.run_script_from_command(
             "RESTORE_GCODE_STATE NAME=PAUSE_STATE MOVE=1 MOVE_SPEED=%.4f"

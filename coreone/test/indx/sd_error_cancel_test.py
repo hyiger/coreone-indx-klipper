@@ -55,6 +55,7 @@ class FakeGcode:
         self.ran = []
         self.responses = []
         self.on_line = None
+        self.script_depth = 0
         self.mutex = FakeMutex()
     def get_mutex(self):
         return self.mutex
@@ -1138,7 +1139,7 @@ def host_changer(m):
     objects['idle_timeout'] = FakeStatus(state="Ready")
     objects['toolhead'] = FakeStatus(homed_axes="xyz")
     tc = object.__new__(indx_toolchanger.IndxToolchanger)
-    tc.printer, tc.reactor = m.printer, m.reactor
+    tc.printer, tc.reactor, tc.gcode = m.printer, m.reactor, m.gcode
     tc.calibrating = None
     tc._init_stream()
     objects['indx_toolchanger'] = tc
@@ -1146,6 +1147,23 @@ def host_changer(m):
 
 def host_print(m, tc, state):
     tc.cmd_HOST_PRINT(m.gcmd(STATE=state))
+
+# A HOST_PRINT that is refused: the host is told to stop, and no print
+# has begun or gone on
+def host_refused(m, tc, state, told, what, *words):
+    before = tc.current_job(), tc.host_prints, sd_state(m)
+    del m.gcode.responses[:]
+    try:
+        host_print(m, tc, state)
+    except CommandError as e:
+        check(all(word in str(e) for word in words), "HOST_PRINT STATE=%s %s:"
+              " %s" % (state, what, e))
+    else:
+        check(False, "HOST_PRINT STATE=%s %s was taken" % (state, what))
+    check(m.gcode.responses == ["action:" + told]
+          and before == (tc.current_job(), tc.host_prints, sd_state(m)),
+          "HOST_PRINT STATE=%s %s: told %s, %s" % (
+              state, what, m.gcode.responses, tc.current_job()))
 
 # What a start that is refused leaves alone: the job, the file that is
 # selected, and the pause
@@ -1649,7 +1667,8 @@ def resume_machine(sd_dir):
     return m, tc, p, dispatch
 
 # RESUME does nothing: no line of the client's macro runs, and nothing
-# that it keeps changes.  Returns what it said.
+# that it keeps changes.  Nor does klippy's own, sent by the name that the
+# macro gave it (#395).  Returns what RESUME said.
 def resume_declined(m, p, dispatch, what, *words):
     def state():
         return (sd_state(m), {name: dict(status)
@@ -1658,18 +1677,20 @@ def resume_declined(m, p, dispatch, what, *words):
                 dict(p.status['extruder']),
                 dict(p.status['indx_nozzle_cleaner']))
     before = state()
-    del p.ran[:], m.gcode.ran[:], m.gcode.responses[:]
-    msg = None
-    try:
-        dispatch.run_script_from_command("RESUME")
-    except klippy_gcode.CommandError as e:
-        msg = str(e)
-    m.reactor.run()
-    said = " ".join([msg or ""] + m.gcode.responses)
-    check(not p.ran and not m.gcode.ran and state() == before
-          and all([w in said for w in words]),
-          "RESUME %s: '%s', ran %s, %s, target %s"
-          % (what, said, p.ran, m.gcode.ran, p.status['extruder'].target))
+    for name in ("RESUME_BASE", "RESUME"):
+        del p.ran[:], m.gcode.ran[:], m.gcode.responses[:]
+        msg = None
+        try:
+            dispatch._process_commands([name], need_ack=False)
+        except klippy_gcode.CommandError as e:
+            msg = str(e)
+        m.reactor.run()
+        said = " ".join([msg or ""] + m.gcode.responses)
+        check(not p.ran and not m.gcode.ran and state() == before
+              and all([w in said for w in words]),
+              "%s %s: '%s', ran %s, %s, target %s" % (
+                  name, what, said, p.ran, m.gcode.ran,
+                  p.status['extruder'].target))
     return msg
 
 # (#325) Without a pause there is nothing to resume, and klippy says so
@@ -1807,6 +1828,9 @@ def test_resume_in_a_filament_change(m):
                 change['step'] = step.replace("ed", "ing")
                 resume_declined(m, p, dispatch, what + ", halfway",
                                 *NOT_DONE)
+                # ... and its host does not go on either
+                if how == "a host's print":
+                    host_refused(m, tc, "resume", "paused", what, *NOT_DONE)
                 # M600 goes on with it, and the last button of the change
                 # with the print
                 p.run("M600")
@@ -1872,7 +1896,10 @@ def test_resume_after_the_print_of_a_change(m):
                                                        "a host's print")
             host_print(m, tc, "end")
             if again:
-                host_print(m, tc, "start")
+                # (nobody has answered it: there may be a hand there yet)
+                host_refused(m, tc, "start", "cancel", "after the end of a"
+                             " print in its change", "print that is over",
+                             "CLEAR_PAUSE")
             if out:
                 p.run("G12 S91")
             resume_declined(m, p, dispatch, "after the host's end, a new"
@@ -1881,8 +1908,7 @@ def test_resume_after_the_print_of_a_change(m):
             m.pr.cmd_CLEAR_PAUSE(m.gcmd())
             resume_declined(m, p, dispatch, "after that CLEAR_PAUSE",
                             "Print is not paused")
-            if not again:
-                host_print(m, tc, "start")
+            host_print(m, tc, "start")
             p.run("G12 S91")
             p.run("PAUSE")
             check(change.step == "unloaded", "the old change: %s" % (change,))
@@ -2191,10 +2217,12 @@ def test_hands_on_sd_start(m):
         sd_refused(m, m.sd.cmd_M24, "M24" + what, waits, end)
         sd_refused(m, m.sd.cmd_SDCARD_PRINT_FILE,
                    "SDCARD_PRINT_FILE" + what, waits, end)
-        # ... nor the print that a host hands to the SD card
-        host_print(m, tc, "start")
+        # ... nor a print of a host, which may hand it to the SD card
+        # (#396)
+        host_refused(m, tc, "start", "cancel", what, waits, end)
         m.printer.objects['gcode_io'].is_dispatching = True
         sd_refused(m, m.sd.cmd_M24, "the host's M24" + what, waits, end)
+        m.printer.objects['gcode_io'].is_dispatching = False
         host_print(m, tc, "end")
         check(kept == {name: dict(status) for name, status
                        in p.status.items() if name in kept},
