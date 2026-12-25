@@ -827,9 +827,9 @@ class Tests(run_filament_sensor_test.Tests):
                  "vendor": "Examplevendor", "name": "Examplevendor PLA Green",
                  "color": "#00a050", "left_g": 512}
         api.call("filament_stock/reader", {"ready": True})
-        api.gcode_ok("SET_FILAMENT TYPE=PLA TOOL=1")
-        api.gcode_ok("CLEAR_FILAMENT TOOL=4")
-        self.pull(4)
+        # (one of the tools whose docks are calibrated here)
+        api.gcode_ok("CLEAR_FILAMENT TOOL=2")
+        self.pull(2)
         # With no offer: nothing
         pos = scan(match="spool", spool=spool)
         time.sleep(4.)
@@ -837,8 +837,8 @@ class Tests(run_filament_sensor_test.Tests):
             'asking'] == -1, "a scan with no offer: %s"
               % (api.output_since(pos),))
         # With one: which spool it is, and nothing moves or heats
-        self.insert(4)
-        offer = self.prompt(pos, "action:prompt_begin Filament in tool 4")
+        self.insert(2)
+        offer = self.prompt(pos, "action:prompt_begin Filament in tool 2")
         check("Hold its spool to the reader" in api.output_since(pos)
               and "PLA" in offer, "the offer: %s" % (offer,))
         time.sleep(2.)
@@ -846,24 +846,24 @@ class Tests(run_filament_sensor_test.Tests):
               "the scan of before: %s" % (api.output_since(pos),))
         self.prompt(scan(problem="unreadable"), "could not be read")
         now = self.prompt(scan(match="spool", spool=spool),
-                          "action:prompt_begin PLA in tool 4")
+                          "action:prompt_begin PLA in tool 2")
         check(sorted(now) == ["Another", "Load", "Not now"], "%s" % (now,))
         time.sleep(3.)
-        check(self.changer()['tool'] == -1 and not self.loaded()[4]
-              and self.autoload()['asking'] == 4
+        check(self.changer()['tool'] == -1 and not self.loaded()[2]
+              and self.autoload()['asking'] == 2
               and api.query("extruder")['target'] == 0.,
               "a scan began a load: tool %s, %s"
               % (self.changer()['tool'], self.loaded()))
         # Load, as for a choice by hand; a scan while it waits is nothing
         pos = api.output_pos()
         api.gcode_ok(now["Load"], 400.)
-        load = self.prompt(pos, "action:prompt_begin Load PLA into tool 4")
+        load = self.prompt(pos, "action:prompt_begin Load PLA into tool 2")
         pos = scan(match="spool", spool=dict(spool, spool_id="s9"))
         time.sleep(3.)
         check(not self.prompts(pos, "action:"), "a scan in a load: %s"
               % (api.output_since(pos),))
         api.gcode_ok(load["Continue"], 500.)
-        slot = api.query("filaments")['slots'][4]
+        slot = api.query("filaments")['slots'][2]
         check([slot[k] for k in ("material", "vendor", "name", "color",
                                  "filament_id", "spool_id")]
               == ["PLA", "Examplevendor", "Examplevendor PLA Green",
