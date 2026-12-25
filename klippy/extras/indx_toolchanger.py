@@ -1909,6 +1909,14 @@ class IndxToolchanger:
             gcmd.respond_info("The head is not in a dock, as far as is known")
             return
         self._check_dock_param(gcmd, self.head_in_dock)
+        # (as for INDX_DOCK_ACCEPT)
+        if self._xy_motors_on():
+            self._set_xy_motors(False)
+            raise gcmd.error(
+                "The X and Y motors were on, and the head could not be"
+                " pushed out of dock %d. They are off now. Push it to the"
+                " middle of the bed, then INDX_DOCK_ASIDE"
+                % (self.head_in_dock,))
         self._note_in_dock(None)
         gcmd.respond_info("The head is out of the docks. X and Y have to be"
                           " homed again.")

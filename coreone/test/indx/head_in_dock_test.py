@@ -42,7 +42,9 @@ class Bench(homes.DirectHomes):
             self.did.append("retreat" if y is None or y > 0. else "push"))
         tc.reactor = homes.Reactor()
         self.motors = self.printer.objects['stepper_enable']
-        self.motors.set_motors_enable(["stepper_x", "stepper_y"], True)
+        # (homed, but not after a restart with a hand on the head)
+        self.motors.set_motors_enable(["stepper_x", "stepper_y"],
+                                      tc.head_in_dock is None)
         self.commands.update({
             name: getattr(tc, "cmd_" + name) for name in (
                 "INDX_DOCK_CALIBRATE", "INDX_DOCK_ACCEPT", "INDX_DOCK_ABORT",
@@ -111,6 +113,15 @@ def test_abort(state_file):
         bench.held(2, "after a restart")
     bench.refused("INDX_DOCK_ASIDE", "it is dock 2 that waits", DOCK="3")
     bench.held(2, "the answer about another dock")
+    # Nobody has moved a head that the motors hold
+    for motor in ("stepper_x", "stepper_y"):
+        bench.motors.set_motors_enable([motor], True)
+        del bench.did[:]
+        error = bench.home("INDX_DOCK_ASIDE", DOCK="2")
+        check("motors were on" in str(error) and bench.did == ["motors off"]
+              and not bench.motors_on(), "%s on: %s, %s"
+              % (motor, error, bench.did))
+        bench.held(2, "the motors were on")
     bench.ok("INDX_DOCK_ASIDE", DOCK="2")
     bench.free("out of the dock")
     bench.ok("INDX_DOCK_ASIDE")

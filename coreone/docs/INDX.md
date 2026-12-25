@@ -1196,7 +1196,9 @@ calibration asks by itself). A dock that was measured, or in which the head met 
 note: the motors have taken the head out.
 
 `INDX_DOCK_ACCEPT`, `INDX_DOCK_ABORT` and `INDX_DOCK_ASIDE` take `DOCK=<n>`, for the button of a
-screen: they are refused when it is another dock that waits.
+screen: they are refused when it is another dock that waits. `INDX_DOCK_ACCEPT` and
+`INDX_DOCK_ASIDE` are also refused when a motor of X or Y was on, as nobody can have pushed the head
+then: the motors go off, and the same question waits again.
 
 **The steps from the dock only say where it is if none are lost on the way**, and a home
 against the frame loses some: whole cycles of a motor that the other one pushes back while both
