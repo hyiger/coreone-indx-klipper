@@ -4393,7 +4393,8 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   command still ends (`is_line_stopped()`, `gcode.py`), apart from questions for the state and what
   ends something.
   (5) *A jog inside a canceled object* (#448) went to where the file had got to, across the bed and
-  down to the layer: with one axis asked for, all three moved. It starts from where the head is.
+  down to the layer: with one axis asked for, all three moved. It starts from where the head is. One
+  that is refused (a slip of the pen, or out of range) leaves the height of the file as it was.
   (6) *A jog from the terminal of a host in a pause* (#449) was taken for a line of the print and left
   out. `command_gate_test.py`, `exclude_object_test.py`, `sd_error_cancel_test.py`,
   `wait_end_test.py`, `run_macro_cancel_test.py`. — 2026-12-26

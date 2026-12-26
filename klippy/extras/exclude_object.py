@@ -92,6 +92,7 @@ class ExcludeObject:
         self.in_excluded_region = False
         # (another file was selected in the print of a host)
         self.reset_due = False
+        self.jog_places = []
 
     def _reset_file(self):
         self._reset_state()
@@ -223,25 +224,24 @@ class ExcludeObject:
 
     # What somebody moves in the middle of the print (#448): by as much as they
     # say from where the head is, whatever the file has left out.  The print
-    # goes on from there, with the file's places as they were
-    def _jog_move(self, newpos, speed):
+    # goes on from there, with the file's places as they were: also if the
+    # move is refused (out of range), then nothing has changed
+    def _jog_move(self, newpos, speed, places):
         offset = self._get_extrusion_offsets(len(newpos))
+        new_offset = [0. if i in places else o for i, o in enumerate(offset)]
+        tx_pos = [p - o for p, o in zip(newpos, new_offset)]
+        self.next_transform.move(tx_pos, speed)
+        offset[:] = new_offset
         delta_e = newpos[3] - self.last_position[3]
         self.retracted_gcode = max(0., self.retracted_gcode - delta_e)
         self.retracted = max(0., self.retracted - delta_e)
         self.last_position[:] = newpos
-        tx_pos = [p - o for p, o in zip(newpos, offset)]
-        self.next_transform.move(tx_pos, speed)
         self.last_position_extruded[:] = tx_pos
 
-    # ... or to the place that they say, on the axes that they name
+    # ... or to the place that they say, on the axes that they name.  (Of the
+    # move that comes next.)
     def _note_places(self, params):
-        if not self._is_jog():
-            return
-        offset = self._get_extrusion_offsets(4)
-        for i, axis in enumerate("XYZ"):
-            if axis in params:
-                offset[i] = 0.
+        self.jog_places = [i for i, axis in enumerate("XYZ") if axis in params]
 
     def _ignore_move(self, newpos, speed):
         offset = self._get_extrusion_offsets(len(newpos))
@@ -328,9 +328,10 @@ class ExcludeObject:
     def move(self, newpos, speed):
         move_in_excluded_region = self._test_in_excluded_region()
         self.last_speed = speed
+        places, self.jog_places = self.jog_places, []
 
         if self._is_jog():
-            self._jog_move(newpos, speed)
+            self._jog_move(newpos, speed, places)
         elif move_in_excluded_region:
             if self.in_excluded_region:
                 self._ignore_move(newpos, speed)

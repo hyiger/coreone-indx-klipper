@@ -678,6 +678,55 @@ def jog(how, by, move, here, want):
     check(same(printed(printer.moves(), what), sides(.6, "right")),
           "%s: the next object" % (what,))
 
+# A jog that is refused, for a slip of the pen or because it is out of range:
+# the head has not moved, and the file is as high as it was
+def test_refused_jog():
+    for by in ("the API", "the terminal"):
+        for line in ("G1 Z", "G1 X30 Y30 Z1..5 F600", "G1 Z5 F0",
+                     "G1 Z5 F-", "G1 Z999 F600", "G1 X999 Y30 Z5 F600",
+                     "G91\nG1 Z999 F600", "G91\nG1 X5 Z1..5"):
+            what = "%s in a canceled object (%s)" % (line, by)
+            printer = start("left", False)
+            lines = square("left", 40., 30., .6)
+            printer.file(lines)
+            printer.send("M25")
+            place = printer.toolhead.get_position()
+            ahead = list(printer.gm.last_position)
+            check(near(ahead[2:3], (.6,)) and near(place[2:3], (.4,)),
+                  "%s: the file is at %s, the head at %s"
+                  % (what, ahead, place))
+            move = printer.toolhead.move
+            def limited(newpos, speed):
+                if newpos[0] > 262. or newpos[2] > 270.:
+                    raise printer.command_error("Move out of range")
+                move(newpos, speed)
+            printer.toolhead.move = limited
+            try:
+                if by == "the terminal":
+                    printer.host.is_dispatching = True
+                    printer.file(line.split("\n"))
+                else:
+                    printer.send(line)
+            except printer.command_error:
+                pass
+            else:
+                check(False, "%s was taken" % (what,))
+            printer.host.is_dispatching = False
+            check(printer.toolhead.pos == place and not printer.moves(),
+                  "%s: the head is at %s" % (what, printer.toolhead.pos))
+            check(near(printer.gm.last_position, ahead[:3])
+                  and printer.gm.last_position[3] == ahead[3],
+                  "%s: the file is at %s, not at %s"
+                  % (what, printer.gm.last_position, ahead))
+            # The next object does not say again how high it is
+            printer.send("G90\nM24")
+            printer.file([l.replace(" Z1.2", "") for l
+                          in square("right", 170., 150., .6)
+                          if not l.startswith("G1 Z")])
+            check(same(printed(printer.moves(), what), sides(.6, "right")),
+                  "%s: the next object" % (what,))
+    print("ok   a jog that is refused")
+
 # An object that is canceled in a pause: before it, with the filament pulled
 # back for the way to it, and inside of it.  (The first extrusions of the
 # file, not those of somebody in the pause, tell where the filament is.)
@@ -911,7 +960,7 @@ TESTS = [test_tool_change, test_tool_change_inside, test_height, test_home,
          test_pause, test_canceled_in_a_pause, test_two_canceled,
          test_firmware_retraction, test_all_canceled, test_reset,
          test_cancel, test_host_print_over, test_on_error, test_handed_over,
-         test_jog, test_selected_file]
+         test_jog, test_refused_jog, test_selected_file]
 
 if __name__ == "__main__":
     # (one by its name: test_pause)

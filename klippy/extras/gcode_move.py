@@ -157,8 +157,6 @@ class GCodeMove:
     def cmd_G1(self, gcmd):
         # Move
         params = gcmd.get_command_parameters()
-        if self.absolute_move_callback is not None and self.absolute_coord:
-            self.absolute_move_callback(params)
         try:
             for axis, pos in self.axis_map.items():
                 if axis in params:
@@ -183,6 +181,8 @@ class GCodeMove:
         except ValueError as e:
             raise gcmd.error("Unable to parse move '%s'"
                              % (gcmd.get_commandline(),))
+        if self.absolute_move_callback is not None and self.absolute_coord:
+            self.absolute_move_callback(params)
         self.move_with_transform(self.last_position, self.speed)
     # G-Code coordinate manipulation
     def cmd_G20(self, gcmd):
