@@ -485,9 +485,15 @@ def test_own_parameters(varfile):
           and f.params("PLA")['nozzle'] == 215,
           "what an older version saved: %s, %s" % (nozzles(f), f.overrides))
     # A change is saved under the name itself, with what was saved before
+    # - at once as after the next start, where MY-PLA is no name any more
     gcode.run('M865 S"MY_PLA" B66')
+    gcode.run('M865 S"PETG_CF" R')
     gcode.run('M865 S"PLA+" R')
+    now = f.overrides, nozzles(f), f.known("MY-PLA"), f.known("PETG_CF")
     f, gcode = start(varfile_old)
+    check(now == (f.overrides, nozzles(f), f.known("MY-PLA"),
+                  f.known("PETG_CF")) and not now[2],
+          "before and after a restart: %s, %s" % (now, f.overrides))
     check(f.overrides['MY_PLA'] == {'nozzle': 222, 'bed': 66}
           and 'MY-PLA' not in f.overrides and 'PLA+' not in f.overrides
           and nozzles(f)[3:5] == [231, 231],

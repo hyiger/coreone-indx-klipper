@@ -1259,13 +1259,18 @@ class Filaments:
             # override. And what an older version saved is all replaced.)
             sv = self.printer.lookup_object('save_variables', None)
             saved = {} if sv is None else sv.allVariables
+            # (the name that those of an older version were restored under)
+            old = self.old_names.pop(re.sub(r'[^A-Z0-9]', '-', name), None)
+            restored = self.overrides.get(old, {}) if old != name else {}
             for field in FIELDS:
                 if (field not in ovr
                         and saved.get(self._var_ovr(name, field)) is not None):
                     self._persist(self._var_ovr(name, field), 'None')
                 if saved.get(self._old_var_ovr(name, field)) is not None:
                     self._persist(self._old_var_ovr(name, field), 'None')
-            self.old_names.pop(re.sub(r'[^A-Z0-9]', '-', name), None)
+                    restored.pop(field, None)
+            if old != name and old in self.overrides and not restored:
+                del self.overrides[old]
 
         if lslot is not None:
             self._set(tool, name)
