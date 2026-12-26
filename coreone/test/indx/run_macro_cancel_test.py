@@ -493,6 +493,8 @@ class Tests(filament.Tests):
     # and a cancel.  The nozzle comes out of the waste bin by the way of the
     # cleaner (it went through the wall of it, for the way to the canceled
     # object), the pause parks it and the bed goes down after the cancel.
+    # (The first layer is at 0.4 mm: Z is homed in the corner, the bed is not
+    # measured, and it is up to 0.2 mm higher at the objects.)
     def test_canceled_object(self):
         api, machine = self.session.api, self.machine
         with open(os.path.join(filament.TEST_DIR, filament.PRINT_FILE)) as f:
@@ -528,14 +530,14 @@ class Tests(filament.Tests):
         self.start("canceled_object.gcode", START % ("PLA",)
                    + "M109 S215\nM83\nG12 S90\nG12 S30\nG1 E15 F180\nM400\n"
                    "G12 S91\nEXCLUDE_OBJECT NAME=corner\n"
-                   + square("kept", 105., 95., .2)
-                   + square("corner", 50., 30., .2) + "G1 E-.8 F2400\n"
-                   + changes[0] + square("other", 130., 95., .2, back=False)
-                   + square("corner", 50., 30., .2) + "G1 E-.8 F2400\n"
-                   + changes[1] + square("kept", 105., 95., .4, back=False)
-                   + square("corner", 50., 30., .4, wait=wait)
-                   + square("kept", 105., 95., .6)
-                   + square("corner", 50., 30., .6, wait=wait))
+                   + square("kept", 105., 95., .4)
+                   + square("corner", 50., 30., .4) + "G1 E-.8 F2400\n"
+                   + changes[0] + square("other", 130., 95., .4, back=False)
+                   + square("corner", 50., 30., .4) + "G1 E-.8 F2400\n"
+                   + changes[1] + square("kept", 105., 95., .6, back=False)
+                   + square("corner", 50., 30., .6, wait=wait)
+                   + square("kept", 105., 95., .8)
+                   + square("corner", 50., 30., .8, wait=wait))
         def in_corner(z):
             check(self.print_state() == "printing", "the print is '%s': %s"
                   % (self.print_state(), self.output()[-1500:]))
@@ -555,7 +557,7 @@ class Tests(filament.Tests):
                           box, (x, 95., x + 20., 115.), 1.),
                       "%s: tool %d printed %.2fmm at %s, and not %.2fmm at"
                       " %.0f, 95" % (what, tool, printed, box, want, x))
-        wait_for(lambda: in_corner(.4), 400., "the canceled object of the"
+        wait_for(lambda: in_corner(.6), 400., "the canceled object of the"
                  " second layer", api)
         events = self.seen()
         check([e for e in events if e[:6] in ("parked", "picked")][-4:]
@@ -571,7 +573,7 @@ class Tests(filament.Tests):
               " the nozzle by %.2fmm" % (lifted,))
         api.gcode_ok("RESUME", 120.)
         self.check_head_at((70., 50.), "the print after the pause", 1.)
-        wait_for(lambda: in_corner(.6), 120., "the canceled object of the"
+        wait_for(lambda: in_corner(.8), 120., "the canceled object of the"
                  " third layer", api)
         check_printed("a pause in a canceled object", 8.4)
         self.feel_filament(False)
