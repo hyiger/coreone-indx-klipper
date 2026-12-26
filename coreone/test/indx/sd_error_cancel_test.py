@@ -432,7 +432,7 @@ def test_cut_short(m):
               and m.gcode.ran == list(ran) + ["ON_ERROR"]
               and errors == ["!! " + m.stats.error_message]
               and "Unable to read the print file after byte %d:" % (after,)
-              in errors[0] and "at byte %d of the %d " % (end, size)
+              in errors[0] and "at byte %d, but it had %d " % (end, size)
               in errors[0] and "Done printing file" not in m.gcode.responses,
               "%s: %s '%s', ran %s, said %s"
               % (what, m.stats.state, m.stats.error_message, m.gcode.ran,
@@ -1475,7 +1475,7 @@ def test_pause_sd_start(m):
 # once that one was unloaded, the file that is selected now does not start,
 # also not if it is the same one, and the head stays where it is (the place
 # to go back to is of a print that is gone).
-GONE = ("The print of this pause is gone", "CANCEL_PRINT", "CLEAR_PAUSE")
+GONE = ("The print that was paused is gone", "CANCEL_PRINT", "CLEAR_PAUSE")
 
 # A print of a file that PAUSE has paused, also after M25
 def paused_print(m, how):

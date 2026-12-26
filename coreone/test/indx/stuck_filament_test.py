@@ -334,7 +334,8 @@ def test_record():
           "a filament that was held stopped the print after %s s, it was"
           " tight after %.1f s" % (when, tight))
     check(p.ran == ["(pause)", "PAUSE\nM400"] and p.beeps == 1
-          and "Tool 0's filament is stuck" in p.said[0],
+          and "Tool 0's filament is stuck" in p.said[0]
+          and "partly clogged" in p.said[0],
           "a filament that was held: %s, %s" % (p.ran, p.said))
     status = p.module.get_status(0.)
     check(status['stuck_tool'] == 0 and status['stuck_job'] == 1,

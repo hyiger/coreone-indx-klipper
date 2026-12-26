@@ -381,8 +381,10 @@ class IndxStuckFilament:
                      " and %.0f g)", self.name, tool, cause, pull,
                      self.min_pull, self.limit)
         if cause == "stuck":
-            msg = ("Tool %d's filament is stuck. The extruder is pulling on it"
-                   " with %.1f kg" % (tool, pull / 1000.))
+            msg = ("Tool %d's filament is stuck. The extruder is pulling with"
+                   " %.1f kg. Check that the spool turns freely. If it does,"
+                   " the nozzle may be partly clogged"
+                   % (tool, pull / 1000.))
         else:
             msg = ("Tool %d isn't feeding. Its extruder turned during the"
                    " purge, but pulled with only %.1f kg more than at rest"

@@ -186,7 +186,7 @@ def test_invalid():
                        ("\u00b0 ".encode() + b"\xc2\r", "\u00b0 \\xc2")):
         text = (b"G1 X1 ;" + DEGREE + b"\n" + bad + b"\nG1 X2\nM105\n")
         want = (["G1 X1 ;\u00b0", "G1 X2"],
-                ["ok", "!! The line '%s' is not UTF-8, and was not run"
+                ["ok", "!! The line '%s' is not UTF-8, so it was not run"
                  % (shown,), "ok", "ok", "ok T:0"])
         for i in range(len(text)):
             host = Host()

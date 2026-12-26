@@ -310,18 +310,18 @@ class ChamberFiltration:
         if state not in ("due", "due soon"):
             return
         self.gcode.respond_info(
-            "The filter of the chamber has run for %.0f of %.0f hours: %s."
-            " CHAMBER_FILTER_CHANGED after it was changed."
+            "The chamber filter has run for %.0f of its %.0f hours. %s Run"
+            " CHAMBER_FILTER_CHANGED after you change it."
             % (self.used / 3600., self.filter_life,
-               "it is to be changed" if state == "due"
-               else "it is to be changed soon"))
-    cmd_M147_help = "Filter the chamber for the rest of this print"
+               "It's time to change it." if state == "due"
+               else "It will need changing soon."))
+    cmd_M147_help = "Filter the chamber air for the rest of this print"
     def cmd_M147(self, gcmd):
         self._set_override(True)
-    cmd_M148_help = "Do not filter the chamber for the rest of this print"
+    cmd_M148_help = "Don't filter the chamber air for the rest of this print"
     def cmd_M148(self, gcmd):
         self._set_override(False)
-    cmd_CHAMBER_FILTRATION_help = "Report the filtration of the chamber"
+    cmd_CHAMBER_FILTRATION_help = "Report the state of the chamber filtration"
     def cmd_CHAMBER_FILTRATION(self, gcmd):
         always = gcmd.get_int('ALWAYS', None, minval=0, maxval=1)
         if always is not None:
@@ -337,19 +337,21 @@ class ChamberFiltration:
             "every filament" if self.always else "filaments that need it")
         if self.override is not None:
             msg += ", %s for this print" % (
-                "asked for" if self.override else "switched off")
+                "requested" if self.override else "switched off")
         if self.filter_life:
             msg += "; the filter has run for %.1f of %.0f hours" % (
                 self.used / 3600., self.filter_life)
         gcmd.respond_info(msg)
-    cmd_CHAMBER_FILTER_CHANGED_help = "Count the hours of a new filter"
+    cmd_CHAMBER_FILTER_CHANGED_help = (
+        "Reset the filter hours after a filter change")
     def cmd_CHAMBER_FILTER_CHANGED(self, gcmd):
         hours = self.used / 3600.
         self.used = self.unsaved = 0.
         if self.save_variables is not None:
             self.gcode.run_script_from_command(
                 "SAVE_VARIABLE VARIABLE=%s VALUE=0" % (VARIABLE,))
-        gcmd.respond_info("A new filter (the old one had run for %.1f hours)"
+        gcmd.respond_info("The filter hours start at zero again (the old"
+                          " filter ran for %.1f hours)"
                           % (hours,))
     def get_status(self, eventtime):
         return {'state': self.rule.state, 'speed': self.speed,

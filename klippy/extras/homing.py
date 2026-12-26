@@ -291,7 +291,7 @@ class Homing:
         pos = self.toolhead.get_position()
         pos[2] += homing_info.retract_dist
         self.toolhead.move(pos, homing_info.retract_speed)
-        return ("The two passes of the home met something %.3fmm apart"
+        return ("The two homing passes triggered %.3fmm apart"
                 % (abs(diff),))
     def _do_home_z_via_probe(self, rails, forcepos, movepos):
         if movepos[0] is not None or movepos[1] is not None:
@@ -325,8 +325,8 @@ class Homing:
             if attempt > retries:
                 raise self.printer.command_error(error)
             self.printer.lookup_object('gcode').respond_info(
-                "%s. One of the two passes may have triggered in the air:"
-                " homing Z once more (%d of %d)" % (error, attempt, retries))
+                "%s. One of them may have triggered in the air. Homing Z again"
+                " (%d of %d)" % (error, attempt, retries))
         probe_session.end_probe_session()
         # (no "home_rails_end": there is no trigger position of a stepper
         # for those who look at that)

@@ -517,8 +517,8 @@ class GCodeIO:
                     for line in pending_commands:
                         if isinstance(line, InvalidLine):
                             self.gcode.refuse_line(
-                                line, "The line '%s' is not UTF-8, and was"
-                                " not run" % (line.strip(),))
+                                line, "The line '%s' is not UTF-8, so it"
+                                " was not run" % (line.strip(),))
                             continue
                         if self.move_r.match(line):
                             self.moves_run += 1

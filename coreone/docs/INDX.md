@@ -797,7 +797,7 @@ and the procedure that waits stay as they were:
 
 - **Klipper holds a pause**, of a print of a host that is over, of an SD print that a macro unloaded
   (`SDCARD_RESET_FILE`), or of a `PAUSE` typed at idle: "Cannot start an SD print while Klipper
-  is paused. CANCEL_PRINT or CLEAR_PAUSE ends the pause." This needs no INDX.
+  is paused. Run CANCEL_PRINT or CLEAR_PAUSE to end the pause." This needs no INDX.
 - **Somebody may have a hand at the tools**: a filament load or change, the load of several tools,
   a cold pull or the guided calibration waits for an answer, or a dock is being calibrated by hand.
   The message says which one and how to end it, as in "Cannot start an SD print: a cold pull is
@@ -807,7 +807,7 @@ and the procedure that waits stay as they were:
 A paused SD print goes on as before: with `RESUME` after `PAUSE`, with `M24` after `M25`. `RESUME`
 goes on with the print that was paused and with no other. If a macro unloaded that print since
 (`SDCARD_RESET_FILE`; typed, that is refused in a pause), `RESUME` is refused, also when another file, or the same one again, is
-selected: "The print of this pause is gone. CANCEL_PRINT or CLEAR_PAUSE ends the pause." The head
+selected: "The print that was paused is gone. Run CANCEL_PRINT or CLEAR_PAUSE to end the pause." The head
 stays where it is, the selected file does not start, and Mainsail's `RESUME` does not heat the nozzle
 or feed filament first. The same goes for the print of a host that Klipper paused: once the host has
 said that it is over (`HOST_PRINT STATE=end`), or that the next one begins (`STATE=start`), `RESUME`
@@ -1394,7 +1394,7 @@ place a stop is still taken for one.
 (On the first printer a calibration of one home took a home that had landed 1.2 mm from the
 others at the left stop. The homes after it were at the edge of `max_error`, and one in three
 failed with "a stop is further than expected" - or, before the input shaper was switched off
-for the measurements, with "stepper_y moved with a measurement", which is the same stop
+for the measurements, with "stepper_y moved during a measurement", which is the same stop
 found while the measuring move slows down. A home that fails that way now names the
 calibration, and the log has what each of its measuring moves read.)
 
@@ -1784,7 +1784,7 @@ above.
 
 Such a trigger is no contact, so the probe is made again: after a rest of 4 seconds, with a new
 tare, from the same place, up to three times. The console says so each time ("The probe triggered
-before anything moved: the load cell is not at rest. Once more after 4.0s (1 of 3)"). After that
+before anything moved, because the load cell is not at rest. Trying again after 4.0s (1 of 3)"). After that
 it is the error that it was. This is in the probing move itself, so it holds for both passes of a
 home of Z, for `PROBE`, for each point of a mesh, and for the probes of the tool offset
 calibration. **Host-side, no reflash. Unit tests only so far.**
@@ -2268,7 +2268,8 @@ acted on last in the print that runs or is paused, and the number of that print
 A tangled spool, or one that does not turn, holds the filament while the extruder goes on. The
 nozzle runs empty, the filament sensor still sees filament, and the print goes on in the air.
 `[indx_stuck_filament]` sees it by the load cell of the head, which feels how hard the extruder
-pulls.
+pulls. A nozzle that is partly clogged can look the same: the extruder pulls, and the filament
+hardly moves.
 
 On the first printer the filament of a print was held by hand three times, twice for 15 seconds
 and once for 30:
@@ -2287,8 +2288,18 @@ the three holds, 0.2 to 0.4 s later than 10 kg, and never without one.
 **What happens then.** The `stuck_gcode` runs, between two commands of the print. In the stock
 configuration that is `_FILAMENT_STUCK` of [coreone/macros](../macros/README.md): the print is
 paused as with `PAUSE`, and a message names the tool. Without a `stuck_gcode`, or when it fails,
-the print is paused (`PAUSE`). Free the filament, close the message, and resume the print. A
-filament that is still held stops it again.
+the print is paused (`PAUSE`).
+
+**What to look for.** The pull alone does not tell a held filament from a clogged nozzle. Turn the
+spool by hand first:
+
+- **It does not turn freely**, or the filament is caught on it or in the tube: free the filament,
+  close the message, and resume the print.
+- **It turns freely**: suspect the nozzle. The same tool is then likely to stop the print again
+  soon after each resume. Do a cold pull (`COLD_PULL`) once the print is over or canceled: it
+  does not run while a print is paused.
+
+A filament that is still held stops the print again.
 
 What Klipper had already sent to the motors when the filament went tight is still carried out,
 about a second of the print. The extruder slips meanwhile, so that piece gets too little
@@ -2374,7 +2385,9 @@ lowest pull in a purge, which should stay well above 1 kg.
 
 - A soft filament (TPU), and one that the gears grip badly, may slip before the pull reaches the
   limit. It is not noticed then.
-- A clogged nozzle has not been tried.
+- A clogged nozzle has not been tried on purpose. On the first printer one tool stopped a print
+  three times at the limit while its spool turned freely (2026-12-25): a partial clog is the
+  likely cause, and has not been confirmed.
 - A roll that turns hard, or a tight bend of the tube, adds to the pull. If the highest pull of a
   tool comes near the limit, look at the way of its filament first.
 

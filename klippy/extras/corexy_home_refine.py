@@ -225,7 +225,7 @@ class CoreXYHomeRefine:
         problem = self._check_safe_start(self.safe_start_feel)
         if self.safe_start and problem is not None:
             raise self.printer.config_error(
-                "%s: safe_start is on, and %s" % (self.name, problem))
+                "%s: safe_start is on, but %s" % (self.name, problem))
         self.toolhead = self.printer.lookup_object('toolhead')
         kin = self.toolhead.get_kinematics()
         self.rails = kin.rails[:2]
@@ -351,8 +351,8 @@ class CoreXYHomeRefine:
         other = self.steppers[self.o].get_name()
         if steps.get(other) != (0, 0):
             raise self.printer.command_error(
-                "%s: %s moved with a measurement (by %s steps where the"
-                " stall was noted and %s where it came to rest)"
+                "%s: %s moved during a measurement (%s steps when the stall"
+                " was detected, %s when it came to rest)"
                 % ((self.name, other) + tuple(steps.get(other, ('?', '?')))))
         self._move_to_steps(start)
         if not hit:
@@ -393,8 +393,8 @@ class CoreXYHomeRefine:
         # the motor needs to get there
         if min(expected) - .5 * self.cycle <= accel_steps:
             raise self.printer.command_error(
-                "%s: a stop is too near for measure_speed and the"
-                " acceleration (origin_offset)" % (self.name,))
+                "%s: a stop is too close for measure_speed and the"
+                " acceleration (see origin_offset)" % (self.name,))
         lowest = [max(e - eps, accel_steps) for e in expected]
         return expected, lowest, accel_steps
     # Measure the place of the head, which is at a grid point: in cycles
@@ -414,7 +414,7 @@ class CoreXYHomeRefine:
                 while 1:
                     steps = self._measure_axis_distance(start, travel)
                     if steps is None:
-                        raise RefineError("a stop was not reached")
+                        raise RefineError("the head didn't reach a stop")
                     steps *= sign
                     if steps > exp_steps + eps:
                         raise RefineError("a stop is further than expected")
@@ -422,7 +422,8 @@ class CoreXYHomeRefine:
                         break
                     retries += 1
                     if retries > self.measure_retries:
-                        raise RefineError("the motor stalled before a stop")
+                        raise RefineError("the motor stalled before it reached"
+                                          " a stop")
                 probe.append(steps)
             probes.append(probe)
             # (the first one at a point is not used)
@@ -606,12 +607,12 @@ class CoreXYHomeRefine:
             for mcu_endstop, name in rail.get_endstops():
                 if mcu_endstop.query_endstop(print_time):
                     raise self.printer.command_error(
-                        "%s: the stop of %s reads as met while the head"
-                        " stands still, so a home would end where it"
-                        " starts. Nothing was moved. (A stall output of a"
-                        " driver that is not set up yet, or not connected:"
-                        " see QUERY_ENDSTOPS. Right after a start of"
-                        " Klipper it may be a matter of a moment.)"
+                        "%s: the %s stop reads as triggered although the head"
+                        " isn't moving, so homing would end where it starts."
+                        " Nothing was moved. If Klipper has just started, wait"
+                        " a moment and try again. Otherwise the stall output"
+                        " of a driver may not be set up or connected: check it"
+                        " with QUERY_ENDSTOPS."
                         % (self.name, name))
     # What a home that was asked to start safely lacks for that, or None.
     # (With "feel" the motors feel the way, which takes nothing else.)
@@ -619,12 +620,12 @@ class CoreXYHomeRefine:
         if feel:
             return None
         if self.printer.lookup_object('load_cell_touch', None) is None:
-            return ("there is no [load_cell_touch], which the step to the"
-                    " side that it starts with needs (safe_start_feel: True"
-                    " or FEEL=1 has the motors feel the way instead)")
+            return ("there's no [load_cell_touch], which homing needs for its"
+                    " first step to the side (with safe_start_feel: True or"
+                    " FEEL=1, the motors feel the way instead)")
         if not self.safe_start_touch:
-            return ("safe_start_touch is 0, which leaves out the step to the"
-                    " side that it starts with")
+            return ("safe_start_touch is 0, which leaves out the first step to"
+                    " the side")
         return None
     def _home_coarse(self, safe_start=False, feel=False):
         toolhead = self.toolhead
@@ -635,9 +636,9 @@ class CoreXYHomeRefine:
             problem = self._check_safe_start(feel)
             if problem is not None:
                 raise self.printer.command_error(
-                    "%s: a home with a safe start was asked for, and %s."
-                    " Nothing was moved. (COREXY_HOME SAFE_START=0 homes"
-                    " without it.)" % (self.name, problem))
+                    "%s: can't home with a safe start: %s. Nothing was moved."
+                    " To home without it, run COREXY_HOME SAFE_START=0."
+                    % (self.name, problem))
         self._check_stops()
         self.refined = self.unstable = False
         self.grid = None
@@ -741,10 +742,10 @@ class CoreXYHomeRefine:
             if self.printer.is_shutdown():
                 raise
             raise self.printer.command_error(
-                "%s: the step that a home starts with could not be made, and"
-                " X and Y are not homed: %s (COREXY_HOME SAFE_START=0 homes"
-                " without it - from in front of the waste bin that is into"
-                " its wall.)" % (self.name, str(e)))
+                "%s: the first step of homing failed, so X and Y aren't homed:"
+                " %s (COREXY_HOME SAFE_START=0 homes without that step, but"
+                " not from in front of the waste bin: the head would run into"
+                " the bin's wall.)" % (self.name, str(e)))
         pos = toolhead.get_position()
         moved = abs(pos[axis] - start[axis])
         if contact is not None:
@@ -905,7 +906,7 @@ class CoreXYHomeRefine:
         hint = ""
         if "than expected" in error and self.origin is not None:
             # (the stops are not where the calibration had them)
-            hint = (" If this goes on, calibrate again"
+            hint = (" If this keeps happening, calibrate again"
                     " (COREXY_HOME_CALIBRATE).")
         raise gcmd.error("Precise homing failed: %s. X and Y are %s.%s"
                          % (error, "homed coarsely" if rehome
@@ -920,8 +921,8 @@ class CoreXYHomeRefine:
             if not self.unstable:
                 return
             gcmd.respond_info(
-                "The home is close to the middle between two grid points:"
-                " homing again (%d of %d)" % (i + 1, self.unstable_retries))
+                "The head landed almost halfway between two grid points."
+                " Homing again (%d of %d)" % (i + 1, self.unstable_retries))
             self._home_coarse()
             self._with_retries(gcmd, self._measure_home)
 
@@ -940,10 +941,10 @@ class CoreXYHomeRefine:
         coarse = gcmd.get_int('COARSE', 1, minval=0, maxval=1)
         if gcmd.get_int('SEARCH', 0, minval=0, maxval=1):
             if coarse or not refine:
-                raise gcmd.error("SEARCH=1 is for COARSE=0")
+                raise gcmd.error("SEARCH=1 works only with COARSE=0")
             if not self._locate(gcmd):
-                raise gcmd.error("Precise homing is not calibrated"
-                                 " (COREXY_HOME_CALIBRATE)")
+                raise gcmd.error("Precise homing isn't calibrated. Run"
+                                 " COREXY_HOME_CALIBRATE first")
             return
         if coarse:
             safe_start = gcmd.get_int('SAFE_START', self.safe_start,
@@ -956,10 +957,10 @@ class CoreXYHomeRefine:
             return
         if self.origin is None:
             if not coarse:
-                raise gcmd.error("Precise homing is not calibrated"
-                                 " (COREXY_HOME_CALIBRATE)")
+                raise gcmd.error("Precise homing isn't calibrated. Run"
+                                 " COREXY_HOME_CALIBRATE first")
             gcmd.respond_info(
-                "X and Y are homed coarsely: precise homing is not"
+                "X and Y are homed coarsely, because precise homing isn't"
                 " calibrated (COREXY_HOME_CALIBRATE)")
             return
         if not coarse:
@@ -972,8 +973,9 @@ class CoreXYHomeRefine:
         self.refined = True
         if self.unstable:
             gcmd.respond_info(
-                "The home is close to the middle between two grid points."
-                " If this goes on, calibrate again (COREXY_HOME_CALIBRATE).")
+                "The head landed almost halfway between two grid points. If"
+                " this keeps happening, calibrate again"
+                " (COREXY_HOME_CALIBRATE).")
     cmd_COREXY_HOME_CALIBRATE_help = "Calibrate precise homing"
     def cmd_COREXY_HOME_CALIBRATE(self, gcmd):
         self._check_not_by_hand()
@@ -1021,10 +1023,10 @@ class CoreXYHomeRefine:
         dists = [.5 * steps * self.step_dist
                  for steps in self._calibrated_stops()]
         gcmd.respond_info(
-            "Precise homing is calibrated (%d passes): the origin point is"
-            " at %.3f, %.3f cycles. One motor finds the %s stop %.2fmm and"
-            " the %s stop %.2fmm from it (two motors: %.2fmm)."
-            " SAVE_CONFIG keeps that."
+            "Precise homing is calibrated (%d passes): the origin point is at"
+            " %.3f, %.3f cycles. One motor finds the %s stop %.2fmm and the %s"
+            " stop %.2fmm from it (two motors: %.2fmm). Run SAVE_CONFIG to"
+            " keep this."
             % (result['passes'], self.origin[0], self.origin[1],
                names[0], dists[0], names[1], dists[1], self.origin_offset))
         if homes < 2:
@@ -1033,14 +1035,14 @@ class CoreXYHomeRefine:
         spread = [.5 * cycles * self.cycle * self.step_dist
                   for cycles in spread]
         msg = ("The %d homes of the calibration landed within %.2fmm of the"
-               " origin point at the %s stop and within %.2fmm at the %s"
-               " stop; a home may land %.2fmm from it (max_error)."
+               " origin point at the %s stop and within %.2fmm at the %s stop."
+               " A home may land up to %.2fmm from it (max_error)."
                % (homes, spread[0], names[0], spread[1], names[1],
                   self.max_error))
         if max(spread) > CALIBRATION_MAX_SPREAD * self.max_error:
-            msg += (" That is close: homes will fail now and then with 'a"
-                    " stop is further than expected'. Set max_error to"
-                    " %.1f or more."
+            msg += (" That's close to the limit, so homing will fail now and"
+                    " then with 'a stop is further than expected'. Set"
+                    " max_error to %.1f or more."
                     % (math.ceil(3. * max(spread)) / 2.,))
         gcmd.respond_info(msg)
     cmd_COREXY_HOME_MEASURE_help = "Measure the distances to the stops"
@@ -1080,8 +1082,8 @@ class CoreXYHomeRefine:
                    " is %d steps)." % (names[0], expected[0], names[1],
                                        expected[1], self.cycle)]
             if self.origin is None:
-                msg.append("Without a calibration that is where two motors"
-                           " find the stops.")
+                msg.append("There's no calibration yet, so these are the"
+                           " distances at which two motors find the stops.")
             mean = [sum(values) / float(len(good)) for values in zip(*good)]
             for name, values, avg in zip(names, zip(*good), mean):
                 msg.append("%s: %d to %d steps (%.2f cycles apart), %.2fmm"

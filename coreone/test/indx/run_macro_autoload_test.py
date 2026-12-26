@@ -671,7 +671,7 @@ class Tests(run_filament_sensor_test.Tests):
         api.gcode_ok("M400", 30.)
         place = self.settled(machine.position)
         api.gcode_ok("M23 %s" % (PRINT_FILE,))
-        self.gcode_error("RESUME", "The print of this pause is gone")
+        self.gcode_error("RESUME", "The print that was paused is gone")
         self.check_head_at(place, "RESUME without its print", 0.05)
         check(self.print_state() == "standby", "RESUME without its print"
               " started the file that is selected: '%s'"
