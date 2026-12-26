@@ -3828,9 +3828,10 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `RESUME` now goes on at the temperature that the print had. After a change the nozzle is made
   ready for probing again as in the start of the print (`INDX_CLEAN_NOZZLE FOR_PROBING=1`), and cold
   before the print goes on. A nozzle that is off, or that was set too cold after the first layer
-  has begun, is refused as before. New: `probing_temp` of `printer.indx_nozzle_cleaner`, `low` of
-  `_PAUSE_AT_BIN`. Tests: `sd_error_cancel_test.py` `test_pause_before_first_layer`,
-  `test_pause_too_cold`; `run_macro_filament_test.py` `test_m600_before_mesh`. ⚠ SIMULATED ONLY.
+  has begun, is refused as before. A `RESUME` that Mainsail's `runout_sensor` refused (none is set
+  here) leaves the next one as it was. New: `probing_temp` of `printer.indx_nozzle_cleaner`, `low` of
+  `_PAUSE_AT_BIN`, `_PAUSE_LOW_WATCH`. Tests: `sd_error_cancel_test.py`
+  `test_pause_before_first_layer`, `test_pause_before_first_layer_runout`, `test_pause_too_cold`; `run_macro_filament_test.py` `test_m600_before_mesh`. ⚠ SIMULATED ONLY.
   — 2026-12-25
 
 - **A tool that feeds nothing pauses the print before it prints, where that is switched on

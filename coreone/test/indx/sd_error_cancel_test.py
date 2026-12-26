@@ -1212,6 +1212,60 @@ def test_pause_before_first_layer(m):
     m.reactor.run()
     check(m.stats.state == 'complete', "the end: %s" % (m.stats.state,))
 
+# Mainsail's RESUME refuses while the runout_sensor of _CLIENT_VARIABLE sees
+# no filament, and has then used up what lets it go on with a cold nozzle.
+# With filament in the sensor the next one goes on (pull request 429)
+def test_pause_before_first_layer_runout(m):
+    p = Macros(m)
+    watch = "UPDATE_DELAYED_GCODE ID=_PAUSE_LOW_WATCH DURATION=1"
+    # (the delayed g-code, whether it has set the time of its next run)
+    def watched():
+        del p.ran[:]
+        p.run("DELAYED__PAUSE_LOW_WATCH")
+        return watch in p.ran
+    p.macros["DELAYED__PAUSE_LOW_WATCH"] = p.macros["DELAYED _PAUSE_LOW_WATCH"]
+    client = p.status["gcode_macro _CLIENT_VARIABLE"]
+    clean = "INDX_CLEAN_NOZZLE FOR_PROBING=1"
+    # Without such a sensor nothing is looked at
+    run_start(m, p, clean, lambda: p.run("PAUSE"))
+    check(watch not in p.ran, "no runout_sensor: %s" % (p.ran,))
+    p.run("RESUME")
+    m.reactor.run()
+    client['runout_sensor'] = "filament_switch_sensor extra"
+    sensor = harness.Status(enabled=True, filament_detected=False)
+    p.status[client.runout_sensor] = sensor
+    for at, temp in (("M190 S60", 100.), (clean, 150.)):
+        for refused_first in (0, 1, 3):
+            what = "%s, %d refused" % (at, refused_first)
+            del p.ran[:]
+            run_start(m, p, at, lambda: p.run("PAUSE"))
+            check(watch in p.ran, "%s: %s" % (what, p.ran))
+            sensor['filament_detected'] = False
+            for i in range(refused_first):
+                del p.ran[:]
+                p.run("RESUME")
+                check(m.pr.is_paused and "no filament" in str(p.ran)
+                      and "not hot enough" not in str(p.ran),
+                      "%s, RESUME %d: %s" % (what, i, p.ran))
+                check(watched(), "%s: %s" % (what, p.ran))
+            sensor['filament_detected'] = True
+            del p.ran[:]
+            p.run("RESUME")
+            check(not m.pr.is_paused and p.status['extruder'].target == temp,
+                  "%s: %s" % (what, p.ran))
+            # (and the print that goes on is not looked at any more)
+            check(not watched() and not p.ran, "%s: %s" % (what, p.ran))
+            m.reactor.run()
+            check(m.stats.state == 'complete', "%s: %s"
+                  % (what, m.stats.state))
+    # A pause after the first layer has begun is none of these
+    run_start(m, p, "G1 X7", lambda: p.run("PAUSE"))
+    check(not watched() and not p.ran
+          and not p.status["gcode_macro RESUME"].idle_state,
+          "a pause later in the print: %s" % (p.ran,))
+    p.run("RESUME")
+    m.reactor.run()
+
 # ... but a nozzle that is off is refused before the first layer as well,
 # and one that somebody has set too cold is refused after it (#258)
 def test_pause_too_cold(m):
