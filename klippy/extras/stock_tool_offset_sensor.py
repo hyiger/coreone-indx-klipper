@@ -75,15 +75,14 @@ STATUS_SETTLE_TIME = 1.
 MAX_READS = 20000
 
 NODE_ERRORS = {
-    "verify": ("The extension board has not taken the tool offset sensor"
-               " into use: it waits for the digest of the sensor's"
-               " firmware (see 'tool_offset_sensor_firmware' in"
-               " [stock_extension])"),
-    "flash": ("The extension board wants to flash the tool offset sensor:"
-              " the file of 'tool_offset_sensor_firmware' in"
-              " [stock_extension] is not the firmware that the sensor has"),
-    "absent": ("The extension board finds no tool offset sensor. Check"
-               " that it is connected."),
+    "verify": ("The extension board isn't using the tool offset sensor yet."
+               " It's waiting for the digest of the sensor's firmware (see"
+               " 'tool_offset_sensor_firmware' in [stock_extension])"),
+    "flash": ("The extension board wants to flash the tool offset sensor,"
+              " because the file in 'tool_offset_sensor_firmware' of"
+              " [stock_extension] isn't the firmware that the sensor has"),
+    "absent": ("The extension board can't find the tool offset sensor. Check"
+               " that it's connected."),
 }
 
 # The time between two samples by the clock of the reads: reads is
@@ -180,7 +179,7 @@ class StockToolOffsetSensor:
     # have prepared for it by the time this is asked.
     def _handle_homing_move_begin(self, hmove):
         if self.started:
-            self._abort("a probing move began while it streamed")
+            self._abort("a probing move began while it was streaming")
         if self.stopping:
             # (nor does the micro-controller ask the sensor meanwhile:
             # the next read of the queue leaves it the request again)
@@ -243,9 +242,9 @@ class StockToolOffsetSensor:
         if state in NODE_ERRORS:
             return NODE_ERRORS[state]
         if state == "no_board":
-            return ("The extension board does not tell of the tool offset"
-                    " sensor (%s)" % (self.extension.status_error,))
-        return "The tool offset sensor is not ready (%s)" % (state,)
+            return ("The extension board doesn't report the tool offset sensor"
+                    " (%s)" % (self.extension.status_error,))
+        return "The tool offset sensor isn't ready (%s)" % (state,)
     def wait_ready(self, timeout=5.):
         end = self.reactor.monotonic() + timeout
         while 1:
@@ -263,7 +262,7 @@ class StockToolOffsetSensor:
                 return False
             if not res[1]:
                 return True
-        self.extension.status_error = "the queue of the board does not empty"
+        self.extension.status_error = "the board's queue isn't emptying"
         return False
     def _next_read(self, eventtime):
         # (a small pseudo-random step)
@@ -304,7 +303,7 @@ class StockToolOffsetSensor:
                          self.read_count + self.failed_reads,
                          self.extension.status_error)
             if self.read_failures >= MAX_READ_FAILURES:
-                self._abort("the extension board does not hand out its"
+                self._abort("the extension board isn't handing over its"
                             " samples (%s)" % (self.extension.status_error,))
                 return self._idle_read(eventtime)
         else:
@@ -432,17 +431,17 @@ class StockToolOffsetSensor:
         head = extension.get_head()
         if head is None or not head.has_aux_final():
             raise self._error(
-                "The tool offset sensor can not be read: the firmware of"
-                " the micro-controller is too old to fetch its samples"
-                " from the extension board")
+                "The tool offset sensor can't be read: the microcontroller's"
+                " firmware is too old to fetch its samples from the extension"
+                " board")
         if (self.started or self.stopping) and not self._stop_stream():
             raise self._error(
-                "The tool offset sensor does not confirm that it stopped"
-                " (%s)" % (extension.status_error,))
+                "The tool offset sensor doesn't confirm that it stopped (%s)"
+                % (extension.status_error,))
         self.trouble = None
         if not self._drain():
             raise self._error(
-                "The samples of the tool offset sensor can not be read (%s)"
+                "The samples of the tool offset sensor can't be read (%s)"
                 % (extension.status_error,))
         self._reset_stream()
         self._arm_final()
@@ -452,7 +451,7 @@ class StockToolOffsetSensor:
             # was lost): it is stopped as a stream is
             error = extension.status_error
             self._stop_stream()
-            raise self._error("The tool offset sensor does not start (%s)"
+            raise self._error("The tool offset sensor doesn't start (%s)"
                               % (error,))
         self.started = True
         reactor = self.reactor
@@ -462,12 +461,12 @@ class StockToolOffsetSensor:
             if reactor.monotonic() > end:
                 self._stop_stream()
                 raise self._error(
-                    "The tool offset sensor does not send any samples%s"
+                    "The tool offset sensor isn't sending any samples%s"
                     % (self._describe_trouble(),))
             reactor.pause(reactor.monotonic() + 0.02)
         if not self.started:
             raise self._error(
-                "The tool offset sensor does not send any samples%s"
+                "The tool offset sensor isn't sending any samples%s"
                 % (self._describe_trouble(),))
     def stop(self, timeout=1.):
         self.capture = None
@@ -499,7 +498,7 @@ class StockToolOffsetSensor:
             raise self._error("The tool offset sensor was stopped%s"
                               % (self._describe_trouble(),))
         if capture.lost or not self.started:
-            raise self._error("Samples of the tool offset sensor were lost%s"
+            raise self._error("Samples from the tool offset sensor were lost%s"
                               % (self._describe_trouble(),))
         period, fit = fit_period(self.stream_reads, self.last_period)
         reads = [(t, n) for t, n in capture.reads if n]
@@ -521,7 +520,7 @@ class StockToolOffsetSensor:
         if self.trouble is not None:
             parts.append(self.trouble)
         if self.stream_gaps:
-            parts.append("%d frames out of turn" % (self.stream_gaps,))
+            parts.append("%d frames out of order" % (self.stream_gaps,))
         if not self.is_shutdown:
             sensor = self.extension.read_tool_offset_sensor()
             if sensor is not None and (sensor['fault'] or sensor['errors']):
@@ -556,9 +555,9 @@ class StockToolOffsetSensor:
                     ("coil " + ", ".join(channels)) if channels else "no",
                     ", fault" if sensor['fault'] else "", sensor['errors']))
         if self.stopping:
-            lines.append("The sensor was told to stop and has not confirmed"
-                         " it: its samples are taken from the board until"
-                         " it does")
+            lines.append("The sensor was told to stop but hasn't confirmed it."
+                         " Until it does, its samples are still read from the"
+                         " board")
         lines.append(
             "last stream: %d frames in %d reads (%d more failed), %d gaps,"
             " sample period %dus%s" % (
@@ -569,7 +568,7 @@ class StockToolOffsetSensor:
                          else "; stopped: %s" % (self.trouble,)))
         gcmd.respond_info("\n".join(lines))
     cmd_STOCK_TOOL_OFFSET_SENSOR_TEST_help = (
-        "Have the tool offset sensor measure for a moment (nothing moves)")
+        "Let the tool offset sensor measure for a moment (nothing moves)")
     def cmd_STOCK_TOOL_OFFSET_SENSOR_TEST(self, gcmd):
         duration = gcmd.get_float('DURATION', 3., above=0., maxval=30.)
         reactor = self.reactor
@@ -586,8 +585,8 @@ class StockToolOffsetSensor:
         finally:
             self.stop()
         if not samples or period <= 0.:
-            raise gcmd.error("The tool offset sensor sent %d samples and no"
-                             " pace" % (len(samples),))
+            raise gcmd.error("The tool offset sensor sent %d samples, and"
+                             " their rate is unknown" % (len(samples),))
         mean = sum(samples) / float(len(samples))
         gcmd.respond_info(
             "Tool offset sensor, coil %d: %d samples in %d reads, one every"

@@ -153,21 +153,22 @@ def main():
           and abs(mm[1] - want[1]) < .006,
           "it said %s for %s" % (mm, want))
     # (the first home was 0.94mm from where most landed: it says so)
-    check("That is close" in gcmd.said[1] and "max_error to 1.5" in
+    check("That's close to the limit" in gcmd.said[1] and "max_error to 1.5" in
           gcmd.said[1], "it said %s" % (gcmd.said[1],))
 
     # Homes that land close together: nothing more to say
     refine, state = make([(0, 0), (1, 0), (0, 0), (0, -1), (1, -1)])
     gcmd = FakeGcmd()
     refine._calibrate(gcmd)
-    check("That is close" not in gcmd.said[1], "it said %s" % (gcmd.said,))
+    check("That's close to the limit" not in gcmd.said[1],
+          "it said %s" % (gcmd.said,))
 
     # Homes that land far apart: it says so, and what to set
     landings = [(0, 0), (5, -5), (-1, 1), (5, -4), (0, 0)]
     refine, state = make(landings)
     gcmd = FakeGcmd()
     refine._calibrate(gcmd)
-    check("That is close" in gcmd.said[1] and "max_error to 2.5" in
+    check("That's close to the limit" in gcmd.said[1] and "max_error to 2.5" in
           gcmd.said[1], "it said %s" % (gcmd.said[1],))
     # What a first printer's calibration found (2026-12-19): close with
     # the 1mm that was the default then, not with the default
@@ -175,20 +176,21 @@ def main():
     refine, state = make(printer, max_error=1.)
     gcmd = FakeGcmd()
     refine._calibrate(gcmd)
-    check("That is close" in gcmd.said[1] and "max_error to 1.5" in
+    check("That's close to the limit" in gcmd.said[1] and "max_error to 1.5" in
           gcmd.said[1], "it said %s" % (gcmd.said[1],))
     refine, state = make(
         printer, max_error=corexy_home_refine.DEFAULT_MAX_ERROR)
     gcmd = FakeGcmd()
     refine._calibrate(gcmd)
     check("within 0.95mm" in gcmd.said[1]
-          and "That is close" not in gcmd.said[1],
+          and "That's close to the limit" not in gcmd.said[1],
           "with the default it said %s" % (gcmd.said[1],))
     # ... not with a max_error that has room for them
     refine, state = make(landings, max_error=3.)
     gcmd = FakeGcmd()
     refine._calibrate(gcmd)
-    check("That is close" not in gcmd.said[1], "it said %s" % (gcmd.said,))
+    check("That's close to the limit" not in gcmd.said[1],
+          "it said %s" % (gcmd.said,))
 
     # One home, as before this: nothing more is homed or said
     refine, state = make([(0, 0)])

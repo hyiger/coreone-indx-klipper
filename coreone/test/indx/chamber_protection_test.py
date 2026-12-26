@@ -267,7 +267,7 @@ def main():
     step(62.)
     said = printer.objects['gcode'].said
     check(guard.state == "critical" and heaters['extruder'].target == 0.
-          and "is turned off again" in said[-1],
+          and "that was turned on is off again" in said[-1],
           "a heater that was set in a critical chamber: target %s, %s"
           % (heaters['extruder'].target, said[-1:]))
     step(50.)
@@ -314,14 +314,14 @@ def main():
     check(at(1001.) == ("ok", 0.25, 100.) and at(1059.) == ("ok", 0.25, 100.)
           and guard.temperature == 50., "a reading that is a minute old")
     check(at(1061.) == ("overheating", 1., 100.) and guard.temperature is None
-          and "was not read for 61 seconds" in said[-1]
+          and "hasn't been read for 61 seconds" in said[-1]
           and stats.state == "printing",
           "no reading for more than a minute: %s, %s" % (at(1061.), said))
     count = len(said)
     check(at(1200.) == ("overheating", 1., 100.) and len(said) == count,
           "still no reading: %s" % (said,))
     check(at(1301.) == ("critical", 1., 0.) and stats.state == "cancelled"
-          and "was not read for 301 seconds, which is critical" in said[-1],
+          and "hasn't been read for 301 seconds. That's critical" in said[-1],
           "no reading for five minutes: %s, print '%s', %s"
           % (at(1301.), stats.state, said))
     heaters['extruder'].set_temp(215.)
@@ -492,7 +492,7 @@ def test_host_print():
         nozzle.set_temp(220.)
         step(67.)
     check(cancels() == (1, 1) and nozzle.target == 0.
-          and "is turned off again" in gcode.said[-1],
+          and "that was turned on is off again" in gcode.said[-1],
           "a host that goes on: %s, target %s" % (cancels(), nozzle.target))
     # A print that it starts after that one is told as well
     stream(False)
