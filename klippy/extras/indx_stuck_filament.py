@@ -23,6 +23,19 @@
 # held by hand its filter came to 345000 counts at most, and it reports
 # from 700000 on.  (It is off for an INDX there, too.)
 #
+# The other way round, a tool that feeds nothing: its filament broke, was
+# ground down, or was never pushed in as far as the gears.  The sensor at
+# the inlet sees filament then, too, and the extruder turns without any
+# pull.  That is looked for when a tool purges into the waste bin, before
+# it prints: the pull has to be higher than it was with the extruder at
+# rest.  Only filament that leaves the nozzle counts.  What was pulled
+# back before the purge - by the printer (indx_auto_retract.py), by the
+# file, or by both - comes forth to the tip again first, and may do so
+# without a pull.  Where the filament is not known the purge says nothing.
+# In 92 purges of three tools with PLA the pull went up by 2.1 to 6.7 kg,
+# in 8 of a tool that fed nothing by 0.5 kg at most (0.4 mm nozzles, 4 to
+# 20 mm/s).
+#
 # M591 is that of Prusa's firmware: S1 and S0 switch the detection on and
 # off for the moves that follow, R goes back to what the configuration
 # has, and without a parameter it reports.  The end of a print is an R.
@@ -40,6 +53,71 @@ MIN_PUSH = .02
 # One sample counts for so many times the limit at most: a few that are
 # wrong do not make a pull
 MAX_SAMPLE = 2.
+
+# A purge: the pull at rest is that of the last REST_TIME before the
+# extruder begins to push, and at least of MIN_REST (s).  What brings the
+# filament back to the tip of the nozzle does not count, nor SKIP_LENGTH
+# after that, and what counts then is CHECK_LENGTH of filament (mm) that
+# went in at MIN_SPEED (mm/s) or more.  (The purge of a tool change in a
+# print is 13 mm, and 9 of them were pulled back before.)
+REST_TIME = .5
+MIN_REST = .2
+SKIP_LENGTH = 1.
+CHECK_LENGTH = 2.
+MIN_SPEED = 2.5
+# The extruder stands still when it moves less than this between two
+# batches of samples (mm)
+STANDS_STILL = .001
+# The widest nozzle that this was measured with (mm): a wider one takes
+# less pressure
+MAX_NOZZLE = .4
+
+# The purge of a tool whose filament is pulled back by so much (mm).
+# feed() takes the samples batch by batch, as the mean pull and the time
+# and the place of the extruder at both ends.  It returns by how much the
+# pull went up from rest when enough filament has gone in, else None.
+# (done: there is nothing more to come; end: when the nozzle leaves the
+# waste bin, once that is known.  What it extrudes after that is no purge,
+# also when the purge was too short.)
+class PurgeCheck:
+    def __init__(self, tool, begin, back):
+        self.tool, self.begin, self.end = tool, begin, None
+        self.back = back
+        self.rest = collections.deque()
+        self.rest_pull = self.first = self.top = None
+        self.pull_time = self.time = self.length = 0.
+        self.done = False
+    def feed(self, start, end, pull, e_start, e_end):
+        pushed = e_end - e_start
+        if self.top is None:
+            if abs(pushed) < STANDS_STILL:
+                self.rest.append((start, end, pull))
+                while end - self.rest[0][0] > REST_TIME:
+                    self.rest.popleft()
+                return None
+            if pushed < 0.:
+                self.back -= pushed
+                self.rest.clear()
+                return None
+            rest = sum([r[1] - r[0] for r in self.rest])
+            if rest < MIN_REST:
+                self.done = True
+                return None
+            self.rest_pull = sum([r[2] * (r[1] - r[0])
+                                  for r in self.rest]) / rest
+            self.first = self.top = e_start
+        # (what was pulled back in between has to come forth again first)
+        if (e_start >= self.top - STANDS_STILL
+            and e_start - self.first >= self.back + SKIP_LENGTH
+            and pushed >= MIN_SPEED * (end - start)):
+            self.pull_time += pull * (end - start)
+            self.time += end - start
+            self.length += pushed
+        self.top = max(self.top, e_end)
+        if self.length < CHECK_LENGTH:
+            return None
+        self.done = True
+        return self.pull_time / self.time - self.rest_pull
 
 # The mean pull over a window of time.  feed() takes the samples as they
 # come, (time, pull in g), and returns the highest mean among them with
@@ -85,11 +163,14 @@ class IndxStuckFilament:
         self.limit = config.getfloat('limit', 12000., above=0.)
         window = config.getfloat('window', .25, minval=.05, maxval=5.)
         self.window = PullWindow(window, MAX_SAMPLE * self.limit)
-        self.stuck_gcode = None
-        if config.get('stuck_gcode', '').strip():
-            gcode_macro = printer.load_object(config, 'gcode_macro')
-            self.stuck_gcode = gcode_macro.load_template(config,
-                                                         'stuck_gcode')
+        self.min_pull = config.getfloat('min_pull', 1000., minval=0.)
+        self.scripts = {}
+        for cause in ("stuck", "empty"):
+            option = cause + '_gcode'
+            if config.get(option, '').strip():
+                gcode_macro = printer.load_object(config, 'gcode_macro')
+                self.scripts[cause] = gcode_macro.load_template(config,
+                                                                option)
         # What M591 said last, and what the samples of now are looked at
         # with: it takes effect with the moves that come after it
         self.enabled = self.watching = self.default
@@ -99,16 +180,24 @@ class IndxStuckFilament:
         self.acting = False
         # The one of the pause that there is, or None, with the number of
         # its print (PrintJob of the tool changer)
-        self.stuck_tool = self.stuck_job = None
+        self.stuck_tool = self.stuck_job = self.cause = None
         # The highest pull of each tool in the print that runs, or that ran
-        # last (g), and the number of that print
+        # last (g), and the number of that print.  And by how much its pull
+        # went up in a purge, at the least.
         self.peaks = [0.] * self.changer.tool_count
+        self.purge_pulls = [None] * self.changer.tool_count
         self.peak_job = None
+        # The purge that is looked at
+        self.purge = None
         printer.register_event_handler("klippy:connect",
                                        self._handle_connect)
         printer.register_event_handler("klippy:ready", self._handle_ready)
         printer.register_event_handler("indx_toolchanger:job",
                                        self._handle_job)
+        printer.register_event_handler("indx_nozzle_cleaner:purge_position",
+                                       self._handle_purge_position)
+        printer.register_event_handler("indx_nozzle_cleaner:leaves_bin",
+                                       self._handle_leaves_bin)
         self.gcode.register_command("M591", self.cmd_M591,
                                     desc=self.cmd_M591_help)
     def _handle_connect(self):
@@ -131,19 +220,53 @@ class IndxStuckFilament:
         if number != self.peak_job:
             self.peak_job = number
             self.peaks = [0.] * len(self.peaks)
+            self.purge_pulls = [None] * len(self.peaks)
         if state == "none":
             if any(self.peaks):
                 logging.info("%s: highest pull in the print: %s (limit %.1f"
                              " kg)", self.name, self._describe_peaks(),
                              self.limit / 1000.)
+            if self._describe_purges():
+                logging.info("%s: lowest pull in a purge: %s (at least %.1f"
+                             " kg)", self.name, self._describe_purges(),
+                             self.min_pull / 1000.)
+            self.purge = None
             # (what is still on its way of it does not matter)
             self.prints_over += 1
             self.switches.clear()
             self.enabled = self.watching = self.default
         if self.stuck_tool is not None and (state != "paused"
                                             or number != self.stuck_job):
-            self.stuck_tool = self.stuck_job = None
+            self.stuck_tool = self.stuck_job = self.cause = None
             self.gcode.respond_raw("// action:prompt_end")
+    # A tool is about to purge into the waste bin (indx_nozzle_cleaner.py),
+    # with nothing moving
+    def _handle_purge_position(self):
+        self.purge = None
+        tool = self.changer.tool
+        if tool is None or not self.min_pull or not self._is_printing():
+            return
+        nozzles = self.printer.lookup_object('indx_nozzles', None)
+        if (nozzles is not None
+            and nozzles.get_nozzle(tool).diameter > MAX_NOZZLE + .001):
+            return
+        auto_retract = self.changer.auto_retract
+        if auto_retract is None or auto_retract.retracted[tool] is None:
+            # (nobody knows how far the filament is from the tip)
+            return
+        mcu = self.printer.lookup_object('mcu')
+        self.purge = PurgeCheck(
+            tool, mcu.estimated_print_time(self.reactor.monotonic()),
+            auto_retract.retracted[tool])
+    # ... and it leaves the bin, after the moves that are queued now
+    def _handle_leaves_bin(self):
+        purge = self.purge
+        if purge is None:
+            return
+        def note_end(print_time):
+            purge.end = print_time
+        self.printer.lookup_object('toolhead').register_lookahead_callback(
+            note_end)
 
     # The samples of the load cell, some 40 at a time.  (The load cell
     # drops a client that answers False, and a client that fails would
@@ -154,6 +277,7 @@ class IndxStuckFilament:
         except Exception:
             logging.exception("%s: samples of the load cell", self.name)
             self.window.clear()
+            self.purge = None
         return True
     def _look(self, data):
         if not data or data[0][1] is None or data[0][1] != data[0][1]:
@@ -162,6 +286,8 @@ class IndxStuckFilament:
         while self.switches and self.switches[0][0] <= data[-1][0]:
             self.watching = self.switches.popleft()[1]
             self.window.clear()
+        if self.purge is not None:
+            self._look_at_purge(data)
         # A pull at the filament makes the force smaller, a nozzle that
         # presses on the bed makes it larger
         best = self.window.feed([(row[0], -row[1]) for row in data])
@@ -179,8 +305,43 @@ class IndxStuckFilament:
             return
         self.peaks[tool] = max(pull, self.peaks[tool])
         if stuck:
-            self.acting = True
-            self.reactor.register_callback(lambda e: self._stuck(tool, pull))
+            self._act(tool, "stuck", pull)
+    # Where the motor of the extruder was (mm).  find_past_position() can
+    # not be followed from one batch to the next: when the printer pushes
+    # filament forth by itself (force_move) it counts from 0 for as long as
+    # that is being planned, and from somewhere else before and after it.
+    def _motor_place(self, print_time):
+        stepper = self.changer.e_stepper
+        return (stepper.get_past_mcu_position(print_time)
+                * stepper.get_step_dist())
+    def _look_at_purge(self, data):
+        purge, start, end = self.purge, data[0][0], data[-1][0]
+        if start < purge.begin or end <= start:
+            return
+        if (self.changer.tool != purge.tool or not self._is_printing()
+            or (purge.end is not None and end > purge.end)):
+            self.purge = None
+            return
+        pull = purge.feed(start, end,
+                          -sum([row[1] for row in data]) / len(data),
+                          self._motor_place(start), self._motor_place(end))
+        if purge.done:
+            self.purge = None
+        if pull is None:
+            return
+        lowest = self.purge_pulls[purge.tool]
+        if lowest is None or pull < lowest:
+            self.purge_pulls[purge.tool] = pull
+        if pull < self.min_pull:
+            logging.info("%s: tool %d purges with a pull of %.0f g (at least"
+                         " %.0f g)", self.name, purge.tool, pull,
+                         self.min_pull)
+            if self.watching and not self.acting:
+                self._act(purge.tool, "empty", pull)
+    def _act(self, tool, cause, pull):
+        self.acting = True
+        self.reactor.register_callback(
+            lambda e: self._found(tool, cause, pull))
     # A print is a file that the printer prints, or one that a host prints
     # by sending its g-code
     def _is_printing(self):
@@ -189,42 +350,53 @@ class IndxStuckFilament:
     def _describe_peaks(self):
         return ", ".join(["T%d %.1f kg" % (tool, pull / 1000.)
                           for tool, pull in enumerate(self.peaks) if pull])
+    def _describe_purges(self):
+        return ", ".join(["T%d %.1f kg" % (tool, pull / 1000.)
+                          for tool, pull in enumerate(self.purge_pulls)
+                          if pull is not None])
 
-    def _stuck(self, tool, pull):
+    def _found(self, tool, cause, pull):
         # (an error in a callback of the reactor would stop klippy)
         try:
             # Between two commands of the print
             with self.gcode.get_mutex():
-                self._handle_stuck(tool, pull)
+                self._handle_found(tool, cause, pull)
         except Exception:
-            logging.exception("%s: stuck filament of tool %d", self.name,
-                              tool)
+            logging.exception("%s: filament of tool %d (%s)", self.name,
+                              tool, cause)
         self.window.clear()
         self.acting = False
-    def _handle_stuck(self, tool, pull):
+    def _handle_found(self, tool, cause, pull):
         # This had to wait for the command that was running, which may
         # have been a tool change, a pause, or the end of the print
         if (self.changer.tool != tool or not self.enabled
             or not self._is_printing()):
-            logging.info("%s: tool %d pulled with %.0f g, but does not print"
-                         " any more", self.name, tool, pull)
+            logging.info("%s: tool %d pulled with %.0f g (%s), but does not"
+                         " print any more", self.name, tool, pull, cause)
             return
-        logging.info("%s: the filament of tool %d is stuck (%.0f g, limit"
-                     " %.0f g)", self.name, tool, pull, self.limit)
-        self.gcode.respond_info(
-            "The filament of tool %d is stuck: the extruder pulls at it with"
-            " %.1f kg" % (tool, pull / 1000.))
+        logging.info("%s: the filament of tool %d: %s (%.0f g, limits %.0f"
+                     " and %.0f g)", self.name, tool, cause, pull,
+                     self.min_pull, self.limit)
+        if cause == "stuck":
+            msg = ("The filament of tool %d is stuck: the extruder pulls at"
+                   " it with %.1f kg" % (tool, pull / 1000.))
+        else:
+            msg = ("Tool %d feeds no filament: its extruder turned in the"
+                   " purge, and pulled with %.1f kg more than at rest"
+                   % (tool, max(0., pull) / 1000.))
+        self.gcode.respond_info(msg)
         self.stuck_job = self.changer.current_job(False)[0]
-        self.stuck_tool = tool
-        if self.stuck_gcode is not None:
+        self.stuck_tool, self.cause = tool, cause
+        script = self.scripts.get(cause)
+        if script is not None:
             try:
-                context = self.stuck_gcode.create_template_context()
+                context = script.create_template_context()
                 context['tool'] = tool
                 self.gcode.run_script_from_command(
-                    self.stuck_gcode.render(context) + "\nM400")
+                    script.render(context) + "\nM400")
                 return
             except Exception:
-                logging.exception("%s: stuck_gcode", self.name)
+                logging.exception("%s: %s_gcode", self.name, cause)
             # A script that failed must not leave the print going on
             if self.printer.is_shutdown() or not self._is_printing():
                 return
@@ -263,11 +435,18 @@ class IndxStuckFilament:
             if any(self.peaks):
                 msg += ("\nHighest pull in the last print: %s"
                         % (self._describe_peaks(),))
+            if self._describe_purges():
+                msg += ("\nLowest pull in a purge: %s (at least %.1f kg)"
+                        % (self._describe_purges(), self.min_pull / 1000.))
             gcmd.respond_info(msg)
     def get_status(self, eventtime):
         return {'enabled': self.enabled, 'limit': self.limit,
+                'min_pull': self.min_pull,
                 'stuck_tool': self.stuck_tool, 'stuck_job': self.stuck_job,
-                'highest_pull': [round(pull) for pull in self.peaks]}
+                'cause': self.cause,
+                'highest_pull': [round(pull) for pull in self.peaks],
+                'purge_pull': [None if pull is None else round(pull)
+                               for pull in self.purge_pulls]}
 
 def load_config(config):
     return IndxStuckFilament(config)

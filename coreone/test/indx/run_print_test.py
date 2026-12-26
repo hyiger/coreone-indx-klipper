@@ -23,6 +23,8 @@ from run_tool_offset_test import PROBE_DEPTH
 # of the bed (see its first lines), the first tool has the left one
 PRINT_FILE = "print_two_tools.gcode"
 PRINT_TOOLS = (0, 1)
+# How each tool begins its first purge in it
+FIRST_PURGE = "G1 E1.6 F1200\n"
 BOX_SIZE = (20., 20., 0.6)
 PRINT_CENTER = (125., 102.)
 LAYER_HEIGHT = 0.2
@@ -36,6 +38,10 @@ END_BED_DOWN = 50.
 END_BED_LOW = 100.
 # What the first tool prints around the boxes before it starts on them
 SKIRT_MARGIN = 8.
+# How the load cell sees the extruder pull at the filament (counts for
+# each mm/s, 100 of them are 1 g; the pull is negative), and how late (s)
+PULL_COUNTS = -50000.
+PRESSURE_TAU = 0.05
 # How far the bed of the test heats per second at full power
 BED_RATE = 12.
 # The lock of a nozzle that was picked is made tight by this much of
@@ -69,7 +75,9 @@ def build_config(cfg):
     check(cfg.count(old) == 1, "the config of run_filament_test.py changed")
     cfg = cfg.replace(old, old + "calibrate_in_print: False\n")
     # (the profile empties a nozzle before the mesh and after the print)
-    return cfg + "\n[indx_auto_retract]\n"
+    # (and a tool that feeds nothing in its purge pauses the print)
+    return (cfg + "\n[indx_auto_retract]\n"
+            "\n[indx_stuck_filament]\nenable: True\n")
 
 class PrintSession(Session):
     def read_config(self):
@@ -196,6 +204,13 @@ class Tests(run_filament_test.Tests):
         stats = self.changer()['stats']
         start = time.monotonic()
         pos = api.output_pos()
+        # (the load cell sees the filament being pushed, as it is on the
+        # printer: some 0.5 kg for each mm/s)
+        machine.set_nozzle_pressure(PRESSURE_TAU, PULL_COUNTS)
+        # (the filament of the first tool is known to be at the tip of its
+        # nozzle, as after a load; of the other one nothing is known)
+        api.gcode_ok("SET_INDX_RETRACTED TOOL=%d DISTANCE=0"
+                     % (PRINT_TOOLS[0],))
         api.gcode_ok("SDCARD_PRINT_FILE FILENAME=%s" % (PRINT_FILE,), 30.)
         dock_fan = []
         def ended():
@@ -213,6 +228,17 @@ class Tests(run_filament_test.Tests):
                             if "Unknown command" in l][:10]),))
         api.gcode_ok("M400")
         self.check_clean()
+        machine.set_nozzle_pressure(None)
+        # The first tool was seen to feed, when it was cleaned for the
+        # mesh and in the purges of the file.  (Those of the second one
+        # say nothing until its filament is known: 25 mm of it.)
+        feed = api.query("indx_stuck_filament")
+        pulls = [feed['purge_pull'][tool] for tool in PRINT_TOOLS]
+        check(feed['enabled'] and feed['cause'] is None
+              and pulls[0] is not None
+              and all([pull > 1.5 * feed['min_pull'] for pull in pulls
+                       if pull is not None]),
+              "the purges of the print: %s" % (feed,))
         # The file told its layers (the print status of Klipper)
         info = api.query("print_stats")['info']
         layers = int(round(BOX_SIZE[2] / LAYER_HEIGHT))
@@ -306,6 +332,37 @@ class Tests(run_filament_test.Tests):
                             ", ".join(["%.1fmm" % (machine.printed[t],)
                                        for t in PRINT_TOOLS]),
                             machine.bin_fill, changes))
+    # A tool that feeds nothing: the load cell sees no pull in its first
+    # purge, and the print is paused before anything is printed.  (That
+    # purge has to be as long as it is with the measurement of the
+    # pressure advance, which the config of this test has off.)
+    def test_empty(self):
+        api, machine = self.session.api, self.machine
+        def feed():
+            return api.query("indx_stuck_filament")
+        with open(os.path.join(TEST_DIR, PRINT_FILE)) as f:
+            text = f.read()
+        check(FIRST_PURGE in text, "the first purge of the file changed")
+        with open(os.path.join(self.gcode_dir, "empty.gcode"), "w") as f:
+            f.write(text.replace(FIRST_PURGE, FIRST_PURGE + "G1 E12 F1200\n",
+                                 1))
+        printed = dict(machine.printed)
+        pos = api.output_pos()
+        api.gcode_ok("SDCARD_PRINT_FILE FILENAME=empty.gcode", 30.)
+        wait_for(lambda: self.print_state() != "printing", 600.,
+                 "the print to be paused", api)
+        out = api.output_since(pos)
+        check(self.print_state() == "paused" and "feeds no filament" in out
+              and feed()['cause'] == "empty"
+              and feed()['stuck_tool'] == PRINT_TOOLS[0],
+              "a tool that feeds nothing: the print is '%s', %s\n%s"
+              % (self.print_state(), feed(), out[-1000:]))
+        check(machine.printed == printed, "it printed before that: %s, then"
+              " %s" % (printed, machine.printed))
+        api.gcode_ok("CANCEL_PRINT", 60.)
+        wait_for(lambda: feed()['cause'] is None, 8.,
+                 "the end of the print to be seen")
+        self.check_clean()
     # A file that leaves the fan of the docks on: it is turned off when
     # the print is over, as Prusa's firmware does it - not while the
     # print is paused, and also when it is cancelled then
@@ -341,7 +398,8 @@ class Tests(run_filament_test.Tests):
                  "the fan of the docks to stop after CANCEL_PRINT")
         self.check_clean()
     def get_tests(self):
-        return [self.test_startup, self.test_print, self.test_dock_fan]
+        return [self.test_startup, self.test_print, self.test_empty,
+                self.test_dock_fan]
     def run(self):
         try:
             return run_filament_test.Tests.run(self)
