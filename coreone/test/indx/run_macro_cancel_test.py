@@ -571,7 +571,8 @@ class Tests(filament.Tests):
         lifted = self.settled(machine.z_position) - z
         check(abs(lifted - 5.) < 0.2, "a pause in a canceled object lifted"
               " the nozzle by %.2fmm" % (lifted,))
-        api.gcode_ok("RESUME", 120.)
+        # (M400: the way back from the place of the pause has begun)
+        api.gcode_ok("RESUME\nM400", 120.)
         self.check_head_at((70., 50.), "the print after the pause", 1.)
         wait_for(lambda: in_corner(.8), 120., "the canceled object of the"
                  " third layer", api)
