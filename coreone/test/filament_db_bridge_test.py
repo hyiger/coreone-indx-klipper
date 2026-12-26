@@ -764,7 +764,8 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([x["id"] for x in inv["items"]], ["old"])
         # (Klipper gets the kept one too: this is one of a bridge that kept
         # less of each filament)
-        await until(lambda: [s["spool_id"] for s in self.mr.stock[-1]] == ["k1"],
+        await until(lambda: self.mr.stock and [
+            s["spool_id"] for s in self.mr.stock[-1]] == ["k1"],
                     "the kept list for Klipper")
         self.assertEqual(self.mr.stock[-1][0]["color"], None)
         self.assertIn("500", inv["error"])
@@ -841,16 +842,17 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
     async def test_a_save_that_failed_is_made_again(self):
         await self.ask("connect", {"connection_string": "mongodb://example/db"})
         self.switch_on()
-        await until(lambda: self.bridge.state == "answering", "answering")
+        kept = lambda: [x["id"] for x in
+                        self.mr.db[("filament_db", "inventory")]["items"]]
+        await until(lambda: "v1" in kept(), "read and kept")
         # A filament less in Filament DB, and Moonraker does not keep it now
         self.mr.refuse_keys = {("filament_db", "inventory")}
         self.fdb.rows = [r for r in self.fdb.rows if r["_id"] != "v1"]
         await until(lambda: [x["id"] for x in self.bridge.items] == ["f2"], "read")
-        self.assertIn("v1", [x["id"] for x in self.mr.db[("filament_db", "inventory")]["items"]])
+        self.assertIn("v1", kept())
         # It takes it again: the next read of the same list keeps it
         self.mr.refuse_keys = set()
-        await until(lambda: [x["id"] for x in self.mr.db[("filament_db", "inventory")]["items"]]
-                    == ["f2"], "kept at the next read", timeout=5)
+        await until(lambda: kept() == ["f2"], "kept at the next read", timeout=5)
 
     async def test_switch_and_connect(self):
         conn = os.path.join(self.dir, "connection.env")
@@ -940,6 +942,9 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
             % (self.bridge.rec["printer"],)))
         await until(lambda: (self.bridge.rec["last"] or {}).get("result") == "recorded",
                     "recorded")
+        # (kept and said after that)
+        await until(lambda: any(e == "recorded" for e, d in self.mr.events),
+                    "its event")
         st = await self.ask("status")
         last = st["record"]["last"]
         self.assertEqual((last["job"], last["file"], last["status"], last["tools"]),
@@ -2356,8 +2361,11 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         await self.ask("connect", {"connection_string": "mongodb://example/db"})
         await self.ask("switch", {"on": True})
         await self.ask("record", {"on": True})
-        # (its event too: that one is still on its way when the state is
-        # there, and would come after the events were cleared)
+        await self.said_answering()
+
+    async def said_answering(self):
+        # (the event: it is still on its way when the state is there, and
+        # would come after the events were cleared)
         await until(lambda: any(e == "state" and d["state"] == "answering"
                                 for e, d in self.mr.events), "answering")
 
@@ -2447,8 +2455,10 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         # The same file: read at once, and systemd is not asked (it does not
         # say, or its clock was behind as the service started)
         self.mr.run, asked = fb.Run("instance1", 5.), self.mr.asked
+        self.mr.events.clear()
         await self.restart()
-        await until(lambda: self.bridge.fresh, "read at once")
+        await self.said_answering()
+        self.assertTrue(self.bridge.fresh, "read at once")
         self.assertEqual(self.mr.asked, asked)
         # A string that is not in use yet is not after the restart either ...
         await self.new_string_over_ssh(-60.)
@@ -2789,18 +2799,21 @@ class NfcTest(unittest.IsolatedAsyncioTestCase):
 
     async def answering(self):
         self.switch_on()
-        await until(lambda: self.bridge.state == "answering", "answering")
+        # (and no read under way: a scan waits for that one, not for its own)
+        await until(lambda: self.bridge.state == "answering"
+                    and self.bridge.reading.done(), "answering")
 
     async def scans(self, n):
         await until(lambda: len(self.mr.scans) >= n, "scan %d" % (n,))
         self.assertEqual(len(self.mr.scans), n)
         return self.mr.scans[-1]
 
-    def slow_filament_db(self, seconds):
+    def slow_filament_db(self, seconds, until=None):
+        """Filament DB takes so long to answer, or until that is set."""
         get, self.asked = self.bridge._get, 0
         def slow(path):
             self.asked += 1
-            time.sleep(seconds)
+            time.sleep(seconds) if until is None else until.wait(seconds)
             return get(path)
         self.bridge._get = slow
 
@@ -2936,10 +2949,12 @@ class NfcTest(unittest.IsolatedAsyncioTestCase):
     # Another spool is held to it while the first is looked up
     async def test_the_last_one_counts(self):
         await self.answering()
-        self.slow_filament_db(0.3)
+        both = threading.Event()
+        self.slow_filament_db(5., both)
         await self.scan(self.NEW)
         await until(lambda: self.asked, "the first is looked up")
         await self.scan(self.KNOWN)
+        both.set()
         self.assertEqual((await self.scans(1))["spool"]["spool_id"], "s1")
         await asyncio.sleep(1)
         await self.scans(1)
