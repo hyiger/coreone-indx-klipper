@@ -156,7 +156,28 @@ expect 1 "Dockside of another version" "PROBLEM  Dockside is another version tha
 grep -qF "NOTE     files in $H/klipper were changed by hand" "$TMP/out" \
   || { cat "$TMP/out"; echo "FAIL a changed file is not named"; exit 1; }
 echo "ok   ... and a file of Klipper changed by hand is named"
+echo "0123 4567" > "$H/klipper/.git/coreone-checkout"
+expect 1 "an update of Klipper that was cut off" "PROBLEM  an update of Klipper was cut off" \
+  "bash $H/klipper/.git/coreone-install.sh --version"
+! grep -q "changed by hand" "$TMP/out" || { cat "$TMP/out"; echo "FAIL ... taken for changed by hand"; exit 1; }
+rm "$H/klipper/.git/coreone-checkout"
 git -C "$H/klipper" checkout -q -- coreone/host/dockside-web.sh
+
+# (filament-db.sh of this Klipper says what is old, or that it can not tell)
+FDB="$H/klipper/coreone/host/filament-db.sh"
+cat > "$FDB" <<'EOF'
+[ "$1 $FILAMENT_DB_BRIDGE_UNIT" = "stale $COREONE_UNITS/filament-db-bridge.service" ] || echo "asked: $*"
+[ -z "${STALE:-}" ] || echo "$STALE"
+[ -z "${UNKNOWN:-}" ]
+EOF
+STALE=bridge expect 0 "no bridge of Filament DB installed" "Everything that was looked at is right."
+! grep -q "Filament DB" "$TMP/out" || { cat "$TMP/out"; echo "FAIL ... and it is named"; exit 1; }
+touch "$TMP/units/filament-db-bridge.service"
+expect 0 "the bridge of Filament DB" "OK       Filament DB and its bridge to Klipper are the version of this Klipper"
+STALE=bridge expect 1 "an older bridge of Filament DB" \
+  "PROBLEM  Filament DB or its bridge to Klipper is older than this Klipper" "Type this: sudo $FDB update"
+UNKNOWN=1 expect 0 "a bridge of an unknown age" "NOTE     can not tell whether Filament DB and its bridge"
+rm "$TMP/units/filament-db-bridge.service" "$FDB"
 
 touch "$TMP/units/dockside.service"
 expect 0 "the display's service, no display" "OK       no display is connected"

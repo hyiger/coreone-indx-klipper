@@ -14,11 +14,20 @@ fail() { echo "FAIL $*"; cat "$TMP/out.txt" 2> /dev/null || true; exit 1; }
 mkdir "$TMP/bin" "$TMP/rules.d"
 export CALLS="$TMP/calls.txt" NFC_READER_RULE="$TMP/rules.d/60.rules" \
        FILAMENT_DB_BRIDGE_UNIT="$TMP/bridge.service" GROUPS_OF="someone plugdev" \
-       AS=0 THERE=1
+       AS=0 PCSCD="" LIBCCID=""
 for NAME in apt-get usermod systemctl; do
   printf '#!/bin/sh\necho "%s $*" >> "$CALLS"\n' "$NAME" > "$TMP/bin/$NAME"
 done
-printf '#!/bin/sh\nexit $THERE\n' > "$TMP/bin/dpkg"
+# (as Debian's: nothing and an error for a package that was never there)
+cat > "$TMP/bin/dpkg-query" <<'EOS'
+#!/bin/sh
+for P; do :; done
+case "$P" in pcscd) S="$PCSCD" ;; libccid) S="$LIBCCID" ;; *) S="" ;; esac
+[ -n "$S" ] || exit 1
+printf '%s' "$S"
+EOS
+# (it knows a package also after it was removed)
+printf '#!/bin/sh\n[ -n "$PCSCD$LIBCCID" ]\n' > "$TMP/bin/dpkg"
 cat > "$TMP/bin/id" <<'EOS'
 #!/bin/sh
 case "$*" in
@@ -74,10 +83,21 @@ fi
 # Again, with all of it there: nothing is downloaded, and the bridge starts
 # again.  A user that is not in the group gets into it
 touch "$FILAMENT_DB_BRIDGE_UNIT"
-THERE=0 GROUPS_OF="someone dialout plugdevs" NFC install --user someone || fail "install, again"
+IS="install ok installed"
+PCSCD="$IS" LIBCCID="$IS" GROUPS_OF="someone dialout plugdevs" NFC install --user someone || fail "install, again"
 [ "$(calls)" = "usermod -a -G plugdev someone;systemctl enable --now pcscd.socket;systemctl restart filament-db-bridge;" ] \
   || fail "install, again, did: $(calls)"
 ok "install, again: no download, the group, and the bridge is started again"
+
+# Removed since, and their settings are still there: they are installed again.
+# So too with one of the two
+GONE="deinstall ok config-files"
+for STATES in "$GONE|$GONE" "$IS|$GONE" "$GONE|$IS" "$IS|"; do
+  PCSCD="${STATES%|*}" LIBCCID="${STATES#*|}" NFC install --user someone || fail "install after '$STATES'"
+  [ "$(calls)" = "apt-get update -q;apt-get install -y -q --no-install-recommends pcscd libccid;systemctl enable --now pcscd.socket;systemctl restart filament-db-bridge;" ] \
+    || fail "install after '$STATES' did: $(calls)"
+done
+ok "install after the packages were removed: they are installed again"
 
 # remove: the right alone
 touch "$TMP/rules.d/other.rules"

@@ -10,6 +10,9 @@
 #
 #   sudo coreone/host/filament-db.sh install    Podman and the service, off,
 #                                               and the bridge to Moonraker
+#   sudo coreone/host/filament-db.sh update     after an update of Klipper:
+#                                               what is older here than it, and
+#                                               only that (install.sh does it)
 #   sudo coreone/host/filament-db.sh remove     the services and the
 #                                               connection go (Podman stays)
 #     --user <name>   for another user than the one that calls sudo
@@ -25,6 +28,9 @@
 #   coreone/host/filament-db.sh forget   switch it off and delete the
 #                                        connection string
 #   coreone/host/filament-db.sh state    off, starting, answering or not
+#   coreone/host/filament-db.sh stale    what is older here than this Klipper, a
+#                                        word each: "container", "unit" (of the
+#                                        bridge), "bridge" (the one that runs)
 #
 # The connection string is kept in /etc/filament-db/connection.env, which
 # only this user and root can read.  It is never on a command line, never
@@ -36,6 +42,8 @@
 # what is in Filament DB to the clients of Moonraker; it runs always, and
 # reads Filament DB only while it is switched on.
 set -euo pipefail
+# (systemd reads what this writes in /etc, and the user compares it)
+umask 022
 
 # The version of Filament DB that belongs to this Klipper: by its digest too,
 # so that the container is the one that was tried (the tag only says which)
@@ -50,6 +58,10 @@ MOONRAKER="${FILAMENT_DB_MOONRAKER:-http://127.0.0.1:7125}"
 URL="${FILAMENT_DB_URL:-http://127.0.0.1:$PORT}"
 CONNECTION="$ETC/connection.env"
 SWITCH="$ETC/on"
+# What makes a service out of $QUADLET: Podman has it from 4.4 on
+GENERATOR="${FILAMENT_DB_GENERATOR:-/usr/lib/systemd/system-generators/podman-system-generator}"
+# (the program of the bridge is next to this file, and the one of the reader)
+HERE="$(cd "$(dirname "$0")" && pwd)"
 
 stop() { echo "ERROR: $*" >&2; exit 1; }
 say()  { echo "=== $*"; }
@@ -112,6 +124,24 @@ WantedBy=multi-user.target
 EOF
 }
 
+# Podman, one that can make the service: nothing else is changed before
+install_podman() {
+  local NEW=""
+  if ! command -v podman > /dev/null || ! command -v nft > /dev/null; then
+    say "Podman"
+    command -v podman > /dev/null \
+      || NEW=" (Podman was installed for it. 'sudo apt-get remove podman' takes it away again)"
+    apt-get update -q
+    # (what it needs for this one service, run as root: about 190 MB on
+    # Debian 13, where its recommended packages make it 460 MB; nftables
+    # for the port of the container)
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
+      podman nftables
+  fi
+  [ -x "$GENERATOR" ] \
+    || stop "the system of this Raspberry Pi is too old for Filament DB: its Podman can not run it as a service. It takes MainsailOS 3 (Debian 13). Nothing was set up$NEW"
+}
+
 install_service() {
   local NAME="$1" IMAGE="$2" HOME_DIR ASVC DEFAULTS
   HOME_DIR="$(getent passwd "$NAME" | cut -d: -f6)"
@@ -120,20 +150,12 @@ install_service() {
   # (Moonraker writes its own list there at its first start, and only when
   # the file is not there: an image has none yet, and gets that list here)
   DEFAULTS="$HOME_DIR/moonraker/moonraker/assets/default_allowed_services"
+  [ -f "$ASVC" ] || { [ -f "$DEFAULTS" ] && [ -d "$(dirname "$ASVC")" ]; } \
+    || stop "neither $ASVC nor $DEFAULTS is there: this is for Moonraker as MainsailOS installs it"
+  install_podman
   if [ ! -f "$ASVC" ]; then
-    [ -f "$DEFAULTS" ] && [ -d "$(dirname "$ASVC")" ] \
-      || stop "neither $ASVC nor $DEFAULTS is there: this is for Moonraker as MainsailOS installs it"
     install -m 644 -o "$(id -u "$NAME")" -g "$(id -g "$NAME")" "$DEFAULTS" "$ASVC.new"
     mv "$ASVC.new" "$ASVC"
-  fi
-  if ! command -v podman > /dev/null || ! command -v nft > /dev/null; then
-    say "Podman"
-    apt-get update -q
-    # (what it needs for this one service, run as root: about 190 MB on
-    # Debian 13, where its recommended packages make it 460 MB; nftables
-    # for the port of the container)
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
-      podman nftables
   fi
   say "The service, off: $FILAMENT_DB_IMAGE"
   mkdir -p "$(dirname "$QUADLET")"
@@ -155,6 +177,57 @@ install_service() {
     say "Installed. Moonraker takes the service on at its next start:"
     say "  sudo systemctl restart moonraker   (when the printer is idle)"
     say "Then switch it on: $(dirname "$0")/filament-db.sh on"
+  fi
+}
+
+# The user whose service the bridge is, by number as in the file that is
+# there.  Nothing for another file: that one is somebody's own
+unit_user() { sed -n 's/^User=\([1-9][0-9]*\)$/\1/p' "$BRIDGE_UNIT"; }
+
+# What is older here than this version of Klipper.  (A service of Filament DB
+# that its owner took away stays away, and a bridge that does not run starts
+# with the program that is there)
+stale() {
+  local PID AGE F
+  [ -f "$BRIDGE_UNIT" ] || return 0
+  if [ -f "$QUADLET" ] && ! cmp -s <(quadlet) "$QUADLET"; then echo container; fi
+  if [ -n "$(unit_user)" ] && ! cmp -s <(bridge_unit "$(unit_user)") "$BRIDGE_UNIT"; then
+    echo unit
+  fi
+  PID="$(systemctl show -p MainPID --value "$BRIDGE" 2> /dev/null)" \
+    || stop "systemd does not say whether the bridge runs"
+  [ "${PID:-0}" != 0 ] || return 0
+  AGE="$(ps -o etimes= -p "$PID" 2> /dev/null | tr -d ' ' || true)"
+  [ -n "$AGE" ] || return 0
+  for F in filament_db_bridge.py nfc_reader.py; do
+    if [ $(($(date +%s) - AGE)) -lt "$(date -r "$HERE/$F" +%s)" ]; then echo bridge; break; fi
+  done
+}
+
+# The connection string, the switch and Moonraker's list stay as they are
+update_service() {
+  local OLD
+  [ -f "$BRIDGE_UNIT" ] || stop "the bridge of Filament DB is not installed: sudo $0 install"
+  OLD="$(stale)"
+  [ -n "$OLD" ] || { say "Filament DB and its bridge are of this version"; return 0; }
+  if grep -qx container <<< "$OLD"; then
+    say "The service: $FILAMENT_DB_IMAGE"
+    quadlet > "$QUADLET.new"
+    mv "$QUADLET.new" "$QUADLET"
+  fi
+  if grep -qx unit <<< "$OLD"; then
+    bridge_unit "$(unit_user)" > "$BRIDGE_UNIT.new"
+    mv "$BRIDGE_UNIT.new" "$BRIDGE_UNIT"
+  fi
+  systemctl daemon-reload
+  if grep -qx container <<< "$OLD" && [ -e "$SWITCH" ]; then
+    # (not waited for: the start downloads the container)
+    systemctl restart --no-block "$UNIT"
+    say "Filament DB starts again. It downloads its new version first (about 70 MB)"
+  fi
+  if grep -qx -e unit -e bridge <<< "$OLD"; then
+    systemctl restart "$BRIDGE"
+    say "The bridge to Moonraker runs in its new version"
   fi
 }
 
@@ -289,6 +362,15 @@ case "$CMD" in
     [ -n "$NAME" ] && [ "$NAME" != root ] \
       || stop "whose? Run it with sudo as the user of Klipper, or with --user"
     if [ "$CMD" = install ]; then install_service "$NAME" "$IMAGE"; else remove_service "$NAME"; fi
+    ;;
+  update)
+    [ $# = 0 ] || stop "update takes nothing more"
+    [ "$(id -u)" = 0 ] || stop "update needs root: sudo $0 update"
+    update_service
+    ;;
+  stale)
+    [ $# = 0 ] || stop "stale takes nothing more"
+    stale
     ;;
   connect|on|off|forget|state)
     [ $# = 0 ] || stop "$CMD takes nothing more (the connection string comes from the input)"
