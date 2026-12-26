@@ -682,6 +682,8 @@ class FanHead:
         self.state, self.reports, self.frozen = "ready", 100, False
         self.temp, self.target, self.testing = 25., 0, False
         self.hot_board = False
+        # Its target after an M104 S0, and how long that takes (s)
+        self.off_at, self.lag = None, 0.
         self.stopped, self.started, self.wrong_flag = False, None, False
         self.last = self._report(0.)
     def is_fileoutput(self):
@@ -701,6 +703,8 @@ class FanHead:
                 'heatbreak_fan_speed': 1. if on else 0.,
                 'heatbreak_fan_ok': ok and not self.wrong_flag}
     def report(self, now):
+        if self.off_at is not None and now >= self.off_at:
+            self.target, self.off_at = 0, None
         if not self.frozen:
             self.reports += 1
             self.last = self._report(now)
@@ -774,7 +778,10 @@ class FanPrinter(print_job_test.Machine):
             if line in ("PAUSE", "_HEATBREAK_FAN_STALLED"):
                 self.pause()
             if line in ("M104 S0", "_HEATBREAK_FAN_STALLED"):
-                self.head.target = 0
+                if self.head.lag:
+                    self.head.off_at = self.reactor.now + self.head.lag
+                else:
+                    self.head.target = 0
     # A print of a file, or of a host; its pause and its resume
     def print_file(self):
         self.objects['print_stats'].start()
@@ -952,7 +959,27 @@ def test_fan_without_a_print():
               "no print: %s, %s" % (said, ran))
         p.head.temp = 25.
         quiet(p, 60., "it is cold")
+    # Somebody heats it again and again while it is still hot, and the head
+    # takes a moment for its target: it goes off each time, said each time
+    p = FanPrinter()
+    p.head.stopped, p.head.lag = True, .6
+    p.heat()
+    p.play(60.)
+    p.took()
+    for i in range(3):
+        p.head.temp = 150.
+        quiet(p, 30., "still hot, and not heated")
+        p.heat()
+        when = p.play(30.)
+        said, ran, raw, beeps = p.took()
+        check(when <= 2. and len(said) == 1
+              and "nozzle heater was turned off" in said[0]
+              and ran == ["M104 S0"] and not beeps and not p.head.target,
+              "heated again while hot: after %s s %s, %s"
+              % (when, said, ran))
     # Hot, but not heated: nothing to switch off
+    p = FanPrinter()
+    p.head.stopped = True
     p.head.temp = 120.
     p.play(60.)
     said, ran, raw, beeps = p.took()

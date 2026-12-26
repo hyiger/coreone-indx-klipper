@@ -71,6 +71,8 @@ class IndxHeatbreakFan:
         # It was said (until the print goes on, or the nozzle is heated
         # another time without one), and it is being dealt with
         self.told = self.acting = False
+        # When the nozzle was switched off for it
+        self.off_time = 0.
         # The print that was paused for this stall, and the one whose pause
         # has the message about it (their numbers, PrintJob of the tool
         # changer)
@@ -137,7 +139,10 @@ class IndxHeatbreakFan:
             self.stopped_since = eventtime
         if eventtime - self.stopped_since < self.stall_time or self.acting:
             return
-        if self.told and not self._is_to_pause():
+        # (the head has its new target only a moment after an M104)
+        if self.told and not self._is_to_pause() and (
+                not self._is_to_switch_off(eventtime)
+                or eventtime - self.off_time < STALE_TIME):
             return
         if not self.told:
             number, source, state = self.changer.current_job(False)
@@ -153,6 +158,13 @@ class IndxHeatbreakFan:
         number, source, state = self.changer.current_job(False)
         return (state == "printing" and number != self.paused_job
                 and self.changer.is_printing())
+
+    # Without a print the nozzle does not stay on, however often somebody
+    # heats it while the fan stands.  (A pause keeps its nozzle as it is,
+    # also one with no print: somebody may be busy there.)
+    def _is_to_switch_off(self, eventtime):
+        return (bool(self.head.get_status(eventtime)['target'])
+                and not self.changer.print_or_pause(False))
 
     def _act(self, eventtime):
         # (an error in a callback of the reactor would stop klippy)
@@ -172,11 +184,9 @@ class IndxHeatbreakFan:
         if not self.stalled or self.printer.is_shutdown():
             return False
         if not self._is_to_pause():
-            # (a pause keeps its nozzle as it is, also one with no print:
-            # somebody may be busy there)
-            if (not self.changer.print_or_pause(False)
-                and self.head.get_status(self.reactor.monotonic())['target']):
+            if self._is_to_switch_off(self.reactor.monotonic()):
                 self.gcode.run_script_from_command("M104 S0")
+                self.off_time = self.reactor.monotonic()
                 self.gcode.respond_info(
                     "The nozzle heater was turned off because the heat break"
                     " fan isn't turning")

@@ -3086,8 +3086,8 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   in a row have the fan switched on, not fine and below 2000 rpm, a message says so. A print, of a
   file or of a host, is paused then with `_HEATBREAK_FAN_STALLED` of `filament.cfg`, which turns
   the nozzle off after the pause noted its temperature (`RESUME` heats it again), and the printer
-  beeps three times. Without a print the nozzle goes off; in a pause that somebody else made there
-  is the message only, and the print is paused when it goes on. Prusa's firmware does the same at
+  beeps three times. Without a print the nozzle goes off, each time that it is heated; in a pause
+  that somebody else made there is the message only, and the print is paused when it goes on. Prusa's firmware does the same at
   its first bad report, also turns the nozzle off in a pause, and pauses again at each resume until
   the fan turns: here a print is paused once for each stall, and a resume with a fan that still
   doesn't turn goes on with a message. No alarm while the head starts or its reports are old, with
