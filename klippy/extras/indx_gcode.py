@@ -108,6 +108,11 @@ class IndxGcode:
             self.printer.register_event_handler(event, func)
     # (a host that hands its print to a file has begun it already)
     def _handle_reset_file(self):
+        # (nor is the text on the display one of this print: what a load
+        # that failed or a print that was canceled has left there)
+        display = self.printer.lookup_object('display_status', None)
+        if display is not None:
+            display.message = None
         if self.changer.current_job(fresh=False)[1] != "host":
             self._reset_factors()
     # (a print of a host that is only seen by its moves has sent what it

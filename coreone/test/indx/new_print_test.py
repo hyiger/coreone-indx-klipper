@@ -340,6 +340,14 @@ def test_factors():
             m.file_state("printing")
             m.poll()
             is_at(m, OWN, "after a pause")
+    # The text on the display goes with them: it is of something before
+    m = Machine()
+    class Display:
+        message = "Unloading T4"
+    m.objects['display_status'] = display = Display()
+    m.loads()
+    check(display.message is None, "the display says '%s' in the next print"
+          % (display.message,))
     # A host, then a host or a file
     for marked in (False, True):
         what = "announced" if marked else "seen by its moves"

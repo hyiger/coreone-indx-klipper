@@ -3928,9 +3928,15 @@ copyright notices and per-file license headers are **retained unchanged**; the l
     print that is still loaded no longer stops the delayed one: it is closed right before the start.
     (With the shipped configuration a print that fails is canceled and closed by itself. It stays
     loaded when that cancel fails, or with another `on_error_gcode`.)
+  - **Filament change.** When the last step of `M600` failed, the only way on was to type `G12 S91` and
+    `RESUME`. `M600` now takes the nozzle back into the bin and asks the last question again, and what
+    the failed step had pulled back is pushed forth before the purge.
+  - **Smaller ones.** The first question of `COLD_PULL` says to take a print off the bed, which may move
+    up to the nozzle. `INDX_CLEANER_CALIBRATE` tightens the lock of a nozzle that was just picked. Text
+    that a failed load or a canceled print left on the display is gone when the next print is loaded.
 
-  Tests: the new `stock_menu_test.py`, and `command_gate_test.py`, `new_print_test.py` and
-  `sd_error_cancel_test.py`. — 2026-12-25
+  Tests: the new `stock_menu_test.py`, and `command_gate_test.py`, `new_print_test.py`,
+  `print_change_test.py`, `tool_commands_test.py` and `sd_error_cancel_test.py`. — 2026-12-25
 
 - **INDX: one check of which command may run now (host-side, NO reflash; ⚠ SIMULATED ONLY).** Each macro
   and module looked for itself whether a print runs or somebody has a hand at a tool, and each new one

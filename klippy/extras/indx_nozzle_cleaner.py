@@ -58,6 +58,8 @@ CALIBRATION_TOLERANCE = 3.
 # gives way)
 CALIBRATION_NOZZLE = 0.4
 CALIBRATION_MAX_TEMP = 50.
+# How long the load cell needs to come to rest once a lock was made tight
+LOCK_SETTLE_TIME = 5.
 # The way around the end of the wall is 4 mm behind where that end is
 # meant to be, and a nozzle is 1.6 mm to its side: with a cleaner that
 # is further back than it should be by more than the rest, the end of
@@ -791,6 +793,10 @@ class IndxNozzleCleaner:
             self.run_sequence('exit_cleaner')
         else:
             self._approach()
+        # (a lock that is not tight yet holds the nozzle differently, and
+        # what makes it tight pushes on the load cell for some seconds)
+        if changer.tighten_lock():
+            self._toolhead().dwell(LOCK_SETTLE_TIME)
         previous = self.origin_offset
         self.origin_offset = (0., 0.)
         self.running = 'calibration'

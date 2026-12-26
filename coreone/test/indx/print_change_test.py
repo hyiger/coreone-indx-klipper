@@ -820,6 +820,49 @@ def test_record():
     print("ok   what the tool has on record in a change")
 
 # The prompt of the change goes with its print, and no other one does
+# The last step fails, on its way from the purge to the place of the pause:
+# M600 asks its last question again, with the nozzle in the bin, and
+# "Resume print" goes on from there.  Filament that the step had pulled back
+# is pushed forth before it purges once more.
+def test_last_step_again():
+    for where in ("in the bin", "over the bed"):
+        for back in (0., 4., None):
+            machine = Machine(state="printing", idle="Printing")
+            printer = Printer(machine)
+            printer.press("M600")
+            printer.press(unloaded(printer, "M600"))
+            printer.m600()['step'] = "resuming"
+            printer.status['indx_nozzle_cleaner']['in_cleaner'] = (
+                where == "in the bin")
+            printer.status['indx_auto_retract']['retracted'] = [back] * 8
+            what = "a last step that failed %s, %s mm back" % (where, back)
+            error = printer.press("M600")
+            ways = [line for line in printer.ran if line.startswith("G12")]
+            check(error is None and printer.m600()['step'] == "loaded"
+                  and ways == (["G12 S91"] if where == "in the bin" else [])
+                  + ["G12 S90"], "%s: %s, %s" % (what, error, printer.ran))
+            error = printer.press(printer.buttons()["_PRINT_CHANGE_RESUME"])
+            check(error is None and not machine.paused
+                  and "RESUME" in printer.ran, "%s, Resume print: %s, %s"
+                  % (what, error, printer.ran))
+            forth = [i for i, line in enumerate(printer.ran)
+                     if line.startswith("G1 E4")]
+            purge = min([i for i, line in enumerate(printer.ran)
+                         if line.startswith("G12")])
+            check(len(forth) == (1 if back else 0)
+                  and (not forth or forth[0] < purge),
+                  "%s, pushed forth: %s" % (what, printer.ran))
+    # (what the printer pulled back by itself it pushes forth by itself)
+    printer = Printer(Machine(state="printing", idle="Printing"))
+    printer.press("M600")
+    printer.press(unloaded(printer, "M600"))
+    printer.status['indx_auto_retract'].update(retracted=[4.] * 8,
+                                               auto=[True] * 8)
+    printer.press(printer.buttons()["_PRINT_CHANGE_RESUME"])
+    check(not [line for line in printer.ran if line.startswith("G1 E4")],
+          "a retraction of the printer: %s" % (printer.ran,))
+    print("ok   a last step that failed is done again")
+
 def test_cancel_ends_the_prompt():
     END = 'RESPOND TYPE=command MSG="action:prompt_end"'
     def ended(printer):
