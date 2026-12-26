@@ -24,6 +24,7 @@ G1 X242 Y205 F10200 ; park
 {if max_layer_z + 1 < max_print_height - 2}G1 Z{z_offset+min(max(max_layer_z+50, 100), max_print_height - 2)} F720 ; Move bed down{endif}
 M400 ; wait
 M572 S0 ; reset PA
+M220 S100 ; reset speed percentage
 M221 S100 ; reset flow percentage
 M84 ; disable motors
 ; max_layer_z = [max_layer_z]

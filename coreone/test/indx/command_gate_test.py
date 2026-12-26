@@ -347,8 +347,15 @@ INDX_FINISH_LOCK G12 G750 INDX_CLEAN_NOZZLE INDX_RETRACT_FOR_PROBING
 INDX_AUTO_RETRACT M1705 G427 INDX_TOOL_OFFSET_CALIBRATE
 INDX_TOOL_OFFSET_MEASURE INDX_PA_CALIBRATE M574 G28 COREXY_HOME
 PRECISE_HOME MSCNT_HOME G29 BED_MESH_CALIBRATE LOAD_CELL_TOUCH
-NOZZLE_CLEAN_GATE PROBE PROBE_ACCURACY SHAPER_CALIBRATE TEST_RESONANCES
-INDX_SPOOL_JOIN M870 CHAMBER_VENT"""
+NOZZLE_CLEAN_GATE PROBE PROBE_ACCURACY PROBE_CALIBRATE SHAPER_CALIBRATE
+TEST_RESONANCES INDX_SPOOL_JOIN M870 CHAMBER_VENT"""
+# ... of these what goes down to the bed, where the part of a paused print
+# is, and the rest
+TO_THE_BED = """
+G28 G29 BED_MESH_CALIBRATE LOAD_CELL_TOUCH NOZZLE_CLEAN_GATE PROBE
+PROBE_ACCURACY PROBE_CALIBRATE SHAPER_CALIBRATE TEST_RESONANCES G427
+INDX_TOOL_OFFSET_CALIBRATE INDX_TOOL_OFFSET_MEASURE""".split()
+ABOVE = " ".join([c for c in HEAD.split() if c not in TO_THE_BED])
 # What is the print's, if there is one
 PAUSES = " PAUSE M601 RESUME"
 ALL = "*"
@@ -356,17 +363,21 @@ ALL = "*"
 # Of the commands that are checked at all: which are let in, and a word of
 # what the others are told
 RUNS, PAUSED = "print is running", "print is paused. Resume or cancel it"
+ON_BED = ("not available while a print is paused, because the print is still"
+          " on the bed. Resume or cancel it first.")
 CHANGING = (PAUSED, RUNS, "filament change isn't finished")
 STATES = (
     ("idle", None, ALL, None),
     ("a file prints", job("file", "printing"), PAUSES, " print"),
     ("a line of the file that prints",
      job("file", "printing", from_sd=True), HEAD + PAUSES, RUNS),
-    ("a file that M25 paused", job("file", "paused"), HEAD + PAUSES, PAUSED),
-    ("a file is paused", job("file", "paused", paused=True), HEAD + PAUSES,
+    # (the head is not lifted off the part then)
+    ("a file that M25 paused", job("file", "paused"),
+     ABOVE.replace("COREXY_HOME ", "") + PAUSES, PAUSED),
+    ("a file is paused", job("file", "paused", paused=True), ABOVE + PAUSES,
      PAUSED),
     ("a host prints", job("host", "printing"), HEAD + PAUSES, RUNS),
-    ("a host is paused", job("host", "paused", paused=True), HEAD + PAUSES,
+    ("a host is paused", job("host", "paused", paused=True), ABOVE + PAUSES,
      PAUSED),
     ("a pause without a print",
      job(None, "none", paused=True), HEAD + PAUSES, "CLEAR_PAUSE"),
@@ -395,7 +406,7 @@ STATES = (
           job("file", "paused", paused=True)), PAUSES, CHANGING),
     ("a line of a host in the filament change of its print",
      both(CHANGE_600, job("host", "paused", paused=True), streamed),
-     HEAD + PAUSES, PAUSED),
+     ABOVE + PAUSES, PAUSED),
     ("a console in the filament change of the print of a host",
      both(CHANGE_600, job("host", "paused", paused=True)), PAUSES, CHANGING),
     ("a filament change of an earlier pause",
@@ -408,7 +419,7 @@ STATES = (
      both(CHANGE_600, job(None, "none")), ALL, None),
     ("a filament change that takes its last steps",
      both(CHANGE_600, waits("M600", step="resuming"),
-          job("file", "paused", paused=True)), HEAD + PAUSES, PAUSED),
+          job("file", "paused", paused=True)), ABOVE + PAUSES, PAUSED),
     # Somebody may have a hand at a tool: nothing of the kind that waits
     # is begun a second time either (#349), and no pause parks the head
     # (#352)
@@ -454,10 +465,10 @@ LINES = {"M574": "M574 T215 F4 I", "M870": "M870 C",
          "INDX_TOOL_MAPPING": "INDX_TOOL_MAPPING RESTORE=1",
          "SET_STEPPER_ENABLE": "SET_STEPPER_ENABLE STEPPER=stepper_x"}
 # The mapping of a print, its motors and its file are its own while it is
-# there: let in from anywhere else but in these states (Dockside #233).  A
-# print of a host has no file
+# there, and no SAVE_CONFIG restarts klippy: let in from anywhere else but in
+# these states (Dockside #233).  A print of a host has no file
 OWN = ["M863", "INDX_TOOL_MAPPING", "M84", "M18", "SET_STEPPER_ENABLE",
-       "SDCARD_RESET_FILE"]
+       "SDCARD_RESET_FILE", "SAVE_CONFIG"]
 A_FILE_IS_THERE = (
     "a file prints", "a file that M25 paused", "a file is paused",
     "the filament change of a print",
@@ -519,6 +530,11 @@ def test_every_command_in_every_state():
             words = told if isinstance(told, tuple) else (told,)
             if command in OWN:
                 words = (RUNS, PAUSED)
+            elif command in TO_THE_BED and "T1" in let_in:
+                # (the others that move the head are taken here)
+                words = (ON_BED,)
+            elif command == "COREXY_HOME" and "T1" in let_in:
+                words = ("paused with M25",)
             check(any(w in error for w in words) and error.startswith(
                 "Nothing was done: " if command[0] == "_"
                 else command + ": "), "%s, %s: said '%s'"
@@ -624,7 +640,29 @@ def test_exceptions():
              True),
             ("a pause", paused, "SDCARD_RESET_FILE", False),
             ("a pause without a print", job(None, "none", paused=True),
-             "SDCARD_RESET_FILE", True)):
+             "SDCARD_RESET_FILE", True),
+            # The part of a paused print is on the bed.  X and Y are homed
+            # above it, where RESUME goes back to the place it noted
+            ("a pause", paused, "G28", False),
+            ("a pause", paused, "G28 Z", False),
+            ("a pause", paused, "G28 Z0", False),
+            ("a pause", paused, "G28 X Z", False),
+            ("a pause", paused, "G28 W", False),
+            ("a pause", paused, "G28 X Y", True),
+            ("a pause", paused, "g28 y0", True),
+            ("a pause of a host", job("host", "paused", paused=True),
+             "G28 X Y", True),
+            ("a host's print that its host paused", job("host", "paused"),
+             "G28 X", True),
+            ("a host's print that its host paused", job("host", "paused"),
+             "G28", False),
+            ("a file that M25 paused", job("file", "paused"), "G28 X Y",
+             False),
+            ("a load", LOAD, "G28 X Y", False),
+            ("a pause without a print", job(None, "none", paused=True),
+             "G28", True),
+            ("a pause without a print", job(None, "none", paused=True),
+             "BED_MESH_CALIBRATE", True)):
         bench = Bench()
         change(bench)
         bench.macros.macros = {}
@@ -632,6 +670,42 @@ def test_exceptions():
         check((error is None) == taken and bool(bench.ran) == taken,
               "%s, %s: %s" % (what, line, error))
     print("ok: the exceptions, each for its own tool")
+
+# What goes down to the bed is refused in the pause of a print from anywhere,
+# and with the reason: also as the step of a macro, and by the name that a
+# macro has given it.  A home of X and Y is a step of a tool change that
+# failed, also in the pause of an M25
+def test_part_on_the_bed():
+    class Renamed(Bench):
+        renamed = {"MESH_BASE": "BED_MESH_CALIBRATE", "G28.7": "G28"}
+    steps = TO_THE_BED + ["G28 Z", "G28 X Y Z", "MESH_BASE", "G28.7"]
+    for what, change, taken in (
+            ("a file is paused", job("file", "paused", paused=True), False),
+            ("a file that M25 paused", job("file", "paused"), False),
+            ("a host is paused", job("host", "paused", paused=True), False),
+            ("a file prints", job("file", "printing"), True),
+            ("a host prints", job("host", "printing"), True),
+            ("a pause without a print", job(None, "none", paused=True), True),
+            ("idle", lambda bench: None, True)):
+        for step in steps + ["G28 X Y", "G28.7 X", "T1", "P0"]:
+            bench = Renamed()
+            change(bench)
+            bench.macros.macros = {}
+            bench.gcode.register_command("OUTER", lambda gcmd: (
+                bench.gcode.run_script_from_command(step)))
+            error, name = bench.send("OUTER"), step.split()[0]
+            if taken or step not in steps:
+                check(error is None and bench.ran == [name], "%s, %s in a"
+                      " macro: %s" % (what, step, error))
+            else:
+                check(error == "%s: %s" % (name, ON_BED) and not bench.ran,
+                      "%s, %s in a macro: %s" % (what, step, error))
+    bench = Bench()
+    job("file", "paused")(bench)
+    error = bench.send("G28 X Y")
+    check(error is not None and "paused with M25" in error,
+          "a home of X and Y after M25: %s" % (error,))
+    print("ok: nothing goes down to the bed in the pause of a print")
 
 # A command that a macro has taken the name of has another one, and is
 # looked at under that as well: with its rule, and what is let in (#395)
@@ -922,6 +996,7 @@ def main():
     test_every_command_has_a_rule()
     test_every_command_in_every_state()
     test_exceptions()
+    test_part_on_the_bed()
     test_renamed_commands()
     test_buttons_of_each_question()
     test_what_is_always_let_in()

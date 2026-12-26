@@ -58,6 +58,7 @@ M83 ; extruder relative mode
 ; say (a print before this one may have left it lower), and never more
 ; than the max_accel of the printer configuration
 M201 X{machine_max_acceleration_x[0]} Y{machine_max_acceleration_y[0]}
+M220 S100 ; set speed to 100%
 
 M140 S{first_layer_bed_temperature[initial_tool]} ; set bed temp
 

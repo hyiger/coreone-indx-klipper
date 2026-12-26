@@ -390,6 +390,7 @@ class FakePrinter:
                                               print_duration=0.)
         objects['display_status'] = StatusObject(progress=0., message=None)
         objects['idle_timeout'] = StatusObject(state="Ready")
+        objects['webhooks'] = StatusObject(state="ready")
         self.changer = None
         if changer:
             # (the real thing, for what it reports - without its setup)

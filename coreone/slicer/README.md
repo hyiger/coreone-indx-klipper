@@ -189,6 +189,8 @@ They are Prusa's, step for step, with these differences:
   print can not go beyond; Klipper by itself takes an `M204` for the acceleration whatever its
   configuration says. A printer that is set up to move slowly stays slow, and the time that
   the slicer estimates is then too short.
+- **Speed and flow.** The start and the end g-code set both to 100 % (`M220`, `M221`), so that what
+  somebody changed on a screen for one print is not in the next.
 
 Kept as they are, and so needed in the printer configuration: `T<n>` and `P0` with `S`, `L` and
 `D`, `G27 W3` (to the dock, with the filament pulled back on the way), `G12` and `G750`

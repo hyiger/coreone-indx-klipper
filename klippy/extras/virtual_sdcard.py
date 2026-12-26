@@ -54,6 +54,8 @@ class VirtualSD:
             desc=self.cmd_SDCARD_PRINT_FILE_help)
         self.gcode.register_command(
             "_SDCARD_CHECK_RESUME", self.cmd__SDCARD_CHECK_RESUME)
+        self.gcode.register_command(
+            "_SDCARD_CHECK_START", self.cmd__SDCARD_CHECK_START)
         self.printer.register_event_handler("klippy:analyze_shutdown",
                                             self._handle_analyze_shutdown)
     def _handle_analyze_shutdown(self, msg, details):
@@ -303,7 +305,7 @@ class VirtualSD:
         if filename.startswith('/'):
             filename = filename[1:]
         self._load_file(gcmd, filename)
-    def _load_file(self, gcmd, filename, check_subdirs=False):
+    def _open_file(self, gcmd, filename, check_subdirs=False):
         files = self.get_file_list(check_subdirs)
         flist = [f[0] for f in files]
         files_by_lower = { fname.lower(): fname for fname, fsize in files }
@@ -319,6 +321,9 @@ class VirtualSD:
         except:
             logging.exception("virtual_sdcard file open")
             raise gcmd.error("Unable to open file")
+        return f, fsize
+    def _load_file(self, gcmd, filename, check_subdirs=False):
+        f, fsize = self._open_file(gcmd, filename, check_subdirs)
         gcmd.respond_raw("File opened:%s Size:%d" % (filename, fsize))
         gcmd.respond_raw("File selected")
         self.current_file = f
@@ -352,6 +357,18 @@ class VirtualSD:
     # would be refused now (#397)
     def cmd__SDCARD_CHECK_RESUME(self, gcmd):
         self._check_M24(gcmd)
+    # For a macro that prints a file later (print_delay.cfg): an error if
+    # SDCARD_PRINT_FILE would be refused now, but for a failed print that is
+    # still loaded, which that macro closes itself
+    def cmd__SDCARD_CHECK_START(self, gcmd):
+        self._check_can_start(gcmd)
+        filename = gcmd.get("FILENAME")
+        name = filename[1:] if filename.startswith('/') else filename
+        try:
+            self._open_file(gcmd, name, check_subdirs=True)[0].close()
+        except self.gcode.error:
+            raise gcmd.error("The printer can't open the file %s. Check that"
+                             " it is in the G-code folder." % (filename,))
     def cmd_M25(self, gcmd):
         # Pause SD print
         self.do_pause()

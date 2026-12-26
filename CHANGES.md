@@ -3775,6 +3775,35 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   head that the motors held. The saved variable `calibrate_aside` is gone. New: `head_in_dock_test.py`.
   — 2026-12-24
 
+- **Klipper's own menu with a tool changer, the bed in a pause, speed and flow of the last print, and a
+  delayed print that nobody is there for (host-side, macros and slicer profile, NO reflash; ⚠ SIMULATED
+  ONLY).** From a review of the flow of a print.
+  - **Menu.** The stock lines asked `idle_timeout` whether a print runs, which says no in every pause.
+    So the knob could move the nozzle into the part, push 50 mm of filament onto it, or restart Klipper
+    in a paused print, and its moves knew nothing of the docks and the waste bin. `menu_indx.cfg` now
+    replaces those lines: homes, moves and feeds are `SCREEN_HOME`, `SCREEN_MOVE` and `SCREEN_FEED`,
+    `Unload` is `UNLOAD_FILAMENT`, and all of them, the restarts, `Save config` and the bed's PID tuning
+    are left out of a print and its pause, of a file or of a host. `Resume printing` works after `M25`
+    (it sent `RESUME`, which declines that), a failed print that is still loaded can be closed, `Offset
+    Z` goes 2 mm at most, and Home Z, the 50 mm loads, the PID tuning of the hotend and the calibration
+    of a delta printer are hidden. `menu.cfg` is as it was.
+  - **Bed.** In the pause of a print `G28`, `G28 Z`, `BED_MESH_CALIBRATE`, `PROBE` and whatever else goes
+    down to the bed drove the nozzle into the part. They are refused with the reason, also as a step of
+    a macro (`indx_gate.py`). X and Y alone can still be homed, but not after `M25`, which leaves the
+    head at the part. `SAVE_CONFIG` from outside is refused in a print and its pause.
+  - **Speed.** `M220` stayed for the next print; only the flow was reset, and only by the slicer profile.
+    `[indx_gcode]` sets both back to 100 % when a print ends and when the next one is loaded, or is
+    announced by its host, before its first line. The start and end g-code of `coreone/slicer` have
+    `M220 S100` as well.
+  - **Delayed print.** `PRINT_AFTER` took a file that does not exist, and a start that is refused only
+    showed hours later. What would refuse it now is said right away (`_SDCARD_CHECK_START`). A failed
+    print that is still loaded no longer stops the delayed one: it is closed right before the start.
+    (With the shipped configuration a print that fails is canceled and closed by itself. It stays
+    loaded when that cancel fails, or with another `on_error_gcode`.)
+
+  Tests: the new `stock_menu_test.py`, and `command_gate_test.py`, `new_print_test.py` and
+  `sd_error_cancel_test.py`. — 2026-12-25
+
 - **INDX: one check of which command may run now (host-side, NO reflash; ⚠ SIMULATED ONLY).** Each macro
   and module looked for itself whether a print runs or somebody has a hand at a tool, and each new one
   had to know of all the others: most faults that the reviews of this month found were a command, a

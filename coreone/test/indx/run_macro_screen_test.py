@@ -224,8 +224,7 @@ class Tests(cancel.Tests):
         self.check_clean()
     # A hand at a tool in its dock, or at the head: a change that waits
     # for the old filament to be pulled out, a dock that is calibrated by
-    # hand.  Nothing goes there then, and a print that was set for later
-    # does not start.
+    # hand.  Nothing goes there then, and no print is set for later.
     def test_hands(self):
         api, machine = self.session.api, self.machine
         self.ok("SCREEN_HOME")
@@ -244,15 +243,14 @@ class Tests(cancel.Tests):
                          "dock %d calibrated by hand" % (dock,))
             with open(os.path.join(self.gcode_dir, "later.gcode"), "w") as f:
                 f.write("G4 P100\n")
-            pos = api.output_pos()
-            api.gcode_ok("PRINT_AFTER FILE=later.gcode SECONDS=1")
+            # (it is not set then: there is nothing that could start)
+            err = api.gcode("PRINT_AFTER FILE=later.gcode SECONDS=1")
             time.sleep(3.)
-            out = api.output_since(pos)
             check(self.print_state() == "standby"
-                  and "calibrated by hand" in out
+                  and "calibrated by hand" in str(err)
                   and not machine.motors_enabled(),
                   "a delayed print while dock %d is calibrated: %s, %s"
-                  % (dock, self.print_state(), out))
+                  % (dock, self.print_state(), err))
             self.ok("INDX_DOCK_ABORT")
             # The head is still there, until somebody says that it is not
             self.refused(ALL + self.raw(), "still be in dock %d" % (dock,),

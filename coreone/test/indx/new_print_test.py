@@ -10,6 +10,7 @@
 #   the next one (indx_pressure_advance.py)
 # - the fan of the docks that a print turned on goes off when it is over
 #   (indx_gcode.py)
+# - speed and flow are at 100 % when the next one starts (indx_gcode.py)
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import os, sys
@@ -18,7 +19,9 @@ TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
 sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
 sys.path.insert(0, TEST_DIR)
-from extras import indx_auto_retract, indx_gcode, indx_pressure_advance
+from extras import (gcode_move, indx_auto_retract, indx_gcode,
+                    indx_pressure_advance)
+import gcode as klippy_gcode
 import print_job_test
 
 def check(cond, what):
@@ -26,8 +29,16 @@ def check(cond, what):
         raise SystemExit("FAIL %s" % (what,))
 
 class FakeGcode:
+    def __init__(self):
+        self.said = []
     def register_command(self, cmd, func, desc=None):
         pass
+    def respond_info(self, msg, log=True):
+        self.said.append(msg)
+    respond_raw = respond_info
+    def create_gcode_command(self, command, commandline, params):
+        return klippy_gcode.GCodeCommand(self, command, commandline, params,
+                                         False)
 
 class FakeFan:
     speed = 0.
@@ -70,6 +81,17 @@ class Machine(print_job_test.Machine):
         self.gcode.dock_fan_in_print = False
         self.gcode.dock_fan_timer = None
         self.fan_timer = self.NEVER
+        # (klippy's own, as far as M220 and M221 need it)
+        self.move = move = object.__new__(gcode_move.GCodeMove)
+        move.printer, move.Coord = self, lambda pos: tuple(pos)
+        move.absolute_coord, move.absolute_extrude = True, False
+        move.base_position, move.last_position = [0.] * 4, [0., 0., 0., 50.]
+        move.homing_position, move.axis_map = [0.] * 4, {}
+        move.speed, move.speed_factor = 25., 1. / 60.
+        move.extrude_factor = 1.
+        self.objects['gcode_move'] = move
+        self.gcode.gcode = self.objects['gcode']
+        self.gcode._watch_prints()
     # The printer and the reactor of the modules
     NEVER = 9999999999999999.
     def monotonic(self):
@@ -103,6 +125,15 @@ class Machine(print_job_test.Machine):
               "%s: the retraction is %s, the pressure advance %s"
               % (what, "its own" if kept else "an earlier one's", pa))
         return kept
+    # The speed and the flow in percent, and M220 and M221
+    def factors(self):
+        status = self.move.get_status()
+        return (round(status['speed_factor'] * 100),
+                round(status['extrude_factor'] * 100))
+    def set_factors(self, speed, flow):
+        gcmd = self.objects['gcode'].create_gcode_command
+        self.move.cmd_M220(gcmd("M220", "", {'S': "%d" % (speed,)}))
+        self.move.cmd_M221(gcmd("M221", "", {'S': "%d" % (flow,)}))
     # M106 P6 S255, and the time that goes by
     def dock_fan_on(self):
         self.gcode._set_dock_fan(1.)
@@ -266,9 +297,105 @@ def test_dock_fan():
     m.dock_fan_on()
     check(m.gcode.dock_fan_in_print, "the fan of a print that just began")
 
+# Speed and flow: what a print was given ends with it, and what is set
+# before a print is loaded is not for it either.  What the print sets
+# stays, however late the end of the one before it is seen.
+def test_factors():
+    FULL, SET, OWN = (100, 100), (150, 90), (80, 95)
+    def is_at(m, want, what):
+        check(m.factors() == want, "%s: speed and flow are at %s, not %s"
+              % (what, m.factors(), want))
+    # A file, then a file: with and without a look between them
+    for state in ("complete", "cancelled", "error"):
+        for looked in (True, False):
+            what = "a file that ended with %s, %slooked at" % (
+                state, "" if looked else "not ")
+            m = Machine()
+            m.loads()
+            m.file_starts()
+            m.poll()
+            m.set_factors(*SET)
+            m.poll()
+            is_at(m, SET, "in the print")
+            m.file_state(state)
+            if looked:
+                m.poll()
+                is_at(m, FULL, what)
+                check(len(m.objects['gcode'].said) == 1
+                      and "150% and 90%" in m.objects['gcode'].said[0],
+                      "what is said: %s" % (m.objects['gcode'].said,))
+                m.set_factors(*SET)
+            # (SDCARD_PRINT_FILE looks before it loads the file)
+            m.changer.host_job()
+            m.loads()
+            is_at(m, FULL, "the next print after " + what)
+            m.file_starts()
+            # Its first lines, before anybody looks
+            m.set_factors(*OWN)
+            for i in range(3):
+                m.poll()
+            is_at(m, OWN, "what the next print sets, after " + what)
+            m.file_state("paused")
+            m.poll()
+            m.file_state("printing")
+            m.poll()
+            is_at(m, OWN, "after a pause")
+    # A host, then a host or a file
+    for marked in (False, True):
+        what = "announced" if marked else "seen by its moves"
+        m = Machine()
+        if marked:
+            m.set_factors(*SET)
+            m.host_print('start')
+            is_at(m, FULL, "a host's print that begins")
+        m.set_factors(*OWN)
+        m.host_is_seen()
+        is_at(m, OWN, "what a host's print sets, " + what)
+        if marked:
+            m.host_print('pause')
+            m.host_print('resume')
+            is_at(m, OWN, "a host's pause")
+            m.host_print('end')
+        m.host_stops()
+        is_at(m, FULL, "after a host's print, " + what)
+    # A host that hands its print to a file: from its start on they are
+    # those of the print, also when the job of the host is seen to end
+    m = Machine()
+    m.host_print('start')
+    m.set_factors(*OWN)
+    m.loads()
+    is_at(m, OWN, "the file is loaded")
+    m.file_starts()
+    m.poll()
+    is_at(m, OWN, "the file prints")
+    m.host_print('end')
+    is_at(m, OWN, "the end of the host's print, in the file")
+    m.file_state("complete")
+    m.poll()
+    is_at(m, FULL, "the end of the file")
+    # Nothing to set back: nothing is said
+    m = Machine()
+    m.loads()
+    m.file_starts()
+    m.file_state("complete")
+    m.poll()
+    check(not m.objects['gcode'].said, "said: %s" % (
+        m.objects['gcode'].said,))
+    # Where the filament is stays what it is called: no step of the
+    # extruder comes of it
+    m = Machine()
+    m.move.absolute_extrude = True
+    m.set_factors(100, 50)
+    before = m.move._get_gcode_position()[3]
+    m.loads()
+    check(m.factors() == FULL
+          and abs(m.move._get_gcode_position()[3] - before) < 1e-6,
+          "E is called %.3f, was %.3f"
+          % (m.move._get_gcode_position()[3], before))
+
 if __name__ == "__main__":
     for test in (test_next_print, test_same_print, test_handoff,
-                 test_dock_fan):
+                 test_dock_fan, test_factors):
         test()
         print("ok   %s" % (test.__name__,))
     print("PASSED")
