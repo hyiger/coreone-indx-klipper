@@ -24,17 +24,23 @@
 # held to it:
 #
 #   printer.filament_stock.reader {"ready": true}
-#   printer.filament_stock.scan {"match": "spool", "spool": {one as above}}
+#   printer.filament_stock.scanning {}   (-> {"number": 3})
+#   printer.filament_stock.scan {"match": "spool", "spool": {one as above},
+#                                "number": 3}
 #   printer.filament_stock.scan {"problem": "unreadable"}
 #
 # match: "spool" for one of the inventory, "filament" when only its filament
 # is known there, null for one that the tag alone describes; the last two have
-# no spool_id.  problem: "unreadable" (taken away too early), or
+# no spool_id.  number: what "scanning" answered when the tag was read, which
+# comes before the bridge asks whose it is (that may take seconds); without
+# it the scan is one of now.  problem: "unreadable" (taken away too early), or
 # "not_openprinttag" and "not_filament" (the tag of a resin).  It is only kept
 # here, as printer.filament_stock.scan: number (which scan, counted from 1; 0
-# before the first), match, problem, spool (as in spools, or None) and
-# loadable (whether a tool may be loaded with that material).  A load that
-# asks for its filament takes it from there; a scan does nothing by itself.
+# before the first), last (the number of the last tag that was read: a scan up
+# to that one was made before now, also if it comes later), match, problem,
+# spool (as in spools, or None) and loadable (whether a tool may be loaded
+# with that material).  A load that asks for its filament takes it from
+# there; a scan does nothing by itself.
 #
 # [filaments] loads this module; it has no section of its own.
 import re
@@ -92,12 +98,14 @@ class FilamentStock:
         self.printer = config.get_printer()
         self.spools = []
         self.reader = False
-        self.scan = {'number': 0, 'match': None, 'problem': None,
+        self.scan = {'number': 0, 'last': 0, 'match': None, 'problem': None,
                      'spool': None, 'loadable': False}
         webhooks = self.printer.lookup_object('webhooks')
         webhooks.register_endpoint("filament_stock/set", self._handle_set)
         webhooks.register_endpoint("filament_stock/reader",
                                    self._handle_reader)
+        webhooks.register_endpoint("filament_stock/scanning",
+                                   self._handle_scanning)
         webhooks.register_endpoint("filament_stock/scan", self._handle_scan)
     def _handle_set(self, web_request):
         spools = web_request.get('spools', types=(list,))
@@ -106,6 +114,10 @@ class FilamentStock:
     def _handle_reader(self, web_request):
         self.reader = web_request.get('ready', types=(bool,))
         web_request.send({'ready': self.reader})
+    # A tag was read.  (A status that was given out stays as it is.)
+    def _handle_scanning(self, web_request):
+        self.scan = dict(self.scan, last=self.scan['last'] + 1)
+        web_request.send({'number': self.scan['last']})
     def _handle_scan(self, web_request):
         problem = web_request.get('problem', None)
         match = web_request.get('match', None)
@@ -122,9 +134,17 @@ class FilamentStock:
             spool['spool_id'] = spool['left_g'] = None
         elif match != 'spool':
             spool['spool_id'] = spool['left_g'] = None
+        last = self.scan['last']
+        number = web_request.get('number', None, types=(int, type(None)))
+        if number is None:
+            number = last = last + 1
+        elif not self.scan['number'] < number <= last:
+            # (from before a restart, or a newer one was here first)
+            raise web_request.error("filament_stock/scan: nobody waits for"
+                                    " scan %d" % (number,))
         fil = self.printer.lookup_object('filaments', None)
         self.scan = {
-            'number': self.scan['number'] + 1, 'match': match,
+            'number': number, 'last': last, 'match': match,
             'problem': problem, 'spool': spool,
             'loadable': (spool is not None and fil is not None
                          and fil.why_not_loadable(spool['type']) is None)}

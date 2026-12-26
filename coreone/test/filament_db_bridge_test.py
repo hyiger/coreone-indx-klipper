@@ -3,7 +3,7 @@
 # DB's list, and the bridge as a Moonraker agent, against a stand-in for
 # Moonraker (its Unix socket) and one for Filament DB (HTTP on a port of this
 # machine).  Needs nothing but Python.
-import ast, asyncio, http.client, http.server, inspect, json, logging, os
+import ast, asyncio, copy, http.client, http.server, inspect, json, logging, os
 import shutil, subprocess, sys, tempfile, threading, time
 import urllib.error, urllib.parse
 import unittest
@@ -118,6 +118,50 @@ class MatchTest(unittest.TestCase):
                     "spool_id": "s1", "filament_id": "v1", "type": "PLA",
                     "vendor": "Examplevendor", "name": "Examplevendor PLA Ocean Blue",
                     "color": "#1f5fa8", "left_g": 940}})
+
+    # A number that several spools have (#447): none of them, in any order
+    def test_a_number_that_several_have(self):
+        def rows(numbers, turned=False, retired=()):
+            # (s1 and s2 are of one filament, the third is of another)
+            out = copy.deepcopy(ROWS)
+            got = [sp for r in out for sp in r.get("spools") or []
+                   if sp.get("_id") in numbers]
+            self.assertEqual(len(got), len(numbers))
+            for sp in got:
+                sp["instanceId"] = numbers[sp["_id"]]
+                if sp["_id"] in retired:
+                    sp["retired"] = True
+            items, _ = fb.make_inventory(out, PLACES)
+            if turned:
+                items = [dict(x, spools=x["spools"][::-1]) for x in items[::-1]]
+            return items
+        mine = {"s1": "aa00000001", "s2": "AA00000001"}
+        for turned in (False, True):
+            # (the filament is known, whatever the tag calls it)
+            for name in ("Examplevendor PLA Ocean Blue", "Old name"):
+                with self.assertLogs(level="WARNING") as log:
+                    got = self.match(rows(mine, turned),
+                                     instance_id="aa00000001", name=name)
+                self.assertEqual((got["match"], got["spool"]["filament_id"],
+                                  got["spool"]["spool_id"]),
+                                 ("filament", "v1", None))
+                self.assertNotIn("0000001", "".join(log.output))
+            # Of two filaments: the one that the tag names, or neither
+            other = {"s1": "aa00000001", "s4": "aa00000001"}
+            for name, want in (("Examplevendor PLA Ocean Blue", "v1"),
+                               ("Old name", None)):
+                with self.assertLogs(level="WARNING"):
+                    got = self.match(rows(other, turned),
+                                     instance_id="AA00000001", name=name)
+                self.assertEqual((got["spool"].get("filament_id"),
+                                  got["spool"].get("spool_id")), (want, None))
+            # One alone, in other letters, and one whose namesake is retired
+            for numbers, retired in (({"s1": "aA00000001"}, ()),
+                                     (mine, ("s2",))):
+                got = self.match(rows(numbers, turned, retired),
+                                 instance_id="Aa00000001")
+                self.assertEqual((got["match"], got["spool"]["spool_id"]),
+                                 ("spool", "s1"))
 
     def test_the_filament_alone(self):
         want = {"match": "filament", "spool": {
@@ -361,7 +405,10 @@ class Moonraker:
         self.klipper = {}       # printer.objects.query: object -> its status
         # What came of the NFC reader: whether there is one, and the scans.
         # None: a Klipper without it; and how many are refused first
+        # (last: the number of the last tag that was read, None for a Klipper
+        # that counts none before its scan; numbers: those that came with scans)
         self.reader, self.scans, self.reader_refused = [], [], 0
+        self.last, self.numbers = 0, []
         # The lists of printer.filament_stock.set; None: a Klipper without it.
         # And how many of them are refused first, as while Klipper is busy
         self.stock, self.stock_refused = [], 0
@@ -469,7 +516,12 @@ class Moonraker:
                 elif m == "printer.filament_stock.reader" and self.reader is not None:
                     self.reader.append(p["ready"])
                     out = {"result": {"ready": p["ready"]}}
+                elif m == "printer.filament_stock.scanning" and None not in (
+                        self.scans, self.last):
+                    self.last += 1
+                    out = {"result": {"number": self.last}}
                 elif m == "printer.filament_stock.scan" and self.scans is not None:
+                    self.numbers.append(p.pop("number", None))
                     self.scans.append(p)
                     out = {"result": {"number": len(self.scans)}}
                 elif m == "connection.send_event":
@@ -648,14 +700,17 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_on_reads_keeps_and_tells(self):
         self.switch_on()
-        await until(lambda: self.bridge.state == "answering", "answering")
+        # (told last, after "answering" and once it is kept: #441)
+        told = ("inventory", {"filaments": 2})
+        await until(lambda: told in self.mr.events, "the inventory is told")
+        self.assertEqual(self.bridge.state, "answering")
         inv = await self.ask("inventory")
         self.assertEqual((inv["enabled"], inv["stale"], inv["filaments"], inv["spools"],
                           inv["filaments_without_spools"]), (True, False, 2, 3, 2))
         self.assertEqual([x["id"] for x in inv["items"]], ["f2", "v1"])
         kept = self.mr.db[("filament_db", "inventory")]
         self.assertEqual(kept["items"], inv["items"])
-        self.assertIn(("inventory", {"filaments": 2}), self.mr.events)
+        self.assertEqual(self.mr.events.count(told), 1)
         self.assertEqual([e[1]["state"] for e in self.mr.events if e[0] == "state"],
                          ["connecting", "answering"])
         # (Filament DB is only read)
@@ -936,7 +991,9 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         with open(conn, "w") as f:
             f.write("MONGODB_URI=mongodb://example\n")
         self.switch_on()
-        await until(lambda: self.bridge.state == "answering", "answering")
+        # (and the first read is over: what asks for one meanwhile gets that)
+        await until(lambda: self.bridge.state == "answering"
+                    and self.bridge.reading.done(), "answering")
         st = await self.ask("record", {"on": True})
         self.assertEqual(st["record"], {"on": True, "pending": 0, "printing": False,
                                         "last": None, "saved": True})
@@ -2971,6 +3028,27 @@ class NfcTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.scans(1))["spool"]["spool_id"], "s1")
         await asyncio.sleep(1)
         await self.scans(1)
+
+    # Klipper counts a tag when it is read, before anybody looks it up (#440)
+    async def test_its_number(self):
+        await self.answering()
+        ready = threading.Event()
+        self.slow_filament_db(5., ready)
+        await self.scan(self.NEW)
+        await until(lambda: self.asked, "it is looked up")
+        self.assertEqual((self.mr.last, self.mr.scans), (1, []))
+        ready.set()
+        await self.scans(1)
+        await self.scan(self.KNOWN)
+        await self.scans(2)
+        await self.scan(None, "unreadable")
+        await self.scans(3)
+        self.assertEqual(self.mr.numbers, [1, 2, 3])
+        # A Klipper that counts none before its scan gets it as before
+        self.mr.last = None
+        await self.scan(self.KNOWN)
+        self.assertEqual((await self.scans(4))["spool"]["spool_id"], "s1")
+        self.assertEqual(self.mr.numbers[3:], [None])
 
     async def test_a_tag_that_says_nothing(self):
         for i, problem in enumerate(("unreadable", "not_openprinttag",
