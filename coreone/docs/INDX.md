@@ -957,7 +957,9 @@ them off in any state. To end a print whose host has gone without a word, send `
 
 Three things are taken after all: `UNLOAD_FILAMENT` of the tool that the first prompt of a cold pull
 asks to be unloaded, `INDX_PICK_TOOL` of a cold pull's own tool (its next step says so if the tool
-was put away), and `SCREEN_PICK` in the pause of a print whose nozzle was lost.
+was put away), and `SCREEN_PICK` in the pause of a print whose nozzle was lost. Not while the filament
+change of that print waits (`M600`), as a hand may be at the tool: put the nozzle back into its dock,
+and `M600` picks it up and goes on with the change.
 
 What the check does not see: moves (`G0`, `G1`), what a command runs itself (a macro of your own that
 picks a tool is your macro's responsibility; `INDX_SPOOL_JOIN` and the lever of the vent look
@@ -1108,7 +1110,8 @@ a shorter `unlock_y_offset`; they are marked as provisional there and are not de
 `printer.indx_toolchanger` has `state` (`unchecked`, `ready`, `unknown_nozzle`), `tool` (-1: none),
 `head_open`, `busy` (a tool change is under way), `notice` (a lost nozzle, until the head holds a
 tool again), `targets`, `docks`, `offsets`, `calibrating`, `head_in_dock` (the dock that the head
-was put into by hand, until it is out), and for a record of how it does:
+was put into by hand, or that a tool change was cut short in, until it is out), and for a record of
+how it does:
 
 - `stats` — since Klipper started: `changes`, `print_picks` (the changes of them that fetched a
   tool for a print), `failed_changes` (a tool change that did not end with the tool that was
@@ -1253,6 +1256,17 @@ that is to start. Push the head out of the docks, to the middle of the bed, and 
 `INDX_DOCK_ASIDE` (or "Head out of dock" in the menu of the screen, under the docks; the guided
 calibration asks by itself). A dock that was measured, or in which the head met no stop, clears the
 note: the motors have taken the head out.
+
+**A tool change that is cut short in the last dock leaves the same note** (an emergency stop, a
+shutdown, the power, an error while the head is in there). Behind that dock stands the front wall of
+the waste bin, and a home goes back first: with a nozzle in the head it would run into that wall. So
+nothing homes after such a stop until the head was pushed straight out of the dock and to the
+middle of the bed, and `INDX_DOCK_ASIDE` was sent. The note is part of what the tool changer writes
+down when a pick or a park begins, and gone with what it writes when that has ended: a tool change
+writes to the card as often as before (twice for the park, twice for the pick). Only a nozzle that
+is parked by its number (`INDX_PARK_NOZZLE`) in the last dock is written down once more, before the
+head goes in. The other docks (all that are not in `home_clearance_docks`) need no note: a home
+leaves them by the back.
 
 `INDX_DOCK_ACCEPT`, `INDX_DOCK_ABORT` and `INDX_DOCK_ASIDE` take `DOCK=<n>`, for the button of a
 screen: they are refused when it is another dock that waits. `INDX_DOCK_ACCEPT` and
@@ -1508,9 +1522,13 @@ something stops the head at about a tenth of a kilogram.
   lane - where a purge, a wipe or a cleaning that was cut short leaves it - is in it again. **Not covered: a nozzle that somebody put between the lane and the wall by
   hand**, in front of that notch. The step can not tell the wall from the notch, the home goes
   back from there as it would without the step, and into the notch.
-- **A head in a dock** is not helped by this and not harmed: the step is ended by the load
-  cell or by motors that give at `safe_start_current`, and the home leaves the dock by the
-  back as it always did.
+- **A head in a dock** is not helped by this: the step is ended by the load cell or by motors
+  that give at `safe_start_current`, and the home leaves the dock by the back as it always did.
+  Behind the last dock that way ends at the front wall of the bin. A tool change that was cut
+  short in there is on record, and no home begins until the head is
+  [out of the dock](#dock-calibration); in front of that dock the step is enough. **Not
+  covered: a head with a nozzle that somebody pushed into the last dock by hand**, with no
+  calibration of it under way.
 - `COREXY_HOME SAFE_START=0` leaves the step out, `SAFE_START=1` makes it where the config does
   not. The homes that a failed measurement repeats start from the origin point and do without.
 - **Without a `[load_cell_touch]` (or with `safe_start_touch: 0`) there is no step, and no home
@@ -1643,6 +1661,11 @@ whole numbers of the last home, relative to the calibration), `homes` and `failu
   printer's, if that is lower) and puts back what it found, also when it ends with an error.
   Prusa's firmware homes a Core One at 1250 mm/s². The first printer was calibrated at 500 and
   homes at 500, with `max_accel: 7000` for its prints.
+- **A velocity limit does not slow a home down.** The drivers report a stall only above a speed
+  (`coolstep_threshold`, 33 mm/s here), so at `SET_VELOCITY_LIMIT VELOCITY=30` the motors would
+  push on at the stops. A home, a calibration and a measurement run with at least the
+  `max_velocity` of the configuration and put back what was set, also after an error; the check
+  that a dock is free and the push into a dock that is calibrated do the same for their own speed.
 - A stall is only noted at speed. A stop that one motor meets before it is at `measure_speed`
   can not be measured (the command says so): take a larger `origin_offset` then.
 - One motor moves the head less than two do, and it moves it alone: the stall sensitivity that
@@ -1726,6 +1749,7 @@ gcode:
     SET_KINEMATIC_POSITION SET_HOMED=z CLEAR_HOMED=z
     {% endif %}
     INDX_PICK_TOOL TOOL=0 S=1 L=0 D=0
+    SET_KINEMATIC_POSITION SET_HOMED=z CLEAR_HOMED=z
     SET_KINEMATIC_POSITION Z=3 SET_HOMED=z
     {% endif %}
     G1 X10 Y10 F12000
@@ -1762,7 +1786,9 @@ gcode:
   the tool of the printer that is picked (`INDX_PICK_TOOL`), whatever a print has mapped its
   tools to: `T0` would go by that mapping. Once the tool is picked Z is made up again for the
   way to where it homes: the mesh of the last print may still be there, and a move through a
-  mesh is a move of Z. A head that holds a nozzle homes with it, and `G28 X Y` picks nothing.
+  mesh is a move of Z. A home that ends in between, with an error or a stop, leaves Z not homed,
+  also when it was homed before. A head that holds a nozzle homes with it, and `G28 X Y` picks
+  nothing.
 - **Z homes where there is a bed**: X10 Y10 is the `Z_SAFE_HOMING` point of Prusa's firmware
   for a Core One with INDX. In front of the bed are the docks, to its right the tool offset
   sensor and the waste bin.
@@ -4296,9 +4322,13 @@ What is open:
   things in. The simulated bed is stiff and cold, and its load cell is as good as its numbers:
   what a real nozzle with filament on it, a sheet that is not there, a bed that heats up or a
   load cell that drifts do to a probe is not in it, and was seen on that one printer only.
-- **A home from in front of the last dock** (above) is still what happens when the head got
-  there some other way: moved by hand with the motors off, or after an emergency stop in the
-  middle of a change. A `G28` does not know where the head is.
+- **A home from the last dock.** With a nozzle in the head the way back is through the front wall
+  of the waste bin. In front of the dock the step to the side of `safe_start` makes the way free;
+  in the dock it can not. A tool change that is cut short in there (an emergency stop, the power)
+  is on record, and nothing homes until the head was pushed out
+  ([Dock calibration](#dock-calibration)). A head that got into that dock some other
+  way, moved by hand with the motors off, is on no record: a `G28` does not know where the head
+  is. (Simulated only.)
 - **Tool changes at speed**: five rounds over all tools worked, the last one at 50 mm/s, which
   is as fast as the `max_velocity` of the bring-up lets it. Prusa's
   firmware goes into a dock at 100 mm/s and homes at 70 mm/s with a stall sensitivity of -2 on

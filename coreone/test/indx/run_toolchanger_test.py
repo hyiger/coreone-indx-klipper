@@ -616,10 +616,18 @@ class Tests:
         api.gcode_ok("T0", 90.)
         check(machine.head_nozzle == 0, "no change after a restart")
         self.check_clean()
-        # A change that did not come to its end: which nozzle is it?
-        status = self.restart_klippy({'tool': None, 'changing': True})
-        check(status['state'] == "unknown_nozzle", "state %s" % (status,))
+        # A change that did not come to its end, in the last dock (behind
+        # which the waste bin is): nothing homes before the head is out
+        status = self.restart_klippy({'tool': None, 'changing': True,
+                                      'head_in_dock': 7})
+        check(status['state'] == "unknown_nozzle"
+              and status['head_in_dock'] == 7, "state %s" % (status,))
         api = self.session.api
+        self.gcode_error("G28 X Y", "may still be in dock 7")
+        api.gcode_ok("INDX_DOCK_ASIDE DOCK=7")
+        check(self.stored_state() == {'tool': None, 'changing': True},
+              "stored state %s" % (self.stored_state(),))
+        # ... and which nozzle is it?
         self.gcode_error("T1", "doesn't know which")
         self.gcode_error("P0", "doesn't know which")
         self.gcode_error("INDX_SET_TOOL TOOL=-1", "There is a nozzle")

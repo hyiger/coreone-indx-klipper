@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 # What [homing_override] leaves when its script fails: an axis that the
 # script took for homed (SET_KINEMATIC_POSITION, to get Z out of the way)
-# is not homed after that, and one that was homed before stays it.  And
+# is not homed after that, and one that was homed before stays it - but for
+# a Z that the script has made up another place for.  And
 # its moves are by the machine, whatever a G92 or the X and Y of a
 # SET_GCODE_OFFSET have called the places of it.  And so is the move of
 # SCREEN_HOME (screen.cfg) to the middle of the bed after it.
 #
 # Nothing homes while a dock is calibrated by hand: not that script, and
-# not the commands that home without it.
+# not the commands that home without it.  Those lift a velocity limit that
+# is too low for a stall to be felt, and put it back.
 #
 # The script is the one of coreone/config/machine.cfg, with the commands
 # that it sends made up here.
@@ -333,12 +335,16 @@ class DirectHomes:
         printer.lookup_objects = lambda module: []
         class NotedToolhead(Toolhead):
             max_accel = 5000.
+            limits = 300., 5000.
             def manual_move(self, pos, speed):
                 did.append("move")
             def get_max_velocity(self):
-                return 300., 5000.
-            def set_max_velocities(self, *args):
-                did.append("acceleration")
+                return self.limits
+            def set_max_velocities(self, velocity, accel, scv, mcr):
+                self.limits = tuple([
+                    old if new is None else new
+                    for old, new in zip(self.limits, (velocity, accel))])
+                did.append("limits")
             def dwell(self, delay):
                 pass
             wait_moves = flush_step_generation = lambda self: None
@@ -408,6 +414,7 @@ class DirectHomes:
         refine.printer, refine.toolhead, refine.gcode = printer, toolhead, gc
         refine.name, refine.steppers = "corexy_home_refine", steppers
         refine.accel, refine.speed, refine.settle_time = 1000., 100., 0.
+        refine.config_velocity = 300.
         refine.safe_start = refine.safe_start_feel = 0
         refine.home_y_first, refine.home_first_again = False, True
         refine.home_pos, refine.home_dir = [-1., 206.5], [-1, 1]
@@ -512,6 +519,41 @@ def test_calibrating_direct():
               % (name, error, m.did))
     print("ok   ... nor by the commands that home without G28")
 
+# A home is made at its own limits.  At 30 mm/s and less the motors tell no
+# stall (coolstep_threshold): a SET_VELOCITY_LIMIT that a print left had the
+# head run on at the stops.  What was set is back after it, also after one
+# that failed; a limit above that of the configuration stays.
+def test_velocity_limit():
+    homes = [("COREXY_HOME", {}), ("COREXY_HOME", {'REFINE': "0"}),
+             ("COREXY_HOME", {'COARSE': "0"}),
+             ("COREXY_HOME", {'COARSE': "0", 'SEARCH': "1"}),
+             ("COREXY_HOME_CALIBRATE", {}), ("COREXY_HOME_MEASURE", {})]
+    for name, params in homes:
+        for accel, home_accel in ((1000., 1000.), (None, 4000.)):
+            for limit, want in ((30., 300.), (300., 300.), (600., 600.)):
+                for fails in (False, True):
+                    m = DirectHomes("xy")
+                    m.refine.accel = accel
+                    if 'COARSE' in params:
+                        m.refine.origin = [30., -2.]
+                    m.toolhead.limits = limit, 4000.
+                    seen = []
+                    def moves(*args):
+                        seen.append(m.toolhead.limits)
+                        if fails:
+                            raise gcode.CommandError("no stop")
+                    m.toolhead.manual_move = moves
+                    m.printer.objects['homing'].cmd_G28 = moves
+                    error = m.home(name, **params)
+                    what = "%s %s at %s mm/s" % (name, params, limit)
+                    check((error is not None) == fails, "%s: %s"
+                          % (what, error))
+                    check(seen and set(seen) == {(want, home_accel)},
+                          "%s: made at %s" % (what, seen))
+                    check(m.toolhead.limits == (limit, 4000.),
+                          "%s: leaves %s" % (what, m.toolhead.limits))
+    print("ok   the velocity limit of a home")
+
 def main():
     for params, homed, fails, want in (
             # As it goes
@@ -527,17 +569,26 @@ def main():
             # No tool to home Z with: X and Y were homed by then
             ("", "", "INDX_PICK_TOOL", "xy"),
             # Z is not found
-            ("", "", "G28", "xy")):
+            ("", "", "G28", "xy"),
+            # Z was homed, and is made up again once tool 0 is picked for
+            # it: the rest before the probe, and the way there
+            (" Z", "xyz", "G4", "xy"), ("", "xyz", "G1", "xy"),
+            # ... and not before that
+            (" Z", "xyz", "INDX_PICK_TOOL", "xyz")):
         got, failed, ran = home(params, homed, fails)[:3]
         check(got == want and failed == (fails is not None),
               "G28%s with '%s' homed and %s failing: '%s' homed, not '%s'\n%s"
               % (params, homed, fails, got, want, "\n".join(ran)))
         print("ok   G28%s, '%s' homed, %s" % (
             params, homed, "%s fails" % (fails,) if fails else "as it goes"))
+    # With a tool in the head nothing is made up
+    got = home(" Z", "xyz", "G4", tool=0)[0]
+    check(got == "xyz", "G28 Z with tool 0, stopped before Z: '%s'" % (got,))
     test_names()
     test_screen_home()
     test_calibrating()
     test_calibrating_direct()
+    test_velocity_limit()
     test_probe_home()
     print("PASSED")
 

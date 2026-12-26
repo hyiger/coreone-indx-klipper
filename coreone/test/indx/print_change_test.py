@@ -102,7 +102,7 @@ class Printer(runner.Printer):
         # (calibration.cfg: the stand-in wants it)
         runner.Printer.__init__(self, configs=(CONFIG, runner.CONFIG), on={
             'PAUSE': self._pause, 'RESUME': self._resume,
-            'G12': self._cleaner})
+            'G12': self._cleaner, 'INDX_PICK_TOOL': self._pick})
         self.status.update({
             'extruder': runner.Status(target=215.),
             'configfile': runner.Status(settings={
@@ -119,6 +119,9 @@ class Printer(runner.Printer):
             self.machine.count += 1
     def _resume(self, printer):
         self.machine.paused = False
+    def _pick(self, printer):
+        self.machine.tool = int(self.ran[-1].split("TOOL=")[1].split()[0])
+        self.status['indx_nozzle_cleaner']['in_cleaner'] = False
     def _cleaner(self, printer):
         self.status['indx_nozzle_cleaner']['in_cleaner'] = (
             self.ran[-1].split()[1] != "S91")
@@ -131,7 +134,8 @@ class Printer(runner.Printer):
         bare = active and not m.print_or_pause(fresh=False,
                                                bare_pause=False)
         self.status['indx_toolchanger'].update(
-            tool=m.tool, print_active=active, pause_without_print=bare,
+            tool=m.tool, state="ready",
+            print_active=active, pause_without_print=bare,
             pause_hint=indx_toolchanger.PAUSE_HINT if bare else "",
             job=m.print_job.number, job_source=m.print_job.source,
             job_state=m.print_job.state,
@@ -287,6 +291,46 @@ def test_sd_print():
           and "RESUME" in printer.ran and not machine.paused,
           "Resume print in a file: %s" % (printer.ran,))
     print("ok   M600 in a file of the printer")
+
+# The nozzle is lost while the change waits, and its dock has it back: no
+# button and no other command takes it, as a hand may be there
+# (indx_gate.py), but M600, which goes on with the change
+def test_lost_nozzle():
+    for loaded in (False, True):
+        machine = Machine(state="printing", idle="Printing")
+        machine.tool = 3
+        printer = Printer(machine)
+        check(printer.press("M600") is None, "M600: %s" % (printer.ran,))
+        button = unloaded(printer, "M600")
+        machine.state, machine.idle = "paused", "Ready"
+        if loaded:
+            check(printer.press(button) is None, "Continue: %s"
+                  % (printer.ran,))
+            button = printer.buttons()["_PRINT_CHANGE_RESUME"]
+        machine.tool = -1
+        before = dict(printer.m600())
+        check("no longer in the head" in str(printer.press(button))
+              and not printer.ran, "%s: %s" % (button, printer.ran))
+        error = printer.press("M600 TOOL=2")
+        check("tool 2 is not in the head" in str(error) and not printer.ran,
+              "M600 for another tool: %s, %s" % (error, printer.ran))
+        error = printer.press("M600 TOOL=3" if loaded else "M600")
+        moves = [line for line in printer.ran
+                 if line.split()[0] in ("INDX_PICK_TOOL", "G12", "PAUSE")]
+        check(error is None and machine.tool == 3
+              and moves == ["INDX_PICK_TOOL TOOL=3 S=1", "G12 S90"]
+              and dict(printer.m600()) == before,
+              "M600 after the nozzle was lost: %s, %s" % (error, printer.ran))
+        check(button in printer.buttons().values(), "the prompt has %s"
+              % (printer.buttons(),))
+    # A pause with an empty head and no change under way is as it was
+    machine = Machine(state="paused", idle="Ready")
+    machine.paused, machine.tool = True, -1
+    printer = Printer(machine)
+    error = printer.press("M600")
+    check("no tool in the head" in str(error) and not printer.ran,
+          "M600 with an empty head: %s, %s" % (error, printer.ran))
+    print("ok   a nozzle that is lost while the change waits")
 
 # The buttons of a change in a host's print, at both of its prompts, after
 # the host ended the print, cancelled it (its script turns the heaters

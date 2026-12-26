@@ -371,12 +371,19 @@ class IndxGate:
         return (not self.changer.print_or_pause() and PULL in waiting
                 and self._waits((PULL, CAL_LOADS)) is None
                 and self._tool_param(gcmd) == self._macro(PULL).get('tool'))
-    # In the pause of a print whose nozzle was lost the head may get one
+    # In the pause of a print whose nozzle was lost the head may get one,
+    # but not where a hand may be: a filament change waits
     def _lost_nozzle(self, gcmd):
         pause_resume = self.printer.lookup_object('pause_resume', None)
         paused = (self.changer.current_job(False)[2] == "paused"
                   or (pause_resume is not None and pause_resume.is_paused))
-        return paused and self.changer.tool is None
+        if not paused or self.changer.tool is not None:
+            return False
+        waits = self._waits(())
+        if waits is not None:
+            # (which says more than that the print is paused)
+            raise gcmd.error("%s: %s." % (gcmd.get_command(), waits))
+        return True
     # (measures only with I; otherwise it asks for a measurement later)
     def _noted_only(self, gcmd):
         return 'I' not in gcmd.get_command_parameters()

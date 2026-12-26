@@ -3059,6 +3059,31 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   and sends the board the same commands; only the order in which it creates the bed heater, and with
   it the checksum of the board's configuration and when two of its queries start, changed.
   `printer_config_test.py` knows the new file. — 2026-12-20
+- **INDX: no home out of the last dock after a tool change that was cut short there, and three more
+  of the motion review (host-side, `machine.cfg`, macros, NO reflash).** Behind the last dock stands
+  the front wall of the waste bin, and a home goes back first. A stop in the middle of a pick or a
+  park of that tool (an emergency stop, the power, an error) left the head in there with a nozzle,
+  and the next `G28` drove it into the wall: the step to the side that a home begins with
+  (`safe_start`) can not leave a dock. The tool changer now notes the dock with the write that a
+  pick and a park begin with (`head_in_dock` in its state file), and the write at their end takes
+  the note away: a tool change writes to the card as often as before, four times. After a stop in
+  between, nothing homes, changes a tool or starts a print until the head was pushed to the middle of
+  the bed and `INDX_DOCK_ASIDE` was sent, as after a dock calibration that was given up; the text no
+  longer says "where it was pushed by hand". `INDX_PARK_NOZZLE` into the last dock writes once more,
+  before it goes in. An error that klippy survives holds the home only if the head is still in the
+  dock. No move is new. The script of `[homing_override]` made up a Z of 3 mm after it had picked
+  tool 0, also for a Z that was homed: a home that was stopped before its `G28 Z` left that Z for
+  homed, and it is not homed now. A home, precise homing, the check that a dock is free and the push
+  into a dock that is calibrated ran at the velocity limit of the printer: after
+  `SET_VELOCITY_LIMIT VELOCITY=30` the motors reported no stall (`coolstep_threshold`). They lift the
+  limit and put it back, also after an error, as was done for the acceleration. `SCREEN_PICK` (the
+  touchscreen's "Pick up T5 from its dock") was taken in the pause of a print whose nozzle was lost
+  also while its filament change waits for somebody whose hand may be at the tool, where
+  `INDX_PICK_TOOL` is refused: it is refused too, and `M600` picks the tool up again and goes on with
+  the change (it refused an empty head, and the print could only be canceled). Tests:
+  `head_in_dock_test.py` (a stop after each move of a change), `homing_override_test.py`,
+  `command_gate_test.py`, `print_change_test.py`; `run_toolchanger_test.py` for the note over a
+  restart. ⚠ SIMULATED ONLY. — 2026-12-25
 - **INDX: M600 in a print that a host sends, and old buttons of its prompts (macros, NO reflash;
   ⚠ SIMULATED ONLY).** `M600` of `filament.cfg` took only `print_stats` for a print, which stays at
   `standby` while a host sends its g-code line by line: a color change of the slicer failed there,
