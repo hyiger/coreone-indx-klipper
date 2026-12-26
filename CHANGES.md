@@ -3802,6 +3802,19 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `filament_db_bridge_test.py` `test_klipper_gets_the_spools`, `test_a_klipper_without_the_list`;
   `run_macro_autoload_test.py` `test_which_filament`. ⚠ SIMULATED ONLY. — 2026-12-25
 
+- **A load takes the spool that was held to an NFC reader (host-side and macros, NO reflash).** While
+  the printer asks what was pushed into an empty tool, it can now be told which spool somebody holds
+  to a reader. The question then names that filament, and **Load** loads it with its type, vendor,
+  name, color and spool; a scan alone moves and heats nothing. A spool that is not in the inventory
+  gives the tool its type, vendor, name and color and no spool. A material that `[filaments]` does not
+  know is asked for. A scan without an offer, or after the load has begun, changes nothing, and the
+  **Load** of an earlier scan is refused. New in `printer.filament_stock`: `reader` and `scan`, with the
+  requests `filament_stock/reader` and `filament_stock/scan`, which the bridge of Filament DB sends;
+  and `LOAD_FILAMENT SCAN=<number>`. Without them all is as before. Tests: `filament_stock_test.py`
+  `test_scan`, `maintenance_buttons_test.py` (`test_scan_…`, `test_load_scan`), `prompt_fit_test.py`,
+  `command_gate_test.py`, `number_params_test.py`, `run_macro_autoload_test.py` `test_scan`.
+  ⚠ SIMULATED ONLY. — 2026-12-25
+
 - **Macros: TPU is loaded and unloaded gently (macros, NO reflash; ⚠ SIMULATED ONLY).** `LOAD_FILAMENT`,
   `UNLOAD_FILAMENT` and the filament change of a print (`M600`) moved a flexible filament as they move
   PLA: pushed in at 15 mm/s, and rammed at up to 35 mm/s before it was pulled out. Between the drive

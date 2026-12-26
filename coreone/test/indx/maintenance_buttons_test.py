@@ -14,7 +14,8 @@
 # replaced by another one (#327), and an offer to load is looked at again
 # when it is answered (#336).  A material that no tool can be loaded with
 # (#357) and a TEMP that the nozzle can not have (#358) are refused before
-# anything is picked, unloaded, noted or queued.
+# anything is picked, unloaded, noted or queued.  And a spool that is held to
+# an NFC reader answers the offer that is up, and nothing else.
 #
 # The macros are the real ones, run by the stand-in for klippy of
 # calibration_buttons_test.py; whether a hand may be at the tools is what
@@ -367,16 +368,26 @@ def test_autoload_after_an_abort():
 
 # Which filament it is, asked after the material when there is an inventory
 # (printer.filament_stock): the vendor, the color, and the load notes them
-def stock_printer(folder, spools):
-    printer = material_printer(folder, {1: "---"})
+def stock_printer(folder, spools, reader=False, empty=(1,)):
+    printer = material_printer(folder, {tool: "---" for tool in empty})
     printer.status['indx_filament_sensors'] = runner.Status(
         state="ok", filament_detected=[False] * 8, enabled=[True] * 8,
         sensors=["filament"] * 8)
+    printer.stock = filament_stock_test.stock(spools)
+    printer.stock.config.filaments = printer.materials
+    printer.stock.ask("reader", {'ready': reader})
     printer.status['filament_stock'] = runner.Status(
-        filament_stock_test.stock(spools).get_status(0.))
+        printer.stock.get_status(0.))
     watch(printer)
     insert(printer)
     return printer, watch(printer)
+
+# A spool is held to the NFC reader, and the next look: the buttons of its
+# prompt, if there is one
+def scan(printer, **params):
+    printer.status['filament_stock']['scan'] = filament_stock_test.scanned(
+        printer.stock, **params)
+    return watch(printer)
 
 def test_offer_asks_which():
     al, load = "gcode_macro AUTOLOAD", "gcode_macro LOAD_FILAMENT"
@@ -526,6 +537,364 @@ def test_offer_asks_which():
         # (the next load has none of it)
         now = press(printer, "LOAD_FILAMENT TOOL=2 FILAMENT=PLA")
         check(not printer.status[load].spool, "the spool of the load before")
+
+# With an NFC reader the offer also takes the spool that is held to it: its
+# prompt says which one it is, and the load begins with a button, as before
+SCAN_BLUE = filament_stock_test.spool("s1", "Examplevendor PLA Ocean Blue")
+def scan_printer(folder, spools=(), **more):
+    printer, offer = stock_printer(folder, list(spools), reader=True, **more)
+    check("Hold its spool to the reader" in " ".join(printer.ran)
+          and "PLA" in offer and "PETG" in offer,
+          "an offer with a reader: %s" % (printer.ran,))
+    return printer, offer
+
+def slot_of(printer, tool=1):
+    got = printer.materials.get_status(0.)['slots'][tool]
+    return tuple([got[k] for k in ("material", "vendor", "name", "color",
+                                   "filament_id", "spool_id")])
+NO_SLOT = ("---", None, None, None, None, None)
+
+# A look after a scan that only asks: nothing moves or heats, no tool gets a
+# filament, and the offer is the same one
+def scan_asks(printer, what, labels, text, tool=1, **params):
+    al = printer.status["gcode_macro AUTOLOAD"]
+    offer = al.offer
+    ran = scan(printer, **params)
+    said = " ".join(printer.ran)
+    check(sorted(ran) == sorted(labels) and text in said,
+          "%s: %s, %s" % (what, sorted(ran), printer.ran))
+    check(not [line for line in effects(printer) if not line.startswith(
+        "UPDATE_DELAYED_GCODE ID=_AUTOLOAD_WATCH")]
+          and al.asking == tool and al.offer == offer
+          and slot_of(printer, tool) == NO_SLOT,
+          "%s: more than a question: %s" % (what, printer.ran))
+    check(all(" OFFER=%d" % (offer,) in c for c in ran.values()),
+          "%s: another offer: %s" % (what, ran))
+    check(not watch(printer) and "prompt_" not in " ".join(printer.ran),
+          "%s: twice: %s" % (what, printer.ran))
+    return ran
+
+def scan_loads(printer, command, want, tool=1):
+    now = press(printer, command)
+    check("INDX_PICK_TOOL TOOL=%d S=1" % (tool,) in printer.ran
+          and printer.status["gcode_macro LOAD_FILAMENT"].waiting
+          and printer.status["gcode_macro AUTOLOAD"].asking == -1
+          and slot_of(printer, tool) == NO_SLOT,
+          "%s: %s" % (command, printer.ran))
+    press(printer, now["Continue"])
+    check(slot_of(printer, tool) == want, "%s: the tool has %s, not %s"
+          % (command, slot_of(printer, tool), want))
+
+SCAN_FOOT = ["Another", "Not now"]
+def test_scan_chooses():
+    spool = filament_stock_test.spool
+    tag = {'type': "PETG", 'vendor': "Tagvendor", 'name': "Black",
+           'color': "#101010"}
+    with tempfile.TemporaryDirectory() as folder:
+        # A spool of the inventory: all of it, with its number
+        printer, offer = scan_printer(folder, [SCAN_BLUE])
+        now = scan_asks(printer, "a spool", ["Load"] + SCAN_FOOT,
+                        "prompt_text Examplevendor PLA Ocean Blue, 740 g left",
+                        match="spool", spool=SCAN_BLUE)
+        check("not in the inventory" not in " ".join(printer.ran), "known")
+        scan_loads(printer, now["Load"],
+                   ("PLA", "Examplevendor", "Examplevendor PLA Ocean Blue",
+                    "#1f5fa8", "f1", "s1"))
+        # One that is not in it: what its tag says, and no spool
+        printer, offer = scan_printer(folder, [SCAN_BLUE])
+        scan(printer, match=None, spool=tag)
+        said = " ".join(printer.ran)
+        check("prompt_text Tagvendor Black\"" in said
+              and "This spool is not in the inventory." in said
+              and "PETG in tool 1" in said, "a tag alone: %s" % (said,))
+        now = scan_asks(printer, "a tag alone", ["Load"] + SCAN_FOOT,
+                        "Tagvendor Black", match=None, spool=tag)
+        scan_loads(printer, now["Load"], ("PETG", "Tagvendor", "Black",
+                                          "#101010", None, None))
+        # ... or only its filament is: that one, and not a guessed spool
+        printer, offer = scan_printer(folder, [SCAN_BLUE])
+        now = scan_asks(printer, "the filament alone", ["Load"] + SCAN_FOOT,
+                        "Ocean Blue", match="filament", spool=SCAN_BLUE)
+        scan_loads(printer, now["Load"],
+                   ("PLA", "Examplevendor", "Examplevendor PLA Ocean Blue",
+                    "#1f5fa8", "f1", None))
+        # Without an inventory (no Filament DB) it is the same
+        printer, offer = scan_printer(folder)
+        now = scan_asks(printer, "no inventory", ["Load"] + SCAN_FOOT,
+                        "Tagvendor Black", match=None, spool=tag)
+        scan_loads(printer, now["Load"], ("PETG", "Tagvendor", "Black",
+                                          "#101010", None, None))
+        # The other buttons: back to the materials, and no load
+        printer, offer = scan_printer(folder, [SCAN_BLUE])
+        now = scan(printer, match="spool", spool=SCAN_BLUE)
+        offer = press(printer, now["Another"])
+        check("PLA" in offer and "Hold its spool" in " ".join(printer.ran),
+              "Another: %s" % (printer.ran,))
+        check(not watch(printer), "the scan of before: %s" % (printer.ran,))
+        untouched(printer, now["Load"], "Load of before Another", "is over")
+        now = scan(printer, match="spool", spool=SCAN_BLUE)
+        press(printer, now["Not now"])
+        check(printer.status["gcode_macro AUTOLOAD"].asking == -1
+              and "prompt_end" in " ".join(printer.ran),
+              "Not now: %s" % (printer.ran,))
+        untouched(printer, now["Load"], "Load after Not now", "is over")
+
+# A tag that says nothing: the question again, with why, and its buttons
+# (also those that a screen still shows) work as before
+def test_scan_of_nothing():
+    with tempfile.TemporaryDirectory() as folder:
+        for problem, text in (
+                ("unreadable", "could not be read"),
+                ("not_openprinttag", "no OpenPrintTag"),
+                ("not_filament", "not of a filament")):
+            for before in (False, True):
+                printer, offer = scan_printer(folder)
+                now = scan_asks(printer, problem, sorted(offer), text,
+                                problem=problem)
+                scan_loads(printer, (offer if before else now)["PLA"],
+                           ("PLA", None, None, None, None, None))
+        # ... and the next try counts
+        printer, offer = scan_printer(folder)
+        scan(printer, problem="unreadable")
+        scan_asks(printer, "the next try", ["Load"] + SCAN_FOOT,
+                  "Ocean Blue", match="spool", spool=SCAN_BLUE)
+
+# A scan is for the offer that is up.  Without one it does nothing, now or
+# later, and what was chosen stays
+def test_scan_at_another_time():
+    al, lf = "gcode_macro AUTOLOAD", "gcode_macro LOAD_FILAMENT"
+    red = filament_stock_test.spool("s2", "Examplevendor PLA Red")
+    def nothing(printer, what, **params):
+        before = state(printer), slot_of(printer)
+        scan(printer, **(params or dict(match="spool", spool=red)))
+        check("prompt_" not in " ".join(printer.ran)
+              and [line for line in effects(printer) if not line.startswith(
+                  "UPDATE_DELAYED_GCODE")] == []
+              and (state(printer), slot_of(printer)) == before,
+              "a scan %s: %s" % (what, printer.ran))
+    with tempfile.TemporaryDirectory() as folder:
+        # Before any filament
+        printer, offer = scan_printer(folder, [SCAN_BLUE, red])
+        insert(printer, False)
+        watch(printer)
+        nothing(printer, "with no offer")
+        nothing(printer, "with no offer, of nothing", problem="unreadable")
+        insert(printer)
+        watch(printer)
+        check(printer.status[al].asking == 1 and "Load it as" not in "".join(
+            printer.ran) and "load it as" in " ".join(printer.ran)
+              and "Red" not in " ".join(printer.ran),
+              "the offer after a scan: %s" % (printer.ran,))
+        check(not watch(printer), "the scan of before: %s" % (printer.ran,))
+        # After the choice: by a scan, and by hand; while the load waits for
+        # the filament, while it asks whether it is clean, and after it
+        for by_hand in (False, True):
+            printer, offer = scan_printer(folder, [SCAN_BLUE, red])
+            if by_hand:
+                now = press(printer, offer["PLA"])
+                now = press(printer, now["Ocean Blue"])
+            else:
+                now = scan(printer, match="spool", spool=SCAN_BLUE)
+                now = press(printer, now["Load"])
+            nothing(printer, "while the load waits")
+            now = press(printer, now["Continue"])
+            check(slot_of(printer)[-1] == "s1", "the spool of the choice: %s"
+                  % (slot_of(printer),))
+            nothing(printer, "while it asks")
+            press(printer, now["Yes"])
+            nothing(printer, "after the load")
+            check(slot_of(printer)[-1] == "s1", "after it: %s"
+                  % (slot_of(printer),))
+        # While the vendor is asked for: it is the answer
+        printer, offer = scan_printer(folder, [SCAN_BLUE, red])
+        press(printer, offer["PLA"])
+        now = scan_asks(printer, "at the next question", ["Load"] + SCAN_FOOT,
+                        "Red", match="spool", spool=red)
+        # Another one after it: that one, and Load of the first is refused
+        later = scan_asks(printer, "a second one", ["Load"] + SCAN_FOOT,
+                          "Ocean Blue", match="spool", spool=SCAN_BLUE)
+        untouched(printer, now["Load"], "Load of the first scan",
+                  "another tag was held")
+        scan_loads(printer, later["Load"],
+                   ("PLA", "Examplevendor", "Examplevendor PLA Ocean Blue",
+                    "#1f5fa8", "f1", "s1"))
+        # (also when the prompt does not say so yet, or that is no tag)
+        printer, offer = scan_printer(folder)
+        now = scan(printer, match="spool", spool=red)
+        printer.status['filament_stock']['scan'] = (
+            filament_stock_test.scanned(printer.stock, problem="unreadable"))
+        untouched(printer, now["Load"], "Load, and a scan since",
+                  "another tag was held")
+        # While autoload is off
+        printer, offer = scan_printer(folder)
+        press(printer, "AUTOLOAD ENABLE=0")
+        nothing(printer, "while autoload is off")
+        # The filament was pulled out again
+        printer, offer = scan_printer(folder)
+        now = scan(printer, match="spool", spool=red)
+        insert(printer, False)
+        untouched(printer, now["Load"], "Load, pulled out",
+                  "sees no filament")
+        watch(printer)
+        check(printer.status[al].asking == -1, "the offer, pulled out")
+        # While a print of a file or a host runs or is paused, or another
+        # load waits: nothing, and it counts once that is over
+        for what, begin, end in (
+                ("a host prints", lambda p: host(p, "printing"), runner.idle),
+                ("a host is paused", lambda p: host(p, "paused"),
+                 runner.idle),
+                ("a file is printed", lambda p: p.status[
+                    'print_stats'].update(state="printing"),
+                 lambda p: p.status['print_stats'].update(state="complete")),
+                ("another load waits",
+                 lambda p: press(p, "LOAD_FILAMENT TOOL=2"),
+                 lambda p: press(p, "_LOAD_FILAMENT_ABORT"))):
+            printer, offer = scan_printer(folder, [red])
+            begin(printer)
+            nothing(printer, "while " + what)
+            end(printer)
+            now = watch(printer)
+            check(sorted(now) == ["Another", "Load", "Not now"],
+                  "after %s: %s" % (what, printer.ran))
+            # (Load in a print: refused, as the materials are)
+            if "load" not in what:
+                begin(printer)
+                untouched(printer, now["Load"], "Load while " + what, "print")
+
+# Filament waits in two tools: the scan is for the one that is asked about,
+# and the next one is asked for its own
+def test_scan_with_two_tools():
+    al = "gcode_macro AUTOLOAD"
+    red = filament_stock_test.spool("s2", "Examplevendor PLA Red")
+    with tempfile.TemporaryDirectory() as folder:
+        printer, offer = scan_printer(folder, [SCAN_BLUE, red], empty=(1, 4))
+        printer.status['indx_filament_sensors'].filament_detected[4] = True
+        check(not watch(printer) and printer.status[al].asking == 1,
+              "one at a time: %s" % (printer.ran,))
+        now = scan_asks(printer, "the first of two", ["Load"] + SCAN_FOOT,
+                        "in tool 1", match="spool", spool=SCAN_BLUE)
+        now = press(printer, now["Load"])
+        now = press(printer, now["Continue"])
+        press(printer, now["Yes"])
+        check(slot_of(printer)[-1] == "s1" and slot_of(printer, 4) == NO_SLOT,
+              "the first of two has its spool")
+        offer = watch(printer)
+        check(printer.status[al].asking == 4 and "PLA" in offer
+              and "Ocean" not in " ".join(printer.ran),
+              "the offer for the second: %s" % (printer.ran,))
+        check(not watch(printer), "the scan of the first: %s"
+              % (printer.ran,))
+        # (the spool of the first is not for the second)
+        scan_asks(printer, "the spool of the other", sorted(offer),
+                  "That spool is in tool 1", tool=4, match="spool",
+                  spool=SCAN_BLUE)
+        now = scan_asks(printer, "the second of two", ["Load"] + SCAN_FOOT,
+                        "in tool 4", tool=4, match="spool", spool=red)
+        scan_loads(printer, now["Load"],
+                   ("PLA", "Examplevendor", "Examplevendor PLA Red",
+                    "#1f5fa8", "f1", "s2"), tool=4)
+
+# A spool that another tool got between the prompt and its button
+def test_scan_of_a_taken_spool():
+    with tempfile.TemporaryDirectory() as folder:
+        printer, offer = scan_printer(folder, [SCAN_BLUE])
+        now = scan(printer, match="spool", spool=SCAN_BLUE)
+        printer.materials._set_spool(3, {'spool_id': "s1"})
+        printer.on['SET_FILAMENT']()
+        untouched(printer, now["Load"], "a spool of T3", "is in tool 3")
+        # (a tag without a spool is nobody's: two of a kind may be loaded)
+        now = scan(printer, match="filament", spool=SCAN_BLUE)
+        check("Load" in now, "the filament of T3: %s" % (printer.ran,))
+
+# A material that the printer has no temperatures for, or that the tag
+# leaves out: asked for, and the tool gets the spool all the same
+def test_scan_of_another_material():
+    spool = filament_stock_test.spool
+    names = ["ASA", "PC", "PETG", "PLA", "TPU"] + SCAN_FOOT
+    with tempfile.TemporaryDirectory() as folder:
+        for material, text in (("PCTG", "does not know PCTG"),
+                               ("", "The tag names no material")):
+            printer, offer = scan_printer(folder)
+            clear = spool("s7", "Examplevendor Clear", material=material)
+            now = scan_asks(printer, "a spool of '%s'" % (material,), names,
+                            text, match="spool", spool=clear)
+            scan_loads(printer, now["PETG"],
+                       ("PETG", "Examplevendor", "Examplevendor Clear",
+                        "#1f5fa8", "f1", "s7"))
+        # A material with a section of its own, and a variant: as they are
+        for material in ("PCTG", "PLA-CF"):
+            printer, offer = scan_printer(folder)
+            printer.materials.overrides['PCTG'] = {}
+            now = scan_asks(printer, material, ["Load"] + SCAN_FOOT,
+                            material + " in tool 1", match="spool",
+                            spool=spool("s7", "Clear", material=material))
+            check("FILAMENT=%s " % (material,) in now["Load"], "%s" % (now,))
+        # The materials of the offer are not those of the scan
+        printer, offer = scan_printer(folder)
+        now = scan(printer, match="spool",
+                   spool=spool("s7", "Clear", material="PCTG"))
+        untouched(printer, now["PETG"].replace("PETG", "PCTG"), "PCTG",
+                  "not a material")
+
+# The reader is unplugged, or plugged in, while the offer is up; and how
+# often the printer looks
+def test_scan_and_the_reader():
+    def interval(printer):
+        return [line.split("DURATION=")[1] for line in printer.ran
+                if line.startswith("UPDATE_DELAYED_GCODE ID=_AUTOLOAD_WATCH")]
+    with tempfile.TemporaryDirectory() as folder:
+        printer, offer = scan_printer(folder, [SCAN_BLUE])
+        watch(printer)
+        check(interval(printer) == ["0.5"], "with an offer and a reader: %s"
+              % (printer.ran,))
+        printer.status['filament_stock']['reader'] = False
+        check(not watch(printer) and interval(printer) == ["2"],
+              "unplugged: %s" % (printer.ran,))
+        now = press(printer, offer["PLA"])
+        now = press(printer, now["Back"])
+        check("Hold its spool" not in " ".join(printer.ran) and "PLA" in now,
+              "the offer without a reader: %s" % (printer.ran,))
+        printer.status['filament_stock']['reader'] = True
+        now = scan_asks(printer, "plugged in", ["Load"] + SCAN_FOOT, "Ocean",
+                        match="spool", spool=SCAN_BLUE)
+        # (Load works without it)
+        printer.status['filament_stock']['reader'] = False
+        scan_loads(printer, now["Load"],
+                   ("PLA", "Examplevendor", "Examplevendor PLA Ocean Blue",
+                    "#1f5fa8", "f1", "s1"))
+        watch(printer)
+        check(interval(printer) == ["2"], "with no offer: %s"
+              % (printer.ran,))
+        # A list of spools of before there were readers
+        printer, offer = scan_printer(folder)
+        del printer.status['filament_stock']['reader']
+        del printer.status['filament_stock']['scan']
+        check(not watch(printer) and interval(printer) == ["2"],
+              "without a scan: %s" % (printer.ran,))
+
+# LOAD_FILAMENT SCAN=, as the buttons have it, and typed
+def test_load_scan():
+    with tempfile.TemporaryDirectory() as folder:
+        printer, offer = scan_printer(folder)
+        want = "not the last spool that was held"
+        untouched(printer, "LOAD_FILAMENT TOOL=1 SCAN=0", "before any", want)
+        scan(printer, match="spool", spool=SCAN_BLUE)
+        for number in ("0", "2", "", "x"):
+            untouched(printer, "LOAD_FILAMENT TOOL=1 SCAN=" + number,
+                      "SCAN=" + number, want)
+        now = press(printer, "LOAD_FILAMENT TOOL=1 SCAN=1")
+        check("Load PLA into tool 1" in " ".join(printer.ran),
+              "SCAN=1: %s" % (printer.ran,))
+        # (one that is held to it now does not change what was chosen)
+        scan(printer, match="spool", spool=filament_stock_test.spool(
+            "s2", "Red", material="PETG"))
+        press(printer, now["Continue"])
+        check(slot_of(printer) == (
+            "PLA", "Examplevendor", "Examplevendor PLA Ocean Blue",
+            "#1f5fa8", "f1", "s1"), "SCAN=1: %s" % (slot_of(printer),))
+        printer, offer = scan_printer(folder)
+        scan(printer, problem="unreadable")
+        untouched(printer, "LOAD_FILAMENT TOOL=1 SCAN=1", "of nothing", want)
 
 # ... and typed
 def test_load_spool():

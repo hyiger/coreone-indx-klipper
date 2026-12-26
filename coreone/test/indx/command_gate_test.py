@@ -26,6 +26,7 @@ from extras import delayed_gcode, filament_switch_sensor, ili9488_prompt
 from extras import indx_gate, indx_toolchanger
 import macros_test
 import calibration_buttons_test as runner
+import filament_stock_test
 import maintenance_buttons_test as maintenance
 
 EXTRAS = os.path.join(REPO_DIR, "klippy", "extras")
@@ -196,6 +197,10 @@ class Changer:
     def get_questions(self):
         return self._real().get_questions()
 
+# (a spool was held to the NFC reader)
+SCANNED = filament_stock_test.stock_status(match="spool", spool=(
+    filament_stock_test.spool("s1", "Examplevendor PLA Red")))
+
 class Bench:
     def __init__(self):
         maintenance.CONFIGS = CONFIGS
@@ -208,6 +213,7 @@ class Bench:
         st.update(maintenance.unload_printer_status())
         st['indx_nozzle_cleaner'].update(sequence_counts={'purge_clean': 0})
         st['indx_auto_retract'].update(bin_rams=0)
+        st['filament_stock'] = SCANNED
         st['gcode_macro RESUME'] = runner.Status(
             last_extruder_temp=runner.Status(restore=False, temp=0))
         self.pause = st['pause_resume']
@@ -740,7 +746,9 @@ MAY_MOVE = {
     "_LOAD_FILAMENT_ABORT": lambda what, bench: (
         bench.job[2] == "none"
         and what.startswith(("LOAD_FILAMENT ", "LOAD_ALL ")))}
-NEEDS = {"_AUTOLOAD_OFFER": "_AUTOLOAD_OFFER TOOL=2"}
+NEEDS = {"_AUTOLOAD_OFFER": "_AUTOLOAD_OFFER TOOL=2",
+         "_AUTOLOAD_ASK": "_AUTOLOAD_ASK TOOL=2 OFFER=1",
+         "_AUTOLOAD_SCANNED": "_AUTOLOAD_SCANNED TOOL=2 OFFER=1"}
 
 def test_what_is_always_let_in():
     rules = indx_gate.build_rules(8)

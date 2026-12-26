@@ -902,6 +902,19 @@ another tool has is not offered. Without such a list, or with none of that mater
 begins after the material. A page that asks this itself, as Dockside does, answers the offer with
 `_AUTOLOAD_LOAD` without the `CHOOSE=1` of the printer's own buttons, and is not asked again.
 
+**A spool that is held to an NFC reader** answers the same offer, if the Raspberry Pi has one
+([Install](INSTALL.md) says how to set it up). While an offer is up, also at
+its question for the vendor or the color, the prompt then says which filament the tag names, and
+**Load** loads it as if it was chosen by hand: a scan alone never moves or heats anything. **Another**
+goes back to the materials. A spool of the inventory is noted with its number. For one that is not in
+it, the tool gets the type, vendor, name and color of the tag and no spool, and nothing is added to
+the inventory. A material that `[filaments]` does not know (PCTG, say) is asked for, and the tool gets
+that material with the scanned spool. A tag that cannot be read, or that is no OpenPrintTag, is
+said so, and the materials stay. Each scan takes the place of the one before, and the **Load** of an
+earlier one is refused. With filament in two tools the scan is for the one that is asked about.
+Without an offer, or once the load has begun, a scan changes nothing. One that comes while a print
+runs or another question waits counts when that is over, if the offer is still up.
+
 ### Which command may run now
 
 While a load, a change, a cold pull or the guided calibration waits for an answer, or a dock is
@@ -1179,6 +1192,15 @@ Pages and slicers read it per tool in `printer.filaments.slots`: `material`, `ve
   `filament_stock/set` (in Moonraker `printer.filament_stock.set`, `{"spools": [...]}`, at most
   1000), which replaces the whole list. Klipper keeps it in memory only: it is empty after a start
   until the bridge sends it again, and while Filament DB is switched off.
+- `printer.filament_stock.reader` says whether an NFC reader is ready, and
+  `printer.filament_stock.scan` what was held to it last: `number` (counted from 1; 0 before the
+  first), `match` (`spool`: one of the inventory; `filament`: only its filament is known there;
+  `None`: from the tag alone), `spool` (the fields as above; `spool_id` only for a `spool`),
+  `loadable` (whether a tool can be loaded with that material) and `problem` (`unreadable`,
+  `not_openprinttag`, `not_filament`, or `None`). The bridge sends them with `filament_stock/reader`
+  (`{"ready": true}`) and `filament_stock/scan` (`{"match": …, "spool": {…}}` or `{"problem": …}`).
+  `LOAD_FILAMENT TOOL=<n> SCAN=<number>` loads the last scan, as the button of the offer does; its
+  `FILAMENT=` may be another material than that of the spool.
 - `SET_FILAMENT_SPOOL TOOL=<n> …` the same five alone: the spool of the material that the tool has,
   after a load or for a new spool of the same material in a filament change. With none of them it
   forgets which spool it was. **A call names the whole spool**: what it leaves out is not kept from
