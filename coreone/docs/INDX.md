@@ -24,6 +24,7 @@ All of it runs in simulation. "On the printer" is the first printer, as of 2026-
 | Nozzle heater | `heater_pin: indx_head:heater` — Klipper sends the target, the head runs its own control loop | yes |
 | Temperatures | `sensor_type: indx_head` — nozzle (compensated or raw), ambient (TPiS), board, MCU | yes |
 | Print fan | `pin: indx_head:print_fan`; RPM of both fans reported | yes |
+| Heat break fan | `[indx_heatbreak_fan]`: the head runs this fan by itself; when it doesn't turn while the nozzle is hot, the print is paused and the nozzle goes off — see [Heat break fan](#heat-break-fan) | the fan and its speed: yes; the pause: no |
 | Load cell | `sensor_type: indx_head` for `[load_cell]` / `[load_cell_probe]`; trigger evaluated on the xBuddy | yes |
 | Nozzle presence | `INDX_HEAD_QUERY_NOZZLE` | yes |
 | Tool changing | `[indx_toolchanger]`: `T0`…`T7`, `P0`, per-tool temperature targets and offsets — see [Tool changing](#tool-changing) | yes: all eight tools picked, parked and printed with (2026-12-14) |
@@ -2391,6 +2392,70 @@ lowest pull in a purge, which should stay well above 1 kg.
 - A roll that turns hard, or a tight bend of the tube, adds to the pull. If the highest pull of a
   tool comes near the limit, look at the way of its filament first.
 
+## Heat break fan
+
+> New (2026-12-25), and **on** in the stock configuration. The pause has only been tested with a
+> simulated head. How the real head reports a fan that has stopped comes from the sources of its
+> firmware: nobody has stopped the fan of a printer yet.
+
+The small fan on the head keeps the filament above the nozzle cold. Without it, that filament
+goes soft and sticks, and the nozzle clogs some minutes into the print. The head runs the fan by
+itself, at full power while the nozzle is heated or hotter than 50 °C and for two minutes after
+that. It reports the speed and whether the fan turns, and it goes on heating when it doesn't.
+
+`[indx_heatbreak_fan]` looks at those reports. When the nozzle is hot or heated, the fan is
+switched on, and every report of ten seconds in a row says that it isn't turning, the message
+"The heat break fan on the tool head isn't turning" appears. What happens then:
+
+| | |
+|---|---|
+| In a print, of a file or of a host | The `stall_gcode` runs, between two commands of the print. In the stock configuration that is `_HEATBREAK_FAN_STALLED` of [coreone/macros](../macros/README.md): the print is paused as with `PAUSE`, the nozzle goes off (the bed stays on), a prompt says what to check, and the printer [beeps](#beeper). `RESUME` heats the nozzle again and continues the print |
+| Without a print | The nozzle heater is turned off |
+| In a pause that somebody else made | Only the message: the filament change, for one, needs its hot nozzle. If the fan still isn't turning ten seconds after the print goes on, the print is paused for it |
+
+**A print is paused once for each stall.** If you resume with a fan that still isn't turning, a
+message says so and the print goes on. Once the fan has turned, the next stall pauses the print
+again, and so does the same stall in the next print.
+
+A command that is running is finished first. The start of a print is one long command: a fan that
+fails while the bed heats up gives its message at once, and the pause comes after the start.
+
+To check the fan between two prints, run `INDX_SELFTEST CHECKS=fans` (see
+[Self-test](#self-test)). The first printer's read 13363 rpm there.
+
+### Configuration
+
+To switch it off, write this into `printer.cfg`, after the includes:
+
+```
+[indx_heatbreak_fan]
+enable: False
+```
+
+| Option | Default | |
+|---|---|---|
+| `enable` | `True` | Whether the fan is looked at |
+| `stall_time` | 10 | How long it may stand still (s, 3 to 60) |
+| `stall_gcode` | none: `PAUSE` and `M104 S0` | What to do about it in a print. The stock configuration has `_HEATBREAK_FAN_STALLED`. After the default, the nozzle has to be heated by hand before `RESUME` |
+
+`printer.indx_heatbreak_fan` has `enabled` and `stalled`.
+
+### What is no stall
+
+- A fan that is off because the nozzle is cold, and one that runs for the head's board alone.
+- A fan that turns now and then: one good report in ten seconds is enough. A fan that turns
+  slowly is good for the head, too: its firmware only tells whether it saw the fan turn at all.
+- A head that isn't ready, or whose last report is older than a second.
+- The [self-test](#self-test) and the [heater self-test](#heater-self-test), which run the fan
+  themselves and say what they find.
+
+### Where it differs from Prusa's firmware
+
+The firmware (`marlin_server.cpp`) also warns, pauses a print and turns the nozzle off, whose
+temperature the resume brings back. It does so at the first bad report, and also turns the nozzle
+off in a pause. And it pauses a print again at each resume until the fan turns, where this one
+lets it go on.
+
 ## Tool offset calibration
 
 Every nozzle sits a little differently in the head. `[indx_tool_offset]` measures where, the way
@@ -3425,7 +3490,7 @@ The xBuddy has a buzzer, and `[indx_beeper]` uses it when the printer needs some
 
 | | When |
 |---|---|
-| Three short beeps | A print stopped by itself: a `PAUSE` or `M600` in its file, filament that ran out or [is stuck](#stuck-filament), a tool that feeds nothing, a nozzle that the head lost, a chamber that got too hot, an error. Also when a print that was to start later asks whether the plate is clear |
+| Three short beeps | A print stopped by itself: a `PAUSE` or `M600` in its file, filament that ran out or [is stuck](#stuck-filament), a tool that feeds nothing, a [heat break fan](#heat-break-fan) that isn't turning, a nozzle that the head lost, a chamber that got too hot, an error. Also when a print that was to start later asks whether the plate is clear |
 | One long beep | A file was printed to its end |
 | One short beep | The printer worked by itself for some seconds, and now waits for an answer or for a hand: "Push the filament into the tool", "Did filament come out of the nozzle?", a filament that can be pulled out after an unload, the steps of a filament change, a cold pull, the calibration, the self-test and the setup |
 
@@ -4394,6 +4459,9 @@ limit for others:
   integrator.
 - The self-test mode of the head: that the heatbreak fan runs in it and reports a speed within
   three seconds.
+
+Of the [heat break fan](#heat-break-fan), only one that turns has been seen. What the head reports
+of one that has stopped is read from its firmware's sources, and the pause that follows has not run on a printer.
 
 Of the hotend temperature model, only the arithmetic is verified (the section is not in the
 configuration of the first printer):

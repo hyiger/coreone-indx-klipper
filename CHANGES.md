@@ -3075,6 +3075,25 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   board kept what they had, until klippy was restarted. It is a flag now, which a new homing move,
   the end of one and a command that failed set right; `homing.py` is unchanged. Tests:
   `selftest_test.py`, and `homing_override_test.py` for the homing moves. — 2026-12-25
+- **INDX: a heat break fan that doesn't turn pauses the print (host-side and macros, NO reflash;
+  ⚠ SIMULATED ONLY).** The head runs the fan of its heat break by itself, reports when it doesn't
+  turn, and goes on heating; nothing in the port looked at that report outside the two self-tests.
+  Without that fan the filament goes soft above the nozzle and clogs it. New
+  `[indx_heatbreak_fan]` (`klippy/extras/indx_heatbreak_fan.py`), on in `machine-common.cfg`,
+  `enable: False` switches it off. When the nozzle is hot or heated and the reports of 10 seconds
+  in a row have the fan switched on, not fine and below 2000 rpm, a message says so. A print, of a
+  file or of a host, is paused then with `_HEATBREAK_FAN_STALLED` of `filament.cfg`, which turns
+  the nozzle off after the pause noted its temperature (`RESUME` heats it again), and the printer
+  beeps three times. Without a print the nozzle goes off; in a pause that somebody else made there
+  is the message only, and the print is paused when it goes on. Prusa's firmware does the same at
+  its first bad report, also turns the nozzle off in a pause, and pauses again at each resume until
+  the fan turns: here a print is paused once for each stall, and a resume with a fan that still
+  doesn't turn goes on with a message. No alarm while the head starts or its reports are old, with
+  a cold nozzle, or in the self-tests. Tests: `stuck_filament_test.py` (the module, with the real
+  print job of the tool changer), `sd_error_cancel_test.py` (the macro, with Mainsail's `PAUSE`
+  and `RESUME`), `run_macro_cancel_test.py` `test_heatbreak_fan` (a simulated head whose fan has
+  stopped). How the real head reports such a fan is read from its firmware's sources, and has not
+  been seen on a printer. — 2026-12-25
 - **INDX: M600 in a print that a host sends, and old buttons of its prompts (macros, NO reflash;
   ⚠ SIMULATED ONLY).** `M600` of `filament.cfg` took only `print_stats` for a print, which stays at
   `standby` while a host sends its g-code line by line: a color change of the slicer failed there,

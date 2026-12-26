@@ -52,6 +52,10 @@ They need the INDX sections of [INDX.md](../docs/INDX.md) - `[indx_toolchanger]`
   print and says which tool it is and what to check, with `_FILAMENT_STUCK` of `filament.cfg`. So does **a tool that feeds nothing** when it purges,
   with `_FILAMENT_EMPTY`, which offers to load it again. Both are off until you switch them on:
   see "Stuck filament" in [INDX.md](../docs/INDX.md#stuck-filament).
+- **The heat break fan** on the head keeps the filament above the nozzle cold. When it doesn't
+  turn for ten seconds in a print, `_HEATBREAK_FAN_STALLED` of `filament.cfg` pauses the print and turns
+  the nozzle off. Check the fan for debris, then its wiring. `RESUME` heats the nozzle again. This
+  is on: see "Heat break fan" in [INDX.md](../docs/INDX.md#heat-break-fan).
 - **The printer beeps** when a print stopped by itself and needs you, once when it is done, and
   when it has worked for a while and now waits for your answer or your hand, as in a load.
   `BEEPER ENABLE=0` switches that off: see "Beeper" in [INDX.md](../docs/INDX.md#beeper).
