@@ -107,6 +107,7 @@ class FakeCommand:
         self.params = params
     def get_int(self, name, default=None, minval=None, maxval=None):
         return self.params.get(name, default)
+    get = get_int
 
 def test_kept():
     mapping = tm.IndxToolMapping.__new__(tm.IndxToolMapping)

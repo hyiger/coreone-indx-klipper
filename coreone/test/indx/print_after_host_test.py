@@ -459,8 +459,10 @@ def test_mapping():
           and "INDX_TOOL_MAPPING KEEP=1 ID=%d" % (m.printer.status[PA].id,)
           in out, "set: %s" % (out,))
     out = m.fire()
-    check(sent(out) == ["RESTORE=1"] and STARTED in out
-          and out.index("INDX_TOOL_MAPPING RESTORE=1") < out.index(STARTED),
+    # (one command does both: a file that can not be started takes the
+    # mapping along, print_bound_test)
+    both = 'INDX_TOOL_MAPPING RESTORE=1 FILENAME="%s"' % (FILE,)
+    check(sent(out) == ["RESTORE=1"] and both in out and STARTED not in out,
           "started: %s" % (out,))
     # (nothing is mapped: nothing is said about it)
     m = machine()
@@ -491,7 +493,8 @@ def test_mapping():
     out = m.fire()
     check(asked(out) and not sent(out) and m.map.kept, "asks: %s" % (out,))
     out = m.run(m.clear_button(out))
-    check(sent(out) == ["RESTORE=1"] and STARTED in out, "clear: %s" % (out,))
+    check(sent(out) == ["RESTORE=1"] and both in out and STARTED not in out,
+          "clear: %s" % (out,))
 
 # A print of a host counts once, however often it is looked at
 def test_counted_once():

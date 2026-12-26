@@ -751,8 +751,11 @@ class Tests:
         # answer, and here that is a process that may be kept waiting:
         # no limit on it holds every time.  What the time is worth is
         # checked on the emulated board, where time is counted.)
-        check(0. < st["bus_response_time"] <= st["bus_response_time_peak"]
-              < 1., "answer times: %s" % (st,))
+        # (The first is the longest since the last report: 0 when no
+        # request was answered between two of them.)
+        check(0. <= st["bus_response_time"] <= st["bus_response_time_peak"]
+              < 1. and st["bus_response_time_peak"], "answer times: %s"
+              % (st,))
         reports = st["status_reports"]
         time.sleep(0.5)
         check(api.query("indx_head")["status_reports"] >= reports + 3,

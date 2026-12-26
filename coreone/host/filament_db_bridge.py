@@ -194,13 +194,14 @@ def match_tag(items, tag):
     """What an inventory knows of a tag (nfc_reader.decode), as Klipper takes
     it: the spool that has its number, or else the filament that is called
     the same, or else what the tag itself says.  A spool is never guessed: the
-    grams of a print go to it."""
+    grams of a print go to it.  So a number that several of them have says no
+    spool, but their filament if it is one."""
     number = tag["instance_id"].lower()
-    for item in items if number else ():
-        for sp in item.get("spools") or []:
-            if (sp.get("instance_id") or "").lower() == number:
-                return {"match": "spool", "spool": make_stock(
-                    [dict(item, spools=[sp])])[0]}
+    have = [(item, sp) for item in items for sp in item.get("spools") or []
+            if number and (sp.get("instance_id") or "").lower() == number]
+    if len(have) == 1:
+        return {"match": "spool", "spool": make_stock(
+            [dict(have[0][0], spools=[have[0][1]])])[0]}
     def words(text):
         return " ".join((text or "").split()).lower()
     def called(text, tagged, cut):
@@ -212,6 +213,11 @@ def match_tag(items, tag):
         same = same or [x for x in items if name and vendor
                         and called(x.get("name"), name, cut)
                         and called(x.get("vendor"), vendor, cut)]
+    if have:
+        logging.warning("NFC: %d spools of the inventory have the number of "
+                        "this tag, so none is chosen", len(have))
+        if all(item is have[0][0] for item, sp in have):
+            same = [have[0][0]]
     if len(same) == 1:
         spool = make_stock([dict(same[0], spools=[{}])])[0]
         return {"match": "filament", "spool": spool}
@@ -1018,6 +1024,16 @@ class Bridge:
         """A tag was held to the reader."""
         self.scans += 1
         scan = self.scans
+        # (Klipper counts it now: what asks for a spool after this is not
+        # what it is for, however long the rest takes)
+        try:
+            number = (await self.mr.call("printer.filament_stock.scanning",
+                                         {}, 10)).get("number")
+        except MR_ERRORS as e:
+            if not (isinstance(e, MoonrakerError) and nothing_kept(e)):
+                logging.info("Klipper did not take the scan: %s", e)
+                return
+            number = None       # (a Klipper of a version without it)
         if tag is None:
             logging.info("NFC: a tag that says nothing: %s", problem)
             out = {"problem": problem}
@@ -1038,6 +1054,8 @@ class Bridge:
                 }.get(out["match"], "none of the inventory"))
         if scan != self.scans:
             return      # (another one was held to it meanwhile)
+        if number is not None:
+            out["number"] = number
         # (once: a scan that Klipper does not take is made again by hand)
         try:
             await self.mr.call("printer.filament_stock.scan", out, 10)

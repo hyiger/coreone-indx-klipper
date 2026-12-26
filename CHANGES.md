@@ -4065,6 +4065,26 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `filament_db_bridge_test.py` `test_klipper_gets_the_spools`, `test_a_klipper_without_the_list`;
   `run_macro_autoload_test.py` `test_which_filament`. ⚠ SIMULATED ONLY. — 2026-12-25
 
+- **Filament: six cases in which something of one print, tool or spool counted for another (host-side
+  and macros, NO reflash; ⚠ SIMULATED ONLY).** Found in a review.
+  (1) *An alarm of the stuck filament check that came late* (#437) paused the next print if that had the
+  same tool. It carries the number of its print now.
+  (2) *A pull from before `M591 S1`, or of the print before* (#446) could stop a print. The samples of the
+  load cell are divided at the switch, also within a batch, and count for a print only after the moves
+  that were queued when it began (`indx_stuck_filament.py`).
+  (3) *A delayed print whose file was gone* (#439) left its tool mapping and spool joins to the next
+  print. `INDX_TOOL_MAPPING RESTORE=1 FILENAME="<name>"` puts them back and starts the file, or leaves
+  everything as it was (`indx_tool_mapping.py`, `print_delay.cfg`).
+  (4) *A scan that the bridge had to look up* (#440) went to whichever tool was asked about by then.
+  Klipper numbers a tag when it is read (`filament_stock/scanning`), and an offer takes only what was
+  read after it came up. An older bridge or Klipper works as before.
+  (5) *A tag number that two spools have* (#447) chose the first of them, and its weight went down with
+  each print. None is chosen now.
+  (6) *A test of the bridge* (#441) did not wait for the event that it checks, nor did two others for the
+  end of the first read; `run_sim_test.py` took two reports of the bus right after one another for an
+  error. `stuck_filament_test.py`, `print_bound_test.py`, `filament_stock_test.py`,
+  `maintenance_buttons_test.py`, `filament_db_bridge_test.py`. — 2026-12-26
+
 - **A load takes the spool that was held to an NFC reader (host-side and macros, NO reflash).** While
   the printer asks what was pushed into an empty tool, it can now be told which spool somebody holds
   to a reader. The question then names that filament, and **Load** loads it with its type, vendor,

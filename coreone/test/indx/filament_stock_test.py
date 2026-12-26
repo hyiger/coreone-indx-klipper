@@ -124,8 +124,9 @@ def test_what_is_taken():
           "a key for each vendor: %s" % (keys,))
     check(st.get_status(0.) == {
         'spools': st.spools, 'reader': False,
-        'scan': {'number': 0, 'match': None, 'problem': None, 'spool': None,
-                 'loadable': False}}, "the status: %s" % (st.get_status(0.),))
+        'scan': {'number': 0, 'last': 0, 'match': None, 'problem': None,
+                 'spool': None, 'loadable': False}}, "the status: %s"
+          % (st.get_status(0.),))
     for left, want in ((0, 0), (12.6, 13), (-1, None), (True, None),
                        (float("inf"), None), (float("nan"), None)):
         got = stock([spool("s1", "Red", left_g=left)]).spools[0]['left_g']
@@ -229,6 +230,32 @@ def test_scan():
              spool=one)
         check(st.get_status(0.)['scan']['spool'] is None, "%s: a spool"
               % (said,))
+    # A tag that was read before the bridge knew whose it is: its number is
+    # of then, and one that is late, or of another Klipper, is none
+    last = st.get_status(0.)['scan']
+    check(last['last'] == last['number'], "the last one: %s" % (last,))
+    n = last['number'] + 1
+    check(config.ask("scanning", {}) == {'number': n}, "its number")
+    now = st.get_status(0.)['scan']
+    check(now == dict(last, last=n) and last['last'] == n - 1,
+          "a tag that was only read: %s" % (now,))
+    check(config.ask("scanning", {}) == {'number': n + 1}, "the next")
+    scan({'number': n, 'last': n + 1, 'spool_id': "s1"}, "the first of two",
+         match="spool", spool=one, number=n)
+    scan({'number': n + 1, 'last': n + 1}, "the second", match="spool",
+         spool=one, number=n + 1)
+    scan({'number': n + 2, 'last': n + 2}, "one without a number",
+         match="spool", spool=one)
+    scan({'number': n + 3, 'last': n + 3}, "... or with none",
+         match="spool", spool=one, number=None)
+    for number in (0, n, n + 3, n + 4, -1):
+        try:
+            config.ask("scan", {'match': "spool", 'spool': one,
+                                'number': number})
+        except Refused:
+            pass
+        else:
+            check(False, "scan %d was taken" % (number,))
     # Nothing that could be shown: refused, and no scan
     before = st.get_status(0.)
     for params in ({}, {'match': "spool"}, {'spool': None}, {'spool': "x"},

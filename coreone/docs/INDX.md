@@ -937,7 +937,11 @@ it, the tool gets the type, vendor, name and color of the tag and no spool, and 
 the inventory. A material that `[filaments]` does not know (PCTG, say) is asked for, and the tool gets
 that material with the scanned spool. A tag that cannot be read, or that is no OpenPrintTag, is
 said so, and the materials stay. Each scan takes the place of the one before, and the **Load** of an
-earlier one is refused. With filament in two tools the scan is for the one that is asked about.
+earlier one is refused. With filament in two tools the scan is for the one that is asked about when the
+spool is held to the reader: if the bridge has to look the spool up first and another question comes
+up meanwhile, that scan does nothing, and the spool is held to it again. A number that several spools
+of the inventory have chooses none of them: the tool gets the filament and no spool, and the log of
+the bridge says so.
 Without an offer, or once the load has begun, a scan changes nothing. One that comes while a print
 runs or another question waits counts when that is over, if the offer is still up.
 
@@ -1242,11 +1246,13 @@ Pages and slicers read it per tool in `printer.filaments.slots`: `material`, `ve
   until the bridge sends it again, and while Filament DB is switched off.
 - `printer.filament_stock.reader` says whether an NFC reader is ready, and
   `printer.filament_stock.scan` what was held to it last: `number` (counted from 1; 0 before the
-  first), `match` (`spool`: one of the inventory; `filament`: only its filament is known there;
+  first), `last` (the number of the last tag that was read, whose scan may still be to come: a question
+  that comes up now takes only what is numbered after it), `match` (`spool`: one of the inventory; `filament`: only its filament is known there;
   `None`: from the tag alone), `spool` (the fields as above; `spool_id` only for a `spool`),
   `loadable` (whether a tool can be loaded with that material) and `problem` (`unreadable`,
   `not_openprinttag`, `not_filament`, or `None`). The bridge sends them with `filament_stock/reader`
-  (`{"ready": true}`) and `filament_stock/scan` (`{"match": …, "spool": {…}}` or `{"problem": …}`).
+  (`{"ready": true}`) and `filament_stock/scan` (`{"match": …, "spool": {…}}` or `{"problem": …}`, with
+  the `number` that `filament_stock/scanning` gave out when the tag was read).
   `LOAD_FILAMENT TOOL=<n> SCAN=<number>` loads the last scan, as the button of the offer does; its
   `FILAMENT=` may be another material than that of the spool.
 - `SET_FILAMENT_SPOOL TOOL=<n> …` the same five alone: the spool of the material that the tool has,
@@ -2082,7 +2088,9 @@ do this time still takes the place of the waste bin. Without a `purge_gcode`, a 
   and both reasons are reported; the warning then does not say that the tool takes over. In a
   chain, each tool is held against what the file asked of the g-code tool it takes over.
 - `INDX_TOOL_MAPPING KEEP=1` puts the mapping and the joins away: there are none then.
-  `RESTORE=1` puts them back, once, in the place of what there is, and `DROP=1` forgets them. For a
+  `RESTORE=1` puts them back, once, in the place of what there is, and `DROP=1` forgets them.
+  `RESTORE=1 FILENAME="<name>"` starts that file with them; if it can't be started, they are
+  forgotten, and the mapping that there was stays. For a
   print that starts later (`PRINT_AFTER` of [coreone/macros](../macros/README.md)): it prints with
   the tools that were chosen for it, whatever somebody mapped while it waited, and a print that
   starts before it does not. `printer.indx_tool_mapping.kept` says whether something is put away;
@@ -2452,7 +2460,8 @@ enable: True
 ### Commands
 
 - `M591 S1`, `M591 S0` — switch the detection on or off for the moves that follow, until the end
-  of the print. `M591 R` goes back to what the configuration has. `M591` alone reports the state
+  of the print. What the filament was pulled with before the switch, or in the print before, never
+  stops the print. `M591 R` goes back to what the configuration has. `M591` alone reports the state
   and the highest pull of each tool in the last print.
 
 **To find out whether the limit suits your filaments**, leave the detection off and print. The

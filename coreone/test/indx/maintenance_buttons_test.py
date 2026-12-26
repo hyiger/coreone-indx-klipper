@@ -884,6 +884,85 @@ def test_scan_with_two_tools():
                    ("PLA", "Examplevendor", "Examplevendor PLA Red",
                     "#1f5fa8", "f1", "s2"), tool=4)
 
+# A spool whose tag was read before the question that is up when the printer
+# learns which one it is (#440): it is not for that one
+def test_scan_that_comes_late():
+    al = "gcode_macro AUTOLOAD"
+    red = filament_stock_test.spool("s2", "Examplevendor PLA Red")
+    late = {'match': "spool", 'spool': SCAN_BLUE}
+    def read(printer):
+        # (a tag is read; what it is comes later)
+        number = printer.stock.ask("scanning", {})['number']
+        printer.status['filament_stock']['scan'] = (
+            printer.stock.get_status(0.)['scan'])
+        return number
+    def is_late(printer, number, tool, what):
+        offer = printer.status[al].offer
+        now = scan(printer, number=number, **late)
+        check(not now and "Ocean" not in " ".join(printer.ran)
+              and printer.status[al].asking == tool
+              and printer.status[al].offer == offer,
+              "%s: %s" % (what, printer.ran))
+        # One that is made now is for it
+        now = scan_asks(printer, what + ", the next scan",
+                        ["Load"] + SCAN_FOOT, "in tool %d" % (tool,),
+                        tool=tool, match="spool", spool=red,
+                        number=read(printer))
+        scan_loads(printer, now["Load"],
+                   ("PLA", "Examplevendor", "Examplevendor PLA Red",
+                    "#1f5fa8", "f1", "s2"), tool=tool)
+    with tempfile.TemporaryDirectory() as folder:
+        # The offer that was up is answered, and another tool is asked about
+        printer, offer = scan_printer(folder, [SCAN_BLUE, red], empty=(1, 4))
+        printer.status['indx_filament_sensors'].filament_detected[4] = True
+        number = read(printer)
+        check(not watch(printer), "a tag that was only read: %s"
+              % (printer.ran,))
+        press(printer, offer["Not now"])
+        watch(printer)
+        is_late(printer, number, 4, "another tool")
+        # ... or the same tool again, whose filament was pulled out
+        printer, offer = scan_printer(folder, [SCAN_BLUE, red])
+        first = printer.status[al].offer
+        number = read(printer)
+        detected = printer.status['indx_filament_sensors'].filament_detected
+        detected[1] = False
+        watch(printer)
+        detected[1] = True
+        watch(printer)
+        check(printer.status[al].offer != first, "the same offer")
+        is_late(printer, number, 1, "the same tool, another offer")
+        # No question at all when the tag was read
+        printer, offer = scan_printer(folder, [SCAN_BLUE, red], empty=(1, 4))
+        press(printer, offer["Not now"])
+        watch(printer)
+        number = read(printer)
+        printer.status['indx_filament_sensors'].filament_detected[4] = True
+        watch(printer)
+        is_late(printer, number, 4, "no question")
+        # The offer that was up is still the one: it is for that, however late
+        printer, offer = scan_printer(folder, [SCAN_BLUE, red])
+        number = read(printer)
+        for i in range(5):
+            check(not watch(printer), "nothing is known yet")
+        now = scan_asks(printer, "late, for the same offer",
+                        ["Load"] + SCAN_FOOT, "in tool 1", number=number,
+                        **late)
+        scan_loads(printer, now["Load"],
+                   ("PLA", "Examplevendor", "Examplevendor PLA Ocean Blue",
+                    "#1f5fa8", "f1", "s1"))
+        # A Klipper that does not tell the last one that was read
+        printer, offer = scan_printer(folder, [SCAN_BLUE])
+        press(printer, offer["Not now"])
+        del printer.status['filament_stock']['scan']['last']
+        detected = printer.status['indx_filament_sensors'].filament_detected
+        detected[1] = False
+        watch(printer)
+        detected[1] = True
+        watch(printer)
+        check(printer.status[al].asking == 1 and printer.status[al].scan == 0,
+              "without the last one: %s" % (printer.status[al],))
+
 # A spool that another tool got between the prompt and its button
 def test_scan_of_a_taken_spool():
     with tempfile.TemporaryDirectory() as folder:

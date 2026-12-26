@@ -269,7 +269,11 @@ class Printer:
             self.job = job
         prev, self.state = self.state, state
         self.handlers["indx_toolchanger:job"](self.job, "file", state, prev)
-    # the motion: what is sent now is done when flush() says so
+    # the motion: what is sent now is done when flush() says so.  (busy:
+    # there are moves that nobody knows the time of yet)
+    busy = False
+    def check_busy(self, eventtime):
+        return self.now, self.now, not self.busy
     def register_lookahead_callback(self, callback):
         self.flushes.append(callback)
     def flush(self, print_time):
@@ -427,7 +431,139 @@ def test_action():
     p.register_callback = register
     p.tool, p.state = 1, "printing"
     check(p.play(-15000., 1.) is not None, "the next one is not found")
+    # ... or after the end, and the beginning of another print with the
+    # same tool (#437)
+    for cause in ("stuck", "empty"):
+        for other in (True, False):
+            p = Printer(script + "empty_gcode:\n    _FILAMENT_EMPTY\n")
+            register, late = p.register_callback, []
+            p.register_callback = late.append
+            if cause == "stuck":
+                p.play(-15000., .5)
+            else:
+                p.purge(EMPTY)
+            check(len(late) == 1, "%s: %d turns" % (cause, len(late)))
+            if other:
+                p.set_state("none")
+                p.set_state("printing", 2)
+            late[0](p.now)
+            if not other:
+                check(len(p.ran) == 1 and p.module.stuck_job == 1
+                      and p.beeps == 1, "%s: %s" % (cause, p.ran))
+                continue
+            check(not p.ran and p.module.stuck_job is None and not p.beeps
+                  and p.state == "printing",
+                  "%s, in the next print: %s" % (cause, p.ran))
+            p.register_callback = register
+            if cause == "stuck":
+                p.play(-15000., .5)
+            else:
+                p.purge(EMPTY)
+            check(len(p.ran) == 1 and p.module.stuck_job == 2
+                  and p.module.cause == cause and p.beeps == 1,
+                  "%s, found in the next print: %s" % (cause, p.ran))
     print("ok   a pause, a script, and a turn that came late")
+
+# (#446) A pull is one of the time in which the detection is on, and of the
+# print that runs: also when both change within a batch of samples
+def test_borders():
+    # M591 S1, with the filament tight until then, at each place of a batch
+    for lag in (.02, .095, .11, .2):
+        p = Printer()
+        p.M591(S="1")
+        p.flush(p.now + lag)
+        n = int(lag * RATE)
+        check(p.play([-25000.] * n + [-5000.] * 110, rate=RATE) is None
+              and p.module.enabled, "M591 S1 after %.3f s of a pull: %s"
+              % (lag, p.said))
+        check(p.play(-15000., .5) is not None, "none after S1")
+        # (and as short as that after it)
+        p = Printer()
+        p.M591(S="1")
+        p.flush(p.now + lag)
+        when = p.play([0.] * n + [-15000.] * 400, rate=RATE)
+        check(when is not None and when < lag + .4, "a pull right after S1:"
+              " %s" % (when,))
+        # S0 and R: what came before them counts, and nothing after them
+        for params in ({'S': "0"}, {'R': ""}):
+            for early in (True, False):
+                if lag > .15 and not early:
+                    continue    # (that is long enough for an alarm)
+                p = Printer()
+                p.M591(S="1")
+                p.flush(p.now)
+                p.play(-5000., .3)
+                p.M591(**params)
+                p.flush(p.now + (.3 if early else 0.) + lag)
+                p.module.enabled = True     # (for the turn of the alarm)
+                got = p.play(-15000., 1.)
+                check((got is not None) == early, "%s after %.3f s: %s"
+                      % (params, lag, got))
+        # S1 once more changes nothing
+        p = Printer(ON)
+        p.play(-15000., .15)
+        p.M591(S="1")
+        p.flush(p.now + .02)
+        when = p.play(-15000., .3)
+        check(when is not None and when < .15, "S1 twice: %s" % (when,))
+    # The next print, right after one that ended with a pull
+    for busy in (False, True):
+        p = Printer(ON)
+        check(p.play(-18000., .19) is None, "an alarm after 0.19 s")
+        p.set_state("none")
+        p.busy = busy
+        p.set_state("printing", 2)
+        if busy:
+            # (the last moves of the one before are still under way)
+            check(p.play(-18000., .5) is None, "an alarm of the last print")
+            p.flush(p.now + .1)
+            check(p.play(-18000., .1) is None, "an alarm of its last move")
+        check(p.play(0., .15) is None and not any(p.module.peaks),
+              "the pull of the last print: %s, %s"
+              % (p.said, p.module.peaks))
+        check(p.play(-15000., .5) is not None and p.module.stuck_job == 2,
+              "none in the next print")
+        # ... or after its pause
+        p.busy = False
+        p.play(-18000., .19)
+        p.set_state("printing")
+        check(p.play(0., .15) is None, "a pull of the pause")
+    # A print that nobody has looked at yet: found with the first samples
+    p = Printer(ON)
+    p.play(-18000., .19)
+    def look():
+        p.is_printing = lambda: p.state == "printing"
+        p.set_state("none")
+        p.set_state("printing", 2)
+        return True
+    p.is_printing = look
+    check(p.play(-18000., .09) is None and p.play(0., .15) is None
+          and not any(p.module.peaks), "a print that was just seen: %s"
+          % (p.said,))
+    # M591 is of the print that has begun, though nobody has looked
+    p = Printer()
+    def begun():
+        del p.current_job, p.is_printing
+        p.set_state("none")
+        p.set_state("printing", 2)
+        return True
+    p.is_printing = begun
+    p.current_job = lambda fresh=True: (
+        (fresh and begun() and None) or (1, "file", "printing"))
+    p.M591(S="1")
+    p.flush(p.now)
+    check(p.module.enabled and p.play(-15000., .5) is not None,
+          "M591 S1 at the beginning of a print")
+    # A purge that S1 comes into the middle of says nothing yet
+    for lag, alarm in ((.3, False), (-.1, True)):
+        p = Printer()
+        p.play(FREE, .3)
+        p.M591(S="1")
+        p.flush(p.now + lag)
+        p.purge(EMPTY)
+        check(p.purge_pull()[0] is not None and bool(p.ran) == alarm,
+              "S1 %.1f s after a purge began: %s" % (lag, p.ran))
+    print("ok   a pull before the switch, or before the print, is none")
 
 def test_message():
     end = "// action:prompt_end"
@@ -1089,6 +1225,7 @@ def main():
     test_record()
     test_no_alarm()
     test_action()
+    test_borders()
     test_message()
     test_M591()
     test_empty()
