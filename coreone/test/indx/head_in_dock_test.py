@@ -50,6 +50,10 @@ class Bench(homes.DirectHomes):
                 "INDX_DOCK_CALIBRATE", "INDX_DOCK_ACCEPT", "INDX_DOCK_ABORT",
                 "INDX_DOCK_ASIDE", "INDX_PARK_NOZZLE")})
         tc.print_or_pause = lambda *args, **kwargs: False
+        self.asked = 0
+        def asks():
+            self.asked += 1
+        self.printer.register_event_handler("indx_beeper:asks", asks)
         del self.did[:]
     def ok(self, name, **params):
         error = self.home(name, **params)
@@ -98,6 +102,8 @@ def in_dock(state_file, dock=2):
     bench.ok("INDX_DOCK_CALIBRATE", DOCK=str(dock))
     check(bench.changer.calibrating == dock and not bench.motors_on()
           and bench.saved() == dock, "the head is not out of hand")
+    # (somebody has to push it: a beep, klippy/extras/indx_beeper.py)
+    check(bench.asked == 1, "it asked %d times" % (bench.asked,))
     return bench
 
 def test_abort(state_file):

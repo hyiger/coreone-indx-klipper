@@ -33,7 +33,7 @@ All of it runs in simulation. "On the printer" is the first printer, as of 2026-
 | Tool offset calibration | `[indx_tool_offset]`: `INDX_TOOL_OFFSET_CALIBRATE` / `G427` measure where each nozzle is — Z with the load cell on the bed, X and Y with the tool offset sensor — see [Tool offset calibration](#tool-offset-calibration) | yes, all eight tools (2026-12-18) |
 | Tool mapping, spool join | `[indx_tool_mapping]`: `M863`, `M864` and `INDX_SPOOL_JOIN` — the tools of a g-code file taken from other docks, and a second tool that goes on when the first runs out — see [Tool mapping and spool join](#tool-mapping-and-spool-join) | yes (2026-12-23) |
 | Filament sensors | `[indx_filament_sensors]`: the sensors of the eight tools, read from the extension board while the head is polled; a runout starts the filament change (`M600` of the stock configuration), or joins a spool or pauses the print — see [Filament sensors](#filament-sensors) | yes; a runout with `M600` (2026-12-15) and with a joined spool (2026-12-23) |
-| Beeper | `[indx_beeper]`: the buzzer of the xBuddy, three short beeps when a print stopped by itself and needs somebody, a long one when it is done; `BEEPER` — see [Beeper](#beeper) | no |
+| Beeper | `[indx_beeper]`: the buzzer of the xBuddy, three short beeps when a print stopped by itself and needs somebody, a long one when it is done, a short one when the printer has worked and now waits for an answer or for a hand; `BEEPER` — see [Beeper](#beeper) | no |
 | Stuck filament | `[indx_stuck_filament]`: the load cell sees the pull of the extruder at a filament that does not come from its spool, or that a tool feeds nothing in its purge, and the print is paused; `M591` — see [Stuck filament](#stuck-filament). **Off** in the stock configuration | the pull was measured with a filament held by hand (2026-12-25); the pause: no |
 | Printing from PrusaSlicer | `[indx_gcode]`, `G27`, `M109 R`/`C` and a printer profile for Klipper in `coreone/slicer` — see [Printing from PrusaSlicer](#printing-from-prusaslicer) | yes, with up to eight tools (2026-12-14) |
 | Automatic retraction | `[indx_auto_retract]`: the nozzle of a tool that is not printing is kept empty — the filament is pulled back after a purge and a print and before the bed is probed, and pushed forth before the next extrusion — see [Automatic retraction](#automatic-retraction) | yes, in the prints since 2026-12-12 |
@@ -3403,7 +3403,8 @@ A heater whose temperature is not read for 30 seconds has failed.
 
 ## Beeper
 
-> Simulated only: the pin, the tone and the volume are those of Prusa's firmware.
+> The pin, the tone and the volume are those of Prusa's firmware. Heard on the printer with
+> `BEEPER TEST=1`; when it beeps is simulated only.
 
 The xBuddy has a buzzer, and `[indx_beeper]` uses it when the printer needs somebody.
 
@@ -3411,13 +3412,29 @@ The xBuddy has a buzzer, and `[indx_beeper]` uses it when the printer needs some
 |---|---|
 | Three short beeps | A print stopped by itself: a `PAUSE` or `M600` in its file, filament that ran out or [is stuck](#stuck-filament), a tool that feeds nothing, a nozzle that the head lost, a chamber that got too hot, an error. Also when a print that was to start later asks whether the plate is clear |
 | One long beep | A file was printed to its end |
+| One short beep | The printer worked by itself for some seconds, and now waits for an answer or for a hand: "Push the filament into the tool", "Did filament come out of the nozzle?", a filament that can be pulled out after an unload, the steps of a filament change, a cold pull, the calibration, the self-test and the setup |
 
 They come once the printer has done its part and waits: with `M600` after the unload, when the
-filament can be pulled out. What somebody does at a screen or at the printer (a pause, a cancel, a
-load, a calibration) does not beep. There is no second beep when nobody comes.
+filament can be pulled out. What somebody does at a screen or at the printer (a pause, a cancel)
+does not beep. There is no second beep when nobody comes.
+
+The short beep is for somebody who looked away while the printer was busy:
+
+- It comes when a prompt came up while the printer worked (a command ran, or the head moved) and
+  that took 3 to 4 seconds or longer, as soon as the head is at rest. It goes by the time and not by
+  the macro, so the prompts of your own macros beep too.
+- Pages that you click through do not beep, nor does the offer to load a tool that you just pushed
+  filament into, nor a prompt that is only shown again.
+- A prompt of a print that stopped by itself has the three beeps, and not this one as well.
+- A question that comes up in the middle of a print that goes on, as that of a full waste bin,
+  beeps after 10 seconds without an answer.
+- Several unloads in a row (`UNLOAD_ALL`, `CHANGE_ALL`) beep once, after the last one.
+- When Klipper has restarted for the setup or the calibration, the question that goes on with it
+  beeps.
 
 A print that a host streams line by line beeps for what the printer stops, but not for a pause in
-its own g-code or for its end: Klipper can not tell those from what somebody does at the host.
+its own g-code or for its end: Klipper can not tell those from what somebody does at the host. Its
+`M600` has the short beep, when the filament can be pulled out.
 
 **After a shutdown of Klipper the printer is silent**, whatever the reason: nothing drives the
 buzzer then. The beeps do not take part in the moves of a print, and never hold one up.
@@ -3426,6 +3443,8 @@ buzzer then. The beeps do not take part in the moves of a print, and never hold 
   `[save_variables]`), also over a restart.
 - `BEEPER TEST=1` beeps once, also when it is off. `BEEPER` alone says which it is.
 - `BEEPER NOW=1` is for macros: three short beeps, unless it is off.
+- `BEEPER ASK=1` is for macros that end with something to do by hand and have no prompt for it: the
+  short beep, by the same rule as for a prompt.
 
 ```
 [indx_beeper]
@@ -3436,7 +3455,8 @@ pin: PA0
 ```
 
 `printer.indx_beeper` has `enabled`, `kept` (whether a restart keeps the switch) and how often it
-beeped since the start: `needs_user` and `done`.
+beeped since the start: `needs_user` (three short beeps), `done` (the long one) and `question` (the
+short one).
 
 ## Screen
 
