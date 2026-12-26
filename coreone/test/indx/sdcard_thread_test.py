@@ -109,7 +109,7 @@ class Disk:
             return io.TextIOWrapper(io.BufferedReader(f), newline='')
         f = SlowFile(name, 'rb')
         f.disk = self
-        return f
+        return f if 'buffering' in kwargs else io.BufferedReader(f)
     def __getattr__(self, name):
         return getattr(io, name)
 
@@ -279,36 +279,62 @@ def test_cancel_in_a_read():
 
 # klippy shuts down in a print: its handler may not wait, and the log gets
 # the lines around the one that ran
+class LogHandler(logging.Handler):
+    def __init__(self):
+        logging.Handler.__init__(self)
+        self.lines = []
+    def emit(self, record):
+        self.lines.append(record.getMessage())
+    def __enter__(self):
+        logging.disable(logging.NOTSET)
+        logging.getLogger().addHandler(self)
+        logging.getLogger().setLevel(logging.INFO)
+        return self
+    def __exit__(self, type=None, value=None, tb=None):
+        logging.getLogger().removeHandler(self)
+        logging.disable(logging.CRITICAL)
+    def sdcard(self):
+        return [t for t in self.lines if t.startswith("Virtual sdcard (")]
+
+def shut_down(m):
+    with m.reactor.assert_no_pause():
+        m.printer.send_event("klippy:analyze_shutdown", "a test", {})
+
 def test_shutdown():
-    logged = []
-    class Handler(logging.Handler):
-        def emit(self, record):
-            logged.append(record.getMessage())
     m = Machine(slow=0.)
-    m.gcode.register_command("STOP_HERE", None)
-    def stop(gcmd):
-        with m.reactor.assert_no_pause():
-            m.printer.send_event("klippy:analyze_shutdown", "a test", {})
-    m.gcode.register_command("STOP_HERE", stop)
+    m.gcode.register_command("STOP_HERE", lambda gcmd: shut_down(m))
     with open(m.path, "a") as f:
         f.write("STOP_HERE\nMARK N=9999\n")
-    handler = Handler()
     def script():
-        logging.disable(logging.NOTSET)
-        logging.getLogger().addHandler(handler)
-        logging.getLogger().setLevel(logging.INFO)
-        try:
+        with LogHandler() as log:
             m.start()
             m.wait(m.is_over, "the end of the print")
-            m.reactor.pause(m.reactor.monotonic() + .1)
-        finally:
-            logging.getLogger().removeHandler(handler)
-            logging.disable(logging.CRITICAL)
+            m.wait(log.sdcard, "the log")
         check(9999 not in m.ran, "the print went on")
-        said = [t for t in logged if t.startswith("Virtual sdcard (")]
+        said = log.sdcard()
         check(len(said) == 1 and "MARK N=2999" in said[0]
               and "STOP_HERE" in said[0].split("Upcoming")[1],
-              "logged %s" % (logged,))
+              "logged %s" % (log.lines,))
+    m.run(script)
+
+# ... and while a read of the print is on its way, which keeps the file
+# object of the print to itself
+def test_shutdown_in_a_read():
+    m = Machine()
+    def script():
+        m.start()
+        m.wait_read(3)
+        with LogHandler() as log:
+            m.reactor.pause(m.reactor.monotonic() + SLOW / 4.)
+            check(not m.is_over(), "no read is on its way")
+            shut_down(m)
+            m.wait(m.is_over, "the end of the print")
+            m.wait(log.sdcard, "the log")
+        next_line = "MARK N=%d\\n" % (len(m.ran),)
+        said = log.sdcard()
+        check(len(said) == 1 and not m.ran[-1:] == [LINES - 1]
+              and next_line in said[0].split("Upcoming")[1],
+              "logged %s" % (log.lines,))
     m.run(script)
 
 # klippy ends in the middle of a print: its threads end, and the file can

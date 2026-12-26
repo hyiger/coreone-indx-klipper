@@ -66,14 +66,19 @@ class VirtualSD:
         if self.work_timer is None:
             return
         file_position = self.file_position
-        current_file = self.current_file
+        filename = self.current_file.name
         self.must_pause_work = True
+        readpos = max(file_position - 1024, 0)
+        readcount = file_position - readpos
+        # (from a file object of its own: the one of the print may be in the
+        # middle of a read, and refuses another one until that is done)
+        def read_debug_data():
+            with io.open(filename, 'rb') as f:
+                f.seek(readpos)
+                return f.read(readcount + 128)
         def log_debug_data(eventtime):
             try:
-                readpos = max(file_position - 1024, 0)
-                readcount = file_position - readpos
-                current_file.seek(readpos)
-                data = current_file.read(readcount + 128)
+                data = self.executor.submit(read_debug_data)
             except:
                 logging.exception("virtual_sdcard shutdown read")
                 return
