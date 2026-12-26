@@ -147,7 +147,11 @@ To remove the reader later, run `sudo ~/klipper/coreone/host/nfc-reader.sh remov
 | "That isn't an OpenPrintTag" | Choose the filament by hand |
 | Nothing | The printer only takes a scan while it's asking. If the spool was already on the reader when you plugged the reader in, take it away and hold it there again. `nfc-reader.sh test` says whether the reader is found |
 
-If you push filament into two tools, the scan is for the tool that the question names.
+If you push filament into two tools, the scan is for the tool that the question names. Wait until the
+printer shows the filament before you go on to the next tool.
+
+Each spool needs its own tag number. If two spools in Filament DB have the same one, the printer
+loads the filament but doesn't pick a spool, so the print isn't recorded on either.
 
 ## When a print stops because of its filament
 

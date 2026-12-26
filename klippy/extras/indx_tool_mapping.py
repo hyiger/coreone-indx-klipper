@@ -457,10 +457,10 @@ class IndxToolMapping:
             if self.kept is None:
                 raise gcmd.error("No tool mapping was set aside."
                                  " INDX_TOOL_MAPPING KEEP=1 does that")
+            filename = gcmd.get('FILENAME', None)
             before, kept = self._get_all(), self.kept
             self.kept = self.kept_id = None
             self._set_all(kept)
-            filename = gcmd.get('FILENAME', None)
             if filename is not None:
                 self._start_file(filename, before)
         else:
