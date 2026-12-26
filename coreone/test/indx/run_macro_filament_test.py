@@ -906,7 +906,8 @@ class Tests(run_print_test.Tests):
         # Another tool in the head meanwhile: nothing is done with it
         self.gcode_error("INDX_PICK_TOOL TOOL=0", "is waiting for an answer")
         api.gcode_ok("BY_MACRO RUN='INDX_PICK_TOOL TOOL=0'", 120.)
-        self.gcode_error("_COLD_PULL_FILAMENT", "tool 1 is not in the head")
+        self.gcode_error("_COLD_PULL_FILAMENT",
+                         "tool 1 is no longer in the head")
         check(cp()['step'] == "filament", "the step after it: %s" % (cp(),))
         api.gcode_ok("INDX_PICK_TOOL TOOL=1", 120.)
         self.check_clean()
