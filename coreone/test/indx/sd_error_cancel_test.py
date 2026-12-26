@@ -963,15 +963,17 @@ def test_heatbreak_fan(m):
             "RESTORE_GCODE_STATE NAME=PAUSE_STATE MOVE=1 MOVE_SPEED=50.0000",
             "M25"])
     # A nozzle that was hot and not heated: nothing to switch off, and
-    # RESUME tells to heat it, as always
+    # RESUME tells to heat it, as always.  (The client's macro says so when
+    # the nozzle is too cold by then, _RESUME_AT_BIN when it is still hot)
     check(stalls(0.) == ["PAUSE_BASE"], "a nozzle that is off")
     msg = None
     try:
         p.run("RESUME")
     except harness.Refused as e:
         msg = str(e)
-    check(msg is not None and "at least 170 C" in msg and m.pr.is_paused,
-          "RESUME with the nozzle off: %s" % (msg,))
+    check(("at least 170 C" in str(msg) or "not hot enough" in str(p.ran))
+          and "RESUME_BASE" not in str(p.ran) and m.pr.is_paused,
+          "RESUME with the nozzle off: %s, ran %s" % (msg, p.ran))
     m.cancel()
 
 def test_pause_after_m25_idle(m):
