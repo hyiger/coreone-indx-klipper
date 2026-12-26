@@ -1064,12 +1064,14 @@ class IndxToolchanger:
                     " Run CLEAR_PAUSE to end the pause")
         # The last moves of a change, once its prompt was answered, need
         # nobody: only the way out of the bin is left, if they stopped
+        # (M600 does them again)
         cleaner = self._nozzle_cleaner()
         if cleaner is not None and cleaner.get_status(
                 self.reactor.monotonic())['in_cleaner']:
             return ("the last moves of the filament change were interrupted,"
-                    " and the nozzle is in the waste bin. Run G12 S91 to move"
-                    " it out, then RESUME to continue the print")
+                    " and the nozzle is in the waste bin. Run M600 and answer"
+                    " its question again. Or run G12 S91 to move the nozzle"
+                    " out, then RESUME to continue the print")
         return None
     def _get_change(self):
         macro = self.printer.lookup_object("gcode_macro M600", None)

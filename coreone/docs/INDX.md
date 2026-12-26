@@ -824,7 +824,9 @@ more cases:
 - **The filament change of the print (`M600`) is not done**, whether the nozzle is still in the waste
   bin or not: "Cannot resume the print: the filament change isn't finished. Answer its prompt, or
   run M600 to continue it." The last button of the change resumes the print. If what follows that button
-  fails, `M600` brings the nozzle back into the bin and asks the last question again. After a change whose print the host has ended,
+  fails, `M600` brings the nozzle back into the bin and asks the last question again. (Or
+  `G12 S91` takes the nozzle out of the bin, and then `RESUME` goes on with the print; before that it is
+  refused and says so.) After a change whose print the host has ended,
   `CLEAR_PAUSE` ends the pause.
 - **The tool of the print is not in the head**: "The print was paused with tool 5, and tool 2 is in
   the head. Pick tool 5 (INDX_PICK_TOOL TOOL=5), then resume." The rest would be printed in another

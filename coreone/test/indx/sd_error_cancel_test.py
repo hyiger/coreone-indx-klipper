@@ -2241,7 +2241,7 @@ def test_resume_without_a_pause(m):
 # (#328) A change of filament (M600) that still needs somebody: RESUME is
 # refused at each of its steps, wherever the nozzle is
 NOT_DONE = ("the filament change isn't finished", "M600")
-LAST_MOVES = ("last moves", "waste bin", "G12 S91", "RESUME")
+LAST_MOVES = ("last moves", "waste bin", "M600", "G12 S91", "RESUME")
 
 # A print that waits at a prompt of M600
 def paused_change(sd_dir, how, step="unloaded"):
@@ -2554,13 +2554,14 @@ def test_resume_without_a_tool(m):
 
 # The last moves of a change, after its last question, are interrupted:
 # nobody is needed any more, and RESUME is the way on once the nozzle is
-# out of the bin
+# out of the bin.  Or M600 asks its last question again, and goes on
 def test_resume_after_interrupted_last_moves(m):
     sd_dir = m.sd.sdcard_dirname
     class Interrupted(Exception):
         pass
     for how in ("a file", "a host's print"):
-        for at in ("M109", "G12", "G90"):
+        for at, again in (("M109", False), ("G12", False), ("G90", False),
+                          ("M109", True), ("G12", True), ("G90", True)):
             # (a print that was paused in the bin goes on in there)
             for inside in (False, True):
                 m, tc, p, dispatch, change = paused_change(sd_dir, how,
@@ -2583,12 +2584,20 @@ def test_resume_after_interrupted_last_moves(m):
                       % (what, in_bin))
                 if in_bin:
                     resume_declined(m, p, dispatch, what, *LAST_MOVES)
+                if again:
                     p.run("M600")
-                    check("G12 S91" in p.ran[-1] and m.pr.is_paused,
-                          "M600 %s: %s" % (what, p.ran))
+                    check(change.step == "loaded" and m.pr.is_paused
+                          and p.status['indx_nozzle_cleaner'].in_cleaner,
+                          "M600 %s: %s, %s" % (what, change, p.ran))
+                    resume_declined(m, p, dispatch, what + ", and M600",
+                                    *NOT_DONE)
+                elif in_bin:
                     p.run("G12 S91")
                 del p.ran[:], m.gcode.ran[:], m.gcode.responses[:]
-                dispatch.run_script_from_command("RESUME")
+                if again:
+                    p.run("_PRINT_CHANGE_RESUME PAUSE=%d" % (change.pause,))
+                else:
+                    dispatch.run_script_from_command("RESUME")
                 goes_on(m, how, "RESUME " + what)
                 check(("G12 S90" in p.ran) == inside, "RESUME %s, paused in"
                       " the bin %s: %s" % (what, inside, p.ran))

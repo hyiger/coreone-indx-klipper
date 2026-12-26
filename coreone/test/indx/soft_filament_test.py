@@ -123,6 +123,8 @@ def test_print():
         check(moves == [(15., 10. * half), (25., 15. * half)],
               "the load of M600, soft %s: %s" % (soft, moves))
         resume = printer.buttons()["_PRINT_CHANGE_RESUME"]
+        # (a purge ends with nothing pulled back)
+        printer.status['indx_auto_retract']['retracted'] = [0.] * 8
         printer.ran = []
         printer.run(resume)
         moves = feeds(printer.ran)
