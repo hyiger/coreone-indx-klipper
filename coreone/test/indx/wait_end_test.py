@@ -15,7 +15,7 @@
 # reason why it need not.
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import ast, logging, os, sys, tempfile
+import ast, logging, os, socket, sys, tempfile
 
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
@@ -509,6 +509,99 @@ def test_no_further_line():
         check(m.ran == ["SLOW", "MARK", "MARK"]
               and m.stats.state == "complete" and m.nozzle.target_temp,
               "a print: %s" % (m.state(),))
+
+# (#445) The print of a host that is stopped: the lines that the host had sent
+# by then are read, or are about to be.  None of them runs, each is answered,
+# and the print is cancelled once.  What ends something, or asks for the
+# state of the printer, does run
+def test_no_further_line_of_a_host():
+    class Peer:
+        def __init__(self, m):
+            self.m = m
+            self.sock, self.own = socket.socketpair()
+            self.sock.setblocking(False)
+            self.own.setblocking(False)
+            start_args = {'gcode_fd': self.own.fileno()}
+            m.printer.get_start_args = lambda: start_args
+            self.io = klippy_gcode.GCodeIO(m.printer)
+            self.io._handle_ready()
+            m.printer.get_start_args = lambda: {}
+            # (a socket that is polled by the time of the test)
+            m.reactor.unregister_fd(self.io.fd_handle)
+            m.reactor.register_timer(self.poll, m.reactor.NOW)
+        def poll(self, eventtime):
+            try:
+                self.own.recv(1, socket.MSG_PEEK)
+            except BlockingIOError:
+                return eventtime + .01
+            # (also while a line of an earlier read runs)
+            self.m.reactor.register_callback(self.io._process_data)
+            return eventtime + .01
+        def send(self, when, *lines):
+            data = "".join([line + "\n" for line in lines]).encode()
+            self.m.at(when, lambda: self.sock.sendall(data))
+    def machine():
+        m = Machine(True)
+        tc = object.__new__(indx_toolchanger.IndxToolchanger)
+        tc.printer, tc.reactor, tc.gcode = m.printer, m.reactor, m.gcode
+        tc.calibrating, tc.tool = None, None
+        tc._init_stream()
+        # (what is read of the head, for a pause and its end)
+        tc.get_print_tool = lambda: (None, None)
+        tc.get_resume_problem = lambda tool, gcode_tool: None
+        tc.is_in_bin = lambda: False
+        tc._xy_homed = lambda eventtime: True
+        m.objects.update(indx_toolchanger=tc, idle_timeout=FakeIdleTimeout())
+        m.moved = []
+        for name in ("G1", "M105"):
+            m.gcode.register_command(name, None)
+            m.gcode.register_command(
+                name, lambda gcmd: m.moved.append(gcmd.get_commandline()))
+        peer = Peer(m)
+        m.objects['gcode_io'] = peer.io
+        tc._start_host_print(True)
+        return m, tc, peer
+    more = [HEAT, "N12 G1 X80 Y65 F3000", "", "; a comment", "M105", "MARK",
+            "PAUSE", "CANCEL_PRINT"]
+    for stop, wait, late in (
+            (lambda m: m.abort(2.7), ["G4 P6000"], False),
+            (lambda m: m.abort(2.7), [HEAT, WAIT], False),
+            (lambda m: m.abort(2.7), ["SLOW"], False),
+            (lambda m: m.heat_chamber(2.7), ["SLOW"], False),
+            (lambda m: None, ["SOFT_ABORT"], False),
+            # (read while the first line still waits)
+            (lambda m: m.abort(3.2), ["SLOW SECONDS=2"], True)):
+        m, tc, peer = machine()
+        if late:
+            peer.send(2.4, *wait)
+            peer.send(2.6, *more)
+        else:
+            peer.send(2.4, *(wait + more))
+        stop(m)
+        m.run(12.)
+        ran = [r for r in m.ran if r != "SLOW"]
+        what = "%s, late: %s" % (wait, late)
+        check(ran == ["CANCEL_PRINT"] and m.moved == ["M105"]
+              and not m.nozzle.target_temp and not m.cancel.aborting,
+              "%s: moved %s, %s" % (what, m.moved, m.state()))
+        said = "\n".join(m.said).split("\n")
+        check(said.count("ok") == len(wait + more)
+              and len([s for s in said if "action:cancel" in s]) == 1,
+              "%s: the host was told %s" % (what, said))
+    # The next print of the host, and a line that somebody types in its
+    # terminal while a file is stopped, run
+    m, tc, peer = machine()
+    peer.send(2.4, "SOFT_ABORT", "MARK")
+    m.at(4., lambda: tc._start_host_print(True))
+    peer.send(4.1, HEAT, "G1 X1", "MARK")
+    m.run(6.)
+    check(m.ran == ["CANCEL_PRINT", "MARK"] and m.moved == ["G1 X1"]
+          and m.nozzle.target_temp == 215.,
+          "the next print of a host: moved %s, %s" % (m.moved, m.state()))
+
+class FakeIdleTimeout:
+    def get_status(self, eventtime):
+        return {'state': "Printing"}
 
 # A print that is paused when it is to stop: cancelled as ever, also if it
 # is told to go on just then

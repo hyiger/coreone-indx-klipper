@@ -457,6 +457,7 @@ class ChamberProtection:
             self.host_cancelled = self._host_job()
             if 'CANCEL_PRINT' not in handlers:
                 self.gcode.respond_info("action:cancel")
+                self.printer.send_event("pause_resume:cancel_host_print")
                 return
             try:
                 self.gcode.run_script_from_command("CANCEL_PRINT")

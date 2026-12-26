@@ -788,6 +788,13 @@ wait to run, an `M24` after a move of the host has run (even one sent right befo
 an `M24` while the host's print is paused (`HOST_PRINT STATE=pause` without a `resume` since) are
 refused.
 
+When such a print is stopped (`SOFT_ABORT`, a chamber that is too hot) or canceled at the printer, the
+lines that the host had sent by then still wait in Klipper. They are answered with `ok` and not run,
+until the print is over and the host is told (`action:cancel`): no heater comes on again, and the head
+stays where the cancel left it. `klippy.log` lists them ("Not run, as the print is being stopped").
+`M105`, `M112`, `M114`, `M115`, `SOFT_ABORT`, `TURN_OFF_HEATERS`, `RESTART`, `FIRMWARE_RESTART` and
+`HOST_PRINT STATE=end` do run. (Simulated only.)
+
 A file counts as printing from the moment that its start is accepted, before its first line is read:
 a command that is sent together with the start, or in the same script after it, finds a print that
 runs.
@@ -814,8 +821,8 @@ or feed filament first. The same goes for the print of a host that Klipper pause
 said that it is over (`HOST_PRINT STATE=end`), or that the next one begins (`STATE=start`), `RESUME`
 does nothing for the old pause.
 
-`RESUME` does nothing at all, and no macro in its place (Mainsail's) heats, moves or feeds, in three
-more cases:
+`RESUME` does nothing at all, and no macro in its place (Mainsail's) heats, moves or feeds, in these
+cases as well:
 
 - **Klipper holds no pause**: after `CLEAR_PAUSE`, after a cancel, or a second time. It says "Print
   is not paused, resume aborted". That is no error, since a host that prints line by line may send
@@ -828,6 +835,10 @@ more cases:
   `G12 S91` takes the nozzle out of the bin, and then `RESUME` goes on with the print; before that it is
   refused and says so.) After a change whose print the host has ended,
   `CLEAR_PAUSE` ends the pause.
+- **The nozzle is in the waste bin**, for Klipper's own `RESUME`: the way back is a straight line,
+  and it would lead through the wall of the bin. The `RESUME` of `client.cfg` takes the nozzle out
+  first (`G12 S91`), or back in for a print that was paused in there
+  (`printer.pause_resume.paused_in_bin`). Without that macro the message says which of the two to run.
 - **The tool of the print is not in the head**: "The print was paused with tool 5, and tool 2 is in
   the head. Pick tool 5 (INDX_PICK_TOOL TOOL=5), then resume." The rest would be printed in another
   filament, or in the air. Klipper notes the tool at each pause (`printer.pause_resume.paused_tool`,
@@ -844,9 +855,23 @@ tool in every pause has to pick it again before `RESUME`, not in it.
 **A print that was paused with an empty head**, after its `P0` or before its first `T<n>`, goes on
 without a tool: `RESUME` does not ask for a hot nozzle then, and heats and feeds nothing. Its next
 `T<n>` picks and heats the nozzle. After a tool change that failed nobody knows which tool the print
-needs: with an empty head `RESUME` asks for one, and goes on with whichever it gets. `M24` after `M25`,
-and a host that goes on by itself after a pause of its own (`HOST_PRINT STATE=resume`), do not look at
-the tool. (Simulated only.)
+needs: with an empty head `RESUME` asks for one, and goes on with whichever it gets. A host that goes on
+by itself after a pause of its own (`HOST_PRINT STATE=resume`) does not look at the tool. (Simulated
+only.)
+
+**`M24` after `M25` goes on from where the head is**: `M25` parks nothing, and notes no place to go back
+to. So a command that moves the head or changes the tool (`T<n>`, `G12`, `G27`, a pick) is refused in
+such a pause: "the print is paused with M25, and M24 would continue it from where the head is then. Run
+PAUSE first, and RESUME to continue the print." After that `PAUSE` they work, and `RESUME` brings the
+head back. If the print has another tool in the head all the same, or its nozzle was moved into the
+waste bin or out of it, `M24` is refused and says what to do, and the commands for that are let in. Jogs
+(`G1`) are not refused: move the head back before `M24`, or use `PAUSE` instead of `M25`. (Simulated
+only.)
+
+**A jog while a canceled object is left out.** The head waits where the last object ended, and Klipper's
+place for the g-code is already further on, in the canceled object. A move that somebody sends then, in a
+pause or not, starts from where the head is: `G91` moves by that much, and `G90` moves to the place that
+was named, on the axes that were named. The next object is printed where it belongs. (Simulated only.)
 
 Klipper's own `RESUME` is still there under the name that the macro gave it (`RESUME_BASE`), and is
 refused in the same cases when somebody sends it.

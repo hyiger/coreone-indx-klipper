@@ -4375,6 +4375,28 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `test_hands_on`. The simulator suites of the calibration and of the
   cancel, which started a file in the middle of a procedure, expect the refusal. — 2026-12-22
 
+- **Pauses, stops and canceled objects: six cases in which the head or the heaters did something else
+  than asked (host-side, NO reflash; ⚠ SIMULATED ONLY).** Found in a review.
+  (1) *`M25`, then the bin or another tool, then `M24`* (#438): the print went on from the waste bin,
+  through its wall, or with the wrong filament. `M25` notes the tool now, and whether the nozzle is in
+  the bin (`note_pause_place()`, `virtual_sdcard.py`). `M24` is refused when that has changed. And
+  what moves the head is refused in such a pause, with a hint to `PAUSE`, unless it is what makes
+  `M24` possible again (`indx_gate.py`).
+  (2) *Klipper's own `RESUME` with the nozzle in the bin* (#443), which clients call by its other name,
+  led straight through the wall. It is refused and names `G12 S91` or `G12 S90`. Whether a print was
+  paused in the bin is a field of Klipper's (`pause_resume.paused_in_bin`) and no longer a variable of
+  the macro `_PAUSE_AT_BIN`, which a `RESUME` that was refused later on had used up.
+  (3) *`M23` in the print of a host* (#444) brought back the objects that were canceled in it. They are
+  forgotten with the print, or once the selected file does print.
+  (4) *A soft abort of a host's print* (#445): the lines that the host had sent by then ran after the
+  cancel, heaters included. They are answered and left out, also those that are read while the last
+  command still ends (`is_line_stopped()`, `gcode.py`), apart from questions for the state and what
+  ends something.
+  (5) *A jog inside a canceled object* (#448) went to where the file had got to, across the bed and
+  down to the layer: with one axis asked for, all three moved. It starts from where the head is.
+  (6) *A jog from the terminal of a host in a pause* (#449) was taken for a line of the print and left
+  out. `command_gate_test.py`, `exclude_object_test.py`, `sd_error_cancel_test.py`,
+  `wait_end_test.py`, `run_macro_cancel_test.py`. — 2026-12-26
 - **INDX: tool changes, pauses and cancels with a canceled object in the print (host-side, NO
   reflash; ⚠ SIMULATED ONLY).** `[exclude_object]` leaves out the moves of an object that was
   canceled and makes up for the way later. It took every move for one of the file. When the
