@@ -3187,6 +3187,21 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   and `RESUME`), `run_macro_cancel_test.py` `test_heatbreak_fan` (a simulated head whose fan has
   stopped). How the real head reports such a fan is read from its firmware's sources, and has not
   been seen on a printer. — 2026-12-25
+- **INDX: every command in every waiting state (tests only).** New `waiting_states_test.py`. The
+  mistakes that reviews kept finding were commands that nobody had tried in one of the states in
+  which the printer waits for somebody. This test finds the states by itself, by pressing every
+  button of every prompt and by printing files that pause, change filament or stop in the waste
+  bin, and tries each command of the modules, macros, buttons and timers in all of them, and again
+  after what may happen meanwhile (a pause that is cleared, a print that its host ends, an idle
+  timeout, a purge by hand; two of these with a print): 1000 states, 300,000 tries, about 20
+  seconds. The verdict does not come from the table of `indx_gate.py`, but from what the hardware
+  is sent: nothing moves or feeds where a hand may be, no straight way through the wall of the
+  waste bin, a refused command has done nothing, nothing goes back to a print that is over, and
+  nothing else moves the head of a print. A new command, question or macro is tried without being
+  added anywhere; one that the test does not know how to judge makes it fail until it is told. With
+  the code of the last rounds of review it finds all 16 issues of this kind that it was checked
+  against (#349 to #443). What it found that is still open is listed in `KNOWN`, and an entry there
+  that is no longer needed makes it fail. — 2026-12-26
 - **INDX: M600 in a print that a host sends, and old buttons of its prompts (macros, NO reflash;
   ⚠ SIMULATED ONLY).** `M600` of `filament.cfg` took only `print_stats` for a print, which stays at
   `standby` while a host sends its g-code line by line: a color change of the slicer failed there,
