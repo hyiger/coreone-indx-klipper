@@ -127,7 +127,7 @@ class HeaterTest:
         if temp is None:
             # (wait for a reading)
             if now - self.reading_time >= READING_TIMEOUT:
-                self.finish(FAILED, "its temperature can not be read")
+                self.finish(FAILED, "its temperature can't be read")
             return
         self.reading_time = now
         if self.stage == "setup":
@@ -142,8 +142,8 @@ class HeaterTest:
                 self.end_cooldown()
                 self.enter_preheat(now)
             elif now - self.stage_start >= self.params['cooldown_timeout']:
-                self.finish(SKIPPED, "it is still at %.0fC - the test starts"
-                            " below %.0fC" % (temp,
+                self.finish(SKIPPED, "it's still at %.0fC, and the test only"
+                            " starts below %.0fC" % (temp,
                                               self.params['start_temp']))
         elif self.stage == "preheat":
             if temp >= self.params['start_temp']:
@@ -162,7 +162,7 @@ class HeaterTest:
         if self.last_temp is None or not self.watch.update(now,
                                                            self.last_temp):
             return None
-        return ("it does not heat (less than %.0fC in %.0fs)"
+        return ("it isn't heating (less than %.0fC in %.0fs)"
                 % (self.params['watch_increase'],
                    self.params['watch_period']))
     # For the heaters
@@ -228,8 +228,8 @@ class NozzleTest(HeaterTest):
         # it gets to the target.
         self.peak_current = max(self.peak_current, self.io.get_current())
         if self.peak_current > self.params['current_max']:
-            self.finish(FAILED, "the coil of the heater took %.2fA (the"
-                        " limit is %.2fA)" % (self.peak_current,
+            self.finish(FAILED, "the heater coil drew %.2fA (the limit is"
+                        " %.2fA)" % (self.peak_current,
                                               self.params['current_max']))
             return False
         return True
@@ -250,9 +250,9 @@ class NozzleTest(HeaterTest):
         params = self.params
         if self._is_temp_reached(now, temp):
             if self.peak_current < params['current_min']:
-                self.finish(FAILED, "the coil of the heater only took %.2fA"
-                            " (at least %.2fA are expected) - the nozzle"
-                            " may not sit right in the head"
+                self.finish(FAILED, "the heater coil drew only %.2fA (at least"
+                            " %.2fA is expected). The nozzle may not be seated"
+                            " right in the head"
                             % (self.peak_current, params['current_min']))
                 return
             self.finish(PASSED, "%.0fC after %.1fs, coil current %.2fA"
@@ -260,7 +260,7 @@ class NozzleTest(HeaterTest):
                            self.residency_start - self.stage_start,
                            self.peak_current))
         elif now - self.heat_start >= params['heat_timeout']:
-            self.finish(FAILED, "it did not get to %.0fC in %.0fs (it is at"
+            self.finish(FAILED, "it didn't reach %.0fC in %.0fs (it's at"
                         " %.0fC)" % (params['target_temp'],
                                      params['heat_timeout'], temp))
 
@@ -281,8 +281,8 @@ class BedTest(HeaterTest):
         params = self.params
         if now - self.heat_start < params['heat_time']:
             return
-        msg = ("%.0fC after %.0fs at full power (%.0fC to %.0fC are"
-               " expected)" % (temp, params['heat_time'],
+        msg = ("%.0fC after %.0fs at full power (%.0fC to %.0fC is expected)"
+               % (temp, params['heat_time'],
                                params['heat_min_temp'],
                                params['heat_max_temp']))
         if params['heat_min_temp'] <= temp <= params['heat_max_temp']:
@@ -471,8 +471,8 @@ class IndxHeaterSelftest:
         if head.state != "ready":
             raise gcmd.error("The INDX head is not ready")
         if head.fault_lockout:
-            raise gcmd.error("The INDX head has faults"
-                             " (INDX_HEAD_CLEAR_FAULTS)")
+            raise gcmd.error("The INDX head has faults. Clear them with"
+                             " INDX_HEAD_CLEAR_FAULTS")
         if head.heater is None:
             raise gcmd.error("The INDX head has no heater")
         changer = self.printer.lookup_object('indx_toolchanger', None)
@@ -507,12 +507,12 @@ class IndxHeaterSelftest:
         if (status.get('heatbreak_fan_speed') and status['heatbreak_fan_ok']
             and status['heatbreak_fan_rpm']):
             return None
-        return ("the fan of the heat break does not turn (%d rpm) - the"
-                " nozzle is not heated without it"
+        return ("the heat break fan isn't turning (%d rpm), and the nozzle"
+                " can't be heated without it"
                 % (status.get('heatbreak_fan_rpm', 0),))
 
     cmd_INDX_HEATER_SELFTEST_help = (
-        "Test the heaters of the nozzle and of the bed")
+        "Test the heaters of the nozzle and the bed")
     def cmd_INDX_HEATER_SELFTEST(self, gcmd):
         if self.running:
             raise gcmd.error("The heater self-test is running")
@@ -545,7 +545,7 @@ class IndxHeaterSelftest:
             if test_nozzle:
                 tool = self._prepare_nozzle(gcmd)
                 self.results["nozzle"] = FAILED
-                self.messages["nozzle"] = "the test did not finish"
+                self.messages["nozzle"] = "the test didn't finish"
                 self.head.set_selftest_mode(True)
                 problem = self._check_heatbreak_fan()
                 test = NozzleTest(self._get_nozzle_params(),
@@ -555,7 +555,7 @@ class IndxHeaterSelftest:
                 tests.append(test)
             if test_bed:
                 self.results["bed"] = FAILED
-                self.messages["bed"] = "the test did not finish"
+                self.messages["bed"] = "the test didn't finish"
                 params = dict(self.bed_params)
                 params['target_temp'] = min(params['target_temp'],
                                             bed.max_temp)

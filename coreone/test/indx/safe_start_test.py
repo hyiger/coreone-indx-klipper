@@ -56,7 +56,7 @@ def check(cond, what):
 
 def main():
     touch = object()
-    for have, dist, word in ((None, 12., "there is no [load_cell_touch]"),
+    for have, dist, word in ((None, 12., "there's no [load_cell_touch]"),
                              (touch, 0., "safe_start_touch is 0"),
                              (touch, 12., None)):
         for feel in (False, True):

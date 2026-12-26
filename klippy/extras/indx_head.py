@@ -303,8 +303,8 @@ class IndxLoadCell:
         status = self.head.status or {}
         if status.get('nozzle_present') == "absent":
             raise self.printer.command_error(
-                "There is no nozzle in the INDX head: nothing to probe the"
-                " bed with. Pick a tool first.")
+                "There is no nozzle in the INDX head, so the bed can't be"
+                " probed. Pick up a tool first.")
         self._quiet_motor()
     # ... and it is to hear as little else as can be (see quiet_stepper)
     def _quiet_motor(self):
@@ -650,13 +650,13 @@ class IndxHead:
                         % (degrees,))
                 if degrees > MAX_TARGET_TEMP:
                     raise self.printer.command_error(
-                        "Requested temperature (%.1f) is above what the"
-                        " INDX head heats to (%d)"
+                        "Requested temperature (%.1f) is above the INDX head's"
+                        " limit (%d)"
                         % (degrees, MAX_TARGET_TEMP))
                 if self.fault_lockout:
                     raise self.printer.command_error(
                         "The INDX head stopped on a thermal fault (%s). Fix"
-                        " the cause, then use INDX_HEAD_CLEAR_FAULTS."
+                        " the cause, then run INDX_HEAD_CLEAR_FAULTS."
                         % (", ".join(decode_faults(self.latched_faults)),))
                 if self.state != "ready":
                     raise self.printer.command_error(
@@ -669,8 +669,8 @@ class IndxHead:
         # The head does its own regulation (no PID_CALIBRATE)
         def set_control(control):
             raise self.printer.command_error(
-                "The INDX head regulates its heater by itself - its control"
-                " can not be replaced or calibrated")
+                "The INDX head regulates its own heater, so its control can't"
+                " be replaced or calibrated")
         heater.set_control = set_control
     def _pause(self, delay):
         self.reactor.pause(self.reactor.monotonic() + delay)
@@ -864,7 +864,7 @@ class IndxHead:
                 return
             if self.is_shutdown or self.reactor.monotonic() > endtime:
                 raise self.printer.command_error(
-                    "the INDX head did not accept its settings")
+                    "the INDX head didn't accept its settings")
             self._pause(0.005)
     def _handle_config_ack(self, params):
         # This is called from a background thread
@@ -1161,7 +1161,7 @@ class IndxHead:
                 return status['nozzle_present'] == "present"
             if self.is_shutdown or self.reactor.monotonic() > endtime:
                 raise self.printer.command_error(
-                    "The INDX head could not tell if a nozzle is present")
+                    "The INDX head couldn't tell if a nozzle is present")
             self._pause(0.020)
 
     # Commands
@@ -1224,7 +1224,8 @@ class IndxHead:
             self.fault_lockout = False
         gcmd.respond_info("INDX head faults cleared: %s"
                           % (", ".join(decode_faults(faults)) or "none",))
-    cmd_INDX_HEAD_QUERY_NOZZLE_help = "Check if the INDX head holds a nozzle"
+    cmd_INDX_HEAD_QUERY_NOZZLE_help = (
+        "Check if the INDX head is holding a nozzle")
     def cmd_INDX_HEAD_QUERY_NOZZLE(self, gcmd):
         self._check_ready()
         present = self.query_nozzle()

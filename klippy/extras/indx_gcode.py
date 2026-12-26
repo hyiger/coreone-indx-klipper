@@ -182,8 +182,8 @@ class IndxGcode:
             except Exception:
                 logging.exception("%s: extruder current", self.name)
                 gcmd.respond_info(
-                    "The current of the extruder motor could not be set"
-                    " back (see the log): M906 P0 does that")
+                    "Couldn't restore the extruder motor current (see the"
+                    " log). Run M906 P0 to restore it")
         self.prev['CANCEL_PRINT'](gcmd)
     # M84 with axes turns those motors off, not all of them.  (X or Y
     # is both motors of a CoreXY printer.)  An axis whose motor is off

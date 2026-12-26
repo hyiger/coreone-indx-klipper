@@ -177,7 +177,8 @@ def main():
     m.run("CANCEL_PRINT")
     check(m.ran == ["cancel"] and m.current() == 0.65,
           "a cancel with a driver that fails: ran %s" % (m.ran,))
-    check([r for r in m.responses if "could not be set back" in r],
+    check([r for r in m.responses if "Couldn't restore the extruder motor"
+                                     " current" in r],
           "no message: %s" % (m.responses,))
     m.driver.fail = False
     m.run("M906 P0")

@@ -141,7 +141,7 @@ class Tests(run_toolchanger_test.Tests):
         check(not status['calibrated'] and not status['refined']
               and status['origin'] is None, "status %s" % (status,))
         self.gcode_error("COREXY_HOME_MEASURE HOME=0", "Must home")
-        self.gcode_error("COREXY_HOME COARSE=0", "not calibrated")
+        self.gcode_error("COREXY_HOME COARSE=0", "isn't calibrated")
         # Without a calibration it homes as klippy does
         out = self.run_output("G28 X Y")
         check("homed coarsely" in out, "homing said '%s'" % (out,))
@@ -287,7 +287,8 @@ class Tests(run_toolchanger_test.Tests):
     def test_unstable(self):
         api, machine = self.session.api, self.machine
         machine.set_stall_jitter(0)
-        again, note = "homing again", "If this goes on, calibrate again"
+        again = "Homing again"
+        note = "If this keeps happening, calibrate again"
         def stops_between(enable):
             machine.set_single_motor_stops(*(2 * [.38 if enable else 0.]))
         try:
@@ -585,7 +586,7 @@ class Tests(run_toolchanger_test.Tests):
                  "the motors to be turned off")
         before = machine.position()
         self.gcode_error("COREXY_HOME SAFE_START=1 FEEL=0",
-                         "there is no [load_cell_touch]")
+                         "there's no [load_cell_touch]")
         check(machine.position() == before and not machine.motors_enabled()
               and self.refine()['safe_starts'] == 6,
               "a safe start without a load cell moved the head from %s to"
@@ -608,10 +609,11 @@ class Tests(run_toolchanger_test.Tests):
         status = self.refine()
         machine.set_stall_stuck(True)
         try:
-            self.gcode_error("COREXY_HOME", "reads as met while the head"
-                             " stands still")
+            self.gcode_error("COREXY_HOME", "reads as triggered although"
+                             " the head isn't moving")
             self.gcode_error("COREXY_HOME SAFE_START=1 FEEL=1",
-                             "reads as met while the head stands still")
+                             "reads as triggered although the head isn't"
+                             " moving")
             api.gcode_ok("M84")
             self.gcode_error("G28 X Y", "Nothing was moved")
         finally:
@@ -654,8 +656,8 @@ class Tests(run_toolchanger_test.Tests):
             api.gcode_ok("SET_VELOCITY_LIMIT ACCEL=%.0f" % (2. * HOME_ACCEL,))
             machine.set_stall_stuck(True)
             try:
-                self.gcode_error("COREXY_HOME", "reads as met while the head"
-                                 " stands still")
+                self.gcode_error("COREXY_HOME", "reads as triggered although"
+                                 " the head isn't moving")
             finally:
                 machine.set_stall_stuck(False)
             check(abs(accel() - 2. * HOME_ACCEL) < 1.,

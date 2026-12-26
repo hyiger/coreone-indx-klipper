@@ -249,19 +249,20 @@ class IndxNozzles:
             ("X and Y", self.changed_xy[tool]), ("Z", self.changed_z[tool]))
                 if changed]
         if len(axes) == 2:
-            return ("its nozzle was changed since its offsets were"
+            return ("its nozzle has been changed since its offsets were"
                     " measured")
         if axes:
-            return ("its nozzle was changed since its %s offset%s measured"
+            return ("its nozzle has been changed since its %s offset%s"
+                    " measured"
                     % (axes[0], " was" if axes[0] == "Z" else "s were"))
-        return ("its offsets are not the ones that were measured with"
-                " this nozzle (a restart without SAVE_CONFIG)")
+        return ("its offsets aren't the ones measured with this nozzle (the"
+                " printer restarted without SAVE_CONFIG)")
     def _get_tool(self, gcmd, name, mapped=False):
         tool = gcmd.get_int(name, None, minval=0)
         if tool is None:
             tool = self.changer.tool
             if tool is None:
-                raise gcmd.error("%s: which tool? (%s=)"
+                raise gcmd.error("%s: which tool? Add %s=<n>"
                                  % (gcmd.get_command(), name))
             return tool
         # (a file may ask for a tool that is not there: no error of the
@@ -272,7 +273,7 @@ class IndxNozzles:
             raise gcmd.error("%s: there is no tool %s"
                              % (gcmd.get_command(), gcmd.get(name)))
         return tool
-    cmd_SET_NOZZLE_help = "Tell which nozzle a tool of the INDX head has"
+    cmd_SET_NOZZLE_help = "Set which nozzle a tool of the INDX head has"
     def cmd_SET_NOZZLE(self, gcmd):
         tool = self._get_tool(gcmd, 'TOOL')
         old = self.nozzles[tool]
@@ -289,7 +290,7 @@ class IndxNozzles:
         # (get_float takes "nan", and a NaN passes its limits: a diameter
         # that is no number would let every M862.1 check pass)
         if not math.isfinite(nozzle.diameter):
-            raise gcmd.error("SET_NOZZLE DIAMETER=%s: not a number"
+            raise gcmd.error("SET_NOZZLE: DIAMETER=%s isn't a number"
                              % (gcmd.get('DIAMETER'),))
         # What the tool had stays if it can not be kept
         before = (old, self.told[tool], self.changed_xy[tool],
@@ -307,11 +308,11 @@ class IndxNozzles:
             raise
         msg = "Tool %d has a nozzle of %s." % (tool, nozzle.describe())
         if self.is_stale(tool):
-            msg += (" Its offsets are those of another nozzle: measure"
-                    " them (INDX_TOOL_OFFSET_CALIBRATE STALE=1) and"
-                    " SAVE_CONFIG.")
+            msg += (" Its offsets were measured with a different nozzle."
+                    " Measure them again (INDX_TOOL_OFFSET_CALIBRATE STALE=1),"
+                    " then run SAVE_CONFIG.")
         if self.save_variables is None:
-            msg += (" Without [save_variables] that is forgotten at the"
+            msg += (" Without [save_variables], this will be forgotten at the"
                     " next restart.")
         gcmd.respond_info(msg)
     cmd_QUERY_NOZZLES_help = "Report the nozzles of the INDX tools"
@@ -343,14 +344,14 @@ class IndxNozzles:
         gcode_tool = gcmd.get_int('T', None, minval=0)
         needs = self._needs(nozzle, required)
         if needs and self.check != 'off':
-            self._report(gcmd, self.check, "Tool %d nozzle mismatch: the"
-                         " file needs %s; installed is %s. If the nozzle"
-                         " was changed, set it with SET_NOZZLE."
+            self._report(gcmd, self.check, "Tool %d nozzle mismatch: the file"
+                         " needs %s, but %s is installed. If you changed the"
+                         " nozzle, set it with SET_NOZZLE."
                          % (tool, ", ".join(needs), nozzle.describe()))
         if self.is_stale(tool) and self.stale_check != 'off':
             self._report(gcmd, self.stale_check, "Tool %d: %s. Measure them"
-                         " (INDX_TOOL_OFFSET_CALIBRATE STALE=1) and"
-                         " SAVE_CONFIG." % (tool, self._why_stale(tool)))
+                         " again (INDX_TOOL_OFFSET_CALIBRATE STALE=1), then"
+                         " run SAVE_CONFIG." % (tool, self._why_stale(tool)))
         # Remembered once nothing refused it (#378), for the tool of the
         # file, which a spool join may give to another tool later.
         # (Without T it is the one in the head, not known.)
@@ -386,16 +387,16 @@ class IndxNozzles:
         needs = self._needs(nozzle, required)
         if needs and self.check != 'off':
             found.append((self.check,
-                          "Tool %d nozzle mismatch: the file needs %s;"
-                          " installed is %s." % (tool, ", ".join(needs),
+                          "Tool %d nozzle mismatch: the file needs %s, but %s"
+                          " is installed." % (tool, ", ".join(needs),
                                                  nozzle.describe()),
-                          " If the nozzle was changed, set it with"
+                          " If you changed the nozzle, set it with"
                           " SET_NOZZLE."))
         if self.is_stale(tool) and self.stale_check != 'off':
             found.append((self.stale_check,
                           "Tool %d: %s." % (tool, self._why_stale(tool)),
-                          " Measure them (INDX_TOOL_OFFSET_CALIBRATE"
-                          " STALE=1) and SAVE_CONFIG."))
+                          " Measure them again (INDX_TOOL_OFFSET_CALIBRATE"
+                          " STALE=1), then run SAVE_CONFIG."))
         # (one error declines the join: a warning then does not say
         # that the tool takes over, #283)
         declined = any(action == 'error' for action, msg, hint in found)
@@ -406,8 +407,8 @@ class IndxNozzles:
             elif declined:
                 self.gcode.respond_info("Warning: %s%s" % (msg, hint))
             else:
-                self.gcode.respond_info("Warning: %s It takes over for"
-                                        " tool %d anyway." % (msg, old_tool))
+                self.gcode.respond_info("Warning: %s It's taking over for tool"
+                                        " %d anyway." % (msg, old_tool))
         return not declined
     def _report(self, gcmd, action, msg):
         if action == 'error':

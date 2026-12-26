@@ -29,7 +29,7 @@ PA = "gcode_macro PRINT_AFTER"
 FILE = "later.gcode"
 STARTED = 'SDCARD_PRINT_FILE FILENAME="%s"' % (FILE,)
 ASK = "action:prompt_begin Is the plate clear?"
-BUSY = "was not started: a print is running"
+BUSY = "wasn't started because a print is running"
 
 class Reactor:
     now = 1000.
@@ -345,20 +345,20 @@ def test_empty_name():
     lines = [('PRINT_AFTER FILE=%s MINUTES=5' % (name,), "the name is empty")
              for name in ('""', '" "', '/', '"/ "')]
     for times, what in (
-            ("MINUTES=nan", "MINUTES=nan is not"),
-            ("HOURS=1h MINUTES=1", "HOURS=1h is not"),
-            ("HOURS=1 MINUTES=5m", "MINUTES=5m is not"),
-            ("HOURS=1 SECONDS=1,5", "SECONDS=1,5 is not"),
-            ("MINUTES=5 SECONDS=x", "SECONDS=x is not"),
-            ("HOURS=inf MINUTES=1", "HOURS=inf is not"),
-            ("MINUTES=1 SECONDS=-inf", "SECONDS=-inf is not"),
-            ("HOURS=nan MINUTES=1", "HOURS=nan is not"),
-            ("HOURS=1 MINUTES=-30", "MINUTES=-30 is not"),
-            ("HOURS=1e999", "HOURS=1e999 is not"),
-            ('HOURS="" MINUTES=1', "HOURS= is not"),
-            ("", "more than nothing"),
-            ("HOURS=0 MINUTES=0", "more than nothing"),
-            ("HOURS=24 SECONDS=1", "24 hours at most")):
+            ("MINUTES=nan", "MINUTES=nan isn't"),
+            ("HOURS=1h MINUTES=1", "HOURS=1h isn't"),
+            ("HOURS=1 MINUTES=5m", "MINUTES=5m isn't"),
+            ("HOURS=1 SECONDS=1,5", "SECONDS=1,5 isn't"),
+            ("MINUTES=5 SECONDS=x", "SECONDS=x isn't"),
+            ("HOURS=inf MINUTES=1", "HOURS=inf isn't"),
+            ("MINUTES=1 SECONDS=-inf", "SECONDS=-inf isn't"),
+            ("HOURS=nan MINUTES=1", "HOURS=nan isn't"),
+            ("HOURS=1 MINUTES=-30", "MINUTES=-30 isn't"),
+            ("HOURS=1e999", "HOURS=1e999 isn't"),
+            ('HOURS="" MINUTES=1', "HOURS= isn't"),
+            ("", "more than 0"),
+            ("HOURS=0 MINUTES=0", "more than 0"),
+            ("HOURS=24 SECONDS=1", "at most 24 hours")):
         lines.append(("PRINT_AFTER FILE=b.gcode %s" % (times,), what))
     m = Machine()
     m.schedule()
@@ -418,24 +418,25 @@ def test_one_waits():
           "with the number that was seen: %s" % (m.printer.status[PA],))
     # While it waits: with its number, and with the one before
     for seen in (first, 0):
-        refused(m, after % (seen,), "the print of other.gcode waits already")
+        refused(m, after % (seen,),
+                "the print of other.gcode is already waiting")
     # Dropped: the number is the last one's still, an older one is not
     m.run("PRINT_AFTER CANCEL=1 ID=%d" % (first,))
-    refused(m, after % (0,), "another print was set")
+    refused(m, after % (0,), "another print has been scheduled")
     m.run(after % (first,))
     second = m.printer.status[PA].id
     check(second == first + 1, "its number: %s" % (second,))
     # It began and is over: a screen that saw nothing wait before it
     m.fire()
-    refused(m, after % (first,), "another print was set")
+    refused(m, after % (first,), "another print has been scheduled")
     m.run(after % (second,))
     # Without AFTER, as it is typed: it takes the place, and says so
     out = m.run("PRINT_AFTER FILE=%s MINUTES=10" % (FILE,))
     check(m.printer.status[PA].file == FILE
-          and "print of other.gcode is dropped" in "\n".join(out),
+          and "print of other.gcode was canceled" in "\n".join(out),
           "a print in the place of another one: %s" % (out,))
     out = Machine().run("PRINT_AFTER FILE=%s MINUTES=10" % (FILE,))
-    check("dropped" not in "\n".join(out), "nothing waited: %s" % (out,))
+    check("was canceled" not in "\n".join(out), "nothing waited: %s" % (out,))
 
 # The tools that were mapped for it: put away, put back when it starts,
 # and gone with a print that does not come
@@ -451,7 +452,7 @@ def test_mapping():
         return m
     sent = lambda out: [line.split()[1] for line in out
                         if line.startswith("INDX_TOOL_MAPPING")]
-    told = "are for that print now"
+    told = "now belong to that print"
     m = machine()
     out = m.run("PRINT_AFTER FILE=%s MINUTES=10" % (FILE,))
     check(sent(out) == ["KEEP=1"] and told in "\n".join(out)
@@ -783,9 +784,9 @@ def test_hands_on():
             m.printer.status["gcode_macro " + name][variable] = value
         out = m.fire()
         said = "\n".join(out)
-        check(STARTED not in out and "was not started" in said
+        check(STARTED not in out and "wasn't started" in said
               and ("dock 2 is being calibrated by hand" if name is None
-                   else "waits for an answer") in said
+                   else "is waiting for an answer") in said
               and want in said and not m.printer.status[PA].file,
               "%s %s=%s: %s" % (name, variable, value, out))
     for step in ("none", ""):
@@ -883,7 +884,7 @@ def test_answer_before_a_restart():
             try:
                 m2.printer.run(button)
             except harness.Refused as e:
-                check("does not wait any more" in str(e)
+                check("no longer waiting" in str(e)
                       and not m2.printer.ran
                       and before == dict(m2.printer.status[PA]),
                       "%s at %s: %s, %s" % (button, name, e, m2.printer.ran))

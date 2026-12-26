@@ -378,7 +378,7 @@ class Tests:
         # for an overshoot) and the head does not: the head would be sent
         # its highest target and the heater would wait for the other one
         err = api.gcode("SET_HEATER_TEMPERATURE HEATER=nozzle TARGET=310")
-        check(err is not None and "INDX head heats to" in err,
+        check(err is not None and "above the INDX head's limit" in err,
               "a target above what the head takes: %s" % (err,))
         st = api.query("heater_generic nozzle")
         check(st["target"] == 215. and sim.target == 215,
@@ -633,7 +633,7 @@ class Tests:
         pos = api.output_pos()
         api.gcode_ok("ACCELEROMETER_MEASURE NAME=simtest")
         sim.accel_func = lambda t: head_sim.ACCEL_REST
-        wait_for(lambda: "at the limit" in api.output_since(pos), 2.,
+        wait_for(lambda: "hit the limit" in api.output_since(pos), 2.,
                  "a word about samples at the limit")
         # (the file is written by a process of its own, piece by piece)
         lines = []

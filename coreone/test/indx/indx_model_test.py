@@ -108,7 +108,7 @@ def test_options():
         indx_model.load_config(FakeConfig({'model': 'coreone_l'}))
         check(False, "a Core One L is taken")
     except ConfigError as e:
-        check("not supported yet" in str(e), "why the L is refused: %s"
+        check("isn't supported yet" in str(e), "why the L is refused: %s"
               % (e,))
     try:
         indx_model.load_config(FakeConfig({'model': 'mk4'}))
@@ -166,7 +166,7 @@ def test_m862():
             ('M862.2 Px', "code x")):
         msgs = run(model, line)
         check(len(msgs) == 1 and ("(%s)" % (what,)) in msgs[0]
-              and "CORE One INDX" in msgs[0] and "runs anyway" in msgs[0],
+              and "CORE One INDX" in msgs[0] and "will run anyway" in msgs[0],
               "%s: %s" % (line, msgs))
     print("ok   M862.3 and M862.2")
 

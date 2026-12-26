@@ -213,8 +213,8 @@ class IndxToolOffset:
             if heating and not target:
                 # (a lost nozzle, for one - and this wait holds up what
                 # has to be done about it)
-                raise self._error("The heater of the INDX head was turned"
-                                  " off while the nozzle was heated")
+                raise self._error("The INDX head's heater was turned off while"
+                                  " the nozzle was heating")
             if end is not None and now > end:
                 return False
             self.reactor.pause(now + 0.25)
@@ -252,7 +252,7 @@ class IndxToolOffset:
         try:
             if not self._wait_temp(lambda t: t <= target + TEMP_TOLERANCE,
                                    COOLDOWN_TIMEOUT):
-                raise self._error("The nozzle does not cool down to %.0fC"
+                raise self._error("The nozzle isn't cooling down to %.0fC"
                                   % (target,))
         finally:
             if fan is not None and not self.printer.is_shutdown():
@@ -416,7 +416,7 @@ class IndxToolOffset:
             tops.append(top_z)
             self._move(z=safe_z)
         raise self._error(
-            "The top of the tool offset sensor was probed at %s: no two"
+            "The top of the tool offset sensor was probed at %s, and no two"
             " probes agree (sensor_top_tolerance: %.2fmm)"
             % (", ".join(["%.3f" % (t,) for t in tops]),
                self.sensor_top_tolerance))
@@ -471,8 +471,8 @@ class IndxToolOffset:
             try:
                 x, y = scan.run()
             except tool_offset_sweep.ScanError as e:
-                msg = ("The tool offset sensor does not find the nozzle (%s"
-                       " after %d sweeps)" % (str(e), scan.scans))
+                msg = ("The tool offset sensor can't find the nozzle (%s after"
+                       " %d sweeps)" % (str(e), scan.scans))
                 if scan.last_error is not None:
                     msg += ". The last sweep failed: %s" % (scan.last_error,)
                 raise self._error(msg)
@@ -627,14 +627,14 @@ class IndxToolOffset:
         error = (x - results[tool][0], y - results[tool][1])
         state['closing'] = error
         self.gcode.respond_info(
-            "Tool %d once more: x=%.3f y=%.3f (%.3f, %.3fmm from its first"
-            " measurement)" % ((tool, x, y) + error))
+            "Tool %d measured again: x=%.3f y=%.3f (%.3f, %.3fmm from its"
+            " first measurement)" % ((tool, x, y) + error))
         if max([abs(e) for e in error]) <= self.max_closing_error:
             return None
         return ("Tool %d is %.2f, %.2fmm from where it was measured at the"
-                " start (at most %.2fmm). The machine or the tool offset"
-                " sensor moved during the calibration, or the nozzle does"
-                " not seat the same way twice."
+                " start (at most %.2fmm is allowed). The machine or the tool"
+                " offset sensor moved during the calibration, or the nozzle"
+                " doesn't seat the same way every time."
                 % ((tool,) + error + (self.max_closing_error,)))
     # Check what a pass found. Returns None if it is fine, else what
     # is wrong with it.
@@ -649,7 +649,7 @@ class IndxToolOffset:
         if measure_xy:
             xy_spread = max(spread(tools, 0), spread(tools, 1))
         if xy_spread > self.max_xy_spread:
-            msg = ("The nozzles are %.2fmm apart (at most %.2fmm)"
+            msg = ("The nozzles are %.2fmm apart (at most %.2fmm is allowed)"
                    % (xy_spread, self.max_xy_spread))
             if len(tools) >= 3:
                 # The one that the others are closest without
@@ -663,11 +663,11 @@ class IndxToolOffset:
         if (measure_xy
             and max([abs(a) for a in average]) > self.sensor_position_error):
             return ("The tool offset sensor is %.2f, %.2fmm from where it is"
-                    " expected (at most %.2fmm)"
+                    " expected (at most %.2fmm is allowed)"
                     % (-average[0], -average[1], self.sensor_position_error))
         if measure_z and spread(tools, 2) > self.max_z_spread:
-            return ("The nozzles are %.2fmm apart in Z (at most %.2fmm)."
-                    " Check that the nozzles are clean and seated."
+            return ("The nozzles are %.2fmm apart in Z (at most %.2fmm is"
+                    " allowed). Check that the nozzles are clean and seated."
                     % (spread(tools, 2), self.max_z_spread))
         return None
     # Returns by how much the X and Y offsets of the tools that were
@@ -737,24 +737,24 @@ class IndxToolOffset:
             tools = [reference] + [t for t in tools if t != reference]
             if len(tools) < 2:
                 raise self._error(
-                    "Tool %d is the reference: there is no other tool to"
+                    "Tool %d is the reference, so there's no other tool to"
                     " measure against it" % (reference,))
         if self.running:
             raise self._error("A tool offset calibration is running")
         if measure_xy and self.sensor is None:
             raise self._error(
-                "There is no [tool_offset_sensor] to measure X and Y with"
-                " (INDX_TOOL_OFFSET_CALIBRATE XY=0 measures Z alone)")
+                "Measuring X and Y needs a [tool_offset_sensor]"
+                " (INDX_TOOL_OFFSET_CALIBRATE XY=0 measures only Z)")
         if not measure_xy and (not measure_z or len(tools) < 2):
             raise self._error(
-                "Without X and Y there is only Z to measure, which is the"
+                "Without X and Y, only Z is left to measure, and Z is the"
                 " difference between two or more tools")
         cleaner = self.printer.lookup_object('indx_nozzle_cleaner', None)
         if clean is None:
             clean = cleaner is not None and cleaner.clean_before_measuring
         elif clean and cleaner is None:
-            raise self._error("There is no [indx_nozzle_cleaner] to clean"
-                              " the nozzles with")
+            raise self._error("Cleaning the nozzles needs an"
+                              " [indx_nozzle_cleaner]")
         changer._check_usable()
         for tool in tools:
             changer._get_dock(tool)
@@ -850,8 +850,8 @@ class IndxToolOffset:
             # (a tool change that failed in a dock: only the tool
             # changer knows the way out)
             self.gcode.respond_info(
-                "The tool head is in a dock (Y%.1f) and stays there. Do"
-                " not home from here." % (pos[1],))
+                "The tool head is in a dock (Y%.1f) and will stay there. Don't"
+                " home from here." % (pos[1],))
             return
         axis_min, axis_max = self._axis_limits()
         end = self.end_position
@@ -914,7 +914,7 @@ class IndxToolOffset:
             tools, reference = self._stale_tools(gcmd, tools, reference)
             if not tools:
                 gcmd.respond_info("The offsets of these tools were all"
-                                  " measured with the nozzles that they have")
+                                  " measured with the nozzles they have now")
                 return
         self._calibrate(tools, measure_z, jitter, samples, clean, measure_xy,
                         closing, reference)
@@ -923,8 +923,8 @@ class IndxToolOffset:
     def _stale_tools(self, gcmd, tools, reference):
         nozzles = self.printer.lookup_object('indx_nozzles', None)
         if nozzles is None:
-            raise gcmd.error("STALE=1 needs [indx_nozzles], which knows"
-                             " when a nozzle was changed")
+            raise gcmd.error("STALE=1 needs [indx_nozzles], which keeps track"
+                             " of nozzle changes")
         stale = [t for t in tools if nozzles.is_stale(t)]
         if not stale:
             return [], None
@@ -935,8 +935,8 @@ class IndxToolOffset:
             if fresh:
                 reference = fresh[0]
         elif nozzles.is_stale(reference):
-            raise gcmd.error("Tool %d can not be the reference: its own"
-                             " nozzle was changed since its offsets were"
+            raise gcmd.error("Tool %d can't be the reference because its own"
+                             " nozzle has been changed since its offsets were"
                              " measured" % (reference,))
         return stale, reference
     cmd_G427_help = "Measure the nozzle offsets of the INDX tools"
@@ -950,7 +950,8 @@ class IndxToolOffset:
         self._calibrate(self._parse_tools(gcmd), self.measure_z, jitter,
                         samples, measure_xy=self.sensor is not None)
     cmd_INDX_TOOL_OFFSET_MEASURE_help = (
-        "Report where the nozzle in the INDX head is (changes no offset)")
+        "Report where the nozzle in the INDX head is (doesn't change any"
+        " offsets)")
     def cmd_INDX_TOOL_OFFSET_MEASURE(self, gcmd):
         changer = self.changer
         if self.running:
@@ -971,8 +972,8 @@ class IndxToolOffset:
         tool = changer.get_held_tool()[1]
         if repick and repeat > 1:
             if tool is None:
-                raise gcmd.error("It is not known which nozzle is in the"
-                                 " INDX head")
+                raise gcmd.error("The printer doesn't know which nozzle is in"
+                                 " the INDX head")
             changer._get_dock(tool)
         self._set_dump(gcmd)
         self.toolhead.wait_moves()

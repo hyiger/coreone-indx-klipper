@@ -125,7 +125,7 @@ class IndxSetup:
             self.reactor.monotonic())['state'] in ("printing", "paused"))
     def _check_idle(self, gcmd):
         if self.running:
-            raise gcmd.error("The setup is looking at the printer")
+            raise gcmd.error("The setup is already checking the printer")
         if self._print_or_pause():
             changer = self.printer.lookup_object('indx_toolchanger', None)
             hint = changer.pause_hint(False) if changer is not None else ""
@@ -195,9 +195,9 @@ class IndxSetup:
         self.detected = True
         self._refresh()
         status = self.get_status(self.reactor.monotonic())
-        self._say(gcmd, "Setup: tool offset sensor %s (in printer.cfg: %s,"
-                  " its firmware file: %s), fan of the filter %s (%d rpm, in"
-                  " printer.cfg: %s), GPIO board in printer.cfg: %s"
+        self._say(gcmd, "Setup: tool offset sensor %s (in printer.cfg: %s, its"
+                  " firmware file: %s), filter fan %s (%d rpm, in printer.cfg:"
+                  " %s), GPIO board in printer.cfg: %s"
                   % (self.sensor, status['parts']['tool_offset_sensor'],
                      status['sensor_firmware'], self.filter_fan,
                      self.filter_fan_rpm, status['parts']['filtration'],
@@ -241,40 +241,40 @@ class IndxSetup:
         shutil.copy2(self.config_file, backup)
         return backup
     cmd_INDX_SETUP_PART_help = (
-        "Switch a part that not every printer has on or off in printer.cfg")
+        "Turn a part that not every printer has on or off in printer.cfg")
     def cmd_INDX_SETUP_PART(self, gcmd):
         self._check_idle(gcmd)
         part = gcmd.get('PART').lower()
         if part not in PARTS:
-            raise gcmd.error("PART is one of %s"
+            raise gcmd.error("PART must be one of %s"
                              % (", ".join(sorted(PARTS)),))
         enable = gcmd.get_int('ENABLE', 1, minval=0, maxval=1)
         text = self._read_config()
         if text is None:
-            raise gcmd.error("The printer.cfg can not be read")
+            raise gcmd.error("printer.cfg can't be read")
         wanted = 'on' if enable else 'off'
         if read_parts(text).get(part) == wanted:
             self._refresh()
-            self._say(gcmd, "Setup: %s is %s in printer.cfg already"
+            self._say(gcmd, "Setup: %s is already %s in printer.cfg"
                       % (part, wanted))
             return
         changed = switch_part(text, part, enable)
         if changed is None:
             raise gcmd.error(
-                "The printer.cfg has no line '[include ...coreone/config/%s]'"
-                " for it: it is not the one of coreone/config"
+                "printer.cfg has no line '[include ...coreone/config/%s]' for"
+                " this part, so it isn't the one from coreone/config"
                 % (PARTS[part],))
         if (enable and part == 'tool_offset_sensor'
             and not os.path.isfile(self.sensor_firmware)):
             raise gcmd.error(
-                "The tool offset sensor needs its firmware file first:"
-                " INDX_SETUP_SENSOR_FIRMWARE takes it out of the .bbf of"
-                " Prusa's firmware")
+                "The tool offset sensor needs its firmware file first. Run"
+                " INDX_SETUP_SENSOR_FIRMWARE to extract it from the .bbf file"
+                " of Prusa's firmware")
         configfile = self.printer.lookup_object('configfile')
         if configfile.get_status(self.reactor.monotonic()).get(
                 'save_config_pending'):
-            raise gcmd.error("A calibration is not saved yet: SAVE_CONFIG"
-                             " first (it restarts klippy)")
+            raise gcmd.error("A calibration hasn't been saved yet. Run"
+                             " SAVE_CONFIG first (it restarts Klipper)")
         temp = self.config_file + ".setup"
         try:
             backup = self._backup_config()
@@ -282,12 +282,12 @@ class IndxSetup:
                 f.write(changed)
             os.replace(temp, self.config_file)
         except (IOError, OSError) as e:
-            raise gcmd.error("The printer.cfg can not be written: %s"
+            raise gcmd.error("printer.cfg can't be written: %s"
                              % (str(e),))
         self.restart_needed = True
         self._refresh()
-        self._say(gcmd, "Setup: %s is %s in printer.cfg now (the file that"
-                  " was there is %s). RESTART takes it into use"
+        self._say(gcmd, "Setup: %s is now %s in printer.cfg (the previous file"
+                  " was kept as %s). Run RESTART to use the new one"
                   % (part, wanted, os.path.basename(backup)))
     ##################################################################
     # The firmware file of the tool offset sensor
@@ -314,8 +314,8 @@ class IndxSetup:
                       if entry.lower().endswith(".bbf")]
         return names
     cmd_INDX_SETUP_SENSOR_FIRMWARE_help = (
-        "Take the firmware file of the tool offset sensor out of a .bbf of"
-        " Prusa's firmware")
+        "Extract the firmware file of the tool offset sensor from a .bbf file"
+        " of Prusa's firmware")
     def cmd_INDX_SETUP_SENSOR_FIRMWARE(self, gcmd):
         self._check_idle(gcmd)
         unchecked = gcmd.get_int('UNCHECKED', 0, minval=0, maxval=1)
@@ -326,9 +326,9 @@ class IndxSetup:
             names = self._find_bbf()
         self._refresh()
         if not names:
-            self._say(gcmd, "Setup: there is no .bbf of Prusa's firmware"
-                      " here. Upload the one that the printer ran last to"
-                      " the configuration files")
+            self._say(gcmd, "Setup: there's no .bbf file of Prusa's firmware"
+                      " here. Upload the one that the printer last ran to the"
+                      " configuration files")
             return
         if self.bbf_reader is None:
             self.bbf_reader = load_bbf_reader()
@@ -342,29 +342,30 @@ class IndxSetup:
                     raise ValueError("too large for a firmware file")
                 puppies = self.bbf_reader.read_puppies(name)
             except Exception as e:
-                problems.append("%s can not be read (%s)" % (short, str(e)))
+                problems.append("%s can't be read (%s)" % (short, str(e)))
                 continue
             if SENSOR_FILE not in puppies:
-                problems.append("%s has no firmware for the sensor (it is"
-                                " not one for a Core One with INDX)"
+                problems.append("%s has no firmware for the sensor (it isn't"
+                                " for a Core One with INDX)"
                                 % (short,))
                 continue
             matches = [self.bbf_reader.fingerprint(salt, puppies[f]) == want
                        for salt, want, f in fingerprints if f in puppies]
             if matches and all(matches):
-                chosen = (short, puppies[SENSOR_FILE], "it is the firmware"
-                          " that the printer ran last")
+                chosen = (short, puppies[SENSOR_FILE], "it's the firmware that"
+                          " the printer last ran")
                 break
             if matches:
-                problems.append("%s is another version than the printer ran"
-                                " last" % (short,))
+                problems.append("%s is a different version from the one the"
+                                " printer last ran" % (short,))
             elif unchecked and chosen is None:
                 chosen = (short, puppies[SENSOR_FILE], "NOT checked against"
-                          " what the printer ran last")
+                          " the firmware that the printer last ran")
             else:
-                problems.append("%s can not be checked: klippy has not"
-                                " started the head or the board since it"
-                                " runs. Switch the printer off and on"
+                problems.append("%s can't be checked because Klipper hasn't"
+                                " started the head or the board since Klipper"
+                                " itself started. Turn the printer off and on"
+                                " again"
                                 % (short,))
         if chosen is None:
             self._say(gcmd, "Setup: no firmware file for the tool offset"
@@ -378,11 +379,11 @@ class IndxSetup:
                 f.write(firmware)
             os.replace(temp, self.sensor_firmware)
         except (IOError, OSError) as e:
-            raise gcmd.error("The firmware file can not be written: %s"
+            raise gcmd.error("The firmware file can't be written: %s"
                              % (str(e),))
         self._refresh()
         self._say(gcmd, "Setup: the firmware file of the tool offset sensor"
-                  " is taken out of %s (%s): %d bytes, sha256 %s"
+                  " was extracted from %s (%s): %d bytes, sha256 %s"
                   % (short, how, len(firmware),
                      hashlib.sha256(firmware).hexdigest()))
     def get_status(self, eventtime):

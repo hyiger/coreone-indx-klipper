@@ -120,8 +120,8 @@ class IndxAccelerometer:
         if self.clipped_count:
             # A recording with such samples understates what it shows
             self.printer.lookup_object('gcode').respond_info(
-                "INDX accelerometer: %d samples were at the limit of what"
-                " it measures (2g)" % (self.clipped_count,))
+                "INDX accelerometer: %d samples hit the limit of what it can"
+                " measure (2g)" % (self.clipped_count,))
     def _process_batch(self, eventtime):
         samples = self.ffreader.pull_samples()
         self._convert_samples(samples)

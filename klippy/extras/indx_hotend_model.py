@@ -394,8 +394,8 @@ class IndxHotendModel:
     def _handle_runaway(self, eventtime, model_temp, reference_temp):
         if self.pending_runaway is not None:
             return
-        msg = ("INDX hotend thermal runaway: the heater took the energy for"
-               " %.0fC, but the nozzle is measured at %.0fC"
+        msg = ("INDX hotend thermal runaway: the heater used enough energy for"
+               " %.0fC, but the nozzle measures %.0fC"
                % (model_temp, reference_temp))
         if self.runaway_handler is not None:
             self.heater.set_temp(0.)
@@ -421,7 +421,7 @@ class IndxHotendModel:
             return
         if present is None:
             self.printer.invoke_shutdown(
-                pending['msg'] + " (and the head could not tell if it holds"
+                pending['msg'] + " (and the head couldn't tell if it's holding"
                 " a nozzle)")
         elif present or self.changer is None:
             self.printer.invoke_shutdown(pending['msg'])
@@ -457,9 +457,8 @@ class IndxHotendModel:
         def fmt(temp):
             return "none" if temp is None else "%.1fC" % (temp,)
         gcmd.respond_info(
-            "INDX hotend model: compensation %.2fC, modelled %s,"
-            " measured %s\nfilament %s (%.1f J/K/m), feedrate %.2f mm/s,"
-            " chamber %.1fC"
+            "INDX hotend model: compensation %.2fC, modeled %s, measured %s"
+            "\nfilament %s (%.1f J/K/m), feedrate %.2f mm/s, chamber %.1fC"
             % (status['compensation'], fmt(status['modelled_temp']),
                fmt(status['reference_temp']), status['filament'] or "unknown",
                status['heat_capacity'], status['feedrate'],

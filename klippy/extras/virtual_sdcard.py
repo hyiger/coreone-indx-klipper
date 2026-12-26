@@ -200,9 +200,9 @@ class VirtualSD:
         reason = soft_cancel.get_stop_reason(self.printer)
         if reason is not None:
             raise self.gcode.error(
-                "The last print is still being stopped (%s): no file can be"
-                " selected or printed before that is done. Try again in a"
-                " moment." % (reason,))
+                "The last print is still being stopped (%s). You can't select"
+                " or print a file until that is done. Try again in a moment."
+                % (reason,))
     def _check_can_load(self, gcmd):
         # Refuse to load a file over a job that is not finished.
         #
@@ -257,8 +257,8 @@ class VirtualSD:
         pause_resume = self.printer.lookup_object('pause_resume', None)
         if pause_resume is not None and pause_resume.is_pause_held():
             raise gcmd.error(
-                "Cannot start an SD print while Klipper is paused."
-                " CANCEL_PRINT or CLEAR_PAUSE ends the pause.")
+                "Cannot start an SD print while Klipper is paused. Run"
+                " CANCEL_PRINT or CLEAR_PAUSE to end the pause.")
         # Somebody may have a hand at the tools (#297)
         changer = self.printer.lookup_object('indx_toolchanger', None)
         waits = changer.get_unfinished() if changer is not None else None
@@ -272,7 +272,8 @@ class VirtualSD:
         if changer is not None and changer.get_change_waits() is not None:
             raise gcmd.error(
                 "The filament change of this print is not done, and its pause"
-                " was cleared: the print can not go on. CANCEL_PRINT ends it.")
+                " was cleared, so the print can't continue. Run CANCEL_PRINT"
+                " to end it.")
     def cmd_SDCARD_PRINT_FILE(self, gcmd):
         filename = gcmd.get("FILENAME")
         if filename.startswith('/'):
@@ -334,8 +335,8 @@ class VirtualSD:
             # also after a PAUSE, as of M600, in a print that M25 paused.
             # A pause whose print is gone is one that no print starts in.)
             raise gcmd.error(
-                "The print was paused with PAUSE: RESUME goes on with it, from"
-                " where it was")
+                "The print was paused with PAUSE. Run RESUME to continue it"
+                " from where it stopped.")
         if self.current_file is not None and self.work_timer is None:
             if self.print_stats.state == 'paused':
                 self._check_host_job(gcmd, handoff=True)
@@ -380,7 +381,7 @@ class VirtualSD:
     def _check_whole_file(self):
         end = self.current_file.buffer.tell()
         if end < self.file_size:
-            raise EOFError("the file ended at byte %d of the %d that it had"
+            raise EOFError("the file ended at byte %d, but it had %d bytes"
                            " when it was selected" % (end, self.file_size))
     # What a print that stops with an error runs.  (cmd_from_sd: a
     # CANCEL_PRINT in it does not wait for this print to pause)

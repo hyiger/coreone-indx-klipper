@@ -359,7 +359,7 @@ class Tests(run_bed_test.Tests):
                   "the cleaner is %s from where it is meant to be, and was"
                   " found %s from there" % (shift, found))
             check(abs(last['nozzle_radius'] - machine_sim.BIN_NOZZLE_RADIUS)
-                  < CLEANER_TOLERANCE and "SAVE_CONFIG keeps that" in out,
+                  < CLEANER_TOLERANCE and "SAVE_CONFIG to keep this" in out,
                   "the calibration found a nozzle of %.2fmm and said '%s'"
                   % (2. * last['nozzle_radius'], out))
             x, y = self.nozzle()[:2]
@@ -382,12 +382,12 @@ class Tests(run_bed_test.Tests):
         # (2.9 mm further back is within what a cleaner may be off by,
         # and too much for the way around the end of its wall: the load
         # cell is what keeps the nozzle out of that end)
-        for shift, text in (((3.6, 0.), "mm in X from where it is meant"),
-                            ((0., -3.5), "mm in Y from where it is meant"),
-                            ((0., 2.9), "the end of the wall of the bin is"
-                             " in the way"),
-                            ((14., 0.), "the wall from outside was not"
-                             " met")):
+        for shift, text in (((3.6, 0.), "mm in X from where it should"),
+                            ((0., -3.5), "mm in Y from where it should"),
+                            ((0., 2.9), "the end of the bin's wall is in the"
+                             " way"),
+                            ((14., 0.), "didn't touch the outside of the"
+                             " wall")):
             machine.set_bin_shift(*shift)
             self.gcode_error("INDX_CLEANER_CALIBRATE SAMPLES=2", text, 400.)
             now = cleaner()
@@ -402,11 +402,11 @@ class Tests(run_bed_test.Tests):
         machine.set_bin_shift(0., 0.)
         # Not with a hot nozzle, and not without one
         api.gcode_ok("M104 S100")
-        self.gcode_error("INDX_CLEANER_CALIBRATE", "with a cold one")
+        self.gcode_error("INDX_CLEANER_CALIBRATE", "needs a cold nozzle")
         api.gcode_ok("M104 S0")
         api.gcode_ok("P0", 60.)
-        self.gcode_error("INDX_CLEANER_CALIBRATE", "no nozzle in the INDX"
-                         " head")
+        self.gcode_error("INDX_CLEANER_CALIBRATE", "needs a nozzle in the"
+                         " INDX head")
         api.gcode_ok("T0", 60.)
         err, out = self.run_script("INDX_CLEANER_CALIBRATE SAMPLES=2", 400.)
         check(err is None and run_toolchanger_test.near(

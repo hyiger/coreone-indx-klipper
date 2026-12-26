@@ -266,20 +266,21 @@ class ChamberProtection:
             # (what it was for the want of a reading does not count)
             self.state = self.heat_state
         what = "The chamber is at %.0fC" % (temp,)
-        until = "until it is below %.0fC" % (self.recovery_temp,)
+        until = "until the chamber is below %.0fC" % (self.recovery_temp,)
         if lost:
-            what = ("The temperature of the chamber was not read for %.0f"
-                    " seconds" % (age,))
-            until = "until it is read again"
+            what = ("The chamber temperature hasn't been read for %.0f seconds"
+                    % (age,))
+            until = "until there's a reading again"
         if self.state == "ok":
             if was != "ok":
                 self._release_fans()
-                self._say("The chamber is back at %.0fC: its fans are what"
-                          " they were set to again" % (temp,))
+                self._say("The chamber is back at %.0fC. Its fans return to"
+                          " the speed they were set to" % (temp,))
             return
         self._hold_fans(eventtime)
         if self.state == "overheating" and was == "ok":
-            self._say("%s: its fans run at full power %s" % (what, until))
+            self._say("%s. The chamber fans will run at full power %s"
+                      % (what, until))
             self._run(self.overheating_gcode, False)
         elif self.state == "critical":
             entering = was != "critical"
@@ -294,8 +295,8 @@ class ChamberProtection:
             if entering or self._heaters_on(eventtime):
                 self._heaters_off()
                 if not entering and not printing:
-                    self._say("The chamber is still critical (%s): a"
-                              " heater that was set is turned off again"
+                    self._say("The chamber is still critical (%s), so a heater"
+                              " that was turned on is off again"
                               % ("no reading" if lost
                                  else "%.0fC" % (temp,),))
             act = not self.acting and (entering or printing)
@@ -306,9 +307,9 @@ class ChamberProtection:
                 if self._sd_printing(eventtime):
                     self.stopping_file = True
             if act:
-                self._say("%s, which is critical: the heaters are turned"
-                          " off%s, and the fans run at full power %s"
-                          % (what, (" and the print is stopped"
+                self._say("%s. That's critical: the heaters are off%s, and the"
+                          " chamber fans will run at full power %s"
+                          % (what, (", the print is stopped"
                                     if printing else ""), until))
                 self._run(self.critical_gcode, True)
     def _say(self, msg):
@@ -331,8 +332,8 @@ class ChamberProtection:
                    if heater.get_temp(eventtime)[1] > 0.]
         heaters.turn_off_all_heaters()
         for heater in were_on:
-            heater.off_reason = ("the heater was turned off, as the chamber"
-                                 " got too hot")
+            heater.off_reason = ("the heater was turned off because the"
+                                 " chamber got too hot")
     def _heaters_on(self, eventtime):
         heaters = self.printer.lookup_object('heaters', None)
         if heaters is None:
@@ -423,7 +424,7 @@ class ChamberProtection:
                     logging.exception("%s: the g-code for a chamber that is"
                                       " %s", self.name, what)
                     self.gcode.respond_info(
-                        "The g-code of %s for a chamber that is %s failed"
+                        "The g-code that %s runs when the chamber is %s failed"
                         " (see the log)" % (self.name, what))
         except Exception:
             logging.exception("%s: what is done for a chamber that is %s",
@@ -481,7 +482,8 @@ class ChamberProtection:
                 sdcard.do_cancel()
         except Exception:
             logging.exception("%s: stopping the print", self.name)
-    cmd_STATUS_help = "Report the protective cooling of the chamber"
+    cmd_STATUS_help = (
+        "Report the state of the chamber's overheating protection")
     def cmd_CHAMBER_PROTECTION_STATUS(self, gcmd):
         temp = self.temperature
         gcmd.respond_info(

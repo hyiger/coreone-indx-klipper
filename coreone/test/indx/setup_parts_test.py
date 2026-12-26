@@ -305,7 +305,7 @@ def test_part():
         check(setup.read_parts(m.text())['tool_offset_sensor'] == 'on',
               "with the file")
         # What is refused
-        check("one of" in m.fails('INDX_SETUP_PART', PART="lights"),
+        check("must be one of" in m.fails('INDX_SETUP_PART', PART="lights"),
               "another part")
         m.printer.pending = True
         failed = m.fails('INDX_SETUP_PART', PART="gpio_board")
@@ -337,7 +337,7 @@ def test_backups():
                                  ("filtration", 0)):
                 before = m.text()
                 said = m.run('INDX_SETUP_PART', PART=part, ENABLE=enable)
-                name = re.search(r"was there is ([^)]*)\)", said).group(1)
+                name = re.search(r"was kept as ([^)]*)\)", said).group(1)
                 wanted.append((name, before))
         finally:
             setup.time = time
@@ -455,7 +455,7 @@ def test_firmware():
             f.write(b"not a firmware")
         # Nothing to check against: no file is taken ...
         said = m.run('INDX_SETUP_SENSOR_FIRMWARE')
-        check("can not be checked" in said and "Switch the printer off"
+        check("can't be checked" in said and "Turn the printer off"
               in said and not os.path.exists(m.firmware)
               and len(m.status()['prusa_files']) == 4, "unchecked: %s"
               % (said,))
@@ -465,7 +465,7 @@ def test_firmware():
         said = m.run('INDX_SETUP_SENSOR_FIRMWARE')
         with open(m.firmware, "rb") as f:
             check(f.read() == b"sensor 9.1" and "b_last.BBF" in said
-                  and "ran last" in said
+                  and "last ran" in said
                   and hashlib.sha256(b"sensor 9.1").hexdigest() in said
                   and m.status()['sensor_firmware'] == "there",
                   "the right one: %s" % (said,))
@@ -474,22 +474,22 @@ def test_firmware():
         m.extension.firmware_fingerprint = fingerprint(
             b"\x09\x08\x07\x06", older["fw-xbuddy-extension.bin"])
         said = m.run('INDX_SETUP_SENSOR_FIRMWARE')
-        check("another version" in said and not os.path.exists(m.firmware),
+        check("a different version" in said and not os.path.exists(m.firmware),
               "head and board of two versions: %s" % (said,))
         m.extension.firmware_fingerprint = fingerprint(
             b"\x09\x08\x07\x06", last["fw-xbuddy-extension.bin"])
         # A file that is named, and one of another printer
         said = m.run('INDX_SETUP_SENSOR_FIRMWARE',
                      FILE=os.path.join(m.config_dir, "a_older.bbf"))
-        check("another version" in said and not os.path.exists(m.firmware),
+        check("a different version" in said and not os.path.exists(m.firmware),
               "the older one: %s" % (said,))
         said = m.run('INDX_SETUP_SENSOR_FIRMWARE',
                      FILE=os.path.join(m.config_dir, "c_core_one.bbf"))
-        check("not one for a Core One with INDX" in said, "no INDX: %s"
+        check("isn't for a Core One with INDX" in said, "no INDX: %s"
               % (said,))
         said = m.run('INDX_SETUP_SENSOR_FIRMWARE',
                      FILE=os.path.join(m.config_dir, "d_broken.bbf"))
-        check("can not be read" in said, "no firmware: %s" % (said,))
+        check("can't be read" in said, "no firmware: %s" % (said,))
     with tempfile.TemporaryDirectory() as tmp:
         m = Machine(tmp)
         make_bbf(os.path.join(m.config_dir, "last.bbf"), last)

@@ -177,11 +177,13 @@ class Tests(screen.Tests):
         check(self.prompt()[0] is None and not self.saved("setup_asked"),
               "after 'Not now': %s" % (self.prompt(),))
         for script, text in (("CALIBRATE_PRINTER STEP=belts", "home, docks"),
-                             ("_CAL_HOME_MEASURE", "not due"),
-                             ("_CAL_DOCK_MEASURE", "not due"),
-                             ("_CAL_DOCK_SKIP", "No dock waits"),
-                             ("_CAL_SKIP", "No calibration waits"),
-                             ("_CAL_STOP", "No calibration waits")):
+                             ("_CAL_HOME_MEASURE", "isn't the current"
+                                                   " calibration step"),
+                             ("_CAL_DOCK_MEASURE", "isn't the current"
+                                                   " calibration step"),
+                             ("_CAL_DOCK_SKIP", "No dock is waiting"),
+                             ("_CAL_SKIP", "No calibration is waiting"),
+                             ("_CAL_STOP", "No calibration is waiting")):
             self.gcode_error(script, text)
         check(self.step() == "none", "step %s" % (self.step(),))
         self.check_clean()
@@ -216,14 +218,14 @@ class Tests(screen.Tests):
         self.press_ok("Run again", 120.)
         sim.heatbreak_fan_stalled = False
         title, text, buttons = self.asks("Self-test: 1 of 5 failed", "Run again")
-        check("Fans: FAILED" in text and "heat break does not turn" in text
+        check("Fans: FAILED" in text and "heat break fan isn't turning" in text
               and "before you print" in text, "a stalled fan: %s" % (text,))
         # The heaters are asked for by themselves; without a tool in the
         # head the nozzle is left out
         self.press_ok("Test the heaters")
         title, text, buttons = self.asks("Test the heaters", "Bed only",
                                          "Back")
-        check("Bed and nozzle" not in buttons and "There is no tool in the head"
+        check("Bed and nozzle" not in buttons and "There's no tool in the head"
               in text, "the heater question: %s" % ((text, buttons),))
         self.press_ok("Back")
         self.asks("Self-test: 1 of 5 failed", "Close")
@@ -285,11 +287,11 @@ class Tests(screen.Tests):
         api.gcode_ok("CALIBRATE_PRINTER STEP=tools")
         self.asks("3 of 9: Tool change", "Start", "Skip", "Stop")
         err = self.press("Start")
-        check(err is not None and "no dock is calibrated" in err,
+        check(err is not None and "No docks are calibrated" in err,
               "tools without docks: %s" % (err,))
-        wait_for(lambda: "did not work" in (self.prompt()[0] or ""), 10.,
+        wait_for(lambda: "didn't work" in (self.prompt()[0] or ""), 10.,
                  "the question after the error")
-        self.asks("That did not work", "Try again", "Skip", "Stop")
+        self.asks("That didn't work", "Try again", "Skip", "Stop")
         self.press_ok("Try again")
         self.asks("Tool change", "Start")
         self.press_ok("Stop")
@@ -302,7 +304,7 @@ class Tests(screen.Tests):
         self.asks("Calibration, next: Tool change", "Continue")
         self.press_ok("Start over")
         self.asks("1 of 9: Homing", "Lower bed 20 mm", "Start")
-        self.gcode_error("CALIBRATE_PRINTER STEP=bed", "at 'Homing' already")
+        self.gcode_error("CALIBRATE_PRINTER STEP=bed", "already at 'Homing'")
         # The bed goes down, and is not taken for homed after that
         # (with the names of places that an old print has left)
         z = machine.z_position()
@@ -350,10 +352,10 @@ class Tests(screen.Tests):
             if dock == 1:
                 # Pressed without a head in the dock
                 err = self.press("Measure")
-                check(err is not None and "did not come to a stop" in err,
+                check(err is not None and "didn't come to a stop" in err,
                       "an empty dock: %s" % (err,))
                 self.check_clean()
-                wait_for(lambda: "did not work" in (self.prompt()[0] or ""),
+                wait_for(lambda: "didn't work" in (self.prompt()[0] or ""),
                          10., "the question after the error")
                 self.press_ok("Try again")
                 self.asks("Push the head into dock 1", "Measure")
@@ -381,14 +383,14 @@ class Tests(screen.Tests):
         self.asks("Push the head into dock 3", "Skip dock")
         self.push(3)
         self.press_ok("Skip dock")
-        self.asks("Push the head to the middle", "It is in the middle", "Stop")
+        self.asks("Push the head to the middle", "It's in the middle", "Stop")
         check(not machine.motors_enabled(), "the motors hold the head")
         # Called up again it is the same question, and a button of an older
         # one, on another screen, does not home from in there
         self.session.api.gcode_ok("CALIBRATE_PRINTER")
-        self.asks("Push the head to the middle", "It is in the middle", "Stop")
-        self.gcode_error("_CAL_DOCKS_START MISSING=0", "may stand in a dock")
-        self.asks("Push the head to the middle", "It is in the middle", "Stop")
+        self.asks("Push the head to the middle", "It's in the middle", "Stop")
+        self.gcode_error("_CAL_DOCKS_START MISSING=0", "may be in a dock")
+        self.asks("Push the head to the middle", "It's in the middle", "Stop")
         check(not machine.motors_enabled()
               and self.session.api.query("toolhead")['homed_axes'] == ""
               and not self.cal()['running'],
@@ -397,7 +399,7 @@ class Tests(screen.Tests):
         # (the last one is next: in front of the waste bin)
         self.session.api.gcode_ok("SET_GCODE_VARIABLE MACRO=CALIBRATE_PRINTER"
                                   " VARIABLE=dock VALUE=6")
-        self.press_ok("It is in the middle")
+        self.press_ok("It's in the middle")
         self.asks("Push the head into dock 7", "Skip dock")
         # Stopped there: nothing is homed until the head is elsewhere
         self.press_ok("Stop")
@@ -410,8 +412,8 @@ class Tests(screen.Tests):
         # ... and on again: only those that are missing
         self.session.api.gcode_ok("CALIBRATE_PRINTER")
         self.press_ok("Continue")
-        self.asks("Push the head to the middle", "It is in the middle")
-        self.press_ok("It is in the middle")
+        self.asks("Push the head to the middle", "It's in the middle")
+        self.press_ok("It's in the middle")
         check(self.changer()['head_in_dock'] is None,
               "still to be pushed aside")
         self.asks("2 of 9: Docks", "Missing only", "Start")
@@ -421,13 +423,13 @@ class Tests(screen.Tests):
         self.middle()
         self.session.api.gcode_ok("SET_GCODE_VARIABLE MACRO=CALIBRATE_PRINTER"
                                   " VARIABLE=dock VALUE=6")
-        self.press_ok("It is in the middle")
+        self.press_ok("It's in the middle")
         self.asks("Push the head into dock 7", "Skip dock")
         self.press_ok("Skip dock")
         self.middle()
-        self.press_ok("It is in the middle")
-        self.asks("Loosen the dock screws", "All are loosened")
-        self.press_saves("All are loosened")
+        self.press_ok("It's in the middle")
+        self.asks("Loosen the dock screws", "All loosened")
+        self.press_saves("All loosened")
         docks = self.changer()['docks']
         check([d is not None for d in docks] == [i in DOCKS
                                                  for i in range(8)],
@@ -452,8 +454,8 @@ class Tests(screen.Tests):
         api = self.session.api
         for i in range(2):
             api.gcode_ok("CALIBRATE_PRINTER STEP=tools")
-            self.asks("Push the head to the middle", "It is in the middle")
-            self.gcode_error("_CAL_TOOLS_FIRST", "may stand in a dock")
+            self.asks("Push the head to the middle", "It's in the middle")
+            self.gcode_error("_CAL_TOOLS_FIRST", "may be in a dock")
             if not i:
                 # Stopped right there: told again, and asked again after it
                 self.press_ok("Stop")
@@ -463,20 +465,20 @@ class Tests(screen.Tests):
               and api.query("toolhead")['homed_axes'] == "",
               "something moved: %s" % (api.query("toolhead"),))
         self.middle()
-        self.press_ok("It is in the middle")
+        self.press_ok("It's in the middle")
         check(self.changer()['head_in_dock'] is None,
               "still to be pushed aside")
         # ... and neither are the screws of the docks
-        self.asks("Loosen the dock screws", "All are loosened", "Stop")
-        self.gcode_error("_CAL_TOOLS_FIRST", "screws of the docks are tight")
+        self.asks("Loosen the dock screws", "All loosened", "Stop")
+        self.gcode_error("_CAL_TOOLS_FIRST", "dock screws are still tight")
         self.press_ok("Stop")
         api.gcode_ok("CALIBRATE_PRINTER STEP=docks")
         self.asks("2 of 9: Docks", "Skip")
         self.press_ok("Skip")
-        self.asks("Loosen the dock screws", "All are loosened", "Stop")
+        self.asks("Loosen the dock screws", "All loosened", "Stop")
         self.press_ok("Stop")
         api.gcode_ok("CALIBRATE_PRINTER STEP=tools")
-        self.press_ok("All are loosened")
+        self.press_ok("All loosened")
         self.asks("3 of 9: Tool change", "Start", "Skip", "Stop")
         self.check_clean()
         # Left out after a dock that could not be measured: the screws are
@@ -485,21 +487,21 @@ class Tests(screen.Tests):
         api.gcode_ok("CALIBRATE_PRINTER STEP=docks")
         self.press_ok("Missing only")
         self.asks("Push the head into dock 3", "Measure")
-        self.gcode_error("_CAL_SKIP", "answer that question first")
+        self.gcode_error("_CAL_SKIP", "Answer that prompt first")
         err = self.press("Measure")
-        check(err is not None and "did not come to a stop" in err,
+        check(err is not None and "didn't come to a stop" in err,
               "an empty dock: %s" % (err,))
         self.check_clean()
-        wait_for(lambda: "did not work" in (self.prompt()[0] or ""), 10.,
+        wait_for(lambda: "didn't work" in (self.prompt()[0] or ""), 10.,
                  "the question after the error")
         # (it was moved away from the docks: nobody has to push it)
         check(self.changer()['head_in_dock'] is None,
               "still noted in dock %s" % (self.changer()['head_in_dock'],))
         self.press_ok("Skip")
         for i in range(2):
-            self.asks("Loosen the dock screws", "All are loosened")
+            self.asks("Loosen the dock screws", "All loosened")
             api.gcode_ok("CALIBRATE_PRINTER")
-        self.press_ok("All are loosened")
+        self.press_ok("All loosened")
         self.asks("3 of 9: Tool change", "Start", "Skip", "Stop")
         self.check_clean()
     def test_tools(self):
@@ -526,18 +528,18 @@ class Tests(screen.Tests):
     # What other macros do while the calibration waits
     def test_others(self):
         api = self.session.api
-        self.gcode_error("SCREEN_HOME", "the calibration waits")
+        self.gcode_error("SCREEN_HOME", "the calibration is waiting")
         with open(os.path.join(self.gcode_dir, "later.gcode"), "w") as f:
             f.write("G4 P100\n")
         api.gcode_ok("PRINT_AFTER FILE=later.gcode SECONDS=1")
         time.sleep(3.)
         check(self.print_state() == "standby"
-              and "was not started" in api.output_since(self.pos),
+              and "wasn't started" in api.output_since(self.pos),
               "a delayed print in the calibration: %s" % (self.print_state(),))
         self.asks("5 of 9: Filament sensors")
         # ... nor does one that somebody starts (#297)
         self.gcode_error("SDCARD_PRINT_FILE FILENAME=later.gcode",
-                         "the calibration waits for an answer")
+                         "the calibration is waiting for an answer")
         check(self.print_state() == "standby",
               "a print started in the calibration: %s"
               % (self.print_state(),))
@@ -545,14 +547,15 @@ class Tests(screen.Tests):
         # ... nor one that a host streams, which is told so (#396)
         pos = api.output_pos()
         self.gcode_error("HOST_PRINT STATE=start",
-                         "the calibration waits for an answer")
+                         "the calibration is waiting for an answer")
         check("action:cancel" in api.output_since(pos)
               and not self.changer()['host_print'],
               "a host's print began in the calibration")
         self.asks("5 of 9: Filament sensors", "Skip", "Stop")
         # A load that waits, and a button of the calibration
         api.gcode_ok("LOAD_FILAMENT TOOL=1 FILAMENT=PLA", 300.)
-        self.gcode_error("_CAL_SENSORS_RUN FILAMENT=0", "waits for an answer")
+        self.gcode_error("_CAL_SENSORS_RUN FILAMENT=0", "is waiting for an"
+                                                        " answer")
         api.gcode_ok("_LOAD_FILAMENT_ABORT", 300.)
         api.gcode_ok("CALIBRATE_PRINTER")
         self.asks("5 of 9: Filament sensors", "All empty")
@@ -652,10 +655,10 @@ class Tests(screen.Tests):
         api.gcode_ok("CALIBRATE_PRINTER STEP=docks")
         before = self.settled(self.machine.position)
         err = self.press("Start")
-        check(err is not None and "does not know which one" in err,
+        check(err is not None and "doesn't know which one" in err,
               "docks with a nozzle in the head: %s" % (err,))
         self.check_head_at(before, "a refused step", 0.05)
-        wait_for(lambda: "did not work" in (self.prompt()[0] or ""), 10.,
+        wait_for(lambda: "didn't work" in (self.prompt()[0] or ""), 10.,
                  "the question after the error")
         self.press_ok("Stop")
         self.check_clean()

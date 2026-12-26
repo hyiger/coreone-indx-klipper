@@ -200,24 +200,24 @@ def test_nozzle():
     test, heater = nozzle_test()
     heater.current = 2.6
     took = run(test, heater)
-    check(test.result == hs.FAILED and "took 2.60A" in test.message
+    check(test.result == hs.FAILED and "drew 2.60A" in test.message
           and took < 0.5 and heater.target == 0. and not heater.engaged,
           "too much current: %s" % (test.message,))
     # ... or too little, which is only known at the end
     test, heater = nozzle_test()
     heater.current = 1.6
     run(test, heater)
-    check(test.result == hs.FAILED and "only took 1.60A" in test.message
+    check(test.result == hs.FAILED and "drew only 1.60A" in test.message
           and heater.temp > 250., "too little current: %s" % (test.message,))
     # A heater that does not heat, or too slowly
     test, heater = nozzle_test(rate=0.)
     took = run(test, heater)
-    check(test.result == hs.FAILED and "does not heat" in test.message
+    check(test.result == hs.FAILED and "isn't heating" in test.message
           and abs(took - 5.) < 0.3, "a dead heater: %s after %.1fs"
           % (test.message, took))
     test, heater = nozzle_test(rate=3.)
     took = run(test, heater)
-    check(test.result == hs.FAILED and "does not heat" in test.message
+    check(test.result == hs.FAILED and "isn't heating" in test.message
           and took < 11., "a weak heater: %s" % (test.message,))
     # One that is fast enough for that, but does not get there in time
     test, heater = nozzle_test(rate=6.)
@@ -225,7 +225,7 @@ def test_nozzle():
     events = {20.: lambda: setattr(heater, 'rate', 0.)}
     test.watch.temp_increase = 0.
     took = run(test, heater, events)
-    check(test.result == hs.FAILED and "did not get to 290C in 60s"
+    check(test.result == hs.FAILED and "didn't reach 290C in 60s"
           in test.message, "a slow heater: %s" % (test.message,))
     # Thermal protection: its verdict is the result
     test, heater = nozzle_test()
@@ -289,7 +289,7 @@ def test_bed():
     # Too little or too much heat in the time
     test, heater = bed_test(rate=0.12)
     run(test, heater)
-    check(test.result == hs.FAILED and "50C to 75C are expected"
+    check(test.result == hs.FAILED and "50C to 75C is expected"
           in test.message and heater.temp < 50. and not heater.full_power
           and heater.target == 0., "a weak bed: %s" % (test.message,))
     test, heater = bed_test(rate=0.8)
@@ -299,7 +299,7 @@ def test_bed():
     # None at all
     test, heater = bed_test(rate=0.)
     took = run(test, heater)
-    check(test.result == hs.FAILED and "does not heat (less than 2C in 45s)"
+    check(test.result == hs.FAILED and "isn't heating (less than 2C in 45s)"
           in test.message and abs(took - 45.) < 0.3
           and not heater.full_power, "a dead bed: %s" % (test.message,))
     # A test that is given up

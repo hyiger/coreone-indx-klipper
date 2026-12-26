@@ -258,7 +258,7 @@ class Filaments:
 
         self.gcode.register_command(
             "SET_FILAMENT", self.cmd_SET_FILAMENT,
-            desc="Tell the printer which material is loaded (TYPE=, optional TOOL=)")
+            desc="Set which material is loaded (TYPE=, optional TOOL=)")
         self.gcode.register_command(
             "FILAMENT_PURGED", self.cmd_FILAMENT_PURGED,
             desc="Clear the material-change purge flag (LOAD_FILAMENT calls this after purging)")
@@ -276,14 +276,15 @@ class Filaments:
             desc="Compare the gcode's material against what is loaded (used by PRINT_START)")
         self.gcode.register_command(
             "SET_FILAMENT_SPOOL", self.cmd_SET_FILAMENT_SPOOL,
-            desc="Name the filament of a tool's material: VENDOR= NAME= COLOR="
-                 " FILAMENT_ID= SPOOL_ID= (optional TOOL=; none of them: forget it)")
+            desc="Set which filament a tool's material is: VENDOR= NAME= "
+                 "COLOR= FILAMENT_ID= SPOOL_ID= (optional TOOL=; none of "
+                 "them: forget it)")
         self.gcode.register_command(
             "M865", self.cmd_M865,
             desc="Prusa M865: manage filament types and their parameters")
         self.gcode.register_command(
             "_FILAMENT_MATERIAL_CHECK", self.cmd__FILAMENT_MATERIAL_CHECK,
-            desc="An error for a material that no tool may be loaded with")
+            desc="Raise an error if a material can't be loaded into a tool")
 
     # --- material name handling ---------------------------------------------------
     def _normalise(self, raw):
@@ -338,15 +339,15 @@ class Filaments:
         name, _ = self._normalise(raw)
         if name == NONE or name != raw.upper():
             # (what SET_FILAMENT would note is another name)
-            return ("not the name of a material (letters, digits, '+', '-' and "
-                    "'_')")
+            return ("not a valid material name (only letters, digits, '+', "
+                    "'-' and '_')")
         if name in self._available() or any(
                 self._is_variant(name, known)
                 for known in list(PRESETS) + list(ALIASES)):
             return None
-        return ("not a material of [filaments]. Choose a FILAMENT= of the list "
-                "(LIST_FILAMENTS), or add a [filaments %s] section with its "
-                "temperatures" % (name,))
+        return ("not a material in [filaments]. Choose one from "
+                "LIST_FILAMENTS with FILAMENT=, or add a [filaments %s] "
+                "section with its temperatures" % (name,))
 
     def _available(self):
         """The names that a menu offers"""
@@ -508,9 +509,10 @@ class Filaments:
                     # printer must not later guess it from a gcode file.
                     self._set(i, NONE, swapped=True)
                     self.gcode.respond_info(
-                        "Filament removed from tool %d -- forgetting '%s'. "
-                        "SET_FILAMENT TYPE=<material> after loading (a print will "
-                        "not start until you do)." % (i, gone))
+                        "Filament was removed from tool %d, so the printer "
+                        "forgot '%s'. After loading, run SET_FILAMENT "
+                        "TYPE=<material> (a print won't start until you do)."
+                        % (i, gone))
         return eventtime + 2.
 
     def _printing(self):
@@ -558,8 +560,8 @@ class Filaments:
                and not (SPOOL_COLOR_RE if f == 'color' else SPOOL_ID_RE)
                .match(given[f].strip())]
         if bad:
-            raise gcmd.error("%s: not a colour (rrggbb) or an id (letters, digits, "
-                             "- and _)" % (", ".join(bad),))
+            raise gcmd.error("%s isn't a color (rrggbb) or an ID (letters, "
+                             "digits, - and _)" % (", ".join(bad),))
         return given
 
     def _set_spool(self, tool, raw):
@@ -671,10 +673,11 @@ class Filaments:
         if t == NO_TOOL and allow_none:
             return t
         if t == NO_TOOL and gcmd.get('TOOL', None) is None:
-            raise gcmd.error("No tool is selected -- give TOOL=<0..%d>"
+            raise gcmd.error("No tool is selected. Add TOOL=<0..%d>"
                              % (self.tools - 1,))
         if t < 0 or t >= self.tools:
-            raise gcmd.error("TOOL=%d out of range 0..%d" % (t, self.tools - 1))
+            raise gcmd.error("TOOL=%d is out of range (0..%d)"
+                             % (t, self.tools - 1))
         return t
 
     # --- machine-global reconciliation ---------------------------------------------
@@ -811,9 +814,9 @@ class Filaments:
         p = self.params(name)
         if base is None and name not in self.overrides:
             gcmd.respond_info(
-                "Tool %d: '%s'%s remembered, but it matches no known material -- no "
-                "temperatures to offer. Add [filaments %s] or use M865 to give "
-                "it parameters. Known: %s"
+                "Tool %d: '%s'%s was saved, but it isn't a known material, so "
+                "the printer has no temperatures for it. Add [filaments %s], "
+                "or set them with M865. Known: %s"
                 % (tool, name, self._spool_text(tool), name,
                    ", ".join(sorted(PRESETS))))
             return
@@ -847,11 +850,11 @@ class Filaments:
         tool = self._resolve_tool(gcmd)
         spool = self._spool_from(gcmd)
         if spool is not None and self.loaded[tool] == NONE:
-            raise gcmd.error("Tool %d: no material is recorded -- SET_FILAMENT "
-                             "TYPE=<material> first" % (tool,))
+            raise gcmd.error("Tool %d has no material recorded. Run "
+                             "SET_FILAMENT TYPE=<material> first" % (tool,))
         self._set_spool(tool, spool)
         if self.spool[tool] is None:
-            gcmd.respond_info("Tool %d: %s, no spool named"
+            gcmd.respond_info("Tool %d: %s, no spool set"
                               % (tool, self.loaded[tool]))
         else:
             gcmd.respond_info("Tool %d: %s%s"
@@ -891,7 +894,7 @@ class Filaments:
         self._set(tool, NONE)
         gcmd.respond_info(
             "Tool %d: material cleared%s"
-            % (tool, " (the next print may adopt its material from the gcode)"
+            % (tool, " (the next print may take its material from the g-code)"
                if was_swapped else ""))
 
     def cmd_QUERY_FILAMENT(self, gcmd):
@@ -902,7 +905,8 @@ class Filaments:
         name = self.loaded[tool]
         if name == NONE:
             gcmd.respond_info(
-                "Tool %d: nothing recorded. SET_FILAMENT TYPE=<material> to tell it."
+                "Tool %d: no material recorded. Set it with SET_FILAMENT "
+                "TYPE=<material>."
                 % (tool,))
             return
         p = self.params(name)
@@ -986,20 +990,23 @@ class Filaments:
             # The sensor is presence-only (HX717 ch B) and can never identify the new
             # material, so after a swap the printer must be TOLD, not left to infer.
             if self.swapped[tool]:
-                msg = ("FILAMENT UNKNOWN on tool %d: filament was changed and the "
-                       "printer was not told what went in. The gcode is sliced for "
-                       "%s -- if that is what you loaded, run SET_FILAMENT TYPE=%s "
-                       "and restart the print."
+                msg = ("FILAMENT UNKNOWN on tool %d: its filament was "
+                       "changed, but the printer wasn't told what was loaded. "
+                       "The g-code is sliced for %s. If that's what you "
+                       "loaded, run SET_FILAMENT TYPE=%s, then start the "
+                       "print again."
                        % (tool, want, want))
                 if policy == 'WARN':
                     self._set(tool, want)
-                    gcmd.respond_info(msg + "  [ON_MISMATCH=WARN -- adopting anyway]")
+                    gcmd.respond_info(msg + "  [ON_MISMATCH=WARN: using it "
+                                      "anyway]")
                     return
                 raise gcmd.error(msg)
             self._set(tool, want)
             gcmd.respond_info(
-                "Filament: nothing was recorded for tool %d -- adopting '%s' from the "
-                "gcode. If that is wrong, cancel and SET_FILAMENT TYPE=<material>."
+                "Filament: no material was recorded for tool %d, so '%s' was "
+                "taken from the g-code. If that's wrong, cancel the print and "
+                "run SET_FILAMENT TYPE=<material>."
                 % (tool, want))
             return
         if have == want:
@@ -1008,15 +1015,16 @@ class Filaments:
         _, hb = self._normalise(have)
         _, wb = self._normalise(want)
         if hb is not None and hb == wb:
-            gcmd.respond_info("Filament: gcode says %s, loaded is %s -- same base "
-                              "material, continuing." % (want, have))
+            gcmd.respond_info("Filament: the g-code asks for %s, and %s is "
+                              "loaded. The base material is the same, so the "
+                              "print continues." % (want, have))
             return
-        msg = ("FILAMENT MISMATCH on tool %d: the gcode was sliced for %s but %s is "
-               "loaded. Load %s (or SET_FILAMENT TYPE=%s if the printer is wrong), "
-               "then restart the print."
+        msg = ("FILAMENT MISMATCH on tool %d: the g-code was sliced for %s, "
+               "but %s is loaded. Load %s (or run SET_FILAMENT TYPE=%s if the "
+               "printer is wrong), then start the print again."
                % (tool, want, have, want, want))
         if policy == 'WARN':
-            gcmd.respond_info(msg + "  [ON_MISMATCH=WARN -- continuing anyway]")
+            gcmd.respond_info(msg + "  [ON_MISMATCH=WARN: continuing anyway]")
             return
         raise gcmd.error(msg)
 
@@ -1046,7 +1054,8 @@ class Filaments:
                     return int(number)
             except (ValueError, OverflowError):
                 pass
-            raise gcmd.error("M865 %s%s: a whole number from %d to %d"
+            raise gcmd.error("M865 %s%s isn't valid. Use a whole number from "
+                             "%d to %d"
                              % (letter, value, low, high))
 
         sel = opt('S')
@@ -1060,11 +1069,12 @@ class Filaments:
         elif lslot is not None:
             raise gcmd.error("M865 L needs a material: M865 L<tool> S<name>")
         if name is None:
-            gcmd.respond_info("M865: no filament selected. "
-                              "Use S<name>, or I<tool> for what a tool has loaded.")
+            gcmd.respond_info("M865: no filament selected. Use S<name>, or "
+                              "I<tool> for the filament loaded in a tool.")
             return
         if name == NONE:
-            raise gcmd.error("M865: no material to act on (tool is empty)")
+            raise gcmd.error("M865: there's no material to change (the tool "
+                             "is empty)")
         # (before anything changes: a command that is refused changes no parameters)
         if lslot is not None:
             tool = whole('L', lslot, 0, self.tools - 1)

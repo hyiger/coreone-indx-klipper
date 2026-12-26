@@ -147,9 +147,9 @@ class Tests(filament.Tests):
                 want = api.query("gcode_macro RESUME")['last_extruder_temp']
                 check(want['temp'] == 215., "the pause noted %s" % (want,))
                 api.gcode_ok("M104 S0")
-                self.gcode_error("PAUSE", "paused already")
+                self.gcode_error("PAUSE", "already paused")
                 # ... nor does M24 go on without the way back
-                self.gcode_error("M24", "RESUME goes on with it")
+                self.gcode_error("M24", "Run RESUME to continue it")
                 api.gcode_ok("M109 S215", 120.)
                 got = api.query("gcode_macro RESUME")['last_extruder_temp']
                 check(got == want and self.e_position() == e_pos,
@@ -169,8 +169,8 @@ class Tests(filament.Tests):
                  "the print to end", api)
         # (but for the PAUSE and the M24 that were refused)
         out = "\n".join([l for l in self.output().split("\n")
-                         if "paused already" not in l
-                         and "RESUME goes on" not in l])
+                         if "already paused" not in l
+                         and "Run RESUME" not in l])
         check(self.print_state() == "complete" and "!!" not in out
               and "Unknown command" not in out, "the print ended as '%s':\n%s"
               % (self.print_state(), out[-1500:]))
@@ -308,7 +308,7 @@ class Tests(filament.Tests):
         time.sleep(3.)
         self.idle()
         out = self.output()
-        check("stays open: the print stopped with an error" in out
+        check("stays open because the print stopped with an error" in out
               and self.vent() == "open" and self.changer()['tool'] == 0,
               "after an error: vent %s, %s" % (self.vent(), out[-1500:]))
         check(self.seen() == ["picked 3", "vent open", "parked in 3",
@@ -353,7 +353,7 @@ class Tests(filament.Tests):
         # (no print starts while it waits for an answer, #297: its button
         # is one that an old screen shows)
         self.gcode_error("SDCARD_PRINT_FILE FILENAME=old.gcode",
-                         "a cold pull waits for an answer")
+                         "a cold pull is waiting for an answer")
         api.gcode_ok("_COLD_PULL_ABORT", 60.)
         # (a little filament into the waste bin first: the lock is tight and
         # the nozzle full before it is paused)
@@ -385,7 +385,7 @@ class Tests(filament.Tests):
         place = self.settled(self.machine.position)
         self.gcode_error("_PRINT_CHANGE_RESUME PAUSE=%d" % (count - 1,),
                         "earlier pause")
-        self.gcode_error("PAUSE", "paused already")
+        self.gcode_error("PAUSE", "already paused")
         self.check_head_at(place, "a button of an earlier pause", 0.05)
         # (these were errors that had to come: cancel() wants none)
         self.pos = api.output_pos()
@@ -397,7 +397,8 @@ class Tests(filament.Tests):
         set_m600(pause=count + 1)
         self.cancel("cancelled in a filament change")
         check(m600()['step'] == "", "a change is left: %s" % (m600(),))
-        self.gcode_error("_PRINT_CHANGE_RESUME", "No filament change waits")
+        self.gcode_error("_PRINT_CHANGE_RESUME", "No filament change is"
+                                                 " waiting")
         api.gcode_ok("P0", 60.)
         self.seen()
         self.check_clean()

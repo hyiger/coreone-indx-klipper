@@ -406,7 +406,7 @@ class GraphicUI:
             return ("Push the head into dock %d, then pick Accept dock %d"
                     % (ts['calibrating'], ts['calibrating']), AMBER)
         if ts.get('head_in_dock') is not None:
-            return ("Push the head to the middle: pick Head out of dock",
+            return ("Push head to the middle, then pick Head out of dock",
                     AMBER)
         if ts['state'] == 'unknown_nozzle':
             return "Unknown nozzle: set it in Tools > Nozzle in head", AMBER
@@ -419,7 +419,7 @@ class GraphicUI:
         active = state in ('printing', 'paused')
         names = {'printing': ("Printing", ORANGE), 'paused': ("Paused", AMBER),
                  'complete': ("Finished", GREEN),
-                 'cancelled': ("Cancelled", GREY), 'error': ("Error", RED),
+                 'cancelled': ("Canceled", GREY), 'error': ("Error", RED),
                  'shutdown': ("Shutdown", RED)}
         label, dot = names.get(state, ("Ready", GREEN))
         if ts is not None and not active and state != 'shutdown':
