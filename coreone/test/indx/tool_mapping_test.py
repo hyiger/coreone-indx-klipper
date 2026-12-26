@@ -266,6 +266,7 @@ CHANGE_FAILS = {
 }
 
 class FakeChanger(NoPrint):
+    print_tool = None
     def __init__(self, test, count):
         self.test = test
         self.tool_count = count
@@ -288,6 +289,8 @@ class FakeChanger(NoPrint):
             self.tool, self.verified = fail(self.tool, new_tool)
             raise Failed("change")
         self.tool = new_tool
+    def note_print_tool(self):
+        self.print_tool = self.tool
 
 class JoinTest:
     def __init__(self, fail=None, enabled=False):
@@ -349,7 +352,9 @@ def test_join_hands_on():
         except Failed as e:
             said = str(e)
         if taken:
+            # (and the print uses the new tool: its runout counts)
             check(said is None and changer.tool == 1
+                  and changer.print_tool == 1
                   and test.mapping.join_count == 1,
                   "%s: %s, ran %s" % (what, said, test.ran))
             continue

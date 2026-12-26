@@ -334,7 +334,7 @@ class Tests(filament.Tests):
         time.sleep(3.)
         self.idle()
         out = self.output()
-        check("stays open: the print stopped with an error" in out
+        check("stays open because the print stopped with an error" in out
               and self.vent() == "open" and self.changer()['tool'] == 0,
               "after an error: vent %s, %s" % (self.vent(), out[-1500:]))
         check(self.seen() == ["picked 3", "vent open", "parked in 3",
@@ -418,10 +418,14 @@ class Tests(filament.Tests):
         api.gcode_ok("RESUME", 120.)
         wait_for(lambda: self.print_state() == "printing", 10., "the print",
                  api)
-        # ... and one that is cancelled takes its filament change with it
+        # ... and one that is cancelled takes its filament change with it,
+        # and the prompt of that
         api.gcode_ok("PAUSE", 60.)
-        set_m600(pause=count + 1)
+        set_m600(pause=count + 1, job=self.changer()['job'])
+        pos = api.output_pos()
         self.cancel("cancelled in a filament change")
+        check("action:prompt_end" in api.output_since(pos),
+              "the prompt of the change stays")
         check(m600()['step'] == "", "a change is left: %s" % (m600(),))
         self.gcode_error("_PRINT_CHANGE_RESUME", "No filament change is"
                                                  " waiting")

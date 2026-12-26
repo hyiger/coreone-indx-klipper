@@ -341,6 +341,7 @@ class IndxToolMapping:
             changer._change_tool(new_tool, xy_return=False, lift=False,
                                 z_return=False)
             exchanged = True
+            changer.note_print_tool()
         finally:
             # A change that failed may still have got the new tool into
             # the head.  Otherwise the old tool is still there, or in its

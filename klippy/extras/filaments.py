@@ -49,7 +49,7 @@
 #   bed: 90
 #   abrasive: True
 
-import re
+import logging, re
 
 # --- Prusa's preset table, ported verbatim from src/common/filament.cpp ------------
 # Its own comment: "These temperatures correspond to slicer defaults for MBL."
@@ -146,8 +146,12 @@ M865_FIELDS = {
     'C': 'chamber_target', 'D': 'chamber_min', 'E': 'chamber_max',
     'F': 'filtration', 'A': 'abrasive', 'G': 'is_flexible',
 }
-# The highest temperature that M865 takes (C)
+# The highest temperature that M865 takes (C), if no heater takes less
 M865_MAX_TEMP = 500
+# What M865 has set is kept by save_variables under OVR_VAR, the name as it
+# is, '_' and the field.  Until 2026-12 it was OLD_OVR_VAR, with '_' for all in
+# the name that is no letter or digit: PLA+ and MY_PLA came back as other names.
+OVR_VAR, OLD_OVR_VAR = 'fil_set_', 'fil_ovr_'
 
 # Names that mean an existing preset under a different label. Our machine profile
 # renders TPU as FLEX (Prusa's vendor profile sets filament_type=FLEX), but a human
@@ -217,6 +221,9 @@ class Filaments:
                         for i in range(self.tools)]
         self._sensor_objs = [None] * self.tools
         self._present = [None] * self.tools
+        # gone[tool]: its filament left the sensor and is not back, which was
+        # in a print or in a load: looked at once that is over
+        self._gone = [False] * self.tools
 
         # loaded[tool] = material name, or NONE when nothing/unknown is loaded.
         self.loaded = [NONE] * self.tools
@@ -245,8 +252,19 @@ class Filaments:
         # (the record of used filament: a spool that changed in between is
         # not charged).
         self.changes = [0] * self.tools
+        # out[tool]: M600 has pulled its filament out, and the new one is not
+        # fed yet. What is kept over a restart says "empty" then, while loaded
+        # and spool stay as they are: the load of the change goes by them, and
+        # so does a screen that asks for a spool of the same material. If the
+        # print is over first, the tool is empty.
+        self.out = [False] * self.tools
         # Per-material parameter overrides (M865 / [filaments NAME] sections).
         self.overrides = {}
+        # What was saved under OLD_OVR_VAR: the name with '-' for all that is no
+        # letter or digit -> the name in overrides
+        self.old_names = {}
+        # Saved values that this printer can't heat to: told once it is ready
+        self.left_out = []
         # NOTE the prefix is 'filaments ', not 'filament ': Klipper resolves a section
         # `[filament X]` to a module named filament.py, which does not exist. Prefix
         # sections have to share this module's own name.
@@ -255,6 +273,8 @@ class Filaments:
 
         self.printer.register_event_handler("klippy:connect", self._handle_connect)
         self.printer.register_event_handler("klippy:ready", self._handle_ready)
+        self.printer.register_event_handler("indx_toolchanger:job",
+                                            self._handle_job)
 
         self.gcode.register_command(
             "SET_FILAMENT", self.cmd_SET_FILAMENT,
@@ -282,6 +302,10 @@ class Filaments:
         self.gcode.register_command(
             "M865", self.cmd_M865,
             desc="Prusa M865: manage filament types and their parameters")
+        self.gcode.register_command(
+            "_NOTE_FILAMENT_OUT", self.cmd__NOTE_FILAMENT_OUT,
+            desc="Note that M600 has pulled out a tool's filament (OUT=1) or "
+                 "feeds the new one (OUT=0)")
         self.gcode.register_command(
             "_FILAMENT_MATERIAL_CHECK", self.cmd__FILAMENT_MATERIAL_CHECK,
             desc="Raise an error if a material can't be loaded into a tool")
@@ -322,7 +346,7 @@ class Filaments:
         # base and params() gives it DEFAULTS + its own values. That is the mechanism working
         # as intended -- but it means a FLEXIBLE material defined this way must set
         # is_flexible and mvs explicitly, or it is handled as a rigid one.
-        if name in self.overrides:
+        if self._own_name(name) is not None:
             return name, name
         return name, None
 
@@ -362,9 +386,17 @@ class Filaments:
         # An override may target the alias (PETG-CF) or the base preset (PETG);
         # the more specific one wins.
         for key in (base, name):
-            if key and key in self.overrides:
-                p.update(self.overrides[key])
+            own = self._own_name(key) if key else None
+            if own is not None:
+                p.update(self.overrides[own])
         return p
+
+    def _own_name(self, name):
+        """The name in overrides that has a material's own parameters, or None.
+        (Those of an older version count for each name that they may be of.)"""
+        if name in self.overrides:
+            return name
+        return self.old_names.get(re.sub(r'[^A-Z0-9]', '-', name))
 
     def base_preset(self, name):
         """The preset a material name takes its parameters from, None if there is none."""
@@ -373,7 +405,7 @@ class Filaments:
 
     def known(self, name):
         _, base = self._normalise(name)
-        return base is not None or name in self.overrides
+        return base is not None or self._own_name(name) is not None
 
     # --- config / persistence -----------------------------------------------------
     def _load_override_section(self, c):
@@ -403,7 +435,11 @@ class Filaments:
         return 'fil_spool%d' % (tool,)
 
     def _var_ovr(self, name, field):
-        return 'fil_ovr_%s_%s' % (re.sub(r'[^A-Za-z0-9]', '_', name).lower(), field)
+        return '%s%s_%s' % (OVR_VAR, name.lower(), field)
+
+    def _old_var_ovr(self, name, field):
+        return '%s%s_%s' % (OLD_OVR_VAR,
+                            re.sub(r'[^A-Za-z0-9]', '_', name).lower(), field)
 
     def _persist(self, var, literal):
         self.gcode.run_script_from_command(
@@ -429,42 +465,70 @@ class Filaments:
                 if isinstance(sp, dict) and self.loaded[i] != NONE:
                     self.spool[i] = clean_spool(sp)
             # Restore persisted per-material overrides (M865-set).
-            prefix = 'fil_ovr_'
-            for key, val in v.items():
-                if not key.startswith(prefix):
-                    continue
-                if val is None:
-                    continue          # tombstone written by `M865 R` -- override cleared
-                body = key[len(prefix):]
-                for f in FIELDS:
-                    if body.endswith('_' + f):
-                        mat = body[:-(len(f) + 1)].replace('_', '-').upper()
-                        self.overrides.setdefault(mat, {})[f] = val
-                        break
+            self._restore_overrides(v)
         # Safety: a preset must not ask for more than the heaters can deliver.
         # Prusa does this at compile time (temperatures_are_within_spec static_assert);
         # here it is a connect-time check. Read from the heater objects, NOT from
         # configfile's status 'settings' -- that is built from access_tracking and is
         # not populated yet this early.
-        emax = bmax = None
-        try:
-            emax = self.printer.lookup_object('extruder').get_heater().max_temp
-        except Exception:
-            pass
-        try:
-            bmax = self.printer.lookup_object('heater_bed').heater.max_temp
-        except Exception:
-            pass
+        # (What M865 has saved was looked at before: it does not stop klippy.)
+        limits = self._limits()
         for name in list(PRESETS) + list(self.overrides):
             p = self.params(name)
-            if emax is not None and max(p['nozzle'], p['preheat']) > emax - 5:
+            nozzle = max(p['nozzle'], p['preheat'])
+            if nozzle > limits.get('nozzle', nozzle):
                 raise self.printer.config_error(
-                    "[filaments] '%s' wants nozzle %dC but extruder max_temp is %.0fC"
-                    % (name, max(p['nozzle'], p['preheat']), emax))
-            if bmax is not None and p['bed'] > bmax - 5:
+                    "[filaments] '%s' wants nozzle %dC but extruder max_temp"
+                    " is %.0fC"
+                    % (name, nozzle, limits['nozzle'] + 5))
+            if p['bed'] > limits.get('bed', p['bed']):
                 raise self.printer.config_error(
-                    "[filaments] '%s' wants bed %dC but heater_bed max_temp is %.0fC"
-                    % (name, p['bed'], bmax))
+                    "[filaments] '%s' wants bed %dC but heater_bed max_temp"
+                    " is %.0fC"
+                    % (name, p['bed'], limits['bed'] + 5))
+
+    def _limits(self):
+        """The highest temperature that a material may ask for, by field: 5C
+        below max_temp. (A heater that is not there limits nothing.)"""
+        out = {}
+        try:
+            emax = self.printer.lookup_object('extruder').get_heater().max_temp
+            out['nozzle'] = out['preheat'] = emax - 5
+        except Exception:
+            pass
+        try:
+            bed = self.printer.lookup_object('heater_bed')
+            out['bed'] = bed.heater.max_temp - 5
+        except Exception:
+            pass
+        return out
+
+    def _restore_overrides(self, variables):
+        limits = self._limits()
+        # (what is saved under the name as it is comes last: it is the newer)
+        for prefix in (OLD_OVR_VAR, OVR_VAR):
+            for key, val in sorted(variables.items()):
+                if not key.startswith(prefix):
+                    continue
+                if val is None:
+                    continue      # tombstone written by `M865 R`: cleared
+                body = key[len(prefix):]
+                f = next((f for f in FIELDS if body.endswith('_' + f)), None)
+                if f is None:
+                    continue
+                mat = body[:-(len(f) + 1)].upper()
+                old = None
+                if prefix == OLD_OVR_VAR:
+                    old = mat.replace('_', '-')
+                    # (PLA+ and ABS+ are names, PLA- is none)
+                    mat = old[:-1] + '+' if old.endswith('-') else old
+                if (not isinstance(val, (int, float))
+                        or val > limits.get(f, val)):
+                    self.left_out.append((mat, f, val))
+                    continue
+                self.overrides.setdefault(mat, {})[f] = val
+                if old is not None:
+                    self.old_names[old] = mat
 
     def _handle_ready(self):
         for i, sname in enumerate(self.sensors):
@@ -475,6 +539,21 @@ class Filaments:
                         "[filaments] sensor_tool%d: no such object '%s'" % (i, sname))
         reactor = self.printer.get_reactor()
         reactor.register_timer(self._poll, reactor.monotonic() + 2.)
+        self._report_left_out()
+
+    def _report_left_out(self):
+        limits = self._limits()
+        for name, field, val in self.left_out:
+            msg = ("The saved %s setting for %s (%s) was ignored because this "
+                   "printer allows %d C at most. Set it again with M865, or "
+                   "run M865 S\"%s\" R to go back to the defaults."
+                   % (field, name, val, limits[field], name)
+                   if isinstance(val, (int, float)) else
+                   "The saved %s setting for %s (%s) was ignored because it "
+                   "isn't a number. Set it again with M865."
+                   % (field, name, val))
+            logging.info("filaments: %s", msg)
+            self.gcode.respond_info(msg)
 
     # --- presence tracking ---------------------------------------------------------
     def _poll(self, eventtime):
@@ -486,7 +565,11 @@ class Filaments:
            enough to erase state on. A false 'absent' during a print would silently
            forget the material and take the chamber/bed reconciliation with it.
            (A print of a file or of a host, running or paused: see _printing.)
-        2. A tool with no configured sensor never auto-clears.
+           What left in a print and is not back when it is over is forgotten
+           then: a spool that ran out. So is what left after a load has fed it,
+           before "Feed again": see _loading.
+        2. A tool with no configured sensor never auto-clears, and what a sensor
+           without a reading says counts for nothing: see _sees_filament.
 
         Insert does NOT auto-set a material -- the printer cannot see colour or type, so
         it waits to be told (SET_FILAMENT / the LCD menu / PRINT_START's MATERIAL=).
@@ -495,25 +578,67 @@ class Filaments:
             for i, obj in enumerate(self._sensor_objs):
                 if obj is None:
                     continue
-                try:
-                    present = bool(obj.get_status(eventtime).get('filament_detected'))
-                except Exception:
+                present = self._sees_filament(obj, eventtime)
+                if present is None:
                     continue
                 prev, self._present[i] = self._present[i], present
-                if not prev or present:
-                    continue
-                self.changes[i] += 1
-                if self.loaded[i] != NONE and not self._printing():
+                if present:
+                    self._gone[i] = False
+                elif prev:
+                    self._gone[i] = True
+                    # (what M600 has pulled out counts once its change is over)
+                    if not self.out[i]:
+                        self.changes[i] += 1
+                if not self._gone[i] or self.loaded[i] == NONE:
+                    self._gone[i] = False
+                elif not self._printing() and not self._loading(i):
                     gone = self.loaded[i]
                     # swapped=True: whatever goes in next is UNIDENTIFIED, and the
                     # printer must not later guess it from a gcode file.
                     self._set(i, NONE, swapped=True)
                     self.gcode.respond_info(
-                        "Filament was removed from tool %d, so the printer "
-                        "forgot '%s'. After loading, run SET_FILAMENT "
-                        "TYPE=<material> (a print won't start until you do)."
-                        % (i, gone))
+                        "Filament was removed from tool %d or ran out, so the "
+                        "printer forgot '%s'. LOAD_FILAMENT sets the new "
+                        "material. If you load without it, run SET_FILAMENT "
+                        "TYPE=<material> afterward." % (i, gone))
         return eventtime + 2.
+
+    def _sees_filament(self, obj, eventtime):
+        """Whether a sensor sees filament, None if nobody knows: it is off, or
+        it says itself that it has no reading (those of
+        [indx_filament_sensors]: not calibrated, not connected, not read yet).
+        """
+        try:
+            st = obj.get_status(eventtime)
+            present = bool(st['filament_detected'])
+        except Exception:
+            return None
+        if (not st.get('enabled', True)
+                or st.get('state', 'has_filament') not in ('has_filament',
+                                                           'no_filament')):
+            return None
+        return present
+
+    def _loading(self, tool):
+        """Whether LOAD_FILAMENT has fed this tool and is not done: before "Feed
+        again" the filament may be out for a moment, for a new tip, and what the
+        load has noted holds."""
+        changer = self.printer.lookup_object('indx_toolchanger', None)
+        return changer is not None and changer.get_fed_tool() == tool
+
+    def _handle_job(self, number, source, state, prev_state):
+        """A print that is over with a filament change that was not finished:
+        the tool is empty. (It is saved as that already, by
+        cmd__NOTE_FILAMENT_OUT. Nothing is written here: whatever looks at the
+        job can send this, a status as well.)"""
+        if state != 'none':
+            return
+        for tool in range(self.tools):
+            if self.out[tool]:
+                self._set(tool, NONE, save=False)
+                self.gcode.respond_info(
+                    "The filament change of tool %d wasn't finished, so the "
+                    "tool is now recorded as empty." % (tool,))
 
     def _printing(self):
         """Whether a print runs or is paused: one of a file, or one that a host streams
@@ -533,7 +658,7 @@ class Filaments:
         except Exception:
             return False
 
-    def _set(self, tool, name, swapped=False):
+    def _set(self, tool, name, swapped=False, save=True):
         if self.loaded[tool] != name:
             self.mvs[tool] = None      # a slicer MVS belongs to the material it came with
             # Remember the outgoing material, but ONLY when it was a real one -- a removal
@@ -542,9 +667,11 @@ class Filaments:
             if self.loaded[tool] != NONE:
                 self.prev_material[tool] = self.loaded[tool]
         self.loaded[tool] = name
-        self._persist_str(self._var_tool(tool), name)
+        self.out[tool] = self._gone[tool] = False
+        if save:
+            self._persist_str(self._var_tool(tool), name)
         # (a material that is set is a spool that was not named with it)
-        self._set_spool(tool, None)
+        self._set_spool(tool, None, save)
         if self.swapped[tool] != swapped:
             self.swapped[tool] = swapped
             self._persist(self._var_swapped(tool), '1' if swapped else '0')
@@ -564,12 +691,14 @@ class Filaments:
                              "digits, - and _)" % (", ".join(bad),))
         return given
 
-    def _set_spool(self, tool, raw):
+    def _set_spool(self, tool, raw, save=True):
         sp = clean_spool(raw) if raw else None
         if sp == self.spool[tool]:
             return
         self.spool[tool] = sp
         self.changes[tool] += 1
+        if not save:
+            return
         if sp is None:
             self._persist(self._var_spool(tool), 'None')
         else:
@@ -764,6 +893,9 @@ class Filaments:
             'known': self.known(name),                                    # -> has_parameters
             'awaiting_material': (tool != NO_TOOL and self.swapped[tool]),  # -> must_declare_material
             'loaded': list(self.loaded),        # per-tool, INDX-ready
+            # per tool: M600 has pulled its filament out, and the new one is not
+            # fed yet. (loaded says what the tool had, and gets again.)
+            'out': list(self.out),
             # per tool: {material, vendor, name, color, filament_id, spool_id}; the
             # last five are None while nobody said which filament it is
             'slots': self._slots(),
@@ -896,6 +1028,24 @@ class Filaments:
             "Tool %d: material cleared%s"
             % (tool, " (the next print may take its material from the g-code)"
                if was_swapped else ""))
+
+    def cmd__NOTE_FILAMENT_OUT(self, gcmd):
+        """For M600. OUT=1: it has pulled the filament out of the tool. A
+        restart from here on finds the tool empty, and so does the end of the
+        print (_handle_job). OUT=0: it feeds the new filament now, another
+        spool of the same material."""
+        tool = self._resolve_tool(gcmd)
+        if not gcmd.get_int('OUT', 1, minval=0, maxval=1):
+            if self.out[tool]:
+                self._set(tool, self.loaded[tool])
+        elif self.loaded[tool] != NONE:
+            if not self._printing():
+                # (the print ended meanwhile: there is no change to go on with)
+                self._set(tool, NONE)
+                return
+            self.out[tool] = True
+            self._persist_str(self._var_tool(tool), NONE)
+            self._persist(self._var_spool(tool), 'None')
 
     def cmd_QUERY_FILAMENT(self, gcmd):
         tool = self._resolve_tool(gcmd, allow_none=True)
@@ -1080,15 +1230,19 @@ class Filaments:
             tool = whole('L', lslot, 0, self.tools - 1)
 
         reset = bool(re.search(r'(?:^|\s)R(?:\s|$)', line, re.I))
-        prev = dict(self.overrides.get(name, {}))
+        prev = dict(self.overrides.get(self._own_name(name), {}))
         ovr = {} if reset else dict(prev)
+        # (the next start would refuse more than the heaters take)
+        limits = self._limits()
         touched = False
         for letter, field in M865_FIELDS.items():
             v = opt(letter)
             if v is None or v == '':
                 continue
             ovr[field] = (bool(whole(letter, v, 0, 1)) if field in BOOLEAN
-                          else whole(letter, v, 0, M865_MAX_TEMP))
+                          else whole(letter, v, 0,
+                                     min(limits.get(field, M865_MAX_TEMP),
+                                         M865_MAX_TEMP)))
             touched = True
         if touched or reset:
             if ovr:
@@ -1101,9 +1255,22 @@ class Filaments:
             # R drops fields, so any previously persisted one that survives into no
             # override must be tombstoned -- otherwise it comes straight back on the
             # next klippy start and `M865 R` silently does nothing across a restart.
-            for field in prev:
-                if field not in ovr:
+            # (By what is saved: a value that was left out at the start is no
+            # override. And what an older version saved is all replaced.)
+            sv = self.printer.lookup_object('save_variables', None)
+            saved = {} if sv is None else sv.allVariables
+            # (the name that those of an older version were restored under)
+            old = self.old_names.pop(re.sub(r'[^A-Z0-9]', '-', name), None)
+            restored = self.overrides.get(old, {}) if old != name else {}
+            for field in FIELDS:
+                if (field not in ovr
+                        and saved.get(self._var_ovr(name, field)) is not None):
                     self._persist(self._var_ovr(name, field), 'None')
+                if saved.get(self._old_var_ovr(name, field)) is not None:
+                    self._persist(self._old_var_ovr(name, field), 'None')
+                    restored.pop(field, None)
+            if old != name and old in self.overrides and not restored:
+                del self.overrides[old]
 
         if lslot is not None:
             self._set(tool, name)

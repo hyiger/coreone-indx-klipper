@@ -886,9 +886,12 @@ puts the tool into its dock, so keep clear of the head when you press it; a hot 
 first. For a load started with `LOAD_FILAMENT ... DOCK=0`, the abort leaves the tool in the
 head, outside the bin. `[filaments]` gets the material when the filament is fed, after **Continue**:
 a load that is aborted before that leaves the tool as it was, an empty one empty, and filament that
-is pushed into it later is offered again. After an abort at the question whether filament came out,
-the tool keeps the material, as there may be filament in it: `CLEAR_FILAMENT TOOL=<n>` if there is
-none. If the prompt waited until the
+is pushed into it later is offered again. The question whether filament came out has an **Abort** as
+well. A tool that was empty before the load counts as empty after it, whatever was fed, so that no
+print takes it for a loaded one: `UNLOAD_FILAMENT TOOL=<n>` frees filament that is stuck in it, and a
+load starts again from the beginning. A tool that had filament before the load keeps the material:
+`CLEAR_FILAMENT TOOL=<n>` if there is none in it, or pull the filament out where a sensor sees it.
+If the prompt waited until the
 idle timeout turned X and Y off, or a step of the load ended with an error and the nozzle is not in
 the bin, nothing is moved, and the message says how to dock the tool. Each button of a load,
 of a change and of a cold pull carries the number of what it was shown for
@@ -1194,6 +1197,12 @@ change without `FILAMENT=` gives a tool the material that it has. If that is one
 loaded (`SET_FILAMENT` notes any name), the change asks for `FILAMENT=`. All of this is checked, for
 every tool of a `CHANGE_ALL`, before anything is picked, unloaded or noted.
 
+`M865 S"<name>" T<nozzle> P<preheat> B<bed>` sets the temperatures of a material and keeps them, under
+the name as it is written (`PLA+` is neither `PLA` nor `PLA-CF`); `M865 S"<name>" R` goes back to the
+defaults. A temperature that is less than 5 °C below the `max_temp` of its heater is refused, and one
+that was saved and is too high for the printer now is ignored when Klipper starts, which says so. In
+a `[filaments NAME]` section it is an error of the configuration.
+
 `TEMP=` of `LOAD_FILAMENT`, `UNLOAD_FILAMENT`, `CHANGE_FILAMENT` and `PURGE_FILAMENT` is checked at
 the same point: a number from `min_extrude_temp` to `max_temp` of `[extruder]`.
 
@@ -1235,8 +1244,15 @@ Pages and slicers read it per tool in `printer.filaments.slots`: `material`, `ve
   (`LOAD_FILAMENT` sets the material when it begins to feed), `M865 L`, a print that adopts its material, a removal that
   a filament sensor sees, `CLEAR_FILAMENT`. A tool that was loaded again holds a spool that nobody
   has named yet. A removal while a print runs or is paused, of a file or of a
-  [host](#tool-changing), forgets nothing: a filament change of the print names what goes in. A
-  `PAUSE` without a print is no print here.
+  [host](#tool-changing), forgets nothing until the print is over: a filament change of the print
+  puts another spool of the material in. If the filament is not back by the end of the print (it ran
+  out), the tool is empty then. So it is with filament that is pulled out while a load asks whether
+  filament came out. A `PAUSE` without a print is no print here.
+- **A filament change of the print (`M600`) that is not finished leaves the tool empty.** From its
+  unload on, `save_variables` has no material for the tool, so a restart of Klipper finds it empty.
+  `printer.filaments` still says what the tool had while the prompt waits, with `out` true for the
+  tool, and the material counts again once the new filament is fed. If the print ends first (a
+  cancel, also one of its host), the tool is empty at once.
 - G-code takes `#` and `;` for a comment: a colour goes without its `#` (or quoted), and a name
   in quotes when it has spaces. A name loses `"`, `'`, `\`, `;`, `%` and control characters (they
   cannot be kept in `save_variables`) and is cut at 80 characters; an id is letters, digits, `-`
@@ -2148,7 +2164,10 @@ A `runout_gcode` that fails pauses the print too (`pause_on_runout`, on by defau
 is resumed while the sensor still sees no filament is stopped again, the same way.
 
 The sensor of a tool that waits in its dock stops nothing. The runout counts, as above, when that
-tool is picked and still has no filament. A print is a file that the printer prints from its
+tool is picked and still has no filament. Nor does that of a tool that was merely left in the head
+when the print began, or that the printer picks by itself for the lever of the chamber vent: a tool
+counts once the g-code of the print picks it (`T<n>`, also when it is in the head already), feeds
+filament with it, or a spool join takes it. A print is a file that the printer prints from its
 virtual SD card, or one that a host prints by sending its g-code line by line (the host is told
 to stop: `action:paused`); g-code that a user types is none, and a tool without filament can be
 moved about.
@@ -2170,7 +2189,15 @@ another one in the pause, every button of the change is refused before it heats 
 anything. The same goes for an SD print that a macro unloads in the pause (`SDCARD_RESET_FILE`), also one
 that a host handed to the SD card, even before the host sends its `HOST_PRINT STATE=end`; `M600`
 is refused then as well. A pause that the host announced
-(`HOST_PRINT STATE=pause`) is still the print, and its buttons work. Simulated only.
+(`HOST_PRINT STATE=pause`) is still the print, and its buttons work. A cancel (`CANCEL_PRINT`) also
+closes the prompt of the change on every screen. Simulated only.
+
+`M600` changes the filament at the temperature that the print has the nozzle at. If that is more than
+15 °C below the nozzle temperature of the tool's filament in `[filaments]`, it takes the latter, and
+gives the print its own temperature back at the end: after each pick of a tool the slicer first heats
+to about 45 °C below the temperature it prints at (`coreone/slicer`), and before the first layer the
+nozzle is as warm as for probing. A print that is up to 15 °C cooler than the preset is changed at
+its own temperature. Simulated only.
 
 ### Configuration
 
@@ -2187,10 +2214,10 @@ is refused then as well. A pause that the host announced
 #                               # INDX_FILAMENT_SENSOR_CALIBRATE and SAVE_CONFIG
 
 [filaments]                     # forgets what a tool had loaded when its filament is pulled out
-                                # (not in a print, or in the pause of one)
+                                # (in a print, or in the pause of one: once that is over)
 sensor_tool0: filament_switch_sensor tool0
 sensor_tool1: filament_switch_sensor tool1
-# ...
+# ...                           # (the printer.cfg of coreone/config has all eight)
 
 [indx_head]
 #aux_requests: True             # False: as with a firmware that has no such requests
@@ -2261,7 +2288,8 @@ tube off at the tool and pull the rest out there.
   with none. A sensor that is not connected, or that the board has not read yet, is left out
   and named. `SAVE_CONFIG` keeps the result.
 - `QUERY_FILAMENT_SENSOR SENSOR=tool<n>`, `SET_FILAMENT_SENSOR SENSOR=tool<n> ENABLE=<0|1>` —
-  as for any filament sensor of Klipper. A sensor that is switched off stops no print.
+  as for any filament sensor of Klipper. A sensor that is switched off stops no print, and
+  `[filaments]` forgets nothing for it.
 - `STOCK_EXTENSION_STATUS` lists the eight readings as the board reports them.
 
 `printer.indx_filament_sensors` has `state` (`ok`; `no_answer`: the board stopped answering,
@@ -2296,7 +2324,8 @@ acted on last in the print that runs or is paused, and the number of that print
   pauses a print that has filament. Calibrate with all filaments in (or all out), and look at
   `INDX_FILAMENT_SENSORS` afterwards.
 - A sensor that drops off the board (`disconnected`), and a board that stops answering, keep
-  what was known: neither is a runout. `state` and the sensor's `state` tell.
+  what was known: neither is a runout, nor filament that was pulled out. `state` and the sensor's
+  `state` tell.
 - A board that does not answer keeps the bus for the 10ms that its answer may take, twice a
   second, and the head is not asked for anything in that time. No such request is made during a
   homing or probing move; the temperature and the samples for anything else arrive that much
@@ -2370,7 +2399,10 @@ left out, and the next 2 mm that go in at 2.5 mm/s or faster are measured:
 | 8 of the tool that did not | 0.5 kg at most |
 
 If it is not, the print is paused with the nozzle out of the waste bin, and a message asks to load
-the tool again (`_FILAMENT_EMPTY`, with `M600` on its button). What is not checked:
+the tool again (`_FILAMENT_EMPTY`, with `M600` on its button). In the start of a print this can be
+before the bed mesh: the nozzle is then cleaned for it once more after the change. The purges in the
+pause are not judged, but the next one of the print is, so a tool that still feeds nothing stops the
+print again. What is not checked:
 
 - A purge that has less than about 3.5 mm of new filament, or that is slower. The first one of a
   tool in a print is long enough when the pressure advance is measured in it, as in the stock
@@ -2864,8 +2896,10 @@ sent `P0` without `G12 S91` between them, and the nozzle was dragged part of the
 the head by the wall. A slicer's g-code leaves the cleaner before it parks; what is typed, or
 written into a macro, may not. ⚠ Simulated only.
 
-`printer.indx_nozzle_cleaner` has `origin`, `running`, `sequence_counts` and `in_cleaner` (the
-nozzle is in the waste bin or at the brush: `G12 S91` is its way out).
+`printer.indx_nozzle_cleaner` has `origin`, `running`, `sequence_counts`, `in_cleaner` (the
+nozzle is in the waste bin or at the brush: `G12 S91` is its way out) and `probing_temp` (what
+`FOR_PROBING=1` has set the nozzle in the head to, until it comes into the cleaner again; `None`
+otherwise).
 
 ### Where the cleaner is
 
@@ -3159,6 +3193,18 @@ while a print runs or is paused, of a file or of a host.
   `RESUME` does not go on while the nozzle is set below `min_extrude_temp`: heat it, then
   `RESUME` again. (A print that was paused with an empty head goes on without a nozzle.) Without
   a paused print the idle timeout turns the heaters and the motors off. (Simulated only.)
+- **A pause before the first layer** finds the nozzle too cold to extrude, as it should be: at
+  100 to 120 °C while the bed heats up, and at the temperature for probing (150 °C for PLA) from the
+  cleaning before the bed mesh until the mesh is done. `RESUME` goes on at the temperature that the
+  print had, also after an idle timeout or when somebody heated the nozzle in the pause. After a
+  filament change (`M600`, or **Load again** at a [tool that feeds nothing](#a-tool-that-feeds-nothing))
+  the nozzle is hot and full. **Resume print** makes it ready for probing again then, as the start of
+  the print does it: `INDX_CLEAN_NOZZLE FOR_PROBING=1`, 25 mm more in the waste bin. The macros know
+  such a pause by `probing_temp` of the [nozzle cleaner](#nozzle-cleaner) and by the layers that the
+  file told (`SET_PRINT_STATS_INFO`, in the profile of `coreone/slicer`). In a file
+  that tells none, and in a print that a host streams, only the temperature for probing counts. A
+  nozzle that is off is refused there too, and any one below `min_extrude_temp` once the first layer
+  has begun. (Simulated only.)
 - What a file asks of the chamber (`M141`, `M191`) and of its nozzles (`M862.1`) is done where the
   configuration has the section for it, as that of `coreone/config` does; the filtration (`M147`,
   `M148`) is an optional part of it (`filtration.cfg`). The check of the printer model
