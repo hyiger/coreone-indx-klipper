@@ -202,11 +202,17 @@ class IndxHeatbreakFan:
                 return True
             except Exception:
                 logging.exception("%s: stall_gcode", self.name)
-            # A script that failed must not leave the print going on
-            if self.printer.is_shutdown() or not self.changer.is_printing():
+            if self.printer.is_shutdown():
                 return True
-        self.printer.lookup_object('pause_resume').send_pause_command()
-        self.gcode.run_script_from_command("PAUSE\nM104 S0\nM400")
+        # A script that failed must not leave the print going on, nor the
+        # nozzle hot when it had paused the print by then
+        if self.changer.is_printing():
+            self.printer.lookup_object('pause_resume').send_pause_command()
+            try:
+                self.gcode.run_script_from_command("PAUSE")
+            except Exception:
+                logging.exception("%s: PAUSE", self.name)
+        self.gcode.run_script_from_command("M104 S0\nM400")
         self.gcode.respond_info(
             "The print is paused and the nozzle heater is off because the"
             " heat break fan isn't turning. Heat the nozzle again before you"
