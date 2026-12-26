@@ -121,6 +121,10 @@ class Changer:
         return None
     def get_host_print(self, look=True):
         return None
+    def get_print_tool(self):
+        return self.tool, self.tool
+    def get_resume_problem(self, tool, gcode_tool):
+        return None
 
 class Value:
     def __init__(self, **status):
