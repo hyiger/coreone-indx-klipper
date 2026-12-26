@@ -58,6 +58,9 @@ MOONRAKER="${FILAMENT_DB_MOONRAKER:-http://127.0.0.1:7125}"
 URL="${FILAMENT_DB_URL:-http://127.0.0.1:$PORT}"
 CONNECTION="$ETC/connection.env"
 SWITCH="$ETC/on"
+# What an update still has to renew, a word each as "stale" has them: until all
+# of it is done, and systemd has taken it
+PENDING="$BRIDGE_UNIT.update"
 # What makes a service out of $QUADLET: Podman has it from 4.4 on
 GENERATOR="${FILAMENT_DB_GENERATOR:-/usr/lib/systemd/system-generators/podman-system-generator}"
 # (the program of the bridge is next to this file, and the one of the reader)
@@ -174,6 +177,7 @@ install_service() {
   if [ "$IMAGE" = 0 ]; then
     systemctl daemon-reload
     systemctl restart "$BRIDGE"
+    rm -f "$PENDING"
     say "Installed. Moonraker takes the service on at its next start:"
     say "  sudo systemctl restart moonraker   (when the printer is idle)"
     say "Then switch it on: $(dirname "$0")/filament-db.sh on"
@@ -188,8 +192,12 @@ unit_user() { sed -n 's/^User=\([1-9][0-9]*\)$/\1/p' "$BRIDGE_UNIT"; }
 # that its owner took away stays away, and a bridge that does not run starts
 # with the program that is there)
 stale() {
-  local PID AGE F
   [ -f "$BRIDGE_UNIT" ] || return 0
+  # (also what an update began and did not get done: the files are new then)
+  { [ ! -f "$PENDING" ] || cat "$PENDING"; older; } | awk '!seen[$0]++'
+}
+older() {
+  local PID AGE F
   if [ -f "$QUADLET" ] && ! cmp -s <(quadlet) "$QUADLET"; then echo container; fi
   if [ -n "$(unit_user)" ] && ! cmp -s <(bridge_unit "$(unit_user)") "$BRIDGE_UNIT"; then
     echo unit
@@ -210,6 +218,8 @@ update_service() {
   [ -f "$BRIDGE_UNIT" ] || stop "the bridge of Filament DB is not installed: sudo $0 install"
   OLD="$(stale)"
   [ -n "$OLD" ] || { say "Filament DB and its bridge are of this version"; return 0; }
+  echo "$OLD" > "$PENDING.new"
+  mv "$PENDING.new" "$PENDING"
   if grep -qx container <<< "$OLD"; then
     say "The service: $FILAMENT_DB_IMAGE"
     quadlet > "$QUADLET.new"
@@ -229,6 +239,7 @@ update_service() {
     systemctl restart "$BRIDGE"
     say "The bridge to Moonraker runs in its new version"
   fi
+  rm -f "$PENDING"
 }
 
 remove_service() {
@@ -237,7 +248,7 @@ remove_service() {
   ASVC="$HOME_DIR/printer_data/moonraker.asvc"
   systemctl stop "$UNIT" 2> /dev/null || true
   systemctl disable --now "$BRIDGE" 2> /dev/null || true
-  rm -f "$QUADLET" "$BRIDGE_UNIT"
+  rm -f "$QUADLET" "$BRIDGE_UNIT" "$PENDING"
   # (only what this script made, and the folder when nothing else is in it:
   # FILAMENT_DB_ETC can name any folder)
   rm -f "$CONNECTION" "$CONNECTION.new" "$CONNECTION.old" "$SWITCH" "$ETC/bridge.key" \

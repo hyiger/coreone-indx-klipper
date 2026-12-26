@@ -168,6 +168,7 @@ chmod +x "$TMP/bin/"* "$TMP/full/grep"
 remove() {
   # shellcheck disable=SC1091,SC2034
   (set -e; PATH="$1:$TMP/bin:$PATH" UNIT=filament-db BRIDGE=b QUADLET="$TMP/q" BRIDGE_UNIT="$TMP/b"
+   PENDING="$TMP/b.update"
    ETC="$TMP/none" CONNECTION="$TMP/none/c" SWITCH="$TMP/none/on"
    . "$TMP/remove.sh"; remove_service someone) > "$TMP/out.txt" 2>&1
 }
@@ -207,7 +208,7 @@ printf '#!/bin/sh\necho "someone:x:1:1::%s:/bin/sh"\n' "$ACCOUNT" > "$TMP/root/g
 # (the bridge runs as process 4711, for $RUNS_FOR s)
 cat > "$TMP/root/systemctl" <<'EOF'
 #!/bin/sh
-[ "$1" = show ] || { echo "systemctl $*" >> "$CALLS"; exit 0; }
+[ "$1" = show ] || { echo "systemctl $*" >> "$CALLS"; [ "$1 $2" != "${FAILS:-}" ]; exit; }
 [ -z "${NO_SYSTEMD:-}" ] || exit 1
 echo "$RUNS_AS"
 EOF
@@ -224,7 +225,7 @@ for C in podman nft; do echo '#!/bin/sh' > "$APT/$C"; chmod +x "$APT/$C"; done
 EOF
 chmod +x "$TMP/root/"*
 # (and nothing else of this machine, which may have a Podman)
-for C in bash cat chmod chown cmp cp cut date dirname grep install mkdir mv rm sed sh tail tr; do
+for C in awk bash cat chmod chown cmp cp cut date dirname grep install mkdir mv rm sed sh tail tr; do
   ln -s "$(command -v "$C")" "$TMP/tools/$C"
 done
 Q="$TMP/units/containers/filament-db.container" B="$TMP/units/bridge.service" E="$TMP/units/etc"
@@ -271,6 +272,7 @@ ok "install sets up the service and the bridge, and none of it is old then"
 cp "$Q" "$TMP/q.now"; cp "$B" "$TMP/b.now"
 printf 'MONGODB_URI=%s\n' "$SECRET" > "$E/connection.env"
 cp "$E/connection.env" "$TMP/c.now"; cp "$ACCOUNT/printer_data/moonraker.asvc" "$TMP/a.now"
+UNITS="$(ls "$TMP/units")"
 # renewed <what> <what stale says before> <on: 1 or 0> <what update asks of systemd> [<what stale says after>]
 renewed() {
   if [ "$3" = 1 ]; then touch "$E/on"; else rm -f "$E/on"; fi
@@ -284,7 +286,7 @@ renewed() {
   cmp -s "$E/connection.env" "$TMP/c.now" || fail "$1: the connection string was changed"
   if [ -e "$E/on" ]; then [ "$3" = 1 ]; else [ "$3" = 0 ]; fi || fail "$1: it was switched"
   cmp -s "$ACCOUNT/printer_data/moonraker.asvc" "$TMP/a.now" || fail "$1: Moonraker's list was changed"
-  [ "$(ls "$TMP/units/containers")" = filament-db.container ] && [ ! -e "$B.new" ] || fail "$1: files left behind"
+  [ "$(ls "$TMP/units/containers")" = filament-db.container ] && [ "$(ls "$TMP/units")" = "$UNITS" ] || fail "$1: files left behind"
   is "${5:-}"
 }
 RELOAD="systemctl daemon-reload;" BRIDGE_AGAIN="systemctl restart filament-db-bridge;"
@@ -309,6 +311,19 @@ for F in filament_db_bridge.py nfc_reader.py; do
   is ""
 done
 ok "update renews the container, the bridge and its program where they are old, and nothing else"
+
+# systemd does not take it: the files are new then, and the next update still
+# does all of it
+for FAILS in "daemon-reload " "restart --no-block" "restart filament-db-bridge"; do
+  touch "$E/on"
+  old_container
+  echo "# (of before)" >> "$B"
+  ! FAILS="$FAILS" ROOT update || fail "update where systemctl $FAILS fails"
+  cmp -s "$Q" "$TMP/q.now" || fail "systemctl $FAILS fails: the container is not of this version"
+  renewed "after systemctl $FAILS failed" "container unit " 1 \
+    "${RELOAD}systemctl restart --no-block filament-db;$BRIDGE_AGAIN"
+done
+ok "an update that systemd did not take is made again by the next one"
 
 # What is the owner's own stays: no service of Filament DB, and a bridge that
 # is not of a user by number (it would run as root)
