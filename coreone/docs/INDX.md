@@ -1255,6 +1255,16 @@ else (not `1.5`, `2` or `yes`), a tool is a whole number, and `nan` and `inf` ar
 macros and for every command whose decimal numbers Klipper reads (`get_float`). `SCREEN_FEED` refuses
 less than 0.001 mm.
 
+**Filament by hand.** `SCREEN_FEED TOOL=<n> LENGTH=<mm>` turns the extruder of the tool in the head, and
+the head stays where it is. It pushes up to 10 mm, to see what comes out of the nozzle. With a negative
+length it pulls up to 60 mm, for a piece of filament that is left in a tool, as after a cold pull whose
+strand didn't come out by hand. Repeat it if that isn't enough. The nozzle has to be hot, also for a tool
+that is recorded as empty: heat it first, for example with
+`SET_INDX_TOOL_TEMPERATURE TOOL=4 TARGET=215`. Filament that is 55 mm or more back from the nozzle, in one
+pull or in several, is as far back as after `UNLOAD_FILAMENT`. The printer then records the tool as empty
+and says so. A screen can read both limits, `max_push` and `max_pull`, from
+`printer["gcode_macro SCREEN_FEED"]`.
+
 **Which filament a tool has**, beyond its material, as Prusa's filament slots keep it: its vendor,
 its name and its colour, and the filament and spool of the owner's inventory (Filament DB) it is.
 Pages and slicers read it per tool in `printer.filaments.slots`: `material`, `vendor`, `name`,
