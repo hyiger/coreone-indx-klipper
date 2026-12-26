@@ -477,6 +477,9 @@ class IndxHead:
         # (salt, fingerprint) of the firmware that was started from here
         self.firmware_fingerprint = None
         self.bus_stats = dict(NO_BUS_STATS)
+        # What the mcu had counted when klippy started: after a RESTART it
+        # counts on, while the status reports are counted from there
+        self.bus_counts_start = None
         self.stats_count = self.stats_skip = 0
         self.temp_sensors = []
         self.heater = None
@@ -802,6 +805,7 @@ class IndxHead:
             self.sync_count = self.status_count = 0
             self.pending_status = None
             self.bus_stats = dict(NO_BUS_STATS)
+            self.bus_counts_start = None
             seq = self._send_config()
         self._start_polling()
         self._wait_config_ack(seq)
@@ -1107,11 +1111,18 @@ class IndxHead:
         # longest answer since the last report.
         response_time = (params['max_response']
                          / self.mcu.seconds_to_clock(1.))
+        counts = (params['timeouts'], params['bad_frames'],
+                  params['exceptions'])
         with self.lock:
+            if self.bus_counts_start is None:
+                self.bus_counts_start = counts
+            timeouts, bad_frames, exceptions = [
+                (count - start) & 0xffffffff
+                for count, start in zip(counts, self.bus_counts_start)]
             self.bus_stats = {
-                'bus_timeouts': params['timeouts'],
-                'bus_bad_frames': params['bad_frames'],
-                'bus_exceptions': params['exceptions'],
+                'bus_timeouts': timeouts,
+                'bus_bad_frames': bad_frames,
+                'bus_exceptions': exceptions,
                 'bus_response_time': response_time,
                 'bus_response_time_peak': max(
                     response_time, self.bus_stats['bus_response_time_peak'])}

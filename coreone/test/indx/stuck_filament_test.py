@@ -19,6 +19,17 @@
 # - M591 switches it for the moves that follow, until the end of the print,
 #   and the highest pull of each tool is noted also while it is off.
 #
+# And the other part of the head whose failure clogs a print: the fan of
+# the heat break ([indx_heatbreak_fan], klippy/extras/indx_heatbreak_fan.py),
+# with the head played to it and the print job of the real tool changer:
+#
+# - one that has stopped for 10 seconds pauses a print, of a file or of a host,
+#   once for each stall, and switches the nozzle off;
+# - without a print it switches the nozzle off, in a pause that somebody
+#   made it only says so, and pauses the print when it goes on;
+# - not for a fan that turns now and then, that is off or starts, in the
+#   self-tests, nor by reports that are old.
+#
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import contextlib, logging, os, sys
 
@@ -26,7 +37,8 @@ TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
 sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
 import configfile
-from extras import indx_stuck_filament
+from extras import indx_heatbreak_fan, indx_stuck_filament
+import print_job_test
 
 RATE = 366.2
 BATCH = 36
@@ -163,7 +175,7 @@ class Template:
     def create_template_context(self):
         return {}
     def render(self, context):
-        return self.script.replace("{tool}", str(context['tool']))
+        return self.script.replace("{tool}", str(context.get('tool')))
 
 # Klippy, the tool changer, the extruder and the load cell in one
 class Printer:
@@ -654,6 +666,412 @@ def test_pulled_back():
               "pulled back by %s, the purge after a short one" % (what,))
     print("ok   filament that was pulled back, and only comes forth again")
 
+######################################################################
+# The fan of the heat break
+######################################################################
+
+FAN_SCRIPT = "stall_gcode:\n    _HEATBREAK_FAN_STALLED\n"
+
+# The head, which runs its fan by itself (Prusa's app.cpp and hal_tim.cpp):
+# at full power while its nozzle is heated or hot, while its board is hot,
+# and in its test mode.  It is fine when it is off, when it turns, and in
+# its first two seconds.
+class FanHead:
+    def __init__(self):
+        self.mcu, self.fileoutput = self, False
+        self.state, self.reports, self.frozen = "ready", 100, False
+        self.temp, self.target, self.testing = 25., 0, False
+        self.hot_board = False
+        # Its target after an M104 S0, and how long that takes (s)
+        self.off_at, self.lag = None, 0.
+        self.stopped, self.started, self.wrong_flag = False, None, False
+        self.last = self._report(0.)
+    def is_fileoutput(self):
+        return self.fileoutput
+    def _report(self, now):
+        on = (self.target > 0 or (self.temp or 0.) > 50. or self.hot_board
+              or self.testing)
+        if not on:
+            self.started = None
+        elif self.started is None:
+            self.started = now
+        since = now - self.started if on else 0.
+        rpm = 13363 if on and since > .5 and not self.stopped else 0
+        ok = not on or rpm > 0 or since < 2.
+        return {'state': self.state, 'nozzle_temp': self.temp,
+                'target': self.target, 'heatbreak_fan_rpm': rpm,
+                'heatbreak_fan_speed': 1. if on else 0.,
+                'heatbreak_fan_ok': ok and not self.wrong_flag}
+    def report(self, now):
+        if self.off_at is not None and now >= self.off_at:
+            self.target, self.off_at = 0, None
+        if not self.frozen:
+            self.reports += 1
+            self.last = self._report(now)
+    def get_status(self, eventtime):
+        return dict(self.last, state=self.state, status_reports=self.reports)
+
+# Klippy with the real tool changer (print_job_test.py)
+class FanPrinter(print_job_test.Machine):
+    config_error = command_error = CommandError
+    NOW, NEVER = 0., 9e99
+    def __init__(self, options=FAN_SCRIPT):
+        self.handlers, self.callbacks, self.timer = {}, [], None
+        self.said, self.raw = [], []
+        self.fails, self.beeps, self.shutdown = (), 0, False
+        # (a command that runs: what waits for the g-code has to wait)
+        self.running = False
+        print_job_test.Machine.__init__(self)
+        self.head = FanHead()
+        self.selftest = type("Selftest", (), {'running': False})()
+        self.reactor.NOW, self.reactor.NEVER = self.NOW, self.NEVER
+        self.reactor.register_timer = self.register_timer
+        self.reactor.register_callback = self.callbacks.append
+        self.objects.update({
+            'gcode': self, 'gcode_macro': self, 'indx_head': self.head,
+            'indx_toolchanger': self.changer,
+            'indx_selftest': self.selftest})
+        self.objects['pause_resume'].send_pause_command = (
+            lambda: self.ran.append("(pause)"))
+        fileconfig = configfile.ConfigFileReader().build_fileconfig(
+            "[indx_heatbreak_fan]\n" + options, "printer.cfg")
+        self.module = indx_heatbreak_fan.load_config(
+            configfile.ConfigWrapper(self, fileconfig, {},
+                                     "indx_heatbreak_fan"))
+        if "klippy:ready" in self.handlers:
+            self.handlers["klippy:ready"]()
+    # klippy
+    def get_reactor(self):
+        return self.reactor
+    def load_object(self, config, name):
+        return self.objects[name]
+    def register_event_handler(self, event, callback):
+        self.handlers[event] = callback
+    def register_timer(self, callback, waketime):
+        self.timer, self.waketime = callback, waketime
+    def is_shutdown(self):
+        return self.shutdown
+    def send_event(self, event, *params):
+        print_job_test.Machine.send_event(self, event, *params)
+        if event == "indx_beeper:needs_user":
+            check(self.look()[2] == "paused", "a beep without a pause")
+            self.beeps += 1
+        elif event in self.handlers:
+            self.handlers[event](*params)
+    # the g-code
+    def load_template(self, config, option):
+        return Template(config.get(option).strip())
+    @contextlib.contextmanager
+    def get_mutex(self):
+        yield
+    def respond_info(self, msg, log=True):
+        check(';' not in msg, msg)
+        self.said.append(msg)
+    def respond_raw(self, msg):
+        self.raw.append(msg)
+    def run_script_from_command(self, script):
+        self.ran.append(script)
+        for line in script.split("\n"):
+            if line in self.fails:
+                raise CommandError(line)
+            # (the script of the macros: sd_error_cancel_test.py)
+            if line in ("PAUSE", "_HEATBREAK_FAN_STALLED"):
+                self.pause()
+            if line in ("M104 S0", "_HEATBREAK_FAN_STALLED"):
+                if self.head.lag:
+                    self.head.off_at = self.reactor.now + self.head.lag
+                else:
+                    self.head.target = 0
+    # A print of a file, or of a host; its pause and its resume
+    def print_file(self):
+        self.objects['print_stats'].start()
+        self.heat()
+        self.look()
+    def print_host(self):
+        self.host_print('start')
+        self.host_streams()
+        self.heat()
+    def heat(self):
+        self.head.target, self.head.temp = 215, 215.
+    def pause(self):
+        self.objects['pause_resume'].is_paused = True
+        stats = self.objects['print_stats']
+        if stats.state == "printing":
+            stats.state = "paused"
+        self.look()
+    def resume(self):
+        self.heat()
+        self.objects['pause_resume'].is_paused = False
+        stats = self.objects['print_stats']
+        if stats.state == "paused":
+            stats.state = "printing"
+        self.look()
+    def end(self):
+        self.objects['pause_resume'].is_paused = False
+        self.objects['print_stats'].state = "complete"
+        if self.changer.from_host is not None:
+            self.host_print('end')
+        self.look()
+    # So many seconds.  Returns when the first thing was said or run (s)
+    def play(self, seconds):
+        start, before = self.reactor.now, len(self.said) + len(self.ran)
+        first = None
+        for i in range(int(seconds * 10. + .5)):
+            self.reactor.now += .1
+            self.head.report(self.reactor.now)
+            while self.timer is not None and self.waketime <= self.reactor.now:
+                self.waketime = self.timer(self.reactor.now)
+            while self.callbacks and not self.running:
+                self.callbacks.pop(0)(self.reactor.now)
+            if first is None and len(self.said) + len(self.ran) > before:
+                first = self.reactor.now - start
+        return first
+    def took(self):
+        res = self.said, self.ran, self.raw, self.beeps
+        self.said, self.ran, self.raw, self.beeps = [], [], [], 0
+        return res
+
+STALL, ALREADY = "The heat break fan on the tool head isn't", "already been"
+END_PROMPT = "// action:prompt_end"
+
+def quiet(p, seconds, what):
+    p.play(seconds)
+    said, ran, raw, beeps = p.took()
+    check(not said and not ran and not beeps, "%s: said %s, ran %s"
+          % (what, said, ran))
+
+def test_fan_in_a_print():
+    for kind in ("file", "host"):
+        p = FanPrinter()
+        getattr(p, "print_" + kind)()
+        quiet(p, 1800., "a fan that turns")
+        p.head.stopped = True
+        when = p.play(60.)
+        said, ran, raw, beeps = p.took()
+        check(9.9 <= when <= 11. and len(said) == 1 and STALL in said[0]
+              and ALREADY not in said[0]
+              and ran == ["_HEATBREAK_FAN_STALLED\nM400"] and beeps == 1
+              and not raw and p.look()[2] == "paused"
+              and p.module.get_status(0.)['stalled'],
+              "a %s's print after %s s: %s, %s, %d beeps, %s"
+              % (kind, when, said, ran, beeps, p.look()))
+        # In the pause it cools down, and the fan goes off.  RESUME heats
+        # it again: the message goes, and a fan that still doesn't turn is
+        # said once more, but the print goes on
+        p.head.temp = 30.
+        quiet(p, 600., "the pause")
+        p.resume()
+        when = p.play(300.)
+        said, ran, raw, beeps = p.took()
+        check(9.9 <= when <= 14. and len(said) == 1 and STALL in said[0]
+              and ALREADY in said[0] and not ran and not beeps
+              and raw == [END_PROMPT] and p.look()[2] == "printing",
+              "it goes on without its fan: %s, %s, %s" % (said, ran, raw))
+        # It turns, for a moment: the next stall is another one
+        p.head.stopped = False
+        p.play(.6)
+        p.head.stopped = True
+        p.play(60.)
+        said, ran, raw, beeps = p.took()
+        check(len(said) == 1 and ALREADY not in said[0] and len(ran) == 1
+              and beeps == 1 and p.look()[2] == "paused",
+              "another stall in the print: %s, %s" % (said, ran))
+        # A cancel ends the message, too.  The next print has its own
+        # pause for a fan that nobody has looked at
+        p.end()
+        check(p.took()[2] == [END_PROMPT], "the message after a cancel")
+        getattr(p, "print_" + kind)()
+        p.play(60.)
+        said, ran, raw, beeps = p.took()
+        check(len(said) == 1 and len(ran) == 1 and beeps == 1
+              and p.look()[2] == "paused", "the next print: %s, %s"
+              % (said, ran))
+    print("ok   a heat break fan that has stopped pauses a print, once")
+
+def test_fan_no_alarm():
+    # A fan that turns now and then
+    p = FanPrinter()
+    p.print_file()
+    p.play(5.)
+    for i in range(30):
+        p.head.stopped = True
+        quiet(p, 9.5, "9.5 s without a good report")
+        p.head.stopped = False
+        quiet(p, .6, "a good report")
+    p.head.stopped = True
+    # The head does not report, or starts again
+    p.play(6.)
+    p.head.frozen = True
+    quiet(p, 60., "reports that are old")
+    p.head.frozen = False
+    quiet(p, 9., "reports that come again")
+    p.head.state = "startup"
+    quiet(p, 60., "a head that starts")
+    p.head.state = "ready"
+    quiet(p, 9., "a head that has just started")
+    # Not fine, and a speed all the same
+    p.head.stopped, p.head.wrong_flag = False, True
+    quiet(p, 60., "13363 rpm")
+    # The nozzle is cold and the fan off, and whether it could turn
+    # makes no difference
+    p = FanPrinter()
+    p.head.stopped = True
+    p.print_file()
+    p.head.target, p.head.temp = 0, 25.
+    quiet(p, 60., "a cold nozzle")
+    p.head.temp = None
+    quiet(p, 60., "no nozzle")
+    # ... nor the fan that runs for the board of the head alone
+    p.head.hot_board = True
+    quiet(p, 60., "a hot board")
+    # The self-tests turn it on, and say themselves what they find
+    p.end()
+    p.head.testing = p.selftest.running = True
+    p.heat()
+    quiet(p, 60., "a self-test")
+    # Switched off, in klippy's batch mode, and after a shutdown
+    p = FanPrinter("enable: False\n" + FAN_SCRIPT)
+    check(p.timer is None and p.module.get_status(0.) == {
+        'enabled': False, 'stalled': False}, "it is not off")
+    p.head.stopped = True
+    p.print_file()
+    quiet(p, 60., "enable: False")
+    p = FanPrinter()
+    p.head.stopped, p.shutdown = True, True
+    p.print_file()
+    quiet(p, 60., "a shutdown")
+    p.timer, p.head.fileoutput = None, True
+    p.handlers["klippy:ready"]()
+    check(p.timer is None, "it looks in batch mode")
+    print("ok   no alarm of the heat break fan without a stall")
+
+def test_fan_without_a_print():
+    p = FanPrinter()
+    p.head.stopped = True
+    for i in range(2):
+        # Each time that the nozzle is heated; and once
+        p.heat()
+        when = p.play(60.)
+        said, ran, raw, beeps = p.took()
+        check(9.9 <= when <= 14. and len(said) == 2 and STALL in said[0]
+              and "nozzle heater was turned off" in said[1]
+              and ran == ["M104 S0"] and not beeps and not p.head.target,
+              "no print: %s, %s" % (said, ran))
+        p.head.temp = 25.
+        quiet(p, 60., "it is cold")
+    # Somebody heats it again and again while it is still hot, and the head
+    # takes a moment for its target: it goes off each time, said each time
+    p = FanPrinter()
+    p.head.stopped, p.head.lag = True, .6
+    p.heat()
+    p.play(60.)
+    p.took()
+    for i in range(3):
+        p.head.temp = 150.
+        quiet(p, 30., "still hot, and not heated")
+        p.heat()
+        when = p.play(30.)
+        said, ran, raw, beeps = p.took()
+        check(when <= 2. and len(said) == 1
+              and "nozzle heater was turned off" in said[0]
+              and ran == ["M104 S0"] and not beeps and not p.head.target,
+              "heated again while hot: after %s s %s, %s"
+              % (when, said, ran))
+    # Hot, but not heated: nothing to switch off
+    p = FanPrinter()
+    p.head.stopped = True
+    p.head.temp = 120.
+    p.play(60.)
+    said, ran, raw, beeps = p.took()
+    check(len(said) == 1 and not ran, "a nozzle that cools down: %s, %s"
+          % (said, ran))
+    # A pause that somebody else made (M600 has its own message, and needs
+    # the nozzle).  The print is paused for the fan when it goes on.
+    for kind in ("file", "host"):
+        p = FanPrinter()
+        getattr(p, "print_" + kind)()
+        p.play(20.)
+        p.pause()
+        p.head.stopped = True
+        p.play(300.)
+        said, ran, raw, beeps = p.took()
+        check(len(said) == 1 and STALL in said[0] and not ran and not beeps
+              and p.head.target == 215, "in a pause of a %s's print: %s, %s"
+              % (kind, said, ran))
+        p.resume()
+        when = p.play(60.)
+        said, ran, raw, beeps = p.took()
+        check(9.9 <= when <= 11. and len(ran) == 1 and beeps == 1
+              and p.look()[2] == "paused", "after that pause: %s, %s"
+              % (said, ran))
+    # ... and a pause of klippy without a print
+    p = FanPrinter()
+    p.heat()
+    p.pause()
+    p.head.stopped = True
+    p.play(60.)
+    said, ran, raw, beeps = p.took()
+    check(len(said) == 1 and not ran, "a pause with no print: %s, %s"
+          % (said, ran))
+    print("ok   a heat break fan that has stopped without a print")
+
+# The pause has to wait for the command that runs
+def test_fan_late():
+    def busy(change):
+        p = FanPrinter()
+        p.print_file()
+        p.head.stopped = p.running = True
+        p.play(200.)
+        said, ran, raw, beeps = p.took()
+        check(len(said) == 1 and not ran, "while a command runs: %s, %s"
+              % (said, ran))
+        change(p)
+        p.running = False
+        p.play(5.)
+        return p, p.took()
+    p, (said, ran, raw, beeps) = busy(lambda p: None)
+    check(len(ran) == 1 and beeps == 1, "after the command: %s" % (ran,))
+    def turns(p):
+        p.head.stopped = False
+        p.play(1.)
+    p, (said, ran, raw, beeps) = busy(turns)
+    check(not said and not ran and p.look()[2] == "printing",
+          "a fan that turns again: %s, %s" % (said, ran))
+    p, (said, ran, raw, beeps) = busy(lambda p: p.end())
+    check(ran == ["M104 S0"] and not beeps, "the print is over: %s, %s"
+          % (said, ran))
+    p, (said, ran, raw, beeps) = busy(lambda p: p.pause())
+    check(not said and not ran and not beeps, "a pause came first: %s, %s"
+          % (said, ran))
+    # A host's print of which nothing moves right then
+    p = FanPrinter()
+    p.print_host()
+    p.objects['idle_timeout'].state = "Ready"
+    p.head.stopped = True
+    p.play(60.)
+    said, ran, raw, beeps = p.took()
+    check(len(said) == 1 and not ran, "a print that waits: %s, %s"
+          % (said, ran))
+    p.host_streams()
+    p.play(1.)
+    said, ran, raw, beeps = p.took()
+    check(not said and len(ran) == 1 and beeps == 1, "it moves again: %s, %s"
+          % (said, ran))
+    # Without a script, and with one that fails
+    for options, fails in (("", ()), ("stall_gcode:\n", ()),
+                           (FAN_SCRIPT, ("_HEATBREAK_FAN_STALLED",))):
+        p = FanPrinter(options)
+        p.fails = fails
+        p.print_file()
+        p.head.stopped = True
+        p.play(60.)
+        said, ran, raw, beeps = p.took()
+        check(ran[-2:] == ["(pause)", "PAUSE\nM104 S0\nM400"]
+              and beeps == 1 and p.look()[2] == "paused"
+              and p.head.target == 0 and "Heat the nozzle" in said[-1],
+              "%r: %s, %s" % (options, said, ran))
+    print("ok   a pause for the heat break fan that comes late")
+
 def main():
     logging.disable(logging.CRITICAL)
     test_record()
@@ -664,6 +1082,10 @@ def main():
     test_empty()
     test_not_empty()
     test_pulled_back()
+    test_fan_in_a_print()
+    test_fan_no_alarm()
+    test_fan_without_a_print()
+    test_fan_late()
     print("PASSED")
 
 if __name__ == "__main__":

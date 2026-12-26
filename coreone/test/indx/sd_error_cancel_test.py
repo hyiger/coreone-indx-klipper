@@ -943,6 +943,60 @@ def test_idle_timeout(m):
               and p.status['toolhead'].homed_axes == "", "idle %s (%s): %s"
               % (what, m.stats.state, ran))
 
+def test_heatbreak_fan(m):
+    # The fan of the heat break stops in a print ([indx_heatbreak_fan] of
+    # machine-common.cfg runs its script; when, is tested in
+    # stuck_filament_test.py): the print is paused and the nozzle goes off,
+    # not the bed.  RESUME heats it again before the print goes on.
+    p = Macros(m)
+    def stalls(target):
+        p.status['extruder']['target'] = target
+        del p.ran[:]
+        m.gcode.on_line = lambda script: (
+            script == "G1 X5" and p.run("_HEATBREAK_FAN_STALLED"))
+        m.start("m25.gcode")
+        m.gcode.on_line = None
+        del m.gcode.ran[:]
+        check(m.pr.is_paused and m.stats.state == 'paused'
+              and p.status['extruder'].target == 0.
+              and p.status['heater_bed'].target == 60.
+              and p.status['toolhead'].homed_axes == "xyz"
+              and p.ran[-1].endswith("action:prompt_show\""),
+              "a fan that has stopped: %s, ran %s" % (m.stats.state, p.ran))
+        ran = [l for l in p.ran if l.startswith(("M10", "PAUSE"))]
+        del p.ran[:]
+        return ran
+    # (also when nothing happens for long: the idle timeout changes nothing
+    # in that)
+    for idle in (False, True):
+        check(stalls(215.) == ["PAUSE_BASE", "M104 S0"], "the heater")
+        if idle:
+            p.idle()
+        check(refused(p.run, "M24") is not None, "M24 in the pause")
+        del p.ran[:]
+        p.run("RESUME")
+        m.reactor.run()
+        heat = [l for l in p.ran if l.startswith(("M10", "RESUME"))]
+        check(heat == ["M109 S215.0", "RESUME_BASE VELOCITY=50.0"]
+              and p.status['extruder'].target == 215.,
+              "RESUME after it: %s" % (p.ran,))
+        ran_rest(m, "RESUME after it", [
+            "RESTORE_GCODE_STATE NAME=PAUSE_STATE MOVE=1 MOVE_SPEED=50.0000",
+            "M25"])
+    # A nozzle that was hot and not heated: nothing to switch off, and
+    # RESUME tells to heat it, as always.  (The client's macro says so when
+    # the nozzle is too cold by then, _RESUME_AT_BIN when it is still hot)
+    check(stalls(0.) == ["PAUSE_BASE"], "a nozzle that is off")
+    msg = None
+    try:
+        p.run("RESUME")
+    except harness.Refused as e:
+        msg = str(e)
+    check(("at least 170 C" in str(msg) or "not hot enough" in str(p.ran))
+          and "RESUME_BASE" not in str(p.ran) and m.pr.is_paused,
+          "RESUME with the nozzle off: %s, ran %s" % (msg, p.ran))
+    m.cancel()
+
 def test_pause_after_m25_idle(m):
     # (#258) After M25 and the idle timeout the nozzle is off, and what it
     # was set to is noted in M24.  A PAUSE in that pause (M600, or PAUSE)

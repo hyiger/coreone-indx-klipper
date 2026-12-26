@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # Cancel a print in the simulated machine: cancel.cfg of coreone/macros
-# with Mainsail's CANCEL_PRINT, and the vent of the chamber
+# with Mainsail's CANCEL_PRINT, and the vent of the chamber.  And the pause
+# of a print whose heat break fan has stopped.
 #
 #   run_macro_cancel_test.py --mcu out/klipper.elf --gpio-sim gpio_sim.so
 #
@@ -16,6 +17,7 @@ import run_toolchanger_test
 MAINSAIL = ("gcode_macro CANCEL_PRINT", "gcode_macro SET_PAUSE_NEXT_LAYER",
             "gcode_macro SET_PAUSE_AT_LAYER",
             "gcode_macro SET_PRINT_STATS_INFO")
+MACHINE_CFG = os.path.join(MACRO_DIR, "..", "config", "machine-common.cfg")
 PARKED = (242., 205.)
 START = 'G28 X Y\nCHAMBER_VENT PRINT="%s"\nT0 S1\nG28 Z\nG1 Z10 F600\n'
 WAIT = "G4 P200\n" * 600
@@ -24,8 +26,10 @@ def build_config(cfg):
     cfg = filament.build_config(cfg)
     extra = sections(MAINSAIL_CFG, MAINSAIL)
     extra += sections(os.path.join(MACRO_DIR, "cancel.cfg"))
+    extra += sections(MACHINE_CFG, ("indx_heatbreak_fan",))
     for name in MAINSAIL + ("gcode_macro _BED_DOWN_AFTER_CANCEL",
-                            "delayed_gcode _VENT_AFTER_CANCEL"):
+                            "delayed_gcode _VENT_AFTER_CANCEL",
+                            "indx_heatbreak_fan"):
         check("[%s]" % (name,) in extra, "%s is missing" % (name,))
     old = 'variable_user_cancel_macro: ""'
     check(cfg.count(old) == 1, "client.cfg changed")
@@ -322,6 +326,53 @@ class Tests(filament.Tests):
               "tool %s, target %s" % (self.changer()['tool'],
                                       self.sim.target))
         self.cancel("cancelled without a tool")
+    # The fan of the heat break stops in a print ([indx_heatbreak_fan] as
+    # machine-common.cfg has it): the print is paused with its nozzle off,
+    # and RESUME heats it again.  With a fan that still doesn't turn the
+    # print goes on after that, and the message says so.
+    def test_heatbreak_fan(self):
+        api, sim = self.session.api, self.sim
+        self.start("fan.gcode", START % ("PLA",) + "M109 S215\n"
+                   + "G1 X120 Y100 Z0.5 F6000\n" + WAIT)
+        wait_for(lambda: abs(self.machine.position()[1] - 100.) < 0.2
+                 and abs(self.machine.position()[0] - 120.) < 0.2
+                 and sim.target == 215, 180.,
+                 "the print to get to its place", api)
+        time.sleep(1.)
+        check("heat break fan" not in self.output()
+              and not api.query("indx_heatbreak_fan")['stalled'],
+              "an alarm with a fan that turns")
+        pos = api.output_pos()
+        sim.heatbreak_fan_stalled = True
+        wait_for(lambda: self.print_state() == "paused", 40.,
+                 "the print to be paused for its fan", api)
+        # (behind the script of the pause)
+        api.gcode_ok("M400", 60.)
+        what = "the pause for a fan that has stopped"
+        out = api.output_since(pos)
+        check("heat break fan on the tool head isn't turning" in out
+              and "action:prompt_begin The heat break fan isn't turning"
+              in out and "action:prompt_end" not in out,
+              "%s: %s" % (what, out[-1500:]))
+        wait_for(lambda: sim.target == 0, 2., "the nozzle to be off", api)
+        self.check_head_at((125., 190.), what, 0.3)
+        self.check_clean()
+        pos = api.output_pos()
+        api.gcode_ok("RESUME", 180.)
+        check(sim.target == 215 and self.print_state() == "printing",
+              "after %s: the print is '%s', the nozzle at %d"
+              % (what, self.print_state(), sim.target))
+        wait_for(lambda: "already been paused" in api.output_since(pos), 40.,
+                 "the message after the resume", api)
+        check(self.print_state() == "printing"
+              and "action:prompt_end" in api.output_since(pos),
+              "after the message: '%s', %s"
+              % (self.print_state(), api.output_since(pos)[-1500:]))
+        sim.heatbreak_fan_stalled = False
+        wait_for(lambda: not api.query("indx_heatbreak_fan")['stalled'], 5.,
+                 "the fan to turn", api)
+        self.cancel("cancelled after %s" % (what,))
+        api.gcode_ok("P0", 60.)
         self.seen()
         self.check_clean()
     # An error in the print, and a tool change that failed
@@ -444,7 +495,7 @@ class Tests(filament.Tests):
                 self.test_cancel_closed, self.test_cancel_renamed,
                 self.test_pause_renamed, self.test_pause_offset,
                 self.test_pause_without_tool,
-                self.test_error,
+                self.test_heatbreak_fan, self.test_error,
                 self.test_pause_in_bin, self.test_old_buttons]
 
 if __name__ == "__main__":

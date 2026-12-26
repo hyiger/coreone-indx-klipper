@@ -173,7 +173,7 @@ class StockToolOffsetSensor:
         self.started = self.stopping = False
     # A probing move has the bus for the head.  A stream ends here, and
     # a sensor that does not confirm that it stopped is left alone until
-    # the move is over (stock_extension.py counts the moves): if it
+    # the move is over (the hold of stock_extension.py): if it
     # does stream on, the board may halt in a long move - the price of a
     # probe that is not disturbed.  The move is not refused: others
     # have prepared for it by the time this is asked.
