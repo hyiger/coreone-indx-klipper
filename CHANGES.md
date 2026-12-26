@@ -3299,6 +3299,19 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `_MACHINE_BEGIN` / `_MACHINE_END` (`_SCREEN_ASIDE_RUN`), with the Z50 clearance as before.
   `homing_override_test.py`: `test_names` (offsets of X and Y, also a home of Z alone after a
   pickup), `test_screen_home`; `run_macro_screen_test.py`: `test_home`. — 2026-12-22
+- **The printer beeps when it needs somebody (new module `indx_beeper.py`, NO reflash).** The buzzer
+  of the xBuddy (PA0) was not used. Now three short beeps say that a print stopped by itself and
+  waits: a `PAUSE` or `M600` in its file (after the unload), filament that ran out or is stuck, a
+  tool that feeds nothing, a lost nozzle, a chamber that is too hot, an error, and the question
+  whether the plate is clear for a print that was to start later. A long one says that a file is
+  done. What somebody does at a screen does not beep. `BEEPER ENABLE=<0|1>` switches it, and the
+  printer keeps that; `BEEPER TEST=1` lets it be heard. The beeps go to the board with their times,
+  not through the queue of moves, so they do not hold up a print. After a shutdown the buzzer is
+  off. For that `virtual_sdcard.py` now tells a pause that a line of the file asked for from one of
+  somebody else. New section `[indx_beeper]` in `machine-common.cfg`; a `printer.cfg` that does not
+  include that file needs it by hand. Tests: `beeper_test.py`, `stuck_filament_test.py`,
+  `print_after_host_test.py`, `run_print_test.py`. ⚠ SIMULATED ONLY. — 2026-12-25
+
 - **A home of Z whose two passes do not agree is made again (host-side, NO reflash).** On the first
   printer a print ended at its `G28 Z` with "No trigger on probe after full movement": the load cell
   had triggered in the air in the first pass, with the bed still 20 mm away, and the second met

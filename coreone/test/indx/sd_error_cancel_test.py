@@ -152,6 +152,7 @@ class Machine:
         sd.file_position = sd.file_size = sd.next_file_position = 0
         sd.print_stats = stats
         sd.must_pause_work = sd.cmd_from_sd = False
+        sd.paused_by_file = False
         sd.work_timer = None
         sd.on_error_gcode = FakeTemplate()
         sd.on_error_running = False

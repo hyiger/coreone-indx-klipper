@@ -361,6 +361,9 @@ class IndxStuckFilament:
             # Between two commands of the print
             with self.gcode.get_mutex():
                 self._handle_found(tool, cause, pull)
+            if (self.stuck_tool == tool
+                and self.changer.current_job(False)[2] == "paused"):
+                self.printer.send_event("indx_beeper:needs_user")
         except Exception:
             logging.exception("%s: filament of tool %d (%s)", self.name,
                               tool, cause)

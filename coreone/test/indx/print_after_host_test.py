@@ -127,6 +127,7 @@ class Machine:
             homed_axes=self.objects['toolhead'].homed_axes,
             extruder="extruder")
         self.printer.status['extruder'] = Status(target=self.nozzle.target)
+        self.printer.status['indx_beeper'] = Status(enabled=True)
         self.printer.status['heater_bed'] = Status(target=self.bed.target)
     # The check of indx_toolchanger, every five seconds
     def poll(self):
@@ -188,7 +189,10 @@ class Machine:
         return found[0]
 
 def asked(out):
-    return any(ASK in line for line in out) and STARTED not in out
+    question = any(ASK in line for line in out)
+    check(("BEEPER NOW=1" in out) == question,
+          "the question beeps, and nothing else does: %s" % (out,))
+    return question and STARTED not in out
 
 # The time comes after the host began to move the printer, before the
 # next check: it is not started

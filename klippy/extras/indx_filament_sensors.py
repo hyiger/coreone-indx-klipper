@@ -269,9 +269,12 @@ class IndxFilamentSensors:
         try:
             # Between two commands of the print
             with self.gcode.get_mutex():
-                self._handle_runout(tool)
+                handled = self._handle_runout(tool)
+            if handled and self._print_state() == "paused":
+                self.printer.send_event("indx_beeper:needs_user")
         except Exception:
             logging.exception("%s: runout of tool %d", self.name, tool)
+    # (True: it did run out, and something was done about it)
     def _handle_runout(self, tool):
         # What was seen may be over by now: this had to wait for the
         # command that was running, which may have been a tool change
@@ -279,7 +282,7 @@ class IndxFilamentSensors:
         if (self._tool_in_head() != tool or sensor.state != "no_filament"
             or not sensor.enabled or self._print_state() != "printing"):
             self.handled.discard(tool)
-            return
+            return False
         changer = self.printer.lookup_object('indx_toolchanger', None)
         self.runout_job = None
         if changer is not None:
@@ -304,14 +307,14 @@ class IndxFilamentSensors:
             else:
                 script = ""
             self.gcode.run_script_from_command(script + "\nM400")
-            return
+            return True
         except Exception:
             logging.exception("%s: runout script", self.name)
         # A join (or a script) that failed must not leave the print going
         # on without filament
         if (script == "PAUSE" or not self.runout_pause
             or self.printer.is_shutdown()):
-            return
+            return True
         self.gcode.respond_info(
             "What was to be done about it failed (see the log): the print"
             " is paused")
@@ -321,6 +324,7 @@ class IndxFilamentSensors:
         except Exception:
             logging.exception("%s: pause after a failed runout script",
                               self.name)
+        return True
     def describe(self, sensor):
         text = {"has_filament": "filament detected",
                 "no_filament": "filament not detected",

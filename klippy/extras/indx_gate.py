@@ -134,6 +134,8 @@ TABLE = (
     (FREE, (), "M600 _PRINT_CHANGE_LOAD _PRINT_CHANGE_PURGE"
      " _PRINT_CHANGE_RESUME M24 PRINT_AFTER HOST_PRINT"
      " INDX_DOCK_ACCEPT GC_RECLAIM SDCARD_PRINT_FILE"),
+    # It makes a sound, and nothing else
+    (FREE, (), "BEEPER"),
     # Timers, which look before they begin
     (FREE, (), "_AUTOLOAD_OFFER _AUTOLOAD_ASK _AUTOLOAD_SCANNED"
      " _AUTOLOAD_OVER _CAL_RESUMED _CAL_WATCHED"

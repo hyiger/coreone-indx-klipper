@@ -1112,6 +1112,7 @@ class IndxToolchanger:
                     self.gcode.run_script_from_command("PAUSE")
                 except self.printer.command_error as e:
                     logging.exception("%s: pause", self.name)
+                self.printer.send_event("indx_beeper:needs_user")
 
     # Temperatures - each tool has its own target, but only the nozzle
     # in the head is heated
