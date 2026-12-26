@@ -2262,8 +2262,10 @@ acted on last in the print that runs or is paused, and the number of that print
 
 ## Stuck filament
 
-> **Off in the stock configuration**, and new: the limit comes from three tools with PLA on the
-> first printer (2026-12-25). The pause itself has run on the simulated machine only.
+> **Off in the stock configuration.** On the first printer (2026-12-25, PLA) a filament held by hand
+> paused the print twice, at 12.3 and 12.4 kg, and the print then went on to its end. A tool whose
+> filament did not reach the gears was stopped at its first purge, at 0.4 kg, before it printed. The
+> limit comes from the tools of that one printer. It has not run with other materials.
 
 A tangled spool, or one that does not turn, holds the filament while the extruder goes on. The
 nozzle runs empty, the filament sensor still sees filament, and the print goes on in the air.
@@ -3418,8 +3420,9 @@ A heater whose temperature is not read for 30 seconds has failed.
 
 ## Beeper
 
-> The pin, the tone and the volume are those of Prusa's firmware. Heard on the printer with
-> `BEEPER TEST=1`; when it beeps is simulated only.
+> The pin, the tone and the volume are those of Prusa's firmware. Heard on the printer
+> (2026-12-25): `BEEPER TEST=1`, and the three short beeps of a print that stopped because its
+> filament was stuck. The one short beep has run on the simulated machine only.
 
 The xBuddy has a buzzer, and `[indx_beeper]` uses it when the printer needs somebody.
 

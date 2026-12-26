@@ -23,23 +23,16 @@ import screen_ui_test as screen
 # The file, and the question that is on it (see --list)
 PICTURES = {
     "screen-setup": "setup, a new printer",
-    "screen-selftest": "self-test, 0 failed",
+    "screen-selftest": "self-test in the setup, 0 failed",
     "screen-parts": "parts: ready, found, missing",
-    "screen-setup-again": "setup, after the restart",
     "screen-calibrate": "calibration.cfg, step docks",
-    "screen-home-found": "calibration.cfg, home found",
     "screen-dock": "calibration.cfg, a dock",
-    "screen-head-aside": "calibration.cfg, head aside",
-    "screen-first-tool": "calibration.cfg, first tool",
-    "screen-offer": "an offer with a reader",
-    "screen-scanned": "scanned: one of the inventory",
+    "screen-offer": "which one, no choice",
+    "screen-offer-reader": "an offer with a reader",
     "screen-vendor": "which vendor",
-    "screen-load": "filament.cfg, Load PETG into tool 7",
+    "screen-scanned": "scanned: one of the inventory",
     "screen-stuck": "filament.cfg, Tool 7's filament is stuck",
     "screen-no-filament": "filament.cfg, Tool 7 isn't feeding",
-    "screen-plate": "print_delay.cfg, Is the plate clear?",
-    "screen-cold-pull": "cold_pull.cfg, INDX cold pull - tool 7",
-    "screen-cold-pull-done": "cold_pull.cfg, Cold pull complete",
 }
 
 def draw(prompt, filename, zoom=2):

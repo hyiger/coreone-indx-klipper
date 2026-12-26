@@ -45,6 +45,8 @@ allow your home network's address under **Network Access** if you haven't yet. T
 Paste the connection string when it asks. It isn't shown, and it's stored where only your account can
 read it. The first start downloads Filament DB, about 70 MB.
 
+The other commands start the same way, with `~/klipper/coreone/host/`:
+
 | Command | What it does |
 |---|---|
 | `filament-db.sh state` | Says whether Filament DB is running |
@@ -128,7 +130,7 @@ To remove the reader later, run `sudo ~/klipper/coreone/host/nfc-reader.sh remov
 
 1. Push the filament into an empty tool. The printer asks what it is:
 
-   <img src="pictures/screen-offer.png" alt="Hold the spool to the reader, or choose the material" width="380">
+   <img src="pictures/screen-offer-reader.png" alt="Hold the spool to the reader, or choose the material" width="380">
 
 2. Hold the tag to the reader for about two seconds.
 3. The printer shows the filament. If it's right, press **Load**. Nothing moves or heats up before
@@ -157,7 +159,7 @@ The printer unloads what's left and asks for new filament. Follow the questions,
 on. If you joined a second tool to this one before the print, the printer switches to that tool
 instead.
 
-### "Tool 3's filament is stuck"
+### "Tool 7's filament is stuck"
 
 <img src="pictures/screen-stuck.png" alt="Tool 7's filament is stuck" width="380">
 
@@ -168,7 +170,7 @@ The extruder is pulling hard, but the filament hardly moves. **Turn the spool by
 - **It turns freely:** the nozzle is probably partly clogged, and the print will soon stop again.
   Cancel it, then run a cold pull (**Care** > **Maintenance** > **Cold pull** in Dockside).
 
-### "Tool 3 isn't feeding"
+### "Tool 7 isn't feeding"
 
 <img src="pictures/screen-no-filament.png" alt="Tool 7 isn't feeding" width="380">
 

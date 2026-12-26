@@ -1,46 +1,43 @@
-# Over SSH: updates, the display, and other things
+# Over SSH: updates, the display, and other extras
 
-The [install guide](INSTALL.md) needs no commands up to the first print. What is on this page does:
-an update, turning the picture of the display, the SSD, and installing on a MainsailOS that you
-have already. Each command is typed into a **command window** that is connected to the Raspberry
-Pi: that is what SSH is.
+The [installation guide](INSTALL.md) gets you to a first print without typing commands. This page has
+what does need them: updating, turning the display's picture, using an SSD, and installing on a
+MainsailOS you already have. You type each command into a **command window** that's connected to the
+Raspberry Pi. That connection is called SSH.
 
 ## Opening a command window
 
-You need the name of the Raspberry Pi and the account you gave Imager (in step 2 of the guide).
-This page uses `printer` as the name and `anna` as the account: use your own.
+You need the name and the account that you gave Raspberry Pi Imager in step 2 of the guide. This page
+uses `printer` as the name and `anna` as the account. Use your own.
 
-1. Open the program for commands:
-   - *Windows:* the Start menu, type `PowerShell`, open **Windows PowerShell**.
-   - *Mac:* **Terminal**, in Applications, Utilities.
+1. Open a command program on your computer:
+   - *Windows:* open the Start menu, type `PowerShell`, and open **Windows PowerShell**.
+   - *Mac:* open **Terminal**, in Applications > Utilities.
 2. Type this and press Enter:
 
        ssh anna@printer.local
 
-3. The first time it asks `Are you sure you want to continue connecting (yes/no/[fingerprint])?`.
+3. The first time, it asks `Are you sure you want to continue connecting (yes/no/[fingerprint])?`.
    Type `yes` and press Enter.
-4. It asks for the password of the account. Type it and press Enter. **Nothing appears while you
-   type it**: no dots, no stars. That is how it should be.
+4. Type the password of the account and press Enter. **Nothing appears while you type it.** That's
+   normal.
 
-**You should now see:** a line such as `anna@printer:~ $`. Commands typed there run on the
-Raspberry Pi. `exit` closes the connection.
+**You should now see:** a line such as `anna@printer:~ $`. Commands you type there run on the Raspberry
+Pi. Type `exit` to close the connection.
 
-- *"Could not resolve hostname":* the name is not found in your network. Use the number address
-  of the Raspberry Pi from your router's page instead of `printer.local`, as in step 4 of the
-  guide: `ssh anna@` and that number.
-- *"Connection refused":* SSH is off on this Raspberry Pi. Write the card again, with SSH
-  switched on in Imager's questions.
-- *"Permission denied":* the account or the password is not the one you gave Imager.
+- *"Could not resolve hostname":* your computer can't find the name. Use the Raspberry Pi's number
+  address instead of `printer.local`. Step 4 of the guide says how to find it.
+- *"Connection refused":* SSH is off on this Raspberry Pi. Write the card again, with SSH on.
+- *"Permission denied":* the account or password isn't the one you gave Imager.
 
-Commands that begin with `sudo` ask for the password of the account once more, in the same way.
+Commands that start with `sudo` may ask for the same password again.
 
 ## Checking the installation
 
     ~/klipper/coreone/install.sh --check
 
-It looks at the Raspberry Pi, Klipper, the printer, Dockside and the display, changes nothing, and
-says for each thing whether it is right. A line that begins with `PROBLEM` says what is wrong, and
-the lines under it what to do. For example:
+This looks at the Raspberry Pi, Klipper, the printer, Dockside, and the display. It changes nothing. A
+line that starts with `PROBLEM` says what's wrong, and the lines below it say what to do. For example:
 
     OK       Klipper for the Core One with INDX is installed: v0.13.0-indx.1
     OK       Moonraker answers
@@ -49,142 +46,127 @@ the lines under it what to do. For example:
              Until then the printer may do things differently from what this Klipper expects
     OK       Dockside opens in a browser: http://printer.local/dockside/
 
-When you ask for help in the [issues](https://github.com/hyiger/coreone-indx-klipper/issues),
-copy these lines into your question.
+When you ask for help in the [issues](https://github.com/hyiger/coreone-indx-klipper/issues), include
+these lines.
 
 ## Updating
 
-As the guide's [Updating](INSTALL.md#updating) says:
+As the guide says under [Updating](INSTALL.md#updating):
 
     ~/klipper/coreone/install.sh --version <version>
 
-and then the firmware file of that release with the USB stick
-([step 3 of the guide](INSTALL.md#3-put-the-firmware-on-the-printer)). The script updates Klipper and
-Dockside, restarts the display if there is one, and ends with the check above. It stops, and
-does not touch the Klipper that runs, while a print runs or is paused, also one that a host such
-as OctoPrint streams. `--unchecked` does not change that: it is for when nothing says whether a
-print runs. If Klipper is paused without a print, `CANCEL_PRINT` or `CLEAR_PAUSE` in the console
-ends that first.
+Then flash the firmware file of the same release
+([step 3 of the guide](INSTALL.md#3-put-the-firmware-on-the-printer)).
 
-The script that runs is the one on the Raspberry Pi. Once it has fetched the new version, it
-hands over to that version's script, which knows what the new version needs. A script from
-before 2026-12-20 can not do that: it updates Klipper only and ends without the check. Then type
-the same command once more.
+The script updates Klipper and Dockside, restarts the display if there is one, and ends with the check
+above.
+
+- **It won't run during a print**, including a paused one or one that a host such as OctoPrint sends.
+  The `--unchecked` option doesn't change that. It's only for when the script can't tell whether a print
+  is running.
+- *It says that a print is paused, but there is none:* type `CANCEL_PRINT` or `CLEAR_PAUSE` in
+  Mainsail's console.
+- *It ends without the check:* the script on your Raspberry Pi is from before 2026-12-20 and updated only
+  Klipper. Type the same command again.
 
 ## The display
 
-The image shows Dockside on a display that is connected to the Raspberry Pi (step 4 of the guide).
-Two things are changed with a command:
+The image shows Dockside on a display that's connected to the Raspberry Pi (step 4 of the guide). You can
+change two things:
 
-- **The picture is upside down**, or on its side: turn it, and the touch with it. On the first
-  printer the display was mounted so that it needed 270:
+- **Turn the picture** if it's upside down or on its side. Touch turns with it. The first printer needed
+  270:
 
       sudo ~/dockside/pi/install.sh --turn 270
 
-  The numbers are 0, 90, 180 and 270. Try another one if the picture is not right yet.
-- **A screen that only shows the printer**, whose buttons can not move, heat or stop anything:
+  The options are 0, 90, 180, and 270.
+- **Make it view-only**, so that its buttons can't move, heat, or stop anything:
 
       sudo ~/dockside/pi/install.sh --look-only
 
-  `--control` makes it act again.
+  To undo that, use `--control` instead of `--look-only`.
 
-Without a display the Raspberry Pi starts as before. Dockside's
-[own page](https://github.com/hyiger/dockside/blob/main/pi/README.md) has the rest.
+[Dockside's own page](https://github.com/hyiger/dockside/blob/main/pi/README.md) has more.
 
 ## Installing on a MainsailOS that you have already
 
-On a Raspberry Pi with MainsailOS and nothing else of value on it (it replaces the Klipper there,
-and keeps a `printer.cfg` that is there under another name):
+Use a Raspberry Pi with MainsailOS and nothing else that you need. The script replaces its Klipper. If
+there's a `printer.cfg`, it's kept under another name.
 
     curl -fLO https://raw.githubusercontent.com/hyiger/coreone-indx-klipper/main/coreone/install.sh
     bash install.sh
 
-It installs the Klipper of the newest release (while there is none, the newest version of
-`main`), Dockside for a browser and, when a display is
-connected, on the display. It asks for the password of the account where it has to change
-something outside your home directory. Then go on with step 3 of the guide (the firmware file of
-the **same release**). [coreone/config/README.md](../config/README.md#setting-it-up) describes
-what it does and its options.
+This installs Klipper from the newest release (or from `main` while there's no release), Dockside for the
+browser, and Dockside on the display if one is connected. It asks for your password when it needs to change
+something outside your home directory. Then continue with step 3 of the guide, using the firmware file of
+the **same release**. [coreone/config/README.md](../config/README.md#setting-it-up) describes what the
+script does and its options.
 
 ### While there is no release
 
-There is no firmware file to download then, and the script installs the newest version of `main`.
-The Raspberry Pi can make the file that fits it. This is for people who know Klipper: `main`
-changes every day, and the firmware file that it makes has not run on a printer yet (the first one
-runs a build of 2026-12-12).
+Without a release there's no firmware file to download, and the script installs the newest version of
+`main`. The Raspberry Pi can build the matching firmware file. **This is for people who know Klipper.**
+`main` changes every day, and the first printer runs a firmware build of 2026-12-12, not one from here.
 
-1. Make a card with plain [MainsailOS](https://docs.mainsail.xyz/mainsailos) for a Raspberry Pi (64
-   bit, version 3), start the Raspberry Pi with it, and run the two commands above on it.
-2. Make the firmware file, on the Raspberry Pi:
+1. Write a card with plain [MainsailOS](https://docs.mainsail.xyz/mainsailos) (64-bit, version 3), start
+   the Raspberry Pi from it, and run the two commands above.
+2. Build the firmware file on the Raspberry Pi:
 
        sudo apt install python3-ecdsa gcc-arm-none-eabi binutils-arm-none-eabi libnewlib-arm-none-eabi
        ~/klipper/coreone/build-release.sh
 
-   Its last line says where the file is: `~/klipper/coreone/out/release/`, with a name that ends in
-   `.bbf`. It takes a minute or two. The script stops if the compiler is not the version that it
-   wants; the one of Debian 13, which MainsailOS 3 has, is the right one.
-3. Copy it to your computer, in a command window **of the computer** (not the one on the
-   Raspberry Pi):
+   This takes a minute or two. The last line says where the `.bbf` file is, in
+   `~/klipper/coreone/out/release/`. The script stops if the compiler is the wrong version. MainsailOS 3
+   has the right one.
+3. Copy the file to your computer. Type this in a command window **on your computer**, not the one that's
+   connected to the Raspberry Pi:
 
        scp "anna@printer.local:klipper/coreone/out/release/*.bbf" .
 
-4. Go on with steps 1 and 3 of the guide, with this file.
+4. Continue with steps 1 and 3 of the guide, using this file.
 
-After an update with `install.sh --version main`, make the file again and flash it: the two belong
-together. (Tried so far: step 2, in a container with Debian 13 on 2026-12-25.)
+After each update with `install.sh --version main`, build and flash the file again. The two belong
+together. (So far only step 2 has been tried, in a Debian 13 container on 2026-12-25.)
 
 ## An SSD instead of a card
 
-A Raspberry Pi 5 has a connector for PCIe, and with an M.2 adapter on it ("M.2 HAT") it runs from
-an NVMe SSD. That is faster than a card and wears far less. The first printer runs this way: a
-Samsung 970 EVO (1 TB, 2280) on a Geekworm X1001 adapter. A Raspberry Pi 4 has no such connector.
+A Raspberry Pi 5 can run from an NVMe SSD on an M.2 adapter ("M.2 HAT"). It's faster than a card and lasts
+longer. The first printer runs this way, with a Samsung 970 EVO (1 TB, 2280) on a Geekworm X1001 adapter. A
+Raspberry Pi 4 doesn't have the connector for it.
 
-**What you need more:** an M.2 adapter for the Raspberry Pi 5 with its flat cable, an NVMe SSD
-(M.2, "M key"; a length that fits the adapter: Raspberry Pi's own takes the short ones, the
-Geekworm X1001 of the first printer takes a 2280), and a power supply that is made for the Raspberry Pi 5. Raspberry Pi's own 27 W supply is
-the safe choice.
+**What you need in addition:** an M.2 adapter for the Raspberry Pi 5 with its flat cable, and an NVMe SSD
+(M.2, "M key") in a length that fits the adapter. Raspberry Pi's own adapter takes the short ones. Use
+Raspberry Pi's 27 W power supply.
 
-**Getting the system onto the SSD.** Either way the SSD ends up as the card does in
-[step 2 of the guide](INSTALL.md#2-make-the-card-for-the-raspberry-pi): same
-manifest, same questions of Imager.
+**1. Write the system to the SSD**, with the same manifest and answers as for
+[the card](INSTALL.md#2-make-the-card-for-the-raspberry-pi):
 
-- *With a USB adapter for M.2 NVMe SSDs:* put the SSD into the adapter, plug it into your
-  computer, and write it with Imager exactly as you would the card, choosing the SSD as the
-  storage. Then fit it to the Raspberry Pi.
-- *Without one:* fit the SSD to the Raspberry Pi first. Write a card with plain Raspberry Pi OS
-  (with desktop), start the Raspberry Pi from it with a screen, keyboard and mouse, and run Imager
-  there with the manifest of the release, choosing the SSD as the storage. Then switch off and
-  take the card out.
+- *With a USB adapter for M.2 NVMe SSDs:* connect the SSD to your computer and write it with Imager,
+  choosing the SSD as the storage.
+- *Without one:* mount the SSD on the Raspberry Pi first. Write a card with plain Raspberry Pi OS (with
+  desktop) and start from it, with a screen, keyboard, and mouse connected. Run Imager there with the
+  manifest, and choose the SSD as the storage.
 
-**Fitting it.** With the Raspberry Pi switched off and without power: the flat cable into the
-PCIe connector of the Raspberry Pi and into the adapter, both latches closed, the SSD screwed
-down on the adapter.
+**2. Mount the SSD.** Unplug the Raspberry Pi. Connect the flat cable to the PCIe connector and the adapter,
+close both latches, and screw the SSD down.
 
-**Starting from it.** Take the card out. A Raspberry Pi 5 without a card starts from the SSD by
-itself. On the first printer nothing had to be changed for it: no line in `config.txt`, the order
-of starting as the Raspberry Pi came with, and its start-up program of June 2025.
+**3. Start from it.** Take the card out. A Raspberry Pi 5 without a card starts from the SSD by itself. The
+first printer needed no other change. At its first start, the system expands to fill the whole SSD.
 
-- An adapter that follows Raspberry Pi's "HAT+" standard is found by itself. One that does not
-  may need a line in `config.txt` on the SSD's first partition: its maker's instructions say
-  which.
-- If it does not start, the Raspberry Pi's own start-up program may be too old. Start once from a
-  card with Raspberry Pi OS, run `sudo rpi-eeprom-update -a`, restart, and try again without the
-  card.
-- If you want to leave a card in: `sudo raspi-config`, Advanced Options, Boot Order, "NVMe/USB
-  boot" puts the SSD first.
+- *It doesn't start:* the Raspberry Pi's boot software may be too old. Start from a card with Raspberry Pi
+  OS, run `sudo rpi-eeprom-update -a`, restart, and try again without the card.
+- *The adapter isn't found:* adapters that follow Raspberry Pi's "HAT+" standard are found automatically.
+  Others may need a line in `config.txt` on the SSD's first partition. See the adapter's instructions.
+- *You want to leave a card in:* run `sudo raspi-config` and choose **Advanced Options** > **Boot Order** >
+  **NVMe/USB boot**.
 
-**Leave the speed of the connector as it is.** It can be set to "Gen 3", which is faster.
-Raspberry Pi says of it that the Raspberry Pi 5 is not certified for that speed and that such
-connections might be unstable. A printer has no use for the difference.
+**Don't switch the connector to "Gen 3".** It's faster, but Raspberry Pi says that the Raspberry Pi 5 isn't
+certified for it and that connections might be unstable. A printer doesn't need the speed.
 
-At its first start the system spreads itself over the whole SSD, as it does on a card.
-
-More about the adapter, from Raspberry Pi:
-[M.2 HAT+](https://www.raspberrypi.com/documentation/accessories/m2-hat-plus.html).
+Raspberry Pi's page about its adapter: [M.2 HAT+](https://www.raspberrypi.com/documentation/accessories/m2-hat-plus.html).
 
 <!-- picture: a Raspberry Pi 5 with the M.2 adapter and SSD fitted, the flat cable visible -->
 
-**Not tried yet** with an image of this project (the first printer's SSD was set up before there
-was one): writing the SSD through a USB adapter, and writing it from Imager on the Raspberry Pi
-itself with the manifest; which adapters need a line in `config.txt`, and which; the lengths of
-SSD that Raspberry Pi's own adapter takes.
+**Not tried yet** with an image of this project: writing the SSD through a USB adapter, writing it from
+Imager on the Raspberry Pi itself, which adapters need a line in `config.txt`, and which SSD lengths
+Raspberry Pi's own adapter takes.

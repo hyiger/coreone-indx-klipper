@@ -145,6 +145,14 @@ def selftest_prompts():
             yield "self-test, %d failed" % (len(failed),), printer
             selftest.press(printer, "Test the heaters")
             yield "heaters, tool %d" % (tool,), printer
+    # (in the setup it goes on from there: one button more)
+    found = selftest.selftest()
+    found['messages'] = dict(FOUND)
+    printer = selftest.make(next="_SETUP_PARTS", found=found)
+    printer.run("SELFTEST_PRINTER")
+    printer.status["gcode_macro SELFTEST_PRINTER"].next = "_SETUP_PARTS"
+    selftest.press(printer, "Start")
+    yield "self-test in the setup, 0 failed", printer
     for bed, nozzle in (("passed", "passed"), ("failed", "passed"),
                         ("skipped", "failed"), ("passed", "skipped")):
         printer = selftest.make(tool=2)

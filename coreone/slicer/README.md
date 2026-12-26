@@ -1,12 +1,9 @@
 # A PrusaSlicer profile for a Core One with INDX on Klipper
 
-> Tried in the simulator (`coreone/test/indx/run_print_test.py`) and on the first printer:
-> boxes with two tools on 2026-12-11, and on 2026-12-12 a checkerboard block with two tools
-> (PLA, 24 tool changes, 44 minutes, no fault), and on 2026-12-13 a Benchy cut into a
-> checkerboard of four tools (PLA, 886 tool changes, 5 h 41 min at 50 mm/s and 500 mm/s², no
-> fault). Prints with all eight tools since then (PLA, 97 tool changes) ran with the limits of the
-> profile, 350 mm/s and 7000 mm/s², in about 35 minutes each. One printer and PLA: that is all that
-> is known.
+> Tried in the simulator (`coreone/test/indx/run_print_test.py`) and on the first printer, with PLA
+> only: a Benchy cut into a checkerboard of four tools (2026-12-13, 886 tool changes, 5 h 41 min at
+> 50 mm/s and 500 mm/s², no fault), and prints with all eight tools and 97 tool changes at the limits
+> of the profile, 350 mm/s and 7000 mm/s², in about 35 minutes each.
 
 Prusa's profile for the printer is written for Prusa's firmware: its start, tool change and end
 g-code use commands that only that firmware has. This directory has those three sequences in a
@@ -21,18 +18,18 @@ PrusaSlicer.
 
 ## By hand, in PrusaSlicer
 
-This needs no command window. It makes the same changes as the script below, which is how the
-profile of the first printer was made; **this way by hand has not been tried yet**. The names are
-those of PrusaSlicer 2.9.8.
+You don't need a command window for this. It makes the same changes as the script below, which made
+the first printer's profile. **Doing it by hand hasn't been tried yet.** The names are those of
+PrusaSlicer 2.9.8.
 
-1. In PrusaSlicer choose Prusa's printer profile for the Core One **INDX** with your nozzle, and
-   switch the mode at the top right to **Expert**.
-2. Open **Printer Settings**, **Machine limits**, and set **How to apply limits** to **Use for time
+1. In PrusaSlicer, choose Prusa's printer profile for the Core One **INDX** with your nozzle. Switch
+   the mode at the top right to **Expert**.
+2. Open **Printer Settings** > **Machine limits** and set **How to apply limits** to **Use for time
    estimate**.
-3. In **General** set **G-code flavor** to **Klipper**, and switch **Supports binary G-code** off.
-4. In **Custom G-code** replace the whole text of five fields. Open each file, press the button that
-   copies the raw file (two small squares, above the text at the right), click into the field,
-   select all of its text and paste:
+3. Under **General**, set **G-code flavor** to **Klipper** and turn off **Supports binary G-code**.
+4. Under **Custom G-code**, replace the whole text of these five fields. Open each file, click the
+   button that copies the raw file (two small squares, at the top right of the text), click into the
+   field, select all of its text, and paste:
 
    | Field | File |
    |---|---|
@@ -42,16 +39,16 @@ those of PrusaSlicer 2.9.8.
    | **After layer change G-code** | [klipper_layer.gcode](klipper_layer.gcode) |
    | **Tool change G-code** | [klipper_toolchange.gcode](klipper_toolchange.gcode) |
 
-5. On the same page write `M600` into **Color Change G-code** and `PAUSE` into **Pause Print
-   G-code**, in the place of what is there.
-6. Save the profile under a name of its own, for example with "(Klipper)" at the end. Prusa's stays
-   as it is.
+5. On the same page, replace the text of **Color Change G-code** with `M600`, and the text of **Pause
+   Print G-code** with `PAUSE`.
+6. Save the profile under a new name, for example with "(Klipper)" at the end. Prusa's profile stays as
+   it is.
 
-**To check it:** slice something small, export the G-code and open the file in a text editor. It
-can be read as text, and it has a line that begins with `SET_PRINT_STATS_INFO TOTAL_LAYER=`.
+**To check it:** slice something small, export the G-code, and open the file in a text editor. You
+should be able to read it, and one line should start with `SET_PRINT_STATS_INFO TOTAL_LAYER=`.
 
-Print and filament profiles stay Prusa's. After an update of these files (a new release says so)
-step 4 has to be done again.
+Keep using Prusa's print and filament profiles. If a new release says that these files have changed,
+repeat step 4.
 
 ## Making the profile with the script
 

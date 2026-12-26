@@ -390,7 +390,7 @@ The appendix stays broken. Prusa's firmware runs without it.
 | The setup or calibration is gone from the screen | Type `SETUP_PRINTER` or `CALIBRATE_PRINTER` in Mainsail's console. It continues where it was |
 | "That didn't work" | Read the console, fix what it says, and press **Try again**. **Stop** is always safe |
 | The head is somewhere it shouldn't be | Press the reset button. Push the head to the middle of the bed by hand, then home before anything else |
-| "Tool 3's filament is stuck", or "Tool 3 isn't feeding" | See [when a print stops because of its filament](FILAMENTS.md#when-a-print-stops-because-of-its-filament) |
+| "Tool 7's filament is stuck", or "Tool 7 isn't feeding" | See [when a print stops because of its filament](FILAMENTS.md#when-a-print-stops-because-of-its-filament) |
 | You don't know what's wrong | [Check the installation](INSTALL_SSH.md#checking-the-installation). It says in plain words what isn't right |
 
 For questions and problems, open an
