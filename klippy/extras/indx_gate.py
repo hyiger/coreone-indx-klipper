@@ -271,10 +271,11 @@ class IndxGate:
     def _print(self):
         state = self.changer.current_job(False)[2]
         if state == "printing":
-            return "not while a print is running"
+            return "not available while a print is running"
         if state == "paused":
-            return "not while a print is paused: resume or cancel it first"
-        return ("not while the printer is paused%s"
+            return ("not available while a print is paused. Resume or cancel"
+                    " it first")
+        return ("not available while the printer is paused%s"
                 % (self.changer.pause_hint(False),))
     # Not while a hand may be at a tool or at the head, whoever sends it.
     # And a file that prints moves the head itself: what comes from
@@ -286,8 +287,8 @@ class IndxGate:
             return reason
         number, source, state = self.changer.current_job(False)
         if source == "file" and state == "printing" and not self._from_sd():
-            return ("a file is printing, and only the print itself moves the"
-                    " head. PAUSE it first")
+            return ("a file is printing, and only the print can move the head."
+                    " Run PAUSE first")
         return None
     # A pause whose print is still there ends with the print or with its
     # RESUME.  Cleared, a file would go on (M24) from where the pause has
@@ -301,11 +302,11 @@ class IndxGate:
         if pause_resume is None:
             return None
         if self.changer.get_change_waits() is not None:
-            return ("the filament change of the print is not done. Answer its"
-                    " prompt, or CANCEL_PRINT ends the print")
+            return ("the print's filament change isn't finished. Answer its"
+                    " prompt, or run CANCEL_PRINT to end the print")
         if pause_resume.is_sd_paused() and not pause_resume.is_sd_print_gone():
-            return ("the print is paused, not over. RESUME goes on with it,"
-                    " CANCEL_PRINT ends it")
+            return ("the print is paused, not over. Run RESUME to continue it,"
+                    " or CANCEL_PRINT to end it")
         return None
     # What is of the print that runs or is paused: from that print only.
     # (What is left of a host's print after the file that it handed it to

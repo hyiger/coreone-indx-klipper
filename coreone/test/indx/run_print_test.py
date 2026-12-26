@@ -356,7 +356,7 @@ class Tests(run_filament_test.Tests):
         wait_for(lambda: self.print_state() != "printing", 600.,
                  "the print to be paused", api)
         out = api.output_since(pos)
-        check(self.print_state() == "paused" and "feeds no filament" in out
+        check(self.print_state() == "paused" and "isn't feeding" in out
               and feed()['cause'] == "empty"
               and feed()['stuck_tool'] == PRINT_TOOLS[0],
               "a tool that feeds nothing: the print is '%s', %s\n%s"

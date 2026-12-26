@@ -161,7 +161,7 @@ class Tests(run_bed_test.Tests):
             ext.filament_sensors[7] = FS_UNINITIALIZED
         self.gcode_error("INDX_FILAMENT_SENSOR_CALIBRATE", "FILAMENT")
         self.gcode_error("INDX_FILAMENT_SENSOR_CALIBRATE FILAMENT=1 TOOLS=8",
-                         "The tools are 0 to 7")
+                         "Tool numbers go from 0 to 7")
         pos = api.output_pos()
         api.gcode_ok("INDX_FILAMENT_SENSOR_CALIBRATE FILAMENT=1")
         out = api.output_since(pos)
@@ -221,7 +221,7 @@ class Tests(run_bed_test.Tests):
         self.set_filament(5, False)
         wait_for(lambda: api.query("filaments")['loaded'][5] != "PETG", 6.,
                  "the filament of tool 5 to be forgotten")
-        check("Filament removed from tool 5" in api.output_since(pos)
+        check("Filament was removed from tool 5" in api.output_since(pos)
               and api.query("filaments")['loaded'][2] == "PLA"
               and self.sensors()['sensors'][5] == "no_filament",
               "after a removal: %s, %s" % (api.query("filaments")['loaded'],
@@ -297,7 +297,7 @@ class Tests(run_bed_test.Tests):
         wait_for(lambda: self.print_state() == "paused", 10.,
                  "the print to be paused", api)
         self.runout_time = time.monotonic() - start
-        check("The filament of tool 0 ran out" in api.output_since(pos)
+        check("Tool 0 ran out of filament" in api.output_since(pos)
               and self.sensors()['runout_tool'] == 0,
               "after a runout: %s" % (self.sensors(),))
         # A print that goes on without filament is stopped again
@@ -337,7 +337,7 @@ class Tests(run_bed_test.Tests):
         wait_for(lambda: self.print_state() == "paused", 10.,
                  "the print to be paused", api)
         self.stuck_time = time.monotonic() - start
-        check("The filament of tool %d is stuck" % (tool,)
+        check("Tool %d's filament is stuck" % (tool,)
               in api.output_since(pos) and stuck()['stuck_tool'] == tool,
               "after a filament that is stuck: %s" % (stuck(),))
         # A print that goes on with it is stopped again
@@ -368,8 +368,8 @@ class Tests(run_bed_test.Tests):
                  "tool 1 to take over", api)
         self.join_time = time.monotonic() - start
         out = api.output_since(pos)
-        check("The filament of tool 0 ran out" in out
-              and "Joining spools: tool 1 goes on for tool 0" in out,
+        check("Tool 0 ran out of filament" in out
+              and "Joining spools: tool 1 is taking over for tool 0" in out,
               "a join: %s" % (out,))
         # (it counts once the head is back over the print)
         wait_for(lambda: api.query("indx_tool_mapping")['join_count'] == 1,
@@ -427,7 +427,7 @@ class Tests(run_bed_test.Tests):
         wait_for(lambda: self.print_state() == "paused", 15.,
                  "the print to be paused", api)
         out = api.output_since(pos)
-        check("The filament of tool 1 ran out" in out
+        check("Tool 1 ran out of filament" in out
               and "the print is paused" in out and machine.head_nozzle == 1
               and api.query("indx_tool_mapping")['join_count'] == 1,
               "a join that failed: %s" % (out,))
@@ -536,7 +536,7 @@ class Tests(run_bed_test.Tests):
             check(removed is not None, "paused with filament")
             self.stream_runout_time = time.monotonic() - removed
             out = api.output_since(pos)
-            check("The filament of tool %d ran out" % (tool,) in out
+            check("Tool %d ran out of filament" % (tool,) in out
                   and "action:paused" in out
                   and self.sensors()['runout_tool'] == tool,
                   "the host was not told: %s" % (out,))
@@ -591,7 +591,7 @@ class Tests(run_bed_test.Tests):
         wait_for(lambda: self.print_state() == "paused", 15.,
                  "the print to be paused", api)
         out = api.output_since(pos)
-        check("The filament of tool 1 ran out" in out
+        check("Tool 1 ran out of filament" in out
               and "the print is paused" in out
               and s.state()[0] == "ready",
               "a script that failed: %s, klippy is %s" % (out, s.state()))
@@ -635,8 +635,8 @@ class Tests(run_bed_test.Tests):
         api.gcode_ok("STOCK_EXTENSION_STATUS")
         api.gcode_ok("INDX_FILAMENT_SENSOR_CALIBRATE FILAMENT=0 TOOLS=2")
         out = api.output_since(pos)
-        check("too old to ask later" in out and "at startup (" in out
-              and "what they saw when klippy started" in out,
+        check("too old to read them later" in out and "at startup (" in out
+              and "read when Klipper started" in out,
               "reports with an old firmware: %s" % (out,))
         self.check_clean()
         print("     a runout paused the print after %.1fs (one that a host"

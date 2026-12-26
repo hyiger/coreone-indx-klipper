@@ -97,7 +97,7 @@ def test_change():
                             'pause': 3 if own_pause else 2})
                         said = c.get_hands_on()
                         if own_job and job[0] is not None:
-                            want = "filament change is not done"
+                            want = "filament change isn't finished"
                         elif paused and own_pause:
                             want = "CLEAR_PAUSE"
                         else:

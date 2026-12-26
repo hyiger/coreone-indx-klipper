@@ -109,7 +109,7 @@ def in_dock(state_file, dock=2):
 def test_abort(state_file):
     bench = in_dock(state_file)
     bench.refused("INDX_DOCK_ASIDE", "is being calibrated by hand")
-    bench.refused("INDX_DOCK_ABORT", "it is dock 2 that waits", DOCK="3")
+    bench.refused("INDX_DOCK_ABORT", "dock 2 is the one waiting", DOCK="3")
     check(bench.changer.calibrating == 2, "another dock was given up")
     bench.ok("INDX_DOCK_ABORT", DOCK="2")
     bench.held(2, "given up")
@@ -117,7 +117,7 @@ def test_abort(state_file):
     for i in range(2):
         bench = Bench(state_file)
         bench.held(2, "after a restart")
-    bench.refused("INDX_DOCK_ASIDE", "it is dock 2 that waits", DOCK="3")
+    bench.refused("INDX_DOCK_ASIDE", "dock 2 is the one waiting", DOCK="3")
     bench.held(2, "the answer about another dock")
     # Nobody has moved a head that the motors hold
     for motor in ("stepper_x", "stepper_y"):
@@ -144,7 +144,7 @@ def test_restart(state_file):
 
 def test_accept(state_file):
     bench = in_dock(state_file)
-    bench.refused("INDX_DOCK_ACCEPT", "it is dock 2 that waits", DOCK="3")
+    bench.refused("INDX_DOCK_ACCEPT", "dock 2 is the one waiting", DOCK="3")
     # The motors were turned on: they go off again, and nothing is measured
     for motor in ("stepper_x", "stepper_y"):
         bench.motors.set_motors_enable([motor], True)
@@ -167,7 +167,7 @@ def test_accept_fails(state_file):
     bench = in_dock(state_file)
     bench.changer._stall_move = lambda pos, speed: False
     error = bench.home("INDX_DOCK_ACCEPT")
-    check("did not come to a stop" in str(error), str(error))
+    check("didn't come to a stop" in str(error), str(error))
     bench.free("no stop in the dock")
     # An error on the way: it may be there yet, and is to be pushed out
     def fails(*args, **kwargs):
@@ -188,7 +188,7 @@ def test_accept_fails(state_file):
         bench.printer.is_shutdown = lambda: True
     bench.toolhead.wait_moves = shutdown
     error = bench.home("INDX_DOCK_ACCEPT")
-    check("was shut down" in str(error) and bench.saved() == 2
+    check("printer shut down" in str(error) and bench.saved() == 2
           and 2 not in bench.changer.docks, "a shutdown on the way out: %s,"
           " saved %s" % (error, bench.saved()))
     Bench(state_file).held(2, "after a shutdown on the way out")

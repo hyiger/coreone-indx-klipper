@@ -218,7 +218,7 @@ def test_switch():
     p = Printer(saved={})
     p.beeper(ENABLE=0)
     check(p.ran == ["SAVE_VARIABLE VARIABLE=beeper_enabled VALUE=0"]
-          and "does not beep" in p.said[-1], "off: %s, %s" % (p.ran, p.said))
+          and "doesn't beep" in p.said[-1], "off: %s, %s" % (p.ran, p.said))
     p.send_event(NEEDS)
     p.send_event(DONE)
     p.beeper(NOW=1)

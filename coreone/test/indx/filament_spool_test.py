@@ -380,18 +380,19 @@ def test_materials(varfile):
     for name in ("PCTG", "PPS", "PPS-CF", "PAHT-CF", "PLABLEND", "TPUX",
                  "NYLONX-CF", "EXAMPLE", "WOODY", "WOOD-CF"):
         msg = refusal(name) or ""
-        check(msg == "LOAD_FILAMENT FILAMENT=%s: not a material of"
-              " [filaments]. Choose a FILAMENT= of the list (LIST_FILAMENTS),"
+        check(msg == "LOAD_FILAMENT FILAMENT=%s: not a material in"
+              " [filaments]. Choose one from LIST_FILAMENTS with FILAMENT=,"
               " or add a [filaments %s] section with its temperatures"
               % (name, name), "%s is refused: %s" % (name, msg))
     # What SET_FILAMENT would note as another name
     for name in ("", "---", "PLA 1", "PLA,PETG", "PETG.1", "PLA\u00df"):
-        check("not the name of a material" in (refusal(name) or ""),
+        check("not a valid material name" in (refusal(name) or ""),
               "'%s' is refused" % (name,))
     # What was typed, and whose name it is
     check(refusal("PCTG", " COMMAND=CHANGE_ALL TOOL=3").startswith(
-        "CHANGE_ALL: tool 3 has 'PCTG', which is not a material of"
-        " [filaments]. Choose a FILAMENT="), "the material that a tool has")
+        "CHANGE_ALL: tool 3 has 'PCTG', which is not a material in"
+        " [filaments]. Choose one from LIST_FILAMENTS"),
+        "the material that a tool has")
     # With a section of its own it is one
     f.overrides['PCTG'] = {'nozzle': 255}
     check(refusal("PCTG") is None and f.params("PCTG")['nozzle'] == 255,
@@ -403,10 +404,10 @@ def test_materials(varfile):
           "TPU-95A with a section of its own")
     # What is noted all the same, and what the user is told to add (#362)
     said = gcode.run('SET_FILAMENT TOOL=2 TYPE=EXAMPLE').said
-    check(said == ["Tool 2: 'EXAMPLE' remembered, but it matches no known"
-                   " material -- no temperatures to offer. Add [filaments"
-                   " EXAMPLE] or use M865 to give it parameters. Known: ABS,"
-                   " ASA, FLEX, HIPS, PA, PC, PETG, PLA, PP, PVB"],
+    check(said == ["Tool 2: 'EXAMPLE' was saved, but it isn't a known"
+                   " material, so the printer has no temperatures for it."
+                   " Add [filaments EXAMPLE], or set them with M865. Known:"
+                   " ABS, ASA, FLEX, HIPS, PA, PC, PETG, PLA, PP, PVB"],
           "SET_FILAMENT of a name that is not known: %s" % (said,))
     said = gcode.run('SET_FILAMENT TOOL=2 TYPE=TPU-95A').said
     check("(parameters from FLEX)" in said[-1], "SET_FILAMENT TPU-95A")
@@ -476,7 +477,8 @@ def main():
     gcode.run('SET_FILAMENT_SPOOL TOOL=4')
     check(slot(f, 4)['material'] == 'ASA' and slot(f, 4)['vendor'] is None,
           "SET_FILAMENT_SPOOL with nothing forgets it, the material stays")
-    check("no material" in (fails(gcode, 'SET_FILAMENT_SPOOL TOOL=5 VENDOR=X') or ""),
+    check("no material recorded" in (
+        fails(gcode, 'SET_FILAMENT_SPOOL TOOL=5 VENDOR=X') or ""),
           "no spool for a tool without a material")
     check("needs a material" in (fails(gcode, 'SET_FILAMENT TOOL=5 TYPE=--- VENDOR=X') or ""),
           "no spool with TYPE=---")

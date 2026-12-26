@@ -247,7 +247,7 @@ def test_idle_refused():
         machine.host_printing = False
         printer = Printer(machine)
         error = printer.press("M600")
-        check("Without a print" in (error or "") and not printer.ran
+        check("When there's no print" in (error or "") and not printer.ran
               and not machine.paused and printer.m600()['step'] == "",
               "M600 when idle (%s, %s): %s, %s"
               % (streamed, idle, error, printer.ran))
@@ -261,7 +261,7 @@ def test_bare_pause_refused():
     machine.paused = True
     printer = Printer(machine)
     error = printer.press("M600")
-    check("Without a print" in (error or "") and not printer.ran
+    check("When there's no print" in (error or "") and not printer.ran
           and printer.m600()['step'] == "",
           "M600 in a pause with no print: %s, %s" % (error, printer.ran))
     # ... but one of a host's print that klippy paused is (#225)
@@ -334,7 +334,7 @@ def test_job_over():
                       "M600 in the new print: %s, %s"
                       % (error, printer.m600()))
             else:
-                check(error is not None and "Without a print" in error
+                check(error is not None and "When there's no print" in error
                       and not printer.ran,
                       "M600 after %s: %s, %s" % (how, error, printer.ran))
     print("ok   the buttons of a change whose print is over")
@@ -361,7 +361,7 @@ def test_new_print_in_pause():
     def refused(command, step):
         before = dict(printer.m600())
         error = printer.press(command)
-        check(error is not None and "another filament change" in error
+        check(error is not None and "a different filament change" in error
               and not printer.ran and machine.paused
               and dict(printer.m600()) == before,
               "%s at '%s': %s, %s" % (command, step, error, printer.ran))
@@ -464,7 +464,7 @@ def test_handoff_over():
         for command in commands:
             refused(command, "after the reset", "is over")
         for command in ("M600", "M600 TOOL=0"):
-            refused(command, "after the reset", "Without a print")
+            refused(command, "after the reset", "When there's no print")
         st = printer.status['indx_toolchanger']
         check(st['job_state'] == "none" and st['print_active']
               and not st['pause_without_print'] and st['host_print'],
@@ -472,7 +472,7 @@ def test_handoff_over():
         # The host says that its print ended
         machine.host_printing = False
         for command, want in ([(c, "is over") for c in commands]
-                              + [("M600", "Without a print")]):
+                              + [("M600", "When there's no print")]):
             error = refused(command, "after the host's end", want)
             check(indx_toolchanger.PAUSE_HINT in error,
                   "%s in a pause with no print: %s" % (command, error))
@@ -522,7 +522,7 @@ def test_old_buttons():
             "_PRINT_CHANGE_RESUME"]
     for command in [old_load, "_PRINT_CHANGE_LOAD PAUSE=99"] + bare:
         refused(command, "unloaded")
-    check("another filament change" in refused(old_load, "unloaded"),
+    check("a different filament change" in refused(old_load, "unloaded"),
           "the old Continue")
     check(printer.press(load) is None
           and printer.m600()['step'] == "loaded",
@@ -572,7 +572,7 @@ def test_buttons_after_a_restart():
                 error = printer.press(command)
                 check(error is not None and not printer.ran
                       and (name not in now
-                           or "another filament change" in error)
+                           or "a different filament change" in error)
                       and before == dict(printer.m600())
                       and before['step'] == step and machine.paused,
                       "%s before a restart, T%d '%s' after it: %s, %s"
@@ -607,7 +607,7 @@ def test_numbers_of_the_buttons():
                     error = printer.press(" ".join(
                         words[:i] + ['%s="%s"' % (key, wrong)]
                         + words[i + 1:]))
-                    check("another filament change" in (error or "")
+                    check("a different filament change" in (error or "")
                           and not printer.ran
                           and before == dict(printer.m600()),
                           "%s with %s='%s': %s, %s" % (

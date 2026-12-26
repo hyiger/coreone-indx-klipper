@@ -43,9 +43,9 @@ class IndxModel:
                                       'coreone')
         if self.model not in SUPPORTED:
             raise config.error(
-                "%s: model %s (the %s) is not supported yet: the port"
-                " has its numbers from Prusa's firmware only, and none of"
-                " it has run on such a printer"
+                "%s: model %s (the %s) isn't supported yet: this port only has"
+                " its numbers from Prusa's firmware, and none of it has run on"
+                " one of those printers"
                 % (config.get_name(), self.model,
                    MODELS[self.model]['title']))
         self.info = MODELS[self.model]
@@ -67,9 +67,9 @@ class IndxModel:
         if not (area_x[0] <= self.pause_park[0] <= area_x[1]
                 and area_y[0] <= self.pause_park[1] <= area_y[1]):
             raise config.error(
-                "%s: pause_park %g, %g is outside of the area over the bed"
-                " (screen_area_x %g, %g and screen_area_y %g, %g): every"
-                " pause moves the head there"
+                "%s: pause_park %g, %g is outside the area over the bed"
+                " (screen_area_x %g, %g and screen_area_y %g, %g). Every pause"
+                " moves the head there"
                 % ((config.get_name(),) + tuple(self.pause_park)
                    + tuple(area_x) + tuple(area_y)))
         self.screen_in_bin = point('screen_in_bin', (249.5, 50.))
@@ -80,9 +80,9 @@ class IndxModel:
                                     desc=self.cmd_M862_2_help)
     def _sliced_for(self, gcmd, what):
         gcmd.respond_info(
-            "This g-code file was sliced for another printer (%s), and this"
-            " one is a %s. It runs anyway: check that it fits the bed, the"
-            " docks and the tools." % (what, self.info['title']))
+            "This g-code file was sliced for a different printer (%s). This"
+            " printer is a %s. The file will run anyway, so check that it fits"
+            " the bed, the docks and the tools." % (what, self.info['title']))
     # The parameters as written: klippy takes the letters of a name in
     # quotes for parameters of their own (M862.3 P"COREONEINDX").
     # Q, or the value of P (None: neither)

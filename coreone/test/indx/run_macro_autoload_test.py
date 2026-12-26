@@ -243,8 +243,9 @@ class Tests(run_filament_sensor_test.Tests):
         pos = api.output_pos()
         api.gcode_ok("WASTEBIN")
         out = api.output_since(pos)
-        check("(standard): about 0 % full by count (11 of 3000 pellets)" in out
-              and "WASTEBIN BIN=EXTENDED if it is" in out, "WASTEBIN: %s"
+        check("(standard): about 0 % full by the printer's count (11 of 3000"
+              " pellets)" in out
+              and "run WASTEBIN BIN=EXTENDED" in out, "WASTEBIN: %s"
               % (out,))
         for wrong in ("CAPACITY=0", "BIN=BIG", "BIN=EXTENDED CAPACITY=5"):
             err = api.gcode("WASTEBIN " + wrong)
@@ -256,8 +257,9 @@ class Tests(run_filament_sensor_test.Tests):
             api.gcode_ok("WASTEBIN BIN=" + name.upper())
             api.gcode_ok("WASTEBIN")
             out = api.output_since(pos)
-            check(out.count("(%s): about 0 %% full by count (11 of %d pellets)"
-                            % (name, size)) == 2 and "Taken as" not in out,
+            check(out.count("(%s): about 0 %% full by the printer's count (11"
+                            " of %d pellets)" % (name, size)) == 2
+                  and "This assumes" not in out,
                   "BIN=%s: %s" % (name, out))
         # What prints pick is counted, whenever the look at the counters
         # comes: one pellet for each change of tool (and none for the park
@@ -352,14 +354,14 @@ class Tests(run_filament_sensor_test.Tests):
         with open(os.path.join(self.gcode_dir, PRINT_FILE), "w") as f:
             f.write(run_filament_sensor_test.PRINT_GCODE)
         for script, want in (("PRINT_AFTER FILE=%s" % (PRINT_FILE,),
-                              "more than nothing"),
+                              "more than 0"),
                              ("PRINT_AFTER FILE=%s HOURS=30" % (PRINT_FILE,),
                               "24 hours")):
             err = api.gcode(script)
             check(err is not None and want in err, "'%s': %s" % (script, err))
         pos = api.output_pos()
         api.gcode_ok("PRINT_AFTER")
-        check("No print waits" in api.output_since(pos), "PRINT_AFTER: %s"
+        check("No print is waiting" in api.output_since(pos), "PRINT_AFTER: %s"
               % (api.output_since(pos),))
         # One that is dropped
         api.gcode_ok("PRINT_AFTER FILE=%s SECONDS=4" % (PRINT_FILE,))
@@ -380,7 +382,7 @@ class Tests(run_filament_sensor_test.Tests):
             api.gcode_ok(var + "True")
             pos = api.output_pos()
             api.gcode_ok("PRINT_AFTER FILE=%s SECONDS=1" % (PRINT_FILE,))
-            wait_for(lambda: "waits for an answer" in api.output_since(pos),
+            wait_for(lambda: "is waiting for an" in api.output_since(pos),
                      8., "the word that a print did not start (%s of %s)"
                      % (name, macro))
             api.gcode_ok(var + "False")
@@ -395,7 +397,7 @@ class Tests(run_filament_sensor_test.Tests):
         api.gcode_ok("PRINT_AFTER FILE=%s SECONDS=1\nG4 P3000\nM400\n"
                      "SET_GCODE_VARIABLE MACRO=LOAD_FILAMENT VARIABLE=waiting"
                      " VALUE=True" % (PRINT_FILE,), 30.)
-        wait_for(lambda: "waits for an answer" in api.output_since(pos), 8.,
+        wait_for(lambda: "is waiting for an" in api.output_since(pos), 8.,
                  "the word that a print did not start beside a load")
         check(self.print_state() != "printing", "a delayed print started"
               " beside a load")
@@ -452,7 +454,7 @@ class Tests(run_filament_sensor_test.Tests):
         with open(os.path.join(self.gcode_dir, name), "w") as f:
             f.write("G4 P500\n" * 24)
         ask = "action:prompt_begin Is the plate clear?"
-        self.gcode_error("_PRINT_AFTER_CLEAR", "No delayed print waits")
+        self.gcode_error("_PRINT_AFTER_CLEAR", "No delayed print is waiting")
         # One that is over before anybody looks
         short = "short.gcode"
         with open(os.path.join(self.gcode_dir, short), "w") as f:
@@ -560,7 +562,7 @@ class Tests(run_filament_sensor_test.Tests):
         asking_after_other()
         for answer in ("_PRINT_AFTER_CLEAR ID=%d JOBS=%d" % (old, seen),
                        "PRINT_AFTER CANCEL=1 ID=%d" % (old,)):
-            self.gcode_error(answer, "does not wait any more")
+            self.gcode_error(answer, "no longer waiting")
             check(pa()['asking'] and pa()['file'] == PRINT_FILE
                   and self.print_state() != "printing",
                   "after the late answer '%s': %s" % (answer, pa()))
@@ -598,7 +600,7 @@ class Tests(run_filament_sensor_test.Tests):
         check(self.autoload()['asking'] == -1 and "action:prompt_end"
               in api.output_since(pos).split("Filament in tool 4")[-1],
               "the offer stays with autoload off: %s" % (self.autoload(),))
-        self.gcode_error("_AUTOLOAD_LOAD TOOL=4 FILAMENT=PLA", "is over")
+        self.gcode_error("_AUTOLOAD_LOAD TOOL=4 FILAMENT=PLA", "has expired")
         api.gcode_ok("_AUTOLOAD_DISMISS TOOL=2")
         self.check_head_at(before, "a button of an offer that is over", 0.05)
         check(self.changer()['tool'] == tool and not self.loaded()[4]
@@ -608,7 +610,7 @@ class Tests(run_filament_sensor_test.Tests):
         # A load is not begun while a change waits for a hand at a tool
         api.gcode_ok("SET_GCODE_VARIABLE MACRO=CHANGE_FILAMENT"
                      " VARIABLE=waiting VALUE=True")
-        self.gcode_error("LOAD_FILAMENT TOOL=4", "filament change waits")
+        self.gcode_error("LOAD_FILAMENT TOOL=4", "is waiting for an answer")
         api.gcode_ok("SET_GCODE_VARIABLE MACRO=CHANGE_FILAMENT"
                      " VARIABLE=waiting VALUE=False")
         self.check_head_at(before, "a load while a change waits", 0.05)
@@ -701,7 +703,7 @@ class Tests(run_filament_sensor_test.Tests):
         if "!!" in out:
             out += "\nthe machine: %s" % (machine.take_violations(),)
         check(self.print_state() == "paused" and m['step'] == "unloaded"
-              and m['tool'] == 0 and "The filament of tool 0 ran out" in out
+              and m['tool'] == 0 and "Tool 0 ran out of filament" in out
               and "action:prompt_show" in out and "!!" not in out
               and "Unknown command" not in out,
               "after the runout: print '%s', %s\n%s"
@@ -790,13 +792,13 @@ class Tests(run_filament_sensor_test.Tests):
             api.gcode_ok(command, 400.)
             return self.prompt(pos, title)
         offer = self.prompt(pos, "action:prompt_begin Filament in tool 1")
-        vendors = press(offer["PLA"], "Who makes the PLA?")
+        vendors = press(offer["PLA"], "What brand is the PLA?")
         check(sorted(vendors) == ["Back", "Examplevendor", "Not listed",
                                   "Not now", "Othervendor"]
               and self.changer()['tool'] == -1,
               "the vendors: %s" % (vendors,))
         colors = press(vendors["Examplevendor"],
-                       "Which PLA from Examplevendor is it?")
+                       "Which Examplevendor PLA is it?")
         check(sorted(colors) == ["Back", "Not listed", "Not now",
                                  "Ocean Blue", "Red"],
               "the colors: %s" % (colors,))
@@ -839,15 +841,15 @@ class Tests(run_filament_sensor_test.Tests):
         # With one: which spool it is, and nothing moves or heats
         self.insert(2)
         offer = self.prompt(pos, "action:prompt_begin Filament in tool 2")
-        check("Hold its spool to the reader" in api.output_since(pos)
+        check("Hold the spool to the reader" in api.output_since(pos)
               and "PLA" in offer, "the offer: %s" % (offer,))
         time.sleep(2.)
         check(self.prompts(pos, "action:prompt_begin") == 1,
               "the scan of before: %s" % (api.output_since(pos),))
-        self.prompt(scan(problem="unreadable"), "could not be read")
+        self.prompt(scan(problem="unreadable"), "couldn't read the tag")
         now = self.prompt(scan(match="spool", spool=spool),
                           "action:prompt_begin PLA in tool 2")
-        check(sorted(now) == ["Another", "Load", "Not now"], "%s" % (now,))
+        check(sorted(now) == ["Another spool", "Load", "Not now"], "%s" % (now,))
         time.sleep(3.)
         check(self.changer()['tool'] == -1 and not self.loaded()[2]
               and self.autoload()['asking'] == 2

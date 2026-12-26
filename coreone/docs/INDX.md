@@ -711,7 +711,7 @@ head only knows that it holds a nozzle, so the dock is checked first, the way Pr
 does it: the head goes in front of the dock and then into it as a homing move — at the homing
 speed of Y, with the Y end stop (the stall detection of the motors) watched. A nozzle in the dock
 is in the way of the one in the head. If the head is stopped before it is all the way in, it backs
-out, the command fails with "Dock *n* is not free", the nozzle stays unknown and X and Y are no
+out, the command fails with "Dock *n* isn't free", the nozzle stays unknown and X and Y are no
 longer homed (the motors lost steps). If nothing stops it, the nozzle is taken for the one of that
 dock and parked there. With all other docks occupied, only the right dock can be free.
 
@@ -800,8 +800,8 @@ and the procedure that waits stay as they were:
   is paused. CANCEL_PRINT or CLEAR_PAUSE ends the pause." This needs no INDX.
 - **Somebody may have a hand at the tools**: a filament load or change, the load of several tools,
   a cold pull or the guided calibration waits for an answer, or a dock is being calibrated by hand.
-  The message says which one and how to end it, as in "Cannot start an SD print: a cold pull waits
-  for an answer. Answer its prompt, or _COLD_PULL_ABORT ends it." `printer.indx_toolchanger.hands_on`
+  The message says which one and how to end it, as in "Cannot start an SD print: a cold pull is
+  waiting for an answer. Answer its prompt, or run _COLD_PULL_ABORT to end it." `printer.indx_toolchanger.hands_on`
   has that text (`None` when nothing waits), and a delayed print (`PRINT_AFTER`) goes by it too.
 
 A paused SD print goes on as before: with `RESUME` after `PAUSE`, with `M24` after `M25`. `RESUME`
@@ -821,8 +821,8 @@ more cases:
   one `RESUME` too many. A print that `M25` or the host alone paused goes on with `M24` or in the
   host, as before.
 - **The filament change of the print (`M600`) is not done**, whether the nozzle is still in the waste
-  bin or not: "Cannot resume the print: the filament change is not done. Answer its prompt, or M600
-  goes on with it." The last button of the change resumes the print. If the moves after that button
+  bin or not: "Cannot resume the print: the filament change isn't finished. Answer its prompt, or
+  run M600 to continue it." The last button of the change resumes the print. If the moves after that button
   are interrupted, `G12 S91` takes the nozzle out of the bin, and then `RESUME` goes on with the
   print; before that it is refused and says so. After a change whose print the host has ended,
   `CLEAR_PAUSE` ends the pause.
@@ -838,8 +838,8 @@ if that happens in the middle of a filament change, `M24` does not go on with th
 `CANCEL_PRINT` ends the print.
 
 The pause of a print that is gone counts for no other print. While the next print of a host runs in it,
-`M600` is refused before anything is heated or moved ("Klipper still holds the pause of a print that is
-over. CLEAR_PAUSE ends that pause, then M600 again."), `PAUSE` (also that of a runout) ends the old
+`M600` is refused before anything is heated or moved ("the print is over, but Klipper is still paused.
+Run CLEAR_PAUSE to end that pause, then run M600 again."), `PAUSE` (also that of a runout) ends the old
 pause and pauses the print that runs, and the idle timeout turns off what a print that is gone left on.
 `printer.pause_resume.print_gone` says that the pause is such a one.
 
@@ -847,7 +847,8 @@ A pause of Klipper with no print (`pause_resume` paused, no file printing or pau
 of a host seen) is **a pause with no print**: `PAUSE` typed at idle, or the pause that is left when
 a host's print that Klipper had paused (`M600`) is cancelled in the host. It holds the place that
 `RESUME` drives back to, so the commands that move the head are still refused, but the refusal says
-how to get out: "a pause with no print: CANCEL_PRINT or CLEAR_PAUSE ends it". It is no print for
+how to get out: "there's no print, but the printer is still paused: run CANCEL_PRINT or CLEAR_PAUSE
+to end that". It is no print for
 `M600`, chamber cooling or filtration.
 
 `printer.indx_toolchanger.print_active` is true while such a print runs or is paused, of a file or
@@ -906,7 +907,7 @@ begins after the material. A page that asks this itself, as Dockside does, answe
 **A spool that is held to an NFC reader** answers the same offer, if the Raspberry Pi has one
 ([Install](INSTALL.md) says how to set it up). While an offer is up, also at
 its question for the vendor or the color, the prompt then says which filament the tag names, and
-**Load** loads it as if it was chosen by hand: a scan alone never moves or heats anything. **Another**
+**Load** loads it as if it was chosen by hand: a scan alone never moves or heats anything. **Another spool**
 goes back to the materials. A spool of the inventory is noted with its number. For one that is not in
 it, the tool gets the type, vendor, name and color of the tag and no spool, and nothing is added to
 the inventory. A material that `[filaments]` does not know (PCTG, say) is asked for, and the tool gets
@@ -934,7 +935,8 @@ from a screen, a console, a timer or a file, when its turn comes
 | What ends something (every Abort, Close and Stop, `CANCEL_PRINT`), and what moves nothing (temperatures, settings, reports) | taken | taken |
 
 A refusal changes nothing, leaves the open question open, and says what is going on and how to end
-it: "T3: a filament load waits for an answer. Answer its prompt, or _LOAD_FILAMENT_ABORT ends it."
+it: "T3: a filament load is waiting for an answer. Answer its prompt, or run _LOAD_FILAMENT_ABORT to
+end it."
 A load does not take the place of one that waits, and a change not that of another change: whoever has
 a hand at the first tool does not know of the second. Abort the first one, then start the other. A
 pause with no print (`PAUSE` at idle, or one that a host left) is no print here: what waits for an
@@ -1126,8 +1128,8 @@ was put into by hand, until it is out), and for a record of how it does:
   counts, and the read leaves that check as it was. G-code of the API moves the printer but is
   no print, and so is a line typed in the terminal of a host.
 - `pause_without_print` — `print_active` is only a pause with no print (see above);
-  `pause_hint` is then what a refusal adds: " (a pause with no print: CANCEL_PRINT or
-  CLEAR_PAUSE ends it)", and empty otherwise.
+  `pause_hint` is then what a refusal adds: " (there's no print, but the printer is
+  still paused: run CANCEL_PRINT or CLEAR_PAUSE to end that)", and empty otherwise.
 - `hands_on` — somebody may have a hand at the tools: what waits for an answer (a load, a change, a
   cold pull, the calibration, a dock calibrated by hand, the filament change of a print) and how to
   end it, as a text for a refusal; `None` when nothing waits. No print starts then (see above).
@@ -2176,7 +2178,7 @@ runout_gcode:
 - A tool with a joined spool (`M864 J A0 B1`, tool 0 runs out): the print goes on with tool 1.
 - A tool without one: "No spool is joined to tool 0", then `M600`, the guided change.
 - A join that fails (the dock of the new tool is not known, an error on the way): the print is
-  paused (`PAUSE`), with "What was to be done about it failed (see the log)".
+  paused (`PAUSE`), with "The next step failed (see the log), so the print is paused".
 
 **The join, and a plain pause where no spool is joined:**
 
@@ -3476,7 +3478,7 @@ printer configuration like those of `menu.cfg`.
 | `Park T1` | `P0` |
 | `Tool temps` → `T0:215` … | The target of each tool (`SET_INDX_TOOL_TEMPERATURE TOOL=<n>`); the tool in the head also shows its temperature. `All tools off`. |
 | `Tool filaments` → `T0: PLA` … | Chooses the filament of a tool from the list of `[filaments]` (`SET_FILAMENT TOOL=<n>`); `---` clears it. Only with a `[filaments]` section. |
-| `Nozzle in head` → `It is T0` …, `Head is empty`, `Park in dock 0` | `INDX_SET_TOOL`, and `INDX_PARK_NOZZLE` with the dock that is dialed in — for a nozzle that is not known, see [Tool changing](#tool-changing) |
+| `Nozzle in head` → `It's T0` …, `Head is empty`, `Park in dock 0` | `INDX_SET_TOOL`, and `INDX_PARK_NOZZLE` with the dock that is dialed in — for a nozzle that is not known, see [Tool changing](#tool-changing) |
 | `Dock calibration` → `Calibrate dock 0` … | Starts the calibration of a dock; a dock that has a position reads `Recalibrate dock 0`. The line then reads `Accept dock 0`; push the head into the dock and click it. `Cancel calibration` ends it without a result, `Save & restart` (`SAVE_CONFIG`) keeps the positions. |
 
 "Ex0" in the *Temperature* and *Filament* lists of `menu.cfg` becomes the nozzle that is in the

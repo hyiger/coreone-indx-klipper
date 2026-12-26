@@ -401,7 +401,7 @@ class Tests:
         ext = self.ext
         ext.reject_config = True
         try:
-            self.restart_fails_with("did not accept its settings")
+            self.restart_fails_with("didn't accept its settings")
         finally:
             ext.reject_config = False
         check(not self.sim.powered, "head stays without power")

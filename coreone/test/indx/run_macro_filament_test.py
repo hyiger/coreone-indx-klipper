@@ -177,12 +177,13 @@ class Tests(run_print_test.Tests):
         for script, want in (("PURGE_FILAMENT TOOL=9", "0 to 7"),
                              ("PURGE_FILAMENT TOOL=0 LENGTH=500", "1 to 100"),
                              ("PURGE_FILAMENT TOOL=5", "has no filament"),
-                             ("UNLOAD_ALL TOOLS=0,x", "each once"),
-                             ("LOAD_ALL TOOLS=0,0", "each once"),
+                             ("UNLOAD_ALL TOOLS=0,x", "each only once"),
+                             ("LOAD_ALL TOOLS=0,0", "each only once"),
                              ("LOAD_ALL TOOLS=0 FILAMENT=WOOD", "not a material"),
-                             ("_LOAD_FILAMENT_DONE", "No load waits"),
-                             ("_LOAD_FILAMENT_AGAIN", "No load waits"),
-                             ("_CHANGE_ALL_LOAD", "No change of several")):
+                             ("_LOAD_FILAMENT_DONE", "No load is waiting"),
+                             ("_LOAD_FILAMENT_AGAIN", "No load is waiting"),
+                             ("_CHANGE_ALL_LOAD", "No filament change of"
+                                                  " several")):
             err = api.gcode(script, 60.)
             check(err is not None and want in err,
                   "'%s': %s" % (script, err))
@@ -375,7 +376,7 @@ class Tests(run_print_test.Tests):
         # A step that is not due is refused, and M600 shows the prompt
         # again
         err = api.gcode("_PRINT_CHANGE_RESUME")
-        check(err is not None and "No filament change waits" in err,
+        check(err is not None and "No filament change is waiting" in err,
               "_PRINT_CHANGE_RESUME before the load: %s" % (err,))
         # ... and not for another tool
         other = [t for t in PRINT_TOOLS if t != tool][0]
@@ -565,7 +566,7 @@ class Tests(run_print_test.Tests):
         self.check_clean()
         # The buttons of the web interface: neither a pause nor a resume
         # takes the nozzle out of the bin
-        for script, why in (("RESUME", "filament change is not done"),
+        for script, why in (("RESUME", "filament change isn't finished"),
                             ("PAUSE", "waste bin")):
             self.gcode_error(script, why, 400.)
             self.check_head_at(place, script, 0.1)
@@ -576,18 +577,18 @@ class Tests(run_print_test.Tests):
         self.check_clean()
         # Taken out by hand: no filament over the bed, no print that goes on
         # without its filament (#328), and M600 brings it back
-        self.gcode_error("G12 S91", "filament change is not done")
+        self.gcode_error("G12 S91", "filament change isn't finished")
         api.gcode_ok("BY_MACRO RUN='G12 S91'\nG1 X125 Y105 F6000\nM400", 60.)
         # (the head is off that place by the offsets of the tool)
         outside = self.settled(machine.position)
         check(near(outside, (125., 105.), 1.), "out of the bin: the head is"
               " at %s" % (outside,))
-        self.gcode_error("RESUME", "filament change is not done", 400.)
+        self.gcode_error("RESUME", "filament change isn't finished", 400.)
         self.check_head_at(outside, "RESUME out of the bin", 0.1)
         check(self.print_state() == "paused", "RESUME went on with the print")
         self.push_filament(tool)
         self.gcode_error(button(api, "_PRINT_CHANGE_LOAD"),
-                         "not in the waste bin")
+                         "no longer in the waste bin")
         api.gcode_ok("M600", 400.)
         self.check_head_at(place, "M600 after the nozzle was taken out", 0.1)
         self.check_clean()
@@ -724,9 +725,9 @@ class Tests(run_print_test.Tests):
         # stays where it is.)
         api.gcode_ok("SET_GCODE_VARIABLE MACRO=_FILAMENT_QUEUE VARIABLE=loads"
                      " VALUE=\"['TOOL=3 FILAMENT=PLA']\"")
-        self.gcode_error("G12 S91", "waits for an answer")
+        self.gcode_error("G12 S91", "is waiting for an answer")
         api.gcode_ok("BY_MACRO RUN='G12 S91'", 60.)
-        self.gcode_error("_LOAD_FILAMENT_AGAIN", "not in the waste bin")
+        self.gcode_error("_LOAD_FILAMENT_AGAIN", "no longer in the waste bin")
         pos = api.output_pos()
         check(self.waiting()['active'] and not self.waiting()['check']
               and self.sim.target > 0, "after a step that failed: %s"
@@ -903,7 +904,7 @@ class Tests(run_print_test.Tests):
               % (cp(), self.changer()['tool'], head))
         self.check_clean()
         # Another tool in the head meanwhile: nothing is done with it
-        self.gcode_error("INDX_PICK_TOOL TOOL=0", "waits for an answer")
+        self.gcode_error("INDX_PICK_TOOL TOOL=0", "is waiting for an answer")
         api.gcode_ok("BY_MACRO RUN='INDX_PICK_TOOL TOOL=0'", 120.)
         self.gcode_error("_COLD_PULL_FILAMENT", "tool 1 is not in the head")
         check(cp()['step'] == "filament", "the step after it: %s" % (cp(),))

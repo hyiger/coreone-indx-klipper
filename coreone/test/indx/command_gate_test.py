@@ -185,7 +185,7 @@ class Changer:
                 or (bare_pause and self.bench.pause.is_paused))
     def pause_hint(self, fresh=True):
         bare = self.bench.job[2] == "none" and self.bench.pause.is_paused
-        return ": CLEAR_PAUSE ends it" if bare else ""
+        return ": run CLEAR_PAUSE to end it" if bare else ""
     # (what waits is as it is there, of the job and the macros here)
     def _real(self):
         real = self.bench.status['indx_toolchanger'].real
@@ -355,8 +355,8 @@ ALL = "*"
 
 # Of the commands that are checked at all: which are let in, and a word of
 # what the others are told
-RUNS, PAUSED = "print is running", "print is paused: resume or cancel it"
-CHANGING = (PAUSED, RUNS, "filament change is not done")
+RUNS, PAUSED = "print is running", "print is paused. Resume or cancel it"
+CHANGING = (PAUSED, RUNS, "filament change isn't finished")
 STATES = (
     ("idle", None, ALL, None),
     ("a file prints", job("file", "printing"), PAUSES, " print"),
@@ -375,10 +375,10 @@ STATES = (
     # print that is announced does not begin then, #396)
     ("a host prints and a load waits",
      both(LOAD, job("host", "printing")), PAUSES,
-     (RUNS, "_LOAD_FILAMENT_ABORT ends it")),
+     (RUNS, "_LOAD_FILAMENT_ABORT to end it")),
     ("a line of a host that prints, and a load waits",
      both(LOAD, job("host", "printing"), streamed), PAUSES,
-     (RUNS, "_LOAD_FILAMENT_ABORT ends it")),
+     (RUNS, "_LOAD_FILAMENT_ABORT to end it")),
     ("the filament change of a print",
      both(CHANGE_600, job("file", "paused", paused=True)), PAUSES, CHANGING),
     # (a file has no lines that a host sent too late, #401)
@@ -412,35 +412,35 @@ STATES = (
     # Somebody may have a hand at a tool: nothing of the kind that waits
     # is begun a second time either (#349), and no pause parks the head
     # (#352)
-    ("a load waits", LOAD, LOAD_BUTTONS, "_LOAD_FILAMENT_ABORT ends it"),
+    ("a load waits", LOAD, LOAD_BUTTONS, "_LOAD_FILAMENT_ABORT to end it"),
     ("a load asks how it went", waits("LOAD_FILAMENT", check=True),
-     LOAD_BUTTONS, "_LOAD_FILAMENT_ABORT ends it"),
+     LOAD_BUTTONS, "_LOAD_FILAMENT_ABORT to end it"),
     ("a change waits", waits("CHANGE_FILAMENT", waiting=True),
      " ".join((CHANGE_BUTTONS, LOAD_BUTTONS)),
-     "_CHANGE_FILAMENT_ABORT ends it"),
+     "_CHANGE_FILAMENT_ABORT to end it"),
     ("a change of several tools waits",
      waits("_FILAMENT_QUEUE", waiting=True),
-     " ".join((CHANGE_BUTTONS, LOAD_BUTTONS)), "_CHANGE_ALL_ABORT ends it"),
+     " ".join((CHANGE_BUTTONS, LOAD_BUTTONS)), "_CHANGE_ALL_ABORT to end it"),
     ("a cold pull waits", PULL, "COLD_PULL " + PULL_BUTTONS,
-     "_COLD_PULL_ABORT ends it"),
+     "_COLD_PULL_ABORT to end it"),
     # ... also in a pause that is no print's, one that a host left, say
     ("a load waits in a pause without a print",
-     both(LOAD, job(None, "none", paused=True)), "", " ends it"),
+     both(LOAD, job(None, "none", paused=True)), "", " to end it"),
     # The calibration: a load only where it asks for filament (#350)
     ("the calibration asks", CALIBRATION, "CALIBRATE_PRINTER " + CAL_BUTTONS,
-     "_CAL_STOP ends it"),
+     "_CAL_STOP to end it"),
     ("the calibration asks for filament", CAL_FILAMENT,
      " ".join((LOADS, LOAD_BUTTONS, "CALIBRATE_PRINTER COLD_PULL",
-               PULL_BUTTONS, CAL_BUTTONS)), "_CAL_STOP ends it"),
+               PULL_BUTTONS, CAL_BUTTONS)), "_CAL_STOP to end it"),
     ("a dock is calibrated by hand", by_hand,
-     "CALIBRATE_PRINTER " + CAL_BUTTONS, "INDX_DOCK_ABORT ends that"),
+     "CALIBRATE_PRINTER " + CAL_BUTTONS, "INDX_DOCK_ABORT to end that"),
     ("a dock of the calibration", both(CALIBRATION, by_hand),
-     "CALIBRATE_PRINTER " + CAL_BUTTONS, " ends "),
+     "CALIBRATE_PRINTER " + CAL_BUTTONS, " to end "),
     # (the load first)
     ("a load in the calibration", both(CAL_FILAMENT, LOAD),
-     LOAD_BUTTONS, " ends it"),
+     LOAD_BUTTONS, " to end it"),
     ("a cold pull in the calibration", both(CAL_FILAMENT, PULL),
-     "COLD_PULL " + PULL_BUTTONS, " ends it"),
+     "COLD_PULL " + PULL_BUTTONS, " to end it"),
     # Nobody's hand is there: what is left of a row of loads, a load that
     # ended with an error
     ("a row of loads was left",
@@ -514,7 +514,7 @@ def test_every_command_in_every_state():
             check(error is not None and not bench.ran,
                   "%s, %s: was taken" % (what, command))
             if command == "CLEAR_PAUSE":
-                check("CANCEL_PRINT ends " in error, "%s: %s" % (what, error))
+                check("CANCEL_PRINT to end" in error, "%s: %s" % (what, error))
                 continue
             words = told if isinstance(told, tuple) else (told,)
             if command in OWN:

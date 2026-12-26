@@ -220,8 +220,8 @@ def test_set_nozzle():
           and nozzles.stale_tools() == [3] and now['told'][3],
           "after a restart: %s" % (now,))
     out = run(printer, "QUERY_NOZZLES")
-    check("Tool 3: 0.25 mm - its nozzle was changed since its offsets were"
-          " measured" in out, "QUERY_NOZZLES said '%s'" % (out,))
+    check("Tool 3: 0.25 mm - its nozzle has been changed since its offsets"
+          " were measured" in out, "QUERY_NOZZLES said '%s'" % (out,))
     # Something else under the name is no reason to stop
     printer, nozzles, changer = make(kept={'nozzle_tool1': "0.6",
                                            'nozzle_tool2': [0, 0, 0, 0, 0,
@@ -253,7 +253,7 @@ def test_stale():
     changer.offsets[2] = (0.15, 0.25, 0.35)
     check(not nozzles.is_stale(2), "after a restart with the offsets")
     changer.offsets[2] = (0.1, 0.2, 0.3)
-    check(nozzles.is_stale(2) and "restart without SAVE_CONFIG"
+    check(nozzles.is_stale(2) and "restarted without SAVE_CONFIG"
           in run(printer, "QUERY_NOZZLES"),
           "after a restart without the offsets")
     # Offsets that are set by hand are vouched for
@@ -377,12 +377,12 @@ def test_file_check():
     check(run(printer, "M862.1", T=1, P="0.40", F=0) == "",
           "a file for a plain nozzle on a high flow one")
     fails(printer, "M862.1", "Tool 1 nozzle mismatch: the file needs"
-          " 0.60 mm; installed is 0.40 mm, high flow.", T=1, P=0.6, F=1)
+          " 0.60 mm, but 0.40 mm, high flow is installed.", T=1, P=0.6, F=1)
     fails(printer, "M862.1", "Tool 0 nozzle mismatch: the file needs high"
-          " flow;", T=0, P=0.4, F=1)
-    fails(printer, "M862.1", "needs hardened (abrasive filament);", T=1,
+          " flow, but", T=0, P=0.4, F=1)
+    fails(printer, "M862.1", "needs hardened (abrasive filament), but", T=1,
           P=0.4, A=1, F=1)
-    fails(printer, "M862.1", "needs 0.60 mm, high flow;", T=0, P=0.6, F=1)
+    fails(printer, "M862.1", "needs 0.60 mm, high flow, but", T=0, P=0.6, F=1)
     fails(printer, "M862.1", "which tool?", P=0.4)
     changer.tool = 1
     check(run(printer, "M862.1", P=0.4) == "", "the tool in the head")
@@ -413,12 +413,12 @@ def test_file_check():
         check(run(printer, "M862.1", T=1, P=0.4, F=1) == "", "tool 1")
     mapping.mapper.set_mapping(0, 1)
     check(run(printer, "M862.1", T=0, P=0.4, F=1) == "", "tool 0 is tool 1")
-    fails(printer, "M862.1", "Tool 1 is not mapped", T=1, P=0.4)
+    fails(printer, "M862.1", "Tool 1 isn't mapped", T=1, P=0.4)
     changer.mapping = fake
     # A tool with stale offsets: a warning, an error, or nothing
     run(printer, "SET_NOZZLE", TOOL=1)
     out = run(printer, "M862.1", T=1, P=0.4, F=1)
-    check(out.startswith("Warning: Tool 1: its nozzle was changed since"),
+    check(out.startswith("Warning: Tool 1: its nozzle has been changed"),
           "stale offsets: '%s'" % (out,))
     printer, nozzles, changer = make({'stale_offsets': 'error',
                                       'check': 'warn'})
@@ -426,7 +426,7 @@ def test_file_check():
     check(out.startswith("Warning: Tool 2 nozzle mismatch: the file needs"
                          " 0.60 mm"), "check: warn: '%s'" % (out,))
     run(printer, "SET_NOZZLE", TOOL=2)
-    fails(printer, "M862.1", "its nozzle was changed", T=2, P=0.4)
+    fails(printer, "M862.1", "its nozzle has been changed", T=2, P=0.4)
     printer, nozzles, changer = make({'stale_offsets': 'off',
                                       'check': 'off'})
     run(printer, "SET_NOZZLE", TOOL=2)
@@ -516,7 +516,7 @@ def test_stale_tools():
     try:
         offset._stale_tools(gcmd, list(range(8)), 6)
     except CommandError as e:
-        check("can not be the reference" in str(e), str(e))
+        check("can't be the reference" in str(e), str(e))
     else:
         check(False, "a stale reference was taken")
     # The first tool that is not stale and has a dock
@@ -543,7 +543,7 @@ def test_not_a_number():
     printer, nozzles, changer = make()
     fails(printer, "M862.1", "the file needs 0.80 mm", T=0, P=0.8)
     for value in ("nan", "NaN"):
-        fails(printer, "SET_NOZZLE", "not a number", TOOL=0, DIAMETER=value,
+        fails(printer, "SET_NOZZLE", "isn't a number", TOOL=0, DIAMETER=value,
               KEEP_OFFSET=1)
     check(status(nozzles)['nozzles'][0]['diameter'] == 0.4
           and not status(nozzles)['told'][0], "a NaN changed tool 0")

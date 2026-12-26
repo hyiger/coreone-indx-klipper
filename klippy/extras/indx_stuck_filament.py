@@ -381,11 +381,11 @@ class IndxStuckFilament:
                      " and %.0f g)", self.name, tool, cause, pull,
                      self.min_pull, self.limit)
         if cause == "stuck":
-            msg = ("The filament of tool %d is stuck: the extruder pulls at"
-                   " it with %.1f kg" % (tool, pull / 1000.))
+            msg = ("Tool %d's filament is stuck. The extruder is pulling on it"
+                   " with %.1f kg" % (tool, pull / 1000.))
         else:
-            msg = ("Tool %d feeds no filament: its extruder turned in the"
-                   " purge, and pulled with %.1f kg more than at rest"
+            msg = ("Tool %d isn't feeding. Its extruder turned during the"
+                   " purge, but pulled with only %.1f kg more than at rest"
                    % (tool, max(0., pull) / 1000.))
         self.gcode.respond_info(msg)
         self.stuck_job = self.changer.current_job(False)[0]
@@ -404,8 +404,7 @@ class IndxStuckFilament:
             if self.printer.is_shutdown() or not self._is_printing():
                 return
             self.gcode.respond_info(
-                "What was to be done about it failed (see the log): the print"
-                " is paused")
+                "The next step failed (see the log), so the print is paused")
         self.printer.lookup_object('pause_resume').send_pause_command()
         self.gcode.run_script_from_command("PAUSE\nM400")
 
@@ -419,8 +418,9 @@ class IndxStuckFilament:
                 self.switches.append((print_time, enable))
         toolhead = self.printer.lookup_object('toolhead')
         toolhead.register_lookahead_callback(on_time)
-    cmd_M591_help = ("Detection of stuck filament: S1 on, S0 off, R as in"
-                     " the configuration; without a parameter: report")
+    cmd_M591_help = ("Stuck filament detection: S1 turns it on, S0 turns it"
+                     " off, R resets it to the configuration, no parameter"
+                     " reports the setting")
     def cmd_M591(self, gcmd):
         params = gcmd.get_command_parameters()
         if 'R' in params:
@@ -429,17 +429,18 @@ class IndxStuckFilament:
             self._switch(bool(gcmd.get_int('S', minval=0, maxval=1)))
             if 'P' in params:
                 gcmd.respond_info(
-                    "M591 P: to keep it, write 'enable: %s' into [%s] of the"
-                    " printer configuration" % (self.enabled, self.name))
+                    "M591 P: to keep this setting, add 'enable: %s' to [%s] in"
+                    " the printer configuration" % (self.enabled, self.name))
         else:
-            msg = ("Detection of stuck filament: %s (a pull of more than"
-                   " %.1f kg)" % ("on" if self.enabled else "off",
+            msg = ("Stuck filament detection: %s (limit: a pull of %.1f kg)"
+                   % ("on" if self.enabled else "off",
                                   self.limit / 1000.))
             if any(self.peaks):
                 msg += ("\nHighest pull in the last print: %s"
                         % (self._describe_peaks(),))
             if self._describe_purges():
-                msg += ("\nLowest pull in a purge: %s (at least %.1f kg)"
+                msg += ("\nLowest pull during a purge: %s (at least %.1f kg"
+                        " expected)"
                         % (self._describe_purges(), self.min_pull / 1000.))
             gcmd.respond_info(msg)
     def get_status(self, eventtime):

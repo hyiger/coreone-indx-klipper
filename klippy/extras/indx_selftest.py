@@ -114,9 +114,10 @@ class IndxSelftest:
                             % (", ".join(status['latched_faults']),))
         voltage = status.get('voltage')
         if voltage is None:
-            problems.append("the INDX head does not tell its voltage")
+            problems.append("the INDX head isn't reporting its voltage")
         elif not self.voltage_min <= voltage <= self.voltage_max:
-            problems.append("the INDX head gets %.1f V (%.0f to %.0f V)"
+            problems.append("the INDX head is getting %.1f V (it should be"
+                            " %.0f to %.0f V)"
                             % (voltage, self.voltage_min, self.voltage_max))
         else:
             found.append("the head at %.1f V" % (voltage,))
@@ -131,10 +132,9 @@ class IndxSelftest:
                 problems.append("the extension board is not ready (%s)"
                                 % (extension.get('state'),))
             elif not extension.get('head_power'):
-                problems.append("the extension board does not power the"
-                                " head")
+                problems.append("the extension board isn't powering the head")
             elif extension.get('fan_power_fault'):
-                problems.append("the extension board reports a fault of"
+                problems.append("the extension board reports a problem with"
                                 " the power of its fans")
             else:
                 found.append("the extension board")
@@ -171,8 +171,9 @@ class IndxSelftest:
             if temp is None:
                 problems.append("the %s has no reading" % (what,))
             elif not self.temp_min <= temp <= max_temp:
-                problems.append("the %s reads %.0fC (%.0f to %.0fC can be"
-                                " true)" % (what, temp, self.temp_min,
+                problems.append("the %s reads %.0fC, which can't be right"
+                                " (%.0f to %.0fC is plausible)"
+                                % (what, temp, self.temp_min,
                                             max_temp))
             else:
                 found.append("%s %.0fC" % (what, temp))
@@ -215,26 +216,26 @@ class IndxSelftest:
         status = self._status('load_cell_probe')
         problems = []
         if (status.get('errors', 0), status.get('overflows', 0)) != errors:
-            problems.append("the load cell lost samples while it was"
-                            " listened to")
+            problems.append("the load cell lost samples during the check")
         rate = status.get('sample_rate')
         measured = (len(samples) - 1) / span if span > 0. else 0.
         if span < .5 * self.load_cell_time:
-            problems.append("the load cell delivered samples for %.1f of"
-                            " %.0f seconds" % (span, self.load_cell_time))
+            problems.append("the load cell sent samples for only %.1f of %.0f"
+                            " seconds" % (span, self.load_cell_time))
         else:
             if rate and abs(measured - rate) > (self.sample_rate_tolerance
                                                 * rate):
-                problems.append("the load cell delivers %.0f samples a"
-                                " second and not %.0f" % (measured, rate))
+                problems.append("the load cell sends %.0f samples a second"
+                                " instead of %.0f" % (measured, rate))
             if max(forces) - min(forces) > self.load_cell_noise:
-                problems.append("the load cell moves by %.0f g with nothing"
-                                " at the nozzle (at most %.0f g)"
+                problems.append("the load cell reading changes by %.0f g with"
+                                " nothing touching the nozzle (at most %.0f g"
+                                " is allowed)"
                                 % (max(forces) - min(forces),
                                    self.load_cell_noise))
         if problems:
             raise CheckFailed(". ".join(problems))
-        return ("%.0f samples a second, quiet within %.0f g"
+        return ("%.0f samples a second, steady within %.0f g"
                 % (measured, max(forces) - min(forces)))
     def check_filament_sensors(self):
         status = self._status('indx_filament_sensors')
@@ -255,7 +256,7 @@ class IndxSelftest:
         raw = [str(tool) for tool, state in enumerate(states)
                if state == "not_calibrated"]
         if raw and len(raw) == len(states):
-            return "they answer, and are not calibrated yet"
+            return "they respond, but aren't calibrated yet"
         with_filament = [str(tool) for tool, state in enumerate(states)
                          if state == "has_filament"]
         found = ("filament in tool %s" % (", ".join(with_filament),)
@@ -293,7 +294,7 @@ class IndxSelftest:
     def _run_fan(self, what, obj, min_rpm, read):
         before = obj.get_status(self.reactor.monotonic())['speed']
         if None in read():
-            return None, "%s (its speed can not be read)" % (what,)
+            return None, "%s (its speed can't be read)" % (what,)
         obj.fan.set_speed_from_command(1.)
         try:
             end = self.reactor.monotonic() + self.fan_time
@@ -307,7 +308,8 @@ class IndxSelftest:
                         break
                 if self.reactor.monotonic() > end:
                     return False, (
-                        "the %s: %s rpm at full power (%.0f at least)"
+                        "the %s only reached %s rpm at full power (at least"
+                        " %.0f is expected)"
                         % (what, "/".join(["%.0f" % (r or 0.,)
                                            for r in rpm]), min_rpm))
                 if self.printer.is_shutdown():
@@ -332,8 +334,8 @@ class IndxSelftest:
             if not self.printer.is_shutdown():
                 head.set_selftest_mode(False)
         if not ok:
-            return False, ("the fan of the heat break does not turn"
-                           " (%d rpm)" % (rpm or 0,))
+            return False, ("the heat break fan isn't turning (%d rpm)"
+                           % (rpm or 0,))
         return True, "heat break fan %d rpm" % (rpm,)
     def check_fans(self):
         if self._is_fileoutput():
@@ -383,13 +385,13 @@ class IndxSelftest:
                      if name.strip()]
             unknown = [name for name in names if name not in CHECKS]
             if unknown or not names:
-                raise gcmd.error("CHECKS is a list of: %s"
+                raise gcmd.error("CHECKS must be a list of: %s"
                                  % (", ".join(CHECKS),))
         self.running = True
         try:
             for name in names:
                 self.results[name] = FAILED
-                self.messages[name] = "the check did not finish"
+                self.messages[name] = "the check didn't finish"
                 try:
                     result, message = PASSED, getattr(self,
                                                       "check_" + name)()

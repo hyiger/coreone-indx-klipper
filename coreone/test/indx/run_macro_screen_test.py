@@ -81,14 +81,14 @@ class Tests(cancel.Tests):
 
     # From a printer that knows nothing
     def test_home(self):
-        self.refused(["SCREEN_MOVE X=1", "SCREEN_MOVE Z=1"], "not homed",
+        self.refused(["SCREEN_MOVE X=1", "SCREEN_MOVE Z=1"], "isn't homed",
                      "before a home")
         self.refused(["SCREEN_HOME AXES=Z"], "AXES=Z", "AXES=Z")
         self.ok("SCREEN_HOME AXES=XY")
         check(self.homed() == "xy" and self.tool() == -1,
               "after AXES=XY: homed '%s', tool %s" % (self.homed(),
                                                       self.tool()))
-        self.refused(["SCREEN_MOVE Z=1"], "not homed", "without Z")
+        self.refused(["SCREEN_MOVE Z=1"], "isn't homed", "without Z")
         self.ok("SCREEN_HOME")
         check(self.homed() == "xyz" and self.tool() == 0
               and abs(self.z() - 50.) < 0.01,
@@ -131,12 +131,12 @@ class Tests(cancel.Tests):
         self.refused(["SCREEN_MOVE X=141", "SCREEN_MOVE X=-96",
                       "SCREEN_MOVE Y=51", "SCREEN_MOVE Y=-141",
                       "SCREEN_MOVE Z=-54", "SCREEN_MOVE Z=211",
-                      "SCREEN_MOVE X=A"], "is free", "out of the area")
+                      "SCREEN_MOVE X=A"], "is allowed", "out of the area")
         # What counts is the place on the machine, not its name
         for name in RENAMED:
             self.ok("SAVE_GCODE_STATE NAME=names\n" + name)
             self.refused(["SCREEN_MOVE X=141", "SCREEN_MOVE Y=51"],
-                         "is free", "out of the area after " + name)
+                         "is allowed", "out of the area after " + name)
             self.ok("SCREEN_MOVE X=-10 Y=10")
             self.check_head_at((90., 160.), "a move after " + name, 0.3)
             self.ok("SCREEN_MOVE X=10\nSCREEN_MOVE Y=-10")
@@ -146,7 +146,7 @@ class Tests(cancel.Tests):
         self.ok("G1 X258 Y0.7 F6000")
         self.refused(["SCREEN_MOVE Y=50", "SCREEN_MOVE X=-2 Y=150"],
                      "waste bin is in the way", "in front of the bin")
-        self.refused(["SCREEN_MOVE X=2"], "is free", "further to the right")
+        self.refused(["SCREEN_MOVE X=2"], "is allowed", "further to the right")
         self.ok("SCREEN_MOVE X=-18.5 Y=150")
         self.check_head_at((239.5, 150.7), "past the corner of the bin", 0.3)
         # ... and where a print parks the head
@@ -202,11 +202,11 @@ class Tests(cancel.Tests):
         self.ok("SCREEN_HOME")
         self.ok("LOAD_FILAMENT TOOL=0 FILAMENT=PLA", 500.)
         self.seen()
-        self.refused(ALL, "waits for an answer", "a load that waits")
+        self.refused(ALL, "is waiting for an answer", "a load that waits")
         self.push_filament(0)
         self.ok("_LOAD_FILAMENT_RUN", 500.)
         self.seen()
-        self.refused(ALL, "waits for an answer", "a load that asks")
+        self.refused(ALL, "is waiting for an answer", "a load that asks")
         self.ok("_LOAD_FILAMENT_DONE", 300.)
         # Aborted: the nozzle leaves the bin and is docked
         self.ok("LOAD_FILAMENT TOOL=0 FILAMENT=PLA", 500.)
@@ -233,7 +233,7 @@ class Tests(cancel.Tests):
         for var in ("MACRO=CHANGE_FILAMENT VARIABLE=waiting",
                     "MACRO=_FILAMENT_QUEUE VARIABLE=waiting"):
             api.gcode_ok("SET_GCODE_VARIABLE %s VALUE=True" % (var,))
-            self.refused(ALL + self.raw(), "waits for an answer", var)
+            self.refused(ALL + self.raw(), "is waiting for an answer", var)
             api.gcode_ok("SET_GCODE_VARIABLE %s VALUE=False" % (var,))
         for dock in (0, 2):
             self.ok("INDX_DOCK_CALIBRATE DOCK=%d" % (dock,), 90.)
@@ -280,7 +280,7 @@ class Tests(cancel.Tests):
                      "a feed of another tool")
         self.refused(["SCREEN_FEED TOOL=0" + a for a in
                       ("", " LENGTH=0", " LENGTH=11", " LENGTH=-10.5",
-                       " LENGTH=A")], "10 mm at the most", "a length")
+                       " LENGTH=A")], "at most 10 mm", "a length")
         # (what the printer has pulled back by itself comes forth first)
         self.ok("SCREEN_FEED TOOL=0 LENGTH=10")
         fill = machine.bin_fill
@@ -338,7 +338,7 @@ class Tests(cancel.Tests):
         check(prompt() == docks and 0 in docks and 1 in docks,
               "the docks to choose from: %s" % (docks,))
         # The wrong one: there is a nozzle in it, and the head stops
-        self.gcode_error("_RELEASE_NOZZLE_RUN DOCK=0", "Dock 0 is not free",
+        self.gcode_error("_RELEASE_NOZZLE_RUN DOCK=0", "Dock 0 isn't free",
                          120.)
         check(machine.head_nozzle == 1, "the nozzle after the wrong dock")
         self.check_clean()
@@ -359,7 +359,7 @@ class Tests(cancel.Tests):
         self.refused(ALL, "while a print is running", "in a print")
         # Into the moves of a file from outside: the print goes on with its
         # own tool.  (Its own T0 and G28 were taken.)
-        self.refused(self.raw()[:-1], "only the print itself moves the head",
+        self.refused(self.raw()[:-1], "only the print can move the head",
                      "a file prints")
         check(self.print_state() == "printing" and self.tool() == 0,
               "after what was sent into the print: '%s', tool %s"

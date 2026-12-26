@@ -128,7 +128,7 @@ def calibration_prompts():
 FOUND = {"boards": "the head at 23.0 V, the extension board, the tool"
                    " offset sensor",
          "temperatures": "nozzle 21C, head board 19C, bed 20C, chamber 20C",
-         "load_cell": "366 samples a second, quiet within 48 g",
+         "load_cell": "366 samples a second, steady within 48 g",
          "filament_sensors": "filament in tool 0, 1, 2, 3, 4, 5, 6, 7",
          "fans": "print fan 5876 rpm, chamber fans 8210/8012 rpm, filter fan"
                  " 3297 rpm, dock fan 5802 rpm, heat break fan 13363 rpm"}
@@ -150,7 +150,7 @@ def selftest_prompts():
         printer = selftest.make(tool=2)
         heaters = selftest.heaters(bed, nozzle)
         heaters['bed_message'] = ("57C after 60s at full power (50C to 75C"
-                                  " are expected)")
+                                  " is expected)")
         heaters['nozzle_message'] = "280C after 12.7s, coil current 1.90A"
         printer.status['indx_heater_selftest'] = heaters
         printer.run(printer.macros["DELAYED _ST_HEAT_SHOW"])

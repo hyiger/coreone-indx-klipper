@@ -334,7 +334,7 @@ def test_record():
           "a filament that was held stopped the print after %s s, it was"
           " tight after %.1f s" % (when, tight))
     check(p.ran == ["(pause)", "PAUSE\nM400"] and p.beeps == 1
-          and "filament of tool 0 is stuck" in p.said[0],
+          and "Tool 0's filament is stuck" in p.said[0],
           "a filament that was held: %s, %s" % (p.ran, p.said))
     status = p.module.get_status(0.)
     check(status['stuck_tool'] == 0 and status['stuck_job'] == 1,
@@ -506,7 +506,7 @@ def test_empty():
     when = p.purge(EMPTY)
     status = p.module.get_status(0.)
     check(when is not None and p.ran == ["(pause)", "PAUSE\nM400"]
-          and p.beeps == 1 and "Tool 3 feeds no filament" in p.said[0]
+          and p.beeps == 1 and "Tool 3 isn't feeding" in p.said[0]
           and (status['stuck_tool'], status['stuck_job'], status['cause'])
           == (3, 1, "empty") and -300 < status['purge_pull'][3] < 400,
           "a tool that feeds nothing: %s, %s, %s" % (when, p.said, status))
@@ -535,7 +535,7 @@ def test_empty():
           % (p.purge_pull(),))
     p.said = []
     p.M591()
-    check("Lowest pull in a purge: T0 " in p.said[0], "%s" % (p.said,))
+    check("Lowest pull during a purge: T0 " in p.said[0], "%s" % (p.said,))
     # The next print begins with none
     p.set_state("none")
     p.set_state("printing", 2)

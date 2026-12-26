@@ -1018,7 +1018,7 @@ def test_resume_cold(m):
     except harness.Refused as e:
         msg = str(e)
     m.reactor.run()
-    check(msg is not None and "below the 170 C" in msg
+    check(msg is not None and "at least 170 C" in msg
           and "RESUME_BASE" not in str(p.ran) and m.pr.is_paused
           and "G1 X80 Y90" not in m.gcode.ran and m.stats.state == 'paused',
           "RESUME with the nozzle off: '%s', ran %s" % (msg, p.ran))
@@ -1778,7 +1778,7 @@ def test_resume_without_a_pause(m):
 
 # (#328) A change of filament (M600) that still needs somebody: RESUME is
 # refused at each of its steps, wherever the nozzle is
-NOT_DONE = ("the filament change is not done", "M600")
+NOT_DONE = ("the filament change isn't finished", "M600")
 LAST_MOVES = ("last moves", "waste bin", "G12 S91", "RESUME")
 
 # A print that waits at a prompt of M600
@@ -1906,7 +1906,8 @@ def test_resume_after_the_print_of_a_change(m):
             if again:
                 # (nobody has answered it: there may be a hand there yet)
                 host_refused(m, tc, "start", "cancel", "after the end of a"
-                             " print in its change", "print that is over",
+                             " print in its change", "filament change of a"
+                                                     " finished print",
                              "CLEAR_PAUSE")
             if out:
                 p.run("G12 S91")
@@ -2065,7 +2066,7 @@ def test_clear_pause(m):
             m, tc, p, dispatch, change = paused_change(sd_dir, how, step)
             what = "at '%s' in %s" % (step, how)
             said = gate_says(m, tc, "CLEAR_PAUSE") or ""
-            check("not done" in said and "CANCEL_PRINT" in said,
+            check("isn't finished" in said and "CANCEL_PRINT" in said,
                   "CLEAR_PAUSE %s: '%s'" % (what, said))
             m.pr.cmd_CLEAR_PAUSE(m.gcmd())
             if how != "a host's print":

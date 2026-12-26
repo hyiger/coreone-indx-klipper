@@ -180,7 +180,7 @@ def test_heaters():
               and text[0].startswith("Bed: %s. ended at 62C, fine"
                                      % (bed_word,))
               and ("Do not print" in text[-1]) == (found == "FAILED")
-              and ("not been confirmed as working" in text[-1])
+              and ("hasn't been confirmed to work" in text[-1])
               == (found == "NOT TESTED")
               and len(text) == (2 if found == "no problems found" else 3)
               and sorted(buttons) == ["Back", "Close"],
@@ -292,15 +292,15 @@ def test_earlier_question():
         seen.update(old)
         for name, command in seen.items():
             stays(printer, command, "%s after %s" % (name, label),
-                  "earlier question")
+                  "an earlier prompt")
     # ... also the same question with the same tool, asked anew
     printer.run(printer.macros["DELAYED _ST_HEAT_SHOW"])
     press(printer, "Back")
     press(printer, "Test the heaters")
     stays(printer, seen["Bed and nozzle"], "the question of before",
-          "earlier question")
+          "an earlier prompt")
     stays(printer, seen["Bed only"], "the question of before",
-          "earlier question")
+          "an earlier prompt")
     # The one that is up is answered, also without its number
     printer.run("_ST_HEAT_RUN NOZZLE=1")
     check(printer.ran[-1] == "INDX_HEATER_SELFTEST BED=1 NOZZLE=1",
@@ -311,8 +311,8 @@ def test_earlier_question():
 def test_hands_on():
     printer = at_heaters()
     printer.status['indx_toolchanger']['hands_on'] = (
-        "a cold pull waits for an answer. Answer its prompt, or"
-        " _COLD_PULL_ABORT ends it")
+        "a cold pull is waiting for an answer. Answer its prompt, or run"
+        " _COLD_PULL_ABORT to end it")
     for label, command in prompt(printer)[2].items():
         stays(printer, command, label, "_COLD_PULL_ABORT")
     for command in ("SELFTEST_PRINTER", "_ST_RUN", "_ST_HEAT_ASK",

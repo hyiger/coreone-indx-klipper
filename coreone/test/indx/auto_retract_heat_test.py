@@ -91,7 +91,7 @@ def test_heat_wait():
     for name in ("retract_from_nozzle", "retract_for_probing"):
         for target in (150., 0.):
             obj = make(target)
-            fails(getattr(obj, name), "does not get to 210C")
+            fails(getattr(obj, name), "isn't reaching 210C")
             got = obj.changer.heater.target
             check(got == target, "%s: the target is %.0f after a wait that"
                   " failed, it was %.0f" % (name, got, target))
@@ -105,7 +105,7 @@ def test_heat_wait():
           " has a target of %.0f" % (obj.changer.heater.target,))
     # ... and a target above the filament's temperature is not lowered
     obj = make(230.)
-    fails(obj.retract_for_probing, "does not get to 230C")
+    fails(obj.retract_for_probing, "isn't reaching 230C")
     check(obj.changer.heater.target == 230., "a target of 230C is %.0f"
           % (obj.changer.heater.target,))
 

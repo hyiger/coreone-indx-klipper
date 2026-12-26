@@ -233,7 +233,7 @@ class FakeHead:
     def query_nozzle(self, timeout=2.):
         self.queries += 1
         if self.nozzle_query_fails:
-            raise CommandError("could not tell")
+            raise CommandError("couldn't tell")
         self.status = dict(self.status,
                            nozzle_present=("absent", "present")[self.nozzle])
         return self.nozzle
@@ -608,7 +608,7 @@ def test_runaway():
     bench.head.target = 215.
     bench.head.nozzle_query_fails = True
     check(run_until_shutdown(bench, 30.) is not None
-          and "could not tell" in bench.printer.shutdown_msg,
+          and "couldn't tell" in bench.printer.shutdown_msg,
           "shutdown if the nozzle can not be checked")
     # The nozzle fell off: the tool changer handles that
     bench = Bench()

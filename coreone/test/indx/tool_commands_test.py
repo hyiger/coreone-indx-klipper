@@ -156,7 +156,7 @@ def test_g427():
         axes(None, "G427", TOOLS="1")
         check(False, "one tool and no sensor")
     except CommandError as e:
-        check("only Z to measure" in str(e), "one tool: %s" % (e,))
+        check("only Z is left to measure" in str(e), "one tool: %s" % (e,))
 
 ORDER = ['eject_blob', 'purge_clean', 'deep_clean']
 def make_clean():
@@ -495,8 +495,9 @@ def test_hands_on():
         check(run(command) is None, "%s with nothing that waits" % (command,))
         for step in ("pick", "filament", "dock"):
             error = run(command, step=step)
-            check(error and error.startswith(command + ": a cold pull waits")
-                  and "_COLD_PULL_ABORT ends it" in error,
+            check(error and error.startswith(command + ": a cold pull is"
+                                                       " waiting")
+                  and "_COLD_PULL_ABORT to end it" in error,
                   "%s at '%s' of a cold pull: %s" % (command, step, error))
         error = run(command, calibrating=2)
         check(error and "dock 2 is being calibrated by hand" in error,
@@ -505,7 +506,7 @@ def test_hands_on():
           "M870 of a print is refused")
     # (also in a print: nobody has said that the hand is gone)
     error = run("M870", step="filament", state="printing")
-    check(error and error.startswith("M870: a cold pull waits"),
+    check(error and error.startswith("M870: a cold pull is waiting"),
           "M870 of a print at a cold pull: %s" % (error,))
 
 # (#375) The lever of the vent is moved with a tool: by M870 and by the
@@ -568,20 +569,20 @@ def test_vent_and_hands():
     # (what is so, whether somebody may have a hand there)
     places = (
         ({}, None),
-        (COLD_PULL, "a cold pull waits"),
+        (COLD_PULL, "a cold pull is waiting"),
         ({'calibrating': 2}, "dock 2 is being calibrated by hand"),
-        (dict(COLD_PULL, is_paused=True), "a cold pull waits"),
+        (dict(COLD_PULL, is_paused=True), "a cold pull is waiting"),
         ({'is_paused': True}, None),
         # In a print as well: nobody has said that the hand is gone
         ({'state': "printing"}, None),
-        (dict(COLD_PULL, state="printing"), "a cold pull waits"),
+        (dict(COLD_PULL, state="printing"), "a cold pull is waiting"),
         (dict(COLD_PULL, state="paused", is_paused=True),
-         "a cold pull waits"),
+         "a cold pull is waiting"),
         # In its own filament change, until its last moves
         ({'state': "paused", 'is_paused': True,
-          'gcode_macro M600': CHANGE}, "the filament change is not done"),
+          'gcode_macro M600': CHANGE}, "the filament change isn't finished"),
         ({'state': "paused", 'gcode_macro M600': CHANGE},
-         "the filament change is not done"),
+         "the filament change isn't finished"),
         ({'state': "paused", 'is_paused': True,
           'gcode_macro M600': DONE_CHANGE}, None),
         # ... and not in that of a print before this one
@@ -675,9 +676,9 @@ def test_not_a_number():
               % (value, tc.targets, tc.heated))
         tc = changer()
         refused(tc.cmd_SET_INDX_TOOL_OFFSET, FakeGcmd(TOOL=1, Z=value),
-                "not three numbers")
+                "isn't three numbers")
         refused(tc.cmd_SET_INDX_TOOL_OFFSET,
-                FakeGcmd(TOOL=1, X=0.1, Y=value), "not three numbers")
+                FakeGcmd(TOOL=1, X=0.1, Y=value), "isn't three numbers")
         check(tc.offsets[1] == (0., 0., 0.) and not tc.events,
               "an offset of %s: %s, %s" % (value, tc.offsets[1], tc.events))
     # The head: a NaN is no heat, and is not taken as a target

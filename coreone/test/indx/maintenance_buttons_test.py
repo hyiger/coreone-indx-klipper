@@ -199,7 +199,7 @@ def test_load_abort():
         printer.run("_LOAD_FILAMENT_ABORT")
         lf = printer.status["gcode_macro LOAD_FILAMENT"]
         check(not effects(printer) and not (lf.waiting or lf.active)
-              and "heaters are left alone" in " ".join(printer.ran),
+              and "heaters were left alone" in " ".join(printer.ran),
               "Abort, a host's print is %s: %s" % (state, printer.ran))
         printer = make()
         load(printer)
@@ -220,7 +220,7 @@ def test_load_abort_parks():
         check(not (lf.waiting or lf.check or lf.active) and len(said) == 1
               and '"Load aborted. Tool %d ' % (tool,) in said[0]
               and ("CLEAR_FILAMENT TOOL=%d" % (tool,) in said[0]) == fed
-              and ("Nothing was fed" in said[0]) != fed,
+              and ("No filament was fed" in said[0]) != fed,
               "Abort: %s" % (printer.ran,))
         return said[0]
     def order(printer, *commands):
@@ -235,7 +235,7 @@ def test_load_abort_parks():
     # At the question for the filament: the nozzle is cold
     printer = make()
     load(printer)
-    check("goes back into its dock" in abort(printer), "what it said")
+    check("is going back to its dock" in abort(printer), "what it said")
     order(printer, off, "G12 S91", "G1 Y2 F6000", "P0 S1 L0 D0")
     check("G12 S1" not in printer.ran, "a cold nozzle was wiped")
     # At the question whether it came out: hot, and wiped on its way
@@ -263,14 +263,14 @@ def test_load_abort_parks():
     load(printer)
     printer.status["gcode_macro LOAD_FILAMENT"]['waiting'] = False
     printer.status['indx_nozzle_cleaner']['in_cleaner'] = False
-    check("not in the waste bin" in abort(printer), "not in the bin")
+    check("isn't in the waste bin" in abort(printer), "not in the bin")
     no_moves(printer, "the nozzle is not in the bin")
     # Another tool is in the head by now, or none
     for tool in (3, None):
         printer = make()
         load(printer)
         printer.status['indx_toolchanger']['tool'] = tool
-        check("not in the head any more" in abort(printer), "tool %s" % tool)
+        check("no longer in the head" in abort(printer), "tool %s" % tool)
         no_moves(printer, "tool %s is in the head" % (tool,))
     # A row of loads ends with it
     printer = make()
@@ -308,7 +308,7 @@ def test_load_notes_when_it_feeds():
             printer, before, now = start()
             press(printer, now["Abort"])
             check(record(printer) == before
-                  and "Nothing was fed" in " ".join(printer.ran),
+                  and "No filament was fed" in " ".join(printer.ran),
                   "Abort, a tool with %s: %s, %s" % (had, record(printer),
                                                      printer.ran))
             # Continue that feeds nothing: X and Y are not homed any more
@@ -317,12 +317,12 @@ def test_load_notes_when_it_feeds():
             try:
                 press(printer, now["Continue"])
             except runner.Refused as e:
-                check("not homed any more" in str(e), str(e))
+                check("no longer homed" in str(e), str(e))
             else:
                 check(False, "Continue, not homed: %s" % (printer.ran,))
             press(printer, now["Abort"])
             check(record(printer) == before
-                  and "Nothing was fed" in " ".join(printer.ran),
+                  and "No filament was fed" in " ".join(printer.ran),
                   "Abort after it: %s, %s" % (record(printer), printer.ran))
             # Continue, and Abort at the question whether it came out:
             # there is filament in the tool
@@ -335,7 +335,7 @@ def test_load_notes_when_it_feeds():
                   "Continue: %s, %s" % (record(printer), printer.ran))
             press(printer, "_LOAD_FILAMENT_ABORT")
             check(record(printer) == want
-                  and "CLEAR_FILAMENT TOOL=1 if" in " ".join(printer.ran),
+                  and "run CLEAR_FILAMENT TOOL=1" in " ".join(printer.ran),
                   "Abort of what was fed: %s, %s" % (record(printer),
                                                      printer.ran))
 
@@ -424,30 +424,30 @@ def test_offer_asks_which():
         # The vendor, then the color; two spools of one color by weight
         printer, offer = stock_printer(folder, spools)
         first = asked(printer, offer["PLA"], ["Examplevendor", "Othervendor"],
-                      "Who makes the PLA?")
+                      "What brand is the PLA?")
         second = asked(printer, first["Examplevendor"],
                        ["Ocean Blue 90 g", "Ocean Blue 740 g", "Red"],
-                       "Which PLA from Examplevendor is it?")
+                       "Which Examplevendor PLA is it?")
         # (Back is one question back, and from the first one to the offer)
         first = asked(printer, second["Back"],
-                      ["Examplevendor", "Othervendor"], "Who makes")
+                      ["Examplevendor", "Othervendor"], "What brand is")
         offer = press(printer, first["Back"])
         check("PLA" in offer and "PETG" in offer and "Not now" in offer
               and printer.status[al].asking == 1, "Back to the materials: %s"
               % (printer.ran,))
         untouched(printer, first["Not listed"], "a button of before Back",
-                  "is over")
+                  "has expired")
         first = press(printer, offer["PLA"])
         second = press(printer, first["Examplevendor"])
         loads(printer, second["Ocean Blue 90 g"],
               ("PLA", "Examplevendor", "Examplevendor PLA Ocean Blue",
                "#1f5fa8", "s2"))
         untouched(printer, second["Red"], "the question of before the load",
-                  "is over")
+                  "has expired")
         # One vendor: only the color.  A vendor that is not known
         printer, offer = stock_printer(folder, spools)
         now = asked(printer, offer["PETG"], ["Black"],
-                    "Which PETG from Othervendor is it?")
+                    "Which Othervendor PETG is it?")
         check("PLA" in press(printer, now["Back"]), "Back, one vendor")
         printer, offer = stock_printer(folder, spools)
         now = asked(printer, offer["ASA"], ["Nothing said"],
@@ -456,7 +456,7 @@ def test_offer_asks_which():
               ("ASA", None, "Nothing said", "#1f5fa8", "s6"))
         # (one without a vendor beside others, and one in another alphabet)
         example = "\u041f\u0440\u0438\u043c\u0435\u0440"
-        for label, vendor in (("No vendor", ""), (example, example)):
+        for label, vendor in (("No brand", ""), (example, example)):
             printer, offer = stock_printer(folder, spools + [
                 spool("s7", "Plain", ""), spool("s8", "Green", example)])
             now = press(printer, offer["PLA"])
@@ -482,7 +482,8 @@ def test_offer_asks_which():
             check(printer.status[al].asking == -1
                   and "prompt_end" in " ".join(printer.ran),
                   "the end of the question: %s" % (printer.ran,))
-            untouched(printer, now["Othervendor"], "after its end", "is over")
+            untouched(printer, now["Othervendor"], "after its end", "has"
+                                                                    " expired")
         # Nothing of that material, no list, and the command that Dockside
         # sends (it has asked itself): the load at once
         for what, list_, command in (
@@ -520,9 +521,9 @@ def test_offer_asks_which():
         second = press(printer, first["Othervendor"])
         printer.status['filament_stock']['spools'] = []
         untouched(printer, second["Black"], "a spool that is gone",
-                  "not in the inventory any more")
+                  "no longer in the inventory")
         press(printer, first["Othervendor"])
-        check(sorted(buttons(printer)) == foot and "There is no PLA"
+        check(sorted(buttons(printer)) == foot and "The inventory has no PLA"
               in " ".join(printer.ran), "nothing left: %s" % (printer.ran,))
         printer, offer = stock_printer(folder, spools)
         first = press(printer, offer["PLA"])
@@ -543,7 +544,7 @@ def test_offer_asks_which():
 SCAN_BLUE = filament_stock_test.spool("s1", "Examplevendor PLA Ocean Blue")
 def scan_printer(folder, spools=(), **more):
     printer, offer = stock_printer(folder, list(spools), reader=True, **more)
-    check("Hold its spool to the reader" in " ".join(printer.ran)
+    check("Hold the spool to the reader" in " ".join(printer.ran)
           and "PLA" in offer and "PETG" in offer,
           "an offer with a reader: %s" % (printer.ran,))
     return printer, offer
@@ -585,7 +586,7 @@ def scan_loads(printer, command, want, tool=1):
     check(slot_of(printer, tool) == want, "%s: the tool has %s, not %s"
           % (command, slot_of(printer, tool), want))
 
-SCAN_FOOT = ["Another", "Not now"]
+SCAN_FOOT = ["Another spool", "Not now"]
 def test_scan_chooses():
     spool = filament_stock_test.spool
     tag = {'type': "PETG", 'vendor': "Tagvendor", 'name': "Black",
@@ -596,7 +597,7 @@ def test_scan_chooses():
         now = scan_asks(printer, "a spool", ["Load"] + SCAN_FOOT,
                         "prompt_text Examplevendor PLA Ocean Blue, 740 g left",
                         match="spool", spool=SCAN_BLUE)
-        check("not in the inventory" not in " ".join(printer.ran), "known")
+        check("isn't in the inventory" not in " ".join(printer.ran), "known")
         scan_loads(printer, now["Load"],
                    ("PLA", "Examplevendor", "Examplevendor PLA Ocean Blue",
                     "#1f5fa8", "f1", "s1"))
@@ -605,7 +606,7 @@ def test_scan_chooses():
         scan(printer, match=None, spool=tag)
         said = " ".join(printer.ran)
         check("prompt_text Tagvendor Black\"" in said
-              and "This spool is not in the inventory." in said
+              and "This spool isn't in the inventory." in said
               and "PETG in tool 1" in said, "a tag alone: %s" % (said,))
         now = scan_asks(printer, "a tag alone", ["Load"] + SCAN_FOOT,
                         "Tagvendor Black", match=None, spool=tag)
@@ -627,26 +628,27 @@ def test_scan_chooses():
         # The other buttons: back to the materials, and no load
         printer, offer = scan_printer(folder, [SCAN_BLUE])
         now = scan(printer, match="spool", spool=SCAN_BLUE)
-        offer = press(printer, now["Another"])
-        check("PLA" in offer and "Hold its spool" in " ".join(printer.ran),
+        offer = press(printer, now["Another spool"])
+        check("PLA" in offer and "Hold the spool" in " ".join(printer.ran),
               "Another: %s" % (printer.ran,))
         check(not watch(printer), "the scan of before: %s" % (printer.ran,))
-        untouched(printer, now["Load"], "Load of before Another", "is over")
+        untouched(printer, now["Load"], "Load of before Another",
+                  "has expired")
         now = scan(printer, match="spool", spool=SCAN_BLUE)
         press(printer, now["Not now"])
         check(printer.status["gcode_macro AUTOLOAD"].asking == -1
               and "prompt_end" in " ".join(printer.ran),
               "Not now: %s" % (printer.ran,))
-        untouched(printer, now["Load"], "Load after Not now", "is over")
+        untouched(printer, now["Load"], "Load after Not now", "has expired")
 
 # A tag that says nothing: the question again, with why, and its buttons
 # (also those that a screen still shows) work as before
 def test_scan_of_nothing():
     with tempfile.TemporaryDirectory() as folder:
         for problem, text in (
-                ("unreadable", "could not be read"),
-                ("not_openprinttag", "no OpenPrintTag"),
-                ("not_filament", "not of a filament")):
+                ("unreadable", "couldn't read the tag"),
+                ("not_openprinttag", "isn't an OpenPrintTag"),
+                ("not_filament", "isn't for a filament")):
             for before in (False, True):
                 printer, offer = scan_printer(folder)
                 now = scan_asks(printer, problem, sorted(offer), text,
@@ -681,8 +683,9 @@ def test_scan_at_another_time():
         nothing(printer, "with no offer, of nothing", problem="unreadable")
         insert(printer)
         watch(printer)
-        check(printer.status[al].asking == 1 and "Load it as" not in "".join(
-            printer.ran) and "load it as" in " ".join(printer.ran)
+        check(printer.status[al].asking == 1
+              and "Choose the material" not in " ".join(printer.ran)
+              and "choose the material" in " ".join(printer.ran)
               and "Red" not in " ".join(printer.ran),
               "the offer after a scan: %s" % (printer.ran,))
         check(not watch(printer), "the scan of before: %s" % (printer.ran,))
@@ -714,7 +717,7 @@ def test_scan_at_another_time():
         later = scan_asks(printer, "a second one", ["Load"] + SCAN_FOOT,
                           "Ocean Blue", match="spool", spool=SCAN_BLUE)
         untouched(printer, now["Load"], "Load of the first scan",
-                  "another tag was held")
+                  "another tag has been scanned")
         scan_loads(printer, later["Load"],
                    ("PLA", "Examplevendor", "Examplevendor PLA Ocean Blue",
                     "#1f5fa8", "f1", "s1"))
@@ -724,7 +727,7 @@ def test_scan_at_another_time():
         printer.status['filament_stock']['scan'] = (
             filament_stock_test.scanned(printer.stock, problem="unreadable"))
         untouched(printer, now["Load"], "Load, and a scan since",
-                  "another tag was held")
+                  "another tag has been scanned")
         # While autoload is off
         printer, offer = scan_printer(folder)
         press(printer, "AUTOLOAD ENABLE=0")
@@ -734,7 +737,7 @@ def test_scan_at_another_time():
         now = scan(printer, match="spool", spool=red)
         insert(printer, False)
         untouched(printer, now["Load"], "Load, pulled out",
-                  "sees no filament")
+                  "no longer sees filament")
         watch(printer)
         check(printer.status[al].asking == -1, "the offer, pulled out")
         # While a print of a file or a host runs or is paused, or another
@@ -754,7 +757,7 @@ def test_scan_at_another_time():
             nothing(printer, "while " + what)
             end(printer)
             now = watch(printer)
-            check(sorted(now) == ["Another", "Load", "Not now"],
+            check(sorted(now) == ["Another spool", "Load", "Not now"],
                   "after %s: %s" % (what, printer.ran))
             # (Load in a print: refused, as the materials are)
             if "load" not in what:
@@ -786,7 +789,7 @@ def test_scan_with_two_tools():
               % (printer.ran,))
         # (the spool of the first is not for the second)
         scan_asks(printer, "the spool of the other", sorted(offer),
-                  "That spool is in tool 1", tool=4, match="spool",
+                  "That spool is already in tool 1", tool=4, match="spool",
                   spool=SCAN_BLUE)
         now = scan_asks(printer, "the second of two", ["Load"] + SCAN_FOOT,
                         "in tool 4", tool=4, match="spool", spool=red)
@@ -801,7 +804,7 @@ def test_scan_of_a_taken_spool():
         now = scan(printer, match="spool", spool=SCAN_BLUE)
         printer.materials._set_spool(3, {'spool_id': "s1"})
         printer.on['SET_FILAMENT']()
-        untouched(printer, now["Load"], "a spool of T3", "is in tool 3")
+        untouched(printer, now["Load"], "a spool of T3", "is now in tool 3")
         # (a tag without a spool is nobody's: two of a kind may be loaded)
         now = scan(printer, match="filament", spool=SCAN_BLUE)
         check("Load" in now, "the filament of T3: %s" % (printer.ran,))
@@ -812,8 +815,8 @@ def test_scan_of_another_material():
     spool = filament_stock_test.spool
     names = ["ASA", "PC", "PETG", "PLA", "TPU"] + SCAN_FOOT
     with tempfile.TemporaryDirectory() as folder:
-        for material, text in (("PCTG", "does not know PCTG"),
-                               ("", "The tag names no material")):
+        for material, text in (("PCTG", "No settings for PCTG"),
+                               ("", "No material is listed on the tag")):
             printer, offer = scan_printer(folder)
             clear = spool("s7", "Examplevendor Clear", material=material)
             now = scan_asks(printer, "a spool of '%s'" % (material,), names,
@@ -852,7 +855,7 @@ def test_scan_and_the_reader():
               "unplugged: %s" % (printer.ran,))
         now = press(printer, offer["PLA"])
         now = press(printer, now["Back"])
-        check("Hold its spool" not in " ".join(printer.ran) and "PLA" in now,
+        check("Hold the spool" not in " ".join(printer.ran) and "PLA" in now,
               "the offer without a reader: %s" % (printer.ran,))
         printer.status['filament_stock']['reader'] = True
         now = scan_asks(printer, "plugged in", ["Load"] + SCAN_FOOT, "Ocean",
@@ -876,7 +879,7 @@ def test_scan_and_the_reader():
 def test_load_scan():
     with tempfile.TemporaryDirectory() as folder:
         printer, offer = scan_printer(folder)
-        want = "not the last spool that was held"
+        want = "isn't the last spool that was scanned"
         untouched(printer, "LOAD_FILAMENT TOOL=1 SCAN=0", "before any", want)
         scan(printer, match="spool", spool=SCAN_BLUE)
         for number in ("0", "2", "", "x"):
@@ -903,8 +906,10 @@ def test_load_spool():
         printer, offer = stock_printer(folder, [
             spool("s1", "Red"), spool("s2", "Black", material="PETG")])
         for command, want in (
-                ("LOAD_FILAMENT TOOL=1 SPOOL=s9", "no spool of the inventory"),
-                ("LOAD_FILAMENT TOOL=1 SPOOL=", "no spool of the inventory"),
+                ("LOAD_FILAMENT TOOL=1 SPOOL=s9", "spool isn't in the"
+                                                  " inventory"),
+                ("LOAD_FILAMENT TOOL=1 SPOOL=",
+                 "spool isn't in the inventory"),
                 ("LOAD_FILAMENT TOOL=1 FILAMENT=PLA SPOOL=s2",
                  "that spool is PETG, not PLA")):
             untouched(printer, command, command, want)
@@ -1032,7 +1037,7 @@ def idles(printer, command, what):
     printer.ran = []
     printer.run(command)
     check(not effects(printer) and state(printer) == before
-          and "nothing to abort" in " ".join(printer.ran)
+          and "to abort" in " ".join(printer.ran)
           and "prompt_end" not in " ".join(printer.ran),
           "%s: %s" % (what, printer.ran))
 
@@ -1045,7 +1050,7 @@ def press(printer, command):
 # another tool or for the same one, whether it was aborted or went on to
 # its load (#298)
 def test_stale_change_buttons():
-    old = "an earlier change"
+    old = "an earlier filament change"
     one, several = "CHANGE_FILAMENT TOOL=%d", "CHANGE_ALL TOOLS=%d,3"
     for first in (one % 1, several % 1):
         for second, tool in ((one % 2, 2), (one % 1, 1),
@@ -1208,10 +1213,10 @@ def test_one_waits():
         for other, commands in starts.items():
             for command in (() if other == kind == 'pull' else commands):
                 untouched(printer, command, "%s after %s" % (command, first),
-                          "waits for")
+                          "is waiting for")
         # (nor the same command once more)
         if kind != 'pull':
-            untouched(printer, first, "%s twice" % (first,), "waits for")
+            untouched(printer, first, "%s twice" % (first,), "is waiting for")
         press(printer, now["Continue"])
         check(effects(printer), "Continue of %s: %s" % (first, printer.ran))
     # The question whether filament came out, and the next one of a row:
@@ -1221,7 +1226,7 @@ def test_one_waits():
     now = press(printer, now["Continue"])
     for command in starts['load'] + starts['change'] + starts['pull']:
         untouched(printer, command, "%s while a load asks" % (command,),
-                  "waits for")
+                  "is waiting for")
     now = press(printer, now["Yes"])
     lf = printer.status["gcode_macro LOAD_FILAMENT"]
     left = printer.status["gcode_macro _FILAMENT_QUEUE"]
@@ -1230,7 +1235,7 @@ def test_one_waits():
           % (lf, left))
     for command in starts['load'] + starts['change']:
         untouched(printer, command, "%s in a row of loads" % (command,),
-                  "waits for")
+                  "is waiting for")
     # After its Abort the same and another one begin, also once the idle
     # timeout turned the motors and the heaters off
     for first, end in (("LOAD_FILAMENT TOOL=1", "_LOAD_FILAMENT_ABORT"),
@@ -1245,7 +1250,7 @@ def test_one_waits():
                     printer.status['toolhead']['homed_axes'] = ""
                     printer.status['idle_timeout']['state'] = "Idle"
                     untouched(printer, again, "%s after the timeout of %s"
-                              % (again, first), "waits for")
+                              % (again, first), "is waiting for")
                 press(printer, now["Abort"])
                 press(printer, again)
                 check(effects(printer), "%s after %s of %s: %s"
@@ -1264,7 +1269,7 @@ def test_loads_in_the_calibration():
             press(printer, "CALIBRATE_PRINTER STEP=%s" % (step,))
             what = "%s at '%s' of the calibration" % (command, step)
             if step not in ("sensors", "offsets"):
-                untouched(printer, command, what, "the calibration waits")
+                untouched(printer, command, what, "the calibration is waiting")
                 printer.run("_CAL_STOP")
             press(printer, command)
             check(printer.status["gcode_macro LOAD_FILAMENT"].waiting
@@ -1278,7 +1283,7 @@ def test_loads_in_the_calibration():
           % (printer.ran,))
     for command in commands:
         untouched(printer, command, command + " at the screws of the docks",
-                  "the calibration waits")
+                  "the calibration is waiting")
     # A dock that is calibrated by hand, and a cold pull that asked before
     for command in commands:
         printer = unload_printer()
@@ -1289,7 +1294,7 @@ def test_loads_in_the_calibration():
     now = press(printer, "COLD_PULL TOOL=2")
     printer.status['indx_toolchanger']['calibrating'] = 3
     untouched(printer, now["Continue"], "Continue of a cold pull with a hand"
-              " at dock 3", "calibration waits")
+              " at dock 3", "calibration is waiting")
     # What failed for want of filament
     for step, asks in (("offsets", True), ("sensors", True),
                        ("height", False)):
@@ -1323,7 +1328,7 @@ def test_hands_on():
             for i in range(prompts):
                 now = press(printer, now["Continue"])
             what = "%s at prompt %d of %s" % (command, prompts + 1, first)
-            untouched(printer, command, what, "waits for an answer")
+            untouched(printer, command, what, "is waiting for an answer")
             if command in commands:
                 untouched(printer, command, what, end)
             printer.run(end)
@@ -1373,8 +1378,8 @@ def test_cold_pull_is_not_replaced():
                 what = "COLD_PULL TOOL=%d at '%s' of T1" % (tool, step)
                 printer = make()
                 now = pull(printer, 1, prompts)[-1]
-                for text in ("the cold pull of tool 1 waits for an answer",
-                             "_COLD_PULL_ABORT ends it"):
+                for text in ("the cold pull of tool 1 is waiting for an answer",
+                             "_COLD_PULL_ABORT to end it"):
                     untouched(printer, "COLD_PULL TOOL=%d" % (tool,), what,
                               text)
                 if end == "Continue":
@@ -1404,7 +1409,7 @@ def test_cold_pull_is_not_replaced():
         check(printer.status[cp].step == "purge"
               and "prompt_end" not in " ".join(printer.ran),
               "an Abort that failed: %s" % (printer.ran,))
-        untouched(printer, "COLD_PULL TOOL=2", "after it", "waits for")
+        untouched(printer, "COLD_PULL TOOL=2", "after it", "is waiting for")
         del printer.on[command]
         press(printer, now["Abort"])
         check(off in printer.ran and "M906 P0" in printer.ran
@@ -1457,7 +1462,8 @@ def test_cold_pull_that_was_left():
                 # (it is an open one like any other, also after a step of
                 # the same name failed in the one before)
                 printer.status['idle_timeout']['state'] = "Ready"
-                untouched(printer, "COLD_PULL TOOL=3", "one more", "waits")
+                untouched(printer, "COLD_PULL TOOL=3", "one more",
+                          "is waiting for")
                 press(printer, shown["Continue"])
                 check(printer.status[cp].step == "filament",
                       "Continue of it: %s" % (printer.ran,))
@@ -1474,7 +1480,7 @@ def test_cold_pull_that_was_left():
 # question would take the one that is there now to the dock of another
 # (#298)
 def test_stale_release_buttons():
-    old = "an earlier question"
+    old = "an earlier prompt"
     printer = make(tool=1)
     printer.status['indx_head']['nozzle_present'] = "present"
     changer = printer.status['indx_toolchanger']
@@ -1583,7 +1589,7 @@ def test_autoload_behind_others():
         offer = watch(printer)
         press(printer, command)
         untouched(printer, offer["PLA"], "PLA after " + command,
-                  "waits for an answer")
+                  "is waiting for an answer")
         press(printer, end)
         press(printer, offer["PLA"])
         check("INDX_PICK_TOOL TOOL=1 S=1" in printer.ran,
@@ -1610,7 +1616,7 @@ def test_stale_offer():
     insert(printer)
     now = watch(printer)
     check(stale["PLA"] != now["PLA"], "the same buttons: %s" % (now,))
-    untouched(printer, stale["PLA"], "PLA of an earlier offer", "is over")
+    untouched(printer, stale["PLA"], "PLA of an earlier offer", "has expired")
     before = state(printer)
     press(printer, stale["Not now"])
     check(not printer.ran and state(printer) == before,
@@ -1642,9 +1648,9 @@ def test_offer_that_changed():
     def loaded(printer):
         printer.status['filaments'].loaded[1] = "PETG"
     for what, change, want in (
-            ("pulled out", pulled_out, "sees no filament"),
-            ("no answer", no_answer, "do not answer"),
-            ("loaded otherwise", loaded, "has PETG by now")):
+            ("pulled out", pulled_out, "no longer sees filament"),
+            ("no answer", no_answer, "aren't responding"),
+            ("loaded otherwise", loaded, "now has PETG")):
         for typed in (False, True):
             printer = autoload_printer()
             insert(printer)
@@ -1671,7 +1677,7 @@ def test_offer_that_changed():
             check(printer.status[al].asking == -1 and "prompt_end"
                   in " ".join(printer.ran), "a look, %s: %s"
                   % (what, printer.ran))
-            untouched(printer, command, "PLA later, " + what, "is over")
+            untouched(printer, command, "PLA later, " + what, "has expired")
 
 # A filament change that is refused in the print of a host keeps its
 # prompt, its step and its row; the same button works once the print is
@@ -1823,8 +1829,8 @@ def test_unknown_materials():
                       "TYPE=" + name, "FILAMENT=%s: not " % (name,))
             check(set(printer.materials.loaded) == {"PLA"}, "what is noted")
         printer = material_printer(folder, {3: "PCTG"})
-        told = "tool 3 has 'PCTG', which is not a material of [filaments]." \
-            " Choose a FILAMENT="
+        told = "tool 3 has 'PCTG', which is not a material in [filaments]." \
+            " Choose one from LIST_FILAMENTS"
         for command in ("CHANGE_FILAMENT TOOL=3", "CHANGE_ALL TOOLS=1,3",
                         "CHANGE_ALL TOOLS=1,2,3", "CHANGE_ALL"):
             untouched(printer, command, command + " with PCTG in T3",
@@ -1834,7 +1840,8 @@ def test_unknown_materials():
               ": %s" % (printer.ran,))
         # (a list of tools that is none is told as such)
         press(printer, "_CHANGE_ALL_ABORT")
-        untouched(printer, "CHANGE_ALL TOOLS=1,9", "a tool 9", "each once")
+        untouched(printer, "CHANGE_ALL TOOLS=1,9", "a tool 9",
+              "each only once")
     # The buttons of an offer to load: one that is typed for a material that
     # is none leaves the offer, another one is taken
     printer = autoload_printer()
@@ -1858,8 +1865,8 @@ def test_temperatures():
             printer = unload_printer()
             untouched(printer, "%s TOOL=1 NOZZLE=0.25 TEMP=%s"
                       % (command, temp), "%s TEMP=%s" % (command, temp),
-                      "%s TEMP=%s: the nozzle temperature of the filament,"
-                      " 170 to 290" % (command, temp))
+                      "%s TEMP=%s isn't valid. TEMP is the nozzle temperature"
+                      " for the filament, from 170 to 290" % (command, temp))
         for temp in ("170", "215.5", "290"):
             printer = unload_printer()
             now = press(printer, "%s TOOL=1 TEMP=%s" % (command, temp))
@@ -2045,7 +2052,8 @@ def test_cancel():
 # A pause of klippy with no print (PAUSE at idle, #262): the head is not
 # taken, and the refusal says how to end that pause
 def test_bare_pause():
-    hint = " (a pause with no print: CANCEL_PRINT or CLEAR_PAUSE ends it)"
+    hint = (" (there's no print, but the printer is still paused: run"
+            " CANCEL_PRINT or CLEAR_PAUSE to end that)")
     for command in ("LOAD_FILAMENT TOOL=1", "COLD_PULL TOOL=1"):
         printer = make()
         printer.status['indx_toolchanger'].update(
@@ -2129,7 +2137,7 @@ def test_buttons_after_a_restart():
     check(sorted(now) == ["Not now", "PETG", "PLA"] == sorted(stale)
           and not set(now.values()) & set(stale.values()),
           "the offers: %s, %s" % (stale, now))
-    untouched(printer, stale["PLA"], "PLA before a restart", "is over")
+    untouched(printer, stale["PLA"], "PLA before a restart", "has expired")
     before = state(printer)
     press(printer, stale["Not now"])
     check(not printer.ran and state(printer) == before,

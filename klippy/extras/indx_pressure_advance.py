@@ -416,9 +416,9 @@ class IndxPressureAdvance:
             area = extruder.filament_area
             raise ConfigurationFailure(
                 NOT_ALLOWED,
-                "the pattern extrudes %.1fmm^2 of filament for a millimeter"
-                " of the head, and the extruder is allowed %.1fmm^2. Set"
-                " max_extrude_cross_section of the extruder to %.0f or more."
+                "the pattern extrudes %.1fmm^2 of filament per millimeter of"
+                " head travel, but the extruder is only allowed %.1fmm^2. Set"
+                " the extruder's max_extrude_cross_section to %.0f or more."
                 % (ratio * area, max_ratio * area, math.ceil(ratio * area)))
     # Calibrate the pressure advance of the tool in the head, with its
     # nozzle at the purge position of the cleaner
@@ -537,7 +537,7 @@ class IndxPressureAdvance:
                 raise self.printer.command_error(
                     "%s: %s" % (self.name, e.detail))
             self.gcode.respond_info(
-                "Pressure advance of tool %d was not calibrated: %s"
+                "Pressure advance of tool %d wasn't calibrated: %s"
                 % (tool, e.detail))
             return None
         finally:
@@ -611,8 +611,8 @@ class IndxPressureAdvance:
         scan_last = gcmd.get_float(last, None, minval=0.,
                                    maxval=MAX_PRESSURE_ADVANCE)
         if (scan_first is None) != (scan_last is None):
-            raise gcmd.error("%s: the first and the last pressure advance"
-                             " of a scan go together"
+            raise gcmd.error("%s: the first and the last pressure advance of a"
+                             " scan must be given together"
                              % (gcmd.get_command(),))
         if scan_first is not None:
             request.scan = (scan_first, scan_last)

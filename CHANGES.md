@@ -3347,6 +3347,15 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   and any other error end it at once, as before. A shutdown and a soft abort end the rest. A probe
   that failed also no longer leaves its collector of samples running. Other probes are as they
   were. New `probe_rest_test.py`, with the real `homing.py`. UNIT TESTS ONLY. — 2026-12-23
+- **The printer's messages are in plain American English (macros and host-side, NO reflash).** The
+  prompts, buttons, console lines and errors of `coreone/macros`, the `indx_*`, `filaments` and
+  `ili9488_ui` modules and the menu of the small screen (about 590 texts) say what happened and then
+  what to do, in short sentences. Only words changed: no command, parameter, limit or number, and
+  nothing about when a message appears. Some buttons have new names: `Another` is `Another spool`,
+  `Drop it` is `Cancel print`, `Clear, start` is `Start print`. What Dockside reads out of the
+  console ("Tool 3 is loaded.", "Load aborted. Tool 3", "sees no filament" and the like) is as it
+  was. A script of your own that looks for one of the old
+  texts needs the new one. Tests: the texts that they quote. — 2026-12-25
 - **The waste bin counts a purge that was over before its first look (macros, NO reflash).** The
   count of `coreone/macros/wastebin.cfg` took what the cleaner's `purge_clean` counter had at its
   first look after a start of klippy as old, so a purge in the first 15 seconds, or while the
