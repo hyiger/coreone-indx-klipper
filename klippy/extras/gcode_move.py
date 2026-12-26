@@ -38,6 +38,8 @@ class GCodeMove:
         self.saved_states = {}
         self.move_transform = self.move_with_transform = None
         self.position_with_transform = (lambda: [0., 0., 0., 0.])
+        # (told of the axes of a move to a place, see exclude_object.py)
+        self.absolute_move_callback = None
         # Register callbacks
         printer.register_event_handler("klippy:ready", self._handle_ready)
         printer.register_event_handler("klippy:shutdown", self._handle_shutdown)
@@ -155,6 +157,8 @@ class GCodeMove:
     def cmd_G1(self, gcmd):
         # Move
         params = gcmd.get_command_parameters()
+        if self.absolute_move_callback is not None and self.absolute_coord:
+            self.absolute_move_callback(params)
         try:
             for axis, pos in self.axis_map.items():
                 if axis in params:
