@@ -3147,6 +3147,25 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `coreone/test/filament_db_bridge_test.py`: `test_record_off_while_a_start_is_read`, and more
   bodies in `test_history_of_another_shape`. — 2026-12-22
 
+- **INDX: a paused print goes on with its own tool, or with an empty head if it had none (host-side
+  and `client.cfg`, NO reflash).** Any tool may be picked in a pause (`INDX_PICK_TOOL`, the touchscreen
+  after a lost nozzle), and `RESUME` went on with whatever was in the head: the rest of the print came
+  out of another nozzle, in another filament and with another tool's retraction. `[pause_resume]` notes
+  the tool at the pause now (`paused_tool` in its status; after a nozzle that the print has lost, that
+  one), and `RESUME` is refused before it heats, moves or feeds anything while another one is in the
+  head: "The print was paused with tool 5, and tool 2 is in the head. Pick tool 5 (INDX_PICK_TOOL
+  TOOL=5), then resume." With no tool in the head it said to heat the nozzle, which an empty head
+  refuses; it says which tool to pick now. Nothing is picked by itself. Right as well is the tool that a
+  spool join, the mapping of its g-code tool, or a `T<n>` or `P0` of the print itself has given the
+  print since the pause. And a print that was paused with an empty head, between its `P0` and the next
+  `T<n>` or before its first tool, could not be resumed at all: Mainsail's `RESUME` waits for a hot
+  nozzle, and `_RESUME_AT_BIN` refused a cold one. klippy's `RESUME` runs the new `_RESUME_EMPTY_HEAD`
+  of `client.cfg` first, which lets it go on, and nothing is heated or fed. `M24` after `M25` and
+  `HOST_PRINT STATE=resume` do not look at the tool. A macro of your own that parks the tool in a pause
+  has to pick it again before `RESUME`, not in it. Tests: `sd_error_cancel_test.py` (a file, a pause
+  after `M25` and the print of a host, with Mainsail's macros), `tool_mapping_test.py`;
+  `run_toolchanger_test.py` and `run_macro_cancel_test.py` in the simulator. ⚠ SIMULATED ONLY.
+  — 2026-12-25
 - **Filament DB: a spool that is changed in a print is not charged for the new one (host-side and
   configuration, no reflash; issue #197).** `M600` (also a runout's) forgets the spool of the tool
   when the new filament goes in (`SET_FILAMENT_SPOOL TOOL=<n>`, the material stays), so the record

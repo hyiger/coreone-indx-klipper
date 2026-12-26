@@ -1661,6 +1661,12 @@ class Tests:
         wait_for(lambda: print_state() == "paused", 2., "the print to pause",
                  api)
         self.gcode_error("M104 S200", "no nozzle", 10.)
+        # ... and goes on with its tool, not without one
+        self.gcode_error("RESUME", "paused with tool 1, and there's no tool"
+                         " in the head", 10.)
+        check(print_state() == "paused"
+              and api.query("pause_resume")['paused_tool'] == 1,
+              "print %s, %s" % (print_state(), api.query("pause_resume")))
         api.gcode_ok("CANCEL_PRINT", 10.)
         check(print_state() == "cancelled", "print %s" % (print_state(),))
         self.gcode_error("M104 S200", "no nozzle")

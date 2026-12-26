@@ -298,6 +298,32 @@ class Tests(filament.Tests):
             api.gcode_ok("SET_GCODE_OFFSET X=0 Y=0\nP0", 60.)
             self.seen()
             self.check_clean()
+    # A print that is paused after its P0 goes on with an empty head, from
+    # where it was, and nothing is heated
+    def test_pause_without_tool(self):
+        api = self.session.api
+        self.start("empty.gcode", START % ("PLA",) + "P0\nG1 X100 Y90 F6000\n"
+                   + WAIT)
+        wait_for(lambda: self.changer()['tool'] == -1
+                 and run_toolchanger_test.near(self.machine.position(),
+                                               (100., 90.), 0.3),
+                 180., "the print to get there without a tool", api)
+        api.gcode_ok("PAUSE\nM400", 60.)
+        check(self.print_state() == "paused"
+              and api.query("pause_resume")['paused_tool'] == -1,
+              "a pause without a tool: %s" % (api.query("pause_resume"),))
+        self.check_head_at((125., 190.), "a pause without a tool", 0.3)
+        api.gcode_ok("RESUME", 120.)
+        api.gcode_ok("M400", 60.)
+        wait_for(lambda: self.print_state() == "printing", 10., "the print",
+                 api)
+        self.check_head_at((100., 90.), "the print without a tool", 0.3)
+        check(self.changer()['tool'] == -1 and self.sim.target == 0,
+              "tool %s, target %s" % (self.changer()['tool'],
+                                      self.sim.target))
+        self.cancel("cancelled without a tool")
+        self.seen()
+        self.check_clean()
     # An error in the print, and a tool change that failed
     def test_error(self):
         machine = self.machine
@@ -413,6 +439,7 @@ class Tests(filament.Tests):
         return [self.test_startup, self.test_cancel, self.test_cancel_in_bin,
                 self.test_cancel_closed, self.test_cancel_renamed,
                 self.test_pause_renamed, self.test_pause_offset,
+                self.test_pause_without_tool,
                 self.test_error,
                 self.test_pause_in_bin, self.test_old_buttons]
 

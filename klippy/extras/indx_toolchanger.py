@@ -314,6 +314,8 @@ class IndxToolchanger:
         self.busy = False
         self.notice = None
         self.lost_count = 0
+        # (the tool of a nozzle that was lost, while its print is paused)
+        self.lost_tool = None
         self._init_stream()
         # What a record of the printer wants to know (see get_status;
         # not "stats", which klippy calls for its log)
@@ -668,6 +670,68 @@ class IndxToolchanger:
         has_nozzle = self.verified and (self.tool is not None
                                         or self.unknown_nozzle)
         return has_nozzle, self.tool
+    # What a pause notes of its print ([pause_resume]): the tool that it
+    # goes on with, and the tool of the g-code that this one serves.  -1:
+    # no tool, as after a P0 or before the first one.  None: nobody knows,
+    # as after a tool change that failed.
+    def get_print_tool(self):
+        tool = self.lost_tool
+        if tool is None:
+            change = self.last_change
+            if (not self.verified or self.unknown_nozzle
+                or (change['id'] and not change['completed'])):
+                return None, None
+            tool = self.tool
+        if tool is None:
+            # (or a nozzle fell off that no print was seen to have)
+            return (-1 if self.notice is None else None), None
+        if self.tool_mapping is None:
+            return tool, tool
+        return tool, self.tool_mapping.get_gcode_tool(tool)
+    # Why that print can't go on with what is in the head now, and what to
+    # do, or None.  Nothing is picked for it: a hand may be in the printer.
+    # (The tool that its g-code tool was mapped to in the pause is right.)
+    def get_resume_problem(self, tool, gcode_tool):
+        self._verify_state()
+        if self.unknown_nozzle:
+            if tool is None:
+                return None
+            return ("The printer doesn't know which nozzle is in the head. "
+                    + UNKNOWN_NOZZLE_HELP)
+        if self.tool is None:
+            if tool == -1:
+                return None
+            if tool is None:
+                return ("There's no tool in the head. Pick the tool that was"
+                        " printing (INDX_PICK_TOOL TOOL=<n>), then resume.")
+            return ("The print was paused with tool %d, and there's no tool in"
+                    " the head. Make sure the nozzle is in dock %d, pick tool"
+                    " %d (INDX_PICK_TOOL TOOL=%d), then resume."
+                    % (tool, tool, tool, tool))
+        if tool in (None, -1, self.tool):
+            return None
+        if (gcode_tool is not None and self.tool_mapping is not None
+            and self.tool_mapping.get_tool(gcode_tool) == self.tool):
+            return None
+        return ("The print was paused with tool %d, and tool %d is in the"
+                " head. Pick tool %d (INDX_PICK_TOOL TOOL=%d), then resume."
+                % (tool, self.tool, tool, tool))
+    # A T<n> or P0 in a pause that is the print's own: from the rest of a
+    # macro that paused it, or from a line that its host had sent before it
+    # knew of the pause.  (After a HOST_PRINT STATE=pause it is somebody at
+    # the terminal of the host.)
+    def _note_print_change(self):
+        pause_resume = self.printer.lookup_object('pause_resume', None)
+        if pause_resume is None or not pause_resume.is_paused:
+            return
+        sdcard = self.printer.lookup_object('virtual_sdcard', None)
+        gcode_io = self.printer.lookup_object('gcode_io', None)
+        host = self.from_host
+        if ((sdcard is not None and sdcard.is_cmd_from_sd())
+            or (host is not None and not host.paused
+                and pause_resume.host_print is not None
+                and getattr(gcode_io, 'is_dispatching', False))):
+            pause_resume.note_tool()
     # Something else found that the nozzle is gone
     def note_lost_tool(self):
         if self.head.status.get('nozzle_present') == "absent":
@@ -1119,11 +1183,15 @@ class IndxToolchanger:
                 self.notice = "The head lost the nozzle of T%d" % (held[1],)
             pause_resume = self.printer.lookup_object('pause_resume', None)
             if pause_resume is not None and self._is_printing(host):
+                # (the pause notes the tool, which is the print's)
+                self.lost_tool = held[1]
                 try:
                     # (the mutex of g-code is held here)
                     self.gcode.run_script_from_command("PAUSE")
                 except self.printer.command_error as e:
                     logging.exception("%s: pause", self.name)
+                finally:
+                    self.lost_tool = None
                 self.printer.send_event("indx_beeper:needs_user")
 
     # Temperatures - each tool has its own target, but only the nozzle
@@ -1526,6 +1594,7 @@ class IndxToolchanger:
     def cmd_T(self, gcmd, tool):
         self._change_tool(self._map_tool(tool),
                           **self._get_change_params(gcmd))
+        self._note_print_change()
     cmd_INDX_PICK_TOOL_help = (
         "Pick up a tool with the INDX head, by its number on the printer")
     def cmd_INDX_PICK_TOOL(self, gcmd):
@@ -1536,6 +1605,7 @@ class IndxToolchanger:
     cmd_P0_help = "Park the tool that is in the INDX head"
     def cmd_P0(self, gcmd):
         self._change_tool(None, **self._get_change_params(gcmd))
+        self._note_print_change()
     # G27 of Prusa's firmware, as far as a tool change in a print uses
     # it: W3 - to the front of the dock of the tool in the head.  Z and
     # P are the lift (P2: by Z; P1: to Z; P0: to Z if it is below), A

@@ -813,7 +813,7 @@ or feed filament first. The same goes for the print of a host that Klipper pause
 said that it is over (`HOST_PRINT STATE=end`), or that the next one begins (`STATE=start`), `RESUME`
 does nothing for the old pause.
 
-`RESUME` does nothing at all, and no macro in its place (Mainsail's) heats, moves or feeds, in two
+`RESUME` does nothing at all, and no macro in its place (Mainsail's) heats, moves or feeds, in three
 more cases:
 
 - **Klipper holds no pause**: after `CLEAR_PAUSE`, after a cancel, or a second time. It says "Print
@@ -826,6 +826,25 @@ more cases:
   are interrupted, `G12 S91` takes the nozzle out of the bin, and then `RESUME` goes on with the
   print; before that it is refused and says so. After a change whose print the host has ended,
   `CLEAR_PAUSE` ends the pause.
+- **The tool of the print is not in the head**: "The print was paused with tool 5, and tool 2 is in
+  the head. Pick tool 5 (INDX_PICK_TOOL TOOL=5), then resume." The rest would be printed in another
+  filament, or in the air. Klipper notes the tool at each pause (`printer.pause_resume.paused_tool`,
+  -1 for an empty head). It picks nothing by itself, since somebody may have a hand in the printer.
+  After a nozzle that the print has lost, that is the lost one: put it back into its dock and pick it.
+
+A paused print can get another tool on purpose, and `RESUME` goes on with that one: `INDX_SPOOL_JOIN`
+in the pause, a tool mapping that gives its g-code tool another tool (`M863`, from the host that prints
+or from a macro), and a `T<n>` or `P0` of the print itself, from the rest of a macro that paused it or
+from a line that the host had sent before it knew of the pause. (What somebody types in the terminal of a
+host that does not send `HOST_PRINT STATE=pause` is not told from such a line.) A macro that parks the
+tool in every pause has to pick it again before `RESUME`, not in it.
+
+**A print that was paused with an empty head**, after its `P0` or before its first `T<n>`, goes on
+without a tool: `RESUME` does not ask for a hot nozzle then, and heats and feeds nothing. Its next
+`T<n>` picks and heats the nozzle. After a tool change that failed nobody knows which tool the print
+needs: with an empty head `RESUME` asks for one, and goes on with whichever it gets. `M24` after `M25`,
+and a host that goes on by itself after a pause of its own (`HOST_PRINT STATE=resume`), do not look at
+the tool. (Simulated only.)
 
 Klipper's own `RESUME` is still there under the name that the macro gave it (`RESUME_BASE`), and is
 refused in the same cases when somebody sends it.
@@ -3138,8 +3157,8 @@ while a print runs or is paused, of a file or of a host.
   `M25`, heats it again and waits before the print goes on. A `PAUSE` (or `M600`) after such
   a timeout in an `M25` pause heats to the temperature the nozzle had before the timeout.
   `RESUME` does not go on while the nozzle is set below `min_extrude_temp`: heat it, then
-  `RESUME` again. Without a paused print the idle timeout turns the heaters and the motors
-  off. (Simulated only.)
+  `RESUME` again. (A print that was paused with an empty head goes on without a nozzle.) Without
+  a paused print the idle timeout turns the heaters and the motors off. (Simulated only.)
 - What a file asks of the chamber (`M141`, `M191`) and of its nozzles (`M862.1`) is done where the
   configuration has the section for it, as that of `coreone/config` does; the filtration (`M147`,
   `M148`) is an optional part of it (`filtration.cfg`). The check of the printer model

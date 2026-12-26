@@ -204,6 +204,12 @@ class IndxToolMapping:
                 "Tool %d isn't mapped to a tool of the printer (M863)"
                 % (gcode_tool,))
         return tool
+    # For the pause of a print: the g-code tool that a tool serves, and the
+    # tool that a g-code tool has now (None: none)
+    def get_gcode_tool(self, tool):
+        return self.mapper.to_gcode(tool) if self.mapper.is_enabled() else tool
+    def get_tool(self, gcode_tool):
+        return self.mapper.to_tool(gcode_tool)
     def _get_tool(self, gcmd, name):
         return gcmd.get_int(name, minval=0,
                             maxval=self.changer.tool_count - 1)
@@ -344,6 +350,10 @@ class IndxToolMapping:
                               and changer.tool == new_tool)):
                 self.mapper.gcode_to_tool = joined.gcode_to_tool
                 self.mapper.set_enable(True)
+                # (a paused print goes on with the new tool)
+                pause_resume = self.printer.lookup_object('pause_resume', None)
+                if pause_resume is not None and exchanged:
+                    pause_resume.note_tool()
             else:
                 changer.targets[old_tool], changer.targets[new_tool] = targets
         if self.has_purge_gcode:

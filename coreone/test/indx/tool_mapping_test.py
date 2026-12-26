@@ -224,10 +224,19 @@ class FakeReactor:
     def monotonic(self):
         return 0.
 
+# (a pause is told of the tool that a join gave its print)
+class FakePause:
+    def __init__(self, test):
+        self.test = test
+    def note_tool(self):
+        mapping = self.test.mapping
+        self.test.noted.append((mapping.changer.tool, mapping.get_tool(0)))
+
 class FakePrinter:
     command_error = Failed
     def __init__(self, test):
         self.objects = {'toolhead': FakeToolhead(test),
+                        'pause_resume': FakePause(test),
                         'gcode_move': FakeGcodeMove(),
                         'heaters': FakeHeaters()}
     def register_event_handler(self, event, callback):
@@ -283,7 +292,7 @@ class FakeChanger(NoPrint):
 class JoinTest:
     def __init__(self, fail=None, enabled=False):
         self.fail = fail
-        self.ran = []
+        self.ran, self.noted = [], []
         mapping = tm.IndxToolMapping.__new__(tm.IndxToolMapping)
         mapping.printer = FakePrinter(self)
         mapping.name = "indx_tool_mapping"
@@ -366,6 +375,8 @@ def test_join_failures():
             check(test.state() == test.before, "%s: %s, was %s"
                   % (what, test.state(), test.before))
             check(test.mapping.join_count == 0, what + ": counted")
+            check(not test.noted, "%s: a pause noted %s"
+                  % (what, test.noted))
     # A head that holds a nozzle of the old tool can not be mapped away
     # from it: T0 is still tool 0
     test = JoinTest("UNLOAD")
@@ -383,6 +394,10 @@ def test_join_exchanged():
           "a join ran %s" % (test.ran,))
     check(test.state() == joined, "after a join: %s" % (test.state(),))
     check(test.mapping.join_count == 1, "the join is counted")
+    check(test.noted == [(1, 1)], "a pause noted %s" % (test.noted,))
+    check(test.mapping.get_gcode_tool(1) == 0
+          and test.mapping.get_gcode_tool(0) is None,
+          "the g-code tools after a join")
     check(test.mapping.changer.tool == 1 and test.mapping.map_tool(0) == 1,
           "T0 after a join")
     # A mapping that is on: only the g-code tool of tool 0 changes
