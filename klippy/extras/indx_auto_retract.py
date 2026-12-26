@@ -457,9 +457,17 @@ class IndxAutoRetract:
                     tool, dist, ", pushed back in before the next extrusion"
                     if self.auto[tool] else ""))
         gcmd.respond_info("\n".join(lines))
+    # How far the filament of a tool is back at least: where the distance
+    # is not known, from the furthest that it was forth since
+    def _get_back(self, tool):
+        if self.retracted[tool] is not None:
+            return self.retracted[tool]
+        return self.unknown_peak[tool] - self.unknown_net[tool]
     def get_status(self, eventtime):
         return {'retracted': list(self.retracted), 'auto': list(self.auto),
                 'by_gcode': list(self.by_gcode),
+                'back_at_least': [self._get_back(tool)
+                                  for tool in range(self.tool_count)],
                 'bin_rams': self.bin_rams}
 
 def load_config(config):

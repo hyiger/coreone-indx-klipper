@@ -181,7 +181,7 @@ def make():
         screen_area={'x': [5., 240.], 'y': [10., 200.], 'z': [2., 265.]},
         screen_in_bin=[249.5, 50.], screen_bin_wall_x=245.)
     st['extruder'].update(temperature=230.)
-    st['indx_auto_retract'].update(bin_rams=0)
+    st['indx_auto_retract'].update(bin_rams=0, back_at_least=[0.] * 8)
     st['indx_nozzles'] = Status(stale_offsets=[False] * 8, nozzles=[
         Status(diameter=0.4) for i in range(8)])
     st['indx_filament_sensors'] = Status(

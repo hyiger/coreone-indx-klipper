@@ -3139,7 +3139,8 @@ it forth again before the next extrusion. `[indx_auto_retract]` is that.
 - `SET_INDX_RETRACTED TOOL=<n> DISTANCE=<mm> [AUTO=0]`, or `UNKNOWN=1` — tell it, after filament
   was loaded or moved by hand.
 - `INDX_AUTO_RETRACT_STATUS` — what is known of each tool. `printer.indx_auto_retract` has
-  `retracted` (mm, or null), `auto` and `by_gcode` (mm) for the eight tools, and `bin_rams`:
+  `retracted` (mm, or null), `auto` and `by_gcode` (mm) for the eight tools, `back_at_least` (mm:
+  `retracted`, or how far it was pulled back since that became unknown), and `bin_rams`:
   how often the sequence ran with the nozzle in the waste bin since Klipper started.
 
 What is known of a tool is how far its filament is back from the tip of the nozzle, and whether

@@ -316,6 +316,13 @@ class Tests(cancel.Tests):
                   and (known is None) == unloaded,
                   "%dmm further back: %.2fmm of %.2fmm, %s, %s"
                   % (length, is_back, back, loaded, known))
+        # ... also where it was not known how far it was back before
+        self.ok("SET_FILAMENT TOOL=0 TYPE=PLA")
+        for unloaded in (False, True):
+            self.ok("SCREEN_FEED TOOL=0 LENGTH=-30")
+            loaded = api.query("filaments")['loaded'][0]
+            check((loaded == "---") == unloaded,
+                  "30mm back from an unknown place: %s" % (loaded,))
         self.ok("M104 S0")
         self.ok("SCREEN_HOME")
         self.seen()
