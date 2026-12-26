@@ -242,13 +242,15 @@ class Desk:
         self.lock = threading.Condition()
         self.fault = None       # the code of what pcscd answers
         self.names, self.card = [b"Example Reader PICC"], None
-        self.contexts = 0
+        self.contexts = self.count = 0
         self.empty = threading.Event()  # the reader is watched, with no tag
 
     def put(self, **what):
         with self.lock:
             for key, value in what.items():
                 setattr(self, key, value)
+            # (pcscd counts what comes and goes)
+            self.count += "card" in what
             self.lock.notify_all()
 
     def pcsc(self):
@@ -273,11 +275,11 @@ class Pcsc:
     def _state(self, name):
         if name not in self.desk.names:
             raise nfc.PcscError(0x80100017)
-        return EMPTY if self.desk.card is None else (
-            nfc.STATE_PRESENT | id(self.desk.card) % 1000 << 16)
+        return (EMPTY if self.desk.card is None else nfc.STATE_PRESENT
+                ) | self.desk.count << 16
 
     def wait(self, states, timeout):
-        if EMPTY in states.values():
+        if any(state & EMPTY for state in states.values()):
             self.desk.empty.set()
         with self.desk.lock:
             def now():
@@ -333,7 +335,7 @@ class ReaderTest(unittest.TestCase):
 
     def start(self):
         class Quick(nfc.Reader):
-            AGAIN, LOOK = 0.05, 0.02
+            AGAIN, LOOK, BACK = 0.05, 0.02, 0.2
             TRIES = (0.005,) * 6
         self.reader = Quick(lambda state: self.said.append(state),
                             lambda t, problem: self.said.append(
@@ -491,6 +493,41 @@ class ReaderTest(unittest.TestCase):
         self.idle()
         self.desk.put(card=Passing(tag()))
         self.until("ready", nfc.UNREADABLE)
+        self.quiet()
+
+    # ... or was lost for a moment, in somebody's hand.  (One command that
+    # does not reach it is enough for pcscd to say that there is none.)
+    def test_lost_while_it_is_read(self):
+        class Shaky(Card):
+            lost = 0
+            def transmit(card, command):
+                if command[6] == 6 and card.lost < 3:
+                    card.lost += 1
+                    self.desk.put(card=None)
+                    threading.Timer(0.03, self.desk.put, (), {"card": card}).start()
+                    raise nfc.PcscError(0x8010000c)
+                return Card.transmit(card, command)
+        self.start()
+        self.until("ready")
+        self.idle()
+        self.desk.put(card=Shaky(tag()))
+        self.until("ready", "PLA Ocean Blue")
+        self.quiet()
+
+    # Another spool while the first one is told of: nobody looked in between
+    def test_another_one_between_two_looks(self):
+        self.start()
+        self.until("ready")
+        self.idle()
+        tell = self.reader.on_tag
+        def slow(t, problem):
+            tell(t, problem)
+            if len(self.said) == 2:
+                self.desk.put(card=None)
+                self.desk.put(card=Card(tag({**BLUE, nfc.NAME: "Red"})))
+        self.reader.on_tag = slow
+        self.desk.put(card=Card(tag()))
+        self.until("ready", "PLA Ocean Blue", "Red")
         self.quiet()
 
     # Anything that is not foreseen does not end it

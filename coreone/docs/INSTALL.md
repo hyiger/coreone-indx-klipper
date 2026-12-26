@@ -329,7 +329,7 @@ switched off.
 - **"The printer does not know PCTG"** (or another material): choose the material whose temperatures it
   shall be loaded with. The tool still gets the scanned spool.
 - **"That spool is in tool 5."** The printer has noted that spool for another tool.
-- **"The tag could not be read."** Hold the spool closer, and still.
+- **"The tag could not be read."** Take the spool away, then hold it there again, closer and still.
 - **"That is no OpenPrintTag."** Choose the filament by hand.
 - **Nothing happens:** a scan counts only while the printer asks. With filament in two tools it is for
   the one that the question names, and the other one is asked about next. A spool that lay on the

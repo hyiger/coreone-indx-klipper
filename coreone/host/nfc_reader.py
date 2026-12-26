@@ -370,6 +370,7 @@ class Reader(threading.Thread):
     LOOK = 1.               # s between two looks for readers
     # s before each try at a tag: one that comes near does not answer at once
     TRIES = (0.1, 0.3, 0.5, 0.7, 1., 1.)
+    BACK = 1.5              # s a tag may be away between two tries
     SAME = 2.               # s: a tag that was away for less was never away
 
     def __init__(self, on_state, on_tag, pcsc=Pcsc):
@@ -422,17 +423,41 @@ class Reader(threading.Thread):
             states = {n: states[n] for n in names}
             before, states = states, pcsc.wait(states, self.LOOK)
             for name in names:
-                if (states[name] & STATE_PRESENT
-                        and not before[name] & STATE_PRESENT):
-                    self._tag(pcsc, name)
+                # (pcscd counts what comes and goes in the upper half of a
+                # state: it may have been another one between two looks)
+                if states[name] & STATE_PRESENT and (
+                        not before[name] & STATE_PRESENT
+                        or before[name] >> 16 != states[name] >> 16):
+                    states[name] = self._tag(pcsc, name)
                 elif states[name] & STATE_PRESENT:
                     self.seen = time.monotonic()
 
+    def _back(self, pcsc, name):
+        """The state of the reader with a tag at it, or after BACK s without
+        one.  A tag that is lost while it is read is mostly one in somebody's
+        hand, and there again a moment later.  And pcscd says that there is
+        none as soon as one command did not reach it, before it has looked."""
+        end = time.monotonic() + self.BACK
+        state = pcsc.wait({name: STATE_UNAWARE}, 0.)[name]
+        while not state & STATE_PRESENT and not self.ending.is_set():
+            left = end - time.monotonic()
+            if left <= 0.:
+                break
+            state = pcsc.wait({name: state}, min(left, self.LOOK))[name]
+        return state
+
     def _tag(self, pcsc, name):
-        problem = UNREADABLE
+        """Reads the tag that was put to a reader, and tells of it.  Returns
+        the state of the reader that it was read in."""
+        problem, state = UNREADABLE, STATE_UNAWARE
         for wait in self.TRIES:
             if self.ending.wait(wait):
-                return
+                return state
+            state = self._back(pcsc, name)
+            if not state & STATE_PRESENT:
+                # (gone: that was all there is to read)
+                problem = UNREADABLE
+                break
             try:
                 card = pcsc.connect(name)
                 try:
@@ -444,7 +469,7 @@ class Reader(threading.Thread):
                 self.last, self.seen = tag, now
                 if not same:
                     self.on_tag(tag, None)
-                return
+                return state
             except Again as e:
                 problem = str(e)
             except TagError as e:
@@ -453,12 +478,9 @@ class Reader(threading.Thread):
             except PcscError as e:
                 logging.debug("a tag: %s", e)
                 problem = UNREADABLE
-            # (gone: that was all there is to read)
-            if not pcsc.wait({name: STATE_UNAWARE}, 0.)[name] & STATE_PRESENT:
-                problem = UNREADABLE
-                break
         self.last = None
         self.on_tag(None, problem)
+        return state
 
 
 def main():
@@ -472,7 +494,12 @@ def main():
     def tag(tag, problem):
         print("Nothing: %s" % (problem,) if tag is None else
               "%(type)s, %(vendor)s, %(name)s, %(color)s" % tag, flush=True)
-    Reader(lambda state: print(said[state], flush=True), tag).start()
+    class Second(Reader):
+        # The bridge reads the same tag, and the commands of two programs take
+        # turns: this one begins when the bridge is done, or each would take
+        # twice as long
+        TRIES = (1.5,) + Reader.TRIES[1:]
+    Second(lambda state: print(said[state], flush=True), tag).start()
     try:
         while True:
             time.sleep(1.)
