@@ -9,7 +9,8 @@
 # - what is mapped right after the end, before the tool changer has seen
 #   it, is the next print's; and a print that starts without a mapping
 #   right after one that had one does not get that
-# - what is put away for a print that starts later is not for one before
+# - what is put away for a print that starts later is not for one before,
+#   nor for one after it if that print can not start
 # - a runout is one of the print that runs, or none
 # - and one of a tool that the print uses: not of the one that was left in
 #   the head before its first T<n>
@@ -34,11 +35,14 @@ class Refused(Exception):
 
 class Gcode:
     def __init__(self):
-        self.said = []
+        self.said, self.ran, self.start = [], [], None
     def register_command(self, name, func, desc=None):
         pass
     def respond_info(self, msg, log=True):
         self.said.append(msg)
+    def run_script_from_command(self, script):
+        self.ran.append(script)
+        self.start()
 
 class Gcmd:
     error = Refused
@@ -49,6 +53,8 @@ class Gcmd:
     def get_int(self, name, default=None, minval=None, maxval=None):
         value = self.params.get(name, default)
         return value if value is None else int(value)
+    def get(self, name, default=None):
+        return self.params.get(name, default)
     def respond_info(self, msg):
         pass
 
@@ -402,6 +408,67 @@ def test_tool_of_a_host():
         m.changer.note_e_move(.02)
         check(m.stops_for() == [2], "tool 2 prints, announced %s"
               % (announced,))
+
+# The print that starts later, with its file (#439): the mapping that was
+# kept for it is active once it begins, and only then
+def test_later_file():
+    other = (True, [0, -1, 2, 1], [[0, 2]])
+    def waits(mapped_since):
+        m = Machine()
+        m.map()
+        m.tool_mapping(KEEP=1, ID=5)
+        m.unmapped("while it waits")
+        if mapped_since:
+            m.m863(M="", P=1, L=3)
+            m.m863(E=1)
+            m.m864(J="", A=0, B=2)
+            check(m.state() == other, "mapped since: %s" % (m.state(),))
+        return m
+    def gone():
+        raise Refused("Unable to open file")
+    for mapped_since in (False, True):
+        m = waits(mapped_since)
+        m.gcode.start = m.stats.start
+        m.tool_mapping(RESTORE=1, FILENAME="a file.gcode")
+        check(m.gcode.ran == ['SDCARD_PRINT_FILE FILENAME="a file.gcode"'],
+              "ran %s" % (m.gcode.ran,))
+        m.mapped("in the print that waited")
+        m.poll()
+        m.mapped("in the print that waited, seen")
+        m.stats.state = "complete"
+        m.poll()
+        m.unmapped("after it")
+        # The file is gone: the next print is as it was mapped, or not
+        m = waits(mapped_since)
+        m.gcode.start = gone
+        try:
+            m.tool_mapping(RESTORE=1, FILENAME="later.gcode")
+        except Refused as e:
+            check("Unable to open" in str(e), "it says %s" % (e,))
+        else:
+            check(False, "a file that is gone was started")
+        st = m.mapping.get_status(m.reactor.now)
+        check(not st['kept'] and st['kept_id'] is None, "still kept: %s"
+              % (st,))
+        for what in ("no print", "the next print"):
+            if mapped_since:
+                check(m.state() == other and m.mapping.map_tool(3) == 1,
+                      "%s, mapped since: %s" % (what, m.state()))
+            else:
+                m.unmapped(what)
+            m.stats.start()
+            m.poll()
+        # A macro of that name that fails once the print has begun
+        m = waits(mapped_since)
+        def late():
+            m.stats.start()
+            raise Refused("something else")
+        m.gcode.start = late
+        try:
+            m.tool_mapping(RESTORE=1, FILENAME="later.gcode")
+        except Refused:
+            pass
+        m.mapped("in a print that began all the same")
 
 def main():
     for name, func in sorted(globals().items()):

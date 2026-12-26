@@ -2082,7 +2082,9 @@ do this time still takes the place of the waste bin. Without a `purge_gcode`, a 
   and both reasons are reported; the warning then does not say that the tool takes over. In a
   chain, each tool is held against what the file asked of the g-code tool it takes over.
 - `INDX_TOOL_MAPPING KEEP=1` puts the mapping and the joins away: there are none then.
-  `RESTORE=1` puts them back, once, in the place of what there is, and `DROP=1` forgets them. For a
+  `RESTORE=1` puts them back, once, in the place of what there is, and `DROP=1` forgets them.
+  `RESTORE=1 FILENAME="<name>"` starts that file with them; if it can't be started, they are
+  forgotten, and the mapping that there was stays. For a
   print that starts later (`PRINT_AFTER` of [coreone/macros](../macros/README.md)): it prints with
   the tools that were chosen for it, whatever somebody mapped while it waited, and a print that
   starts before it does not. `printer.indx_tool_mapping.kept` says whether something is put away;

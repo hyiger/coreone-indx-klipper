@@ -439,6 +439,8 @@ class IndxToolMapping:
     # g-code tool without a tool, whose own tool nobody else has.)  ID=<n>
     # with KEEP is the number of that print (variable "id" of
     # PRINT_AFTER), for a screen that looks whose tools are kept.
+    # FILENAME=<name> with RESTORE starts that file, too: if it can't be
+    # started, what was kept goes with it, and what there was stays (#439).
     cmd_INDX_TOOL_MAPPING_help = (
         "Set the tool mapping and the spool joins aside for a print that"
         " starts later (KEEP=1), put them back (RESTORE=1), or forget them"
@@ -447,9 +449,7 @@ class IndxToolMapping:
         self._look()
         if gcmd.get_int('KEEP', 0, minval=0, maxval=1):
             self.kept_id = gcmd.get_int('ID', None, minval=0)
-            self.kept = (self.mapper.enabled,
-                         list(self.mapper.gcode_to_tool),
-                         list(self.joins.joins))
+            self.kept = self._get_all()
             self._reset()
         elif gcmd.get_int('DROP', 0, minval=0, maxval=1):
             self.kept = self.kept_id = None
@@ -457,14 +457,34 @@ class IndxToolMapping:
             if self.kept is None:
                 raise gcmd.error("No tool mapping was set aside."
                                  " INDX_TOOL_MAPPING KEEP=1 does that")
-            enabled, table, joins = self.kept
+            before, kept = self._get_all(), self.kept
             self.kept = self.kept_id = None
-            self.mapper.enabled = enabled
-            self.mapper.gcode_to_tool = table
-            self.joins.joins = joins
+            self._set_all(kept)
+            filename = gcmd.get('FILENAME', None)
+            if filename is not None:
+                self._start_file(filename, before)
         else:
             raise gcmd.error("INDX_TOOL_MAPPING needs KEEP=1, RESTORE=1 or"
                              " DROP=1")
+    def _get_all(self):
+        return (self.mapper.enabled, list(self.mapper.gcode_to_tool),
+                list(self.joins.joins))
+    def _set_all(self, state):
+        enabled, table, joins = state
+        self.mapper.enabled = enabled
+        self.mapper.gcode_to_tool = list(table)
+        self.joins.joins = list(joins)
+    def _start_file(self, filename, before):
+        number = self.changer.current_job()[0]
+        try:
+            self.gcode.run_script_from_command(
+                'SDCARD_PRINT_FILE FILENAME="%s"' % (filename,))
+        except Exception:
+            # (a macro of that name may fail after the print has begun: the
+            # tools are that print's)
+            if self.changer.current_job()[0] == number:
+                self._set_all(before)
+            raise
     def get_status(self, eventtime):
         # What is kept, as that print will have it (a mapping that is
         # switched off changes no tool)
