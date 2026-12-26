@@ -32,7 +32,8 @@
 #           begun since waits for an answer
 #   HEAD    moves the head or feeds, and a print does it too: not while
 #           somebody has a hand at a tool, and not from outside into a
-#           file that prints
+#           file that prints.  What goes down to the bed (TO_THE_BED): not
+#           in the pause of a print either
 #   PRINT   belongs to a print that there is, which looks itself; with no
 #           print it moves the head all the same: not while somebody has a
 #           hand at a tool
@@ -110,7 +111,7 @@ TABLE = (
      " INDX_PA_CALIBRATE M574"
      " G28 COREXY_HOME PRECISE_HOME MSCNT_HOME"
      " G29 BED_MESH_CALIBRATE LOAD_CELL_TOUCH NOZZLE_CLEAN_GATE"
-     " PROBE PROBE_ACCURACY SHAPER_CALIBRATE TEST_RESONANCES"
+     " PROBE PROBE_ACCURACY PROBE_CALIBRATE SHAPER_CALIBRATE TEST_RESONANCES"
      " INDX_SPOOL_JOIN"
      # (the lever of the vent is moved with a tool, #375)
      " M870 CHAMBER_VENT"),
@@ -118,15 +119,17 @@ TABLE = (
     (PRINT, (), "PAUSE M601 RESUME"),
     # Without its pause a print can not go back to where it was
     (CLEAR, (), "CLEAR_PAUSE"),
-    # The tools of a print, its motors and its file.  (What a screen sends
-    # to tidy up after one print may come when the next one runs)
+    # The tools of a print, its motors and its file, and klippy itself.
+    # (What a screen sends to tidy up after one print may come when the next
+    # one runs.  SAVE_CONFIG restarts klippy; RESTART and FIRMWARE_RESTART
+    # are for a printer that is stuck, and always run)
     (OWN, (), "M863 INDX_TOOL_MAPPING M84 M18 SET_STEPPER_ENABLE"
-     " SDCARD_RESET_FILE"),
+     " SDCARD_RESET_FILE SAVE_CONFIG"),
     # They end something: always, whatever else goes on
     (FREE, (), "_LOAD_FILAMENT_ABORT _CHANGE_FILAMENT_ABORT _CHANGE_ALL_ABORT"
      " _COLD_PULL_ABORT _COLD_PULL_FINISH _AUTOLOAD_DISMISS _CAL_STOP"
      " _CAL_CLOSE _ST_CLOSE _SETUP_LATER _SETUP_NEVER _PRINT_AFTER_CLEAR"
-     " _FILAMENT_STUCK_CLOSE"
+     " _FILAMENT_STUCK_CLOSE _HEATBREAK_FAN_CLOSE"
      " INDX_DOCK_ABORT INDX_DOCK_ASIDE"
      " CANCEL_PRINT SOFT_ABORT SOFT_ABORT_RESET"),
     # They know better themselves: the job and the pause that they belong
@@ -156,7 +159,7 @@ TABLE = (
      " QUERY_NOZZLES SET_NOZZLE"
      " SET_FILAMENT CLEAR_FILAMENT QUERY_FILAMENT LIST_FILAMENTS"
      " SET_FILAMENT_SPOOL FILAMENT_PURGED FILAMENT_CHECK M865"
-     " _FILAMENT_MATERIAL_CHECK"
+     " _FILAMENT_MATERIAL_CHECK _NOTE_FILAMENT_OUT"
      " SET_SHEET LIST_SHEETS APPLY_SHEET SHEET_SAVE_Z"
      " M106 M107 M141 M191 SET_CHAMBER_TEMPERATURE CHAMBER_COOLING_STATUS"
      " CHAMBER_PROTECTION_STATUS CHAMBER_FILTRATION CHAMBER_FILTER_CHANGED"
@@ -181,6 +184,15 @@ TABLE = (
      " PHASE_TEST_ROTATE PHASE_TEST_VECTOR"),
 )
 
+# What takes the nozzle down to the bed or to the sensor beside it, low over
+# the middle of it, or against something: where the part of a paused print
+# still is.  Refused in that pause whoever runs it, a macro too.  (Of G28
+# only a home with Z.  X and Y are homed at the height that the head has.)
+TO_THE_BED = frozenset(
+    "G28 G29 BED_MESH_CALIBRATE LOAD_CELL_TOUCH NOZZLE_CLEAN_GATE"
+    " PROBE PROBE_ACCURACY PROBE_CALIBRATE SHAPER_CALIBRATE TEST_RESONANCES"
+    " G427 INDX_TOOL_OFFSET_CALIBRATE INDX_TOOL_OFFSET_MEASURE".split())
+
 def build_rules(tool_count):
     rules = {}
     for rule, may_wait, commands in TABLE:
@@ -198,6 +210,8 @@ class IndxGate:
         self.gcode = self.printer.lookup_object('gcode')
         self.changer = None
         self.rules = {}
+        # (what a macro has renamed: the command that it was)
+        self.renamed = {}
         # What is allowed after all, of a command that its rule refuses
         # (each says for what, below)
         self.exceptions = {
@@ -231,6 +245,7 @@ class IndxGate:
             if (renamed in handlers and renamed not in self.rules
                 and self.rules.get(macro.alias, (FREE,))[0] != FREE):
                 self.rules[renamed] = self.rules[macro.alias]
+                self.renamed[renamed] = macro.alias
                 handlers[renamed] = self._checked(renamed, handlers[renamed])
                 if macro.alias in self.exceptions:
                     self.exceptions[renamed] = self.exceptions[macro.alias]
@@ -238,8 +253,12 @@ class IndxGate:
         def run(gcmd):
             if not self.gcode.script_depth:
                 reason = self.refusal(command, gcmd)
+            else:
+                reason = self._part_on_bed(command, gcmd)
                 if reason is not None:
-                    raise gcmd.error(reason)
+                    reason = "%s: %s." % (command, reason)
+            if reason is not None:
+                raise gcmd.error(reason)
             handler(gcmd)
         return run
     # Why this command is not to run now, or None
@@ -251,7 +270,8 @@ class IndxGate:
         # still has it there)
         real_job = self.changer.print_or_pause(False, bare_pause=False)
         if rule == HEAD:
-            reason = self._head(real_job)
+            reason = (self._head(real_job)
+                      or self._part_on_bed(command, gcmd))
         elif rule == PRINT:
             reason = None if real_job else self._waits(())
         elif rule == CLEAR:
@@ -290,6 +310,33 @@ class IndxGate:
             return ("a file is printing, and only the print can move the head."
                     " Run PAUSE first")
         return None
+    # The part of a paused print, of a file or of a host, is in the way of
+    # all that goes down to the bed.  X and Y alone may be homed: PAUSE has
+    # lifted the head off the part, and RESUME goes back to the place that it
+    # noted.  Not so in the pause of an M25: the nozzle is still at the part,
+    # and the print would go on from the corner where the home ends.  (That
+    # one only for who sends it: a tool change that failed homes them too.)
+    def _part_on_bed(self, command, gcmd):
+        command = self.renamed.get(command, command)
+        flat = command == "COREXY_HOME"
+        if command == "G28":
+            params = gcmd.get_command_parameters()
+            flat = 'Z' not in params and ('X' in params or 'Y' in params)
+        if not flat and command not in TO_THE_BED:
+            return None
+        source, state = self.changer.current_job(False)[1:]
+        if state != "paused":
+            return None
+        if flat:
+            pause_resume = self.printer.lookup_object('pause_resume', None)
+            if (self.gcode.script_depth or source != "file"
+                or pause_resume is None or pause_resume.is_paused):
+                return None
+            return ("not available while a print is paused with M25, because"
+                    " M24 would continue it from where the head is then."
+                    " Resume or cancel it first")
+        return ("not available while a print is paused, because the print is"
+                " still on the bed. Resume or cancel it first")
     # A pause whose print is still there ends with the print or with its
     # RESUME.  Cleared, a file would go on (M24) from where the pause has
     # put the head, and out of the hands of who changes its filament (#373).
@@ -371,12 +418,19 @@ class IndxGate:
         return (not self.changer.print_or_pause() and PULL in waiting
                 and self._waits((PULL, CAL_LOADS)) is None
                 and self._tool_param(gcmd) == self._macro(PULL).get('tool'))
-    # In the pause of a print whose nozzle was lost the head may get one
+    # In the pause of a print whose nozzle was lost the head may get one,
+    # but not where a hand may be: a filament change waits
     def _lost_nozzle(self, gcmd):
         pause_resume = self.printer.lookup_object('pause_resume', None)
         paused = (self.changer.current_job(False)[2] == "paused"
                   or (pause_resume is not None and pause_resume.is_paused))
-        return paused and self.changer.tool is None
+        if not paused or self.changer.tool is not None:
+            return False
+        waits = self._waits(())
+        if waits is not None:
+            # (which says more than that the print is paused)
+            raise gcmd.error("%s: %s." % (gcmd.get_command(), waits))
+        return True
     # (measures only with I; otherwise it asks for a measurement later)
     def _noted_only(self, gcmd):
         return 'I' not in gcmd.get_command_parameters()

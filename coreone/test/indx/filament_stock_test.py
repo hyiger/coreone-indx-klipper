@@ -42,7 +42,7 @@ class Config:
     def __init__(self):
         self.webhooks = Webhooks()
         self.filaments = object.__new__(filaments.Filaments)
-        self.filaments.overrides = {}
+        self.filaments.overrides, self.filaments.old_names = {}, {}
     def get_printer(self):
         return self
     def lookup_object(self, name, default=None):

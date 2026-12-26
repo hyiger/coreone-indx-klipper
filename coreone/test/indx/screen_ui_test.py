@@ -390,6 +390,7 @@ class FakePrinter:
                                               print_duration=0.)
         objects['display_status'] = StatusObject(progress=0., message=None)
         objects['idle_timeout'] = StatusObject(state="Ready")
+        objects['webhooks'] = StatusObject(state="ready")
         self.changer = None
         if changer:
             # (the real thing, for what it reports - without its setup)
@@ -433,7 +434,8 @@ class FakePrinter:
             f.printer = self
             f.gcode = self.gcode
             f.tools = max(tools, 1)
-            f.overrides = {}
+            f.overrides, f.old_names = {}, {}
+            f.out, f._gone = [False] * f.tools, [False] * f.tools
             f.loaded = [filaments_module.NONE] * f.tools
             f.swapped = [False] * f.tools
             f.prev_material = [filaments_module.NONE] * f.tools

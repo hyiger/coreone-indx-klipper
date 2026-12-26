@@ -846,15 +846,16 @@ class Tests(run_toolchanger_test.Tests):
         self.wait_sensor("ready")
         self.check_clean()
         # A cleaning that fails while the nozzle is in the waste bin (its
-        # filament wants more than the head heats to): the head leaves by
+        # filament wants more than the head heats to, which max_temp of the
+        # extruder is above): the head leaves by
         # the way out of the cleaner, and not through its wall
         api.gcode_ok("SET_FILAMENT TYPE=PVB TOOL=0")
-        api.gcode_ok("M865 SPVB T400")
+        api.gcode_ok("M865 SPVB T310")
         exits = api.query("indx_nozzle_cleaner")['sequence_counts'][
             'exit_cleaner']
         err, out = self.run_script("INDX_TOOL_OFFSET_CALIBRATE TOOLS=0,1"
                                    " CLEAN=1", 600.)
-        check(err is not None and "400" in err, "a cleaning at 400C: %s"
+        check(err is not None and "310" in err, "a cleaning at 310C: %s"
               % (err,))
         self.check_clean()
         counts = api.query("indx_nozzle_cleaner")['sequence_counts']

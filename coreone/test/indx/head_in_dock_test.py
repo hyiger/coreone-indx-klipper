@@ -3,7 +3,13 @@
 # until the motors have taken it out or somebody says that it is out
 # (INDX_DOCK_ASIDE): also after the calibration was given up, after an
 # error, and after a restart of klippy.  Nothing homes, moves a tool or
-# starts a print before, whoever sends it.
+# starts a print before, whoever sends it.  The same for a tool change that
+# is cut short in the last dock, whose way out of there is through the
+# waste bin; one that comes to its end leaves no note, and writes no more
+# than it did.
+#
+# And the moves into a dock that end at a stall are made as fast as they
+# are meant to be, whatever velocity limit is set.
 #
 # With the tool changer, the table of the commands (indx_gate.py) and the
 # homes as they are; the motors and the steps are made up.
@@ -248,10 +254,222 @@ def test_commands(state_file):
     check(rules["INDX_DOCK_ASIDE"][0] == indx_gate.FREE and count > 80,
           "%d commands" % (count,))
 
+# A tool changer whose picks and parks are the real ones, with a tool in
+# the head or none.  writes: what was written, one after the other;
+# stop(n): the power goes after the n-th move.
+class Stopped(Exception):
+    pass
+class Changing(Bench):
+    def __init__(self, state_file, tool=None):
+        Bench.__init__(self, state_file)
+        tc = self.changer
+        tc.docks = dict(enumerate(tc.nominal_docks))
+        tc.offsets = [(0., 0., 0.)] * 8
+        tc.applied_offset, tc.targets = (0., 0., 0.), [0.] * 8
+        tc.safe_y_offset, tc.unlock_y_offset = 28.6, 11.
+        tc.travel_speed, tc.dock_speed, tc.open_head_speed = 300., 100., 250.
+        tc.z_hop, tc.z_hop_speed, tc.home_clearance = 2., 10., 40.
+        tc.bump_speed = tc.bump_current = None
+        tc.bump_tolerance, tc.bump_retreat = .5, 25.
+        tc.dock_dwell, tc.park_retries, tc.pickup_retries = 0., 2, 1
+        tc.finish_lock_distance, tc.tool_mapping = 1.2, None
+        tc.last_change = {'id': 0}
+        tc.counts = {name: 0 for name in (
+            'changes', 'print_picks', 'failed_changes', 'park_retries',
+            'pickup_retries')}
+        tc.e_stepper = tc.xy_steppers[0]
+        tc.tool = tool
+        class Quiet:
+            state = "ready"
+            def set_temp(self, temp):
+                pass
+            def set_heater_inhibit(self, reason):
+                pass
+        tc.heater = tc.head = Quiet()
+        nothing = lambda *args, **kwargs: None
+        for name in ("_set_heater", "_enable_lock_motor", "_sync_bed_mesh",
+                     "_open_head_moves"):
+            setattr(tc, name, nothing)
+        self.gcode.respond_info = nothing
+        # The moves of the change alone, and where they end
+        del tc._goto_dock_front, tc._move, tc._stall_move
+        self.moves, self.stops_after = [], None
+        self.toolhead.manual_move = self.move
+        self.toolhead.get_status = lambda eventtime: {
+            'homed_axes': "".join(sorted(self.toolhead.homed)),
+            'axis_minimum': (-1., -34.5, -2.),
+            'axis_maximum': (262., 206.5, 270.)}
+        self.locked = []
+        tc._lock_move = lambda dist, speed: self.locked.append(dist)
+        for name in ("lock_distance", "unlock_distance", "lock_speed",
+                     "partial_unlock_distance", "partial_unlock_speed",
+                     "wiggle_distance", "wiggle_speed", "lock_current",
+                     "wiggle_current"):
+            setattr(tc, name, 1.)
+        tc._nozzle_present = lambda expected: expected
+        tc._is_printing = lambda host: False
+        self.writes, write = [], tc._write_state
+        def noted(*args, **kwargs):
+            write(*args, **kwargs)
+            with open(state_file) as f:
+                self.writes.append(json.load(f))
+        tc._write_state = noted
+        self.commands.update({
+            'CHANGE': lambda gcmd: tc._change_tool(gcmd.get_int('TO', None))})
+    def move(self, pos, speed):
+        self.toolhead.pos[:len(pos)] = [
+            old if new is None else new
+            for old, new in zip(self.toolhead.pos, pos)]
+        self.moves.append(tuple(self.toolhead.pos[:2]))
+        if len(self.moves) == self.stops_after:
+            raise Stopped()
+    def in_dock(self, dock=7):
+        x, y = self.toolhead.pos[:2]
+        return abs(x - 37. * dock) < 1. and y < -.4 - .05
+
+# What klippy finds that starts after a stop at each move of a change: the
+# head is noted wherever it is in the last dock with a nozzle, and from
+# there on nothing moves until somebody says that it is out
+def test_change_cut_short(state_file):
+    found = {}
+    for tool, params in ((7, {}), (None, {'TO': "7"}), (7, {'TO': "2"}),
+                         (2, {'TO': "7"}), (5, {'TO': "2"}),
+                         (3, {'DOCK': "7"}), (3, {})):
+        name = "INDX_PARK_NOZZLE" if tool == 3 else "CHANGE"
+        dock = 7 if 7 in (tool, int(params.get('TO', 0)),
+                          int(params.get('DOCK', 0))) else None
+        what = "%s %s with tool %s" % (name, params, tool)
+        stops = 0
+        while True:
+            stops += 1
+            if os.path.exists(state_file):
+                os.unlink(state_file)
+            bench = Changing(state_file, tool)
+            bench.changer._set_tool(tool)
+            bench.stops_after = stops
+            del bench.writes[:]
+            homing = Homing(bench, lambda pos: pos)
+            # (as at a shutdown: nothing is looked at or written any more)
+            bench.printer.is_shutdown = lambda: (
+                len(bench.moves) == bench.stops_after)
+            error = None
+            try:
+                with homing:
+                    error = bench.home(name, **params)
+            except Stopped:
+                pass
+            check(error is None, "%s: %s" % (what, error))
+            if len(bench.moves) < stops:
+                break
+            after = Bench(state_file)
+            if bench.in_dock():
+                after.held(7, "%s, stopped in dock 7" % (what,))
+                after.ok("INDX_DOCK_ASIDE", DOCK="7")
+                after.free("%s, and pushed out of dock 7" % (what,))
+                found[what] = True
+            else:
+                check(after.changer.head_in_dock in (None, dock),
+                      "%s: noted in dock %s" % (what, after.saved()))
+        # It came to its end: no note, and as many writes as before (one
+        # more where a nozzle is put into the last dock by its number,
+        # which goes into it before the change begins)
+        parts = 2 if params.get('TO') and tool is not None else 1
+        want = 2 * parts
+        if name == "INDX_PARK_NOZZLE":
+            want = 3 + (dock is not None)
+        check(len(bench.writes) == want, "%s writes %d times: %s"
+              % (what, len(bench.writes), bench.writes))
+        # (a nozzle parked by its number is in the dock from the first of
+        # them to the last)
+        check(name == "CHANGE" or [w.get('head_in_dock') for w in bench.writes]
+              == [dock] * (want - 1) + [None], "%s writes %s"
+              % (what, bench.writes))
+        Bench(state_file).free("%s, to its end" % (what,))
+    check(len(found) == 5, "stopped in dock 7 in %s" % (sorted(found),))
+
+# The homing move into a dock, which ends where at() says
+class Homing:
+    speed = 50.
+    def __init__(self, bench, at):
+        self.bench, self.at = bench, at
+        self.limits = []
+    def HomingMove(self, printer, endstops):
+        return self
+    def homing_move(self, pos, speed, probe_pos=False, check_triggered=True):
+        self.limits.append((speed, self.bench.toolhead.limits[0]))
+        self.bench.move(self.at(pos), speed)
+    def check_no_movement(self):
+        return None
+    def __enter__(self):
+        self.real = indx_toolchanger.homing
+        indx_toolchanger.homing = self
+        rail = self.bench.toolhead.rails[1]
+        rail.get_endstops, rail.get_homing_info = list, lambda: self
+    def __exit__(self, *args):
+        indx_toolchanger.homing = self.real
+
+# An error, and klippy goes on: only a head that is still in there is held
+def test_change_fails(state_file):
+    def fails(*args):
+        raise gcode.CommandError("no answer of a driver")
+    for tool, params in ((7, {}), (None, {'TO': "7"})):
+        bench = Changing(state_file, tool)
+        bench.changer._lock_move = fails
+        error = bench.home("CHANGE", **params)
+        check("no answer" in str(error) and bench.in_dock(),
+              "%s at %s" % (error, bench.toolhead.pos))
+        bench.held(7, "an error in dock 7")
+        # (the motors hold it there)
+        error = bench.home("INDX_DOCK_ASIDE")
+        check("motors were on" in str(error) and not bench.motors_on(),
+              str(error))
+        bench.ok("INDX_DOCK_ASIDE")
+        bench.free("pushed out of dock 7")
+        # In front of it, or in another dock: as it was
+        for dock, name in ((7, "_nozzle_present"), (2, "_lock_move")):
+            bench = Changing(state_file, dock)
+            works = getattr(bench.changer, name)
+            setattr(bench.changer, name, fails)
+            error = bench.home("CHANGE")
+            check("no answer" in str(error), str(error))
+            check(bench.changer._read_state() == {
+                'tool': None, 'changing': True, 'head_in_dock': None},
+                  "an error: %s" % (bench.changer._read_state(),))
+            setattr(bench.changer, name, works)
+            bench.free("an error outside of dock 7")
+    # Dock 7 is not free: the head has backed out of it by itself
+    bench = Changing(state_file, 3)
+    with Homing(bench, lambda pos: [pos[0], pos[1] + 11.] + pos[2:]):
+        error = bench.home("INDX_PARK_NOZZLE", DOCK="7")
+    check("Dock 7 isn't free" in str(error) and not bench.in_dock(),
+          str(error))
+    bench.free("dock 7 was not free")
+
+# The motors feel a stall at the speed of a home, not at 30 mm/s
+def test_velocity_limit(state_file):
+    for limit in (30., 300.):
+        for fails in (False, True):
+            bench = Changing(state_file, 3)
+            bench.toolhead.limits = limit, 5000.
+            homing = Homing(bench, lambda pos: pos)
+            if fails:
+                def no_answer(pos):
+                    raise gcode.CommandError("no answer of a driver")
+                homing.at = no_answer
+            with homing:
+                error = bench.home("INDX_PARK_NOZZLE", DOCK="2")
+                bench.changer._stall_move([74., -41., 0., 0.], 50.)
+            check((error is not None) == fails, str(error))
+            check(homing.limits == [(50., max(limit, 50.))] * 2,
+                  "at a limit of %s: %s" % (limit, homing.limits))
+            check(bench.toolhead.limits == (limit, 5000.), "it leaves %s"
+                  % (bench.toolhead.limits,))
+
 def main():
     logging.disable(logging.CRITICAL)
     for test in (test_abort, test_restart, test_accept, test_accept_fails,
-                 test_state_file, test_commands):
+                 test_state_file, test_commands, test_change_cut_short,
+                 test_change_fails, test_velocity_limit):
         with tempfile.TemporaryDirectory() as path:
             test(os.path.join(path, "indx_toolchanger.state"))
         print("ok   %s" % (test.__name__,))

@@ -352,9 +352,10 @@ release. Update both when nothing is printing.
 
        ~/klipper/coreone/install.sh --version <version>
 
-   It updates Klipper and Dockside, and may ask for the password of your Raspberry Pi account.
-   Nothing appears while you type a password. The check at the end says that the printer's firmware
-   is another version. That's expected until you've done step 3.
+   It updates Klipper and Dockside, and Filament DB if you have it. If the part that runs the display
+   or Filament DB has changed, it asks for the password of your Raspberry Pi account. Nothing appears
+   while you type a password. The check at the end says that the printer's firmware is another
+   version, or that it "does not fit this Klipper". That's expected until you've done step 3.
 3. Flash the new `.bbf` as in [step 3 of the installation](#3-put-the-firmware-on-the-printer).
 4. If Mainsail says that Klipper isn't ready, press **FIRMWARE RESTART**.
 
@@ -363,6 +364,9 @@ at is right."
 
 - *It ends with "Done" but without a check:* your installer was an older one that updates only
   Klipper. Type the same command again.
+- *The update was cut off,* for example by a power failure: type the same command again. It finishes
+  the update. If it said **KLIPPER STAYS OFF**, don't restart the Raspberry Pi first: do the steps that
+  it shows below that line.
 - **Don't update Klipper from Mainsail's update page.** It shows Klipper as up to date on purpose.
   "Hard recovery" there would install the official Klipper, which doesn't know INDX.
 

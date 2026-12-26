@@ -63,6 +63,36 @@ DIR="$HOME_DIR/dockside"
 [ -f "$SITE" ] || stop "$SITE is not there: this is for the web server of MainsailOS"
 [ -d "$HOME_DIR/mainsail" ] || stop "$HOME_DIR/mainsail is not there: this is for MainsailOS"
 as_user() { if [ "$ROOT" = 1 ]; then sudo -u "$NAME" -H "$@"; else "$@"; fi; }
+in_dir() { as_user git -C "$DIR" "$@"; }
+
+# A checkout can be cut off, by a full card, Ctrl-C or no power.  As in
+# install.sh, which says more of it: it is noted in .git until all of it is on
+# the card (the commit of before, and the one that it goes to)
+MARK="$DIR/.git/coreone-checkout"
+cut_off() {
+  local CHANGED ITS
+  WAS="" GOAL=""
+  [ ! -e "$MARK" ] || read -r WAS GOAL < "$MARK" || true
+  [ -n "$GOAL" ] || return 1
+  case "$(in_dir rev-parse HEAD)" in "$WAS"|"$GOAL") ;; *) return 1 ;; esac
+  CHANGED="$(in_dir diff --name-only --no-renames HEAD -- \
+             && in_dir diff --name-only --no-renames --cached HEAD --)" \
+    && ITS="$(in_dir diff --name-only --no-renames "$WAS" "$GOAL" --)" || return 1
+  [ -z "$(comm -23 <(printf '%s\n' "$CHANGED" | sort -u) <(printf '%s\n' "$ITS" | sort))" ]
+}
+note() {
+  echo "$1 $2" | as_user tee "$MARK.new" > /dev/null
+  as_user mv "$MARK.new" "$MARK"
+  sync
+}
+# check_out <commit> [-f], after its note
+check_out() {
+  # shellcheck disable=SC2015  # (stop is for either)
+  in_dir checkout -q "${@:2}" -B main "$1" && in_dir diff --quiet HEAD -- \
+    || stop "only a part of Dockside's new files is there. If the card is full, delete old print files in Mainsail (G-Code Files). Then run this again: it finishes it"
+  sync
+  as_user rm -f "$MARK"
+}
 
 # The lines for the web server, in the server of Mainsail, before its
 # "location /".  Run again, they take the place of the ones that are there.
@@ -134,19 +164,45 @@ if [ "$REMOVE" = 1 ]; then
   exit 0
 fi
 
+HALF=0 FIRST=0
 if [ -e "$DIR" ]; then
   [ -d "$DIR/.git" ] || stop "$DIR is there and is no checkout of Dockside"
-  [ -z "$(as_user git -C "$DIR" status --porcelain --untracked-files=no)" ] \
-    || stop "files in $DIR were changed by hand ('git status' there lists them)"
-  as_user git -C "$DIR" fetch -q "$DOCKSIDE_URL" main
+  if [ ! -e "$DIR/.git/index" ]; then
+    FIRST=1         # (git clone was cut off)
+  elif cut_off; then
+    HALF=1
+    say "The last update of Dockside was cut off. This one finishes it first"
+  else
+    [ -z "$(in_dir status --porcelain --untracked-files=no)" ] \
+      || stop "files in $DIR were changed by hand ('git status' there lists them)"
+    as_user rm -f "$MARK"
+  fi
+  in_dir fetch -q "$DOCKSIDE_URL" main
 else
-  as_user git clone -q "$DOCKSIDE_URL" "$DIR"
+  # (its files come below: git leaves half of them when the card is full)
+  as_user git clone -q --no-checkout "$DOCKSIDE_URL" "$DIR"
+  FIRST=1
 fi
-as_user git -C "$DIR" cat-file -e "$DOCKSIDE_COMMIT^{commit}" \
+in_dir cat-file -e "$DOCKSIDE_COMMIT^{commit}" \
   || stop "the version $DOCKSIDE_COMMIT of Dockside is not to be had from $DOCKSIDE_URL"
-as_user git -C "$DIR" checkout -q -B main "$DOCKSIDE_COMMIT"
+# (a git that was killed leaves its lock)
+if [ -e "$DIR/.git/index.lock" ]; then
+  ! pgrep -x git > /dev/null || stop "git is at work in $DIR. Wait a minute, then run this again"
+  as_user rm -f "$DIR/.git/index.lock"
+fi
+if [ "$FIRST" = 1 ]; then
+  in_dir reset -q --soft "$DOCKSIDE_COMMIT"
+  note "$(in_dir hash-object -t tree /dev/null)" "$DOCKSIDE_COMMIT"
+  check_out "$DOCKSIDE_COMMIT" -f
+else
+  [ "$HALF" = 0 ] || check_out "$GOAL" -f
+  in_dir read-tree -m -u -n HEAD "$DOCKSIDE_COMMIT" \
+    || stop "a file in $DIR is in the way of the new version (its name is above). Move it, then run this again"
+  note "$(in_dir rev-parse HEAD)" "$DOCKSIDE_COMMIT"
+  check_out "$DOCKSIDE_COMMIT"
+fi
 [ -f "$DIR/app/index.html" ] || stop "$DIR has no app/index.html"
-say "Dockside $(as_user git -C "$DIR" rev-parse --short HEAD) is in $DIR"
+say "Dockside $(in_dir rev-parse --short HEAD) is in $DIR"
 
 if [ "$ROOT" = 0 ]; then
   # (the user may read the site, not write it: is it right as it is?)

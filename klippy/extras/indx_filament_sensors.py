@@ -133,7 +133,8 @@ class IndxFilamentSensors:
         self.errors = 0
         self.poll_timer = None
         # Moves that end on a sensor of the head are not to be delayed
-        self.hold = 0
+        # (set while one runs, as the hold of stock_extension.py)
+        self.hold = False
         self.head = None
         # Tools whose runout was acted on, and the one it was for last in
         # the print that runs, with the number of that print (PrintJob of
@@ -148,6 +149,8 @@ class IndxFilamentSensors:
                                        self._handle_homing_move_begin)
         printer.register_event_handler("homing:homing_move_end",
                                        self._handle_homing_move_end)
+        printer.register_event_handler("gcode:command_error",
+                                       self._handle_command_error)
         printer.register_event_handler("indx_toolchanger:job",
                                        self._handle_job)
         self.gcode.register_command(
@@ -180,11 +183,13 @@ class IndxFilamentSensors:
         if self.poll_timer is not None:
             self.reactor.update_timer(self.poll_timer, self.reactor.NEVER)
     def _handle_homing_move_begin(self, hmove):
-        self.hold += 1
+        self.hold = True
         if self.head is not None and self.poll_timer is not None:
             self.head.aux_wait_idle()
     def _handle_homing_move_end(self, hmove):
-        self.hold = max(0, self.hold - 1)
+        self.hold = False
+    def _handle_command_error(self):
+        self.hold = False
     # A runout says nothing about the print after the one that it was in
     def _handle_job(self, number, source, state, prev_state):
         if state == "none" or number != self.runout_job:
@@ -258,9 +263,11 @@ class IndxFilamentSensors:
         if sensor.state != "no_filament" or not sensor.enabled:
             return
         changer = self.printer.lookup_object('indx_toolchanger', None)
-        if changer is not None and changer.busy:
-            # (a tool change is under way: the tool is looked at again
-            # once it is clear which one prints)
+        if changer is not None and (changer.busy
+                                    or not changer.is_print_tool(tool)):
+            # (a tool change is under way, or the print has not used the
+            # tool yet: one that was left in the head before it.  It is
+            # looked at again once it is clear which one prints)
             return
         self.handled.add(tool)
         self.reactor.register_callback(lambda e: self._runout(tool))

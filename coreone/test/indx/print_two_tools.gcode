@@ -85,6 +85,7 @@ M83 ; extruder relative mode
 ; say (a print before this one may have left it lower), and never more
 ; than the max_accel of the printer configuration
 M201 X10000 Y10000
+M220 S100 ; set speed to 100%
 
 M140 S60 ; set bed temp
 
@@ -2310,6 +2311,7 @@ G1 Z100 F720 ; Move bed down
 M73 P94 R0
 M400 ; wait
 M572 S0 ; reset PA
+M220 S100 ; reset speed percentage
 M221 S100 ; reset flow percentage
 M84 ; disable motors
 ; max_layer_z = 0.6

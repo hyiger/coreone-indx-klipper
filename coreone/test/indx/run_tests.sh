@@ -194,6 +194,9 @@ echo "=== the script of a runout unit test"
 echo "=== M600 in a host's print, and old buttons of its prompts unit test"
 "$PYTHON" "$TEST_DIR/print_change_test.py"
 
+echo "=== a canceled object, and what the printer does by itself, unit test"
+"$PYTHON" "$TEST_DIR/exclude_object_test.py"
+
 echo "=== delayed g-code unit test"
 "$PYTHON" "$TEST_DIR/delayed_gcode_test.py"
 
@@ -288,6 +291,7 @@ if [ "$RUN_SIM" = 1 ]; then
     if want head; then
         echo "=== screen test"
         "$PYTHON" "$TEST_DIR/screen_ui_test.py"
+        "$PYTHON" "$TEST_DIR/stock_menu_test.py"
         "$PYTHON" "$TEST_DIR/prompt_fit_test.py"
     fi
 

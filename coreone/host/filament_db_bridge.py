@@ -249,8 +249,12 @@ def usage_of(start, end, items, diameter=FILAMENT_DIAMETER):
             continue
         # (also a spool that was changed and put back, or one whose
         # filament was pulled out and pushed in again: [filaments] counts)
-        if (b.get("spool_id") != spool_id
-                or a.get("changes") != b.get("changes")):
+        # What was taken out once and is empty since - a print cancelled at the
+        # prompt of its M600 - fed all of it from that spool.
+        emptied = (b.get("material") == "---" and not b.get("spool_id")
+                   and b.get("changes") == (_num(a.get("changes")) or 0) + 1)
+        if not emptied and (b.get("spool_id") != spool_id
+                            or a.get("changes") != b.get("changes")):
             skipped.append(f"T{tool}: its spool changed during the print")
             continue
         found = spools.get(spool_id)
@@ -1123,6 +1127,7 @@ class Bridge:
         diameter = _num(ext.get("filament_diameter")) or FILAMENT_DIAMETER
         slots = [{"spool_id": (x or {}).get("spool_id"),
                   "filament_id": (x or {}).get("filament_id"),
+                  "material": (x or {}).get("material"),
                   "changes": (x or {}).get("changes")}
                  for x in (fil.get("slots") or [])]
         return {"id": tc.get("extruded_id"), "extruded": tc.get("extruded"),

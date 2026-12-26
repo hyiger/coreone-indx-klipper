@@ -783,6 +783,50 @@ def test_refused_cleaner_calibration():
         else:
             check(False, "SAMPLES=0 is not refused")
 
+# A nozzle that was just picked is made tight before the bin is felt with
+# it, over the bed, and the load cell gets time to come to rest
+def test_cleaner_calibration_lock():
+    class Tip:
+        def has_tip(self):
+            return True
+    for pending in (False, True):
+        moves = []
+        class Changer:
+            tool = 0
+            heater = FakeHeater()
+            def _check_usable(self):
+                pass
+            def tighten_lock(self):
+                if pending:
+                    moves.append("tight")
+                return pending
+        class Toolhead:
+            def dwell(self, delay):
+                moves.append("dwell")
+        obj = object.__new__(indx_nozzle_cleaner.IndxNozzleCleaner)
+        obj.printer = FakePrinter()
+        obj.printer.objects['load_cell_touch'] = Tip()
+        obj.changer, obj.running = Changer(), None
+        obj.reactor = FakeReactor(obj.changer.heater)
+        obj.origin_offset = (0., 0.)
+        obj._check_homed = lambda: None
+        obj.is_inside_bin = lambda: False
+        obj._approach = lambda: moves.append("approach")
+        obj._toolhead = Toolhead
+        def calibrate(touch, samples):
+            moves.append("feel")
+            raise CommandError("enough")
+        obj._calibrate = calibrate
+        obj.printer.is_shutdown = lambda: True
+        obj.printer.command_error = CommandError
+        try:
+            obj.cmd_INDX_CLEANER_CALIBRATE(LimitGcmd())
+        except CommandError as e:
+            check(str(e) == "enough", "the calibration: %s" % (e,))
+        want = ["approach"] + (["tight", "dwell"] if pending else [])
+        check(moves == want + ["feel"], "a lock to tighten: %s, moves %s"
+              % (pending, moves))
+
 def main():
     for name, func in sorted(globals().items()):
         if name.startswith("test_"):

@@ -52,7 +52,7 @@ def tip(moves):
 def status(name):
     # (the real parameters of a material, by the name that a user gives)
     fil = object.__new__(filaments.Filaments)
-    fil.overrides = {}
+    fil.overrides, fil.old_names = {}, {}
     return bool(fil.params(name)['is_flexible'])
 
 def test_which_is_soft():
@@ -123,6 +123,8 @@ def test_print():
         check(moves == [(15., 10. * half), (25., 15. * half)],
               "the load of M600, soft %s: %s" % (soft, moves))
         resume = printer.buttons()["_PRINT_CHANGE_RESUME"]
+        # (a purge ends with nothing pulled back)
+        printer.status['indx_auto_retract']['retracted'] = [0.] * 8
         printer.ran = []
         printer.run(resume)
         moves = feeds(printer.ran)

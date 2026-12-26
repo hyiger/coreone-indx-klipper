@@ -19,10 +19,14 @@ SRC="$TMP/dockside.git"
 "${G[@]}" init -q "$SRC"
 mkdir -p "$SRC/app" "$SRC/pi"
 echo one > "$SRC/app/index.html"; echo one > "$SRC/pi/install.sh"
+echo one > "$SRC/app/gone.js"; head -c 300000 /dev/zero | tr '\0' 1 > "$SRC/app/large.js"
 "${G[@]}" -C "$SRC" add . && "${G[@]}" -C "$SRC" commit -qm one
 ONE="$(git -C "$SRC" rev-parse HEAD)"
 echo two > "$SRC/app/index.html"
-"${G[@]}" -C "$SRC" commit -qam page
+# (and a large file, for a checkout that is cut off, and one that goes)
+head -c 300000 /dev/zero | tr '\0' 2 > "$SRC/app/large.js"
+git -C "$SRC" mv app/gone.js app/zz.js
+"${G[@]}" -C "$SRC" add . && "${G[@]}" -C "$SRC" commit -qm page
 PAGE="$(git -C "$SRC" rev-parse HEAD)"
 echo three > "$SRC/pi/install.sh"
 "${G[@]}" -C "$SRC" commit -qam installer
@@ -64,6 +68,71 @@ echo changed > "$H/dockside/app/index.html"
 grep -q "changed by hand" "$TMP/out" || { cat "$TMP/out"; fail "it does not say why it stops"; }
 git -C "$H/dockside" checkout -q -- app/index.html
 ok "a file changed by hand stops it"
+
+# A checkout that is cut off: git's command of that name in the file "cut" has
+# no room for the large file, or is killed there with a "killed" in it
+mkdir "$TMP/cutting"
+cat > "$TMP/cutting/git" <<EOF
+#!/bin/bash
+if grep -qsx -- "\$3" "$TMP/cut"; then
+  grep -qx killed "$TMP/cut" || trap '' XFSZ
+  ulimit -c 0; ulimit -f 100
+fi
+exec "$(command -v git)" "\$@"
+EOF
+printf '#!/bin/sh\n[ -e "%s/git-runs" ]\n' "$TMP" > "$TMP/cutting/pgrep"
+chmod +x "$TMP/cutting/"*
+D="$H/dockside"
+web() { DOCKSIDE_TEST_COMMIT="$1" PATH="$TMP/cutting:$PATH" bash "$WEB" > "$TMP/out" 2>&1; }
+whole() {
+  if [ "$(git -C "$D" rev-parse HEAD)" != "$1" ] || [ -n "$(git -C "$D" status --porcelain)" ] \
+     || [ -e "$D/.git/coreone-checkout" ] || [ -e "$D/.git/index.lock" ]; then
+    cat "$TMP/out"
+    fail "Dockside is not whole: $2"
+  fi
+}
+for HOW in error killed; do
+  rm -rf "$D"
+  printf 'checkout\n%s\n' "$HOW" > "$TMP/cut"
+  ! web "$ONE" || fail "a first checkout that was cut off went unnoticed ($HOW)"
+  grep -q "Then run this again" "$TMP/out" || { cat "$TMP/out"; fail "it does not say what to do"; }
+  rm "$TMP/cut"
+  web "$ONE" || { cat "$TMP/out"; fail "a first checkout that was cut off can not be finished ($HOW)"; }
+  whole "$ONE" "the first checkout, $HOW"
+
+  printf 'checkout\n%s\n' "$HOW" > "$TMP/cut"
+  ! web "$PAGE" || fail "an update that was cut off went unnoticed ($HOW)"
+  rm "$TMP/cut"
+  ! git -C "$D" diff --quiet HEAD || fail "the update was not cut off ($HOW)"
+  cp -p "$D/pi/install.sh" "$TMP/not-mine"
+  echo mine >> "$D/pi/install.sh"
+  ! web "$PAGE" || fail "a file changed by hand was lost ($HOW)"
+  grep -q "changed by hand" "$TMP/out" || { cat "$TMP/out"; fail "it does not say why it stops"; }
+  cp -p "$TMP/not-mine" "$D/pi/install.sh"
+  touch "$D/.git/index.lock" "$TMP/git-runs"
+  ! web "$PAGE" || fail "the lock of a git that runs was taken away"
+  rm "$TMP/git-runs"
+  web "$INSTALLER" || { cat "$TMP/out"; fail "an update that was cut off can not be finished ($HOW)"; }
+  whole "$INSTALLER" "an update, $HOW"
+done
+# (what an installer of before left of a clone that was cut off)
+rm -rf "$D"
+git clone -q --no-checkout "$SRC" "$D"
+mkdir "$D/app"
+echo half > "$D/app/index.html"
+web "$PAGE" || { cat "$TMP/out"; fail "a clone that was cut off can not be finished"; }
+whole "$PAGE" "a clone that was cut off"
+ok "a checkout that is cut off, the first or an update: it says so, and the next run finishes it"
+
+git -C "$D" checkout -q -B main "$ONE"
+echo mine > "$D/app/zz.js"
+! web "$PAGE" || fail "a file of the owner's was lost"
+grep -q "is in the way of the new version" "$TMP/out" || { cat "$TMP/out"; fail "it does not say why it stops"; }
+[ "$(cat "$D/app/zz.js")" = mine ] || fail "a file of the owner's was lost"
+rm "$D/app/zz.js"
+web "$PAGE" || { cat "$TMP/out"; fail "an update after that"; }
+whole "$PAGE" "an update"
+ok "a file of the owner's in the way of the new version stops it, and stays"
 
 ! bash "$WEB" --image > /dev/null 2>&1 || fail "--image ran without root"
 ! bash "$WEB" --remove > /dev/null 2>&1 || fail "--remove ran without root"

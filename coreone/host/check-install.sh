@@ -70,7 +70,11 @@ if [ -d "$KLIPPER/.git" ]; then
     problem "$KLIPPER is another Klipper, not the one for the Core One with INDX" \
       "Run the installer: ~/klipper/coreone/install.sh, or as the install guide says"
   fi
-  if [ -n "$(git -C "$KLIPPER" status --porcelain --untracked-files=no 2> /dev/null)" ]; then
+  if [ -e "$KLIPPER/.git/coreone-checkout" ]; then
+    problem "an update of Klipper was cut off: only a part of its new files is there" \
+      "Type the command of the update again, but with this script:" \
+      "bash $KLIPPER/.git/coreone-install.sh --version <version>"
+  elif [ -n "$(git -C "$KLIPPER" status --porcelain --untracked-files=no 2> /dev/null)" ]; then
     note "files in $KLIPPER were changed by hand ('git status' there lists them); an update stops for them"
   fi
 else
@@ -171,6 +175,21 @@ else
   else
     problem "the web server does not serve Dockside at /dockside/" \
       "Run ~/klipper/coreone/install.sh once more: it puts that back"
+  fi
+fi
+
+# --- Filament DB ----------------------------------------------------------
+
+# (the service that brings Filament DB and the NFC reader to Klipper)
+FDB="$KLIPPER/coreone/host/filament-db.sh"
+if [ -f "$UNITS/filament-db-bridge.service" ] && [ -f "$FDB" ]; then
+  if ! OLD="$(FILAMENT_DB_BRIDGE_UNIT="$UNITS/filament-db-bridge.service" bash "$FDB" stale 2> /dev/null)"; then
+    note "can not tell whether Filament DB and its bridge are the version of this Klipper"
+  elif [ -n "$OLD" ]; then
+    problem "Filament DB or its bridge to Klipper is older than this Klipper" \
+      "Type this: sudo $FDB update"
+  else
+    ok "Filament DB and its bridge to Klipper are the version of this Klipper"
   fi
 fi
 

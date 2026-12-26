@@ -35,10 +35,10 @@ EPSILON = 0.05
 # there, and how often it is looked at
 WAIT_TEMP_TOLERANCE = 3.
 WAIT_TEMP_INTERVAL = 0.25
-# A head that was put into a dock by hand and that nobody has taken out:
-# what waits, for a refusal
+# A head that a hand or a tool change that was cut short has left in a
+# dock, and that nobody has taken out: what waits, for a refusal
 IN_DOCK_WAITS = (
-    "the head may still be in dock %d, where it was pushed by hand. Push it to"
+    "the head may still be in dock %d. Push it straight out of the dock and to"
     " the middle of the bed, then run INDX_DOCK_ASIDE")
 UNKNOWN_NOZZLE_HELP = (
     "Run INDX_PARK_NOZZLE DOCK=<n> to park it in its dock (the printer checks"
@@ -191,6 +191,8 @@ class IndxToolchanger:
     # says so (INDX_DOCK_ASIDE): also after the calibration was given up,
     # and over a restart (it is part of the stored state).  None: no dock
     head_in_dock = None
+    # The number of a print job and the tool that it uses (note_print_tool)
+    print_tool = None
     def __init__(self, config):
         self.printer = config.get_printer()
         self.reactor = self.printer.get_reactor()
@@ -314,6 +316,8 @@ class IndxToolchanger:
         self.busy = False
         self.notice = None
         self.lost_count = 0
+        # (the tool of a nozzle that was lost, while its print is paused)
+        self.lost_tool = None
         self._init_stream()
         # What a record of the printer wants to know (see get_status;
         # not "stats", which klippy calls for its log)
@@ -484,6 +488,8 @@ class IndxToolchanger:
         if self.auto_retract is not None and delta_e:
             self.auto_retract.note_move(delta_e, own)
         if not own:
+            if delta_e > 0.:
+                self.print_tool = (self.print_job.number, self.tool)
             # What g-code moves and the purges of the nozzle cleaner (its
             # moves do not pass this transform) fed.  The motor moves of
             # the lock (own) are left out.
@@ -553,13 +559,22 @@ class IndxToolchanger:
             logging.exception("%s: unable to read %s", self.name,
                               self.state_file)
             return {'tool': None, 'changing': True}
-    def _write_state(self, tool, changing=False):
+    # (dock: the one that the head goes into.  A home out of the last one
+    # runs a nozzle into the waste bin, so klippy finds that one noted as
+    # head_in_dock if it is stopped before the next write: at the end of
+    # a pick or a park, with the head in front of the dock.  From there a
+    # home finds its way, see safe_start of corexy_home_refine.py.)
+    def _write_state(self, tool, changing=False, dock=None):
         if self.auto_retract is not None:
             # (how far the filament of each tool is pulled back)
             self.auto_retract.save()
         self.stored = {'tool': tool, 'changing': changing}
         if self.head_in_dock is not None:
-            self.stored['head_in_dock'] = self.head_in_dock
+            dock = self.head_in_dock
+        elif dock not in self.home_clearance_docks:
+            dock = None
+        if dock is not None:
+            self.stored['head_in_dock'] = dock
         if self.state_file is None:
             return
         tmpname = self.state_file + ".tmp"
@@ -572,7 +587,7 @@ class IndxToolchanger:
         except (IOError, OSError) as e:
             raise self.printer.command_error(
                 "Unable to write %s: %s" % (self.state_file, str(e)))
-    def _set_tool(self, tool, head_open=False):
+    def _set_tool(self, tool, head_open=False, dock=None):
         self.tool = tool
         self.verified = True
         self.unknown_nozzle = False
@@ -588,7 +603,7 @@ class IndxToolchanger:
                 self.applied_offset = self.offsets[tool]
                 self._sync_bed_mesh()
                 self._reset_gcode_position()
-        self._write_state(tool)
+        self._write_state(tool, dock=dock)
     def _reset_gcode_position(self):
         self.printer.lookup_object('gcode_move').reset_last_position()
     def _nozzle_present(self, expected):
@@ -646,8 +661,9 @@ class IndxToolchanger:
                 % (self.calibrating,))
         if not self.busy:
             self._check_not_in_dock()
-    # Nor once the calibration was given up, until somebody says that the
-    # head is out of the dock: nobody else knows
+    # Nor once the calibration was given up, or a tool change was cut
+    # short in the last dock, until somebody says that the head is out of
+    # there: nobody else knows
     def _check_not_in_dock(self):
         if self.head_in_dock is not None:
             waits = IN_DOCK_WAITS % (self.head_in_dock,)
@@ -658,6 +674,68 @@ class IndxToolchanger:
         has_nozzle = self.verified and (self.tool is not None
                                         or self.unknown_nozzle)
         return has_nozzle, self.tool
+    # What a pause notes of its print ([pause_resume]): the tool that it
+    # goes on with, and the tool of the g-code that this one serves.  -1:
+    # no tool, as after a P0 or before the first one.  None: nobody knows,
+    # as after a tool change that failed.
+    def get_print_tool(self):
+        tool = self.lost_tool
+        if tool is None:
+            change = self.last_change
+            if (not self.verified or self.unknown_nozzle
+                or (change['id'] and not change['completed'])):
+                return None, None
+            tool = self.tool
+        if tool is None:
+            # (or a nozzle fell off that no print was seen to have)
+            return (-1 if self.notice is None else None), None
+        if self.tool_mapping is None:
+            return tool, tool
+        return tool, self.tool_mapping.get_gcode_tool(tool)
+    # Why that print can't go on with what is in the head now, and what to
+    # do, or None.  Nothing is picked for it: a hand may be in the printer.
+    # (The tool that its g-code tool was mapped to in the pause is right.)
+    def get_resume_problem(self, tool, gcode_tool):
+        self._verify_state()
+        if self.unknown_nozzle:
+            if tool is None:
+                return None
+            return ("The printer doesn't know which nozzle is in the head. "
+                    + UNKNOWN_NOZZLE_HELP)
+        if self.tool is None:
+            if tool == -1:
+                return None
+            if tool is None:
+                return ("There's no tool in the head. Pick the tool that was"
+                        " printing (INDX_PICK_TOOL TOOL=<n>), then resume.")
+            return ("The print was paused with tool %d, and there's no tool in"
+                    " the head. Make sure the nozzle is in dock %d, pick tool"
+                    " %d (INDX_PICK_TOOL TOOL=%d), then resume."
+                    % (tool, tool, tool, tool))
+        if tool in (None, -1, self.tool):
+            return None
+        if (gcode_tool is not None and self.tool_mapping is not None
+            and self.tool_mapping.get_tool(gcode_tool) == self.tool):
+            return None
+        return ("The print was paused with tool %d, and tool %d is in the"
+                " head. Pick tool %d (INDX_PICK_TOOL TOOL=%d), then resume."
+                % (tool, self.tool, tool, tool))
+    # A T<n> or P0 in a pause that is the print's own: from the rest of a
+    # macro that paused it, or from a line that its host had sent before it
+    # knew of the pause.  (After a HOST_PRINT STATE=pause it is somebody at
+    # the terminal of the host.)
+    def _note_print_change(self):
+        pause_resume = self.printer.lookup_object('pause_resume', None)
+        if pause_resume is None or not pause_resume.is_paused:
+            return
+        sdcard = self.printer.lookup_object('virtual_sdcard', None)
+        gcode_io = self.printer.lookup_object('gcode_io', None)
+        host = self.from_host
+        if ((sdcard is not None and sdcard.is_cmd_from_sd())
+            or (host is not None and not host.paused
+                and pause_resume.host_print is not None
+                and getattr(gcode_io, 'is_dispatching', False))):
+            pause_resume.note_tool()
     # Something else found that the nozzle is gone
     def note_lost_tool(self):
         if self.head.status.get('nozzle_present') == "absent":
@@ -841,6 +919,19 @@ class IndxToolchanger:
     def is_printing(self):
         self._update_job()
         return self._is_printing()
+    # The tool in the head is one that the print uses: its g-code picked it
+    # (T<n>, also when it was in the head already), or a spool join did.  So
+    # is one that g-code feeds filament with (note_e_move): a print without
+    # a T<n>, or one of a host that was taken for a print only after it.
+    # One that was merely left in the head before the print is not, nor one
+    # that the printer picks by itself (for the lever of the chamber vent):
+    # that it has no filament stops nobody's print.
+    def note_print_tool(self):
+        self._look()
+        self.print_tool = (self.print_job.number, self.tool)
+    def is_print_tool(self, tool):
+        self._update_job()
+        return self.print_tool == (self.print_job.number, tool)
     # A print that runs or is paused: of a file, or of a host - also
     # what is left of a host's print after the file that it handed it
     # to, which is no job of its own, until its host says that it ended.
@@ -945,6 +1036,16 @@ class IndxToolchanger:
             questions.append(("aside",
                               IN_DOCK_WAITS % (self.head_in_dock,)))
         return questions
+    # The tool that LOAD_FILAMENT has fed and is not done with (it asks
+    # whether filament came out, or feeds again), or None
+    def get_fed_tool(self):
+        macro = self.printer.lookup_object("gcode_macro LOAD_FILAMENT", None)
+        if macro is None:
+            return None
+        status = macro.get_status(self.reactor.monotonic())
+        if status.get('active') and status.get('fed'):
+            return status.get('tool')
+        return None
     # Whether the pause of klippy with this number (pause_count) still
     # waits for the filament change of its print (M600), wherever the
     # nozzle is: None, or why and how it goes on, for the refusal of
@@ -963,12 +1064,14 @@ class IndxToolchanger:
                     " Run CLEAR_PAUSE to end the pause")
         # The last moves of a change, once its prompt was answered, need
         # nobody: only the way out of the bin is left, if they stopped
+        # (M600 does them again)
         cleaner = self._nozzle_cleaner()
         if cleaner is not None and cleaner.get_status(
                 self.reactor.monotonic())['in_cleaner']:
             return ("the last moves of the filament change were interrupted,"
-                    " and the nozzle is in the waste bin. Run G12 S91 to move"
-                    " it out, then RESUME to continue the print")
+                    " and the nozzle is in the waste bin. Run M600 and answer"
+                    " its question again. Or run G12 S91 to move the nozzle"
+                    " out, then RESUME to continue the print")
         return None
     def _get_change(self):
         macro = self.printer.lookup_object("gcode_macro M600", None)
@@ -1109,11 +1212,15 @@ class IndxToolchanger:
                 self.notice = "The head lost the nozzle of T%d" % (held[1],)
             pause_resume = self.printer.lookup_object('pause_resume', None)
             if pause_resume is not None and self._is_printing(host):
+                # (the pause notes the tool, which is the print's)
+                self.lost_tool = held[1]
                 try:
                     # (the mutex of g-code is held here)
                     self.gcode.run_script_from_command("PAUSE")
                 except self.printer.command_error as e:
                     logging.exception("%s: pause", self.name)
+                finally:
+                    self.lost_tool = None
                 self.printer.send_event("indx_beeper:needs_user")
 
     # Temperatures - each tool has its own target, but only the nozzle
@@ -1365,7 +1472,7 @@ class IndxToolchanger:
     def _park(self, tool, in_dock=False):
         dock = self._get_dock(tool)
         self.verified = False
-        self._write_state(None, changing=True)
+        self._write_state(None, changing=True, dock=tool)
         self._set_heater(0.)
         for attempt in range(1 + self.park_retries):
             if attempt:
@@ -1388,7 +1495,7 @@ class IndxToolchanger:
     def _pickup(self, tool):
         dock = self._get_dock(tool)
         self.verified = False
-        self._write_state(None, changing=True)
+        self._write_state(None, changing=True, dock=tool)
         for attempt in range(1 + self.pickup_retries):
             if attempt:
                 self.gcode.respond_info(
@@ -1476,6 +1583,9 @@ class IndxToolchanger:
                 self._move(z=end_pos[2], speed=self.z_hop_speed)
             self.toolhead.wait_moves()
             change['completed'] = True
+        except Exception:
+            self._note_left_in_dock()
+            raise
         finally:
             self.busy = False
             change['duration'] = self.reactor.monotonic() - start_time
@@ -1513,6 +1623,8 @@ class IndxToolchanger:
     def cmd_T(self, gcmd, tool):
         self._change_tool(self._map_tool(tool),
                           **self._get_change_params(gcmd))
+        self.note_print_tool()
+        self._note_print_change()
     cmd_INDX_PICK_TOOL_help = (
         "Pick up a tool with the INDX head, by its number on the printer")
     def cmd_INDX_PICK_TOOL(self, gcmd):
@@ -1523,6 +1635,7 @@ class IndxToolchanger:
     cmd_P0_help = "Park the tool that is in the INDX head"
     def cmd_P0(self, gcmd):
         self._change_tool(None, **self._get_change_params(gcmd))
+        self._note_print_change()
     # G27 of Prusa's firmware, as far as a tool change in a print uses
     # it: W3 - to the front of the dock of the tool in the head.  Z and
     # P are the lift (P2: by Z; P1: to Z; P0: to Z if it is below), A
@@ -1673,6 +1786,21 @@ class IndxToolchanger:
         self._set_tool(tool)
         if tool is not None:
             self.finish_lock = self.finish_lock_distance
+    # A move that ends where the motors stall.  They feel that at the
+    # speed of a home, and not far below it: whatever velocity limit is
+    # set, the move is as fast as it is to be.
+    def _move_to_stall(self, pos, speed, check_triggered=True):
+        velocity = self.toolhead.get_max_velocity()[0]
+        y_rail = self.toolhead.get_kinematics().rails[1]
+        hmove = homing.HomingMove(self.printer, y_rail.get_endstops())
+        self.toolhead.set_max_velocities(max(velocity, speed),
+                                         None, None, None)
+        try:
+            hmove.homing_move(pos, speed, probe_pos=True,
+                              check_triggered=check_triggered)
+        finally:
+            self.toolhead.set_max_velocities(velocity, None, None, None)
+        return hmove
     # Find out if a dock is free: go into it with the nozzle that is in
     # the head, and see if something stops the head on the way. Returns
     # with the head in the dock if it is free, and in front of it with X
@@ -1692,10 +1820,9 @@ class IndxToolchanger:
                 [s.get_name() for s in self.xy_steppers])
         try:
             self._set_currents(currents, self.bump_current)
-            hmove = homing.HomingMove(self.printer, y_rail.get_endstops())
             # A move that comes to its end is the good case here
-            hmove.homing_move([pos[0], dock[1], pos[2], pos[3]], speed,
-                              probe_pos=True, check_triggered=False)
+            self._move_to_stall([pos[0], dock[1], pos[2], pos[3]], speed,
+                                check_triggered=False)
         finally:
             self._set_currents(currents)
         # The position is the one the motors were stopped at
@@ -1750,17 +1877,23 @@ class IndxToolchanger:
                              kin_status['axis_maximum'][2])
                 if lift_z > pos[2]:
                     self._move(z=lift_z, speed=self.z_hop_speed)
+            if tool in self.home_clearance_docks:
+                self._write_state(self.stored.get('tool'),
+                                  bool(self.stored.get('changing')), tool)
             if not self._bump_to_dock(tool, dock):
                 raise gcmd.error(
                     "Dock %d isn't free. Something stopped the INDX head on"
                     " its way in. The nozzle is still in the head. X and Y"
                     " must be homed again." % (tool,))
             # The nozzle is the one of this dock from now on
-            self._set_tool(tool)
+            self._set_tool(tool, dock=tool)
             self._park(tool, in_dock=True)
             if tool in self.home_clearance_docks:
                 self._leave_last_dock()
             self.toolhead.wait_moves()
+        except Exception:
+            self._note_left_in_dock()
+            raise
         finally:
             self.busy = False
             self._reset_gcode_position()
@@ -1841,6 +1974,23 @@ class IndxToolchanger:
         except self.printer.command_error:
             self.head_in_dock = prev
             raise
+    # A pick or a park has ended with an error, and the note that it made
+    # is still there: is the head in the dock?  (After a shutdown nobody
+    # knows how far it has come, and the note stays as it is.)
+    def _note_left_in_dock(self):
+        dock_id = self.stored.get('head_in_dock')
+        if dock_id is None:
+            return
+        self.toolhead.wait_moves()
+        if self.printer.is_shutdown():
+            return
+        front = self.docks[dock_id][1] + self.safe_y_offset
+        if self.toolhead.get_position()[1] >= front - EPSILON:
+            dock_id = None
+        try:
+            self._note_in_dock(dock_id)
+        except self.printer.command_error:
+            logging.exception("%s: the dock wasn't noted", self.name)
     # An answer about one dock is none about another: a button that a
     # screen kept may be of the dock before
     def _check_dock_param(self, gcmd, dock_id):
@@ -1929,10 +2079,8 @@ class IndxToolchanger:
         gcmd.respond_info("The head is out of the docks. X and Y must be homed"
                           " again.")
     def _stall_move(self, pos, speed):
-        kin = self.toolhead.get_kinematics()
-        hmove = homing.HomingMove(self.printer, kin.rails[1].get_endstops())
         try:
-            hmove.homing_move(pos, speed, probe_pos=True)
+            hmove = self._move_to_stall(pos, speed)
         except self.printer.command_error as e:
             if self.printer.is_shutdown():
                 raise
@@ -2094,9 +2242,9 @@ class IndxToolchanger:
                           for d in self.docks],
                 'offsets': [list(o) for o in self.offsets],
                 'calibrating': self.calibrating,
-                # The dock that the head was put into by hand, until it is
-                # out of there: also after the calibration was given up, and
-                # after a restart
+                # The dock that the head was put into by hand, or that a
+                # change was cut short in, until it is out of there: also
+                # after the calibration was given up, and after a restart
                 'head_in_dock': self.head_in_dock,
                 # What waits for somebody who may have a hand at the
                 # tools, and how to end it (a text), or None

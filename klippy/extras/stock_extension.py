@@ -286,15 +286,19 @@ class StockExtension:
         self.status_from_start = True
         # The devices on the bus of the board (read when asked for)
         self.nodes = []
-        # Probing moves in progress: the board is not asked then (a
-        # request to it takes the place of one to the head)
-        self.hold = 0
+        # A homing or probing move is in progress: the board is not asked
+        # then (a request to it takes the place of one to the head).  Only
+        # one runs at a time, so this is not a count: a move that fails at
+        # its start has no end, and would hold the board for good.
+        self.hold = False
         printer.register_event_handler("klippy:connect",
                                        self._handle_connect)
         printer.register_event_handler("homing:homing_move_begin",
                                        self._handle_homing_move_begin)
         printer.register_event_handler("homing:homing_move_end",
                                        self._handle_homing_move_end)
+        printer.register_event_handler("gcode:command_error",
+                                       self._handle_command_error)
         printer.register_event_handler("klippy:shutdown",
                                        self._handle_shutdown)
         pheaters = printer.load_object(config, 'heaters')
@@ -780,12 +784,16 @@ class StockExtension:
             return None
         return messages, regs[0], self.read_time
     def _handle_homing_move_begin(self, hmove):
-        self.hold += 1
+        self.hold = True
         head = self.get_head()
         if head is not None and head.has_aux_requests():
             head.aux_wait_idle()
     def _handle_homing_move_end(self, hmove):
-        self.hold = max(0, self.hold - 1)
+        self.hold = False
+    # (homing moves are made by commands: a command that failed has none
+    # in progress any more)
+    def _handle_command_error(self):
+        self.hold = False
     # The outputs as the board took them last (0 to 1 each), or as it
     # is to have them where it was not told yet
     def _output_values(self):

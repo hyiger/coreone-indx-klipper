@@ -11,10 +11,10 @@ from . import ili9488_prompt, pwm_cycle_time
 #
 # Three short beeps: a print stopped and nobody at the printer or at a
 # screen stopped it.  A PAUSE or M600 in its file, filament that ran out or
-# is stuck, a tool that feeds nothing, a nozzle that was lost, a chamber
-# that got too hot, an error.  Who does that sends NEEDS_USER_EVENT once
-# it is done, when the printer waits (after M600 has unloaded, say).  The
-# macros have BEEPER NOW=1 for it.
+# is stuck, a tool that feeds nothing, a heat break fan that has stopped,
+# a nozzle that was lost, a chamber that got too hot, an error.  Who does
+# that sends NEEDS_USER_EVENT once it is done, when the printer waits
+# (after M600 has unloaded, say).  The macros have BEEPER NOW=1 for it.
 # One long beep: a file was printed to its end (DONE_EVENT).
 # One short beep: the printer worked by itself for some seconds, and now
 # waits for an answer or for a hand - somebody may have looked away.  That

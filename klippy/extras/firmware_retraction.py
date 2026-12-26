@@ -15,6 +15,7 @@ class FirmwareRetraction:
         self.unretract_length = (self.retract_length
                                  + self.unretract_extra_length)
         self.is_retracted = False
+        self.is_running = False
         self.gcode = self.printer.lookup_object('gcode')
         self.gcode.register_command('SET_RETRACTION', self.cmd_SET_RETRACTION,
                                     desc=self.cmd_SET_RETRACTION_help)
@@ -50,24 +51,28 @@ class FirmwareRetraction:
                           % (self.retract_length, self.retract_speed,
                              self.unretract_extra_length, self.unretract_speed))
 
-    def cmd_G10(self, gcmd):
-        if not self.is_retracted:
-            self.gcode.run_script_from_command(
-                "SAVE_GCODE_STATE NAME=_retract_state\n"
-                "G91\n"
-                "G1 E-%.5f F%d\n"
-                "RESTORE_GCODE_STATE NAME=_retract_state"
-                % (self.retract_length, self.retract_speed*60))
-            self.is_retracted = True
-
-    def cmd_G11(self, gcmd):
-        if self.is_retracted:
+    # (is_running: these lines are the G10 or G11 itself and no macro, for
+    # one inside of a canceled object, see exclude_object.py)
+    def _run_move(self, length, speed):
+        self.is_running = True
+        try:
             self.gcode.run_script_from_command(
                 "SAVE_GCODE_STATE NAME=_retract_state\n"
                 "G91\n"
                 "G1 E%.5f F%d\n"
                 "RESTORE_GCODE_STATE NAME=_retract_state"
-                % (self.unretract_length, self.unretract_speed*60))
+                % (length, speed*60))
+        finally:
+            self.is_running = False
+
+    def cmd_G10(self, gcmd):
+        if not self.is_retracted:
+            self._run_move(-self.retract_length, self.retract_speed)
+            self.is_retracted = True
+
+    def cmd_G11(self, gcmd):
+        if self.is_retracted:
+            self._run_move(self.unretract_length, self.unretract_speed)
             self.is_retracted = False
 
 def load_config(config):

@@ -32,14 +32,15 @@ bash install.sh
   restarts the display through Moonraker (`dockside` in `moonraker.asvc`). `--no-dockside`
   leaves Dockside as it is.
 - It asks for the password of sudo only for what is new or changed outside the home directory:
-  the rule with the name of the xBuddy, the lines of the web server, Dockside on the display. An
-  update of a Raspberry Pi made from the image of a release asks for none.
+  the rule with the name of the xBuddy, the lines of the web server, Dockside on the display, and
+  the services of Filament DB, which it renews with Klipper where they are installed.
 - At its end it checks the installation and says in plain words what is right and what is not:
   `coreone/host/check-install.sh`, also on its own as `install.sh --check`. Right after the
   installation it says that Klipper can not reach the printer, until the firmware file is
   flashed.
 - It refuses while a print runs or is paused, of a file or of a host that streams it, and when
-  something in `~/klipper` or `~/dockside` was changed by hand.
+  something in `~/klipper` or `~/dockside` was changed by hand. An update that was cut off is not
+  that: Klipper is put back as it was, or stays off, and the next run finishes the update.
 
 The parts that not every printer has are switched off in the `printer.cfg`. `SETUP_PRINTER` looks
 for the tool offset sensor and the fan of the filter and switches them on, with questions and

@@ -5,8 +5,9 @@
 # from, a Dockside, and stand-ins for Moonraker, sudo and systemctl.  The old
 # installer hands over to the new one, which updates Dockside without sudo
 # and checks the installation at its end.  And no print is interrupted: not
-# one of a file, and not one that a host streams (#303).  Run it as a user,
-# not as root.
+# one of a file, and not one that a host streams (#303).  An update that is
+# cut off leaves a whole Klipper, or none that runs, and the services of
+# Filament DB go with Klipper.  Run it as a user, not as root.
 set -eu
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
@@ -39,13 +40,18 @@ UP="$TMP/upstream"
 "${G[@]}" init -q "$UP"
 for F in coreone/config/printer.cfg coreone/host/requirements.txt \
          coreone/host/99-coreone-indx.rules scripts/klippy-requirements.txt \
-         coreone/host/dockside-web.sh coreone/host/check-install.sh coreone/bbf-puppies.py; do
+         coreone/host/dockside-web.sh coreone/host/check-install.sh coreone/bbf-puppies.py \
+         coreone/host/filament-db.sh coreone/host/filament_db_bridge.py coreone/host/nfc_reader.py; do
   mkdir -p "$UP/$(dirname "$F")"
   cp "$ROOT/$F" "$UP/$F"
 done
 printf '%s\n' "$OLD" > "$UP/coreone/install.sh"
 sed -i.bak "s/^DOCKSIDE_COMMIT=\".*\"\$/DOCKSIDE_COMMIT=\"$DS_ONE\"/" "$UP/coreone/host/dockside-web.sh"
 rm -f "$UP/coreone/host/dockside-web.sh.bak"
+# (a large file, for the updates that are cut off below, and one that goes)
+mkdir "$UP/klippy"
+head -c 300000 /dev/zero | tr '\0' 1 > "$UP/klippy/large.py"
+echo one > "$UP/klippy/gone.py"
 "${G[@]}" -C "$UP" add . && "${G[@]}" -C "$UP" commit -qm old
 # (one with the hand-over, older than the new one)
 { cat "$ROOT/coreone/install.sh"; echo "# (an older one)"; } > "$UP/coreone/install.sh"
@@ -53,7 +59,10 @@ rm -f "$UP/coreone/host/dockside-web.sh.bak"
 cp "$ROOT/coreone/install.sh" "$UP/coreone/install.sh"
 sed -i.bak "s/^DOCKSIDE_COMMIT=\".*\"\$/DOCKSIDE_COMMIT=\"$DS_TWO\"/" "$UP/coreone/host/dockside-web.sh"
 rm -f "$UP/coreone/host/dockside-web.sh.bak"
-"${G[@]}" -C "$UP" commit -qam new
+head -c 300000 /dev/zero | tr '\0' 2 > "$UP/klippy/large.py"
+echo two > "$UP/klippy/added.py"; echo two > "$UP/klippy/zz.py"
+rm "$UP/klippy/gone.py"
+"${G[@]}" -C "$UP" add . && "${G[@]}" -C "$UP" commit -qm new
 NEW="$(git -C "$UP" rev-parse HEAD)"
 
 # The Raspberry Pi: MainsailOS's places, on the old version, Dockside served
@@ -136,6 +145,22 @@ echo "sudo $*" >> "$SUDO_LOG"
 exit 0
 EOF
 printf '#!/bin/sh\nexit 3\n' > "$TMP/bin/systemctl"
+# git: the real one.  The commands that are named in the file "cut" have no
+# room for a file of more than 100 kB: they end with an error, or are killed
+# with a "killed" in it (and leave what git leaves then)
+GIT="$(command -v git)"
+cat > "$TMP/bin/git" <<EOF
+#!/bin/bash
+CUT="$TMP/cut" WHAT="\$1"
+[ "\$WHAT" != -C ] || WHAT="\$3"
+if grep -qsx -- "\$WHAT" "\$CUT"; then
+  grep -qx killed "\$CUT" || trap '' XFSZ
+  ulimit -c 0; ulimit -f 100
+fi
+exec "$GIT" "\$@"
+EOF
+# (is another git at work?  Not one of this machine's: that is said here)
+printf '#!/bin/sh\n[ -e "%s/git-runs" ]\n' "$TMP" > "$TMP/bin/pgrep"
 chmod +x "$TMP/bin/"*
 
 run() {
@@ -146,6 +171,8 @@ run() {
       COREONE_DISPLAYS="$TMP/none/*" COREONE_STARTUP_WAIT=0 COREONE_HOME="$H" \
       COREONE_WEB=http://127.0.0.1:9 COREONE_XBUDDY="$TMP/xbuddy" \
       DOCKSIDE_TEST_URL="$DS" DOCKSIDE_TEST_HOME="$H" DOCKSIDE_SITE="$SITE" \
+      COREONE_UNITS="$TMP/units" FILAMENT_DB_BRIDGE_UNIT="$TMP/units/filament-db-bridge.service" \
+      FILAMENT_DB_QUADLET="$TMP/units/filament-db.container" FILAMENT_DB_ETC="$TMP/units/etc" \
       bash "$@") > "$TMP/out" 2>&1
 }
 
@@ -348,4 +375,190 @@ klipper "$IDLE"
 run "$ROOT/coreone/install.sh" --version main || fail "the update after the print ended with an error"
 grep -q "services/stop?service=klipper" "$TMP/moonraker.log" || fail "Klipper was not stopped for the update"
 ok "a print of a host, running or paused, also one that began since: Klipper is not stopped"
+
+# 8. The checkout is cut off: by an error (a full card), or with git killed
+K="$H/klipper"
+says()  { grep -q -- "$1" "$TMP/out" || fail "it does not say '$1'"; }
+told()  { [ "$(sed -n 's|^/machine/services/\(.*\)?service=klipper$|\1|p' "$TMP/moonraker.log" | tr '\n' ' ')" = "$1" ] \
+            || fail "Klipper was told: $(tr '\n' ' ' < "$TMP/moonraker.log")"; }
+# whole <commit>: all of it, nothing more, and nothing left behind in .git
+whole() {
+  [ "$(git -C "$K" rev-parse HEAD)" = "$1" ] || fail "Klipper is at another version"
+  [ -z "$(git -C "$K" status --porcelain)" ] || fail "Klipper is not whole: $(git -C "$K" status --porcelain)"
+  for F in "$K/.git/"coreone-* "$K/.git/"*.lock; do
+    [ ! -e "$F" ] || fail "left behind: $F"
+  done
+}
+# (git is at the new version already when it could not write a file, and at
+# the one of before when it was killed)
+half() {
+  case "$(git -C "$K" rev-parse HEAD)" in "$BEFORE"|"$NEW") ;; *) fail "Klipper is at another version" ;; esac
+  if git -C "$K" diff --quiet HEAD || [ ! -e "$K/.git/coreone-checkout" ]; then
+    fail "Klipper is not half updated, as it should be here"
+  fi
+}
+# cut <git's commands with no room, and "killed">
+cut() { printf '%s\n' "$@" > "$TMP/cut"; }
+for HOW in error killed; do
+  # The files of before are put back, and Klipper runs with them
+  back
+  BEFORE="$(git -C "$K" rev-parse HEAD)"
+  cut checkout "$HOW"
+  ! run "$K/coreone/install.sh" --version main || fail "a checkout that was cut off went unnoticed ($HOW)"
+  ! grep -q "goes on" "$TMP/out" || fail "it went on after the checkout ($HOW)"
+  whole "$BEFORE"
+  told "stop start "
+  says "are whole again"; says "It can be run again"
+  cut nothing
+  run "$K/coreone/install.sh" --version main || fail "the update can not be run again ($HOW)"
+  whole "$NEW"
+
+  # They can not be put back: Klipper stays off, and the check says it
+  back
+  cut checkout reset "$HOW"
+  ! run "$K/coreone/install.sh" --version main || fail "a checkout that was cut off went unnoticed ($HOW)"
+  half
+  told "stop "
+  says "KLIPPER STAYS OFF"
+  ! grep -q "It can be run again" "$TMP/out" || fail "it says less than what is to be done"
+  ! run "$ROOT/coreone/host/check-install.sh" || fail "the check takes a half Klipper for right"
+  says "PROBLEM  an update of Klipper was cut off"
+
+  # Something else was changed by hand since: that is not to be lost
+  cp -p "$K/scripts/klippy-requirements.txt" "$TMP/not-mine"
+  echo "# mine" >> "$K/scripts/klippy-requirements.txt"
+  : > "$TMP/moonraker.log"
+  ! run "$K/.git/coreone-install.sh" --version main || fail "a file changed by hand was lost"
+  says "were changed by hand"
+  tail -n 1 "$K/scripts/klippy-requirements.txt" | grep -qx "# mine" || fail "a file changed by hand was lost"
+  half
+  told ""
+  cp -p "$TMP/not-mine" "$K/scripts/klippy-requirements.txt"
+
+  # The download fails now: the files of before are put back, and Klipper runs
+  mv "$UP" "$UP.away"
+  cut nothing
+  cp -R "$K" "$TMP/half"
+  ! run "$K/.git/coreone-install.sh" --version main || fail "an update without its repository"
+  mv "$UP.away" "$UP"
+  whole "$BEFORE"
+  told "start "
+  rm -rf "$K"; mv "$TMP/half" "$K"
+
+  # What the message said to type finishes it, with the lock of a killed git
+  touch "$K/.git/index.lock" "$TMP/git-runs"
+  : > "$TMP/moonraker.log"
+  ! run "$K/.git/coreone-install.sh" --version main || fail "the lock of a git that runs was taken away"
+  says "git is at work"
+  half
+  rm "$TMP/git-runs"
+  SPARE="$(sed -n 's/^ *bash \(.*\)$/\1/p' "$TMP/out")"
+  case "$SPARE" in */klipper/.git/"coreone-install.sh --version main") ;; *) fail "it says to type: $SPARE" ;; esac
+  : > "$TMP/moonraker.log"
+  # shellcheck disable=SC2086
+  run $SPARE || fail "the update that was cut off can not be finished ($HOW)"
+  says "This one finishes it first"
+  whole "$NEW"
+  told "stop stop start "       # (the new version's installer goes on: it stops it too)
+done
+ok "an update that is cut off: Klipper is whole again, or stays off, and the next run finishes it"
+
+# The Raspberry Pi lost its power when git was done, before all of it was on
+# the card
+back
+run "$K/coreone/install.sh" --version main || fail "the update ended with an error"
+echo "$BEFORE $NEW" > "$K/.git/coreone-checkout"
+: > "$K/klippy/added.py"
+run "$K/coreone/install.sh" --version main || fail "after a loss of power it can not be run again"
+whole "$NEW"
+# ... or before this script had named where the commits are from
+git -C "$K" remote remove origin
+run "$K/coreone/install.sh" --version main || fail "what it fetched itself is taken for commits of the owner"
+whole "$NEW"
+# A note that says nothing, and a whole Klipper
+: > "$K/.git/coreone-checkout"
+run "$K/coreone/install.sh" --version main || fail "an empty note stops it"
+whole "$NEW"
+ok "a loss of power at the end of it: the next run finishes it"
+
+# A file of the owner's where the new version has one stays
+back
+echo mine > "$K/klippy/added.py"
+! run "$K/coreone/install.sh" --version main || fail "a file of the owner's was lost"
+says "is in the way of the new version"; says "added.py"
+[ "$(cat "$K/klippy/added.py")" = mine ] || fail "a file of the owner's was lost"
+rm "$K/klippy/added.py"
+whole "$BEFORE"
+told "stop start "
+ok "a file of the owner's in the way of the new version stops it, and stays"
+
+# Another version than the one that was cut off: nothing of that one stays
+cut checkout reset
+back
+! run "$K/coreone/install.sh" --version main || fail "a checkout that was cut off went unnoticed"
+cut nothing
+half
+"${G[@]}" -C "$UP" rm -q klippy/added.py
+"${G[@]}" -C "$UP" commit -qm newer
+run "$K/.git/coreone-install.sh" --version main || fail "a newer version after one that was cut off"
+[ ! -e "$K/klippy/added.py" ] || fail "a file of the version that was cut off is left"
+whole "$(git -C "$UP" rev-parse HEAD)"
+ok "a newer version after one that was cut off"
+
+# 9. The services of Filament DB, where they are installed: renewed when they
+# are older than Klipper, with sudo only then.  (The script itself, with
+# stand-ins for root and systemd.  The bridge runs for 1000 s, or 0)
+mkdir -p "$TMP/units" "$TMP/asroot"
+cat > "$TMP/bin/systemctl" <<'EOF'
+#!/bin/sh
+case "$1" in is-active) exit 3 ;; show) echo 4711 ;; *) echo "systemctl $*" >> "$FDB_LOG" ;; esac
+EOF
+printf '#!/bin/sh\ncat "%s/runs-for"\n' "$TMP" > "$TMP/bin/ps"
+cat > "$TMP/bin/sudo" <<EOF
+#!/bin/sh
+echo "sudo \$*" >> "\$SUDO_LOG"
+[ -z "\${SUDO_FAIL:-}" ] || exit 1
+case "\$*" in *filament-db.sh*) PATH="$TMP/asroot:\$PATH" "\$@" ;; esac
+EOF
+printf '#!/bin/sh\necho 0\n' > "$TMP/asroot/id"
+chmod +x "$TMP/bin/"* "$TMP/asroot/id"
+export FDB_LOG="$TMP/fdb.log"
+NEW="$(git -C "$UP" rev-parse HEAD)"
+# (the new version has another container)
+sed -i.bak 's/^FILAMENT_DB_IMAGE=.*/FILAMENT_DB_IMAGE="ghcr.io\/example\/filament-db:2.0.0"/' "$UP/coreone/host/filament-db.sh"
+rm "$UP/coreone/host/filament-db.sh.bak"
+"${G[@]}" -C "$UP" commit -qam container
+NEW="$(git -C "$UP" rev-parse HEAD)"
+git -C "$K" fetch -q "$UP" main
+UNIT="$TMP/units/filament-db-bridge.service" CONTAINER="$TMP/units/filament-db.container"
+old_services() { echo "User=1000" > "$UNIT"; echo "Image=ghcr.io/example/filament-db:1.0.0" > "$CONTAINER"; }
+services() { back; : > "$FDB_LOG"; echo "$1" > "$TMP/runs-for"; shift; run "$@" "$K/coreone/install.sh" --version main; }
+UPDATE="sudo bash $K/coreone/host/filament-db.sh update"
+
+services 1000 || fail "the update ended with an error"
+! grep -q filament "$TMP/sudo.log" "$FDB_LOG" "$TMP/out" || fail "Filament DB was touched, and it is not installed"
+old_services
+services 1000 || fail "the update ended with an error"
+[ "$(cat "$TMP/sudo.log")" = "$UPDATE" ] || fail "sudo was asked: $(cat "$TMP/sudo.log")"
+grep -qx "Image=ghcr.io/example/filament-db:2.0.0" "$CONTAINER" || fail "the container is not the one of the new version"
+grep -qx "User=1000" "$UNIT" || fail "the bridge has another user"
+grep -q "^ExecStart=.*filament_db_bridge.py" "$UNIT" || fail "the bridge is not the one of the new version"
+[ "$(tr '\n' ';' < "$FDB_LOG")" = "systemctl daemon-reload;systemctl restart filament-db-bridge;" ] || fail "systemd was told: $(cat "$FDB_LOG")"
+echo 0 > "$TMP/runs-for"
+: > "$FDB_LOG"
+run "$K/coreone/install.sh" --version main || fail "the run ended with an error"
+[ ! -s "$TMP/sudo.log" ] && [ ! -s "$FDB_LOG" ] || fail "asked again, with nothing old: $(cat "$TMP/sudo.log")"
+says "OK       Filament DB and its bridge to Klipper are the version of this Klipper"
+ok "the services of Filament DB go with Klipper, with sudo when they are older and not else"
+
+old_services
+export SUDO_FAIL=1
+services 0 || fail "Klipper's update failed with the one of Filament DB"
+unset SUDO_FAIL
+[ "$(git -C "$K" rev-parse HEAD)" = "$NEW" ] || fail "Klipper is not at the new version"
+says "Klipper itself is up to date"
+says "To try once more, type this: sudo $K/coreone/host/filament-db.sh update"
+says "PROBLEM  Filament DB or its bridge to Klipper is older than this Klipper"
+[ "$(git -C "$H/dockside" rev-parse HEAD)" = "$DS_TWO" ] || fail "Dockside was left out"
+ok "... and when that fails, the update goes on and says what to type"
 echo "PASSED"

@@ -531,10 +531,10 @@ class Tests(screen.Tests):
         self.gcode_error("SCREEN_HOME", "the calibration is waiting")
         with open(os.path.join(self.gcode_dir, "later.gcode"), "w") as f:
             f.write("G4 P100\n")
-        api.gcode_ok("PRINT_AFTER FILE=later.gcode SECONDS=1")
+        self.gcode_error("PRINT_AFTER FILE=later.gcode SECONDS=1",
+                         "the calibration is waiting for an answer")
         time.sleep(3.)
-        check(self.print_state() == "standby"
-              and "wasn't started" in api.output_since(self.pos),
+        check(self.print_state() == "standby",
               "a delayed print in the calibration: %s" % (self.print_state(),))
         self.asks("5 of 9: Filament sensors")
         # ... nor does one that somebody starts (#297)

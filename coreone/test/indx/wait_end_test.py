@@ -743,7 +743,7 @@ WAITS = {
         '_query_stats': BOUNDED, 'query_nozzle': BOUNDED,
         'cmd_INDX_HEAD_CLEAR_FAULTS': BOUNDED},
     'indx_pressure_advance.py': {'_measure_step_response': BOUNDED},
-    'indx_selftest.py': {'_run_fan': BOUNDED},
+    'indx_selftest.py': {'_full_power': BOUNDED},
     'indx_setup.py': {'_find_filter_fan': BOUNDED},
     'load_cell.py': {'_collect_until': BOUNDED},
     'motion_queuing.py': {'_await_flush_time': MOVES,

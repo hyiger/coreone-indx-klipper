@@ -356,7 +356,9 @@ class Tests(run_filament_sensor_test.Tests):
         for script, want in (("PRINT_AFTER FILE=%s" % (PRINT_FILE,),
                               "more than 0"),
                              ("PRINT_AFTER FILE=%s HOURS=30" % (PRINT_FILE,),
-                              "24 hours")):
+                              "24 hours"),
+                             ("PRINT_AFTER FILE=gone.gcode HOURS=1",
+                              "can't open the file gone.gcode")):
             err = api.gcode(script)
             check(err is not None and want in err, "'%s': %s" % (script, err))
         pos = api.output_pos()
@@ -371,8 +373,8 @@ class Tests(run_filament_sensor_test.Tests):
         time.sleep(8.)
         check(self.print_state() != "printing", "a cancelled delayed print"
               " started")
-        # One whose time comes while somebody has a hand at the tools: it
-        # does not start, then or later
+        # While somebody has a hand at the tools none is set, and one whose
+        # time comes then does not start, then or later
         for macro, name in (("LOAD_FILAMENT", "waiting"),
                             ("LOAD_FILAMENT", "check"),
                             ("CHANGE_FILAMENT", "waiting"),
@@ -380,10 +382,17 @@ class Tests(run_filament_sensor_test.Tests):
             var = "SET_GCODE_VARIABLE MACRO=%s VARIABLE=%s VALUE=" % (
                 macro, name)
             api.gcode_ok(var + "True")
+            err = api.gcode("PRINT_AFTER FILE=%s SECONDS=1" % (PRINT_FILE,))
+            check(err is not None and "is waiting for an" in err
+                  and not api.query("gcode_macro PRINT_AFTER")['file'],
+                  "%s of %s: a delayed print was set: %s"
+                  % (name, macro, err))
+            api.gcode_ok(var + "False")
             pos = api.output_pos()
-            api.gcode_ok("PRINT_AFTER FILE=%s SECONDS=1" % (PRINT_FILE,))
+            api.gcode_ok("PRINT_AFTER FILE=%s SECONDS=3" % (PRINT_FILE,))
+            api.gcode_ok(var + "True")
             wait_for(lambda: "is waiting for an" in api.output_since(pos),
-                     8., "the word that a print did not start (%s of %s)"
+                     10., "the word that a print did not start (%s of %s)"
                      % (name, macro))
             api.gcode_ok(var + "False")
             time.sleep(2.)
@@ -710,6 +719,12 @@ class Tests(run_filament_sensor_test.Tests):
               % (self.print_state(), m, out[-1500:]))
         self.check_clean()
         had = self.loaded()[0]
+        # (a restart from here on finds the tool empty)
+        record = lambda: (self.loaded()[0], api.query("filaments")['out'][0],
+                          api.query("save_variables")['variables'][
+                              'fil_tool0'])
+        check(record() == ("PLA", True, "---"), "the record of the tool while"
+              " the change waits: %s" % (record(),))
         # Without filament the load is refused
         err = api.gcode(button(api, "_PRINT_CHANGE_LOAD"), 60.)
         check(err is not None and "sees no filament" in err,
@@ -719,6 +734,8 @@ class Tests(run_filament_sensor_test.Tests):
         pos = api.output_pos()
         api.gcode_ok(button(api, "_PRINT_CHANGE_LOAD"), 500.)
         check(m600()['step'] == "loaded", "after the load: %s" % (m600(),))
+        check(record() == ("PLA", False, "PLA"), "the record of the tool"
+              " after the load: %s" % (record(),))
         self.check_clean()
         api.gcode_ok(button(api, "_PRINT_CHANGE_RESUME"), 120.)
         wait_for(lambda: self.print_state() not in ("printing", "paused"),
