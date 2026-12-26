@@ -274,6 +274,16 @@ class State:
         # What moved the head since the last line of the file that prints
         self.printed, self.moved = None, None
 
+# Whether a line is this button, or its command typed without the number of
+# its question.  (A button of an earlier question has another one: it is no
+# answer to this one)
+def is_button(line, button):
+    values = [dict(re.findall(r"(\w+)=(\S*)", words))
+              for words in (line, button)]
+    return (line.split()[0] == button.split()[0] and all([
+        value == values[1].get(name) for name, value in values[0].items()
+        if name in numbers.COUNTS | {"JOB", "PAUSE"}]))
+
 class World:
     command_error = config_error = gcode.CommandError
     def __init__(self, sd_dir):
@@ -509,8 +519,9 @@ class World:
         state, gcode_io = self.state, self.objects['gcode_io']
         self.reactor.waits, state.closed_by, self.sent = 0, [], []
         name = line.split()[0].upper()
-        state.answers = state.hands is not None and name in [
-            button.split()[0] for button in state.hands['buttons'].values()]
+        state.answers = state.hands is not None and bool([
+            button for button in state.hands['buttons'].values()
+            if is_button(line, button)])
         error = None
         if name in ENDS:
             state.answers = True
@@ -1092,8 +1103,12 @@ PARTS = 4
 def try_part(part):
     matrix = Matrix(WORLD, LEFT)
     matrix.seen = set(KEYS)
-    for state in STATES[part::PARTS]:
-        matrix.try_events(state.way, "", state.saved)
+    # (a pool waits for ever for a process that ends by itself)
+    try:
+        for state in STATES[part::PARTS]:
+            matrix.try_events(state.way, "", state.saved)
+    except SystemExit as e:
+        return str(e)
     return (matrix.found, matrix.tried, matrix.states, matrix.ran,
             matrix.titles)
 
@@ -1127,6 +1142,8 @@ def test_every_command_in_every_state(world, idle):
         parts = pool.map(try_part, range(PARTS))
     found, tried, states, ran = {}, 0, 0, set()
     for part in parts:
+        if isinstance(part, str):
+            raise SystemExit(part)
         for key, f in part[0].items():
             if key not in found or len(f.way) < len(found[key].way):
                 found[key] = f
@@ -1172,6 +1189,14 @@ def test_an_open_gate_is_seen(sd_dir):
     seen = {f.line for f in matrix.found.values() if f.rule == "hands"}
     check(seen == {"T0", "G28", "PAUSE"}, "with an open gate: %s" % (seen,))
 
+# A button of an earlier question answers nothing
+def test_which_button_is_an_answer():
+    button = "_LOAD_FILAMENT_RUN LOAD=6"
+    for line, answers in ((button, True), ("_LOAD_FILAMENT_RUN", True),
+                          ("_LOAD_FILAMENT_RUN LOAD=1", False),
+                          ("_LOAD_FILAMENT_ABORT LOAD=6", False)):
+        check(is_button(line, button) == answers, "%s for %s" % (line, button))
+
 def main():
     logging.disable(logging.CRITICAL)
     with tempfile.TemporaryDirectory() as sd_dir:
@@ -1181,6 +1206,7 @@ def main():
         world = World(sd_dir)
         test_every_command_in_every_state(world, world.save())
         test_an_open_gate_is_seen(sd_dir)
+    test_which_button_is_an_answer()
     print("PASS")
 
 if __name__ == '__main__':
