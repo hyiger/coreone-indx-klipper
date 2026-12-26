@@ -895,7 +895,7 @@ the filament was pulled out, the sensors do not answer or the tool has filament 
 refused and nothing is picked, noted or closed.
 
 **Which filament it is** comes after the material on the printer's own screen when the printer has
-your [filaments from Filament DB](INSTALL.md#your-filaments-from-filament-db-if-you-use-it): first
+your [filaments from Filament DB](FILAMENTS.md#choose-your-own-spools-filament-db): first
 the vendor, then the color or name. With one vendor the first question is left out, and two spools
 of the same color show the grams that are left on them. The tool gets the vendor, name, color and
 spool together with its material when the load feeds, as from Dockside. **Not listed** loads it with
@@ -905,7 +905,7 @@ begins after the material. A page that asks this itself, as Dockside does, answe
 `_AUTOLOAD_LOAD` without the `CHOOSE=1` of the printer's own buttons, and is not asked again.
 
 **A spool that is held to an NFC reader** answers the same offer, if the Raspberry Pi has one
-([Install](INSTALL.md) says how to set it up). While an offer is up, also at
+([Your filaments and spools](FILAMENTS.md#scan-a-spool-nfc-reader) says how to set it up). While an offer is up, also at
 its question for the vendor or the color, the prompt then says which filament the tag names, and
 **Load** loads it as if it was chosen by hand: a scan alone never moves or heats anything. **Another spool**
 goes back to the materials. A spool of the inventory is noted with its number. For one that is not in
