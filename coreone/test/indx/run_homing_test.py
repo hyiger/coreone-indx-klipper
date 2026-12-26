@@ -141,7 +141,7 @@ class Tests(run_toolchanger_test.Tests):
         check(not status['calibrated'] and not status['refined']
               and status['origin'] is None, "status %s" % (status,))
         self.gcode_error("COREXY_HOME_MEASURE HOME=0", "Must home")
-        self.gcode_error("COREXY_HOME COARSE=0", "not calibrated")
+        self.gcode_error("COREXY_HOME COARSE=0", "isn't calibrated")
         # Without a calibration it homes as klippy does
         out = self.run_output("G28 X Y")
         check("homed coarsely" in out, "homing said '%s'" % (out,))
