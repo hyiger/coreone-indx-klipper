@@ -1948,6 +1948,14 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   Moonraker, whose update would otherwise part it from the printer's firmware. It refuses during a
   print and when changes made by hand would be lost. Tried in a container that was set up as
   MainsailOS 3.0.2 sets itself up, with Moonraker running; not on a Raspberry Pi yet. — 2026-12-16
+- **The guides in plain American English, with pictures of the printer's screen (documentation).** The
+  README, the installation guide, the page about the command window and the part of the slicer page that
+  is done by hand are written anew: shorter, with what an owner does first. Filament DB, the NFC reader
+  and what to do about filament that is stuck are on a page of their own (`coreone/docs/FILAMENTS.md`),
+  and what the practice installation still has to confirm is in `PRACTICE_INSTALL.md`. The guide no
+  longer says that filament that is stuck is not noticed, and it explains the buttons of the setup that
+  nobody explained. The pictures are drawn by the screen's own code from the
+  prompts of the macros. — 2026-12-25
 - **What a tool has loaded, a runout and `M600`: seven faults (macros, configuration and host-side,
   NO reflash).** Found by reading the code; ⚠ none of it has run on the printer.
   - A print that was cancelled while `M600` waited for the new filament, or a restart of Klipper then,

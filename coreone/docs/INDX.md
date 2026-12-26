@@ -919,7 +919,7 @@ the filament was pulled out, the sensors do not answer or the tool has filament 
 refused and nothing is picked, noted or closed.
 
 **Which filament it is** comes after the material on the printer's own screen when the printer has
-your [filaments from Filament DB](INSTALL.md#your-filaments-from-filament-db-if-you-use-it): first
+your [filaments from Filament DB](FILAMENTS.md#choose-your-own-spools-filament-db): first
 the vendor, then the color or name. With one vendor the first question is left out, and two spools
 of the same color show the grams that are left on them. The tool gets the vendor, name, color and
 spool together with its material when the load feeds, as from Dockside. **Not listed** loads it with
@@ -929,7 +929,7 @@ begins after the material. A page that asks this itself, as Dockside does, answe
 `_AUTOLOAD_LOAD` without the `CHOOSE=1` of the printer's own buttons, and is not asked again.
 
 **A spool that is held to an NFC reader** answers the same offer, if the Raspberry Pi has one
-([Install](INSTALL.md) says how to set it up). While an offer is up, also at
+([Your filaments and spools](FILAMENTS.md#scan-a-spool-nfc-reader) says how to set it up). While an offer is up, also at
 its question for the vendor or the color, the prompt then says which filament the tag names, and
 **Load** loads it as if it was chosen by hand: a scan alone never moves or heats anything. **Another spool**
 goes back to the materials. A spool of the inventory is noted with its number. For one that is not in
@@ -2350,8 +2350,10 @@ acted on last in the print that runs or is paused, and the number of that print
 
 ## Stuck filament
 
-> **Off in the stock configuration**, and new: the limit comes from three tools with PLA on the
-> first printer (2026-12-25). The pause itself has run on the simulated machine only.
+> **Off in the stock configuration.** On the first printer (2026-12-25, PLA) a filament held by hand
+> paused the print twice, at 12.3 and 12.4 kg, and the print then went on to its end. A tool whose
+> filament did not reach the gears was stopped at its first purge, at 0.4 kg, before it printed. The
+> limit comes from the tools of that one printer. It has not run with other materials.
 
 A tangled spool, or one that does not turn, holds the filament while the extruder goes on. The
 nozzle runs empty, the filament sensor still sees filament, and the print goes on in the air.
@@ -3602,8 +3604,9 @@ A heater whose temperature is not read for 30 seconds has failed.
 
 ## Beeper
 
-> The pin, the tone and the volume are those of Prusa's firmware. Heard on the printer with
-> `BEEPER TEST=1`; when it beeps is simulated only.
+> The pin, the tone and the volume are those of Prusa's firmware. Heard on the printer
+> (2026-12-25): `BEEPER TEST=1`, and the three short beeps of a print that stopped because its
+> filament was stuck. The one short beep has run on the simulated machine only.
 
 The xBuddy has a buzzer, and `[indx_beeper]` uses it when the printer needs somebody.
 
