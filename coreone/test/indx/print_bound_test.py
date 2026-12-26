@@ -11,6 +11,8 @@
 #   right after one that had one does not get that
 # - what is put away for a print that starts later is not for one before
 # - a runout is one of the print that runs, or none
+# - and one of a tool that the print uses: not of the one that was left in
+#   the head before its first T<n>
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import os, sys
@@ -325,6 +327,81 @@ def test_runout():
           % (status(),))
     m.poll()
     check(status()[0] == 2, "... stays: %s" % (status(),))
+
+# The filament sensors stop a print for a tool that it uses.  One that was
+# left in the head, or that the printer picks by itself for the vent, may be
+# empty.  (Every tool is, here.)
+def runout_machine():
+    m = Machine()
+    m.changer.tool_mapping = m.changer.auto_retract = None
+    m.changer.tool = 0
+    def change_tool(tool, **params):
+        m.changer.tool = tool
+    m.changer._change_tool = change_tool
+    m.reactor.register_callback = lambda func: None
+    for sensor in m.sensors.sensors:
+        sensor.state = "no_filament"
+    # What a look of the sensors stops the print for
+    def stops():
+        m.sensors._check_runout()
+        return sorted(m.sensors.handled)
+    m.stops_for = stops
+    m.pick = lambda tool: m.changer.cmd_T(Gcmd(), tool)
+    return m
+
+def test_tool_of_a_file():
+    m = runout_machine()
+    m.stats.start()
+    check(m.stops_for() == [], "tool 0 was left in the head")
+    # (the lever of the vent, before the first pick)
+    m.changer._change_tool(3)
+    check(m.stops_for() == [], "tool 3 opened the vent")
+    m.pick(1)
+    check(m.stops_for() == [1], "the first pick: %s" % (m.sensors.handled,))
+    # In the middle of the print the lever is moved once more
+    m.changer._change_tool(3)
+    check(m.stops_for() == [1], "the vent in the print")
+    m.changer._change_tool(1)
+    m.sensors.handled.clear()
+    check(m.stops_for() == [1], "the tool is back")
+    # The next print begins with that tool in the head
+    m.stats.state = "complete"
+    check(m.stops_for() == [], "after the print")
+    m.stats.start()
+    check(m.stops_for() == [], "the next print: tool 1 is left from before")
+    # ... which it picks (T1), as the slicer has it
+    m.pick(1)
+    check(m.stops_for() == [1], "T1 with tool 1 in the head")
+
+# A print without a T<n> uses what is in the head once it feeds
+def test_print_without_a_pick():
+    m = runout_machine()
+    m.stats.start()
+    check(m.stops_for() == [], "nothing was fed")
+    # (a retraction, and what the lock of the nozzle or a ram moves)
+    m.changer.note_e_move(-1.)
+    m.changer.note_e_move(1.2, own=True)
+    m.changer.count_fed(5.)
+    check(m.stops_for() == [], "still nothing by g-code")
+    m.changer.note_e_move(.02)
+    check(m.stops_for() == [0], "tool 0 prints: %s" % (m.sensors.handled,))
+
+# A print of a host is known some seconds late: its T<n> came before that
+def test_tool_of_a_host():
+    for announced in (False, True):
+        m = runout_machine()
+        if announced:
+            m.host_print('start')
+        m.objects['idle_timeout'].state = "Printing"
+        m.pick(2)
+        m.host_streams()
+        m.poll()
+        check(m.look()[1:] == ("host", "printing"), "the host prints")
+        check(m.stops_for() == ([2] if announced else []),
+              "T2, announced %s: %s" % (announced, m.sensors.handled))
+        m.changer.note_e_move(.02)
+        check(m.stops_for() == [2], "tool 2 prints, announced %s"
+              % (announced,))
 
 def main():
     for name, func in sorted(globals().items()):

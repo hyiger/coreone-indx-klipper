@@ -191,6 +191,8 @@ class IndxToolchanger:
     # says so (INDX_DOCK_ASIDE): also after the calibration was given up,
     # and over a restart (it is part of the stored state).  None: no dock
     head_in_dock = None
+    # The number of a print job and the tool that it uses (note_print_tool)
+    print_tool = None
     def __init__(self, config):
         self.printer = config.get_printer()
         self.reactor = self.printer.get_reactor()
@@ -484,6 +486,8 @@ class IndxToolchanger:
         if self.auto_retract is not None and delta_e:
             self.auto_retract.note_move(delta_e, own)
         if not own:
+            if delta_e > 0.:
+                self.print_tool = (self.print_job.number, self.tool)
             # What g-code moves and the purges of the nozzle cleaner (its
             # moves do not pass this transform) fed.  The motor moves of
             # the lock (own) are left out.
@@ -841,6 +845,19 @@ class IndxToolchanger:
     def is_printing(self):
         self._update_job()
         return self._is_printing()
+    # The tool in the head is one that the print uses: its g-code picked it
+    # (T<n>, also when it was in the head already), or a spool join did.  So
+    # is one that g-code feeds filament with (note_e_move): a print without
+    # a T<n>, or one of a host that was taken for a print only after it.
+    # One that was merely left in the head before the print is not, nor one
+    # that the printer picks by itself (for the lever of the chamber vent):
+    # that it has no filament stops nobody's print.
+    def note_print_tool(self):
+        self._look()
+        self.print_tool = (self.print_job.number, self.tool)
+    def is_print_tool(self, tool):
+        self._update_job()
+        return self.print_tool == (self.print_job.number, tool)
     # A print that runs or is paused: of a file, or of a host - also
     # what is left of a host's print after the file that it handed it
     # to, which is no job of its own, until its host says that it ended.
@@ -1513,6 +1530,7 @@ class IndxToolchanger:
     def cmd_T(self, gcmd, tool):
         self._change_tool(self._map_tool(tool),
                           **self._get_change_params(gcmd))
+        self.note_print_tool()
     cmd_INDX_PICK_TOOL_help = (
         "Pick up a tool with the INDX head, by its number on the printer")
     def cmd_INDX_PICK_TOOL(self, gcmd):

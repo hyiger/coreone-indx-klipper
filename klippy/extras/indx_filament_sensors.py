@@ -258,9 +258,11 @@ class IndxFilamentSensors:
         if sensor.state != "no_filament" or not sensor.enabled:
             return
         changer = self.printer.lookup_object('indx_toolchanger', None)
-        if changer is not None and changer.busy:
-            # (a tool change is under way: the tool is looked at again
-            # once it is clear which one prints)
+        if changer is not None and (changer.busy
+                                    or not changer.is_print_tool(tool)):
+            # (a tool change is under way, or the print has not used the
+            # tool yet: one that was left in the head before it.  It is
+            # looked at again once it is clear which one prints)
             return
         self.handled.add(tool)
         self.reactor.register_callback(lambda e: self._runout(tool))

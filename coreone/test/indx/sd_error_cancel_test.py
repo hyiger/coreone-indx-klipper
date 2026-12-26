@@ -2466,6 +2466,7 @@ class RunoutGcode:
 # Returns them, and their next look with what it asks for.
 def runout_sensors(m, tc):
     tc.tool, tc.busy = 0, False
+    tc.note_print_tool()
     m.printer.objects['idle_timeout'].status['state'] = "Printing"
     m.gcode.mutex = PtyMutex()
     m.reactor.register_callback = (
