@@ -433,7 +433,8 @@ class FakePrinter:
             f.printer = self
             f.gcode = self.gcode
             f.tools = max(tools, 1)
-            f.overrides = {}
+            f.overrides, f.old_names = {}, {}
+            f.out, f._gone = [False] * f.tools, [False] * f.tools
             f.loaded = [filaments_module.NONE] * f.tools
             f.swapped = [False] * f.tools
             f.prev_material = [filaments_module.NONE] * f.tools

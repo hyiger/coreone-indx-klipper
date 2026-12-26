@@ -103,7 +103,7 @@ def make(tool=0, vent=True, **state):
         'INDX_PICK_TOOL': pick, 'G12': clean,
         '_FILAMENT_MATERIAL_CHECK': material}, **state)
     printer.materials = object.__new__(filament_spool_test.fm.Filaments)
-    printer.materials.overrides = {}
+    printer.materials.overrides, printer.materials.old_names = {}, {}
     st = printer.status
     st['indx_toolchanger'] = Changer(printer, st['indx_toolchanger'])
     st['indx_toolchanger'].update(

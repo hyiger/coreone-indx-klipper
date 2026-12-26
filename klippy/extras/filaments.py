@@ -49,7 +49,7 @@
 #   bed: 90
 #   abrasive: True
 
-import re
+import logging, re
 
 # --- Prusa's preset table, ported verbatim from src/common/filament.cpp ------------
 # Its own comment: "These temperatures correspond to slicer defaults for MBL."
@@ -146,8 +146,12 @@ M865_FIELDS = {
     'C': 'chamber_target', 'D': 'chamber_min', 'E': 'chamber_max',
     'F': 'filtration', 'A': 'abrasive', 'G': 'is_flexible',
 }
-# The highest temperature that M865 takes (C)
+# The highest temperature that M865 takes (C), if no heater takes less
 M865_MAX_TEMP = 500
+# What M865 has set is kept by save_variables under OVR_VAR, the name as it
+# is, '_' and the field.  Until 2026-12 it was OLD_OVR_VAR, with '_' for all in
+# the name that is no letter or digit: PLA+ and MY_PLA came back as other names.
+OVR_VAR, OLD_OVR_VAR = 'fil_set_', 'fil_ovr_'
 
 # Names that mean an existing preset under a different label. Our machine profile
 # renders TPU as FLEX (Prusa's vendor profile sets filament_type=FLEX), but a human
@@ -247,6 +251,11 @@ class Filaments:
         self.changes = [0] * self.tools
         # Per-material parameter overrides (M865 / [filaments NAME] sections).
         self.overrides = {}
+        # What was saved under OLD_OVR_VAR: the name with '-' for all that is no
+        # letter or digit -> the name in overrides
+        self.old_names = {}
+        # Saved values that this printer can't heat to: told once it is ready
+        self.left_out = []
         # NOTE the prefix is 'filaments ', not 'filament ': Klipper resolves a section
         # `[filament X]` to a module named filament.py, which does not exist. Prefix
         # sections have to share this module's own name.
@@ -322,7 +331,7 @@ class Filaments:
         # base and params() gives it DEFAULTS + its own values. That is the mechanism working
         # as intended -- but it means a FLEXIBLE material defined this way must set
         # is_flexible and mvs explicitly, or it is handled as a rigid one.
-        if name in self.overrides:
+        if self._own_name(name) is not None:
             return name, name
         return name, None
 
@@ -362,9 +371,17 @@ class Filaments:
         # An override may target the alias (PETG-CF) or the base preset (PETG);
         # the more specific one wins.
         for key in (base, name):
-            if key and key in self.overrides:
-                p.update(self.overrides[key])
+            own = self._own_name(key) if key else None
+            if own is not None:
+                p.update(self.overrides[own])
         return p
+
+    def _own_name(self, name):
+        """The name in overrides that has a material's own parameters, or None.
+        (Those of an older version count for each name that they may be of.)"""
+        if name in self.overrides:
+            return name
+        return self.old_names.get(re.sub(r'[^A-Z0-9]', '-', name))
 
     def base_preset(self, name):
         """The preset a material name takes its parameters from, None if there is none."""
@@ -373,7 +390,7 @@ class Filaments:
 
     def known(self, name):
         _, base = self._normalise(name)
-        return base is not None or name in self.overrides
+        return base is not None or self._own_name(name) is not None
 
     # --- config / persistence -----------------------------------------------------
     def _load_override_section(self, c):
@@ -403,7 +420,11 @@ class Filaments:
         return 'fil_spool%d' % (tool,)
 
     def _var_ovr(self, name, field):
-        return 'fil_ovr_%s_%s' % (re.sub(r'[^A-Za-z0-9]', '_', name).lower(), field)
+        return '%s%s_%s' % (OVR_VAR, name.lower(), field)
+
+    def _old_var_ovr(self, name, field):
+        return '%s%s_%s' % (OLD_OVR_VAR,
+                            re.sub(r'[^A-Za-z0-9]', '_', name).lower(), field)
 
     def _persist(self, var, literal):
         self.gcode.run_script_from_command(
@@ -429,42 +450,70 @@ class Filaments:
                 if isinstance(sp, dict) and self.loaded[i] != NONE:
                     self.spool[i] = clean_spool(sp)
             # Restore persisted per-material overrides (M865-set).
-            prefix = 'fil_ovr_'
-            for key, val in v.items():
-                if not key.startswith(prefix):
-                    continue
-                if val is None:
-                    continue          # tombstone written by `M865 R` -- override cleared
-                body = key[len(prefix):]
-                for f in FIELDS:
-                    if body.endswith('_' + f):
-                        mat = body[:-(len(f) + 1)].replace('_', '-').upper()
-                        self.overrides.setdefault(mat, {})[f] = val
-                        break
+            self._restore_overrides(v)
         # Safety: a preset must not ask for more than the heaters can deliver.
         # Prusa does this at compile time (temperatures_are_within_spec static_assert);
         # here it is a connect-time check. Read from the heater objects, NOT from
         # configfile's status 'settings' -- that is built from access_tracking and is
         # not populated yet this early.
-        emax = bmax = None
-        try:
-            emax = self.printer.lookup_object('extruder').get_heater().max_temp
-        except Exception:
-            pass
-        try:
-            bmax = self.printer.lookup_object('heater_bed').heater.max_temp
-        except Exception:
-            pass
+        # (What M865 has saved was looked at before: it does not stop klippy.)
+        limits = self._limits()
         for name in list(PRESETS) + list(self.overrides):
             p = self.params(name)
-            if emax is not None and max(p['nozzle'], p['preheat']) > emax - 5:
+            nozzle = max(p['nozzle'], p['preheat'])
+            if nozzle > limits.get('nozzle', nozzle):
                 raise self.printer.config_error(
-                    "[filaments] '%s' wants nozzle %dC but extruder max_temp is %.0fC"
-                    % (name, max(p['nozzle'], p['preheat']), emax))
-            if bmax is not None and p['bed'] > bmax - 5:
+                    "[filaments] '%s' wants nozzle %dC but extruder max_temp"
+                    " is %.0fC"
+                    % (name, nozzle, limits['nozzle'] + 5))
+            if p['bed'] > limits.get('bed', p['bed']):
                 raise self.printer.config_error(
-                    "[filaments] '%s' wants bed %dC but heater_bed max_temp is %.0fC"
-                    % (name, p['bed'], bmax))
+                    "[filaments] '%s' wants bed %dC but heater_bed max_temp"
+                    " is %.0fC"
+                    % (name, p['bed'], limits['bed'] + 5))
+
+    def _limits(self):
+        """The highest temperature that a material may ask for, by field: 5C
+        below max_temp. (A heater that is not there limits nothing.)"""
+        out = {}
+        try:
+            emax = self.printer.lookup_object('extruder').get_heater().max_temp
+            out['nozzle'] = out['preheat'] = emax - 5
+        except Exception:
+            pass
+        try:
+            bed = self.printer.lookup_object('heater_bed')
+            out['bed'] = bed.heater.max_temp - 5
+        except Exception:
+            pass
+        return out
+
+    def _restore_overrides(self, variables):
+        limits = self._limits()
+        # (what is saved under the name as it is comes last: it is the newer)
+        for prefix in (OLD_OVR_VAR, OVR_VAR):
+            for key, val in sorted(variables.items()):
+                if not key.startswith(prefix):
+                    continue
+                if val is None:
+                    continue      # tombstone written by `M865 R`: cleared
+                body = key[len(prefix):]
+                f = next((f for f in FIELDS if body.endswith('_' + f)), None)
+                if f is None:
+                    continue
+                mat = body[:-(len(f) + 1)].upper()
+                old = None
+                if prefix == OLD_OVR_VAR:
+                    old = mat.replace('_', '-')
+                    # (PLA+ and ABS+ are names, PLA- is none)
+                    mat = old[:-1] + '+' if old.endswith('-') else old
+                if (not isinstance(val, (int, float))
+                        or val > limits.get(f, val)):
+                    self.left_out.append((mat, f, val))
+                    continue
+                self.overrides.setdefault(mat, {})[f] = val
+                if old is not None:
+                    self.old_names[old] = mat
 
     def _handle_ready(self):
         for i, sname in enumerate(self.sensors):
@@ -475,6 +524,21 @@ class Filaments:
                         "[filaments] sensor_tool%d: no such object '%s'" % (i, sname))
         reactor = self.printer.get_reactor()
         reactor.register_timer(self._poll, reactor.monotonic() + 2.)
+        self._report_left_out()
+
+    def _report_left_out(self):
+        limits = self._limits()
+        for name, field, val in self.left_out:
+            msg = ("The saved %s setting for %s (%s) was ignored because this "
+                   "printer allows %d C at most. Set it again with M865, or "
+                   "run M865 S\"%s\" R to go back to the defaults."
+                   % (field, name, val, limits[field], name)
+                   if isinstance(val, (int, float)) else
+                   "The saved %s setting for %s (%s) was ignored because it "
+                   "isn't a number. Set it again with M865."
+                   % (field, name, val))
+            logging.info("filaments: %s", msg)
+            self.gcode.respond_info(msg)
 
     # --- presence tracking ---------------------------------------------------------
     def _poll(self, eventtime):
@@ -1080,15 +1144,19 @@ class Filaments:
             tool = whole('L', lslot, 0, self.tools - 1)
 
         reset = bool(re.search(r'(?:^|\s)R(?:\s|$)', line, re.I))
-        prev = dict(self.overrides.get(name, {}))
+        prev = dict(self.overrides.get(self._own_name(name), {}))
         ovr = {} if reset else dict(prev)
+        # (the next start would refuse more than the heaters take)
+        limits = self._limits()
         touched = False
         for letter, field in M865_FIELDS.items():
             v = opt(letter)
             if v is None or v == '':
                 continue
             ovr[field] = (bool(whole(letter, v, 0, 1)) if field in BOOLEAN
-                          else whole(letter, v, 0, M865_MAX_TEMP))
+                          else whole(letter, v, 0,
+                                     min(limits.get(field, M865_MAX_TEMP),
+                                         M865_MAX_TEMP)))
             touched = True
         if touched or reset:
             if ovr:
@@ -1101,9 +1169,17 @@ class Filaments:
             # R drops fields, so any previously persisted one that survives into no
             # override must be tombstoned -- otherwise it comes straight back on the
             # next klippy start and `M865 R` silently does nothing across a restart.
-            for field in prev:
-                if field not in ovr:
+            # (By what is saved: a value that was left out at the start is no
+            # override. And what an older version saved is all replaced.)
+            sv = self.printer.lookup_object('save_variables', None)
+            saved = {} if sv is None else sv.allVariables
+            for field in FIELDS:
+                if (field not in ovr
+                        and saved.get(self._var_ovr(name, field)) is not None):
                     self._persist(self._var_ovr(name, field), 'None')
+                if saved.get(self._old_var_ovr(name, field)) is not None:
+                    self._persist(self._old_var_ovr(name, field), 'None')
+            self.old_names.pop(re.sub(r'[^A-Z0-9]', '-', name), None)
 
         if lslot is not None:
             self._set(tool, name)

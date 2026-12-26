@@ -1172,6 +1172,12 @@ change without `FILAMENT=` gives a tool the material that it has. If that is one
 loaded (`SET_FILAMENT` notes any name), the change asks for `FILAMENT=`. All of this is checked, for
 every tool of a `CHANGE_ALL`, before anything is picked, unloaded or noted.
 
+`M865 S"<name>" T<nozzle> P<preheat> B<bed>` sets the temperatures of a material and keeps them, under
+the name as it is written (`PLA+` is neither `PLA` nor `PLA-CF`); `M865 S"<name>" R` goes back to the
+defaults. A temperature that is less than 5 °C below the `max_temp` of its heater is refused, and one
+that was saved and is too high for the printer now is ignored when Klipper starts, which says so. In
+a `[filaments NAME]` section it is an error of the configuration.
+
 `TEMP=` of `LOAD_FILAMENT`, `UNLOAD_FILAMENT`, `CHANGE_FILAMENT` and `PURGE_FILAMENT` is checked at
 the same point: a number from `min_extrude_temp` to `max_temp` of `[extruder]`.
 
