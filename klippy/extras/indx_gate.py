@@ -129,7 +129,7 @@ TABLE = (
     (FREE, (), "_LOAD_FILAMENT_ABORT _CHANGE_FILAMENT_ABORT _CHANGE_ALL_ABORT"
      " _COLD_PULL_ABORT _COLD_PULL_FINISH _AUTOLOAD_DISMISS _CAL_STOP"
      " _CAL_CLOSE _ST_CLOSE _SETUP_LATER _SETUP_NEVER _PRINT_AFTER_CLEAR"
-     " _FILAMENT_STUCK_CLOSE"
+     " _FILAMENT_STUCK_CLOSE _HEATBREAK_FAN_CLOSE"
      " INDX_DOCK_ABORT INDX_DOCK_ASIDE"
      " CANCEL_PRINT SOFT_ABORT SOFT_ABORT_RESET"),
     # They know better themselves: the job and the pause that they belong
@@ -159,7 +159,7 @@ TABLE = (
      " QUERY_NOZZLES SET_NOZZLE"
      " SET_FILAMENT CLEAR_FILAMENT QUERY_FILAMENT LIST_FILAMENTS"
      " SET_FILAMENT_SPOOL FILAMENT_PURGED FILAMENT_CHECK M865"
-     " _FILAMENT_MATERIAL_CHECK"
+     " _FILAMENT_MATERIAL_CHECK _NOTE_FILAMENT_OUT"
      " SET_SHEET LIST_SHEETS APPLY_SHEET SHEET_SAVE_Z"
      " M106 M107 M141 M191 SET_CHAMBER_TEMPERATURE CHAMBER_COOLING_STATUS"
      " CHAMBER_PROTECTION_STATUS CHAMBER_FILTRATION CHAMBER_FILTER_CHANGED"
@@ -418,12 +418,19 @@ class IndxGate:
         return (not self.changer.print_or_pause() and PULL in waiting
                 and self._waits((PULL, CAL_LOADS)) is None
                 and self._tool_param(gcmd) == self._macro(PULL).get('tool'))
-    # In the pause of a print whose nozzle was lost the head may get one
+    # In the pause of a print whose nozzle was lost the head may get one,
+    # but not where a hand may be: a filament change waits
     def _lost_nozzle(self, gcmd):
         pause_resume = self.printer.lookup_object('pause_resume', None)
         paused = (self.changer.current_job(False)[2] == "paused"
                   or (pause_resume is not None and pause_resume.is_paused))
-        return paused and self.changer.tool is None
+        if not paused or self.changer.tool is not None:
+            return False
+        waits = self._waits(())
+        if waits is not None:
+            # (which says more than that the print is paused)
+            raise gcmd.error("%s: %s." % (gcmd.get_command(), waits))
+        return True
     # (measures only with I; otherwise it asks for a measurement later)
     def _noted_only(self, gcmd):
         return 'I' not in gcmd.get_command_parameters()

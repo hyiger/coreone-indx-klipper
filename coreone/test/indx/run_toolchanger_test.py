@@ -616,10 +616,18 @@ class Tests:
         api.gcode_ok("T0", 90.)
         check(machine.head_nozzle == 0, "no change after a restart")
         self.check_clean()
-        # A change that did not come to its end: which nozzle is it?
-        status = self.restart_klippy({'tool': None, 'changing': True})
-        check(status['state'] == "unknown_nozzle", "state %s" % (status,))
+        # A change that did not come to its end, in the last dock (behind
+        # which the waste bin is): nothing homes before the head is out
+        status = self.restart_klippy({'tool': None, 'changing': True,
+                                      'head_in_dock': 7})
+        check(status['state'] == "unknown_nozzle"
+              and status['head_in_dock'] == 7, "state %s" % (status,))
         api = self.session.api
+        self.gcode_error("G28 X Y", "may still be in dock 7")
+        api.gcode_ok("INDX_DOCK_ASIDE DOCK=7")
+        check(self.stored_state() == {'tool': None, 'changing': True},
+              "stored state %s" % (self.stored_state(),))
+        # ... and which nozzle is it?
         self.gcode_error("T1", "doesn't know which")
         self.gcode_error("P0", "doesn't know which")
         self.gcode_error("INDX_SET_TOOL TOOL=-1", "There is a nozzle")
@@ -958,6 +966,10 @@ class Tests:
         temp = api.query("indx_head")['nozzle_temp']
         check(abs(temp - 150.) < 4., "the nozzle is at %.1f" % (temp,))
         self.check_head_at(self.cleaner_pos(-10.35, -8.), "after cleaning")
+        # (a pause goes by that, until the nozzle is in the cleaner again)
+        probing_temp = lambda: api.query("indx_nozzle_cleaner")['probing_temp']
+        check(probing_temp() == 150., "ready for probing at %s"
+              % (probing_temp(),))
         api.gcode_ok("M104 S0")
         wait_for(lambda: sim.target == 0, 5., "the heater to be off")
         api.gcode_ok("SET_FILAMENT TYPE=--- TOOL=1")
@@ -966,6 +978,8 @@ class Tests:
         self.take_events()
         targets = self.watch_targets("INDX_CLEAN_TOOLS TOOLS=0,7 TEMP=200",
                                      240.)
+        check(probing_temp() is None, "still ready for probing at %s"
+              % (probing_temp(),))
         check(targets == [0, 200, 0, 200, 0], "targets %s" % (targets,))
         check(self.take_events() == ["parked in 1", "picked 0", "parked in 0",
                                      "picked 7", "parked in 7"],
@@ -1653,6 +1667,12 @@ class Tests:
         wait_for(lambda: print_state() == "paused", 2., "the print to pause",
                  api)
         self.gcode_error("M104 S200", "no nozzle", 10.)
+        # ... and goes on with its tool, not without one
+        self.gcode_error("RESUME", "paused with tool 1, and there's no tool"
+                         " in the head", 10.)
+        check(print_state() == "paused"
+              and api.query("pause_resume")['paused_tool'] == 1,
+              "print %s, %s" % (print_state(), api.query("pause_resume")))
         api.gcode_ok("CANCEL_PRINT", 10.)
         check(print_state() == "cancelled", "print %s" % (print_state(),))
         self.gcode_error("M104 S200", "no nozzle")

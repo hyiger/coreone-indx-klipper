@@ -227,6 +227,7 @@ class CoreXYHomeRefine:
             raise self.printer.config_error(
                 "%s: safe_start is on, but %s" % (self.name, problem))
         self.toolhead = self.printer.lookup_object('toolhead')
+        self.config_velocity = self.toolhead.get_max_velocity()[0]
         kin = self.toolhead.get_kinematics()
         self.rails = kin.rails[:2]
         # Motor A turns with X + Y, motor B with X - Y
@@ -865,7 +866,7 @@ class CoreXYHomeRefine:
     # put into by hand - still say where that is.  False without a
     # calibration.
     def locate(self, gcmd):
-        return self._at_home_accel(self._locate, gcmd)
+        return self._at_home_limits(self._locate, gcmd)
     def _locate(self, gcmd):
         if self.origin is None:
             return False
@@ -875,19 +876,22 @@ class CoreXYHomeRefine:
         return True
     def _measure_located(self, origin):
         return self._measure_home(origin, search=True)
-    # A home has an acceleration of its own: a stall is felt at the one
-    # that the stops were found with, and a print may have left any.
-    def _at_home_accel(self, func, gcmd):
-        if self.accel is None:
-            return func(gcmd)
+    # A home has limits of its own: a stall is felt at the acceleration
+    # that the stops were found with, and a print may have left any.  Nor
+    # is one felt below a speed (coolstep_threshold): a velocity limit
+    # under that of the configuration had the motors run on at the stops.
+    def _at_home_limits(self, func, gcmd):
         toolhead = self.toolhead
-        max_accel = toolhead.get_max_velocity()[1]
-        toolhead.set_max_velocities(None, min(max_accel, self.accel),
-                                    None, None)
+        velocity, accel = toolhead.get_max_velocity()
+        home_accel = accel
+        if self.accel is not None:
+            home_accel = min(accel, self.accel)
+        toolhead.set_max_velocities(max(velocity, self.config_velocity),
+                                    home_accel, None, None)
         try:
             return func(gcmd)
         finally:
-            toolhead.set_max_velocities(None, max_accel, None, None)
+            toolhead.set_max_velocities(velocity, accel, None, None)
     def _with_retries(self, gcmd, func, retries=None):
         error = None
         rehome = retries is None
@@ -935,7 +939,7 @@ class CoreXYHomeRefine:
     cmd_COREXY_HOME_help = "Home X and Y, to the microstep"
     def cmd_COREXY_HOME(self, gcmd):
         self._check_not_by_hand()
-        self._at_home_accel(self._home, gcmd)
+        self._at_home_limits(self._home, gcmd)
     def _home(self, gcmd):
         refine = gcmd.get_int('REFINE', 1, minval=0, maxval=1)
         coarse = gcmd.get_int('COARSE', 1, minval=0, maxval=1)
@@ -979,7 +983,7 @@ class CoreXYHomeRefine:
     cmd_COREXY_HOME_CALIBRATE_help = "Calibrate precise homing"
     def cmd_COREXY_HOME_CALIBRATE(self, gcmd):
         self._check_not_by_hand()
-        self._at_home_accel(self._calibrate, gcmd)
+        self._at_home_limits(self._calibrate, gcmd)
     def _calibrate(self, gcmd):
         homes = gcmd.get_int('HOMES', self.calibration_homes, minval=1)
         self._home_coarse(safe_start=self.safe_start,
@@ -1048,7 +1052,7 @@ class CoreXYHomeRefine:
     cmd_COREXY_HOME_MEASURE_help = "Measure the distances to the stops"
     def cmd_COREXY_HOME_MEASURE(self, gcmd):
         self._check_not_by_hand()
-        self._at_home_accel(self._measure, gcmd)
+        self._at_home_limits(self._measure, gcmd)
     def _measure(self, gcmd):
         samples = gcmd.get_int('SAMPLES', 5, minval=1, maxval=100)
         if gcmd.get_int('HOME', 1, minval=0, maxval=1):

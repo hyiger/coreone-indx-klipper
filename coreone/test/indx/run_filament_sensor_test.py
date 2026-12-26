@@ -35,6 +35,10 @@ PRINT_MOVES = 8
 PRINT_GCODE = ("G90\nG1 X100 Y100 F6000\n"
                + "G1 X140 Y100 F1200\nG1 X100 Y100 F1200\n" * PRINT_MOVES)
 PRINT_TIME = PRINT_MOVES * 2 * 40. / 20.
+# One that has moved for some seconds before it picks its tool
+LATE_PICK_GCODE = ("G90\nG1 X100 Y100 F6000\n"
+                   + "G1 X140 Y100 F1200\nG1 X100 Y100 F1200\n" * 2
+                   + "T1\nG1 X140 Y100 F1200\nG1 X100 Y100 F1200\n")
 # The same with the extruder pushing 2 mm/s of filament, and what the load
 # cell reads then with a filament that is stuck (g, and its counts)
 PUSH_GCODE = ("G90\nM83\nG1 X100 Y100 F6000\n"
@@ -110,8 +114,12 @@ class Tests(run_bed_test.Tests):
         wait_for(lambda: self.sensors()['sensors'] == want, timeout,
                  "the sensors to be %s (they are %s)"
                  % (want, self.sensors()['sensors']))
-    def start_print(self, gcode=PRINT_GCODE):
+    def start_print(self, gcode=PRINT_GCODE, pick=True):
         api = self.session.api
+        if pick:
+            # (as a slicer writes it: a tool that is merely in the head is
+            # none that the print uses)
+            gcode = "T%d\n" % (self.changer()['tool'],) + gcode
         with open(os.path.join(self.gcode_dir, PRINT_FILE), "w") as f:
             f.write(gcode)
         api.gcode_ok("SDCARD_PRINT_FILE FILENAME=%s" % (PRINT_FILE,), 30.)
@@ -281,8 +289,18 @@ class Tests(run_bed_test.Tests):
         time.sleep(1.)
         check(self.sensors()['runout_tool'] is None,
               "a runout without a print: %s" % (self.sensors(),))
+        # ... nor for a tool that was left in the head, before the print
+        # picks its first one
+        self.start_print(LATE_PICK_GCODE, pick=False)
+        wait_for(lambda: self.print_state() != "printing", 120.,
+                 "the print with tool 1 to end", api)
+        check(self.print_state() == "complete" and machine.head_nozzle == 1
+              and self.sensors()['runout_tool'] is None,
+              "a print that begins with an empty tool in the head: '%s', %s"
+              % (self.print_state(), self.sensors()))
         self.set_filament(0, True)
         self.wait_sensors(["has_filament"] * 8)
+        api.gcode_ok("T0", 90.)
         self.start_print()
         self.set_filament(3, False)
         time.sleep(2.)
@@ -521,8 +539,11 @@ class Tests(run_bed_test.Tests):
             pos = api.output_pos()
             start, removed = time.monotonic(), None
             # (a print is a run of moves: short ones here, as a host
-            # sends them, many to the five seconds of a look)
-            stream_moves = ("G1 X100 Y100 F1200", "G1 X102 Y100 F1200")
+            # sends them, many to the five seconds of a look.  They feed
+            # filament, which makes the tool one that the print uses)
+            send_stream("M83")
+            stream_moves = ("G1 X100 Y100 E0.02 F1200",
+                            "G1 X102 Y100 E0.02 F1200")
             while not paused():
                 now = time.monotonic()
                 check(now < start + 40., "the host was not told to stop")

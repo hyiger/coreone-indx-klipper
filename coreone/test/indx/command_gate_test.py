@@ -592,6 +592,21 @@ def test_exceptions():
              False),
             ("a load, the nozzle lost", both(LOAD, lost),
              "SCREEN_PICK TOOL=2", False),
+            # (the hand of who changes the filament may be there: neither
+            # of the two, whoever sends it)
+            ("a filament change, the nozzle lost",
+             both(CHANGE_600, paused, lost), "SCREEN_PICK TOOL=2", False),
+            ("a filament change, the nozzle lost",
+             both(CHANGE_600, paused, lost), "INDX_PICK_TOOL TOOL=2", False),
+            ("a filament change of a host's print, the nozzle lost",
+             both(CHANGE_600, job("host", "paused", paused=True), lost),
+             "SCREEN_PICK TOOL=2", False),
+            ("a filament change that takes its last steps, the nozzle lost",
+             both(CHANGE_600, waits("M600", step="resuming"), paused, lost),
+             "SCREEN_PICK TOOL=2", True),
+            ("a filament change of another print, the nozzle lost",
+             both(CHANGE_600, waits("M600", job=2, pause=0), paused, lost),
+             "SCREEN_PICK TOOL=2", True),
             ("a load", LOAD, "M574 T215 F4", True),
             ("a load", LOAD, "M574 T215 F4 I", False),
             ("a load", LOAD, "M870", True),
@@ -669,6 +684,10 @@ def test_exceptions():
         error = bench.send(line)
         check((error is None) == taken and bool(bench.ran) == taken,
               "%s, %s: %s" % (what, line, error))
+        # (and what to do: not to resume, which is refused as well)
+        check(taken or "a filament change" not in what
+              or "run M600 to continue it" in error,
+              "%s, %s: said '%s'" % (what, line, error))
     print("ok: the exceptions, each for its own tool")
 
 # What goes down to the bed is refused in the pause of a print from anywhere,
@@ -905,6 +924,8 @@ def test_steps_are_not_checked():
 OWN_STEPS = {
     'filament_switch_sensor.py': "a runout is part of the print",
     'indx_filament_sensors.py': "a runout is part of the print",
+    'indx_heatbreak_fan.py': "a fan that has stopped pauses the print, and"
+                             " switches the nozzle off",
     'indx_stuck_filament.py': "a filament that is stuck pauses the print",
     'indx_toolchanger.py': "a nozzle that was lost pauses the print",
     'chamber_protection.py': "a chamber that is too hot",

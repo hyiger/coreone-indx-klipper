@@ -4,7 +4,8 @@
 # SPOOL_ID=, SET_FILAMENT_SPOOL, the status' slots), with the real
 # save_variables and G-code's quoting as klippy does it, across a restart.
 # And which names of a material a tool may be loaded with (#357): what a
-# macro asks before it does anything (_FILAMENT_MATERIAL_CHECK).
+# macro asks before it does anything (_FILAMENT_MATERIAL_CHECK).  What M865
+# saves for a material, over a restart, and what the heaters can't reach.
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import os, shlex, sys, tempfile
@@ -92,16 +93,26 @@ class Config:
     def error(self, msg):
         return CommandError(msg)
 
-def start(varfile, tools=8):
+# The heaters of a printer: the highest temperatures of its configuration
+class Heater:
+    def __init__(self, max_temp):
+        self.max_temp, self.heater = max_temp, self
+    def get_heater(self):
+        return self
+
+def start(varfile, tools=8, sections={}, extruder=290., bed=120.):
     """klippy, started: save_variables reads its file, filaments its variables"""
     printer = Printer()
     gcode = GCode(printer)
     printer.objects['gcode'] = gcode
     sv = sv_module.SaveVariables(Config(printer, varfile))
     printer.objects['save_variables'] = sv
+    printer.objects['extruder'] = Heater(extruder)
+    printer.objects['heater_bed'] = Heater(bed)
     f = object.__new__(fm.Filaments)
     f.printer, f.gcode, f.tools = printer, gcode, tools
-    f.overrides = {}
+    f.overrides = {name: dict(sections[name]) for name in sections}
+    f.old_names, f.left_out = {}, []
     f.loaded = [fm.NONE] * tools
     f.swapped = [False] * tools
     f.prev_material = [fm.NONE] * tools
@@ -109,12 +120,14 @@ def start(varfile, tools=8):
     f.spool = [None] * tools
     f.changes = [0] * tools
     f.sensors = [None] * tools
+    f.out, f._gone = [False] * tools, [False] * tools
     for name, func in (('SET_FILAMENT', f.cmd_SET_FILAMENT),
                        ('SET_FILAMENT_SPOOL', f.cmd_SET_FILAMENT_SPOOL),
                        ('CLEAR_FILAMENT', f.cmd_CLEAR_FILAMENT),
                        ('QUERY_FILAMENT', f.cmd_QUERY_FILAMENT),
                        ('LIST_FILAMENTS', f.cmd_LIST_FILAMENTS),
                        ('FILAMENT_CHECK', f.cmd_FILAMENT_CHECK),
+                       ('_NOTE_FILAMENT_OUT', f.cmd__NOTE_FILAMENT_OUT),
                        ('_FILAMENT_MATERIAL_CHECK',
                         f.cmd__FILAMENT_MATERIAL_CHECK),
                        ('M865', f.cmd_M865)):
@@ -305,6 +318,252 @@ def test_removal_and_stream(varfile):
           "one question, and the stream is as it was: %s, %s"
           % (asked, stream()))
 
+# What has left the sensor in a print, or once a load has fed it, is looked
+# at when that is over: it is back, or the tool is empty
+def test_removal_is_judged_later(varfile):
+    class LoadFilament:
+        active, fed, tool = True, True, 3
+        def get_status(self, eventtime):
+            return {'active': self.active, 'fed': self.fed,
+                    'tool': self.tool}
+    def start_print(m, load):
+        load.active = False
+        m.objects['print_stats'].start()
+    def end_print(m, load):
+        m.objects['print_stats'].state = "complete"
+    def pause(m, load):
+        m.objects['print_stats'].state = "paused"
+    def nothing(m, load):
+        pass
+    def confirmed(m, load):
+        load.active = False
+    def of_tool(m, load, tool=5):
+        load.tool = tool
+    for begin, stay, end in ((start_print, pause, end_print),
+                             (nothing, nothing, confirmed),
+                             (nothing, nothing, of_tool)):
+        for back in (False, True):
+            m, load = print_job_test.Machine(), LoadFilament()
+            m.objects['gcode_macro LOAD_FILAMENT'] = load
+            f, gcode = start(varfile)
+            said = []
+            gcode.respond_info = said.append
+            f.printer.objects.update({
+                'indx_toolchanger': m.changer,
+                'print_stats': m.objects['print_stats']})
+            f.printer.get_reactor = lambda: m.reactor
+            f.clear_on_removal = True
+            f._sensor_objs, f._present = [None] * 8, [None] * 8
+            f._sensor_objs[3] = sensor = PresenceSensor()
+            gcode.run('SET_FILAMENT TOOL=3 TYPE=PETG')
+            has = lambda: (f.loaded[3], f.swapped[3], len(said))
+            begin(m, load)
+            f._poll(0.)
+            sensor.present = False
+            f._poll(0.)
+            stay(m, load)
+            for i in range(3):
+                f._poll(0.)
+            what = "%s, %s, back: %s" % (begin.__name__, end.__name__, back)
+            check(has() == ('PETG', False, 0), "kept meanwhile (%s): %s"
+                  % (what, has()))
+            sensor.present = back
+            if back:
+                f._poll(0.)
+            end(m, load)
+            for i in range(3):
+                f._poll(0.)
+            check(has() == (('PETG', False, 0) if back
+                            else (fm.NONE, True, 1)),
+                  "... and then (%s): %s" % (what, has()))
+    # A load that has not fed yet: the filament is that of before
+    m, load = print_job_test.Machine(), LoadFilament()
+    load.fed = False
+    m.objects['gcode_macro LOAD_FILAMENT'] = load
+    check(not kept_after_removal(varfile, {'indx_toolchanger': m.changer},
+                                 m.reactor), "before the load has fed")
+
+# A sensor that has no reading, or is off, has seen nothing leave
+def test_sensor_without_a_reading(varfile):
+    class Sensor:
+        st = {}
+        def get_status(self, eventtime):
+            return dict(self.st)
+    def status(state, enabled=True):
+        return {'filament_detected': state == "has_filament",
+                'enabled': enabled, 'state': state}
+    HAS, NONE = status("has_filament"), status("no_filament")
+    # (not calibrated, not connected, not read yet, switched off)
+    nothing = [status(s) for s in ("not_calibrated", "not_connected",
+                                   "not_initialized")]
+    nothing += [status("no_filament", False), {}]
+    # (a [filament_switch_sensor] of its own says no state)
+    plain = lambda present: {'filament_detected': present, 'enabled': True}
+    for readings, kept in (
+            ([HAS] + nothing + [HAS], True), ([HAS] + nothing, True),
+            (nothing + [NONE], True), ([HAS] + nothing + [NONE], False),
+            ([HAS, NONE], False), ([plain(True), plain(False)], False),
+            ([plain(True), dict(plain(False), enabled=False)], True)):
+        f, gcode = start(varfile)
+        f.clear_on_removal = True
+        f._sensor_objs, f._present = [None] * 8, [None] * 8
+        f._sensor_objs[3] = sensor = Sensor()
+        gcode.run('SET_FILAMENT TOOL=3 TYPE=PETG')
+        n = f.changes[3]
+        for sensor.st in readings:
+            f._poll(0.)
+        check((f.loaded[3] == 'PETG') == kept
+              and (f.changes[3] == n) == kept, "%s after %s"
+              % (f.loaded[3], [st.get('state', st) for st in readings]))
+
+# What M600 notes (print_change_test.py has it in a print)
+def test_filament_out(varfile):
+    f, gcode = start(varfile)
+    gcode.run('SET_FILAMENT TOOL=1 TYPE=PETG SPOOL_ID=spool-a')
+    # (nothing is out: the material and the spool stay)
+    gcode.run('_NOTE_FILAMENT_OUT TOOL=1 OUT=0')
+    check(slot(f, 1)['spool_id'] == 'spool-a', "nothing was out")
+    # The print has ended by then: there is no change to go on with
+    gcode.run('_NOTE_FILAMENT_OUT TOOL=1 OUT=1')
+    check(f.loaded[1] == fm.NONE and f.get_status(0)['out'] == [False] * 8
+          and start(varfile)[0].loaded[1] == fm.NONE, "out, with no print")
+    # In a print: what is told meanwhile holds, also at the end of the print
+    f._printing = lambda: True
+    for line, material, spool in (
+            ('SET_FILAMENT TOOL=1 TYPE=PLA SPOOL_ID=spool-b', 'PLA',
+             'spool-b'),
+            ('CLEAR_FILAMENT TOOL=1', fm.NONE, None)):
+        gcode.run('SET_FILAMENT TOOL=1 TYPE=PETG SPOOL_ID=spool-a')
+        gcode.run('_NOTE_FILAMENT_OUT TOOL=1 OUT=1')
+        check(f.out[1] and slot(f, 1)['spool_id'] == 'spool-a', "it is out")
+        gcode.run(line)
+        f._handle_job(1, "file", "none", "printing")
+        for filaments in (f, start(varfile)[0]):
+            check((slot(filaments, 1)['material'],
+                   slot(filaments, 1)['spool_id']) == (material, spool)
+                  and not filaments.out[1], "%s, while it is out" % (line,))
+
+# The parameters that M865 saves are those of the same name after a restart,
+# and those that an older version saved are read
+def test_own_parameters(varfile):
+    f, gcode = start(varfile)
+    NAMES = ("PLA+", "MY_PLA", "PLA-CF", "PLA", "MY-PLA", "A_B+C-D")
+    for i, name in enumerate(NAMES):
+        gcode.run('M865 S"%s" T%d B%d A1' % (name, 200 + i, 50 + i))
+    def has(f, name):
+        p = f.params(name)
+        return p['nozzle'], p['bed'], p['abrasive']
+    f, gcode = start(varfile)
+    for i, name in enumerate(NAMES):
+        check(has(f, name) == (200 + i, 50 + i, True), "%s after a restart: %s"
+              % (name, has(f, name)))
+    check(sorted(f.overrides) == sorted(NAMES), "and no other name: %s"
+          % (sorted(f.overrides),))
+    gcode.run('M865 S"PLA+" R')
+    gcode.run('M865 S"MY_PLA" R T210')
+    f, gcode = start(varfile)
+    check('PLA+' not in f.overrides and has(f, "PLA+") == has(f, "PLA")
+          and f.overrides['MY_PLA'] == {'nozzle': 210}
+          and has(f, "MY-PLA") == (204, 54, True),
+          "R sets back one name: %s" % (f.overrides,))
+    # As an older version saved them: PLA+, MY_PLA (or MY-PLA) and PETG-CF
+    for old in ("fil_ovr_pla__nozzle VALUE=221",
+                "fil_ovr_pla__abrasive VALUE=1",
+                "fil_ovr_my_pla_nozzle VALUE=222",
+                "fil_ovr_petg_cf_bed VALUE=81",
+                "fil_ovr_petg_nozzle VALUE=231",
+                "fil_ovr_asa_nozzle VALUE=None"):
+        varfile_old = varfile + ".old"
+        start(varfile_old)[1].run("SAVE_VARIABLE VARIABLE=" + old)
+    def nozzles(f):
+        return [f.params(n)['nozzle'] for n in ("PLA+", "MY_PLA", "MY-PLA",
+                                                "PETG-CF", "PETG", "ASA")]
+    f, gcode = start(varfile_old)
+    check(nozzles(f) == [221, 222, 222, 231, 231, 260]
+          and f.params("PETG-CF")['bed'] == 81
+          and f.params("PLA+")['abrasive'] and f.known("MY_PLA")
+          and f.params("PLA")['nozzle'] == 215,
+          "what an older version saved: %s, %s" % (nozzles(f), f.overrides))
+    # A change is saved under the name itself, with what was saved before
+    # - at once as after the next start, where MY-PLA is no name any more
+    gcode.run('M865 S"MY_PLA" B66')
+    gcode.run('M865 S"PETG_CF" R')
+    gcode.run('M865 S"PLA+" R')
+    now = f.overrides, nozzles(f), f.known("MY-PLA"), f.known("PETG_CF")
+    f, gcode = start(varfile_old)
+    check(now == (f.overrides, nozzles(f), f.known("MY-PLA"),
+                  f.known("PETG_CF")) and not now[2],
+          "before and after a restart: %s, %s" % (now, f.overrides))
+    check(f.overrides['MY_PLA'] == {'nozzle': 222, 'bed': 66}
+          and 'MY-PLA' not in f.overrides and 'PLA+' not in f.overrides
+          and nozzles(f)[3:5] == [231, 231],
+          "changed and set back since: %s" % (f.overrides,))
+
+# M865 takes what the next start takes, and no more; what is saved and is
+# too high for this printer is left out, and told
+def test_limits(varfile):
+    f, gcode = start(varfile)
+    for line, most in (('T286', 285), ('P286', 285), ('B116', 115),
+                       ('R T286', 285), ('T200 B116', 115)):
+        gcode.run('M865 S"PLA" T205 B55')
+        before = (dict(f.overrides), dict(f.printer.objects[
+            'save_variables'].allVariables))
+        msg = fails(gcode, 'M865 S"PLA" ' + line) or ""
+        check("a whole number from 0 to %d" % (most,) in msg
+              and before == (f.overrides, f.printer.objects[
+                  'save_variables'].allVariables),
+              "M865 S\"PLA\" %s is refused: %s" % (line, msg))
+    # (no heater of the material: the chamber)
+    gcode.run('M865 S"PLA" T285 P285 B115 E300')
+    f, gcode = start(varfile)
+    check(f.params("PLA")['nozzle'] == 285 and not f.left_out, "285 C")
+    hotter = dict(extruder=310., bed=130.)
+    f, gcode = start(varfile, **hotter)
+    gcode.run('M865 S"PLA" T305 P305 B125 E300')
+    f, gcode = start(varfile, **hotter)
+    p = f.params("PLA")
+    check((p['nozzle'], p['preheat'], p['bed'], p['chamber_max'])
+          == (305, 305, 125, 300) and not f.left_out, "the highest that it"
+          " takes, after a restart: %s" % (p,))
+    # The same values on a printer that takes less, and what is no number
+    gcode.run('M865 S"PETG" H40')
+    gcode.run('SAVE_VARIABLE VARIABLE=fil_ovr_petg_nozzle VALUE=400')
+    gcode.run('SAVE_VARIABLE VARIABLE=fil_set_petg_bed VALUE="\'hot\'"')
+    f, gcode = start(varfile)
+    said = []
+    gcode.respond_info = said.append
+    f._report_left_out()
+    p, petg = f.params("PLA"), f.params("PETG")
+    check((p['nozzle'], p['preheat'], p['bed'], p['chamber_max'])
+          == (215, 150, 60, 300), "PLA has its defaults: %s" % (p,))
+    check((petg['nozzle'], petg['bed'], petg['heatbreak'])
+          == (230, 85, 40), "so has PETG, and what was right: %s" % (petg,))
+    for words in ("nozzle setting for PLA (305)", "allows 285 C",
+                  "preheat setting for PLA (305)", "allows 115 C",
+                  "bed setting for PLA (125)", "nozzle setting for PETG (400)",
+                  "bed setting for PETG (hot)"):
+        check([m for m in said if words in m], "told: %s in %s"
+              % (words, said))
+    check(len(said) == 5, "each once: %s" % (said,))
+    # (R clears it for good)
+    for name in ("PLA", "PETG"):
+        gcode.run('M865 S"%s" R' % (name,))
+    f, gcode = start(varfile)
+    check(not f.left_out and not f.overrides, "set back: %s, %s"
+          % (f.left_out, f.overrides))
+    # What the configuration has wrong is an error, as ever
+    for section, words in (({'nozzle': 286}, "wants nozzle 286C but extruder"
+                            " max_temp is 290C"),
+                           ({'preheat': 286}, "wants nozzle 286C"),
+                           ({'bed': 116}, "wants bed 116C but heater_bed"
+                            " max_temp is 120C")):
+        try:
+            start(varfile + ".new", sections={'PLA': section})
+            error = "nothing"
+        except CommandError as e:
+            error = str(e)
+        check(words in error, "[filaments PLA] %s: %s" % (section, error))
+
 # A command that is refused changes nothing: the flow of a file that is not
 # printed is not that of the filament that is loaded, and M865 with a tool
 # that there is not changes no parameters
@@ -335,7 +594,7 @@ def test_refused(varfile):
                  # (also with one that is right before it)
                  'M865 S"PLA" THOT', 'M865 S"PLA" Tnan', 'M865 S"PLA" Tinf',
                  'M865 S"PLA" T-5', 'M865 S"PLA" T190.5',
-                 'M865 S"PLA" T501', 'M865 S"PLA" T190 Bnan',
+                 'M865 S"PLA" E501', 'M865 S"PLA" T190 Bnan',
                  'M865 S"PLA" T190 F2', 'M865 S"PLA" T190 Ayes',
                  'M865 S"PLA" T190 G-1', 'M865 S"PLA" R T1e999'):
         gcode.run('M865 S"PLA" T205')
@@ -528,6 +787,11 @@ def main():
     test_changes(os.path.join(tmp, "changes.cfg"))
     test_removal_in_print(os.path.join(tmp, "removal.cfg"))
     test_removal_and_stream(os.path.join(tmp, "stream.cfg"))
+    test_removal_is_judged_later(os.path.join(tmp, "later.cfg"))
+    test_sensor_without_a_reading(os.path.join(tmp, "reading.cfg"))
+    test_filament_out(os.path.join(tmp, "out.cfg"))
+    test_own_parameters(os.path.join(tmp, "own.cfg"))
+    test_limits(os.path.join(tmp, "limits.cfg"))
     test_refused(os.path.join(tmp, "refused.cfg"))
     test_materials(os.path.join(tmp, "materials.cfg"))
     print("PASSED")

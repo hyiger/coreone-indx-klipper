@@ -299,6 +299,8 @@ KNOWN_QUESTIONS = {
         "how the print of a host is found: is the printer busy?",
     ('indx_toolchanger.py', '_is_printing'):
         "a file, then the print of a host (from_host)",
+    ('indx_toolchanger.py', '_note_print_change'):
+        "whose line this is, of a file or of a host",
     ('indx_gate.py', '_from_sd'):
         "whose line this is, and not whether there is a print",
     ('indx_gate.py', '_not_the_axes'):

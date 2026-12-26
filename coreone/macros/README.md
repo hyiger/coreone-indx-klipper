@@ -52,6 +52,10 @@ They need the INDX sections of [INDX.md](../docs/INDX.md) - `[indx_toolchanger]`
   print and says which tool it is and what to check, with `_FILAMENT_STUCK` of `filament.cfg`. So does **a tool that feeds nothing** when it purges,
   with `_FILAMENT_EMPTY`, which offers to load it again. Both are off until you switch them on:
   see "Stuck filament" in [INDX.md](../docs/INDX.md#stuck-filament).
+- **The heat break fan** on the head keeps the filament above the nozzle cold. When it doesn't
+  turn for ten seconds in a print, `_HEATBREAK_FAN_STALLED` of `filament.cfg` pauses the print and turns
+  the nozzle off. Check the fan for debris, then its wiring. `RESUME` heats the nozzle again. This
+  is on: see "Heat break fan" in [INDX.md](../docs/INDX.md#heat-break-fan).
 - **The printer beeps** when a print stopped by itself and needs you, once when it is done, and
   when it has worked for a while and now waits for your answer or your hand, as in a load.
   `BEEPER ENABLE=0` switches that off: see "Beeper" in [INDX.md](../docs/INDX.md#beeper).
@@ -107,12 +111,12 @@ file waits, it does without that file: the table has the files whose macros are 
 | File | Commands | On the first printer |
 |---|---|---|
 | `filament.cfg` | `LOAD_FILAMENT`, `UNLOAD_FILAMENT`, `CHANGE_FILAMENT` `[TOOL=<n>]`: the procedures of Prusa's firmware, in the waste bin. A flexible filament (TPU) is fed at half the speed and pulled out slowly, without the ram | yes; TPU simulated only |
-| | `M600 [TOOL=<n>]`: the filament change in a print, also after a runout and for a colour change from the slicer. With `TOOL` only if that tool is in the head | yes; `TOOL` simulated only |
+| | `M600 [TOOL=<n>]`: the filament change in a print, also after a runout and for a colour change from the slicer. With `TOOL` only if that tool is in the head. Before the first layer the nozzle is cleaned and cooled for the bed mesh again after it (simulated only) | yes; `TOOL` simulated only |
 | | `PURGE_FILAMENT`; `LOAD_ALL`, `UNLOAD_ALL`, `CHANGE_ALL` `[TOOLS=<n,n,...>]` | simulated only |
 | `cold_pull.cfg` | `COLD_PULL TOOL=<n>`: a guided cold pull | yes |
 | `autoload.cfg` | Filament that is pushed into an empty tool is offered to be loaded. With your filaments from Filament DB it asks for the vendor and the color after the material. `AUTOLOAD ENABLE=0` turns it off | yes; vendor and color simulated only |
 | `wastebin.cfg` | `WASTEBIN`: how full the waste bin is, by count. `WASTEBIN BIN=EXTENDED` once on a printer with the extended bin (150000 pellets and not 3000, as in Prusa's firmware), `WASTEBIN EMPTIED=1` after it was emptied | yes |
-| `idle_timeout.cfg` | A print that is paused for long, by `PAUSE`, by `M25`, or by a host that said so (`HOST_PRINT STATE=pause`), keeps the bed and the motors on, and only the nozzle goes off. `M24` heats it again after `M25`, as `RESUME` does after `PAUSE` and `HOST_PRINT STATE=resume` after a host's pause, and so does the `RESUME` of a `PAUSE` (or `M600`) that follows the `M25` (`client.cfg` reads what `M24` noted). `RESUME` does not go on with the nozzle set below `min_extrude_temp` | simulated only |
+| `idle_timeout.cfg` | A print that is paused for long, by `PAUSE`, by `M25`, or by a host that said so (`HOST_PRINT STATE=pause`), keeps the bed and the motors on, and only the nozzle goes off. `M24` heats it again after `M25`, as `RESUME` does after `PAUSE` and `HOST_PRINT STATE=resume` after a host's pause, and so does the `RESUME` of a `PAUSE` (or `M600`) that follows the `M25` (`client.cfg` reads what `M24` noted). `RESUME` does not go on with the nozzle set below `min_extrude_temp`, except before the first layer, where the print had it that low: it goes on at that temperature | simulated only |
 | `cancel.cfg` | After a cancelled print the bed goes down and the vent of the chamber is closed | yes (2026-12-17) |
 | `print_delay.cfg` | `PRINT_AFTER FILE=<name> HOURS=<h>`: a print that starts later, with the tool mapping and the spool joins that it was set with (a print that starts before it has none of them). One waits at a time: another `PRINT_AFTER` takes its place and says so, and `AFTER=<id>` (`printer["gcode_macro PRINT_AFTER"].id`, as a screen last saw it) refuses that. If another print ran since (also one that a host streamed), it asks whether the plate is clear. What would keep it from starting is refused right away: a file that can't be opened, or a load, a filament change, a cold pull or a calibration that waits for an answer. A print that failed and is still loaded doesn't: it is closed when the delayed print starts | yes: a print that started later, and one that was taken back (2026-12-23) |
 | `screen.cfg` | `SCREEN_HOME`, `SCREEN_PICK`, `SCREEN_PARK`, `SCREEN_MOVE`: what a touchscreen may send without knowing where the head is. `SCREEN_FEED`: a few mm of filament by hand | yes (2026-12-23); `SCREEN_FEED` simulated only |

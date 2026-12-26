@@ -404,6 +404,10 @@ The following information is available in the
   without a corresponding RESUME.
 - `print_gone`: Returns true if that is the pause of a print that is
   over or was unloaded since: RESUME does not go on with it.
+- `paused_tool`: The tool of the INDX tool changer that the print was
+  paused with, and that RESUME goes on with (-1 if there was none, None
+  if that isn't known, without a pause, and on a printer without the
+  tool changer).
 
 ## print_stats
 

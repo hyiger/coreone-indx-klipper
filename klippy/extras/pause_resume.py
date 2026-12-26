@@ -19,6 +19,8 @@ class PauseResume:
         # (the print of a host that the pause is about, as the INDX tool
         # changer counts them, from 1; None: of none that is known)
         self.host_print = None
+        # (the tool that the print goes on with, see note_tool)
+        self.print_tool = (None, None)
         self.pause_command_sent = False
         self.printer.register_event_handler("klippy:connect",
                                             self.handle_connect)
@@ -72,9 +74,11 @@ class PauseResume:
         # print_gone: klipper still holds the pause of a print that is
         # over.  What it kept (a temperature, the place) is not the next
         # print's (#408).
+        # paused_tool: the tool that it was paused with (-1: none)
         return {
             'is_paused': self.is_paused,
             'pause_count': self.pause_count,
+            'paused_tool': self.print_tool[0] if self.is_paused else None,
             'print_gone': self.is_print_gone(look=False)
         }
     def is_sd_active(self):
@@ -140,6 +144,15 @@ class PauseResume:
         self.gcode.run_script_from_command("SAVE_GCODE_STATE NAME=PAUSE_STATE")
         self.is_paused = True
         self.pause_count += 1
+        self.note_tool()
+    # The tool that the print goes on with, as the INDX tool changer tells
+    # it (get_print_tool).  What gives a paused print another one, as a
+    # spool join does, notes it anew
+    def note_tool(self):
+        changer = self.printer.lookup_object('indx_toolchanger', None)
+        self.print_tool = (None, None)
+        if changer is not None:
+            self.print_tool = changer.get_print_tool()
     def send_resume_command(self):
         if self.sd_paused:
             # Printing from virtual sd, run pause command (not for
@@ -179,10 +192,25 @@ class PauseResume:
             waits = changer.get_pause_waits(self.pause_count)
         if waits is not None:
             raise gcmd.error("Cannot resume the print: %s." % (waits,))
+    # Nor does the print go on with the tool that somebody picked in the
+    # pause, or without the one that it had
+    def _check_tool(self, gcmd):
+        changer = self.printer.lookup_object('indx_toolchanger', None)
+        if changer is None:
+            return
+        problem = changer.get_resume_problem(*self.print_tool)
+        if problem is not None:
+            raise gcmd.error(problem)
     def cmd_RESUME_checked(self, gcmd):
         if not self._check_resume(gcmd):
             return
         self._check_hands_off(gcmd)
+        self._check_tool(gcmd)
+        # (a print that was paused without a tool may go on without one:
+        # the client's macro would wait for a hot nozzle)
+        if (self.print_tool[0] == -1 and self.printer.lookup_object(
+                'gcode_macro _RESUME_EMPTY_HEAD', None) is not None):
+            self.gcode.run_script_from_command("_RESUME_EMPTY_HEAD")
         self.prev_resume(gcmd)
     cmd_RESUME_help = ("Resumes the print from a pause")
     def cmd_RESUME(self, gcmd):
@@ -190,6 +218,7 @@ class PauseResume:
             return
         # (sent by its other name, RESUME_BASE say, it is no step)
         self._check_hands_off(gcmd, step=self.gcode.script_depth > 0)
+        self._check_tool(gcmd)
         velocity = gcmd.get_float('VELOCITY', self.recover_velocity)
         self.gcode.run_script_from_command(
             "RESTORE_GCODE_STATE NAME=PAUSE_STATE MOVE=1 MOVE_SPEED=%.4f"
@@ -211,6 +240,7 @@ class PauseResume:
             self.v_sd.do_cancel()
         else:
             gcmd.respond_info("action:cancel")
+            self.printer.send_event("pause_resume:cancel_host_print")
         if self.v_sd is not None:
             # A print from the virtual sdcard that stopped with an error
             # (or that M25 paused) is still loaded

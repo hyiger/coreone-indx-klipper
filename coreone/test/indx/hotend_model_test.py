@@ -355,7 +355,7 @@ class FakeConfig:
 def make_filaments(loaded, prev=None):
     # (the real thing, for the names it knows - without its setup)
     filaments = object.__new__(filaments_module.Filaments)
-    filaments.overrides = {}
+    filaments.overrides, filaments.old_names = {}, {}
     filaments.tools = len(loaded)
     filaments.loaded = [n or filaments_module.NONE for n in loaded]
     prev = prev or [None] * len(loaded)

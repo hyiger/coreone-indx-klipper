@@ -625,6 +625,142 @@ class Tests(run_print_test.Tests):
                                    for t in PRINT_TOOLS]),
                         ", ".join(["%.2f" % (want_printed[t],)
                                    for t in PRINT_TOOLS])))
+    # A print that is paused before it has measured the bed goes on with its
+    # nozzle as cold as it was, and clean.  It is paused in the heat-up of
+    # the bed (a line of the file, RESUME), then because its tool feeds
+    # nothing in the purge of INDX_CLEAN_NOZZLE FOR_PROBING=1 ("Load again"
+    # of _FILAMENT_EMPTY, M600).  That one feeds nothing after it either:
+    # the first purge after the mesh stops the print again, at the
+    # temperature of the print this time.
+    def test_m600_before_mesh(self):
+        for attempt in range(2):
+            pos = self.session.api.output_pos()
+            self.sim.max_fifo_gap = 0.
+            try:
+                return self._m600_before_mesh()
+            except Exception:
+                # The simulation was too slow for the probe, once (as in
+                # test_colour_change): the print is started again
+                if attempt or not self.late_home(
+                        self.session.api.output_since(pos)):
+                    raise
+            self.check_clean()
+            self.late_probes += 1
+            self.late_gap = max(self.late_gap, self.sim.max_fifo_gap)
+            print("     a probe of the print ended with '%s' while the"
+                  " simulated head was kept waiting for %.3fs (faults 0):"
+                  " a runner too slow for the simulation, the print is"
+                  " started again" % (LATE_HOME, self.sim.max_fifo_gap))
+            self.session.api.gcode_ok("SDCARD_RESET_FILE", 30.)
+    def _m600_before_mesh(self):
+        api, machine, sim = self.session.api, self.machine, self.sim
+        tool = PRINT_TOOLS[0]
+        feed = lambda: api.query("indx_stuck_filament")
+        nozzle = lambda: api.query("indx_head")['nozzle_temp']
+        meshed = lambda: bool(api.query("bed_mesh")['probed_matrix'][0])
+        def layer():
+            return api.query("print_stats")['info']['current_layer']
+        # (a pause, and which one: PAUSE has parked the head, and its command
+        # is over)
+        def paused(what, count):
+            wait_for(lambda: self.print_state() == "paused"
+                     and api.query("pause_resume")['pause_count'] == count,
+                     600., what, api)
+            api.gcode_ok("M400", 60.)
+            self.check_clean()
+            return api.query("gcode_macro _PAUSE_AT_BIN")
+        def load_again():
+            api.gcode_ok("M600 TOOL=%d" % (tool,), 400.)
+            m = self.m600()
+            check(m['step'] == "unloaded" and m['temp'] > MELT_TEMP
+                  and sim.target == round(m['temp']), "M600: %s, nozzle"
+                  " target %s" % (m, sim.target))
+            self.push_filament(tool)
+            api.gcode_ok(button(api, "_PRINT_CHANGE_LOAD"), 400.)
+            check(self.m600()['step'] == "loaded", "after the load: %s"
+                  % (self.m600(),))
+            self.check_clean()
+        with open(os.path.join(TEST_DIR, PRINT_FILE)) as f:
+            text = f.read()
+        heat = "M104 S100\nM190 S60"
+        purge = run_print_test.FIRST_PURGE
+        check(text.count(heat) == 1 and purge in text,
+              "the print file changed")
+        text = text.replace(heat, heat.replace("\n", "\nPAUSE\n"))
+        with open(os.path.join(self.gcode_dir, "start.gcode"), "w") as f:
+            f.write(text.replace(purge, purge + "G1 E12 F1200\n", 1))
+        with machine.lock:
+            machine.print_top = {}
+            machine.printed = {}
+        self.feel_filament(False)
+        api.gcode_ok("BED_MESH_CLEAR")
+        api.gcode_ok("SET_INDX_RETRACTED TOOL=%d DISTANCE=0" % (tool,))
+        pos = api.output_pos()
+        first = api.query("pause_resume")['pause_count'] + 1
+        api.gcode_ok("SDCARD_PRINT_FILE FILENAME=start.gcode", 30.)
+        at = paused("the PAUSE of the file", first)
+        check(at['low'] and sim.target == 100 and layer() == 0,
+              "in the heat-up of the bed: %s, nozzle target %s, layer %s"
+              % (at, sim.target, layer()))
+        api.gcode_ok("RESUME", 120.)
+        at = paused("the purge before the mesh", first + 1)
+        check(feed()['cause'] == "empty" and at['low'] and not meshed()
+              and sim.target == 150
+              and api.query("indx_nozzle_cleaner")['probing_temp'] == 150.,
+              "a tool that feeds nothing: %s, %s, nozzle target %s\n%s"
+              % (feed(), at, sim.target, api.output_since(pos)[-1500:]))
+        load_again()
+        self.take_cleaner()
+        mark = self.config_mark()
+        api.gcode_ok(button(api, "_PRINT_CHANGE_RESUME"), 400.)
+        # (as it is measured, the nozzle was purged, wiped and is cold)
+        temp = nozzle()
+        targets = self.config_history(mark, lambda c: c['target'])
+        purged, strokes = self.take_cleaner()
+        check(self.print_state() == "printing" and not meshed()
+              and targets[-1] == 150 and abs(temp - 150.) < 5.
+              and abs(purged - 25.) < 0.5 and strokes >= 24,
+              "the print went on '%s' (measured: %s) with the nozzle at %.1f C,"
+              " targets %s, after %.1fmm of purge and %d strokes"
+              % (self.print_state(), meshed(), temp, targets, purged,
+                 strokes))
+        def measured():
+            temps.append(nozzle())
+            return meshed()
+        temps = []
+        wait_for(measured, 300., "the mesh", api)
+        check(max(temps[:-1]) < 156., "the nozzle was at up to %.1f C while"
+              " the bed was measured" % (max(temps[:-1]),))
+        self.check_clean()
+        at = paused("the first purge after the mesh", first + 2)
+        check(feed()['cause'] == "empty" and not at['low'] and layer() == 0
+              and sim.target >= 170 and not machine.printed,
+              "it feeds nothing after the mesh: %s, %s, nozzle target %s"
+              % (feed(), at, sim.target))
+        load_again()
+        self.feel_filament()
+        self.take_cleaner()
+        api.gcode_ok(button(api, "_PRINT_CHANGE_RESUME"), 120.)
+        purged, strokes = self.take_cleaner()
+        check(purged < 10. and sim.target >= 170, "after a change that is"
+              " like any other: %.1fmm purged, nozzle target %s"
+              % (purged, sim.target))
+        wait_for(lambda: machine.printed.get(tool, 0.) > 1., 300.,
+                 "the first layer", api)
+        out = api.output_since(pos)
+        check("!!" not in out and "Unknown command" not in out
+              and self.print_state() == "printing",
+              "the print is '%s':\n%s" % (self.print_state(), out[-2000:]))
+        api.gcode_ok("CANCEL_PRINT", 60.)
+        api.gcode_ok("M400\nG91\nG1 Z10 F600\nG90\nP0\nM104 S0\nM140 S0",
+                     300.)
+        self.feel_filament(False)
+        self.check_clean()
+        check(machine.spilled == 0., "%.2fmm of filament spilled"
+              % (machine.spilled,))
+        print("     loaded again before the mesh: the nozzle was at %.0f to"
+              " %.0f C while the bed was measured"
+              % (min(temps[:-1]), max(temps[:-1])))
     # One tool gets a nozzle of 0.25mm: what the purges are then
     def test_small_nozzle(self):
         api, machine = self.session.api, self.machine
@@ -730,9 +866,14 @@ class Tests(run_print_test.Tests):
         self.gcode_error("_LOAD_FILAMENT_AGAIN", "no longer in the waste bin")
         pos = api.output_pos()
         check(self.waiting()['active'] and not self.waiting()['check']
-              and self.sim.target > 0, "after a step that failed: %s"
-              % (self.waiting(),))
+              and self.sim.target > 0 and self.loaded()[1],
+              "after a step that failed: %s, %s"
+              % (self.waiting(), self.loaded()))
         api.gcode_ok("_LOAD_FILAMENT_ABORT", 60.)
+        # (it was empty, and is again: the next print loads it or stops)
+        check(not self.loaded()[1] and self.retracted(1) is None,
+              "a tool that was empty, after the abort: %s"
+              % (self.loaded(),))
         check(not self.waiting()['active'] and not self.queue()['loads']
               and self.changer()['tool'] == 1,
               "after the abort: %s, queue %s, tool %s"
@@ -946,9 +1087,10 @@ class Tests(run_print_test.Tests):
         return [self.test_startup]
     def get_tests(self):
         return [self.test_startup, self.test_filament_macros, self.test_m600,
-                self.test_colour_change, self.test_small_nozzle,
-                self.test_aborts, self.test_cold_pull_renamed,
-                self.test_filament_renamed, self.test_cold_pull]
+                self.test_colour_change, self.test_m600_before_mesh,
+                self.test_small_nozzle, self.test_aborts,
+                self.test_cold_pull_renamed, self.test_filament_renamed,
+                self.test_cold_pull]
 
 if __name__ == "__main__":
     sys.setswitchinterval(0.0005)

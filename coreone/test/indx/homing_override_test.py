@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
 # What [homing_override] leaves when its script fails: an axis that the
 # script took for homed (SET_KINEMATIC_POSITION, to get Z out of the way)
-# is not homed after that, and one that was homed before stays it.  And
+# is not homed after that, and one that was homed before stays it - but for
+# a Z that the script has made up another place for.  And
 # its moves are by the machine, whatever a G92 or the X and Y of a
 # SET_GCODE_OFFSET have called the places of it.  And so is the move of
 # SCREEN_HOME (screen.cfg) to the middle of the bed after it.
 #
 # Nothing homes while a dock is calibrated by hand: not that script, and
-# not the commands that home without it.
+# not the commands that home without it.  Those lift a velocity limit that
+# is too low for a stall to be felt, and put it back.
+#
+# And the extension board is asked again after a homing move that failed
+# before it moved.
 #
 # The script is the one of coreone/config/machine.cfg, with the commands
 # that it sends made up here.
@@ -21,7 +26,7 @@ sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
 import configfile, gcode
 from extras import corexy_home_refine, force_move, gcode_macro, gcode_move
 from extras import homing, homing_override, indx_toolchanger, mscnt_home
-from extras import precise_home
+from extras import indx_filament_sensors, precise_home, stock_extension
 
 def check(cond, what):
     if not cond:
@@ -333,12 +338,16 @@ class DirectHomes:
         printer.lookup_objects = lambda module: []
         class NotedToolhead(Toolhead):
             max_accel = 5000.
+            limits = 300., 5000.
             def manual_move(self, pos, speed):
                 did.append("move")
             def get_max_velocity(self):
-                return 300., 5000.
-            def set_max_velocities(self, *args):
-                did.append("acceleration")
+                return self.limits
+            def set_max_velocities(self, velocity, accel, scv, mcr):
+                self.limits = tuple([
+                    old if new is None else new
+                    for old, new in zip(self.limits, (velocity, accel))])
+                did.append("limits")
             def dwell(self, delay):
                 pass
             wait_moves = flush_step_generation = lambda self: None
@@ -408,6 +417,7 @@ class DirectHomes:
         refine.printer, refine.toolhead, refine.gcode = printer, toolhead, gc
         refine.name, refine.steppers = "corexy_home_refine", steppers
         refine.accel, refine.speed, refine.settle_time = 1000., 100., 0.
+        refine.config_velocity = 300.
         refine.safe_start = refine.safe_start_feel = 0
         refine.home_y_first, refine.home_first_again = False, True
         refine.home_pos, refine.home_dir = [-1., 206.5], [-1, 1]
@@ -512,6 +522,125 @@ def test_calibrating_direct():
               % (name, error, m.did))
     print("ok   ... nor by the commands that home without G28")
 
+# A home is made at its own limits.  At 30 mm/s and less the motors tell no
+# stall (coolstep_threshold): a SET_VELOCITY_LIMIT that a print left had the
+# head run on at the stops.  What was set is back after it, also after one
+# that failed; a limit above that of the configuration stays.
+def test_velocity_limit():
+    homes = [("COREXY_HOME", {}), ("COREXY_HOME", {'REFINE': "0"}),
+             ("COREXY_HOME", {'COARSE': "0"}),
+             ("COREXY_HOME", {'COARSE': "0", 'SEARCH': "1"}),
+             ("COREXY_HOME_CALIBRATE", {}), ("COREXY_HOME_MEASURE", {})]
+    for name, params in homes:
+        for accel, home_accel in ((1000., 1000.), (None, 4000.)):
+            for limit, want in ((30., 300.), (300., 300.), (600., 600.)):
+                for fails in (False, True):
+                    m = DirectHomes("xy")
+                    m.refine.accel = accel
+                    if 'COARSE' in params:
+                        m.refine.origin = [30., -2.]
+                    m.toolhead.limits = limit, 4000.
+                    seen = []
+                    def moves(*args):
+                        seen.append(m.toolhead.limits)
+                        if fails:
+                            raise gcode.CommandError("no stop")
+                    m.toolhead.manual_move = moves
+                    m.printer.objects['homing'].cmd_G28 = moves
+                    error = m.home(name, **params)
+                    what = "%s %s at %s mm/s" % (name, params, limit)
+                    check((error is not None) == fails, "%s: %s"
+                          % (what, error))
+                    check(seen and set(seen) == {(want, home_accel)},
+                          "%s: made at %s" % (what, seen))
+                    check(m.toolhead.limits == (limit, 4000.),
+                          "%s: leaves %s" % (what, m.toolhead.limits))
+    print("ok   the velocity limit of a home")
+
+# While a homing move runs, the extension board is not asked: not for the
+# sensors of the tools, and its fans are not set.  A move that fails at its
+# start (a motor driver that can not be written) has no end: the board is
+# asked again all the same, right after it and after the homes that follow.
+class MoveToolhead(Toolhead):
+    def get_steppers(self):
+        return []
+    def calc_position(self, kin_spos):
+        return [None, None, None]
+    def flush_step_generation(self):
+        pass
+    def dwell(self, delay):
+        pass
+    def drip_move(self, newpos, speed, completion):
+        self.held()
+
+class Board:
+    port_control, runtime_user, mcu = False, None, None
+    def register_chip(self, name, chip):
+        pass
+    def add_sensor_factory(self, name, factory):
+        pass
+    def register_timer(self, callback, waketime=None):
+        return callback
+
+def test_board_hold():
+    printer, board = Printer(), Board()
+    printer.toolhead = toolhead = MoveToolhead()
+    printer.reactor.register_timer = board.register_timer
+    printer.reactor.register_callback = lambda callback: None
+    printer.add_object = lambda name, obj: None
+    gc = gcode.GCodeDispatch(printer)
+    printer.objects.update({
+        'gcode': gc, 'toolhead': toolhead, 'puppybus': board, 'pins': board,
+        'heaters': board, 'pause_resume': None})
+    parser = configfile.ConfigFileReader().build_fileconfig(
+        "[stock_extension]\n[indx_filament_sensors]\n", "test.cfg")
+    for name, module in (("stock_extension", stock_extension),
+                         ("indx_filament_sensors", indx_filament_sensors)):
+        printer.objects[name] = module.load_config(
+            configfile.ConfigWrapper(printer, parser, {}, name))
+    users = [printer.objects["stock_extension"],
+             printer.objects["indx_filament_sensors"]]
+    held, broken = [], []
+    toolhead.held = lambda: held.append([bool(u.hold) for u in users])
+    def driver(hmove):
+        if broken:
+            raise gcode.CommandError("Unable to write tmc spi 'stepper_x'")
+    printer.register_event_handler("homing:homing_move_begin", driver)
+    def move(gcmd):
+        homing.HomingMove(printer, []).homing_move([0., 0., 0., 0.], 10.)
+    gc.register_command("MOVE", move)
+    gc.is_printer_ready = True
+    gc.gcode_handlers = gc.ready_gcode_handlers
+    def run(fails, what):
+        broken[:] = [True] * fails
+        del held[:]
+        try:
+            gc.run_script_from_command("MOVE")
+            check(not fails, "%s did not fail" % (what,))
+        except gcode.CommandError as e:
+            check(fails and "tmc spi" in str(e), "%s: %s" % (what, e))
+        check(held == [[True, True]] * (not fails),
+              "%s: held while it moved: %s" % (what, held))
+        check(not any([u.hold for u in users]),
+              "%s: the board is not asked after it" % (what,))
+    run(False, "a homing move")
+    for i in range(3):
+        run(True, "homing move %d that fails at its start" % (i + 1,))
+    run(False, "the homing move after them")
+    # A module that tries again by itself: no command has failed
+    def again(gcmd):
+        for fails in (True, True, False):
+            broken[:] = [True] * fails
+            try:
+                move(gcmd)
+            except gcode.CommandError:
+                pass
+    gc.register_command("AGAIN", again)
+    gc.run_script_from_command("AGAIN")
+    check(not any([u.hold for u in users]), "a home that is tried again: the"
+          " board is not asked after it")
+    print("ok   the extension board after a homing move that failed")
+
 def main():
     for params, homed, fails, want in (
             # As it goes
@@ -527,18 +656,28 @@ def main():
             # No tool to home Z with: X and Y were homed by then
             ("", "", "INDX_PICK_TOOL", "xy"),
             # Z is not found
-            ("", "", "G28", "xy")):
+            ("", "", "G28", "xy"),
+            # Z was homed, and is made up again once tool 0 is picked for
+            # it: the rest before the probe, and the way there
+            (" Z", "xyz", "G4", "xy"), ("", "xyz", "G1", "xy"),
+            # ... and not before that
+            (" Z", "xyz", "INDX_PICK_TOOL", "xyz")):
         got, failed, ran = home(params, homed, fails)[:3]
         check(got == want and failed == (fails is not None),
               "G28%s with '%s' homed and %s failing: '%s' homed, not '%s'\n%s"
               % (params, homed, fails, got, want, "\n".join(ran)))
         print("ok   G28%s, '%s' homed, %s" % (
             params, homed, "%s fails" % (fails,) if fails else "as it goes"))
+    # With a tool in the head nothing is made up
+    got = home(" Z", "xyz", "G4", tool=0)[0]
+    check(got == "xyz", "G28 Z with tool 0, stopped before Z: '%s'" % (got,))
     test_names()
     test_screen_home()
     test_calibrating()
     test_calibrating_direct()
+    test_velocity_limit()
     test_probe_home()
+    test_board_hold()
     print("PASSED")
 
 if __name__ == "__main__":

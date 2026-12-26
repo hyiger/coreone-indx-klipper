@@ -160,6 +160,7 @@ class VirtualSD:
             self.current_file.close()
             self.current_file = None
             self.print_stats.note_cancel()
+            self.printer.send_event("virtual_sdcard:cancel_file")
         self.file_position = self.file_size = 0
     def cancel_stopped_job(self):
         # CANCEL_PRINT for a job that neither runs nor was paused by PAUSE:

@@ -343,10 +343,11 @@ def test_soft_abort_host():
         if not command:
             gcode.ready_gcode_handlers = {}
         resume = gcode.resume = object.__new__(pause_resume.PauseResume)
+        resume.printer = m.printer
         resume.gcode, resume.v_sd, resume.pause_count = gcode, None, 0
         resume.is_paused, resume.sd_paused = paused, False
         resume.pause_command_sent = paused
-        resume.host_print = None
+        resume.host_print, resume.print_tool = None, (None, None)
         m.printer.objects.update({
             'print_stats': Status(state=state),
             'idle_timeout': Status(state=idle), 'pause_resume': resume})
