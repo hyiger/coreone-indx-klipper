@@ -958,6 +958,10 @@ class Tests:
         temp = api.query("indx_head")['nozzle_temp']
         check(abs(temp - 150.) < 4., "the nozzle is at %.1f" % (temp,))
         self.check_head_at(self.cleaner_pos(-10.35, -8.), "after cleaning")
+        # (a pause goes by that, until the nozzle is in the cleaner again)
+        probing_temp = lambda: api.query("indx_nozzle_cleaner")['probing_temp']
+        check(probing_temp() == 150., "ready for probing at %s"
+              % (probing_temp(),))
         api.gcode_ok("M104 S0")
         wait_for(lambda: sim.target == 0, 5., "the heater to be off")
         api.gcode_ok("SET_FILAMENT TYPE=--- TOOL=1")
@@ -966,6 +970,8 @@ class Tests:
         self.take_events()
         targets = self.watch_targets("INDX_CLEAN_TOOLS TOOLS=0,7 TEMP=200",
                                      240.)
+        check(probing_temp() is None, "still ready for probing at %s"
+              % (probing_temp(),))
         check(targets == [0, 200, 0, 200, 0], "targets %s" % (targets,))
         check(self.take_events() == ["parked in 1", "picked 0", "parked in 0",
                                      "picked 7", "parked in 7"],

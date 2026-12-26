@@ -866,9 +866,11 @@ puts the tool into its dock, so keep clear of the head when you press it; a hot 
 first. For a load started with `LOAD_FILAMENT ... DOCK=0`, the abort leaves the tool in the
 head, outside the bin. `[filaments]` gets the material when the filament is fed, after **Continue**:
 a load that is aborted before that leaves the tool as it was, an empty one empty, and filament that
-is pushed into it later is offered again. After an abort at the question whether filament came out,
-the tool keeps the material, as there may be filament in it: `CLEAR_FILAMENT TOOL=<n>` if there is
-none. If the prompt waited until the
+is pushed into it later is offered again. The question whether filament came out has an **Abort** as
+well. A tool that was empty before the load counts as empty after it, whatever was fed, so that no
+print takes it for a loaded one: `UNLOAD_FILAMENT TOOL=<n>` frees filament that is stuck in it, and a
+load starts again from the beginning. A tool that had filament before the load keeps the material:
+`CLEAR_FILAMENT TOOL=<n>` if there is none in it. If the prompt waited until the
 idle timeout turned X and Y off, or a step of the load ended with an error and the nozzle is not in
 the bin, nothing is moved, and the message says how to dock the tool. Each button of a load,
 of a change and of a cold pull carries the number of what it was shown for
@@ -2312,7 +2314,10 @@ left out, and the next 2 mm that go in at 2.5 mm/s or faster are measured:
 | 8 of the tool that did not | 0.5 kg at most |
 
 If it is not, the print is paused with the nozzle out of the waste bin, and a message asks to load
-the tool again (`_FILAMENT_EMPTY`, with `M600` on its button). What is not checked:
+the tool again (`_FILAMENT_EMPTY`, with `M600` on its button). In the start of a print this can be
+before the bed mesh: the nozzle is then cleaned for it once more after the change. The purges in the
+pause are not judged, but the next one of the print is, so a tool that still feeds nothing stops the
+print again. What is not checked:
 
 - A purge that has less than about 3.5 mm of new filament, or that is slower. The first one of a
   tool in a print is long enough when the pressure advance is measured in it, as in the stock
@@ -2804,8 +2809,10 @@ sent `P0` without `G12 S91` between them, and the nozzle was dragged part of the
 the head by the wall. A slicer's g-code leaves the cleaner before it parks; what is typed, or
 written into a macro, may not. ⚠ Simulated only.
 
-`printer.indx_nozzle_cleaner` has `origin`, `running`, `sequence_counts` and `in_cleaner` (the
-nozzle is in the waste bin or at the brush: `G12 S91` is its way out).
+`printer.indx_nozzle_cleaner` has `origin`, `running`, `sequence_counts`, `in_cleaner` (the
+nozzle is in the waste bin or at the brush: `G12 S91` is its way out) and `probing_temp` (what
+`FOR_PROBING=1` has set the nozzle in the head to, until it comes into the cleaner again; `None`
+otherwise).
 
 ### Where the cleaner is
 
@@ -3099,6 +3106,18 @@ while a print runs or is paused, of a file or of a host.
   `RESUME` does not go on while the nozzle is set below `min_extrude_temp`: heat it, then
   `RESUME` again. Without a paused print the idle timeout turns the heaters and the motors
   off. (Simulated only.)
+- **A pause before the first layer** finds the nozzle too cold to extrude, as it should be: at
+  100 to 120 °C while the bed heats up, and at the temperature for probing (150 °C for PLA) from the
+  cleaning before the bed mesh until the mesh is done. `RESUME` goes on at the temperature that the
+  print had, also after an idle timeout or when somebody heated the nozzle in the pause. After a
+  filament change (`M600`, or **Load again** at a [tool that feeds nothing](#a-tool-that-feeds-nothing))
+  the nozzle is hot and full. **Resume print** makes it ready for probing again then, as the start of
+  the print does it: `INDX_CLEAN_NOZZLE FOR_PROBING=1`, 25 mm more in the waste bin. The macros know
+  such a pause by `probing_temp` of the [nozzle cleaner](#nozzle-cleaner) and by the layers that the
+  file told (`SET_PRINT_STATS_INFO`, in the profile of `coreone/slicer`). In a file
+  that tells none, and in a print that a host streams, only the temperature for probing counts. A
+  nozzle that is off is refused there too, and any one below `min_extrude_temp` once the first layer
+  has begun. (Simulated only.)
 - What a file asks of the chamber (`M141`, `M191`) and of its nozzles (`M862.1`) is done where the
   configuration has the section for it, as that of `coreone/config` does; the filtration (`M147`,
   `M148`) is an optional part of it (`filtration.cfg`). The check of the printer model

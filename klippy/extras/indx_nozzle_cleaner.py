@@ -235,6 +235,9 @@ class IndxNozzleCleaner:
         # The max_accel of the printer configuration
         self.config_accel = None
         self.purge_position_callback = None
+        # The tool whose nozzle was made ready for probing, and what it is
+        # set to for that: until a nozzle comes into the cleaner again
+        self.probing = None
         self.printer.register_event_handler("klippy:connect",
                                             self._handle_connect)
         for cmd in ["INDX_CLEAN_NOZZLE", "INDX_CLEAN_TOOLS",
@@ -365,6 +368,7 @@ class IndxNozzleCleaner:
         if self.running is not None:
             raise self._error("The nozzle cleaner is running '%s'"
                               % (self.running,))
+        self.probing = None
         # A nozzle only gets to the brush from inside the bin
         if name == 'enter_cleaner':
             if self.is_inside_bin():
@@ -674,6 +678,7 @@ class IndxNozzleCleaner:
                 # hangs on the nozzle, and would be probed with
                 self.run_sequence('quick_clean')
             self._leave()
+            self.probing = (tool, probing)
         except:
             if not self.printer.is_shutdown():
                 if self._get_target():
@@ -918,7 +923,12 @@ class IndxNozzleCleaner:
         homed_axes = self._toolhead().get_status(eventtime)['homed_axes']
         in_cleaner = ('x' in homed_axes and 'y' in homed_axes
                       and self.is_in_cleaner())
-        return {'in_cleaner': in_cleaner,
+        # What the nozzle in the head is set to for probing, if nothing was
+        # done with it since: a pause has to know that (client.cfg)
+        probing_temp = None
+        if self.probing is not None and self.probing[0] == self.changer.tool:
+            probing_temp = self.probing[1]
+        return {'in_cleaner': in_cleaner, 'probing_temp': probing_temp,
                 'origin': list(self.get_origin()),
                 'origin_offset': list(self.origin_offset),
                 'running': self.running,

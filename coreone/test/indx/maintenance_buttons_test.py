@@ -324,8 +324,9 @@ def test_load_notes_when_it_feeds():
             check(record(printer) == before
                   and "Nothing was fed" in " ".join(printer.ran),
                   "Abort after it: %s, %s" % (record(printer), printer.ran))
-            # Continue, and Abort at the question whether it came out:
-            # there is filament in the tool
+            # Continue, and Abort at the question whether it came out: a
+            # tool that had no filament has none, whatever the load noted
+            # (2026-12-25: a print took it for loaded, and printed air)
             printer, before, now = start()
             now = press(printer, now["Continue"])
             want = ("PLA", None, False)
@@ -333,11 +334,97 @@ def test_load_notes_when_it_feeds():
                       "SET_FILAMENT TYPE=PLA TOOL=1")
                   < printer.ran.index("M109 S215.0"),
                   "Continue: %s, %s" % (record(printer), printer.ran))
-            press(printer, "_LOAD_FILAMENT_ABORT")
-            check(record(printer) == want
-                  and "CLEAR_FILAMENT TOOL=1 if" in " ".join(printer.ran),
+            check(sorted(now) == ["Abort", "Feed again", "Yes"]
+                  and "LOAD=" in now["Abort"], "the question: %s" % (now,))
+            press(printer, now["Abort"])
+            if had == "---":
+                want = (had, None, False)
+                # (told once it is so: a screen goes by the message)
+                said = [i for i, line in enumerate(printer.ran) if
+                        '"Load aborted. Tool 1 ' in line
+                        and "counts as empty" in line]
+                ok = (len(said) == 1 and "CLEAR_FILAMENT TOOL=1"
+                      in printer.ran[:said[0]]
+                      and "SET_INDX_RETRACTED TOOL=1 UNKNOWN=1"
+                      in printer.ran[:said[0]])
+            else:
+                ok = ("CLEAR_FILAMENT TOOL=1 if" in " ".join(printer.ran)
+                      and "CLEAR_FILAMENT TOOL=1" not in printer.ran)
+            check(record(printer) == want and ok,
                   "Abort of what was fed: %s, %s" % (record(printer),
                                                      printer.ran))
+
+# The Abort of that question, on every way to it: a tool that was empty when
+# the load began is empty again, and one that was not has what was loaded
+def test_load_abort_at_the_question():
+    lf = "gcode_macro LOAD_FILAMENT"
+    def fail(printer, button):
+        printer.status['indx_nozzle_cleaner']['in_cleaner'] = False
+        try:
+            press(printer, button)
+        except runner.Refused as e:
+            check("not in the waste bin" in str(e), str(e))
+        else:
+            check(False, "not in the bin: %s" % (printer.ran,))
+    # Fed once more
+    def again(printer, now):
+        return press(printer, press(printer, now["Continue"])["Feed again"])
+    # The feed ended with an error, and there is no question
+    def failed(printer, now):
+        fail(printer, press(printer, now["Continue"])["Feed again"])
+        return {"Abort": "_LOAD_FILAMENT_ABORT"}
+    # ... and the load is started once more
+    def restart(printer, now):
+        failed(printer, now)
+        now = press(printer, "LOAD_FILAMENT TOOL=1 FILAMENT=PLA")
+        return press(printer, now["Continue"])
+    ways = (lambda printer, now: press(printer, now["Continue"]), again,
+            failed, restart)
+    with tempfile.TemporaryDirectory() as folder:
+        for command, had, left in (
+                ("LOAD_FILAMENT TOOL=1 FILAMENT=PLA", "---", "---"),
+                ("LOAD_FILAMENT TOOL=1 FILAMENT=PLA", "PETG", "PLA"),
+                ("LOAD_ALL TOOLS=1,2 FILAMENT=PLA", "---", "---"),
+                ("CHANGE_FILAMENT TOOL=1 FILAMENT=PLA", "PETG", "---")):
+            for i, way in enumerate(ways):
+                what = "%s of a tool with %s, way %d" % (command, had, i)
+                printer = material_printer(folder, {1: had, 2: "---"})
+                now = press(printer, command)
+                if "CHANGE" in command:
+                    now = press(printer, now["Continue"])
+                now = way(printer, now)
+                check(printer.materials.loaded[1] == "PLA", "%s: %s"
+                      % (what, printer.materials.loaded))
+                press(printer, now["Abort"])
+                check(printer.materials.loaded[1:3] == [left, "---"]
+                      and not printer.status[lf].active,
+                      "%s: %s, %s" % (what, printer.materials.loaded,
+                                      printer.ran))
+        # The next load is another one, of a tool that has filament: what
+        # was noted for the first one is not for it
+        printer = material_printer(folder, {1: "---", 2: "PETG"})
+        failed(printer, press(printer, "LOAD_FILAMENT TOOL=1 FILAMENT=PLA"))
+        now = press(printer, "LOAD_FILAMENT TOOL=2 FILAMENT=PLA")
+        press(printer, press(printer, now["Continue"])["Abort"])
+        check(printer.materials.loaded[2] == "PLA", "the load of another"
+              " tool: %s" % (printer.materials.loaded,))
+        # A load that was done leaves nothing behind for the next one either
+        printer = material_printer(folder, {1: "---"})
+        for button in ("Yes", "Abort"):
+            now = press(printer, "LOAD_FILAMENT TOOL=1 FILAMENT=PLA")
+            press(printer, press(printer, now["Continue"])[button])
+        check(printer.materials.loaded[1] == "PLA", "loaded, and once more:"
+              " %s" % (printer.materials.loaded,))
+        # In the print of a host, that may use the tool: nothing is changed,
+        # and the message says what to do
+        printer = material_printer(folder, {1: "---"})
+        now = press(printer, "LOAD_FILAMENT TOOL=1 FILAMENT=PLA")
+        now = press(printer, now["Continue"])
+        host(printer, "printing")
+        press(printer, now["Abort"])
+        check(printer.materials.loaded[1] == "PLA" and not effects(printer)
+              and "CLEAR_FILAMENT TOOL=1 if" in " ".join(printer.ran),
+              "Abort in a print: %s" % (printer.ran,))
 
 # ... and so is a load that was typed while autoload asked about that tool:
 # the offer is over with it, and the next filament is offered

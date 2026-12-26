@@ -12,7 +12,9 @@
 # was cut short since it was selected is an error, not the end (#355).
 # And a RESUME that has nothing to resume (#325), or that comes in a
 # filament change (#328), does nothing.  And the 1 mm of a pause is pulled
-# back and pushed forth slowly with a flexible filament (#361).
+# back and pushed forth slowly with a flexible filament (#361).  And a print
+# that is paused before its first layer, with its nozzle too cold to
+# extrude, goes on as cold as it was, and clean after a filament change.
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import collections, contextlib, logging, os, re, sys, tempfile
@@ -648,20 +650,23 @@ class Macros(harness.Printer):
                 lambda p: m.sd.cmd__SDCARD_CHECK_RESUME(m.gcmd()),
             "M104": self._heat, "M109": self._heat,
             "TURN_OFF_HEATERS": self._off, "M84": self._motors_off,
-            "G12": self._cleaner})
+            "G12": self._cleaner, "INDX_CLEAN_NOZZLE": self._for_probing,
+            "G1": self._move})
         Status = harness.Status
         self.status.update({
             'toolhead': Status(homed_axes="xyz", extruder="extruder",
                                axis_maximum=Coord(250., 220., 270., 0.)),
             'extruder': Status(target=215., can_extrude=True),
             'heater_bed': Status(target=60.),
+            'bed_mesh': Status(profile_name=""),
             'gcode_move': Status(position=Coord(80., 90., 5., 0.),
                                  homing_origin=Coord(0., 0., 0., 0.),
                                  gcode_position=Coord(80., 90., 5., 0.),
                                  absolute_coordinates=True,
                                  absolute_extrude=False),
             'indx_toolchanger': Status(tool=0, tool_count=8, state="ready"),
-            'indx_nozzle_cleaner': Status(in_cleaner=False),
+            'indx_nozzle_cleaner': Status(in_cleaner=False,
+                                          probing_temp=None),
             'indx_model': Status(bed_center=[125., 105.],
                                  pause_park=[125., 190.]),
             'filaments': Status(known=True, nozzle=215.),
@@ -691,7 +696,9 @@ class Macros(harness.Printer):
         Status = harness.Status
         self.status['pause_resume'] = Status(self.m.pr.get_status(0.))
         self.status['print_stats'] = Status(
-            state=self.m.stats.state, job_count=self.m.stats.job_count)
+            self.m.stats.get_status(self.m.reactor.monotonic()))
+        extruder = self.status['extruder']
+        extruder['can_extrude'] = extruder.target >= 170.
         self.job.update(self._find_job)
         self.status['indx_toolchanger'].update(
             job=self.job.number, job_state=self.job.state)
@@ -716,8 +723,18 @@ class Macros(harness.Printer):
         self.status['toolhead']['homed_axes'] = ""
     def _cleaner(self, p):
         if self.ran[-1] in ("G12 S90", "G12 S91"):
-            self.status['indx_nozzle_cleaner']['in_cleaner'] = (
-                self.ran[-1] == "G12 S90")
+            self.status['indx_nozzle_cleaner'].update(
+                in_cleaner=self.ran[-1] == "G12 S90", probing_temp=None)
+    # (INDX_CLEAN_NOZZLE FOR_PROBING=1 ends outside the cleaner)
+    def _for_probing(self, p):
+        self.status['extruder']['target'] = 150.
+        self.status['indx_nozzle_cleaner'].update(in_cleaner=False,
+                                                  probing_temp=150.)
+    # (klippy refuses an extrusion with a cold nozzle, and the print stops)
+    def _move(self, p):
+        check(" E" not in self.ran[-1]
+              or self.status['extruder'].target >= 170.,
+              "a cold extrusion: %s" % (self.ran,))
     # Nothing has happened for the timeout
     def idle(self):
         self.status['idle_timeout']['state'] = "Idle"
@@ -1028,6 +1045,221 @@ def test_resume_cold(m):
     m.reactor.run()
     ran_rest(m, "RESUME after the nozzle was heated", [
         "RESTORE_GCODE_STATE NAME=PAUSE_STATE MOVE=1 MOVE_SPEED=50.0000"])
+
+# The start of a print as coreone/slicer has it.  Each of its lines that
+# heats or cleans is run as the macros of the stand-in see it.
+START = """M104 S100
+M190 S60
+INDX_CLEAN_NOZZLE FOR_PROBING=1
+INDX_RETRACT_FOR_PROBING
+BED_MESH_CALIBRATE
+G4 P1
+M104 S215
+G1 X7
+G1 X80 Y90
+"""
+# Run that print, and do something after one of its lines (as PAUSE does
+# when it had to wait for that line).  layers: whether it tells them
+def run_start(m, p, at, func, layers=True):
+    seen = m.seen = {}
+    def on_line(line):
+        if line.startswith(("M104", "INDX_CLEAN_NOZZLE")):
+            p.run(line)
+        if line == "G1 X7" and layers:
+            m.stats.info_current_layer = 1
+        seen[line] = p.status['extruder'].target
+        if line == at:
+            m.gcode.on_line = follow
+            func()
+    # (what comes after it is only looked at)
+    def follow(line):
+        m.gcode.on_line = None
+        try:
+            on_line(line)
+        finally:
+            m.gcode.on_line = follow
+    m.gcode.on_line = on_line
+    m.sd.cmd_SDCARD_RESET_FILE(m.gcmd())
+    if layers:
+        real = m.stats.note_start
+        def note_start():
+            m.stats.info_total_layer, m.stats.info_current_layer = 3, 0
+            m.stats.note_start = real
+            real()
+        m.stats.note_start = note_start
+    p.status['extruder']['target'] = 0.
+    p.status['indx_nozzle_cleaner'].update(in_cleaner=False,
+                                           probing_temp=None)
+    p.status["gcode_macro RESUME"]['idle_state'] = False
+    m.start("start.gcode")
+
+# The buttons of a filament change, with an idle timeout before each
+def change_filament(p, idle, refused_resume=False):
+    p.run("M600")
+    check(p.status["gcode_macro M600"].temp == 215., "the change is made at"
+          " %s C" % (p.status["gcode_macro M600"].temp,))
+    for step in ("LOAD", "PURGE", "RESUME"):
+        if idle:
+            ran = list(p.ran)
+            p.idle()
+            p.ran[:0] = ran
+        if refused_resume:
+            # (somebody presses RESUME on another screen meanwhile)
+            try:
+                p.run("RESUME")
+            except harness.Refused as e:
+                check("filament change is not done" in str(e), str(e))
+            else:
+                check(False, "RESUME in the change: %s" % (p.ran,))
+        p.run("_PRINT_CHANGE_%s PAUSE=%d" % (
+            step, p.status["gcode_macro M600"].pause))
+
+def pause_again(p):
+    try:
+        p.run("PAUSE")
+    except harness.Refused as e:
+        check("paused already" in str(e), str(e))
+    else:
+        check(False, "PAUSE in a pause: %s" % (p.ran,))
+
+# A print that is paused while its bed heats up or is about to be measured
+# has its nozzle at 100 or 150 C.  It goes on at that temperature: by
+# RESUME, which refused it, and after M600, which left the nozzle hot and
+# not wiped for the mesh (2026-12-25).
+def test_pause_before_first_layer(m):
+    p = Macros(m)
+    clean = "INDX_CLEAN_NOZZLE FOR_PROBING=1"
+    ways = {
+        "RESUME": lambda: p.run("RESUME"),
+        "RESUME after a timeout": lambda: (p.idle(), p.run("RESUME")),
+        "PAUSE again and RESUME": lambda: (
+            pause_again(p), p.run("RESUME")),
+        "RESUME of a nozzle heated by hand": lambda: (
+            p.run("M109 S230"), p.run("RESUME")),
+        "RESUME of a nozzle turned off by hand": lambda: (
+            p.run("M104 S0"), p.run("RESUME")),
+        "M600": lambda: change_filament(p, False),
+        "M600 with timeouts": lambda: change_filament(p, True),
+        "M600 and RESUME in it": lambda: change_filament(p, False, True),
+        "M600 with both": lambda: change_filament(p, True, True)}
+    places = (("M190 S60", True, 100.), (clean, True, 150.),
+              (clean, False, 150.), ("BED_MESH_CALIBRATE", True, 150.),
+              ("BED_MESH_CALIBRATE", False, 150.))
+    for at, layers, temp in places:
+        for how in ("PAUSE", "M25 and PAUSE", "M25, a timeout and PAUSE"):
+            for way, func in ways.items():
+                what = "%s at %s, layers told: %s, then %s" % (how, at, layers,
+                                                               way)
+                def pause():
+                    if how != "PAUSE":
+                        m.sd.cmd_M25(m.gcmd())
+                    else:
+                        p.run("PAUSE")
+                run_start(m, p, at, pause, layers)
+                check(m.stats.state == 'paused', "%s: %s" % (
+                    what, m.stats.state))
+                if how != "PAUSE":
+                    if "timeout" in how:
+                        p.idle()
+                    p.run("PAUSE")
+                check(p.status["gcode_macro _PAUSE_AT_BIN"].low is True,
+                      "%s: %s" % (what, p.status["gcode_macro"
+                                                 " _PAUSE_AT_BIN"]))
+                del p.ran[:]
+                func()
+                resumed = [l for l in p.ran if l.startswith("RESUME_BASE")]
+                check(len(resumed) == 1 and not m.pr.is_paused
+                      and p.status['extruder'].target == temp,
+                      "%s: went on at %s C, ran %s"
+                      % (what, p.status['extruder'].target, p.ran))
+                # (wiped and cooled by the cleaner's own way, once)
+                check(p.ran.count(clean) == (1 if "M600" in way else 0),
+                      "%s: %s" % (what, p.ran))
+                if "M600" in way:
+                    after = p.ran[p.ran.index(clean):]
+                    check(not [l for l in after if " E" in l
+                               or l.startswith(("M104", "M109"))
+                               and l != "M109 S%s" % (temp,)],
+                          "%s: after the cleaning %s" % (what, after))
+                m.reactor.run()
+                check(m.stats.state == 'complete'
+                      and m.seen["BED_MESH_CALIBRATE"] == 150.
+                      and m.seen["G1 X7"] == 215., "%s: the print %s, %s"
+                      % (what, m.stats.state, m.seen))
+    # The next pause of the same print (its next purge fed nothing either)
+    # is one like any other: no cleaning for a probe, and the filament back
+    # as far as it was
+    run_start(m, p, clean, lambda: p.run("PAUSE"))
+    change_filament(p, False)
+    m.gcode.on_line = None
+    def on_line(line):
+        if line.startswith("M104"):
+            p.run(line)
+        if line == "G1 X7":
+            p.run("PAUSE")
+    m.gcode.on_line = on_line
+    m.stats.info_current_layer = 0
+    m.reactor.run()
+    m.gcode.on_line = None
+    check(m.stats.state == 'paused'
+          and p.status["gcode_macro _PAUSE_AT_BIN"].low is False,
+          "the second pause: %s" % (p.status["gcode_macro _PAUSE_AT_BIN"],))
+    del p.ran[:]
+    change_filament(p, False)
+    check(clean not in p.ran and "G1 E-1.0 F2100" in p.ran
+          and p.status['extruder'].target == 215. and not m.pr.is_paused,
+          "the change of the second pause: %s" % (p.ran,))
+    m.reactor.run()
+    check(m.stats.state == 'complete', "the end: %s" % (m.stats.state,))
+
+# ... but a nozzle that is off is refused before the first layer as well,
+# and one that somebody has set too cold is refused after it (#258)
+def test_pause_too_cold(m):
+    p = Macros(m)
+    # (line of the pause, what the nozzle is set to by hand, layers told,
+    # the layer, what the cleaner has set it to for a probing before)
+    for at, temp, layers, layer, probing in (
+            ("M190 S60", 0., True, 0, None),
+            ("INDX_CLEAN_NOZZLE FOR_PROBING=1", 0., True, 0, 150.),
+            ("M190 S60", 100., False, None, None),
+            ("G1 X7", 100., True, 1, None), ("G1 X7", 150., True, 2, None),
+            ("G1 X7", 0., True, 1, 150.), ("G1 X7", 140., True, 1, 150.),
+            ("G1 X7", 150., False, None, None)):
+        for idle in (False, True):
+            what = "%s C at %s, layer %s, timeout: %s" % (temp, at, layer,
+                                                          idle)
+            def pause():
+                m.stats.info_current_layer = layer
+                p.run("M104 S%s" % (temp,))
+                p.status['indx_nozzle_cleaner']['probing_temp'] = probing
+                p.run("PAUSE")
+            run_start(m, p, at, pause, layers)
+            check(p.status["gcode_macro _PAUSE_AT_BIN"].low is False,
+                  "%s: %s" % (what, p.status["gcode_macro _PAUSE_AT_BIN"]))
+            if idle:
+                p.idle()
+            del p.ran[:]
+            msg = None
+            try:
+                p.run("RESUME")
+            except harness.Refused as e:
+                msg = str(e)
+            check("RESUME_BASE" not in str(p.ran) and m.pr.is_paused
+                  and ("below the 170 C" in msg if msg is not None
+                       else "not hot enough" in str(p.ran)),
+                  "%s: %s, %s" % (what, msg, p.ran))
+            # (heated, it goes on, and so it does after M600: at the
+            # temperature of the filament)
+            if idle:
+                p.run("M109 S215")
+                p.run("RESUME")
+            else:
+                change_filament(p, False)
+            check(not m.pr.is_paused and p.status['extruder'].target == 215.,
+                  "%s, heated: %s" % (what, p.ran))
+            m.reactor.run()
+            check(m.stats.state == 'complete', "%s: %s"
+                  % (what, m.stats.state))
 
 # (#259) An SD print that was paused and then cancelled, or whose pause
 # was cleared, leaves nothing behind that keeps a later CANCEL_PRINT of a
@@ -2689,7 +2921,8 @@ def main():
     with tempfile.TemporaryDirectory() as sd_dir:
         for name, text in (("bad.gcode", "G1 X1\nFAIL\nG1 X9\n"),
                            ("good.gcode", "G1 X2\nG1 X3\n"),
-                           ("m25.gcode", "G1 X5\nM25\nG1 X80 Y90\n")):
+                           ("m25.gcode", "G1 X5\nM25\nG1 X80 Y90\n"),
+                           ("start.gcode", START)):
             with open(os.path.join(sd_dir, name), "w") as f:
                 f.write(text)
         for name, func in sorted(globals().items()):
