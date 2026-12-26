@@ -23,6 +23,7 @@ from extras import exclude_object, firmware_retraction
 from extras import gcode_macro, gcode_move
 from extras import indx_nozzle_cleaner, pause_resume, print_stats
 from extras import virtual_sdcard
+import inline_executor
 
 PARK = (125., 190.)
 
@@ -247,6 +248,8 @@ class Printer:
         return [(n, o) for n, o in self.objects.items()
                 if module is None or n.split()[0] == module]
     def load_object(self, config, name, default=None):
+        if name == 'aio_executor':
+            return inline_executor.InlineDispatcher()
         if name in self.objects:
             return self.objects[name]
         module = {

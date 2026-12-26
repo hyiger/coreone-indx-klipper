@@ -31,6 +31,7 @@ from extras import (gcode_macro, indx_filament_sensors, indx_gate,
 import gcode as klippy_gcode
 # (the stand-in for klippy that runs the real macros)
 import calibration_buttons_test as harness
+import inline_executor
 # (... with the load, the change, the cold pull and the calibration)
 import maintenance_buttons_test as maintenance_test
 # (a critical chamber and SOFT_ABORT, which cancel a print of a host)
@@ -155,6 +156,7 @@ class Machine:
         sd = virtual_sdcard.VirtualSD.__new__(virtual_sdcard.VirtualSD)
         sd.printer, sd.gcode, sd.reactor = self.printer, self.gcode, self.reactor
         sd.sdcard_dirname = sd_dir
+        sd.executor = inline_executor.InlineExecutor()
         sd.current_file = None
         sd.file_position = sd.file_size = sd.next_file_position = 0
         sd.print_stats = stats

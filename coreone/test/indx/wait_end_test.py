@@ -30,6 +30,7 @@ import gcode as klippy_gcode, reactor, toolhead
 from extras import (chamber_protection, gcode_macro, heaters, indx_head,
                     indx_toolchanger, pause_resume, pid_calibrate,
                     print_stats, soft_cancel, virtual_sdcard)
+import inline_executor
 
 def check(cond, what):
     if not cond:
@@ -180,6 +181,7 @@ class Machine:
         objects.update({
             'gcode': self.gcode, 'toolhead': FakeToolhead(self.reactor),
             'gcode_move': FakeGcodeMove(), 'webhooks': FakeWebhooks(),
+            'aio_executor': inline_executor.InlineDispatcher(),
             'pins': self, 'temperature_sensor chamber': self.chamber,
             'temperature_sensor room': self.room,
             'fan_generic fan': FakeFan()})

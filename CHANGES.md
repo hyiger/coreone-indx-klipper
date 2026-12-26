@@ -4212,6 +4212,25 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `test_z_only` in `run_tool_offset_test.py`. — 2026-12-10
 
 ## Host timing
+- **Eleven fixes of upstream Klipper taken over (host-side, NO reflash; ⚠ SIMULATED ONLY).** The port stays on
+  its base. These are single commits of upstream from between that base and v0.14.0 that matter to this
+  printer, each with its author and the hash of the original in its message.
+  - **Steps.** A motor that stood still for more than about four seconds could make `stepcompress.c` write
+    past the end of its queue, when that queue was full just then (56a9c605).
+  - **Print files** are read by a thread of their own, so a slow disk or SD card no longer holds up the
+    moves (a5572347, d8659974, df1a8cd8, cb020566, e7592888). An error of the disk, a pause and a cancel
+    during a read work as before.
+  - **Smaller ones.** Each change of the pressure advance left a little memory behind (af81d23f). A homing
+    timeout could be set to an earlier time than it had (29d4ec2d). The end of a resonance test stopped with
+    a move the wrong way and too far (a2b78ef9). The limits of the numbers for the load cell's trigger were
+    off by one, and the check of their rounding never ran (e5cc783d, e2787905).
+
+  Not taken over: `[save_variables]` through a thread (332fbf23). The port saves what a tool has loaded from
+  a timer too, and two saves at once could lose one of them. That a lost board no longer keeps a command
+  waiting (530a3560) was in the port already.
+
+  Tests: the new `sdcard_thread_test.py`. — 2026-12-26
+
 - **No garbage collection by command in a print of a host, no load cell left collecting, and a spool
   join purges once (host-side, NO reflash; not yet tried on the printer).** Three faults in the
   extras that a review found:

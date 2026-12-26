@@ -56,6 +56,7 @@ class FakePrinter:
         pass
     def send_event(self, event, *params):
         self.events.append(event)
+        return []
     def invoke_shutdown(self, msg):
         self.shutdowns.append(msg)
     def request_exit(self, result):
