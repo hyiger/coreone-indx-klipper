@@ -77,12 +77,13 @@ class IndxChamberVent:
             path = config.getlists(option, default, seps=(',', '\n'),
                                    count=2, parser=float)
             if len(path) < 2:
-                raise config.error("%s: %s is not a way" % (self.name, option))
+                raise config.error("%s: %s isn't a valid path"
+                                   % (self.name, option))
             # It begins and ends in front of the docks
             safe_y = min(path[0][1], path[-1][1])
             if safe_y < max([p[1] for p in path]):
                 raise config.error(
-                    "%s: %s has to begin and end in front of the docks"
+                    "%s: %s must begin and end in front of the docks"
                     % (self.name, option))
             self.paths[state] = [(x + offset[0], y + offset[1])
                                  for x, y in path]
@@ -104,8 +105,8 @@ class IndxChamberVent:
                 if not all([low <= p <= high
                             for p, (low, high) in zip(pos, ranges)]):
                     raise self.printer.config_error(
-                        "%s: the way to the lever leaves the travel of the"
-                        " printer at %.1f, %.1f" % ((self.name,) + pos))
+                        "%s: the path to the lever leaves the printer's travel"
+                        " range at %.1f, %.1f" % ((self.name,) + pos))
 
     # Moving the lever
     def _move(self, x, y, speed):
@@ -198,8 +199,8 @@ class IndxChamberVent:
             return
         if self.control == 'manual':
             gcmd.respond_info(
-                "The vent of the chamber is to be %s for this print (%s: a"
-                " chamber of %.0fC)" % (state, ", ".join(types), temp))
+                "The chamber vent should be %s for this print (%s: chamber at"
+                " %.0fC)" % (state, ", ".join(types), temp))
             # (asked for once, as Prusa's firmware does)
             self.state = state
             return
@@ -212,35 +213,37 @@ class IndxChamberVent:
         # others are to run)
         waits = self.changer.get_hands_on()
         if waits is not None:
-            gcmd.respond_info("The vent of the chamber stays open: %s. M870 C"
-                              " closes it." % (waits,))
+            gcmd.respond_info("The chamber vent stays open: %s. Run M870 C to"
+                              " close it." % (waits,))
             return
         self.move_vent('closed')
 
     # Commands
-    cmd_M870_help = "Open (O) or close (C) the vent of the chamber"
+    cmd_M870_help = "Open (O) or close (C) the chamber vent"
     def cmd_M870(self, gcmd):
         params = gcmd.get_command_parameters()
         if 'O' in params and 'C' in params:
-            raise gcmd.error("M870: O or C, not both")
+            raise gcmd.error("M870 takes either O or C, not both")
         if 'O' not in params and 'C' not in params:
             return
         waits = self.changer.get_hands_on()
         if waits is not None:
             raise gcmd.error("M870: %s." % (waits,))
         self.move_vent('open' if 'O' in params else 'closed')
-    cmd_CHAMBER_VENT_help = "The vent of the chamber: for a print, or status"
+    cmd_CHAMBER_VENT_help = (
+        "Set the chamber vent for a print, or report its status")
     def cmd_CHAMBER_VENT(self, gcmd):
         control = gcmd.get('CONTROL', self.control).lower()
         if control not in CONTROLS:
-            raise gcmd.error("CONTROL is one of %s" % (", ".join(CONTROLS),))
+            raise gcmd.error("CONTROL must be one of %s"
+                             % (", ".join(CONTROLS),))
         state = gcmd.get('STATE', None)
         if state is None:
             state = self.state
         elif state.lower() in STATES:
             state = state.lower()
         else:
-            raise gcmd.error("STATE is one of %s" % (", ".join(STATES),))
+            raise gcmd.error("STATE must be one of %s" % (", ".join(STATES),))
         types = gcmd.get('PRINT', None)
         print_end = gcmd.get_int('PRINT_END', 0)
         if types is not None:
@@ -262,8 +265,8 @@ class IndxChamberVent:
             self._end_print(gcmd)
             return
         gcmd.respond_info(
-            "vent of the chamber: %s, control: %s"
-            % ("not known" if self.state is None else self.state,
+            "chamber vent: %s, control: %s"
+            % ("unknown" if self.state is None else self.state,
                self.control))
     def get_status(self, eventtime):
         return {'state': 'unknown' if self.state is None else self.state,

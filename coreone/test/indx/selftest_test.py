@@ -281,7 +281,7 @@ def test_boards():
             ("no extension board", lambda m: m.extension.status.update(
                 state="startup"), "extension board is not ready"),
             ("a head without power", lambda m: m.extension.status.update(
-                head_power=False), "does not power"),
+                head_power=False), "isn't powering"),
             ("the power of the fans", lambda m: m.extension.status.update(
                 fan_power_fault=True), "power of its fans"),
             ("no tool offset sensor", lambda m: m.printer.objects[
@@ -331,17 +331,18 @@ def test_temperatures():
 def test_load_cell():
     for what, change, text in (
             ("a loud one", lambda m: setattr(m.load_cell, 'noise', 400.),
-             "moves by 400 g"),
+             "changes by 400 g"),
             ("a slow one", lambda m: setattr(m.load_cell, 'rate', 250.),
              "250 samples a second"),
             # (in the average that the load cell tells, a spike is gone)
             ("one spike", lambda m: setattr(m.load_cell, 'spike_at', 500),
-             "moves by 20"),
+             "changes by 20"),
             # (what it told last is still there, and its rate too)
             ("a stream that has stopped", lambda m: setattr(
-                m.load_cell, 'rate', 0.), "samples for 0.0 of 3 seconds"),
+                m.load_cell, 'rate', 0.), "samples for only 0.0 of 3 seconds"),
             ("a stream that stops", lambda m: setattr(
-                m.load_cell, 'stop_at', 1.), "samples for 1.0 of 3 seconds"),
+                m.load_cell, 'stop_at', 1.), "samples for only 1.0 of 3"
+             " seconds"),
             ("not calibrated", lambda m: m.load_cell.status.update(
                 is_calibrated=False), "not calibrated"),
             ("lost samples", lambda m: setattr(m.load_cell, 'losing', True),
@@ -351,7 +352,7 @@ def test_load_cell():
               % (what, result, msg))
     m, result, msg = one("load_cell")
     check(result == "passed" and 2.9 <= m.reactor.now <= 3.6
-          and "366 samples a second, quiet within 20 g" in msg,
+          and "366 samples a second, steady within 20 g" in msg,
           "listened for %.1fs: %s" % (m.reactor.now, msg))
     # ... and nobody listens any more once it is over
     m.reactor.pause(m.reactor.now + 1.)
@@ -372,7 +373,7 @@ def test_filament_sensors():
     # A new printer: its sensors are calibrated by the calibration
     m, result, msg = one("filament_sensors", lambda m: m.sensors.status.update(
         sensors=["not_calibrated"] * 8, filament_detected=[False] * 8))
-    check(result == "passed" and msg == "they answer, and are not calibrated"
+    check(result == "passed" and msg == "they respond, but aren't calibrated"
           " yet", "a new printer: %s, %s" % (result, msg))
     m, result, msg = one("filament_sensors", lambda m: m.sensors.status.update(
         sensors=["has_filament", "not_calibrated"] + ["no_filament"] * 6))
@@ -387,9 +388,11 @@ def test_filament_sensors():
     check(result == "skipped", "%s, %s" % (result, msg))
 
 def test_fans():
-    for name, text in (('fan', "the print fan: 0 rpm"),
-                       ('fan_generic filtration_fan', "the filter fan: 0 rpm"),
-                       ('fan_generic dock_fan', "the dock fan: 0 rpm")):
+    for name, text in (('fan', "the print fan only reached 0 rpm"),
+                       ('fan_generic filtration_fan',
+                        "the filter fan only reached 0 rpm"),
+                       ('fan_generic dock_fan',
+                        "the dock fan only reached 0 rpm")):
         m, result, msg = one("fans", lambda m: m.fans[name].stuck.__setitem__(
             0, True))
         check(result == "failed" and text in msg and "at least" in msg,
@@ -399,7 +402,8 @@ def test_fans():
     # One of the two chamber fans
     m, result, msg = one("fans", lambda m: m.fans[
         'fan_generic chamber_fans'].stuck.__setitem__(1, True))
-    check(result == "failed" and "the chamber fans: 8500/0 rpm" in msg,
+    check(result == "failed"
+          and "the chamber fans only reached 8500/0 rpm" in msg,
           "one chamber fan: %s, %s" % (result, msg))
     # A fan that is too slow, and what the configuration asks of it
     m, result, msg = one("fans", lambda m: setattr(m.fans['fan'], 'top_rpm',
@@ -412,7 +416,7 @@ def test_fans():
     # The fan of the heat break
     m, result, msg = one("fans", lambda m: setattr(m.head,
                                                    'heatbreak_stalled', True))
-    check(result == "failed" and "heat break does not turn" in msg
+    check(result == "failed" and "heat break fan isn't turning" in msg
           and m.head.modes == [True, False], "%s, %s" % (result, msg))
     # A fan that ran is what it was
     def running(m):
@@ -427,7 +431,7 @@ def test_fans():
         m.fans['fan_generic dock_fan'].rpm[0] = None
     m, result, msg = one("fans", fewer)
     check(result == "passed" and "filter" not in msg
-          and "dock fan (its speed can not be read)" in msg
+          and "dock fan (its speed can't be read)" in msg
           and m.fans['fan_generic dock_fan'].requests == [],
           "fewer fans: %s, %s" % (result, msg))
     # Without a printer (klippy's batch mode) nothing is waited for
@@ -454,7 +458,7 @@ def test_command():
             m.run(CHECKS=names)
             check(False, "CHECKS=%s" % (names,))
         except CommandError as e:
-            check("CHECKS is a list of" in str(e), str(e))
+            check("CHECKS must be a list of" in str(e), str(e))
     # Some of the checks: the others keep what they had
     status, lines = m.run(CHECKS="Boards, fans")
     check(status['results']['boards'] == "passed"

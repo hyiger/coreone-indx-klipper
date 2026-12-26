@@ -45,7 +45,7 @@ def make(docks=NO_DOCKS, found=selftest.selftest(), has=None, bbf=None,
         m = re.match(r"INDX_SETUP_PART PART=(\w+) ENABLE=1$", printer.ran[-1])
         check(m, "how the part is switched: %s" % (printer.ran[-1],))
         if printer.status['configfile'].save_config_pending:
-            printer._refuse("A calibration is not saved yet")
+            printer._refuse("A calibration hasn't been saved yet")
         printer.status['indx_setup'].parts[m.group(1)] = "on"
         printer.status['indx_setup']['restart_needed'] = True
     def firmware(printer):
@@ -55,9 +55,9 @@ def make(docks=NO_DOCKS, found=selftest.selftest(), has=None, bbf=None,
         now['prusa_files'] = ["firmware.bbf"] if bbf else []
         now['message'] = {
             "right": "Setup: the firmware file is taken out of firmware.bbf",
-            "wrong": 'Setup: no firmware file; "firmware.bbf" is another'
-                     ' version than the printer ran last',
-            None: "Setup: there is no .bbf of Prusa's firmware here"}[bbf]
+            "wrong": 'Setup: no firmware file; "firmware.bbf" is a'
+                     ' different version from the one the printer last ran',
+            None: "Setup: there's no .bbf file of Prusa's firmware here"}[bbf]
     printer = runner.Printer(configs=CONFIGS, on={
         'INDX_SELFTEST': run_test, 'INDX_SETUP_DETECT': detect,
         'INDX_SETUP_PART': part, 'INDX_SETUP_SENSOR_FIRMWARE': firmware},
@@ -93,7 +93,7 @@ def test_offer():
                 calibrate_next="docks")),
             ("a calibration goes on after a restart",
              lambda p: p.variables.update(calibrate_resume="next")),
-            ("the screws of the docks are tight", lambda p: p.variables.update(
+            ("dock screws are still tight", lambda p: p.variables.update(
                 calibrate_screws=1)),
             ("the head stands in a dock", lambda p: p.status[
                 'indx_toolchanger'].update(head_in_dock=2)),
@@ -174,7 +174,7 @@ def test_buttons_after_restart():
     check(len(seen) >= 12, "buttons %s" % (seen,))
     for command, name in seen.items():
         selftest.stays(printer, command, "%s of before the restart" % (name,),
-                       "earlier question")
+                       "an earlier prompt")
     selftest.press(printer, "Calibrate")
     check(selftest.prompt(printer)[0] == "Calibrate the printer",
           "on to the calibration")
@@ -249,7 +249,7 @@ def test_parts():
         printer = at_parts(has=parts("verify", "not found"), bbf=bbf)
         selftest.press(printer, "Find file")
         title, text, buttons = selftest.prompt(printer)
-        check(shown in buttons and ("another version" in " ".join(text))
+        check(shown in buttons and ("a different version" in " ".join(text))
               == (bbf == "wrong"), "a %s file: %s" % (bbf, (text, buttons)))
         selftest.check_lines(printer, "a %s file" % (bbf,))
     # What the printer refuses leaves the question up
@@ -419,14 +419,14 @@ def test_refused():
         printer.run("SETUP_PRINTER")
         check(False, "with a question of the calibration up")
     except runner.Refused as e:
-        check("CALIBRATE_PRINTER shows it" in str(e), str(e))
+        check("CALIBRATE_PRINTER to see" in str(e), str(e))
     printer = make()
     printer.status["gcode_macro COLD_PULL"] = runner.Status(step="pull")
     try:
         printer.run("SETUP_PRINTER")
         check(False, "with a cold pull that waits")
     except runner.Refused as e:
-        check("waits for an answer" in str(e) and not printer.ran, str(e))
+        check("is waiting for an answer" in str(e) and not printer.ran, str(e))
 
 def main():
     for name, func in sorted(globals().items()):

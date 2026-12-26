@@ -188,8 +188,8 @@ class IndxBeeper:
                 'needs_user': self.counts['needs_user'],
                 'done': self.counts['done'],
                 'question': self.counts['question']}
-    cmd_BEEPER_help = ("Beep when the printer needs somebody: ENABLE=<0|1>,"
-                       " TEST=1 to hear it")
+    cmd_BEEPER_help = ("Beep when the printer needs you: ENABLE=<0|1>, TEST=1"
+                       " to hear it")
     def cmd_BEEPER(self, gcmd):
         enable = gcmd.get_int('ENABLE', None, minval=0, maxval=1)
         test = gcmd.get_int('TEST', 0, minval=0, maxval=1)
@@ -208,11 +208,11 @@ class IndxBeeper:
             self._beep('needs_user', always=True)
             if enable is None:
                 return
-        msg = "The printer %s when it needs somebody." % (
-            "beeps" if self.enabled else "does not beep",)
+        msg = "The printer %s when it needs you." % (
+            "beeps" if self.enabled else "doesn't beep",)
         if enable is not None and self.save_variables is None:
-            msg += (" Without [save_variables] that is forgotten at the next"
-                    " restart.")
+            msg += (" Without [save_variables], this will be forgotten at the"
+                    " next restart.")
         gcmd.respond_info(msg)
 
 def load_config(config):

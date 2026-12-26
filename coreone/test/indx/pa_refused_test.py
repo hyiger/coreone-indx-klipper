@@ -68,7 +68,7 @@ def main():
           and pa.failures[1] == indx_pressure_advance.NOT_ALLOWED
           and pa.requests[1] is None, "in a print: results %s, failures %s"
           % (pa.results, pa.failures))
-    check(len(pa.gcode.said) == 1 and "was not calibrated" in pa.gcode.said[0]
+    check(len(pa.gcode.said) == 1 and "wasn't calibrated" in pa.gcode.said[0]
           and "56.4mm^2" in pa.gcode.said[0]
           and "max_extrude_cross_section" in pa.gcode.said[0],
           "in a print, said: %s" % (pa.gcode.said,))
@@ -77,7 +77,7 @@ def main():
     try:
         pa._calibrate_and_store(1, object())
     except CommandError as e:
-        check("max_extrude_cross_section of the extruder to 57" in str(e)
+        check("max_extrude_cross_section to 57" in str(e)
               and not pa.running, "right away: %s" % (e,))
     else:
         check(False, "right away: no error")

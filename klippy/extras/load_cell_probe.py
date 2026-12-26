@@ -402,8 +402,8 @@ class LoadCellProbingMove:
                     or self._get_steps() != self._start_steps):
                     raise
             gcmd.respond_info(
-                "The probe triggered before anything moved: the load cell is"
-                " not at rest. Once more after %.1fs (%d of %d)"
+                "The probe triggered before anything moved, because the load"
+                " cell is not at rest. Trying again after %.1fs (%d of %d)"
                 % (self._no_movement_rest, attempt, retries))
             self._rest(self._no_movement_rest)
 

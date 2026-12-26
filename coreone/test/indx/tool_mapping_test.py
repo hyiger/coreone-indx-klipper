@@ -524,8 +524,8 @@ def check_declined(test, what, text):
 
 def test_join_nozzles():
     joined = (True, [1, None, 2, 3, 4, 5, 6, 7], [0., 205.] + [0.] * 6)
-    mismatch = ("Tool 1 nozzle mismatch: the file needs 0.40 mm; installed"
-                " is 0.25 mm. It can't take over for tool 0.")
+    mismatch = ("Tool 1 nozzle mismatch: the file needs 0.40 mm, but 0.25"
+                " mm is installed. It can't take over for tool 0.")
     # Tool 0 has a 0.40 mm nozzle, tool 1 a 0.25 mm one: the file that
     # T0 is checked for at its start does not go on with tool 1.  Nothing
     # moves, nothing is heated, T0 is still tool 0.
@@ -551,8 +551,8 @@ def test_join_nozzles():
     check(test.state() == test.before, "after no_join_gcode")
     # With "check: warn" it goes on, and says so; "off" says nothing
     for options, text in (({'check': 'warn'}, "Warning: Tool 1 nozzle"
-                           " mismatch: the file needs 0.40 mm; installed is"
-                           " 0.25 mm. It takes over for tool 0 anyway."),
+                           " mismatch: the file needs 0.40 mm, but 0.25 mm is"
+                           " installed. It's taking over for tool 0 anyway."),
                           ({'check': 'off'}, "")):
         test = join_with_nozzles(options)
         test.set_nozzle(1, DIAMETER=0.25)
@@ -568,7 +568,7 @@ def test_join_nozzles():
     test.run("M862.1", T=0, P=0.4, F=1, A=1)
     check_declined(test, "a join to a plain nozzle", "Tool 1 nozzle mismatch:"
                    " the file needs high flow, hardened (abrasive"
-                   " filament); installed is 0.40 mm.")
+                   " filament), but 0.40 mm is installed.")
     # A spare that fits takes over; so does any tool when the file did not
     # say what it needs, or when a new file is loaded
     for setup in ("fits", "not asked", "new file"):
@@ -599,8 +599,8 @@ def test_join_nozzles():
           and test.state() == joined and test.mapping.join_count == 1
           and test.mapping.changer.tool == 1, "the second join: %s, %s"
           % (test.state(), test.ran[len(ran):]))
-    check("Tool 2 nozzle mismatch: the file needs 0.40 mm; installed is"
-          " 0.60 mm. It can't take over for tool 1." in said(test),
+    check("Tool 2 nozzle mismatch: the file needs 0.40 mm, but 0.60 mm is"
+          " installed. It can't take over for tool 1." in said(test),
           "the second join said '%s'" % (said(test),))
     # A mapping that was there before: g-code tool 3 prints with tool 0,
     # 5 with tool 1.  What the file asked of T3, not of T5, holds for
@@ -625,13 +625,13 @@ def test_join_nozzles():
 # does for the file's M862.1 (#263)
 def test_join_stale_offsets():
     joined = (True, [1, None, 2, 3, 4, 5, 6, 7], [0., 205.] + [0.] * 6)
-    why = ("Tool 1: its nozzle was changed since its offsets were"
+    why = ("Tool 1: its nozzle has been changed since its offsets were"
            " measured.")
     for options, declined, text in (
             ({'stale_offsets': 'error'}, True,
-             why + " It can't take over for tool 0. Measure them"),
-            ({}, False, "Warning: " + why + " It takes over for tool 0"
-             " anyway."),
+             why + " It can't take over for tool 0. Measure them again"),
+            ({}, False, "Warning: " + why + " It's taking over for tool"
+             " 0 anyway."),
             ({'stale_offsets': 'off'}, False, "")):
         test = join_with_nozzles(options)
         # (a new nozzle of the same size: its offsets are of the old one)
@@ -653,7 +653,7 @@ def test_join_stale_offsets():
     test.run("SET_NOZZLE", TOOL=1, DIAMETER=0.25)
     test.run("M862.1", T=0, P=0.4)
     check_declined(test, "a join to a stale tool that does not fit",
-                   "Warning: " + why + " Measure them")
+                   "Warning: " + why + " Measure them again")
     check("It can't take over for tool 0" in said(test)
           and "anyway" not in said(test),
           "a stale tool that does not fit said '%s'" % (said(test),))

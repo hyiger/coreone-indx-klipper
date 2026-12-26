@@ -162,8 +162,8 @@ class PauseResume:
         # that is selected now is not started (#296), nor is a print of a
         # host heated for or moved back that is over (#374)
         if self.is_sd_print_gone() or self.is_host_print_gone():
-            raise gcmd.error("The print of this pause is gone. CANCEL_PRINT"
-                             " or CLEAR_PAUSE ends the pause.")
+            raise gcmd.error("The print that was paused is gone. Run"
+                             " CANCEL_PRINT or CLEAR_PAUSE to end the pause.")
         return True
     # The pause may be that of a filament change which still needs the
     # operator (#328).  step: the client's macro has got to the RESUME

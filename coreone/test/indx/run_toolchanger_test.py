@@ -181,7 +181,7 @@ class Tests:
         self.gcode_error("SET_HEATER_TEMPERATURE HEATER=extruder TARGET=200",
                          "no nozzle")
         self.home()
-        self.gcode_error("T0", "not calibrated")
+        self.gcode_error("T0", "isn't calibrated")
         api.gcode_ok("G1 X120 Y100 F18000")
         api.gcode_ok("M400")
         self.check_head_at((120., 100.), "after homing", 0.15)
@@ -207,12 +207,12 @@ class Tests:
             self.check_clean()
         # A head that was not put into the dock
         api.gcode_ok("INDX_DOCK_CALIBRATE DOCK=3", 60.)
-        self.gcode_error("INDX_DOCK_ACCEPT", "did not come to a stop")
+        self.gcode_error("INDX_DOCK_ACCEPT", "didn't come to a stop")
         self.gcode_error("INDX_DOCK_ACCEPT", "No dock is being calibrated")
         # ... at the last dock: the head may not be left in front of it,
         # as homing from there goes straight to the back
         api.gcode_ok("INDX_DOCK_CALIBRATE DOCK=7", 60.)
-        self.gcode_error("INDX_DOCK_ACCEPT", "did not come to a stop")
+        self.gcode_error("INDX_DOCK_ACCEPT", "didn't come to a stop")
         wait_for(lambda: machine.position()[0] < machine.docks[7][0] - 30.,
                  5., "the head to step aside from the last dock")
         # A dock that is not where it belongs
@@ -244,7 +244,7 @@ class Tests:
             'tool': None, 'changing': False, 'head_in_dock': 3},
               "state %s" % (status,))
         self.gcode_error("G28 X Y", "may still be in dock 3")
-        self.gcode_error("INDX_DOCK_ASIDE DOCK=2", "dock 3 that waits")
+        self.gcode_error("INDX_DOCK_ASIDE DOCK=2", "dock 3 is the one waiting")
         api.gcode_ok("INDX_DOCK_ASIDE DOCK=3")
         check(self.changer()['head_in_dock'] is None and self.stored_state()
               == {'tool': None, 'changing': False}, "still in the dock")
@@ -390,7 +390,7 @@ class Tests:
         self.press(machine_sim.BUTTON_DOWN, 3)
         pos = api.output_pos()
         self.press(machine_sim.BUTTON_CLICK)
-        wait_for(lambda: "Dock 2 is not calibrated" in api.output_since(pos),
+        wait_for(lambda: "Dock 2 isn't calibrated" in api.output_since(pos),
                  5., "the refusal of a tool without a dock")
         check(self.changer()['tool'] == -1, "a tool without a dock")
         # Pick tool 1
@@ -562,12 +562,12 @@ class Tests:
         pos = api.output_pos()
         api.gcode_ok("T0", 90.)
         check(self.take_events() == ["pickup failed", "picked 0"], "pick")
-        check("picking it again" in api.output_since(pos), "no report")
+        check("Trying again" in api.output_since(pos), "no report")
         machine.fail_parks = 1
         pos = api.output_pos()
         api.gcode_ok("P0", 90.)
         check(self.take_events() == ["park failed", "parked in 0"], "park")
-        check("parking it again" in api.output_since(pos), "no report")
+        check("Parking it again" in api.output_since(pos), "no report")
         self.check_clean()
         counted = dict(stats, changes=stats['changes'] + 2,
                        pickup_retries=stats['pickup_retries'] + 1,
@@ -576,7 +576,7 @@ class Tests:
               "counts: %s, not %s" % (self.changer()['stats'], counted))
         # A dock without a nozzle
         machine.fail_pickups = 100
-        self.gcode_error("T0", "Unable to pick tool 0", 120.)
+        self.gcode_error("T0", "Couldn't pick up tool 0", 120.)
         machine.fail_pickups = 0
         status = self.changer()
         check(status['tool'] == -1 and not status['head_open'],
@@ -592,7 +592,7 @@ class Tests:
         api.gcode_ok("T0", 90.)
         # A nozzle that does not come off
         machine.fail_parks = 100
-        self.gcode_error("P0", "Unable to park tool 0", 120.)
+        self.gcode_error("P0", "Couldn't park tool 0", 120.)
         machine.fail_parks = 0
         check(self.changer()['tool'] == 0 and machine.head_nozzle == 0,
               "state %s" % (self.changer(),))
@@ -620,8 +620,8 @@ class Tests:
         status = self.restart_klippy({'tool': None, 'changing': True})
         check(status['state'] == "unknown_nozzle", "state %s" % (status,))
         api = self.session.api
-        self.gcode_error("T1", "not known which")
-        self.gcode_error("P0", "not known which")
+        self.gcode_error("T1", "doesn't know which")
+        self.gcode_error("P0", "doesn't know which")
         self.gcode_error("INDX_SET_TOOL TOOL=-1", "There is a nozzle")
         api.gcode_ok("INDX_SET_TOOL TOOL=0")
         api.gcode_ok("P0", 90.)
@@ -647,11 +647,11 @@ class Tests:
         status = self.restart_klippy({'tool': None, 'changing': True})
         check(status['state'] == "unknown_nozzle", "state %s" % (status,))
         api = self.session.api
-        self.gcode_error("INDX_PARK_NOZZLE", "tell the dock")
-        self.gcode_error("INDX_PARK_NOZZLE DOCK=3", "not calibrated")
+        self.gcode_error("INDX_PARK_NOZZLE", "Say which dock")
+        self.gcode_error("INDX_PARK_NOZZLE DOCK=3", "isn't calibrated")
         # Dock 0 holds a nozzle: the head has to come to a stop at it
         lost = machine.lost_steps()
-        self.gcode_error("INDX_PARK_NOZZLE DOCK=0", "Dock 0 is not free",
+        self.gcode_error("INDX_PARK_NOZZLE DOCK=0", "Dock 0 isn't free",
                          90.)
         self.check_clean()
         check(machine.head_nozzle == 1
@@ -687,7 +687,7 @@ class Tests:
         api.gcode_ok("M1984", 90.)
         check(self.take_events() == ["parked in 0"], "park of a known tool")
         api.gcode_ok("T7", 90.)
-        self.gcode_error("M1984 T1", "Dock 1 is not free", 90.)
+        self.gcode_error("M1984 T1", "Dock 1 isn't free", 90.)
         self.check_clean()
         check(self.changer()['tool'] == 7, "the tool after a stop")
         api.gcode_ok("M1984 T7", 90.)
@@ -981,7 +981,7 @@ class Tests:
               "%.2fmm purged, %d strokes" % (purged, strokes))
         check(self.changer()['targets'] == [0.] * 8, "targets")
         self.gcode_error("INDX_CLEAN_TOOLS", "No tool to clean")
-        self.gcode_error("INDX_CLEAN_TOOLS TOOLS=3", "not calibrated")
+        self.gcode_error("INDX_CLEAN_TOOLS TOOLS=3", "isn't calibrated")
         api.gcode_ok("T1", 90.)
         # A nozzle that is lost while it is heated for cleaning: the
         # wait for it ends with an error (it holds up all other g-code,
@@ -995,7 +995,7 @@ class Tests:
         machine.remove_nozzle()
         thread.join()
         check(errors[0] is not None and "turned off while the nozzle was"
-              " heated" in errors[0], "cleaning without a nozzle: %s"
+              " heating" in errors[0], "cleaning without a nozzle: %s"
               % (errors[0],))
         wait_for(lambda: self.changer()['tool'] == -1, 5., "the tool state")
         check(sim.target == 0, "the heater is on (%d)" % (sim.target,))
@@ -1178,7 +1178,7 @@ class Tests:
         machine.set_vent("closed")
         self.take_events()
         # The tool that moves it has to have a dock
-        self.gcode_error("M870 O", "Dock 3 is not calibrated")
+        self.gcode_error("M870 O", "Dock 3 isn't calibrated")
         check(self.take_events() == [], "a vent without a dock")
         api.gcode_ok("INDX_DOCK_CALIBRATE DOCK=3", 90.)
         wait_for(lambda: not machine.motors_enabled(), 1.,
@@ -1240,15 +1240,15 @@ class Tests:
         pos = api.output_pos()
         moved('CHAMBER_VENT PRINT="ASA,"', [], "control: manual")
         out = api.output_since(pos)
-        check("is to be closed for this print (ASA" in out
+        check("should be closed for this print (ASA" in out
               and state() == "closed", "control: manual: %s" % (out,))
         api.gcode_ok("CHAMBER_VENT CONTROL=off")
         moved('CHAMBER_VENT PRINT="PLA,"', [], "control: off")
         check(state() == "closed", "control: off: %s" % (state(),))
         api.gcode_ok("CHAMBER_VENT CONTROL=automatic")
         self.gcode_error("M870 O C", "not both")
-        self.gcode_error("CHAMBER_VENT CONTROL=ajar", "CONTROL is one of")
-        self.gcode_error("CHAMBER_VENT STATE=ajar", "STATE is one of")
+        self.gcode_error("CHAMBER_VENT CONTROL=ajar", "CONTROL must be one of")
+        self.gcode_error("CHAMBER_VENT STATE=ajar", "STATE must be one of")
         # As it was for the tests that follow
         machine.set_vent(None)
         self.home()
@@ -1276,8 +1276,8 @@ class Tests:
         wait_for(lambda: sim.target == 200, 1., "the target of g-code T0")
         check(self.changer()['targets'][7] == 200., "targets")
         # A tool serves one g-code tool: nothing is behind T7 now
-        self.gcode_error("T7", "not mapped")
-        self.gcode_error("M104 T7 S200", "not mapped")
+        self.gcode_error("T7", "isn't mapped")
+        self.gcode_error("M104 T7 S200", "isn't mapped")
         # The commands of the menu name the tools of the printer, whatever
         # the mapping is
         api.gcode_ok("SET_INDX_TOOL_TEMPERATURE TOOL=0 TARGET=190")
@@ -1287,7 +1287,7 @@ class Tests:
         # in the head (max_temp of the extruder is above that)
         self.gcode_error("SET_INDX_TOOL_TEMPERATURE TOOL=0 TARGET=310",
                          "out of range")
-        self.gcode_error("M104 T0 S310", "INDX head heats to")
+        self.gcode_error("M104 T0 S310", "above the INDX head's limit")
         targets = self.changer()['targets']
         check(targets[0] == 190. and targets[7] == 200. and sim.target == 200,
               "targets that were refused are not kept: %s" % (targets,))
@@ -1326,8 +1326,8 @@ class Tests:
         pos = api.output_pos()
         api.gcode_ok("M864")
         out = api.output_since(pos)
-        check("When tool 0 runs out, 1 will continue" in out
-              and "When tool 1 runs out, 7 will continue" in out,
+        check("When tool 0 runs out, tool 1 takes over" in out
+              and "When tool 1 runs out, tool 7 takes over" in out,
               "M864: %s" % (out,))
         # The filament of tool 0 runs out in a print
         api.gcode_ok("SET_INDX_TOOL_OFFSET TOOL=1 X=0.5 Y=-0.3 Z=0.2")
@@ -1435,7 +1435,7 @@ class Tests:
         # A coil that takes too much current is turned off at once
         sim.heater_current_ma = 2800
         err, targets, configs = self.run_selftest("BED=0")
-        check(err is not None and "the heater took 2.80A" in err,
+        check(err is not None and "the heater coil drew 2.80A" in err,
               "too much current: %s" % (err,))
         check(targets == [0, 290, 0] and sim.temp < 250.,
               "targets %s, the nozzle got to %.0f" % (targets, sim.temp))
@@ -1446,7 +1446,7 @@ class Tests:
         sim.heatbreak_fan_stalled = True
         err, targets, configs = self.run_selftest("BED=0")
         check(err is not None and "nozzle skipped" in err
-              and "does not turn (0 rpm)" in err, "no fan: %s" % (err,))
+              and "isn't turning (0 rpm)" in err, "no fan: %s" % (err,))
         check(targets == [0] and (1, 0) in configs,
               "targets %s, head %s" % (targets, configs))
         sim.heatbreak_fan_stalled = False
@@ -1465,7 +1465,7 @@ class Tests:
         # A coil that takes too little current: only known at the end
         sim.heater_current_ma = 1200
         err, targets, configs = self.run_selftest("BED=0")
-        check(err is not None and "only took 1.20A" in err,
+        check(err is not None and "drew only 1.20A" in err,
               "too little current: %s" % (err,))
         sim.heater_current_ma = 2100
         # (it got all the way up; it is cooling by now, and the reading
@@ -1511,13 +1511,13 @@ class Tests:
         set_bed(39.5)
         err, targets, configs = self.run_selftest("NOZZLE=0")
         check(err is not None and "bed failed" in err
-              and "at full power (50C to 75C are expected)" in err,
+              and "at full power (50C to 75C is expected)" in err,
               "a weak bed: %s" % (err,))
         check(targets == [0] and configs == [(0, 0)], "the nozzle was used")
         self.bed_rate = 0.
         set_bed(30.)
         err, targets, configs = self.run_selftest("NOZZLE=0")
-        check(err is not None and "it does not heat (less than 2C in 8s)"
+        check(err is not None and "it isn't heating (less than 2C in 8s)"
               in err, "a dead bed: %s" % (err,))
         check(self.session.state()[0] == "ready", "klippy stopped")
         check(api.query("heater_generic test_bed")['target'] == 0., "target")

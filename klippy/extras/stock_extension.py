@@ -323,9 +323,9 @@ class StockExtension:
         index = OUTPUT_PINS[pin]
         if self.option_given[index]:
             raise self.printer.config_error(
-                "The pin '%s' of the extension board is used by another"
-                " section, and '%s' of [%s] sets the same output: remove"
-                " one of the two" % (pin, OUTPUT_OPTIONS[index], self.name))
+                "Another section uses the extension board's pin '%s', and '%s'"
+                " in [%s] sets the same output. Remove one of the two"
+                % (pin, OUTPUT_OPTIONS[index], self.name))
         return ExtensionPin(self, index, pin_params['invert'])
     # What an output is to be from the start (called while the config
     # is read)
@@ -364,10 +364,10 @@ class StockExtension:
                 return None
             return "no answer from the extension board"
         if not head.has_aux_requests():
-            return ("the firmware of the micro-controller can not tell the"
-                    " board anything while it polls the head (it is too old)")
+            return ("the microcontroller's firmware is too old to send"
+                    " anything to the board while it polls the head")
         if len(request) + 2 > AUX_REQUEST_MAX:
-            return "the request is too long for the micro-controller"
+            return "the request is too long for the microcontroller"
         result, resp = head.aux_request(request, self._aux_time(8))
         if not result and resp == request[:6]:
             return None
@@ -436,7 +436,7 @@ class StockExtension:
                 return
             self._pause(0.050)
         raise self.printer.command_error(
-            "the board did not accept its settings (answer: %s)"
+            "the board didn't accept its settings (answer: %s)"
             % (resp.hex() or "none",))
     # Bootloader
     def _bl_command(self, cmd, data=b'', read_timeout=None):
@@ -459,8 +459,8 @@ class StockExtension:
             except self.printer.command_error as e:
                 if i == 9:
                     raise self.printer.command_error(
-                        "no answer from the board's firmware nor from its"
-                        " bootloader (%s)" % (str(e),))
+                        "neither the board's firmware nor its bootloader"
+                        " answers (%s)" % (str(e),))
             self._pause(0.050)
         info = {}
         if len(body) >= 2:
@@ -479,8 +479,8 @@ class StockExtension:
                 " (hardware type %d)" % (self.bootloader_address, hw_type))
         if not app_size:
             raise self.printer.command_error(
-                "the board has no firmware (it must be installed by the"
-                " stock printer firmware)")
+                "the board has no firmware (the stock printer firmware has to"
+                " install it)")
         salt = os.urandom(4)
         fingerprint = puppybus.read_fingerprint(
             self.printer, self.bus, self.bootloader_address, salt)
@@ -560,8 +560,8 @@ class StockExtension:
             'PUPPYBUS_TXRX_MAX', TXRX_MAX_BEFORE))
         if len(frame) + 2 > limit:
             self.sensor_digest = (
-                "not answered: the firmware of the micro-controller takes"
-                " %d bytes at most, and the answer has %d"
+                "not answered: the microcontroller's firmware takes %d bytes"
+                " at most, but the answer has %d"
                 % (limit, len(frame) + 2))
             logging.info("%s: digest of the firmware of the tool offset"
                          " sensor %s", self.name, self.sensor_digest)
@@ -628,10 +628,10 @@ class StockExtension:
             self._start_board()
         except self.printer.command_error as e:
             raise self.printer.config_error(
-                "Unable to start the extension board: %s\nCheck that the"
-                " board is connected to the extension port and that it"
-                " still has the firmware and the bootloader of the stock"
-                " printer firmware." % (str(e),))
+                "The extension board didn't start: %s\nCheck that it's"
+                " connected to the extension port and still has the firmware"
+                " and the bootloader from the stock printer firmware."
+                % (str(e),))
     # Who polls the head (and passes requests to the board on then)
     def get_head(self):
         if self.bus.runtime_user is None:
@@ -658,9 +658,10 @@ class StockExtension:
             limit = int(self.bus.mcu.get_constants().get(
                 'PUPPYBUS_TXRX_MAX', TXRX_MAX_BEFORE))
             if size > limit:
-                self.status_error = ("the answer has %d bytes, and the"
-                                     " micro-controller takes %d while the"
-                                     " head is not polled" % (size, limit))
+                self.status_error = ("the answer has %d bytes, but the"
+                                     " microcontroller takes only %d while the"
+                                     " head isn't being polled"
+                                     % (size, limit))
                 return None
             for i in range(2):
                 regs = self._bus_read(address, file_address, count)
@@ -668,8 +669,8 @@ class StockExtension:
                     break
         elif size > head.get_aux_max():
             self.status_error = (
-                "the answer has %d bytes, and the firmware of the"
-                " micro-controller passes on %d (it is too old)"
+                "the answer has %d bytes, but the microcontroller's firmware"
+                " passes on only %d (it's too old)"
                 % (size, head.get_aux_max()))
         else:
             result, resp, self.read_time = head.aux_request(
@@ -775,7 +776,7 @@ class StockExtension:
             messages.append((data[1] | (data[2] << 8), data[3:3 + data[0]]))
             data = data[3 + data[0]:]
         if data:
-            self.status_error = "a message of the board's queue is cut short"
+            self.status_error = "a message in the board's queue is cut short"
             return None
         return messages, regs[0], self.read_time
     def _handle_homing_move_begin(self, hmove):

@@ -81,7 +81,8 @@ class SoftCancel:
                  "callers should use the soft_cancel/abort webhook)")
         self.gcode.register_command(
             "SOFT_ABORT_RESET", self.cmd_SOFT_ABORT_RESET,
-            desc="Tell whether a soft abort is under way (it ends by itself)")
+            desc="Tell whether a soft abort is in progress (it ends by"
+                 " itself)")
         self.gcode.register_command(
             "SOAK_WAIT", self._cmd_SOAK_WAIT,
             desc="Timed heat-soak dwell that reports temperatures")
@@ -260,10 +261,10 @@ class SoftCancel:
         # (an abort always clears its flag itself.  Not here before that: the
         # print that it stops would go on, with its heaters off)
         if self.aborting:
-            gcmd.respond_info("A soft abort is under way: it clears its flag"
-                              " once the print is cancelled")
+            gcmd.respond_info("A soft abort is in progress. It ends by itself"
+                              " once the print is canceled")
             return
-        gcmd.respond_info("No soft abort is under way")
+        gcmd.respond_info("No soft abort is in progress")
 
     # A print that a host streams line by line (as OctoPrint does), and
     # that runs or is paused: print_stats says "standby" for it, the tool

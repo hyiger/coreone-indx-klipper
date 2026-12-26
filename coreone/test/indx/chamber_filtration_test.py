@@ -772,14 +772,15 @@ def test_same_source():
 def test_filter():
     hour = 3600.
     for used, state, words in ((499., "ok", None),
-                               (501., "due soon", "to be changed soon"),
-                               (601., "due", "it is to be changed.")):
+                               (501., "due soon",
+                                "It will need changing soon."),
+                               (601., "due", "It's time to change it.")):
         m = Machine(used=used * hour)
         check(m.rule.get_status(0.)['filter_state'] == state,
               "%d hours: %s" % (used, m.rule.get_status(0.)))
         m.start_print()
         m.run(2)
-        said = [s for s in m.gcode.said if "filter of the chamber" in s]
+        said = [s for s in m.gcode.said if "chamber filter has run" in s]
         check(len(said) == (words is not None)
               and (words is None or words in said[0]),
               "%d hours, said: %s" % (used, said))

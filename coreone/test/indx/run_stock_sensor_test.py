@@ -137,7 +137,7 @@ class Tests(run_tool_offset_test.Tests):
         err, out = self.run_script("STOCK_TOOL_OFFSET_SENSOR_TEST", 30.)
         thread.join()
         check(err is not None and "were lost" in err
-              and "1 frames out of turn" in err,
+              and "1 frames out of order" in err,
               "a lost frame: %s" % (err,))
         check(ext.sensor_config_log[-1] == (False, False),
               "the sensor streams on: %s" % (ext.sensor_config_log[-2:],))
@@ -145,14 +145,14 @@ class Tests(run_tool_offset_test.Tests):
         ext.silent_bridge = True
         err, out = self.run_script("STOCK_TOOL_OFFSET_SENSOR_TEST", 30.)
         ext.silent_bridge = False
-        check(err is not None and "can not be read" in err,
+        check(err is not None and "can't be read" in err,
               "a board that does not hand out its queue: %s" % (err,))
         # A sensor that starts, with the answer lost on the way: it is
         # stopped, by klippy
         ext.sensor_config_log = []
         ext.drop_sensor_acks = 1
         err, out = self.run_script("STOCK_TOOL_OFFSET_SENSOR_TEST", 30.)
-        check(err is not None and "does not start" in err
+        check(err is not None and "doesn't start" in err
               and ext.sensor_config_log == [(False, True), (False, False)]
               and not self.sensor_status()['stopping'],
               "a start that was not acknowledged: %s, configurations %s,"
@@ -166,7 +166,7 @@ class Tests(run_tool_offset_test.Tests):
         ext.sensor_deaf_after_start = 0.6
         err, out = self.run_script("STOCK_TOOL_OFFSET_SENSOR_TEST", 30.)
         ext.sensor_deaf_after_start = 0.
-        check(err is not None and "does not start" in err,
+        check(err is not None and "doesn't start" in err,
               "a start that was not acknowledged, with a sensor that does"
               " not listen: %s" % (err,))
         wait_for(lambda: not self.sensor_status()['stopping'], 3.,
@@ -200,10 +200,10 @@ class Tests(run_tool_offset_test.Tests):
               % (ext.bridge_reads - reads, ext.halted))
         # ... and no other stream starts meanwhile
         err, out = self.run_script("STOCK_TOOL_OFFSET_SENSOR_TEST", 30.)
-        check(err is not None and "does not confirm that it stopped" in err,
+        check(err is not None and "doesn't confirm that it stopped" in err,
               "a start while the sensor does not stop: %s" % (err,))
         err, out = self.run_script("STOCK_TOOL_OFFSET_SENSOR_STATUS")
-        check(err is None and "has not confirmed" in out,
+        check(err is None and "hasn't confirmed" in out,
               "status while the sensor does not stop: %s %s" % (err, out))
         ext.silent_sensor = False
         wait_for(lambda: not self.sensor_status()['stopping'], 3.,
@@ -233,7 +233,7 @@ class Tests(run_tool_offset_test.Tests):
         thread.start()
         err, out = self.run_script("STOCK_TOOL_OFFSET_SENSOR_TEST", 30.)
         thread.join()
-        check(err is not None and "does not hand out" in err,
+        check(err is not None and "isn't handing over" in err,
               "a board that goes silent: %s" % (err,))
         wait_for(lambda: not self.sensor_status()['stopping'], 3.,
                  "the sensor to be stopped")

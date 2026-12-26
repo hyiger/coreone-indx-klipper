@@ -300,8 +300,8 @@ class IndxAutoRetract:
             elif not heater_target:
                 # (a lost nozzle, for one - and this wait holds up what
                 # has to be done about it)
-                raise self._error("The heater of the INDX head was turned"
-                                  " off while the nozzle was heated")
+                raise self._error("The INDX head's heater was turned off while"
+                                  " the nozzle was heating")
             elif temp < target - TEMP_WINDOW:
                 near_since = None
             elif near_since is None:
@@ -309,7 +309,7 @@ class IndxAutoRetract:
             elif now >= near_since + TEMP_RESIDENCY_TIME:
                 return
             if now > endtime:
-                raise self._error("The nozzle does not get to %.0fC"
+                raise self._error("The nozzle isn't reaching %.0fC"
                                   % (target,))
             self.reactor.pause(now + 0.25)
     def _heat_for(self, tool):
@@ -437,8 +437,7 @@ class IndxAutoRetract:
         self.changer._check_usable()
         self.retract_for_probing()
     cmd_SET_INDX_RETRACTED_help = (
-        "Tell how far the filament of a tool is pulled back from its"
-        " nozzle")
+        "Set how far a tool's filament is pulled back from its nozzle")
     def cmd_SET_INDX_RETRACTED(self, gcmd):
         tool = gcmd.get_int('TOOL', minval=0, maxval=self.tool_count - 1)
         if gcmd.get_int('UNKNOWN', 0):
@@ -452,10 +451,10 @@ class IndxAutoRetract:
         lines = ["Filament pulled back from the nozzle:"]
         for tool, dist in enumerate(self.retracted):
             if dist is None:
-                lines.append("tool %d: not known" % (tool,))
+                lines.append("tool %d: unknown" % (tool,))
             else:
                 lines.append("tool %d: %.1fmm%s" % (
-                    tool, dist, ", pushed forth before the next extrusion"
+                    tool, dist, ", pushed back in before the next extrusion"
                     if self.auto[tool] else ""))
         gcmd.respond_info("\n".join(lines))
     def get_status(self, eventtime):

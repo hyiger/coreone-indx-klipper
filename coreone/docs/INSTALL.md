@@ -316,21 +316,21 @@ switched off.
 **Use it:**
 
 1. Push the filament into the empty tool. The printer asks what it is, on its own screen, in
-   Mainsail and in Dockside: **"Hold its spool to the reader, or load it as:"**
+   Mainsail and in Dockside: **"Hold the spool to the reader, or choose the material:"**
 2. Hold the side of the spool with the tag to the reader, for about two seconds.
 3. The question now names the filament. If it is the right one, press **Load**. Nothing moves or
    heats before that.
 
 **What it says when something is different:**
 
-- **"This spool is not in the inventory."** The tag was read, but Filament DB does not have that spool
+- **"This spool isn't in the inventory."** The tag was read, but Filament DB does not have that spool
   (or is switched off). The tool gets the type, vendor, name and color of the tag. The spool is not
   added to Filament DB, and a print does not take its grams off any spool.
-- **"The printer does not know PCTG"** (or another material): choose the material whose temperatures it
+- **"No settings for PCTG"** (or another material): choose the material whose temperatures it
   shall be loaded with. The tool still gets the scanned spool.
-- **"That spool is in tool 5."** The printer has noted that spool for another tool.
-- **"The tag could not be read."** Take the spool away, then hold it there again, closer and still.
-- **"That is no OpenPrintTag."** Choose the filament by hand.
+- **"That spool is already in tool 5."** The printer has noted that spool for another tool.
+- **"The printer couldn't read the tag."** Take the spool away, then hold it there again, closer and still.
+- **"That isn't an OpenPrintTag."** Choose the filament by hand.
 - **Nothing happens:** a scan counts only while the printer asks. With filament in two tools it is for
   the one that the question names, and the other one is asked about next. A spool that lay on the
   reader when it was plugged in has to be taken away and held to it again. `nfc-reader.sh test` says
@@ -407,7 +407,7 @@ Nine steps. Each one says what it will do and waits until you press **Start**. *
 step out, and **Stop** ends the calibration; the printer remembers where it was, and
 `CALIBRATE_PRINTER` goes on there next time. If you stop while a dock is being measured, the
 motors are off and the printer says so: then push the head out of the docks to the middle of the
-bed by hand before anything else, and press **It is in the middle**.
+bed by hand before anything else, and press **It's in the middle**.
 
 On the first printer, with eight tools, the nine steps took about an hour and a half, with the
 owner's pauses between them. The times below are from that run.
@@ -426,7 +426,7 @@ owner's pauses between them. The times below are from that run.
 
 **You should now see:** **"The printer is calibrated"**.
 
-- *A step says "That did not work":* read what it says, put right what it names, and press **Try
+- *A step says "That didn't work":* read what it says, put right what it names, and press **Try
   again**. On the first printer one home failed this way once and worked on the second try.
   **Stop** is always safe.
 
@@ -519,7 +519,7 @@ them its own firmware where it is not there. The appendix stays broken.
 | Mainsail opens and says that Klipper can not connect to the printer | The printer switched on, and the USB cable in at both ends. If that is right, do step 3 again. Then **FIRMWARE RESTART** |
 | Mainsail shows an error in red after a start | Read it: it names the line of the configuration that Klipper does not accept |
 | In the setup, Mainsail or Dockside suddenly says the printer is not ready | Klipper is restarting to save a measurement. Wait some seconds: the setup comes back by itself |
-| A step of the calibration says "That did not work" | Read what it says, put right what it names, and press **Try again**. **Stop** is always safe |
+| A step of the calibration says "That didn't work" | Read what it says, put right what it names, and press **Try again**. **Stop** is always safe |
 | The setup or the calibration is gone from the screen | `SETUP_PRINTER` or `CALIBRATE_PRINTER` in Mainsail's console brings it back, at the step where it was |
 | The head is somewhere it should not be | Switch the printer off. After that the printer does not know where its head is: let it home before anything else |
 | You do not know what is wrong | `~/klipper/coreone/install.sh --check` in a command window ([Over SSH](INSTALL_SSH.md#checking-the-installation)) looks at the Raspberry Pi, Klipper, the printer, Dockside and the display, and says in plain words what is not right |

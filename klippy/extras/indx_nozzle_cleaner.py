@@ -264,7 +264,8 @@ class IndxNozzleCleaner:
         homed_axes = toolhead.get_status(self.reactor.monotonic())[
             'homed_axes']
         if 'x' not in homed_axes or 'y' not in homed_axes:
-            raise self._error("The nozzle cleaner needs X and Y homed")
+            raise self._error("X and Y must be homed before the nozzle cleaner"
+                              " can be used")
     def is_inside_bin(self):
         # (where the nozzle is)
         pos = self._toolhead().get_position()
@@ -409,8 +410,8 @@ class IndxNozzleCleaner:
     def cmd_SET_INDX_CLEANER_ACCEL(self, gcmd):
         accel = gcmd.get_float('ACCEL', above=0.)
         if self.running is None:
-            raise gcmd.error("SET_INDX_CLEANER_ACCEL is for the sequences of"
-                             " the nozzle cleaner")
+            raise gcmd.error("SET_INDX_CLEANER_ACCEL only works in the"
+                             " sequences of the nozzle cleaner")
         if self.config_accel is not None:
             accel = min(accel, self.config_accel)
         self._toolhead().set_max_velocities(None, accel, None, None)
@@ -434,7 +435,7 @@ class IndxNozzleCleaner:
             return
         name = gcmd.get('SEQUENCE', 'clean').lower()
         if name not in self.sequences:
-            raise gcmd.error("Unknown sequence '%s' (there are: %s)"
+            raise gcmd.error("Unknown sequence '%s'. Choose one of: %s"
                              % (name, ", ".join(sorted(self.sequences))))
         self.run_sequence(name)
     # A tool is at the purge position with its blob shaken off, about
@@ -458,8 +459,8 @@ class IndxNozzleCleaner:
     def _check_heated(self):
         if (not self._get_target() and self.printer.get_start_args().get(
                 'debugoutput') is None):
-            raise self._error("The heater of the INDX head was turned off"
-                              " while the nozzle was cleaned")
+            raise self._error("The INDX head's heater was turned off while the"
+                              " nozzle was being cleaned")
     # Heating ends when the temperature gets to the target (or stays
     # just below it), without a wait for it to settle
     def _wait_temp(self, target, cooling=False):
@@ -479,8 +480,8 @@ class IndxNozzleCleaner:
             elif not heater_target:
                 # (a lost nozzle, for one - and this wait holds up what
                 # has to be done about it)
-                raise self._error("The heater of the INDX head was turned"
-                                  " off while the nozzle was heated")
+                raise self._error("The INDX head's heater was turned off while"
+                                  " the nozzle was heating")
             elif temp < target - TEMP_WINDOW:
                 near_since = None
             elif near_since is None:
@@ -639,8 +640,8 @@ class IndxNozzleCleaner:
     # (a lost nozzle, a chamber that is too hot) stays off.
     def prepare_for_probing(self, tool):
         if self.changer.tool != tool:
-            raise self._error("Tool %d is not in the INDX head, it can not"
-                              " be cleaned" % (tool,))
+            raise self._error("Tool %d isn't in the INDX head, so it can't be"
+                              " cleaned" % (tool,))
         self._check_homed()
         filament = self._filament_params(tool)
         if filament is not None:
@@ -715,7 +716,7 @@ class IndxNozzleCleaner:
                     changer.targets[tool] = 0.
             self._leave()
         changer._change_tool(None, xy_return=False)
-    cmd_INDX_CLEAN_TOOLS_help = ("Pick tools one after the other and wipe"
+    cmd_INDX_CLEAN_TOOLS_help = ("Pick up tools one after another and wipe"
                                  " their hot nozzles on the nozzle cleaner")
     def cmd_INDX_CLEAN_TOOLS(self, gcmd):
         changer = self.changer
@@ -734,7 +735,7 @@ class IndxNozzleCleaner:
         tools = gcmd.get('TOOLS', None)
         if tools is None:
             if changer.tool is None:
-                raise gcmd.error("No tool to clean (TOOLS=<n>,<n>...)")
+                raise gcmd.error("No tool to clean. Add TOOLS=<n>,<n>...")
             tools = [changer.tool]
         else:
             try:
@@ -758,13 +759,13 @@ class IndxNozzleCleaner:
     def cmd_INDX_CLEANER_CALIBRATE(self, gcmd):
         touch = self.printer.lookup_object('load_cell_touch', None)
         if touch is None:
-            raise gcmd.error("The cleaner is found with [load_cell_touch]")
+            raise gcmd.error("Finding the cleaner needs [load_cell_touch]")
         changer = self.changer
         changer._check_usable()
         tool = changer.tool
         if tool is None or not touch.has_tip():
-            raise gcmd.error("There is no nozzle in the INDX head to find"
-                             " the cleaner with")
+            raise gcmd.error("Finding the cleaner needs a nozzle in the INDX"
+                             " head")
         self._check_homed()
         if self.running is not None:
             raise gcmd.error("The nozzle cleaner is running '%s'"
@@ -774,15 +775,16 @@ class IndxNozzleCleaner:
             diameter = nozzles.get_nozzle(tool).diameter
             if abs(diameter - CALIBRATION_NOZZLE) > 0.001:
                 raise gcmd.error(
-                    "The cleaner is found with a nozzle of %.1f mm, and tool"
-                    " %d has one of %.2f mm"
+                    "Finding the cleaner needs a %.1f mm nozzle, but tool %d"
+                    " has a %.2f mm one"
                     % (CALIBRATION_NOZZLE, tool, diameter))
         samples = gcmd.get_int('SAMPLES', None, minval=1)
         temp, target = changer.heater.get_temp(self.reactor.monotonic())
         if target or temp > CALIBRATION_MAX_TEMP:
             raise gcmd.error(
-                "The nozzle has %.0fC: the cleaner is found with a cold one"
-                " (below %.0fC, heater off)" % (temp, CALIBRATION_MAX_TEMP))
+                "The nozzle is at %.0fC. Finding the cleaner needs a cold"
+                " nozzle (below %.0fC, heater off)"
+                % (temp, CALIBRATION_MAX_TEMP))
         # Out of the bin, or to in front of it, with what is known of
         # where it is
         if self.is_inside_bin():
@@ -808,9 +810,9 @@ class IndxNozzleCleaner:
         configfile.set(self.name, 'origin_offset', "%.3f, %.3f" % offset)
         gcmd.respond_info(
             "The nozzle cleaner is %.2fmm in X and %.2fmm in Y from where it"
-            " is meant to be (the nozzle is %.2fmm wide where it met the"
-            " wall; the touches were up to %.2fmm apart). SAVE_CONFIG keeps"
-            " that." % (offset + (2. * result['nozzle_radius'],
+            " should be (the nozzle was %.2fmm wide where it touched the wall,"
+            " and the touches were up to %.2fmm apart). Run SAVE_CONFIG to"
+            " keep this." % (offset + (2. * result['nozzle_radius'],
                                   result['spread'])))
     def _calibrate(self, touch, samples=None):
         toolhead = self._toolhead()
@@ -826,13 +828,13 @@ class IndxNozzleCleaner:
             idx = "xy".index(axis)
             res = touch.measure(axis, head[idx], samples)
             if res is None:
-                raise self._error("The cleaner was not found: %s was not"
-                                  " met" % (what,))
+                raise self._error("The cleaner wasn't found: the nozzle didn't"
+                                  " touch %s" % (what,))
             median, spread, contacts = res
             if spread > touch.max_spread:
                 raise self._error(
-                    "The cleaner was not found: the touches of %s are"
-                    " %.2fmm apart (at most %.2fmm)"
+                    "The cleaner wasn't found: the touches of %s were %.2fmm"
+                    " apart (at most %.2fmm is allowed)"
                     % (what, spread, touch.max_spread))
             origin = self.get_origin()[idx]
             return (median + self.changer.applied_offset[idx] - origin,
@@ -849,22 +851,22 @@ class IndxNozzleCleaner:
             toolhead.manual_move(start[:3], speed)
             toolhead.wait_moves()
             raise self._error(
-                "The cleaner was not found: the end of the wall of the bin"
-                " is in the way around it. The cleaner is further back than"
-                " it is meant to be, by more than %.1fmm."
+                "The cleaner wasn't found: the end of the bin's wall is in the"
+                " way. The cleaner is more than %.1fmm further back than it"
+                " should be."
                 % (PURGE_ENTRY_Y - PURGE_BACK_Y - NOZZLE_RADIUS_ESTIMATE,))
         def check_offset(value, axis):
             if abs(value) > CALIBRATION_TOLERANCE:
                 raise self._error(
-                    "The cleaner was not found: it would be %.2fmm in %s"
-                    " from where it is meant to be (at most %.1fmm)"
+                    "The cleaner wasn't found: it seems to be %.2fmm in %s"
+                    " from where it should be (at most %.1fmm is allowed)"
                     % (value, axis, CALIBRATION_TOLERANCE))
         # In front of the wall, down the lane that is clear of it: X
         # first, then Y
         move(x=WALL_ENTRY_X)
         move(y=WALL_TOUCH_Y)
         outer, outer_spread = measure('x', WALL_PROBE_MAX_X,
-                                      "the wall from outside")
+                                      "the outside of the wall")
         # Where the cleaner is by that touch alone, with the radius that
         # a nozzle is taken to have: good enough for the way around the
         # wall and for where the touch from inside has to end
@@ -879,7 +881,7 @@ class IndxNozzleCleaner:
         try:
             # (the middle of the nozzle never gets past that of the wall)
             inner, inner_spread = measure('x', WALL_MIDDLE_X + estimate,
-                                          "the wall from inside")
+                                          "the inside of the wall")
         finally:
             # Out of the bin again, whatever came of it
             if not self.printer.is_shutdown():
@@ -889,16 +891,17 @@ class IndxNozzleCleaner:
         offset_x = middle - WALL_MIDDLE_X
         if radius > NOZZLE_RADIUS_MAX:
             raise self._error(
-                "The cleaner was not found: the nozzle would be %.2fmm wide"
-                " where it met the wall (at most %.1fmm). There is plastic"
-                " on it, or the wall is too high for it: clean the nozzle,"
-                " check the height of the cleaner."
+                "The cleaner wasn't found: the nozzle measured %.2fmm wide"
+                " where it touched the wall (at most %.1fmm is allowed)."
+                " Either there's plastic on the nozzle, or the wall is too"
+                " high. Clean the nozzle and check the height of the cleaner."
                 % (2. * radius, 2. * NOZZLE_RADIUS_MAX))
         if radius < NOZZLE_RADIUS_MIN:
             raise self._error(
-                "The cleaner was not found: the nozzle would be %.2fmm wide"
-                " where it met the wall (at least %.1fmm). Check the height"
-                " of the cleaner." % (2. * radius, 2. * NOZZLE_RADIUS_MIN))
+                "The cleaner wasn't found: the nozzle measured %.2fmm wide"
+                " where it touched the wall (at least %.1fmm is expected)."
+                " Check the height of the cleaner."
+                % (2. * radius, 2. * NOZZLE_RADIUS_MIN))
         check_offset(offset_x, "X")
         # The end of the wall, from behind: the middle of the nozzle
         # stops its radius short of it

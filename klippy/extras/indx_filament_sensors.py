@@ -114,8 +114,8 @@ class IndxFilamentSensors:
         for name in names:
             if name not in POLARITIES:
                 raise config.error(
-                    "polarity of [%s] is 'normal', 'inverted' or 'unknown'"
-                    " for each of the %d tools, not '%s'"
+                    "polarity in [%s] must be 'normal', 'inverted' or"
+                    " 'unknown' for each of the %d tools, not '%s'"
                     % (self.name, SENSOR_COUNT, name))
         self.polarity = [POLARITIES[name] for name in names]
         self.runout_pause = config.getboolean('pause_on_runout', True)
@@ -289,7 +289,7 @@ class IndxFilamentSensors:
             self.runout_job = changer.current_job(False)[0]
         self.runout_tool = tool
         logging.info("%s: the filament of tool %d ran out", self.name, tool)
-        self.gcode.respond_info("The filament of tool %d ran out" % (tool,))
+        self.gcode.respond_info("Tool %d ran out of filament" % (tool,))
         pause_resume = self.printer.lookup_object('pause_resume', None)
         mapping = self.printer.lookup_object('indx_tool_mapping', None)
         script = None
@@ -316,8 +316,7 @@ class IndxFilamentSensors:
             or self.printer.is_shutdown()):
             return True
         self.gcode.respond_info(
-            "What was to be done about it failed (see the log): the print"
-            " is paused")
+            "The next step failed (see the log), so the print is paused")
         try:
             pause_resume.send_pause_command()
             self.gcode.run_script_from_command("PAUSE\nM400")
@@ -339,16 +338,16 @@ class IndxFilamentSensors:
     cmd_INDX_FILAMENT_SENSORS_help = ("Report the filament sensors of the"
                                       " tools")
     def cmd_INDX_FILAMENT_SENSORS(self, gcmd):
-        when = {"ok": "now", "startup": "when klippy started",
+        when = {"ok": "now", "startup": "when Klipper started",
                 "no_answer": "before the extension board stopped answering",
-                "startup_only": "when klippy started (the firmware of the"
-                " micro-controller is too old to ask later)"}[self.state]
+                "startup_only": "when Klipper started (the microcontroller's"
+                " firmware is too old to read them later)"}[self.state]
         msg = ["Filament sensors, as read %s:" % (when,)]
         for sensor in self.sensors:
             msg.append("tool %d: %s" % (sensor.tool, self.describe(sensor)))
         gcmd.respond_info("\n".join(msg))
     cmd_INDX_FILAMENT_SENSOR_CALIBRATE_help = (
-        "Tell the filament sensors of the tools what they see now"
+        "Calibrate the filament sensors with what the tools hold now"
         " (FILAMENT=1: filament, 0: none)")
     def cmd_INDX_FILAMENT_SENSOR_CALIBRATE(self, gcmd):
         filament = bool(gcmd.get_int('FILAMENT', minval=0, maxval=1))
@@ -358,9 +357,9 @@ class IndxFilamentSensors:
                 tools = sorted(set([int(t) for t in
                                     gcmd.get('TOOLS').split(',')]))
             except ValueError:
-                raise gcmd.error("TOOLS is a list of tool numbers")
+                raise gcmd.error("TOOLS must be a list of tool numbers")
             if not tools or tools[0] < 0 or tools[-1] >= SENSOR_COUNT:
-                raise gcmd.error("The tools are 0 to %d"
+                raise gcmd.error("Tool numbers go from 0 to %d"
                                  % (SENSOR_COUNT - 1,))
         when = ""
         if self.poll_timer is not None:
@@ -371,9 +370,9 @@ class IndxFilamentSensors:
         elif self.extension.have_status:
             # (a micro-controller that can not ask the board later on)
             status = self.extension.status
-            when = " when klippy started"
+            when = " when Klipper started"
         else:
-            raise gcmd.error("The extension board was not read")
+            raise gcmd.error("The extension board wasn't read")
         raw = status['filament_sensors']
         done, skipped = [], []
         for tool in tools:
@@ -391,13 +390,13 @@ class IndxFilamentSensors:
         msg = []
         if done:
             msg.append(
-                "The sensors of tool %s now take what they saw%s for %s."
+                "The sensor readings of tool %s%s now count as %s."
                 % (", ".join(["%d" % (t,) for t in done]), when,
                    "filament" if filament else "no filament"))
             msg.append("The SAVE_CONFIG command will update the printer"
                        " config file\nwith that and restart the printer.")
         if skipped:
-            msg.append("Not calibrated, as there is no reading: %s"
+            msg.append("Not calibrated because there's no reading: %s"
                        % (", ".join(skipped),))
         gcmd.respond_info("\n".join(msg))
     def get_status(self, eventtime):

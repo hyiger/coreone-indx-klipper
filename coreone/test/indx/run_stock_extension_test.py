@@ -215,7 +215,7 @@ class Tests:
         self.firmware_restart()
         msg = self.session.wait_state("error")
         check(text in msg, "error names the cause (%s): %s" % (text, msg))
-        check("Unable to start the extension board" in msg,
+        check("The extension board didn't start" in msg,
               "error names the board: %s" % (msg,))
 
     def test_startup(self):
@@ -384,7 +384,8 @@ class Tests:
         ext = self.ext
         ext.silent = True
         try:
-            self.restart_fails_with("no answer from the board")
+            self.restart_fails_with("neither the board's firmware nor its"
+                                    " bootloader answers")
         finally:
             ext.silent = False
         check(not self.sim.powered, "head stays without power")
@@ -401,7 +402,7 @@ class Tests:
         ext = self.ext
         ext.reject_config = True
         try:
-            self.restart_fails_with("did not accept its settings")
+            self.restart_fails_with("didn't accept its settings")
         finally:
             ext.reject_config = False
         check(not self.sim.powered, "head stays without power")
@@ -707,7 +708,7 @@ max_temp: 80
         check(state()['state'] == "overheating"
               and state()['held_fans'] == ["fan_generic chamber_fans",
                                            "fan_generic filtration_fan"]
-              and "its fans run at full power" in api.output_since(pos)
+              and "chamber fans will run at full power" in api.output_since(pos)
               and "it was 61 when it got hot" in api.output_since(pos),
               "at 61C: %s\n%s" % (state(), api.output_since(pos)))
         # (a fan that is set meanwhile stays where it is - not for a
@@ -730,7 +731,8 @@ max_temp: 80
         ext.temperature = 54.
         wait_fans([128, 204], "a chamber that has cooled to 54C")
         check(state()['state'] == "ok" and state()['held_fans'] == []
-              and "what they were set to again" in api.output_since(pos),
+              and "return to the speed they were set to"
+              in api.output_since(pos),
               "at 54C: %s\n%s" % (state(), api.output_since(pos)))
         api.gcode_ok("SET_FAN_SPEED FAN=filtration_fan SPEED=0.5")
         wait_fans([128, 102], "fans that are set again")
@@ -748,8 +750,8 @@ max_temp: 80
                  " print was stopped")
         wait_fans([255, 204], "a chamber at 66C")
         out = api.output_since(pos)
-        check(state()['state'] == "critical" and "which is critical" in out
-              and "and the print is stopped" in out
+        check(state()['state'] == "critical" and "That's critical" in out
+              and ", the print is stopped" in out
               and "it was 66 when it got critical" in out and "!!" not in out,
               "at 66C: %s\n%s" % (state(), out))
         # A heater that is set in a critical chamber is turned off again
@@ -758,7 +760,7 @@ max_temp: 80
         wait_for(lambda: target() == 0., 4., "a heater that is set in a"
                  " critical chamber to be off again (target %s)"
                  % (target(),))
-        check("is turned off again" in api.output_since(pos),
+        check("that was turned on is off again" in api.output_since(pos),
               "a heater in a critical chamber: %s" % (api.output_since(pos),))
         # A print that is started in a critical chamber is stopped again
         api.gcode_ok("SET_HEATER_TEMPERATURE HEATER=nozzle TARGET=100")
@@ -830,7 +832,7 @@ max_temp: 80
                  "a chamber without a reading to count as hot: %s"
                  % (state(),))
         check(state()['temperature'] is None and target() == 100.
-              and "was not read for" in api.output_since(pos),
+              and "hasn't been read for" in api.output_since(pos),
               "without a reading: %s, target %s\n%s"
               % (state(), target(), api.output_since(pos)))
         wait_for(lambda: target() == 0., 14., "the heater to be off without a"
@@ -959,7 +961,7 @@ max_temp: 80
         pos = api.output_pos()
         api.gcode_ok("M141 S70")
         check(state()['target'] == 55.
-              and "not to get hotter than 55C" in api.output_since(pos),
+              and "must not get hotter than 55C" in api.output_since(pos),
               "M141 S70: %s\n%s" % (state(), api.output_since(pos)))
         # A chamber that is too hot: the protection has the fans, and
         # nothing else is written meanwhile
@@ -1007,7 +1009,7 @@ max_temp: 80
         api.gcode_ok("CANCEL_PRINT", 30.)
         wait_for(lambda: state()['target'] is None and fan() == 0, 6.,
                  "no target after the print (%s, fan %s)" % (state(), fan()))
-        check("the chamber has no target any more" in api.output_since(pos),
+        check("the chamber no longer has a target" in api.output_since(pos),
               "after the print: %s" % (api.output_since(pos),))
         # ... also that of a file which is over between two checks
         for i in range(3):
@@ -1043,7 +1045,7 @@ max_temp: 80
         api.gcode_ok("M191 S55", 30.)
         took = time.monotonic() - start
         check(5. < took < 11.
-              and "did not get to 55C" in api.output_since(pos),
+              and "didn't reach 55C" in api.output_since(pos),
               "M191 S55 took %.1fs: %s" % (took, api.output_since(pos)))
         pos = api.output_pos()
         api.gcode_ok("SET_CHAMBER_TEMPERATURE TARGET=0")
@@ -1146,7 +1148,7 @@ max_temp: 80
         api.gcode_ok("CHAMBER_FILTER_CHANGED")
         out = api.output_since(pos)
         check("filtration: off (0%), for filaments that need it" in out
-              and "A new filter" in out and "!!" not in out
+              and "start at zero again" in out and "!!" not in out
               and state()['filter_hours'] == 0., "the reports: %s" % (out,))
         ext.temperature = 22.4
         check(self.head()["state"] == "ready", "head is ready")

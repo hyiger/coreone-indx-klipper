@@ -271,7 +271,7 @@ class Tests(run_bed_test.Tests):
         machine.set_nozzle_pressure(None)
         fill = machine.bin_fill
         out = self.run_output(calibrate, 400.)
-        check("was not calibrated: force does not follow the flow" in out,
+        check("wasn't calibrated: force does not follow the flow" in out,
               "without a pressure the calibration said '%s'" % (out,))
         now = status()
         check(now['results'][0] is None and not now['running']
@@ -348,7 +348,7 @@ class Tests(run_bed_test.Tests):
             now = status()
             if now['results'][0] is not None:
                 break
-            check("was not calibrated" in out, "G12 S30 said '%s'" % (out,))
+            check("wasn't calibrated" in out, "G12 S30 said '%s'" % (out,))
             api.gcode_ok("M574 S0 V35 T%.0f F%.0f L%.0f"
                          % (PRINT_TEMP, PA_FEEDRATE, PA_SLOW_FEEDRATE))
         check(now['results'][0] is not None and not now['requested'][0]

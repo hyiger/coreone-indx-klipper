@@ -314,9 +314,9 @@ def answer(printer, command):
 
 # A command that is refused for what it says, and that leaves everything as
 # it was: the question, the head and what is remembered
-REFUSALS = ("earlier question", "this button is for dock",
-            "answer that question first", "may stand in a dock",
-            "No dock waits for the head")
+REFUSALS = ("an earlier calibration prompt", "This button is for dock",
+            "Answer that prompt first", "may be in a dock",
+            "No dock is waiting for the head")
 
 def stays(printer, command, what, texts=REFUSALS):
     before = (question(printer), dict(printer.status[CAL]),
@@ -359,7 +359,7 @@ def dock_printer(variables={}, fails=(), stuck=(), in_dock=None):
             raise Refused("An error on the way out")
         printer.status['indx_toolchanger']['head_in_dock'] = None
         if dock in fails:
-            raise Refused("The head did not come to a stop")
+            raise Refused("The head didn't come to a stop")
         printer.status['toolhead']['homed_axes'] = "xy"
     def aside(printer):
         printer.status['indx_toolchanger']['head_in_dock'] = None
@@ -400,7 +400,7 @@ def test_dock_buttons_twice():
     check("Push the head to the middle" in title, title)
     for label, command in old.items():
         stays(printer, command, "%s of dock 1 after its skip" % (label,))
-    answer(printer, middle["It is in the middle"])
+    answer(printer, middle["It's in the middle"])
     asks_dock(printer, 2)
     for label, command in list(old.items()) + list(middle.items()):
         stays(printer, command, "%s of before, at dock 2" % (label,))
@@ -415,7 +415,7 @@ def test_dock_buttons_twice():
     check(printer.status['indx_toolchanger'].calibrating is None
           and printer.status[CAL].step == "none", "not stopped")
     answer(printer, "CALIBRATE_PRINTER STEP=docks")
-    answer(printer, question(printer)[1]["It is in the middle"])
+    answer(printer, question(printer)[1]["It's in the middle"])
     first = question(printer)[1]
     answer(printer, first["Start"])
     now = asks_dock(printer, 0)
@@ -438,7 +438,7 @@ def test_dock_again():
     stays(printer, old["Measure"], "Measure right after the error")
     answer(printer, "_CAL_WATCHED")
     title, error = question(printer)
-    check("That did not work" in title, title)
+    check("That didn't work" in title, title)
     stays(printer, old["Measure"], "Measure at the error")
     answer(printer, error["Try again"])
     asks_dock(printer, 0)
@@ -461,7 +461,7 @@ def test_dock_stuck():
         title, buttons = question(printer)
         check("Push the head to the middle" in title, "%s: %s"
               % (label, title))
-        answer(printer, buttons["It is in the middle"])
+        answer(printer, buttons["It's in the middle"])
         check(printer.status['indx_toolchanger'].head_in_dock is None,
               "%s: still in the dock" % (label,))
 
@@ -474,14 +474,14 @@ def test_stop_in_a_dock():
     changer = printer.status['indx_toolchanger']
     title, buttons = question(printer)
     check(changer.head_in_dock == 0 and "stopped" in title
-          and sorted(buttons) == ["Close", "It is in the middle"],
+          and sorted(buttons) == ["Close", "It's in the middle"],
           "stopped: %s, %s" % (title, buttons))
-    answer(printer, buttons["It is in the middle"])
+    answer(printer, buttons["It's in the middle"])
     check(changer.head_in_dock is None and question(printer)[0] is None
           and printer.ran[0] == "INDX_DOCK_ASIDE DOCK=0",
           "said to be in the middle: %s" % (printer.ran,))
-    stays(printer, buttons["It is in the middle"], "pressed twice",
-          ("does not wait in dock 0",))
+    stays(printer, buttons["It's in the middle"], "pressed twice",
+          ("isn't waiting in dock 0",))
     for step in Printer().status[CAL].order:
         printer = dock_printer(in_dock=3)
         printer.status['toolhead']['homed_axes'] = ""
@@ -489,7 +489,7 @@ def test_stop_in_a_dock():
         title, buttons = question(printer)
         check("Push the head to the middle" in title,
               "%s with the head in a dock: %s" % (step, title))
-        answer(printer, buttons["It is in the middle"])
+        answer(printer, buttons["It's in the middle"])
         check(printer.status['indx_toolchanger'].head_in_dock is None
               and "Push the head" not in question(printer)[0],
               "%s after that: %s" % (step, question(printer)[0]))
@@ -575,7 +575,7 @@ def test_stop_that_is_up():
                   and "TURN_OFF_HEATERS" in printer.ran,
                   "Stop at %s: %s" % (step, printer.ran))
             stays(printer, buttons["Stop"], "Stop twice",
-                  ("No calibration waits",))
+                  ("No calibration is waiting",))
 
 # "Save" after a stop, when somebody closed that question
 def test_save_after_close():

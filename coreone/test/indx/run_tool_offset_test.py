@@ -883,7 +883,7 @@ class Tests(run_toolchanger_test.Tests):
         self.gcode_error("INDX_TOOL_OFFSET_CALIBRATE TOOLS=1 XY=0",
                          "two or more tools")
         self.gcode_error("INDX_TOOL_OFFSET_CALIBRATE TOOLS=0,1 XY=0 Z=0",
-                         "only Z to measure")
+                         "only Z is left to measure")
         # (with the first tool in the head already, and its nozzle in the
         # waste bin)
         tool = self.changer()['tool']
@@ -948,13 +948,13 @@ class Tests(run_toolchanger_test.Tests):
             self.gcode_error("M862.1 T2 P0.4 A0 F1",
                              "Tool 2 nozzle mismatch: the file needs 0.40 mm")
             err, out = self.run_script("M862.1 T2 P0.6 A0 F1")
-            check(err is None and "Warning: Tool 2: its nozzle was changed"
+            check(err is None and "Warning: Tool 2: its nozzle has been changed"
                   in out, "M862.1 for the new nozzle: %s '%s'" % (err, out))
             err, out = self.run_script("M862.1 T1 P0.4 A0 F1")
             check(err is None and not out.strip(),
                   "M862.1 for another tool: %s '%s'" % (err, out))
             self.gcode_error("INDX_TOOL_OFFSET_CALIBRATE STALE=1"
-                             " REFERENCE=2", "can not be the reference")
+                             " REFERENCE=2", "can't be the reference")
             err, out = self.run_probing(lambda: self.run_script(
                 "INDX_TOOL_OFFSET_CALIBRATE STALE=1 CLEAN=0", 600.))
             check(err is None, "the stale tool was not measured: %s\n%s"
@@ -1143,7 +1143,7 @@ class Tests(run_toolchanger_test.Tests):
             "INDX_TOOL_OFFSET_CALIBRATE TOOLS=0,1,2 Z=0 CLEAN=0", 600.))
         check(err is None, "calibration failed: %s\n%s" % (err, out))
         closing = self.offset_status()['last_result'].get('closing')
-        check("Tool 0 once more" in out and closing is not None
+        check("Tool 0 measured again" in out and closing is not None
               and max([abs(c) for c in closing]) < XY_TOLERANCE,
               "closing measurement %s in: %s" % (closing, out))
         self.check_offsets()
@@ -1151,7 +1151,7 @@ class Tests(run_toolchanger_test.Tests):
         for script in ("INDX_TOOL_OFFSET_CALIBRATE TOOLS=0,1 Z=0 CLEAN=0"
                        " CLOSE=0", "G427"):
             err, out = self.run_probing(lambda: self.run_script(script, 600.))
-            check(err is None and "once more" not in out
+            check(err is None and "measured again" not in out
                   and 'closing' not in self.offset_status()['last_result'],
                   "%s: %s\n%s" % (script, err, out))
         # A first tool that is somewhere else at the end (as if the

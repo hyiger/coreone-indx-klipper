@@ -239,8 +239,8 @@ class ChamberCooling:
             elif self.print_target is not None and (printing
                                                     != self.print_target):
                 self._set_target(None)
-                self.gcode.respond_info("The print is over: the chamber has"
-                                        " no target any more")
+                self.gcode.respond_info("The print is over, so the chamber no"
+                                        " longer has a target")
         if self.target is None or temp is None:
             return
         self.output, pwm = regulate(
@@ -283,24 +283,24 @@ class ChamberCooling:
         if target <= 0.:
             return None
         if target > self.max_target:
-            gcmd.respond_info("The chamber of this printer is not to get"
-                              " hotter than %.0fC: that is the target, not"
+            gcmd.respond_info("This printer's chamber must not get hotter than"
+                              " %.0fC, so the target is set to that instead of"
                               " %.0fC" % (self.max_target, target))
             target = self.max_target
         return target
-    cmd_M141_help = "Set the temperature that the chamber is cooled towards"
+    cmd_M141_help = "Set the temperature to cool the chamber down to"
     def cmd_M141(self, gcmd):
         target = gcmd.get_float('S', None)
         if target is None:
             return
         self._set_target(self._check_target(gcmd, target))
-    cmd_SET_help = "Set the temperature that the chamber is cooled towards"
+    cmd_SET_help = "Set the temperature to cool the chamber down to"
     def cmd_SET_CHAMBER_TEMPERATURE(self, gcmd):
         target = gcmd.get_float('TARGET', None)
         if target is not None:
             self._set_target(self._check_target(gcmd, target))
         self.cmd_CHAMBER_COOLING_STATUS(gcmd)
-    cmd_M191_help = "Set the temperature of the chamber and wait for it"
+    cmd_M191_help = "Set the chamber temperature and wait for it"
     def cmd_M191(self, gcmd):
         for key, heating, cooling in (('S', True, False), ('R', True, True),
                                       ('C', False, True)):
@@ -330,8 +330,8 @@ class ChamberCooling:
                 return
             if eventtime - start >= self.wait_timeout:
                 gcmd.respond_info(
-                    "The chamber did not get to %.0fC in %.0f minutes (it is"
-                    " at %s): going on without"
+                    "The chamber didn't reach %.0fC within %.0f minutes (it's"
+                    " at %s). Continuing anyway"
                     % (target, self.wait_timeout / 60.,
                        "%.0fC" % (temp,) if temp is not None
                        else "an unknown temperature"))
@@ -342,7 +342,7 @@ class ChamberCooling:
                     "Waiting for the chamber: %s of %.0fC"
                     % ("%.1f" % (temp,) if temp is not None else "?", target))
             eventtime = reactor.pause(eventtime + 1.)
-    cmd_STATUS_help = "Report the temperature of the chamber and its fans"
+    cmd_STATUS_help = "Report the chamber temperature and its fans"
     def cmd_CHAMBER_COOLING_STATUS(self, gcmd):
         temp = self.temperature
         gcmd.respond_info(

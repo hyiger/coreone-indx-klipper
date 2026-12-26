@@ -38,12 +38,12 @@ WAIT_TEMP_INTERVAL = 0.25
 # A head that was put into a dock by hand and that nobody has taken out:
 # what waits, for a refusal
 IN_DOCK_WAITS = (
-    "the head may still be in dock %d, where it was pushed by hand. Push it"
-    " to the middle of the bed, then INDX_DOCK_ASIDE")
+    "the head may still be in dock %d, where it was pushed by hand. Push it to"
+    " the middle of the bed, then run INDX_DOCK_ASIDE")
 UNKNOWN_NOZZLE_HELP = (
-    "Use INDX_PARK_NOZZLE DOCK=<n> to park it into its dock (which is"
-    " checked to be free first), or INDX_SET_TOOL TOOL=<n> to tell which"
-    " one it is.")
+    "Run INDX_PARK_NOZZLE DOCK=<n> to park it in its dock (the printer checks"
+    " that the dock is free first), or INDX_SET_TOOL TOOL=<n> to say which one"
+    " it is.")
 LOST_TOOL_CHECK_TIME = 5.
 LOST_TOOL_CHECK_COUNT = 2
 # How many moves (G0 to G3) a host sends to the pseudo-terminal, one
@@ -52,7 +52,9 @@ LOST_TOOL_CHECK_COUNT = 2
 # few, and its polls (M105) are no moves at all
 HOST_PRINT_MOVES = 20
 # (to add to a refusal "while a print is running or paused")
-PAUSE_HINT = " (a pause with no print: CANCEL_PRINT or CLEAR_PAUSE ends it)"
+PAUSE_HINT = (
+    " (there's no print, but the printer is still paused: run CANCEL_PRINT or"
+    " CLEAR_PAUSE to end that)")
 HOST_PRINT_STATES = ('start', 'pause', 'resume', 'end')
 
 # The macros (coreone/macros) that wait for an answer while somebody may
@@ -61,20 +63,20 @@ HOST_PRINT_STATES = ('start', 'pause', 'resume', 'end')
 # and how to end it, for a refusal.  See get_hands_on().
 HANDS_ON_MACROS = (
     ("LOAD_FILAMENT", ("waiting", "check"),
-     "a filament load waits for an answer. Answer its prompt, or"
-     " _LOAD_FILAMENT_ABORT ends it"),
+     "a filament load is waiting for an answer. Answer its prompt, or run"
+     " _LOAD_FILAMENT_ABORT to end it"),
     ("CHANGE_FILAMENT", ("waiting",),
-     "a filament change waits for an answer. Answer its prompt, or"
-     " _CHANGE_FILAMENT_ABORT ends it"),
+     "a filament change is waiting for an answer. Answer its prompt, or run"
+     " _CHANGE_FILAMENT_ABORT to end it"),
     ("_FILAMENT_QUEUE", ("waiting", "loads"),
-     "the load of several tools waits for an answer. Answer its prompt, or"
-     " _CHANGE_ALL_ABORT ends it"),
+     "a load of several tools is waiting for an answer. Answer its prompt, or"
+     " run _CHANGE_ALL_ABORT to end it"),
     ("COLD_PULL", ("step",),
-     "a cold pull waits for an answer. Answer its prompt, or"
-     " _COLD_PULL_ABORT ends it"),
+     "a cold pull is waiting for an answer. Answer its prompt, or run"
+     " _COLD_PULL_ABORT to end it"),
     ("CALIBRATE_PRINTER", ("step",),
-     "the calibration waits for an answer. CALIBRATE_PRINTER shows its"
-     " question again, _CAL_STOP ends it"))
+     "the calibration is waiting for an answer. Run CALIBRATE_PRINTER to see"
+     " its prompt again, or _CAL_STOP to end it"))
 
 # The print job: one record of the print that runs or is paused, for the
 # sections and macros that have to know which print it is.  A print of
@@ -224,8 +226,8 @@ class IndxToolchanger:
         for i, offset in enumerate(self.offsets):
             if not all([math.isfinite(v) for v in offset]):
                 raise config.error(
-                    "tool%d_offset of [%s] is not three numbers: %s (measure"
-                    " it again, or set it with SET_INDX_TOOL_OFFSET)"
+                    "tool%d_offset in [%s] isn't three numbers: %s (measure it"
+                    " again, or set it with SET_INDX_TOOL_OFFSET)"
                     % (i, config.get_name(), ", ".join(map(str, offset))))
         # Distances in front of a dock (the dock position is where the
         # head sits fully in the dock)
@@ -341,7 +343,7 @@ class IndxToolchanger:
         # [indx_auto_retract], if there is one: it follows the filament
         self.auto_retract = None
         self.head.set_heater_inhibit(
-            "The INDX tool changer has not checked the head yet")
+            "The INDX tool changer hasn't checked the head yet")
         # Register with the printer
         self.printer.register_event_handler("klippy:mcu_identify",
                                             self._handle_mcu_identify)
@@ -612,8 +614,8 @@ class IndxToolchanger:
             self.head_open = False
             self.head.set_heater_inhibit(None)
             self.gcode.respond_info(
-                "The INDX head holds a nozzle, but it is not known which"
-                " one. " + UNKNOWN_NOZZLE_HELP)
+                "The INDX head is holding a nozzle, but the printer doesn't"
+                " know which one. " + UNKNOWN_NOZZLE_HELP)
             return
         if stored_tool is not None and not present:
             self.gcode.respond_info(
@@ -624,14 +626,14 @@ class IndxToolchanger:
     def _check_usable(self):
         if self.calibrating is not None:
             raise self.printer.command_error(
-                "Dock %d is being calibrated (INDX_DOCK_ACCEPT or"
-                " INDX_DOCK_ABORT)" % (self.calibrating,))
+                "Dock %d is being calibrated. Run INDX_DOCK_ACCEPT or"
+                " INDX_DOCK_ABORT first" % (self.calibrating,))
         self._check_not_in_dock()
         self._verify_state()
         if self.unknown_nozzle:
             raise self.printer.command_error(
-                "The INDX head holds a nozzle, but it is not known which"
-                " one. " + UNKNOWN_NOZZLE_HELP)
+                "The INDX head is holding a nozzle, but the printer doesn't"
+                " know which one. " + UNKNOWN_NOZZLE_HELP)
     # Not while a dock is calibrated by hand: the X and Y motors are off
     # and the head is in somebody's hand.  For the commands that home
     # without the G28 of machine.cfg, which checks the same.  (The home
@@ -639,8 +641,8 @@ class IndxToolchanger:
     def check_not_by_hand(self):
         if self.calibrating is not None and not self.busy:
             raise self.printer.command_error(
-                "Not while dock %d is being calibrated by hand:"
-                " INDX_DOCK_ACCEPT or INDX_DOCK_ABORT first"
+                "You can't do this while dock %d is being calibrated by hand."
+                " Run INDX_DOCK_ACCEPT or INDX_DOCK_ABORT first"
                 % (self.calibrating,))
         if not self.busy:
             self._check_not_in_dock()
@@ -936,8 +938,8 @@ class IndxToolchanger:
                     break
         if self.calibrating is not None:
             questions.append((
-                "dock", "dock %d is being calibrated by hand."
-                " INDX_DOCK_ACCEPT or INDX_DOCK_ABORT ends that"
+                "dock", "dock %d is being calibrated by hand. Run"
+                " INDX_DOCK_ACCEPT or INDX_DOCK_ABORT to end that"
                 % (self.calibrating,)))
         elif self.head_in_dock is not None:
             questions.append(("aside",
@@ -957,16 +959,16 @@ class IndxToolchanger:
         number, source, state = self.current_job()
         if state == "none" or change.get('job') != number:
             # (a host ended its print, or began the next one, #274)
-            return ("the print of the filament change is over. CLEAR_PAUSE"
-                    " ends the pause")
+            return ("the print that the filament change belongs to is over."
+                    " Run CLEAR_PAUSE to end the pause")
         # The last moves of a change, once its prompt was answered, need
         # nobody: only the way out of the bin is left, if they stopped
         cleaner = self._nozzle_cleaner()
         if cleaner is not None and cleaner.get_status(
                 self.reactor.monotonic())['in_cleaner']:
             return ("the last moves of the filament change were interrupted,"
-                    " and the nozzle is in the waste bin. G12 S91 takes it"
-                    " out, then RESUME goes on with the print")
+                    " and the nozzle is in the waste bin. Run G12 S91 to move"
+                    " it out, then RESUME to continue the print")
         return None
     def _get_change(self):
         macro = self.printer.lookup_object("gcode_macro M600", None)
@@ -983,8 +985,8 @@ class IndxToolchanger:
         if (change.get('step') in (None, "", "resuming") or state == "none"
             or change.get('job') != number):
             return None
-        return ("the filament change is not done. Answer its prompt, or"
-                " M600 goes on with it")
+        return ("the filament change isn't finished. Answer its prompt, or run"
+                " M600 to continue it")
     # The filament change of a print that is over, as its host said, while
     # klippy still holds the pause of that change: nobody has answered it,
     # and the nozzle is where it was.  None, or what waits.
@@ -998,26 +1000,26 @@ class IndxToolchanger:
         status = pause_resume.get_status(eventtime)
         if change.get('pause') != status['pause_count']:
             return None
-        return ("the filament change of a print that is over was not"
-                " answered. CLEAR_PAUSE or CANCEL_PRINT ends it")
+        return ("the filament change of a finished print is still waiting for"
+                " an answer. Run CLEAR_PAUSE or CANCEL_PRINT to end it")
     # A host that streams a print may say when it starts, is paused,
     # resumed and ends (its own scripts, as OctoPrint's GCODE scripts):
     # then the print is known from its first line on, also through a
     # pause in the host that stops the stream, until it ends.  TEMP of a
     # pause: what the nozzle was heated to before [idle_timeout] switched
     # it off (idle_timeout.cfg); resume heats it to that again (#277).
-    cmd_HOST_PRINT_help = ("Tell the printer that a print which a host"
-                           " streams starts, pauses, resumes or ends")
+    cmd_HOST_PRINT_help = ("Tell the printer that a print streamed by a host"
+                           " is starting, pausing, resuming or ending")
     def cmd_HOST_PRINT(self, gcmd):
         state = gcmd.get('STATE').lower()
         if state not in HOST_PRINT_STATES:
-            raise gcmd.error("HOST_PRINT STATE=<state>: one of %s"
+            raise gcmd.error("HOST_PRINT STATE must be one of %s"
                              % (", ".join(HOST_PRINT_STATES),))
         # (before anything changes: a command that is refused begins and
         # marks no print, #305)
         pause_temp = gcmd.get_float('TEMP', 0., minval=0.)
         if not math.isfinite(pause_temp):
-            raise gcmd.error("HOST_PRINT TEMP=%s: not a number"
+            raise gcmd.error("HOST_PRINT: TEMP=%s isn't a number"
                              % (pause_temp,))
         gcode_io = self.printer.lookup_object('gcode_io', None)
         moves_run = getattr(gcode_io, 'moves_run', 0)
@@ -1061,8 +1063,8 @@ class IndxToolchanger:
                 eventtime = self.reactor.monotonic()
                 temp = max(self.heater.get_temp(eventtime)[1],
                            host.pause_temp)
-                gcmd.respond_info("Heating the nozzle to %d C again before"
-                                  " the print goes on" % (round(temp),))
+                gcmd.respond_info("Heating the nozzle back to %d C before the"
+                                  " print continues" % (round(temp),))
                 self.gcode.run_script_from_command("M109 S%.1f" % (temp,))
                 host.pause_temp = 0.
             host.paused = state == 'pause'
@@ -1099,7 +1101,7 @@ class IndxToolchanger:
                 logging.exception("%s: lost tool", self.name)
             self.gcode.respond_raw(
                 "!! The INDX head lost its nozzle (%s)"
-                % ("it was not known which one" if held[1] is None
+                % ("the printer didn't know which one" if held[1] is None
                    else "tool %d" % (held[1],),))
             # For a screen - stays until the head holds a tool again
             self.notice = "The head lost its nozzle"
@@ -1240,7 +1242,8 @@ class IndxToolchanger:
         dock = self.docks[tool]
         if dock is None:
             raise self.printer.command_error(
-                "Dock %d is not calibrated (INDX_DOCK_CALIBRATE DOCK=%d)"
+                "Dock %d isn't calibrated. Run INDX_DOCK_CALIBRATE DOCK=%d"
+                " first"
                 % (tool, tool))
         return dock
     def _is_near_nominal(self, tool, pos):
@@ -1367,7 +1370,7 @@ class IndxToolchanger:
         for attempt in range(1 + self.park_retries):
             if attempt:
                 self.gcode.respond_info(
-                    "Tool %d is still in the INDX head - parking it again"
+                    "Tool %d is still in the INDX head. Parking it again."
                     % (tool,))
                 self.counts['park_retries'] += 1
                 self._rehome_xy(tool)
@@ -1378,8 +1381,8 @@ class IndxToolchanger:
             # The lock may be anywhere between open and closed now
             self._set_tool(tool)
             raise self.printer.command_error(
-                "Unable to park tool %d: the INDX head still holds a nozzle."
-                " Check the head and dock %d before going on."
+                "Couldn't park tool %d. The INDX head is still holding a"
+                " nozzle. Check the head and dock %d before you continue."
                 % (tool, tool))
         self._set_tool(None, head_open=True)
     def _pickup(self, tool):
@@ -1389,7 +1392,7 @@ class IndxToolchanger:
         for attempt in range(1 + self.pickup_retries):
             if attempt:
                 self.gcode.respond_info(
-                    "The INDX head did not get tool %d - picking it again"
+                    "The INDX head didn't pick up tool %d. Trying again."
                     % (tool,))
                 self.counts['pickup_retries'] += 1
                 self._rehome_xy(tool)
@@ -1401,8 +1404,8 @@ class IndxToolchanger:
         else:
             self._set_tool(None)
             raise self.printer.command_error(
-                "Unable to pick tool %d: there is no nozzle in the INDX head."
-                " Check that dock %d holds a nozzle." % (tool, tool))
+                "Couldn't pick up tool %d. There is no nozzle in the INDX"
+                " head. Check that dock %d holds a nozzle." % (tool, tool))
         self._set_tool(tool)
         self.finish_lock = self.finish_lock_distance
         self._set_heater(self.targets[tool])
@@ -1506,11 +1509,12 @@ class IndxToolchanger:
         return {'xy_return': not gcmd.get_int('S', 0),
                 'lift': bool(gcmd.get_int('L', 2)),
                 'z_return': bool(gcmd.get_int('D', 1))}
-    cmd_T_help = "Pick a tool with the INDX head"
+    cmd_T_help = "Pick up a tool with the INDX head"
     def cmd_T(self, gcmd, tool):
         self._change_tool(self._map_tool(tool),
                           **self._get_change_params(gcmd))
-    cmd_INDX_PICK_TOOL_help = "Pick a tool of the printer with the INDX head"
+    cmd_INDX_PICK_TOOL_help = (
+        "Pick up a tool with the INDX head, by its number on the printer")
     def cmd_INDX_PICK_TOOL(self, gcmd):
         # Unlike T<n>, this is not for the tool of a g-code file: no tool
         # mapping
@@ -1529,8 +1533,8 @@ class IndxToolchanger:
     cmd_G27_help = "Go to the dock of the tool in the INDX head (W3)"
     def cmd_G27(self, gcmd):
         if gcmd.get_int('W', 0) != 3:
-            raise gcmd.error("G27 only has W3 here: to the front of the dock"
-                             " of the tool in the INDX head")
+            raise gcmd.error("G27 only supports W3 here. It moves to the front"
+                             " of the dock of the tool in the INDX head")
         self._check_usable()
         if self.tool is None:
             return
@@ -1651,7 +1655,7 @@ class IndxToolchanger:
         # back stays its own to push forth)
         self.note_e_move(dist, own=True)
         return True
-    cmd_INDX_SET_TOOL_help = "Tell which tool is in the INDX head"
+    cmd_INDX_SET_TOOL_help = "Set which tool is in the INDX head"
     def cmd_INDX_SET_TOOL(self, gcmd):
         tool = gcmd.get_int('TOOL', minval=-1, maxval=self.tool_count - 1)
         if tool < 0:
@@ -1710,8 +1714,8 @@ class IndxToolchanger:
         # The motors lost steps
         kin.clear_homing_state("xy")
         return False
-    cmd_INDX_PARK_NOZZLE_help = ("Park the nozzle that is in the INDX head"
-                                 " into a dock, if the dock is free")
+    cmd_INDX_PARK_NOZZLE_help = ("Park the nozzle from the INDX head in a"
+                                 " dock, if the dock is free")
     def cmd_INDX_PARK_NOZZLE(self, gcmd):
         tool = gcmd.get_int('DOCK', None, minval=0,
                             maxval=self.tool_count - 1)
@@ -1731,8 +1735,8 @@ class IndxToolchanger:
             tool = self.tool
         if tool is None:
             raise gcmd.error(
-                "It is not known which nozzle the INDX head holds - tell"
-                " the dock to park it in (INDX_PARK_NOZZLE DOCK=<n>)")
+                "The printer doesn't know which nozzle is in the INDX head."
+                " Say which dock to park it in (INDX_PARK_NOZZLE DOCK=<n>)")
         dock = self._get_dock(tool)
         self.toolhead.wait_moves()
         self._ensure_xy_homed()
@@ -1748,9 +1752,9 @@ class IndxToolchanger:
                     self._move(z=lift_z, speed=self.z_hop_speed)
             if not self._bump_to_dock(tool, dock):
                 raise gcmd.error(
-                    "Dock %d is not free: something stopped the INDX head"
-                    " on its way in. The nozzle is still in the head. X and"
-                    " Y have to be homed again." % (tool,))
+                    "Dock %d isn't free. Something stopped the INDX head on"
+                    " its way in. The nozzle is still in the head. X and Y"
+                    " must be homed again." % (tool,))
             # The nozzle is the one of this dock from now on
             self._set_tool(tool)
             self._park(tool, in_dock=True)
@@ -1766,10 +1770,10 @@ class IndxToolchanger:
         if not self.verified:
             msg = ["INDX head: not checked yet"]
         elif self.unknown_nozzle:
-            msg = ["INDX head: holds a nozzle that is not known"]
+            msg = ["INDX head: holding an unknown nozzle"]
         elif self.tool is None:
             msg = ["INDX head: empty, lock %s"
-                   % ("open" if self.head_open else "not known to be open",)]
+                   % ("open" if self.head_open else "may not be open",)]
         else:
             msg = ["INDX head: tool %d" % (self.tool,)]
         for i, dock in enumerate(self.docks):
@@ -1787,7 +1791,7 @@ class IndxToolchanger:
         # moves of the tool undefined)
         if len(offset) != 3 or not all([math.isfinite(v) for v in offset]):
             raise self.printer.command_error(
-                "The offset of tool %d is not three numbers: %s"
+                "The offset of tool %d isn't three numbers: %s"
                 % (tool, ", ".join(map(str, offset))))
         self.offsets[tool] = offset
         if save:
@@ -1843,8 +1847,8 @@ class IndxToolchanger:
         dock = gcmd.get_int('DOCK', None, minval=0,
                             maxval=self.tool_count - 1)
         if dock is not None and dock != dock_id:
-            raise gcmd.error("Nothing was done: that is for dock %d, and it"
-                             " is dock %d that waits" % (dock, dock_id))
+            raise gcmd.error("Nothing was done. That was for dock %d, but dock"
+                             " %d is the one waiting" % (dock, dock_id))
     def _end_calibration(self):
         self.calibrating = None
         self.toolhead.get_kinematics().clear_homing_state("xy")
@@ -1857,8 +1861,9 @@ class IndxToolchanger:
         # began still offers it.)  Also not in one that a host began
         # since the last check of its stream (#299).
         if self.print_or_pause():
-            raise gcmd.error("Not while a print is running or paused:"
-                             " cancel it first%s" % (self.pause_hint(False),))
+            raise gcmd.error("Not available while a print is running or"
+                             " paused. Cancel it first%s"
+                             % (self.pause_hint(False),))
         self._check_usable()
         if self.tool is not None:
             self._change_tool(None)
@@ -1886,42 +1891,43 @@ class IndxToolchanger:
         self.calibrating = dock_id
         gcmd.respond_info(
             "The X and Y motors are off. Push the head into dock %d by hand"
-            " until it stops, then use INDX_DOCK_ACCEPT (or INDX_DOCK_ABORT"
-            " to give up)." % (dock_id,))
+            " until it stops, then run INDX_DOCK_ACCEPT (or INDX_DOCK_ABORT to"
+            " cancel)." % (dock_id,))
         self.printer.send_event("indx_beeper:asks")
-    cmd_INDX_DOCK_ABORT_help = "Give up the calibration of an INDX dock"
+    cmd_INDX_DOCK_ABORT_help = "Cancel the calibration of an INDX dock"
     def cmd_INDX_DOCK_ABORT(self, gcmd):
         if self.calibrating is None:
             raise gcmd.error("No dock is being calibrated")
         self._check_dock_param(gcmd, self.calibrating)
         self._end_calibration()
         gcmd.respond_info(
-            "Dock calibration given up. The X and Y motors are off: push the"
-            " head out of the docks, to the middle of the bed, then use"
-            " INDX_DOCK_ASIDE. Nothing homes before that.")
+            "Dock calibration canceled. The X and Y motors are off. Push the"
+            " head out of the docks to the middle of the bed, then run"
+            " INDX_DOCK_ASIDE. The printer won't home until you do.")
     # Somebody says that the head is out of the dock that it was put into
-    cmd_INDX_DOCK_ASIDE_help = ("Tell that the head was pushed out of the"
-                                " docks, to the middle of the bed")
+    cmd_INDX_DOCK_ASIDE_help = ("Confirm that the head was pushed out of the"
+                                " docks to the middle of the bed")
     def cmd_INDX_DOCK_ASIDE(self, gcmd):
         if self.calibrating is not None:
             raise gcmd.error(
-                "Dock %d is being calibrated by hand: INDX_DOCK_ACCEPT or"
+                "Dock %d is being calibrated by hand. Run INDX_DOCK_ACCEPT or"
                 " INDX_DOCK_ABORT first" % (self.calibrating,))
         if self.head_in_dock is None:
-            gcmd.respond_info("The head is not in a dock, as far as is known")
+            gcmd.respond_info("As far as the printer knows, the head isn't in"
+                              " a dock")
             return
         self._check_dock_param(gcmd, self.head_in_dock)
         # (as for INDX_DOCK_ACCEPT)
         if self._xy_motors_on():
             self._set_xy_motors(False)
             raise gcmd.error(
-                "The X and Y motors were on, and the head could not be"
-                " pushed out of dock %d. They are off now. Push it to the"
-                " middle of the bed, then INDX_DOCK_ASIDE"
+                "The X and Y motors were on, so the head couldn't be pushed"
+                " out of dock %d. They're off now. Push the head to the middle"
+                " of the bed, then run INDX_DOCK_ASIDE"
                 % (self.head_in_dock,))
         self._note_in_dock(None)
-        gcmd.respond_info("The head is out of the docks. X and Y have to be"
-                          " homed again.")
+        gcmd.respond_info("The head is out of the docks. X and Y must be homed"
+                          " again.")
     def _stall_move(self, pos, speed):
         kin = self.toolhead.get_kinematics()
         hmove = homing.HomingMove(self.printer, kin.rails[1].get_endstops())
@@ -1954,24 +1960,25 @@ class IndxToolchanger:
             error = str(e)
         self._home_xy()
         raise gcmd.error(
-            "Dock %d was not measured: the head was not found where that"
-            " dock is expected (%s) Start over with INDX_DOCK_CALIBRATE."
+            "Dock %d wasn't measured because the head wasn't found where that"
+            " dock is expected (%s). Start over with INDX_DOCK_CALIBRATE."
             % (dock_id, error))
-    cmd_INDX_DOCK_ACCEPT_help = "Measure the INDX dock the head was put into"
+    cmd_INDX_DOCK_ACCEPT_help = (
+        "Measure the INDX dock that the head was pushed into")
     def cmd_INDX_DOCK_ACCEPT(self, gcmd):
         dock_id = self.calibrating
         if dock_id is None:
-            raise gcmd.error("No dock is being calibrated"
-                             " (INDX_DOCK_CALIBRATE)")
+            raise gcmd.error("No dock is being calibrated. Start with"
+                             " INDX_DOCK_CALIBRATE")
         self._check_dock_param(gcmd, dock_id)
         # Somebody turned them on since (SET_STEPPER_ENABLE): a head that
         # the motors hold is not where a hand has pushed it
         if self._xy_motors_on():
             self._set_xy_motors(False)
             raise gcmd.error(
-                "Dock %d was not measured: the X and Y motors were on, and"
-                " the head could not be pushed. They are off now. Push it"
-                " into the dock until it stops, then INDX_DOCK_ACCEPT"
+                "Dock %d wasn't measured. The X and Y motors were on, so the"
+                " head couldn't be pushed. They're off now. Push the head into"
+                " the dock until it stops, then run INDX_DOCK_ACCEPT"
                 % (dock_id,))
         nominal = self.nominal_docks[dock_id]
         kin = self.toolhead.get_kinematics()
@@ -2019,12 +2026,12 @@ class IndxToolchanger:
             # far the head has come)
             if self.printer.is_shutdown():
                 raise self.printer.command_error(
-                    "The printer was shut down on the way out of dock %d"
+                    "The printer shut down on the way out of dock %d"
                     % (dock_id,))
             self._note_in_dock(None)
             if not stalled:
                 raise gcmd.error(
-                    "The head did not come to a stop in dock %d. Start over"
+                    "The head didn't come to a stop in dock %d. Start over"
                     " with INDX_DOCK_CALIBRATE." % (dock_id,))
             self._locate_xy(gcmd, dock_id)
             home_steps = self._get_xy_steps()
@@ -2054,7 +2061,7 @@ class IndxToolchanger:
             raise gcmd.error(
                 "Dock %d was found at x=%.3f y=%.3f, more than %.1fmm away"
                 " from where it is expected (x=%.3f y=%.3f). Nothing was"
-                " stored - check the dock, and that the right one was used."
+                " saved. Check the dock, and that you used the right one."
                 % (dock_id, dock[0], dock[1], self.dock_tolerance,
                    nominal[0], nominal[1]))
         self.docks[dock_id] = dock

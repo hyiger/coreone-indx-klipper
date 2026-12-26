@@ -244,8 +244,8 @@ class FakeGCode:
                 raise gcmd.error("Dock %d is being calibrated"
                                  % (changer.calibrating,))
             if changer.unknown_nozzle:
-                raise gcmd.error("The INDX head holds a nozzle, but it is"
-                                 " not known which one.")
+                raise gcmd.error("The INDX head is holding a nozzle, but the"
+                                 " printer doesn't know which one.")
             for t in (changer.tool, tool):
                 if t is not None and changer.docks[t] is None:
                     raise gcmd.error("Dock %d has not been calibrated"
@@ -1236,11 +1236,11 @@ def test_menu_nozzle():
     printer.menu_click("Nozzle in head")
     rows = printer.menu_rows()
     check(rows == ["..", "Head is empty"]
-          + ["It is T%d" % (i,) for i in range(8)] + ["Park in dock 0"],
+          + ["It's T%d" % (i,) for i in range(8)] + ["Park in dock 0"],
           "the nozzle menu (%r)" % (rows,))
     printer.menu_click("Head is empty")
     check(changer.unknown_nozzle, "a nozzle can not be told away")
-    check(printer.menu_click("It is T5") == ["INDX_SET_TOOL TOOL=5"]
+    check(printer.menu_click("It's T5") == ["INDX_SET_TOOL TOOL=5"]
           and changer.tool == 5 and not changer.unknown_nozzle,
           "the nozzle is told")
     printer.menu.back()
@@ -1320,8 +1320,8 @@ def test_menu_docks(options):
     printer.flush(advance=ui.ERROR_SHOW_TIME)
     check_repaint(printer, "a head in a dock")
     msg = printer.widget('pos.msg')
-    check(msg['text'] == "Push the head to the middle: pick Head out"
-          " of dock" and msg['fg'] == ui.AMBER
+    check(msg['text'] == "Push head to the middle, then pick Head out of"
+          " dock" and msg['fg'] == ui.AMBER
           and font.width(msg['text']) <= msg['box'][2] - 24,
           "the status screen of a head in a dock: %r" % (msg['text'],))
     save(printer, options, "head_in_dock")
