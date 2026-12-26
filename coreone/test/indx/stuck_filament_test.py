@@ -719,6 +719,8 @@ class FanPrinter(print_job_test.Machine):
         self.handlers, self.callbacks, self.timer = {}, [], None
         self.said, self.raw = [], []
         self.fails, self.beeps, self.shutdown = (), 0, False
+        # (what fails when it has paused the print: the park, say)
+        self.fails_paused = ()
         # (a command that runs: what waits for the g-code has to wait)
         self.running = False
         print_job_test.Machine.__init__(self)
@@ -777,6 +779,8 @@ class FanPrinter(print_job_test.Machine):
             # (the script of the macros: sd_error_cancel_test.py)
             if line in ("PAUSE", "_HEATBREAK_FAN_STALLED"):
                 self.pause()
+            if line in self.fails_paused:
+                raise CommandError(line)
             if line in ("M104 S0", "_HEATBREAK_FAN_STALLED"):
                 if self.head.lag:
                     self.head.off_at = self.reactor.now + self.head.lag
@@ -1057,17 +1061,25 @@ def test_fan_late():
     said, ran, raw, beeps = p.took()
     check(not said and len(ran) == 1 and beeps == 1, "it moves again: %s, %s"
           % (said, ran))
-    # Without a script, and with one that fails
-    for options, fails in (("", ()), ("stall_gcode:\n", ()),
-                           (FAN_SCRIPT, ("_HEATBREAK_FAN_STALLED",))):
+    # Without a script, and with one that fails: before it has paused the
+    # print, or in its pause, which is not made again then.  And a PAUSE that
+    # fails.  The nozzle is off after all of them
+    script, pause = "_HEATBREAK_FAN_STALLED", ["(pause)", "PAUSE"]
+    for options, fails, fails_paused, want in (
+            ("", (), (), pause), ("stall_gcode:\n", (), (), pause),
+            (FAN_SCRIPT, (script,), (), pause),
+            (FAN_SCRIPT, (), (script,), []),
+            ("", (), ("PAUSE",), pause),
+            (FAN_SCRIPT, (script,), ("PAUSE",), pause)):
         p = FanPrinter(options)
-        p.fails = fails
+        p.fails, p.fails_paused = fails, fails_paused
         p.print_file()
         p.head.stopped = True
         p.play(60.)
         said, ran, raw, beeps = p.took()
-        check(ran[-2:] == ["(pause)", "PAUSE\nM104 S0\nM400"]
-              and beeps == 1 and p.look()[2] == "paused"
+        want = ([script + "\nM400"] * (options == FAN_SCRIPT) + want
+                + ["M104 S0\nM400"])
+        check(ran == want and beeps == 1 and p.look()[2] == "paused"
               and p.head.target == 0 and "Heat the nozzle" in said[-1],
               "%r: %s, %s" % (options, said, ran))
     print("ok   a pause for the heat break fan that comes late")
