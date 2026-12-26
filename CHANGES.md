@@ -2285,6 +2285,13 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   went on for a bed that nothing heated, and the print could not be cancelled until it had cooled down, or
   ever (`heaters.py`, `indx_gcode.py`). Found by a review; `chamber_protection_test.py`,
   `bed_wait_test.py`. — 2026-12-16
+- **A question on the printer's own screen starts on its main button (host, no reflash).** The knob
+  started on the button that was drawn first, and buttons that stand above the main one came first:
+  "Calibration only" in "Set up this printer", "No, redo docks" in "Did that go smoothly?", "Missing
+  only" in the docks step. Now it starts on the first button of the style `primary`, the one that
+  Mainsail and Dockside color too; without one, on the first button as before. Eight questions of
+  `coreone/macros` start on another button by this. Tested in `screen_ui_test.py`; not run on the
+  printer. — 2026-12-25
 - **The questions of macros come up faster on the printer's own screen (host, no reflash).** Three
   things made a prompt slow on the ILI9488: it was only noticed at the next turn of the screen, up
   to half a second later; while a command ran it was drawn with the small budget that protects the
