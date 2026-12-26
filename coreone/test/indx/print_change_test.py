@@ -659,7 +659,11 @@ def test_temperature():
             check(error is None and heats[:1] == [("M109", want)],
                   "%s: %s: %s, %s" % (what, press, error, printer.ran))
             ran = heats[1:]
-        check(ran == ([] if target in (0., want) else [("M104", target)])
+        # (150 C is not given back: RESUME refuses a nozzle that is too cold
+        # to extrude.  The pause before a first layer is another matter, see
+        # sd_error_cancel_test.py)
+        check(ran == ([] if target < 170. or target == want
+                      else [("M104", target)])
               and printer.ran[-1] == "RESUME",
               "%s: the print goes on with: %s" % (what, ran))
     print("ok   the temperature of a change")
