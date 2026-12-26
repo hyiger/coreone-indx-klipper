@@ -32,8 +32,9 @@
 #           begun since waits for an answer
 #   HEAD    moves the head or feeds, and a print does it too: not while
 #           somebody has a hand at a tool, and not from outside into a
-#           file that prints.  What goes down to the bed (TO_THE_BED): not
-#           in the pause of a print either
+#           file that prints, or that M25 paused and M24 goes on with from
+#           where the head is.  What goes down to the bed (TO_THE_BED):
+#           not in the pause of a print either
 #   PRINT   belongs to a print that there is, which looks itself; with no
 #           print it moves the head all the same: not while somebody has a
 #           hand at a tool
@@ -306,10 +307,25 @@ class IndxGate:
         if reason is not None and not (job and self._late_host_line()):
             return reason
         number, source, state = self.changer.current_job(False)
-        if source == "file" and state == "printing" and not self._from_sd():
+        if source != "file" or self._from_sd():
+            return None
+        if state == "printing":
             return ("a file is printing, and only the print can move the head."
                     " Run PAUSE first")
+        if self._m24_goes_on():
+            return ("the print is paused with M25, and M24 would continue it"
+                    " from where the head is then. Run PAUSE first, and RESUME"
+                    " to continue the print")
         return None
+    # A file that M25 paused goes on from where the head is, with the tool
+    # that is in it (#438).  Once M24 would be refused for one of these, the
+    # commands that bring it back are let in.
+    def _m24_goes_on(self):
+        pause_resume = self.printer.lookup_object('pause_resume', None)
+        if pause_resume is not None and pause_resume.is_pause_held():
+            return False
+        sdcard = self.printer.lookup_object('virtual_sdcard', None)
+        return sdcard is not None and sdcard.get_pause_problem() is None
     # The part of a paused print, of a file or of a host, is in the way of
     # all that goes down to the bed.  X and Y alone may be homed: PAUSE has
     # lifted the head off the part, and RESUME goes back to the place that it

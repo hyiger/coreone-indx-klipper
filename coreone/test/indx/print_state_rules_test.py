@@ -303,6 +303,10 @@ KNOWN_QUESTIONS = {
         "whose line this is, of a file or of a host",
     ('indx_gate.py', '_from_sd'):
         "whose line this is, and not whether there is a print",
+    ('indx_gate.py', '_m24_goes_on'):
+        "what M24 says of a file that is paused, as current_job told",
+    ('indx_tool_mapping.py', 'do_join'):
+        "the tool that a file goes on with that M25 paused",
     ('indx_gate.py', '_not_the_axes'):
         "whether the g-code of the idle timeout sends this",
     ('filament_switch_sensor.py', 'note_filament_present'):

@@ -219,7 +219,10 @@ class Bench:
         self.pause = st['pause_resume']
         self.job, self.from_sd = (0, None, "none"), False
         self.pause.update(is_sd_print_gone=lambda: False, is_sd_paused=(
-            lambda: self.job[1] == "file" and self.pause.is_paused))
+            lambda: self.job[1] == "file" and self.pause.is_paused),
+            is_pause_held=lambda: self.pause.is_paused)
+        # (what M24 would be refused for)
+        self.pause_problem = None
         self.is_dispatching = False
         self.idle_timeout = type("IdleTimeout", (), {'timing_out': False})()
         self.changer, self.ready = Changer(self), []
@@ -268,6 +271,8 @@ class Bench:
         check(False, msg)
     def is_cmd_from_sd(self):
         return self.from_sd
+    def get_pause_problem(self):
+        return self.pause_problem
     def lookup_object(self, name, default=None):
         if name == 'gcode':
             return self.gcode
@@ -319,6 +324,8 @@ def streamed(bench):
     bench.is_dispatching = True
 def by_hand(bench):
     bench.status['indx_toolchanger']['calibrating'] = 3
+def misplaced(bench):
+    bench.pause_problem = "The nozzle is in the waste bin"
 def timed_out(bench):
     bench.idle_timeout.timing_out = True
 
@@ -371,8 +378,13 @@ STATES = (
     ("a file prints", job("file", "printing"), PAUSES, " print"),
     ("a line of the file that prints",
      job("file", "printing", from_sd=True), HEAD + PAUSES, RUNS),
-    # (the head is not lifted off the part then)
-    ("a file that M25 paused", job("file", "paused"),
+    # (M24 goes on from where the head is, #438.  Once it would not, what
+    # takes the head back there is let in.  And the head is not lifted off
+    # the part)
+    ("a file that M25 paused", job("file", "paused"), PAUSES,
+     (PAUSED, "Run PAUSE first, and RESUME")),
+    ("a file that M25 paused, with the head somewhere else",
+     both(job("file", "paused"), misplaced),
      ABOVE.replace("COREXY_HOME ", "") + PAUSES, PAUSED),
     ("a file is paused", job("file", "paused", paused=True), ABOVE + PAUSES,
      PAUSED),
@@ -471,6 +483,7 @@ OWN = ["M863", "INDX_TOOL_MAPPING", "M84", "M18", "SET_STEPPER_ENABLE",
        "SDCARD_RESET_FILE", "SAVE_CONFIG"]
 A_FILE_IS_THERE = (
     "a file prints", "a file that M25 paused", "a file is paused",
+    "a file that M25 paused, with the head somewhere else",
     "the filament change of a print",
     "a line of a host in the filament change of a file",
     "the filament change of a print whose pause was cleared",

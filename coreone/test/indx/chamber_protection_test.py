@@ -438,6 +438,7 @@ def host_machine(changer=True, command=True):
     resume.gcode, resume.v_sd = gcode, None
     resume.is_paused = resume.sd_paused = resume.pause_command_sent = False
     resume.pause_count, resume.print_tool = 0, (None, None)
+    resume.in_bin = False
     printer.objects['pause_resume'] = resume
     tc = None
     if changer:

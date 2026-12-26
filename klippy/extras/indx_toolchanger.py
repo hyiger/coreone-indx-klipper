@@ -12,7 +12,7 @@
 #
 # The sequences and their numbers follow Prusa's firmware
 # (toolchanger_indx.cpp, indx_dock_calibration.cpp).
-import os, json, logging, math, random
+import os, json, logging, math, random, re
 from . import homing, soft_cancel
 
 # Position of the docks of a Core One (indx_dock_position_defaults.hpp)
@@ -51,6 +51,13 @@ LOST_TOOL_CHECK_COUNT = 2
 # a print of it: a command typed in its terminal, or a jog, is one or a
 # few, and its polls (M105) are no moves at all
 HOST_PRINT_MOVES = 20
+# What still runs of the lines of such a print once it is being stopped: a
+# question for the state of the printer, and what ends something.  (Not
+# CANCEL_PRINT, which the stop ends with itself.)
+RUNS_IN_A_STOP = re.compile(
+    r'\s*(?:N[0-9]+)?\s*(?:M112|M105|M114|M115|SOFT_ABORT|SOFT_ABORT_RESET'
+    r'|TURN_OFF_HEATERS|RESTART|FIRMWARE_RESTART'
+    r'|HOST_PRINT\s.*STATE=[\'"]?END)(?![0-9A-Z_])', re.IGNORECASE)
 # (to add to a refusal "while a print is running or paused")
 PAUSE_HINT = (
     " (there's no print, but the printer is still paused: run CANCEL_PRINT or"
@@ -720,6 +727,25 @@ class IndxToolchanger:
         return ("The print was paused with tool %d, and tool %d is in the"
                 " head. Pick tool %d (INDX_PICK_TOOL TOOL=%d), then resume."
                 % (tool, self.tool, tool, tool))
+    # Whether the nozzle is in the waste bin (or at its brush), which it
+    # enters by G12 S90 and leaves by G12 S91 only
+    def is_in_bin(self):
+        cleaner = self._nozzle_cleaner()
+        return cleaner is not None and bool(cleaner.get_status(
+            self.reactor.monotonic())['in_cleaner'])
+    # Why the head can't go straight back to a print that was paused with
+    # the nozzle in the bin or not, and what to do, or None: the straight
+    # line leads through the wall of the bin (#438, #443)
+    def get_bin_problem(self, was_in_bin):
+        in_bin = self.is_in_bin()
+        if in_bin and not was_in_bin:
+            return ("The nozzle is in the waste bin. Run G12 S91 to move it"
+                    " out, then resume.")
+        if was_in_bin and not in_bin:
+            return ("The print was paused with the nozzle in the waste bin, and"
+                    " it isn't there now. Run G12 S90 to move it back in, then"
+                    " resume.")
+        return None
     # A T<n> or P0 in a pause that is the print's own: from the rest of a
     # macro that paused it, or from a line that its host had sent before it
     # knew of the pause.  (After a HOST_PRINT STATE=pause it is somebody at
@@ -978,6 +1004,15 @@ class IndxToolchanger:
             and getattr(gcode_io, 'is_dispatching', False)):
             return None
         return "running"
+    # Whether a line of the pseudo-terminal is not to run any more: it is one
+    # of a print of a host (or of what somebody typed there) that is being
+    # stopped, or was cancelled when the line waited for its turn (#445).
+    # The host learns of it only then (action:cancel).
+    def is_line_stopped(self, line, cancelled=False):
+        if not cancelled and (not soft_cancel.is_aborting(self.printer)
+                              or self.current_job(False)[1] == "file"):
+            return False
+        return RUNS_IN_A_STOP.match(line) is None
     # The print of a host that runs or is paused, by its number (as
     # host_prints counts them), or None: for a pause, that belongs to it
     # (look: it may have begun or ended since the last look)

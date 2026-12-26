@@ -15,12 +15,14 @@ class ExcludeObject:
         self.gcode_move = self.printer.load_object(config, 'gcode_move')
         self.printer.register_event_handler('klippy:connect',
                                         self._handle_connect)
-        # (the next file, and a print that was canceled: of a file, or of a
-        # host)
-        for event in ("virtual_sdcard:reset_file",
-                      "virtual_sdcard:cancel_file",
+        # (a print that was canceled: of a file, or of a host)
+        for event in ("virtual_sdcard:cancel_file",
                       "pause_resume:cancel_host_print"):
             self.printer.register_event_handler(event, self._reset_file)
+        self.printer.register_event_handler("virtual_sdcard:reset_file",
+                                            self._handle_reset_file)
+        self.printer.register_event_handler("virtual_sdcard:start_file",
+                                            self._handle_start_file)
         self.printer.register_event_handler("indx_toolchanger:host_print",
                                             self._handle_host_print)
         self.printer.register_event_handler("homing:home_rails_end",
@@ -64,6 +66,7 @@ class ExcludeObject:
             self.last_position_extruded[:] = self.next_transform.get_position()
             self.last_position = list(self.last_position_extruded)
             self.last_extruder = self.toolhead.get_extruder().get_name()
+            self.gcode_move.absolute_move_callback = self._note_places
 
     def _handle_connect(self):
         self.toolhead = self.printer.lookup_object('toolhead')
@@ -78,6 +81,7 @@ class ExcludeObject:
                 return
 
             self.gcode_move.set_move_transform(self.next_transform, force=True)
+            self.gcode_move.absolute_move_callback = None
             self.next_transform = None
             self.gcode_move.reset_last_position()
 
@@ -86,19 +90,41 @@ class ExcludeObject:
         self.excluded_objects = []
         self.current_object = None
         self.in_excluded_region = False
+        # (another file was selected in the print of a host)
+        self.reset_due = False
+        self.jog_places = []
 
     def _reset_file(self):
         self._reset_state()
         self._clear_offsets((0, 1, 2))
         self._unregister_transform()
 
+    # Another file is selected, or none any more.  In the print of a host that
+    # changes nothing (M23 may come at any time, #444), until that file prints.
+    def _handle_reset_file(self):
+        changer = self.printer.lookup_object('indx_toolchanger', None)
+        if (changer is not None
+            and changer.host_job(handoff=True) is not None):
+            self.reset_due = True
+            return
+        self._reset_file()
+
+    def _handle_start_file(self):
+        if self.reset_due:
+            self._reset_file()
+
+    # Whether a file prints, or is paused.  (One that is only selected does
+    # not: a host may print meanwhile.)
+    def _is_file_job(self):
+        sdcard = self.printer.lookup_object('virtual_sdcard', None)
+        return sdcard is not None and (sdcard.is_active()
+                                       or sdcard.is_job_paused())
+
     # The print of a host is over, or its host says that one begins (one that
     # is seen by its moves has sent its objects by then).  Not while a file
     # prints: a host may have handed its print to the virtual SD card.
     def _handle_host_print(self, state, marked=False):
-        sdcard = self.printer.lookup_object('virtual_sdcard', None)
-        if ((marked or state == "end")
-            and getattr(sdcard, 'current_file', None) is None):
+        if (marked or state == "end") and not self._is_file_job():
             self._reset_file()
 
     # A homed axis is where it was homed, whatever the g-code had for it
@@ -196,6 +222,27 @@ class ExcludeObject:
         self.next_transform.move(tx_pos, speed)
         self.last_position_extruded[:] = tx_pos
 
+    # What somebody moves in the middle of the print (#448): by as much as they
+    # say from where the head is, whatever the file has left out.  The print
+    # goes on from there, with the file's places as they were: also if the
+    # move is refused (out of range), then nothing has changed
+    def _jog_move(self, newpos, speed, places):
+        offset = self._get_extrusion_offsets(len(newpos))
+        new_offset = [0. if i in places else o for i, o in enumerate(offset)]
+        tx_pos = [p - o for p, o in zip(newpos, new_offset)]
+        self.next_transform.move(tx_pos, speed)
+        offset[:] = new_offset
+        delta_e = newpos[3] - self.last_position[3]
+        self.retracted_gcode = max(0., self.retracted_gcode - delta_e)
+        self.retracted = max(0., self.retracted - delta_e)
+        self.last_position[:] = newpos
+        self.last_position_extruded[:] = tx_pos
+
+    # ... or to the place that they say, on the axes that they name.  (Of the
+    # move that comes next.)
+    def _note_places(self, params):
+        self.jog_places = [i for i, axis in enumerate("XYZ") if axis in params]
+
     def _ignore_move(self, newpos, speed):
         offset = self._get_extrusion_offsets(len(newpos))
         for i in range(len(newpos)):
@@ -224,17 +271,46 @@ class ExcludeObject:
     # macro (PAUSE, M600, a home) and what somebody sends in between move the
     # printer as they would anywhere else.  (The move of a G10 is the G10.)
     def _is_file_line(self):
-        retraction = self.printer.lookup_object('firmware_retraction', None)
-        own = getattr(retraction, 'is_running', False)
-        if self.gcode.script_depth > own:
+        if self._is_step():
             return False
         sdcard = self.printer.lookup_object('virtual_sdcard', None)
         if sdcard is not None and sdcard.is_cmd_from_sd():
             return not sdcard.is_on_error_running()
-        gcode_io = self.printer.lookup_object('gcode_io', None)
+        return self._is_host_line()
+
+    def _is_step(self):
+        retraction = self.printer.lookup_object('firmware_retraction', None)
+        own = getattr(retraction, 'is_running', False)
+        return self.gcode.script_depth > own
+
+    def _is_paused(self):
         pause_resume = self.printer.lookup_object('pause_resume', None)
-        return getattr(gcode_io, 'is_dispatching', False) \
-            and not getattr(pause_resume, 'is_paused', False)
+        return getattr(pause_resume, 'is_paused', False)
+
+    # A line of the pseudo-terminal is one of the print of a host, unless
+    # that is paused (by klippy, or as the host says), or a file prints or is
+    # paused, also by M25 (#449): then somebody has typed it
+    def _is_host_line(self):
+        gcode_io = self.printer.lookup_object('gcode_io', None)
+        if (not getattr(gcode_io, 'is_dispatching', False)
+            or self._is_paused() or self._is_file_job()):
+            return False
+        changer = self.printer.lookup_object('indx_toolchanger', None)
+        return changer is None or changer.current_job(False)[2] != "paused"
+
+    # Whether a move is somebody's, and the head is not where the g-code has
+    # it, behind an excluded object.  (The steps of a PAUSE and of what comes
+    # after it start from where the file is: that is as high as the print.)
+    def _is_jog(self):
+        offset = self._get_extrusion_offsets(4)
+        if not any(offset[:3]):
+            return False
+        sdcard = self.printer.lookup_object('virtual_sdcard', None)
+        if sdcard is not None and sdcard.is_cmd_from_sd():
+            return False
+        if self._is_step() and self._is_paused():
+            return False
+        return not self._is_host_line()
 
     # ... nor is the purge of a tool change, over the waste bin
     def _is_in_cleaner(self):
@@ -252,8 +328,11 @@ class ExcludeObject:
     def move(self, newpos, speed):
         move_in_excluded_region = self._test_in_excluded_region()
         self.last_speed = speed
+        places, self.jog_places = self.jog_places, []
 
-        if move_in_excluded_region:
+        if self._is_jog():
+            self._jog_move(newpos, speed, places)
+        elif move_in_excluded_region:
             if self.in_excluded_region:
                 self._ignore_move(newpos, speed)
             else:

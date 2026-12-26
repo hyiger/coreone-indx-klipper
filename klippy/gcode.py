@@ -247,6 +247,9 @@ class GCodeDispatch:
     def refuse_line(self, line, msg):
         self._respond_error(msg)
         self.printer.send_event("gcode:command_error")
+        self.skip_line(line)
+    # ... and that answer alone, for one that is left out
+    def skip_line(self, line):
         GCodeCommand(self, "", line, {}, True).ack()
     def run_script_from_command(self, script):
         # (what a command runs is told from what was sent: indx_gate.py)
@@ -439,12 +442,23 @@ class GCodeIO:
         # (it holds the mutex: no command of the API runs meanwhile)
         self.moves_run = 0
         self.is_dispatching = False
+        # The lines that were read and that had their turn, and how many had
+        # been read when the print of the host was last cancelled
+        self.lines_read = self.lines_run = self.lines_cancelled = 0
         self.input_log = collections.deque([], 50)
         # Register event handlers
         printer.register_event_handler("klippy:ready", self._handle_ready)
         printer.register_event_handler("klippy:shutdown", self._handle_shutdown)
         printer.register_event_handler("klippy:analyze_shutdown",
                                        self._handle_analyze_shutdown)
+        printer.register_event_handler("pause_resume:cancel_host_print",
+                                       self._handle_cancel)
+    # A cancel that did not come with these lines (a line of the host that
+    # cancels its print is followed by what the host wants then): those that
+    # wait for their turn were sent before the host could know of it
+    def _handle_cancel(self):
+        if not self.is_dispatching:
+            self.lines_cancelled = self.lines_read
     def _handle_ready(self):
         self.is_printer_ready = True
         if self.is_fileinput and self.fd_handle is None:
@@ -489,6 +503,7 @@ class GCodeIO:
         self.partial_input = lines.pop()
         lines = [self._decode_line(line) for line in lines]
         self.moves_read += len([l for l in lines if self.move_r.match(l)])
+        self.lines_read += len(lines)
         pending_commands = self.pending_commands
         pending_commands.extend(lines)
         self.pipe_is_active = True
@@ -519,10 +534,16 @@ class GCodeIO:
                 self.is_dispatching = True
                 try:
                     for line in pending_commands:
+                        self.lines_run += 1
                         if isinstance(line, InvalidLine):
                             self.gcode.refuse_line(
                                 line, "The line '%s' is not UTF-8, so it"
                                 " was not run" % (line.strip(),))
+                            continue
+                        if self._is_line_stopped(line):
+                            logging.info("Not run, as the print is being"
+                                         " stopped: %s", line.strip())
+                            self.gcode.skip_line(line)
                             continue
                         if self.move_r.match(line):
                             self.moves_run += 1
@@ -534,6 +555,11 @@ class GCodeIO:
         if self.fd_handle is None:
             self.fd_handle = self.reactor.register_fd(self.fd,
                                                       self._process_data)
+    # (the rest of what a host sent of a print that is being stopped)
+    def _is_line_stopped(self, line):
+        changer = self.printer.lookup_object('indx_toolchanger', None)
+        return changer is not None and changer.is_line_stopped(
+            line, self.lines_run <= self.lines_cancelled)
     def _respond_raw(self, msg):
         if self.pipe_is_active:
             try:

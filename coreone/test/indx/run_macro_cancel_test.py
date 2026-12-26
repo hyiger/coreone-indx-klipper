@@ -166,7 +166,7 @@ class Tests(filament.Tests):
                       " moved by %.2fmm" % (got, want,
                                             self.e_position() - e_pos))
                 self.check_head_at((125., 190.), "the second PAUSE", 0.3)
-                check(api.query("gcode_macro _PAUSE_AT_BIN")['inside'],
+                check(api.query("pause_resume")['paused_in_bin'],
                       "the second PAUSE forgot the bin")
                 api.gcode_ok("RESUME", 120.)
             self.check_clean()

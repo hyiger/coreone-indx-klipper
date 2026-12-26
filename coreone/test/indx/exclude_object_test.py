@@ -13,7 +13,7 @@
 # the toolhead is made up: it keeps the moves that it gets.
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import os, re, sys
+import os, re, sys, tempfile
 
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
@@ -108,8 +108,8 @@ class Changer:
     nominal_docks = [(30. * i, -30.) for i in range(8)]
     safe_y_offset = 36.
     dock_speed = 100.
-    def __init__(self):
-        self.waits = None
+    def __init__(self, printer):
+        self.printer, self.waits = printer, None
     def prepare_e_move(self, delta_e):
         pass
     def note_e_move(self, delta_e, own=False):
@@ -122,10 +122,31 @@ class Changer:
         return None
     def get_host_print(self, look=True):
         return None
+    def get_change_waits(self, fresh=True):
+        return None
+    def get_unfinished(self):
+        return None
     def get_print_tool(self):
         return self.tool, self.tool
     def get_resume_problem(self, tool, gcode_tool):
         return None
+    def is_in_bin(self):
+        return False
+    def get_bin_problem(self, was_in_bin):
+        return None
+    # (the print of a host, as it says: None, "running" or "paused")
+    host = None
+    def host_job(self, handoff=False):
+        return self.host
+    def current_job(self, fresh=True):
+        sd = self.printer.objects['virtual_sdcard']
+        if sd.is_active() or sd.is_job_paused():
+            return 1, "file", "paused" if sd.is_job_paused() else "printing"
+        if self.host is None:
+            return 1, None, "none"
+        return 1, "host", "paused" if self.host == "paused" else "printing"
+    def is_line_stopped(self, line, cancelled=False):
+        return False
 
 class Value:
     def __init__(self, **status):
@@ -164,6 +185,12 @@ gcode:
     G1 E-30 F1200
     G1 E60 F1200
 
+[gcode_macro JOG]
+gcode:
+    G91
+    G1 {params.TO} F600
+    G90
+
 [gcode_move]
 [virtual_sdcard]
 path: /tmp
@@ -186,7 +213,7 @@ class Printer:
         self.objects = {'toolhead': self.toolhead}
         self.gcode = gc = gcode.GCodeDispatch(self)
         gc.register_output_handler(self.sent.append)
-        self.changer = Changer()
+        self.changer = Changer(self)
         self.host, self.tower = GcodeIO(), Tower()
         extruder = Value(target=215., temperature=215., can_extrude=True)
         self.objects.update({
@@ -353,6 +380,7 @@ def start(name="left", host=False):
         printer.sd.current_file = printer.sd.work_timer = None
         printer.objects['print_stats'].reset()
         printer.host.is_dispatching = True
+        printer.changer.host = "running"
     printer.file(["G1 E.8"] + layer(.2))
     if name is not None:
         printer.send("EXCLUDE_OBJECT NAME=%s" % (name,))
@@ -567,6 +595,141 @@ def pause_at(lines, at, script, own_line, host):
     check(set(printed(log[-4:], what)) == set(sides(.6, "middle")),
           "%s: the next object: %s" % (what, log))
 
+# (#448, #449) What somebody moves in the middle of a canceled object, with
+# the file paused by M25, printing, or the print of a host paused by that
+# host: by as much as they say from where the head is, or to the place that
+# they say - from the API, in the terminal of a host, or by a macro.  Then the
+# rest of the object is left out as before, and the next one is as high and
+# as full as ever
+def test_jog():
+    here = (110., 100., .4)
+    for how in ("M25", "M25 behind the object", "a file prints",
+                "a host's print"):
+        for by in ("the API", "the terminal", "a macro"):
+            if ((how == "a host's print" and by == "a macro")
+                or (how == "a file prints" and by != "the API")):
+                continue
+            for move, want in (
+                    ("X5", (115., 100., .4)), ("Y-5", (110., 95., .4)),
+                    ("Z5", (110., 100., 5.4)), ("X5 Y5 Z5", (115., 105., 5.4)),
+                    ("G90 X100", (100., 100., .4)),
+                    ("G90 X100 Y30", (100., 30., .4)),
+                    ("G90 X40 Y30", (40., 30., .4)),
+                    ("G90 Z10", (110., 100., 10.))):
+                if by == "a macro" and move.startswith("G90"):
+                    continue
+                jog(how, by, move, here, want)
+    print("ok   a jog inside a canceled object")
+
+def jog(how, by, move, here, want):
+    what = "%s in a canceled object (%s, %s)" % (move, how, by)
+    host = how == "a host's print"
+    printer = start("left", host)
+    lines = square("left", 40., 30., .6)
+    # (up to the first side.  The layer has changed in there)
+    at = len(lines) if how == "M25 behind the object" else 6
+    printer.file(lines[:at])
+    check(not printer.moves(), "%s: the object was printed" % (what,))
+    if host:
+        printer.changer.host = "paused"
+    elif how != "a file prints":
+        printer.send("M25")
+    ahead = list(printer.gm.last_position)
+    full = printer.toolhead.pos[3]
+    check(near(printer.toolhead.pos, here), "%s: the head is at %s"
+          % (what, printer.toolhead.pos))
+    absolute = move.startswith("G90 ")
+    if absolute:
+        script = ["G1 %s F600" % (move[4:],)]
+    else:
+        script = ["G91", "G1 %s F600" % (move,), "G90"]
+    if by == "a macro":
+        script = ['JOG TO="%s"' % (move,)]
+    if by == "the terminal":
+        printer.host.is_dispatching = True
+        printer.file(script)
+        printer.host.is_dispatching = host
+    else:
+        printer.send("\n".join(script))
+    log = printer.moves()
+    check(len(log) == 1 and near(printer.toolhead.pos, want)
+          and printer.toolhead.pos[3] == full,
+          "%s: moved %s, and not to %s" % (what, log, want))
+    # Back, and on with the print
+    if not absolute:
+        back = " ".join([w[0] + str(-float(w[1:])) for w in move.split()])
+        printer.send('JOG TO="%s"' % (back,) if by == "a macro"
+                     else "G91\nG1 %s F600\nG90" % (back,))
+        check(near(printer.toolhead.pos, here)
+              and near(printer.gm.last_position, ahead[:3]),
+              "%s, and back: at %s, for the file at %s"
+              % (what, printer.toolhead.pos, printer.gm.last_position))
+        printer.moves()
+    if host:
+        printer.changer.host = "running"
+    elif how != "a file prints":
+        printer.send("M24")
+    printer.file(lines[at:])
+    check(not printer.moves(), "%s: the rest of the object was printed"
+          % (what,))
+    # (the next object does not say again how high it is)
+    lines = [line for line in square("right", 170., 150., .6)
+             if absolute or not line.startswith("G1 Z")]
+    lines = [line.replace(" Z1.2", "") for line in lines] if not absolute \
+        else lines
+    printer.file(lines)
+    check(same(printed(printer.moves(), what), sides(.6, "right")),
+          "%s: the next object" % (what,))
+
+# A jog that is refused, for a slip of the pen or because it is out of range:
+# the head has not moved, and the file is as high as it was
+def test_refused_jog():
+    for by in ("the API", "the terminal"):
+        for line in ("G1 Z", "G1 X30 Y30 Z1..5 F600", "G1 Z5 F0",
+                     "G1 Z5 F-", "G1 Z999 F600", "G1 X999 Y30 Z5 F600",
+                     "G91\nG1 Z999 F600", "G91\nG1 X5 Z1..5"):
+            what = "%s in a canceled object (%s)" % (line, by)
+            printer = start("left", False)
+            lines = square("left", 40., 30., .6)
+            printer.file(lines)
+            printer.send("M25")
+            place = printer.toolhead.get_position()
+            ahead = list(printer.gm.last_position)
+            check(near(ahead[2:3], (.6,)) and near(place[2:3], (.4,)),
+                  "%s: the file is at %s, the head at %s"
+                  % (what, ahead, place))
+            move = printer.toolhead.move
+            def limited(newpos, speed):
+                if newpos[0] > 262. or newpos[2] > 270.:
+                    raise printer.command_error("Move out of range")
+                move(newpos, speed)
+            printer.toolhead.move = limited
+            try:
+                if by == "the terminal":
+                    printer.host.is_dispatching = True
+                    printer.file(line.split("\n"))
+                else:
+                    printer.send(line)
+            except printer.command_error:
+                pass
+            else:
+                check(False, "%s was taken" % (what,))
+            printer.host.is_dispatching = False
+            check(printer.toolhead.pos == place and not printer.moves(),
+                  "%s: the head is at %s" % (what, printer.toolhead.pos))
+            check(near(printer.gm.last_position, ahead[:3])
+                  and printer.gm.last_position[3] == ahead[3],
+                  "%s: the file is at %s, not at %s"
+                  % (what, printer.gm.last_position, ahead))
+            # The next object does not say again how high it is
+            printer.send("G90\nM24")
+            printer.file([l.replace(" Z1.2", "") for l
+                          in square("right", 170., 150., .6)
+                          if not l.startswith("G1 Z")])
+            check(same(printed(printer.moves(), what), sides(.6, "right")),
+                  "%s: the next object" % (what,))
+    print("ok   a jog that is refused")
+
 # An object that is canceled in a pause: before it, with the filament pulled
 # back for the way to it, and inside of it.  (The first extrusions of the
 # file, not those of somebody in the pause, tell where the filament is.)
@@ -724,6 +887,54 @@ def test_host_print_over():
               "the next print of a host (%s, marked: %s)" % (state, marked))
     print("ok   a print of a host after another")
 
+# (#444) A file is selected while a host prints, or before: it is not what
+# prints, and the canceled objects are those of the print of the host.  They
+# are forgotten with that print, and once the file does print
+def test_selected_file():
+    with tempfile.TemporaryDirectory() as sd_dir:
+        with open(os.path.join(sd_dir, "good.gcode"), "w") as f:
+            f.write("G1 X1\n")
+        def select(printer, name="good.gcode"):
+            printer.sd.sdcard_dirname = sd_dir
+            try:
+                printer.send("M23 " + name)
+            except gcode.CommandError:
+                check(name == "missing.gcode", "M23 " + name)
+        def prints(printer, z, names, what):
+            printer.moves()
+            printer.file(layer(z))
+            check(same(printed(printer.moves(), what), sides(z, *names)),
+                  what)
+        two = [n for n in NAMES if n != "left"]
+        for name in ("good.gcode", "missing.gcode"):
+            for state in ("running", "paused"):
+                printer = start("left", host=True)
+                printer.changer.host = state
+                select(printer, name)
+                printer.changer.host = "running"
+                prints(printer, .6, two, "after M23 %s in the print of a host"
+                       " (%s)" % (name, state))
+        # The next print of the host, with that file still selected
+        printer = start("left", host=True)
+        select(printer)
+        for state in ("end", "start"):
+            printer.send_event("indx_toolchanger:host_print", state, True)
+        check(printer.sd.current_file is not None, "no file is selected")
+        prints(printer, .6, NAMES, "the next print, with a file selected")
+        # ... or the file prints: its objects are others
+        printer = start("left", host=True)
+        select(printer)
+        check(printer.status()['excluded_objects'] == ["LEFT"], "M23")
+        printer.changer.host = None
+        printer.send("M24")
+        check(not printer.status()['excluded_objects'], "M24 of a file that"
+              " was selected in the print of a host: %s" % (printer.status(),))
+        # With no print of a host
+        printer = start("left")
+        printer.send("M25\nSDCARD_RESET_FILE")
+        check(not printer.status()['excluded_objects'], "no file any more")
+    print("ok   a file that is selected in the print of a host")
+
 # The script of a print that stops with an error is no part of it
 def test_on_error():
     printer = start("left")
@@ -751,7 +962,8 @@ TESTS = [test_tool_change, test_tool_change_inside, test_height, test_home,
          test_two_extruders,
          test_pause, test_canceled_in_a_pause, test_two_canceled,
          test_firmware_retraction, test_all_canceled, test_reset,
-         test_cancel, test_host_print_over, test_on_error, test_handed_over]
+         test_cancel, test_host_print_over, test_on_error, test_handed_over,
+         test_jog, test_refused_jog, test_selected_file]
 
 if __name__ == "__main__":
     # (one by its name: test_pause)

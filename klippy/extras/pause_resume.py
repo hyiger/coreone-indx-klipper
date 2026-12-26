@@ -21,6 +21,8 @@ class PauseResume:
         self.host_print = None
         # (the tool that the print goes on with, see note_tool)
         self.print_tool = (None, None)
+        # (whether it was paused with the nozzle in the waste bin)
+        self.in_bin = False
         self.pause_command_sent = False
         self.printer.register_event_handler("klippy:connect",
                                             self.handle_connect)
@@ -75,10 +77,13 @@ class PauseResume:
         # over.  What it kept (a temperature, the place) is not the next
         # print's (#408).
         # paused_tool: the tool that it was paused with (-1: none)
+        # paused_in_bin: it was paused with the nozzle in the waste bin,
+        # and goes on in there
         return {
             'is_paused': self.is_paused,
             'pause_count': self.pause_count,
             'paused_tool': self.print_tool[0] if self.is_paused else None,
+            'paused_in_bin': self.is_paused and self.in_bin,
             'print_gone': self.is_print_gone(look=False)
         }
     def is_sd_active(self):
@@ -145,6 +150,8 @@ class PauseResume:
         self.is_paused = True
         self.pause_count += 1
         self.note_tool()
+        changer = self.printer.lookup_object('indx_toolchanger', None)
+        self.in_bin = changer is not None and changer.is_in_bin()
     # The tool that the print goes on with, as the INDX tool changer tells
     # it (get_print_tool).  What gives a paused print another one, as a
     # spool join does, notes it anew
@@ -201,6 +208,15 @@ class PauseResume:
         problem = changer.get_resume_problem(*self.print_tool)
         if problem is not None:
             raise gcmd.error(problem)
+    # The way back is a straight line.  A client's macro takes the nozzle
+    # out of the waste bin before it gets here, or back into it (#443)
+    def _check_way(self, gcmd):
+        changer = self.printer.lookup_object('indx_toolchanger', None)
+        if changer is None:
+            return
+        problem = changer.get_bin_problem(self.in_bin)
+        if problem is not None:
+            raise gcmd.error(problem)
     def cmd_RESUME_checked(self, gcmd):
         if not self._check_resume(gcmd):
             return
@@ -219,6 +235,7 @@ class PauseResume:
         # (sent by its other name, RESUME_BASE say, it is no step)
         self._check_hands_off(gcmd, step=self.gcode.script_depth > 0)
         self._check_tool(gcmd)
+        self._check_way(gcmd)
         velocity = gcmd.get_float('VELOCITY', self.recover_velocity)
         self.gcode.run_script_from_command(
             "RESTORE_GCODE_STATE NAME=PAUSE_STATE MOVE=1 MOVE_SPEED=%.4f"

@@ -355,6 +355,10 @@ class IndxToolMapping:
                 pause_resume = self.printer.lookup_object('pause_resume', None)
                 if pause_resume is not None and exchanged:
                     pause_resume.note_tool()
+                sdcard = self.printer.lookup_object('virtual_sdcard', None)
+                if (sdcard is not None and exchanged
+                    and sdcard.is_job_paused()):
+                    sdcard.note_pause_tool()
             else:
                 changer.targets[old_tool], changer.targets[new_tool] = targets
         if self.has_purge_gcode:

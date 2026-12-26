@@ -357,6 +357,7 @@ class SoftCancel:
             else:
                 if host_print:
                     self.gcode.respond_info("action:cancel")
+                    self.printer.send_event("pause_resume:cancel_host_print")
                 self.gcode.run_script_in_mutex("TURN_OFF_HEATERS")
         finally:
             # A file that is still loaded (there is no CANCEL_PRINT, or it
