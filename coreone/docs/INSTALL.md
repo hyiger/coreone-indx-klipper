@@ -284,6 +284,60 @@ If your Filament DB is not the service that this installs (you start the bridge 
 string. After a change of `connection.env`, restart Filament DB first and then the bridge: it
 goes by the string that is there when it starts.
 
+### Scan the spool with an NFC reader (if you have one)
+
+Some spools carry an [OpenPrintTag](https://openprinttag.org), a sticker with a chip that says which
+filament it is. With a reader on the Raspberry Pi you hold the spool to it when you load filament,
+instead of choosing the type, the vendor and the color. Choosing by hand works as before, with or
+without a reader.
+
+**What to buy:** the **ACS ACR1552U** USB NFC reader. Others are not supported: many cheap readers
+cannot read this kind of tag at all (it is NFC-V, also called ISO 15693). For a spool without a tag,
+the desktop program of Filament DB can write one onto a blank **ICODE SLIX2** sticker with the same
+reader. The printer itself never writes to a tag.
+
+**Set it up**, once:
+
+1. Plug the reader into a USB port of the Raspberry Pi. Put it where you can hold a spool to it, and
+   leave no spool lying on it.
+2. Over SSH, on the Raspberry Pi (this downloads about 170 kB from Debian):
+
+       sudo ~/klipper/coreone/host/nfc-reader.sh install
+
+3. Try it: run the line below and hold a spool to the reader. It prints the type, vendor, name and
+   color. The printer does nothing by it. Ctrl-C ends it.
+
+       ~/klipper/coreone/host/nfc-reader.sh test
+
+On a Raspberry Pi that was not made from the image, the bridge has to be there too:
+`sudo ~/klipper/coreone/host/filament-db.sh install` (see above). Filament DB itself may stay
+switched off.
+
+**Use it:**
+
+1. Push the filament into the empty tool. The printer asks what it is, on its own screen, in
+   Mainsail and in Dockside: **"Hold its spool to the reader, or load it as:"**
+2. Hold the side of the spool with the tag to the reader, for about two seconds.
+3. The question now names the filament. If it is the right one, press **Load**. Nothing moves or
+   heats before that.
+
+**What it says when something is different:**
+
+- **"This spool is not in the inventory."** The tag was read, but Filament DB does not have that spool
+  (or is switched off). The tool gets the type, vendor, name and color of the tag. The spool is not
+  added to Filament DB, and a print does not take its grams off any spool.
+- **"The printer does not know PCTG"** (or another material): choose the material whose temperatures it
+  shall be loaded with. The tool still gets the scanned spool.
+- **"That spool is in tool 5."** The printer has noted that spool for another tool.
+- **"The tag could not be read."** Hold the spool closer, and still.
+- **"That is no OpenPrintTag."** Choose the filament by hand.
+- **Nothing happens:** a scan counts only while the printer asks. With filament in two tools it is for
+  the one that the question names, and the other one is asked about next. A spool that lay on the
+  reader when it was plugged in has to be taken away and held to it again. `nfc-reader.sh test` says
+  whether the reader is found.
+
+`sudo ~/klipper/coreone/host/nfc-reader.sh remove` takes the right to use the reader away again.
+
 ## 5. Set it up
 
 Some seconds after its start, a printer that is not calibrated asks **"Set up this printer"**, on

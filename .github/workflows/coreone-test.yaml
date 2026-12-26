@@ -51,6 +51,12 @@ jobs:
     - name: The bridge from Filament DB to Moonraker
       run: python coreone/test/filament_db_bridge_test.py
 
+    - name: The NFC reader, and what a spool's tag says
+      run: python coreone/test/nfc_reader_test.py
+
+    - name: Setting up the NFC reader
+      run: coreone/test/nfc_reader_install_test.sh
+
     - name: Every suite of the simulated machine in one job
       run: python coreone/test/ci_suites_test.py
 
