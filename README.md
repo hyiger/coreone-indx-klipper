@@ -11,7 +11,7 @@ extension board, and the tool offset sensor keep Prusa's firmware.
 
 | I want to… | Go to |
 |---|---|
-| Install it | [Installation guide](coreone/docs/INSTALL.md) |
+| Install it | [Quick start](coreone/docs/QUICKSTART.md), or the full [installation guide](coreone/docs/INSTALL.md) |
 | Learn everyday use, with pictures | [Dockside's tutorial](https://github.com/hyiger/dockside/blob/main/docs/TUTORIAL.md) |
 | Slice for it | [PrusaSlicer profile](coreone/slicer/README.md) |
 | Load, change, and scan filament | [Your filaments and spools](coreone/docs/FILAMENTS.md) |
@@ -167,6 +167,7 @@ Every change goes through these tests on GitHub before it's merged. See
 
 | | |
 |---|---|
+| [coreone/docs/QUICKSTART.md](coreone/docs/QUICKSTART.md) | The installation and a first print with Dockside, short and with pictures |
 | [coreone/docs/INSTALL.md](coreone/docs/INSTALL.md) | The installation, from Prusa's firmware to a first print |
 | [coreone/docs/INSTALL_SSH.md](coreone/docs/INSTALL_SSH.md) | What needs a command window: updates, the display, an SSD, an existing MainsailOS |
 | [coreone/docs/FILAMENTS.md](coreone/docs/FILAMENTS.md) | Loading filament, Filament DB, the NFC reader, and prints that stop because of their filament |
