@@ -3856,6 +3856,15 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   100). Tests: `soft_filament_test.py`; a load and an unload of TPU in `run_macro_filament_test.py`.
   — 2026-12-23
 
+- **A spool that is lost for a moment at the NFC reader is still read (host-side and macros, NO
+  reflash).** The first scans with a real reader: twice "could not be read" at once, then two that
+  worked. When one command does not reach the tag, `pcscd` says that the reader is empty, before it has
+  looked again (`SCardTransmit` in its `winscard.c`), and `nfc_reader.py` gave up on that: of its six
+  tries only the first was ever made. It now waits up to 1.5 s for the tag to be back, and says
+  "unreadable" only then. A tag that took the place of another between two looks is seen too (by the
+  count that `pcscd` keeps). `nfc-reader.sh test` begins 1.5 s after a tag is there: beside the bridge
+  the commands of both took turns, and each read took about twice as long. The prompt says to take the
+  spool away and hold it there again, since a tag that stays there is not tried once more.
 - **An NFC reader on the Raspberry Pi says which spool is held to it (host-side, NO reflash).** The
   bridge of Filament DB reads the OpenPrintTag of a spool with an ACS ACR1552U (new
   `coreone/host/nfc_reader.py`, over `pcscd`), looks for the spool in the inventory by the number on
