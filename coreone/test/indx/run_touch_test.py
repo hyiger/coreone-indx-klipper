@@ -405,8 +405,8 @@ class Tests(run_bed_test.Tests):
         self.gcode_error("INDX_CLEANER_CALIBRATE", "needs a cold nozzle")
         api.gcode_ok("M104 S0")
         api.gcode_ok("P0", 60.)
-        self.gcode_error("INDX_CLEANER_CALIBRATE", "no nozzle in the INDX"
-                         " head")
+        self.gcode_error("INDX_CLEANER_CALIBRATE", "needs a nozzle in the"
+                         " INDX head")
         api.gcode_ok("T0", 60.)
         err, out = self.run_script("INDX_CLEANER_CALIBRATE SAMPLES=2", 400.)
         check(err is None and run_toolchanger_test.near(
