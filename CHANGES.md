@@ -3453,6 +3453,18 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `wastebin_macros_test.py`: the old buttons at each prompt of a later run, with the same tool and
   another one, the current ones and the typed commands; offers in and after a print. — 2026-12-22
 
+- **The last question of a load has an Abort, and a tool that was empty is empty after it (macros,
+  NO reflash).** "Did filament come out of the nozzle in the right color?" had **Yes** and **Feed
+  again** only. Who saw nothing come out either said Yes or left the prompt, and the tool counted
+  as loaded: that is how a print can print air. **Abort** is the third button there
+  (`_LOAD_FILAMENT_ABORT`, as in the question before). After it, and after a feed that ended with an
+  error, a tool that had no filament before the load has none in `[filaments]`, whatever was fed,
+  and the message says how to get filament out that is stuck in it. A tool that had filament before
+  keeps the material, as it did. In a print nothing is changed. New variable of `LOAD_FILAMENT`:
+  `empty`. Tests: `maintenance_buttons_test.py` `test_load_abort_at_the_question`,
+  `test_load_notes_when_it_feeds`; `run_macro_filament_test.py` `test_aborts`. ⚠ SIMULATED ONLY.
+  — 2026-12-25
+
 - **A load that is aborted before it fed anything leaves the tool as it was (macros, NO reflash).**
   `LOAD_FILAMENT` noted the material in `[filaments]` before it asked for the filament, and its
   Abort left it there. An empty tool then counted as loaded: autoload offered nothing when
@@ -3812,6 +3824,22 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `[save_variables]` section for it, which the stock configuration has. `maintenance_buttons_test.py`
   and `print_change_test.py` (`test_buttons_after_a_restart`), `print_after_host_test.py`
   (`test_answer_before_a_restart`), `wastebin_macros_test.py`. — 2026-12-23
+
+- **A print that is paused before its first layer goes on, with the nozzle as cold as it was, and
+  clean (macros, `indx_nozzle_cleaner.py`, NO reflash).** While the bed heats up and while it is
+  measured the nozzle is at 100 to 150 °C, below `min_extrude_temp`. `RESUME` of a pause in there
+  (somebody's, a tool that feeds nothing) was refused, because the nozzle was "too cold to extrude"
+  (#258), also after an idle timeout. And after a filament change (`M600`, **Load again**) the print
+  went on at the temperature of the filament, so that the bed would have been measured with a hot
+  nozzle that nobody had wiped (found by reading, when the first printer paused there on 2026-12-25).
+  `RESUME` now goes on at the temperature that the print had. After a change the nozzle is made
+  ready for probing again as in the start of the print (`INDX_CLEAN_NOZZLE FOR_PROBING=1`), and cold
+  before the print goes on. A nozzle that is off, or that was set too cold after the first layer
+  has begun, is refused as before. A `RESUME` that Mainsail's `runout_sensor` refused (none is set
+  here) leaves the next one as it was. New: `probing_temp` of `printer.indx_nozzle_cleaner`, `low` of
+  `_PAUSE_AT_BIN`, `_PAUSE_LOW_WATCH`. Tests: `sd_error_cancel_test.py`
+  `test_pause_before_first_layer`, `test_pause_before_first_layer_runout`, `test_pause_too_cold`; `run_macro_filament_test.py` `test_m600_before_mesh`. ⚠ SIMULATED ONLY.
+  — 2026-12-25
 
 - **A tool that feeds nothing pauses the print before it prints, where that is switched on
   (`indx_stuck_filament.py` and a macro, NO reflash).** On 2026-12-25 a tool of the first printer
