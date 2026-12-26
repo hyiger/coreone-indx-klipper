@@ -1948,6 +1948,34 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   Moonraker, whose update would otherwise part it from the printer's firmware. It refuses during a
   print and when changes made by hand would be lost. Tried in a container that was set up as
   MainsailOS 3.0.2 sets itself up, with Moonraker running; not on a Raspberry Pi yet. — 2026-12-16
+- **What a tool has loaded, a runout and `M600`: seven faults (macros, configuration and host-side,
+  NO reflash).** Found by reading the code; ⚠ none of it has run on the printer.
+  - A print that was cancelled while `M600` waited for the new filament, or a restart of Klipper then,
+    left the tool on record with the filament that had been pulled out. What is saved says that the
+    tool is empty from the unload on; `printer.filaments` keeps the material until the new filament is
+    fed (with `out` for the tool), as the load and a screen go by it, and drops it if the print ends
+    first. New command `_NOTE_FILAMENT_OUT`, for `M600`. A print cancelled there is still charged to
+    its old spool in Filament DB (`filament_db_bridge.py`).
+  - A runout paused a print for a tool that was only left in the head from before, when the print had
+    not picked its first tool yet. It counts for a tool that the print has picked (`T<n>`) or fed
+    filament with, or that a spool join took.
+  - `M600` right after a pick unloaded and purged at the 175 °C (PLA) that the slicer heats to first. If
+    the target is more than 15 °C below the nozzle temperature of the filament, it takes that one, and
+    the print gets its own back.
+  - `M865` took a temperature that the next start of Klipper refused as an error of the configuration.
+    It is refused at once, and a saved one that is too high is left out and reported.
+  - A cancel closes the prompt of the `M600` that waited, and no other prompt.
+  - The `printer.cfg` of `coreone/config` links the filament sensors of the eight tools in `[filaments]`
+    (`sensor_tool0` to `sensor_tool7`), which nobody was told to do: filament that is pulled out is
+    forgotten. A `printer.cfg` that was copied before needs the eight lines by hand. A sensor that is off
+    or has no reading (not calibrated, not connected) counts for nothing there, and what was removed in
+    a print is forgotten when the print is over and the filament is not back.
+  - The parameters that `M865` saved for a name with `+` or `_` (`PLA+`, `MY_PLA`) came back under another
+    name after a restart. They are saved as `fil_set_<name>_<field>` now; the old `fil_ovr_` ones are read.
+  Tests: `print_change_test.py`, `print_bound_test.py`, `filament_spool_test.py`,
+  `maintenance_buttons_test.py`, `tool_mapping_test.py`, `printer_config_test.py`,
+  `filament_db_bridge_test.py`; the simulator suites `run_filament_sensor_test.py`,
+  `run_macro_autoload_test.py` and `run_macro_cancel_test.py` are extended. — 2026-12-25
 - **Clearer words on the printer's own screen and in its prompts (configuration and host code, no
   reflash; issue #206).** The dock lines of the knob menu name what they do: `Calibrate dock 0`,
   `Recalibrate dock 0` for a dock that has a position, `Accept dock 0` while it is calibrated, and

@@ -962,6 +962,16 @@ class IndxToolchanger:
             questions.append(("aside",
                               IN_DOCK_WAITS % (self.head_in_dock,)))
         return questions
+    # The tool that LOAD_FILAMENT has fed and is not done with (it asks
+    # whether filament came out, or feeds again), or None
+    def get_fed_tool(self):
+        macro = self.printer.lookup_object("gcode_macro LOAD_FILAMENT", None)
+        if macro is None:
+            return None
+        status = macro.get_status(self.reactor.monotonic())
+        if status.get('active') and status.get('fed'):
+            return status.get('tool')
+        return None
     # Whether the pause of klippy with this number (pause_count) still
     # waits for the filament change of its print (M600), wherever the
     # nozzle is: None, or why and how it goes on, for the refusal of

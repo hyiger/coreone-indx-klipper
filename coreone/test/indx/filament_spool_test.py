@@ -120,12 +120,14 @@ def start(varfile, tools=8, sections={}, extruder=290., bed=120.):
     f.spool = [None] * tools
     f.changes = [0] * tools
     f.sensors = [None] * tools
+    f.out, f._gone = [False] * tools, [False] * tools
     for name, func in (('SET_FILAMENT', f.cmd_SET_FILAMENT),
                        ('SET_FILAMENT_SPOOL', f.cmd_SET_FILAMENT_SPOOL),
                        ('CLEAR_FILAMENT', f.cmd_CLEAR_FILAMENT),
                        ('QUERY_FILAMENT', f.cmd_QUERY_FILAMENT),
                        ('LIST_FILAMENTS', f.cmd_LIST_FILAMENTS),
                        ('FILAMENT_CHECK', f.cmd_FILAMENT_CHECK),
+                       ('_NOTE_FILAMENT_OUT', f.cmd__NOTE_FILAMENT_OUT),
                        ('_FILAMENT_MATERIAL_CHECK',
                         f.cmd__FILAMENT_MATERIAL_CHECK),
                        ('M865', f.cmd_M865)):
@@ -315,6 +317,131 @@ def test_removal_and_stream(varfile):
     check(asked == [False] and stream() == before,
           "one question, and the stream is as it was: %s, %s"
           % (asked, stream()))
+
+# What has left the sensor in a print, or once a load has fed it, is looked
+# at when that is over: it is back, or the tool is empty
+def test_removal_is_judged_later(varfile):
+    class LoadFilament:
+        active, fed, tool = True, True, 3
+        def get_status(self, eventtime):
+            return {'active': self.active, 'fed': self.fed,
+                    'tool': self.tool}
+    def start_print(m, load):
+        load.active = False
+        m.objects['print_stats'].start()
+    def end_print(m, load):
+        m.objects['print_stats'].state = "complete"
+    def pause(m, load):
+        m.objects['print_stats'].state = "paused"
+    def nothing(m, load):
+        pass
+    def confirmed(m, load):
+        load.active = False
+    def of_tool(m, load, tool=5):
+        load.tool = tool
+    for begin, stay, end in ((start_print, pause, end_print),
+                             (nothing, nothing, confirmed),
+                             (nothing, nothing, of_tool)):
+        for back in (False, True):
+            m, load = print_job_test.Machine(), LoadFilament()
+            m.objects['gcode_macro LOAD_FILAMENT'] = load
+            f, gcode = start(varfile)
+            said = []
+            gcode.respond_info = said.append
+            f.printer.objects.update({
+                'indx_toolchanger': m.changer,
+                'print_stats': m.objects['print_stats']})
+            f.printer.get_reactor = lambda: m.reactor
+            f.clear_on_removal = True
+            f._sensor_objs, f._present = [None] * 8, [None] * 8
+            f._sensor_objs[3] = sensor = PresenceSensor()
+            gcode.run('SET_FILAMENT TOOL=3 TYPE=PETG')
+            has = lambda: (f.loaded[3], f.swapped[3], len(said))
+            begin(m, load)
+            f._poll(0.)
+            sensor.present = False
+            f._poll(0.)
+            stay(m, load)
+            for i in range(3):
+                f._poll(0.)
+            what = "%s, %s, back: %s" % (begin.__name__, end.__name__, back)
+            check(has() == ('PETG', False, 0), "kept meanwhile (%s): %s"
+                  % (what, has()))
+            sensor.present = back
+            if back:
+                f._poll(0.)
+            end(m, load)
+            for i in range(3):
+                f._poll(0.)
+            check(has() == (('PETG', False, 0) if back
+                            else (fm.NONE, True, 1)),
+                  "... and then (%s): %s" % (what, has()))
+    # A load that has not fed yet: the filament is that of before
+    m, load = print_job_test.Machine(), LoadFilament()
+    load.fed = False
+    m.objects['gcode_macro LOAD_FILAMENT'] = load
+    check(not kept_after_removal(varfile, {'indx_toolchanger': m.changer},
+                                 m.reactor), "before the load has fed")
+
+# A sensor that has no reading, or is off, has seen nothing leave
+def test_sensor_without_a_reading(varfile):
+    class Sensor:
+        st = {}
+        def get_status(self, eventtime):
+            return dict(self.st)
+    def status(state, enabled=True):
+        return {'filament_detected': state == "has_filament",
+                'enabled': enabled, 'state': state}
+    HAS, NONE = status("has_filament"), status("no_filament")
+    # (not calibrated, not connected, not read yet, switched off)
+    nothing = [status(s) for s in ("not_calibrated", "not_connected",
+                                   "not_initialized")]
+    nothing += [status("no_filament", False), {}]
+    # (a [filament_switch_sensor] of its own says no state)
+    plain = lambda present: {'filament_detected': present, 'enabled': True}
+    for readings, kept in (
+            ([HAS] + nothing + [HAS], True), ([HAS] + nothing, True),
+            (nothing + [NONE], True), ([HAS] + nothing + [NONE], False),
+            ([HAS, NONE], False), ([plain(True), plain(False)], False),
+            ([plain(True), dict(plain(False), enabled=False)], True)):
+        f, gcode = start(varfile)
+        f.clear_on_removal = True
+        f._sensor_objs, f._present = [None] * 8, [None] * 8
+        f._sensor_objs[3] = sensor = Sensor()
+        gcode.run('SET_FILAMENT TOOL=3 TYPE=PETG')
+        n = f.changes[3]
+        for sensor.st in readings:
+            f._poll(0.)
+        check((f.loaded[3] == 'PETG') == kept
+              and (f.changes[3] == n) == kept, "%s after %s"
+              % (f.loaded[3], [st.get('state', st) for st in readings]))
+
+# What M600 notes (print_change_test.py has it in a print)
+def test_filament_out(varfile):
+    f, gcode = start(varfile)
+    gcode.run('SET_FILAMENT TOOL=1 TYPE=PETG SPOOL_ID=spool-a')
+    # (nothing is out: the material and the spool stay)
+    gcode.run('_NOTE_FILAMENT_OUT TOOL=1 OUT=0')
+    check(slot(f, 1)['spool_id'] == 'spool-a', "nothing was out")
+    # The print has ended by then: there is no change to go on with
+    gcode.run('_NOTE_FILAMENT_OUT TOOL=1 OUT=1')
+    check(f.loaded[1] == fm.NONE and f.get_status(0)['out'] == [False] * 8
+          and start(varfile)[0].loaded[1] == fm.NONE, "out, with no print")
+    # In a print: what is told meanwhile holds, also at the end of the print
+    f._printing = lambda: True
+    for line, material, spool in (
+            ('SET_FILAMENT TOOL=1 TYPE=PLA SPOOL_ID=spool-b', 'PLA',
+             'spool-b'),
+            ('CLEAR_FILAMENT TOOL=1', fm.NONE, None)):
+        gcode.run('SET_FILAMENT TOOL=1 TYPE=PETG SPOOL_ID=spool-a')
+        gcode.run('_NOTE_FILAMENT_OUT TOOL=1 OUT=1')
+        check(f.out[1] and slot(f, 1)['spool_id'] == 'spool-a', "it is out")
+        gcode.run(line)
+        f._handle_job(1, "file", "none", "printing")
+        for filaments in (f, start(varfile)[0]):
+            check((slot(filaments, 1)['material'],
+                   slot(filaments, 1)['spool_id']) == (material, spool)
+                  and not filaments.out[1], "%s, while it is out" % (line,))
 
 # The parameters that M865 saves are those of the same name after a restart,
 # and those that an older version saved are read
@@ -654,6 +781,9 @@ def main():
     test_changes(os.path.join(tmp, "changes.cfg"))
     test_removal_in_print(os.path.join(tmp, "removal.cfg"))
     test_removal_and_stream(os.path.join(tmp, "stream.cfg"))
+    test_removal_is_judged_later(os.path.join(tmp, "later.cfg"))
+    test_sensor_without_a_reading(os.path.join(tmp, "reading.cfg"))
+    test_filament_out(os.path.join(tmp, "out.cfg"))
     test_own_parameters(os.path.join(tmp, "own.cfg"))
     test_limits(os.path.join(tmp, "limits.cfg"))
     test_refused(os.path.join(tmp, "refused.cfg"))

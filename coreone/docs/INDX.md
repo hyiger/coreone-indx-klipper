@@ -869,7 +869,7 @@ head, outside the bin. `[filaments]` gets the material when the filament is fed,
 a load that is aborted before that leaves the tool as it was, an empty one empty, and filament that
 is pushed into it later is offered again. After an abort at the question whether filament came out,
 the tool keeps the material, as there may be filament in it: `CLEAR_FILAMENT TOOL=<n>` if there is
-none. If the prompt waited until the
+none, or pull the filament out where a sensor sees it. If the prompt waited until the
 idle timeout turned X and Y off, or a step of the load ended with an error and the nozzle is not in
 the bin, nothing is moved, and the message says how to dock the tool. Each button of a load,
 of a change and of a cold pull carries the number of what it was shown for
@@ -1219,8 +1219,15 @@ Pages and slicers read it per tool in `printer.filaments.slots`: `material`, `ve
   (`LOAD_FILAMENT` sets the material when it begins to feed), `M865 L`, a print that adopts its material, a removal that
   a filament sensor sees, `CLEAR_FILAMENT`. A tool that was loaded again holds a spool that nobody
   has named yet. A removal while a print runs or is paused, of a file or of a
-  [host](#tool-changing), forgets nothing: a filament change of the print names what goes in. A
-  `PAUSE` without a print is no print here.
+  [host](#tool-changing), forgets nothing until the print is over: a filament change of the print
+  puts another spool of the material in. If the filament is not back by the end of the print (it ran
+  out), the tool is empty then. So it is with filament that is pulled out while a load asks whether
+  filament came out. A `PAUSE` without a print is no print here.
+- **A filament change of the print (`M600`) that is not finished leaves the tool empty.** From its
+  unload on, `save_variables` has no material for the tool, so a restart of Klipper finds it empty.
+  `printer.filaments` still says what the tool had while the prompt waits, with `out` true for the
+  tool, and the material counts again once the new filament is fed. If the print ends first (a
+  cancel, also one of its host), the tool is empty at once.
 - G-code takes `#` and `;` for a comment: a colour goes without its `#` (or quoted), and a name
   in quotes when it has spaces. A name loses `"`, `'`, `\`, `;`, `%` and control characters (they
   cannot be kept in `save_variables`) and is cut at 80 characters; an id is letters, digits, `-`
@@ -2134,7 +2141,15 @@ another one in the pause, every button of the change is refused before it heats 
 anything. The same goes for an SD print that a macro unloads in the pause (`SDCARD_RESET_FILE`), also one
 that a host handed to the SD card, even before the host sends its `HOST_PRINT STATE=end`; `M600`
 is refused then as well. A pause that the host announced
-(`HOST_PRINT STATE=pause`) is still the print, and its buttons work. Simulated only.
+(`HOST_PRINT STATE=pause`) is still the print, and its buttons work. A cancel (`CANCEL_PRINT`) also
+closes the prompt of the change on every screen. Simulated only.
+
+`M600` changes the filament at the temperature that the print has the nozzle at. If that is more than
+15 °C below the nozzle temperature of the tool's filament in `[filaments]`, it takes the latter, and
+gives the print its own temperature back at the end: after each pick of a tool the slicer first heats
+to about 45 °C below the temperature it prints at (`coreone/slicer`), and before the first layer the
+nozzle is as warm as for probing. A print that is up to 15 °C cooler than the preset is changed at
+its own temperature. Simulated only.
 
 ### Configuration
 
@@ -2151,10 +2166,10 @@ is refused then as well. A pause that the host announced
 #                               # INDX_FILAMENT_SENSOR_CALIBRATE and SAVE_CONFIG
 
 [filaments]                     # forgets what a tool had loaded when its filament is pulled out
-                                # (not in a print, or in the pause of one)
+                                # (in a print, or in the pause of one: once that is over)
 sensor_tool0: filament_switch_sensor tool0
 sensor_tool1: filament_switch_sensor tool1
-# ...
+# ...                           # (the printer.cfg of coreone/config has all eight)
 
 [indx_head]
 #aux_requests: True             # False: as with a firmware that has no such requests
@@ -2225,7 +2240,8 @@ tube off at the tool and pull the rest out there.
   with none. A sensor that is not connected, or that the board has not read yet, is left out
   and named. `SAVE_CONFIG` keeps the result.
 - `QUERY_FILAMENT_SENSOR SENSOR=tool<n>`, `SET_FILAMENT_SENSOR SENSOR=tool<n> ENABLE=<0|1>` —
-  as for any filament sensor of Klipper. A sensor that is switched off stops no print.
+  as for any filament sensor of Klipper. A sensor that is switched off stops no print, and
+  `[filaments]` forgets nothing for it.
 - `STOCK_EXTENSION_STATUS` lists the eight readings as the board reports them.
 
 `printer.indx_filament_sensors` has `state` (`ok`; `no_answer`: the board stopped answering,
@@ -2260,7 +2276,8 @@ acted on last in the print that runs or is paused, and the number of that print
   pauses a print that has filament. Calibrate with all filaments in (or all out), and look at
   `INDX_FILAMENT_SENSORS` afterwards.
 - A sensor that drops off the board (`disconnected`), and a board that stops answering, keep
-  what was known: neither is a runout. `state` and the sensor's `state` tell.
+  what was known: neither is a runout, nor filament that was pulled out. `state` and the sensor's
+  `state` tell.
 - A board that does not answer keeps the bus for the 10ms that its answer may take, twice a
   second, and the head is not asked for anything in that time. No such request is made during a
   homing or probing move; the temperature and the samples for anything else arrive that much

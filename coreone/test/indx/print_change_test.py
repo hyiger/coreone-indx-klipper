@@ -17,14 +17,21 @@
 # - so is a change in a file that a host handed its print to, from when
 #   the file is gone, and not only once the host says that its print
 #   ended (#300).
+# - what the tool has on record (the real filaments.py): it is empty after
+#   a cancel or a restart at the prompt, and has its material again once
+#   the new filament is fed.
+# - the change is made at a temperature that the filament melts at, also
+#   right after a pick, and the print gets back the one that it had.
+# - a cancel ends the prompt of the change, and no other one.
 #
 # Whether a print runs is what IndxToolchanger.print_or_pause() of
 # indx_toolchanger.py, and its print job, make of the objects here.
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import os, re, sys
+import os, re, shutil, sys, tempfile
 import macros_test
 import calibration_buttons_test as runner
+import filament_spool_test
 
 REPO_DIR = os.path.normpath(os.path.join(macros_test.TEST_DIR, "..", "..",
                                          ".."))
@@ -32,6 +39,7 @@ sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
 from extras import indx_filament_sensors, indx_toolchanger
 
 CONFIG = os.path.join(macros_test.MACRO_DIR, "filament.cfg")
+CANCEL = os.path.join(macros_test.MACRO_DIR, "cancel.cfg")
 MACHINE = os.path.join(REPO_DIR, "coreone", "config", "machine-common.cfg")
 M600 = "gcode_macro M600"
 BUTTON = re.compile(r'action:prompt_(?:footer_)?button [^|]*\|([^|"]+)\|')
@@ -100,7 +108,8 @@ class Printer(runner.Printer):
     def __init__(self, machine):
         self.machine = machine
         # (calibration.cfg: the stand-in wants it)
-        runner.Printer.__init__(self, configs=(CONFIG, runner.CONFIG), on={
+        runner.Printer.__init__(self, configs=(CONFIG, CANCEL,
+                                               runner.CONFIG), on={
             'PAUSE': self._pause, 'RESUME': self._resume,
             'G12': self._cleaner})
         self.status.update({
@@ -617,6 +626,185 @@ def test_numbers_of_the_buttons():
         check(printer.press(press) is None, "%s: %s" % (press, printer.ran))
     check("RESUME" in printer.ran and not machine.paused, "the change")
     print("ok   numbers of the buttons that are none of this change")
+
+# The temperature of a change: that of the print, but for the places of the
+# g-code where the nozzle is not as hot as to print.  (After a pick the
+# slicer heats to 175 C for PLA first, and to 185 C for one of 230 C.)
+def test_temperature():
+    for target, nozzle, known, want in (
+            (215., 215, True, 215.), (230., 215, True, 230.),
+            # (a print that is a little cooler than its filament has it)
+            (205., 215, True, 205.), (200., 215, True, 200.),
+            # after a pick: PLA, PLA that prints at 230 C, PETG, ASA
+            (175., 215, True, 215.), (185., 215, True, 215.),
+            (195., 230, True, 230.), (215., 260, True, 260.),
+            # as hot as to probe, and off: 150 C and 0 C melt nothing
+            (150., 215, True, 215.), (150., 215, False, 215.),
+            (0., 215, True, 215.),
+            # (nobody knows better)
+            (175., 215, False, 175.)):
+        machine = Machine(state="printing", idle="Printing")
+        printer = Printer(machine)
+        printer.status['extruder']['target'] = target
+        printer.status['gcode_macro RESUME'] = runner.Status(
+            last_extruder_temp=runner.Status(restore=True, temp=target))
+        printer.status['filaments'].update(nozzle=nozzle, known=known)
+        what = "%.0f C, %d C%s" % (target, nozzle, "" if known else "?")
+        ran = []
+        for press in ("M600", "_PRINT_CHANGE_LOAD", "_PRINT_CHANGE_PURGE",
+                      "_PRINT_CHANGE_RESUME"):
+            error = printer.press(printer.buttons().get(press, press))
+            heats = [(l[:4], float(l[6:])) for l in printer.ran
+                     if l.startswith(("M109 S", "M104 S"))]
+            check(error is None and heats[:1] == [("M109", want)],
+                  "%s: %s: %s, %s" % (what, press, error, printer.ran))
+            ran = heats[1:]
+        check(ran == ([] if target in (0., want) else [("M104", target)])
+              and printer.ran[-1] == "RESUME",
+              "%s: the print goes on with: %s" % (what, ran))
+    print("ok   the temperature of a change")
+
+# The printer with the real [filaments], whose variables are kept in a file
+def with_record(machine, varfile):
+    printer = Printer(machine)
+    machine.objects['indx_toolchanger'] = machine
+    machine.get_held_tool = lambda: (True, machine.tool)
+    fil, gcode = filament_spool_test.start(varfile)
+    fil.printer.objects['indx_toolchanger'] = machine
+    machine.print_job.send_event = (
+        lambda event, *params: fil._handle_job(*params))
+    fil.said = said = []
+    gcode.respond_info = said.append
+    def record(printer):
+        gcode.run(printer.ran[-1])
+    for name in ("_NOTE_FILAMENT_OUT", "SET_FILAMENT_SPOOL"):
+        printer.on[name] = record
+    class Record(dict):
+        def __getattr__(self, name):
+            return fil.get_status(0.)[name]
+        __getitem__ = __getattr__
+    printer.status['filaments'] = Record()
+    return printer, fil, gcode
+
+def test_record():
+    tmp = tempfile.mkdtemp()
+    varfile = os.path.join(tmp, "variables.cfg")
+    # What the tool has on record: its material, its spool, whether that is
+    # out.  And its material after a restart of klippy.
+    def has(fil):
+        slot = fil.get_status(0.)['slots'][0]
+        restarted = filament_spool_test.start(varfile)[0].get_status(0.)
+        spool = restarted['slots'][0]['spool_id']
+        return (slot['material'], slot['spool_id'],
+                fil.get_status(0.)['out'][0],
+                restarted['slots'][0]['material'], spool)
+    KEPT = ("PETG", "spool-a", False, "PETG", "spool-a")
+    # (a screen asks which spool of the same material goes in meanwhile)
+    OUT = ("PETG", "spool-a", True, "---", None)
+    EMPTY = ("---", None, False, "---", None)
+    LOADED = ("PETG", None, False, "PETG", None)
+    def start(streamed=False):
+        machine = Machine(state="standby" if streamed else "printing",
+                          streamed=streamed, idle="Printing")
+        printer, fil, gcode = with_record(machine, varfile)
+        gcode.run("SET_FILAMENT TOOL=0 TYPE=PETG SPOOL_ID=spool-a")
+        check(has(fil) == KEPT, "before the change: %s" % (has(fil),))
+        # An unload that stops with an error, and once more
+        def fails(printer):
+            raise runner.Refused("the unload stopped")
+        printer.on["M400"] = fails
+        check("the unload stopped" in printer.press("M600")
+              and has(fil) == KEPT, "an unload that stopped: %s" % (has(fil),))
+        del printer.on["M400"]
+        check(printer.press("M600") is None
+              and printer.m600()['step'] == "unloaded"
+              and has(fil) == OUT, "unloaded: %s" % (has(fil),))
+        return machine, printer, fil
+    # The load: from when the filament is fed on
+    machine, printer, fil = start()
+    def fails(printer):
+        raise runner.Refused("not heated")
+    printer.on["M109"] = fails
+    check("not heated" in printer.press(printer.buttons()[
+        "_PRINT_CHANGE_LOAD"]) and has(fil)[2:] == OUT[2:],
+          "a load that did not heat: %s" % (has(fil),))
+    del printer.on["M109"]
+    check(printer.press("M600") is None
+          and printer.press(printer.buttons()["_PRINT_CHANGE_LOAD"]) is None
+          and has(fil) == LOADED, "loaded: %s" % (has(fil),))
+    ran = printer.ran
+    check(ran.index("_NOTE_FILAMENT_OUT TOOL=0 OUT=0")
+          < ran.index("G1 E15 F600"), "noted before it is fed: %s" % (ran,))
+    # (nothing is out any more: the end of the print forgets nothing)
+    printer.press(printer.buttons()["_PRINT_CHANGE_RESUME"])
+    machine.state = "complete"
+    machine.current_job(False)
+    check(has(fil) == LOADED and not fil.said, "after the print: %s"
+          % (has(fil),))
+    # A cancel, the end of a host's print, the next one, and a file that is
+    # taken away: with nothing that a macro does
+    def cancel(machine, printer):
+        check(printer.press("_AFTER_CANCEL") is None
+              and printer.m600()['step'] == "", "the cancel")
+        machine.state = "cancelled"
+    def host_ends(machine, printer):
+        machine.host_printing = False
+    def host_starts(machine, printer):
+        machine.host_prints += 1
+    def reset(machine, printer):
+        machine.state = "standby"
+    for end, streamed in ((cancel, False), (reset, False),
+                          (host_ends, True), (host_starts, True)):
+        machine, printer, fil = start(streamed)
+        changes = fil.changes[0]
+        end(machine, printer)
+        machine.current_job(False)
+        check(has(fil) == EMPTY and fil.changes[0] == changes + 1
+              and len(fil.said) == 1 and "recorded as empty" in fil.said[0],
+              "%s: %s, %s" % (end.__name__, has(fil), fil.said))
+    # Without a material on record there is nothing to put back
+    machine = Machine(state="printing", idle="Printing")
+    printer, fil, gcode = with_record(machine, varfile)
+    check(printer.press("M600") is None and has(fil) == EMPTY
+          and printer.press(printer.buttons()["_PRINT_CHANGE_LOAD"]) is None
+          and has(fil) == EMPTY, "no material: %s" % (has(fil),))
+    shutil.rmtree(tmp)
+    print("ok   what the tool has on record in a change")
+
+# The prompt of the change goes with its print, and no other one does
+def test_cancel_ends_the_prompt():
+    END = 'RESPOND TYPE=command MSG="action:prompt_end"'
+    def ended(printer):
+        error = printer.press("_AFTER_CANCEL")
+        check(error is None and printer.m600()['step'] == "",
+              "the cancel: %s, %s" % (error, printer.ran))
+        return END in printer.ran
+    for streamed in (False, True):
+        for loaded in (False, True):
+            machine = Machine(state="standby" if streamed else "printing",
+                              streamed=streamed, idle="Printing")
+            printer = Printer(machine)
+            check(not ended(printer), "a cancel without a change")
+            printer.press("M600")
+            load = unloaded(printer, "M600")
+            if loaded:
+                printer.press(load)
+            check(ended(printer), "at the prompt (loaded: %s)" % (loaded,))
+            check(not ended(printer), "once more")
+    # While a step runs, or once it has stopped, there is no prompt of it
+    for step in ("unloading", "loading", "resuming"):
+        printer = Printer(Machine(state="printing", idle="Printing"))
+        printer.press("M600")
+        printer.m600()['step'] = step
+        check(not ended(printer), "a change that is '%s'" % (step,))
+    # The change of an earlier pause, and of an earlier print
+    for later in ("count", "jobs"):
+        machine = Machine(state="printing", idle="Printing")
+        printer = Printer(machine)
+        printer.press("M600")
+        setattr(machine, later, getattr(machine, later) + 1)
+        check(not ended(printer), "a change of before (%s)" % (later,))
+    print("ok   a cancel ends the prompt of a change")
 
 def main():
     for name, func in sorted(globals().items()):

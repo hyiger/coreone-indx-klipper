@@ -710,6 +710,12 @@ class Tests(run_filament_sensor_test.Tests):
               % (self.print_state(), m, out[-1500:]))
         self.check_clean()
         had = self.loaded()[0]
+        # (a restart from here on finds the tool empty)
+        record = lambda: (self.loaded()[0], api.query("filaments")['out'][0],
+                          api.query("save_variables")['variables'][
+                              'fil_tool0'])
+        check(record() == ("PLA", True, "---"), "the record of the tool while"
+              " the change waits: %s" % (record(),))
         # Without filament the load is refused
         err = api.gcode(button(api, "_PRINT_CHANGE_LOAD"), 60.)
         check(err is not None and "sees no filament" in err,
@@ -719,6 +725,8 @@ class Tests(run_filament_sensor_test.Tests):
         pos = api.output_pos()
         api.gcode_ok(button(api, "_PRINT_CHANGE_LOAD"), 500.)
         check(m600()['step'] == "loaded", "after the load: %s" % (m600(),))
+        check(record() == ("PLA", False, "PLA"), "the record of the tool"
+              " after the load: %s" % (record(),))
         self.check_clean()
         api.gcode_ok(button(api, "_PRINT_CHANGE_RESUME"), 120.)
         wait_for(lambda: self.print_state() not in ("printing", "paused"),

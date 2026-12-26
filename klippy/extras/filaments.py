@@ -221,6 +221,9 @@ class Filaments:
                         for i in range(self.tools)]
         self._sensor_objs = [None] * self.tools
         self._present = [None] * self.tools
+        # gone[tool]: its filament left the sensor and is not back, which was
+        # in a print or in a load: looked at once that is over
+        self._gone = [False] * self.tools
 
         # loaded[tool] = material name, or NONE when nothing/unknown is loaded.
         self.loaded = [NONE] * self.tools
@@ -249,6 +252,12 @@ class Filaments:
         # (the record of used filament: a spool that changed in between is
         # not charged).
         self.changes = [0] * self.tools
+        # out[tool]: M600 has pulled its filament out, and the new one is not
+        # fed yet. What is kept over a restart says "empty" then, while loaded
+        # and spool stay as they are: the load of the change goes by them, and
+        # so does a screen that asks for a spool of the same material. If the
+        # print is over first, the tool is empty.
+        self.out = [False] * self.tools
         # Per-material parameter overrides (M865 / [filaments NAME] sections).
         self.overrides = {}
         # What was saved under OLD_OVR_VAR: the name with '-' for all that is no
@@ -264,6 +273,8 @@ class Filaments:
 
         self.printer.register_event_handler("klippy:connect", self._handle_connect)
         self.printer.register_event_handler("klippy:ready", self._handle_ready)
+        self.printer.register_event_handler("indx_toolchanger:job",
+                                            self._handle_job)
 
         self.gcode.register_command(
             "SET_FILAMENT", self.cmd_SET_FILAMENT,
@@ -291,6 +302,10 @@ class Filaments:
         self.gcode.register_command(
             "M865", self.cmd_M865,
             desc="Prusa M865: manage filament types and their parameters")
+        self.gcode.register_command(
+            "_NOTE_FILAMENT_OUT", self.cmd__NOTE_FILAMENT_OUT,
+            desc="Note that M600 has pulled out a tool's filament (OUT=1) or "
+                 "feeds the new one (OUT=0)")
         self.gcode.register_command(
             "_FILAMENT_MATERIAL_CHECK", self.cmd__FILAMENT_MATERIAL_CHECK,
             desc="Raise an error if a material can't be loaded into a tool")
@@ -550,7 +565,11 @@ class Filaments:
            enough to erase state on. A false 'absent' during a print would silently
            forget the material and take the chamber/bed reconciliation with it.
            (A print of a file or of a host, running or paused: see _printing.)
-        2. A tool with no configured sensor never auto-clears.
+           What left in a print and is not back when it is over is forgotten
+           then: a spool that ran out. So is what left after a load has fed it,
+           before "Feed again": see _loading.
+        2. A tool with no configured sensor never auto-clears, and what a sensor
+           without a reading says counts for nothing: see _sees_filament.
 
         Insert does NOT auto-set a material -- the printer cannot see colour or type, so
         it waits to be told (SET_FILAMENT / the LCD menu / PRINT_START's MATERIAL=).
@@ -559,25 +578,67 @@ class Filaments:
             for i, obj in enumerate(self._sensor_objs):
                 if obj is None:
                     continue
-                try:
-                    present = bool(obj.get_status(eventtime).get('filament_detected'))
-                except Exception:
+                present = self._sees_filament(obj, eventtime)
+                if present is None:
                     continue
                 prev, self._present[i] = self._present[i], present
-                if not prev or present:
-                    continue
-                self.changes[i] += 1
-                if self.loaded[i] != NONE and not self._printing():
+                if present:
+                    self._gone[i] = False
+                elif prev:
+                    self._gone[i] = True
+                    # (what M600 has pulled out counts once its change is over)
+                    if not self.out[i]:
+                        self.changes[i] += 1
+                if not self._gone[i] or self.loaded[i] == NONE:
+                    self._gone[i] = False
+                elif not self._printing() and not self._loading(i):
                     gone = self.loaded[i]
                     # swapped=True: whatever goes in next is UNIDENTIFIED, and the
                     # printer must not later guess it from a gcode file.
                     self._set(i, NONE, swapped=True)
                     self.gcode.respond_info(
-                        "Filament was removed from tool %d, so the printer "
-                        "forgot '%s'. After loading, run SET_FILAMENT "
-                        "TYPE=<material> (a print won't start until you do)."
-                        % (i, gone))
+                        "Filament was removed from tool %d or ran out, so the "
+                        "printer forgot '%s'. LOAD_FILAMENT sets the new "
+                        "material. If you load without it, run SET_FILAMENT "
+                        "TYPE=<material> afterward." % (i, gone))
         return eventtime + 2.
+
+    def _sees_filament(self, obj, eventtime):
+        """Whether a sensor sees filament, None if nobody knows: it is off, or
+        it says itself that it has no reading (those of
+        [indx_filament_sensors]: not calibrated, not connected, not read yet).
+        """
+        try:
+            st = obj.get_status(eventtime)
+            present = bool(st['filament_detected'])
+        except Exception:
+            return None
+        if (not st.get('enabled', True)
+                or st.get('state', 'has_filament') not in ('has_filament',
+                                                           'no_filament')):
+            return None
+        return present
+
+    def _loading(self, tool):
+        """Whether LOAD_FILAMENT has fed this tool and is not done: before "Feed
+        again" the filament may be out for a moment, for a new tip, and what the
+        load has noted holds."""
+        changer = self.printer.lookup_object('indx_toolchanger', None)
+        return changer is not None and changer.get_fed_tool() == tool
+
+    def _handle_job(self, number, source, state, prev_state):
+        """A print that is over with a filament change that was not finished:
+        the tool is empty. (It is saved as that already, by
+        cmd__NOTE_FILAMENT_OUT. Nothing is written here: whatever looks at the
+        job can send this, a status as well.)"""
+        if state != 'none':
+            return
+        for tool in range(self.tools):
+            if self.out[tool]:
+                self._set(tool, NONE, save=False)
+                self.gcode.respond_info(
+                    "The filament change of tool %d wasn't finished, so the "
+                    "tool is now recorded as empty." % (tool,))
 
     def _printing(self):
         """Whether a print runs or is paused: one of a file, or one that a host streams
@@ -597,7 +658,7 @@ class Filaments:
         except Exception:
             return False
 
-    def _set(self, tool, name, swapped=False):
+    def _set(self, tool, name, swapped=False, save=True):
         if self.loaded[tool] != name:
             self.mvs[tool] = None      # a slicer MVS belongs to the material it came with
             # Remember the outgoing material, but ONLY when it was a real one -- a removal
@@ -606,9 +667,11 @@ class Filaments:
             if self.loaded[tool] != NONE:
                 self.prev_material[tool] = self.loaded[tool]
         self.loaded[tool] = name
-        self._persist_str(self._var_tool(tool), name)
+        self.out[tool] = self._gone[tool] = False
+        if save:
+            self._persist_str(self._var_tool(tool), name)
         # (a material that is set is a spool that was not named with it)
-        self._set_spool(tool, None)
+        self._set_spool(tool, None, save)
         if self.swapped[tool] != swapped:
             self.swapped[tool] = swapped
             self._persist(self._var_swapped(tool), '1' if swapped else '0')
@@ -628,12 +691,14 @@ class Filaments:
                              "digits, - and _)" % (", ".join(bad),))
         return given
 
-    def _set_spool(self, tool, raw):
+    def _set_spool(self, tool, raw, save=True):
         sp = clean_spool(raw) if raw else None
         if sp == self.spool[tool]:
             return
         self.spool[tool] = sp
         self.changes[tool] += 1
+        if not save:
+            return
         if sp is None:
             self._persist(self._var_spool(tool), 'None')
         else:
@@ -828,6 +893,9 @@ class Filaments:
             'known': self.known(name),                                    # -> has_parameters
             'awaiting_material': (tool != NO_TOOL and self.swapped[tool]),  # -> must_declare_material
             'loaded': list(self.loaded),        # per-tool, INDX-ready
+            # per tool: M600 has pulled its filament out, and the new one is not
+            # fed yet. (loaded says what the tool had, and gets again.)
+            'out': list(self.out),
             # per tool: {material, vendor, name, color, filament_id, spool_id}; the
             # last five are None while nobody said which filament it is
             'slots': self._slots(),
@@ -960,6 +1028,24 @@ class Filaments:
             "Tool %d: material cleared%s"
             % (tool, " (the next print may take its material from the g-code)"
                if was_swapped else ""))
+
+    def cmd__NOTE_FILAMENT_OUT(self, gcmd):
+        """For M600. OUT=1: it has pulled the filament out of the tool. A
+        restart from here on finds the tool empty, and so does the end of the
+        print (_handle_job). OUT=0: it feeds the new filament now, another
+        spool of the same material."""
+        tool = self._resolve_tool(gcmd)
+        if not gcmd.get_int('OUT', 1, minval=0, maxval=1):
+            if self.out[tool]:
+                self._set(tool, self.loaded[tool])
+        elif self.loaded[tool] != NONE:
+            if not self._printing():
+                # (the print ended meanwhile: there is no change to go on with)
+                self._set(tool, NONE)
+                return
+            self.out[tool] = True
+            self._persist_str(self._var_tool(tool), NONE)
+            self._persist(self._var_spool(tool), 'None')
 
     def cmd_QUERY_FILAMENT(self, gcmd):
         tool = self._resolve_tool(gcmd, allow_none=True)
