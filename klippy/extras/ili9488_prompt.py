@@ -52,6 +52,14 @@ class Prompt:
         if not button.footer:
             index = len([b for b in self.buttons if not b.footer])
         self.buttons.insert(index, button)
+    def choose_main(self):
+        # The knob starts on the main button of the question, as the colour
+        # says which one that is: what stands above it ("Calibration only",
+        # "No, redo docks") is for somebody who turns the knob to it
+        for index, button in enumerate(self.buttons):
+            if button.style == 'primary':
+                self.selected = index
+                return
 
 class PromptManager:
     def __init__(self, printer, wake=None, changed=None):
@@ -104,6 +112,7 @@ class PromptManager:
             self.building.add_button(Button(args, cmd == 'footer_button'))
         elif cmd == 'show':
             self.prompt, self.building = self.building, None
+            self.prompt.choose_main()
             now = self.reactor.monotonic()
             self.prompt.opened_at = self.prompt.shown_at = now
             self.hidden = False
