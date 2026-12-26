@@ -823,9 +823,10 @@ more cases:
   host, as before.
 - **The filament change of the print (`M600`) is not done**, whether the nozzle is still in the waste
   bin or not: "Cannot resume the print: the filament change isn't finished. Answer its prompt, or
-  run M600 to continue it." The last button of the change resumes the print. If the moves after that button
-  are interrupted, `G12 S91` takes the nozzle out of the bin, and then `RESUME` goes on with the
-  print; before that it is refused and says so. After a change whose print the host has ended,
+  run M600 to continue it." The last button of the change resumes the print. If what follows that button
+  fails, `M600` brings the nozzle back into the bin and asks the last question again. (Or
+  `G12 S91` takes the nozzle out of the bin, and then `RESUME` goes on with the print; before that it is
+  refused and says so.) After a change whose print the host has ended,
   `CLEAR_PAUSE` ends the pause.
 - **The tool of the print is not in the head**: "The print was paused with tool 5, and tool 2 is in
   the head. Pick tool 5 (INDX_PICK_TOOL TOOL=5), then resume." The rest would be printed in another
@@ -951,10 +952,10 @@ from a screen, a console, a timer or a file, when its turn comes
 | Commands | In a print or its pause | While something waits for an answer |
 |---|---|---|
 | Loads, unloads, changes, purges, cold pulls, `SCREEN_*`, the setup, the self-test, the calibration and each measurement of it (`COREXY_HOME_CALIBRATE`, `INDX_DOCK_CALIBRATE`, `INDX_CLEANER_CALIBRATE`, `INDX_FILAMENT_SENSOR_CALIBRATE`, ...), and the buttons of their questions | refused | refused, except the answer to the question itself, `COLD_PULL` and `CALIBRATE_PRINTER` once more (they show or explain their own question), and a load or a cold pull at the two questions of the calibration that ask for filament (filament sensors, nozzle offsets) |
-| What a print does too: `T<n>`, `P0`, `G27`, `INDX_PICK_TOOL`, `INDX_PARK_NOZZLE`, `G28`, `COREXY_HOME`, `G12`, `INDX_CLEAN_NOZZLE`, `BED_MESH_CALIBRATE`, `G427`, `INDX_TOOL_OFFSET_CALIBRATE`, `INDX_PA_CALIBRATE`, `SHAPER_CALIBRATE`, `INDX_SPOOL_JOIN`, `M870 O` and `C`, `CHAMBER_VENT PRINT=` and `PRINT_END=1`, ... | taken from the file that prints, refused from anywhere else while it prints; taken in a pause | refused, also in a print; and until the filament change of the print (`M600`) is done |
+| What a print does too: `T<n>`, `P0`, `G27`, `INDX_PICK_TOOL`, `INDX_PARK_NOZZLE`, `G28`, `COREXY_HOME`, `G12`, `INDX_CLEAN_NOZZLE`, `BED_MESH_CALIBRATE`, `G427`, `INDX_TOOL_OFFSET_CALIBRATE`, `INDX_PA_CALIBRATE`, `SHAPER_CALIBRATE`, `INDX_SPOOL_JOIN`, `M870 O` and `C`, `CHAMBER_VENT PRINT=` and `PRINT_END=1`, ... | taken from the file that prints, refused from anywhere else while it prints; taken in a pause, except for what goes down to the bed (see below) | refused, also in a print; and until the filament change of the print (`M600`) is done |
 | `PAUSE`, `RESUME` and `M601` | taken | refused: with no print, `PAUSE` would park the head all the same |
 | `CLEAR_PAUSE` | refused while the paused file is loaded or the filament change of the print is not done | taken |
-| What the print can not do without: its tool mapping (`M863` with a change, `INDX_TOOL_MAPPING KEEP=1` and `RESTORE=1`), its motors (`M84`, `M18`, `SET_STEPPER_ENABLE`) and its file (`SDCARD_RESET_FILE`) | taken from the print itself, refused from anywhere else, also in its pause | taken |
+| What the print can not do without: its tool mapping (`M863` with a change, `INDX_TOOL_MAPPING KEEP=1` and `RESTORE=1`), its motors (`M84`, `M18`, `SET_STEPPER_ENABLE`), its file (`SDCARD_RESET_FILE`), and Klipper itself (`SAVE_CONFIG`, which restarts it) | taken from the print itself, refused from anywhere else, also in its pause | taken |
 | What ends something (every Abort, Close and Stop, `CANCEL_PRINT`), and what moves nothing (temperatures, settings, reports) | taken | taken |
 
 A refusal changes nothing, leaves the open question open, and says what is going on and how to end
@@ -965,6 +966,16 @@ a hand at the first tool does not know of the second. Abort the first one, then 
 pause with no print (`PAUSE` at idle, or one that a host left) is no print here: what waits for an
 answer still counts in it. The filament change of a print whose host ended it waits until
 `CLEAR_PAUSE` or `CANCEL_PRINT` ends its pause.
+
+**In the pause of a print the part is still on the bed.** Whatever goes down to the bed or to the
+nozzle sensor beside it is therefore refused until the print is resumed or canceled: `G28` and
+`G28 Z`, `G29`, `BED_MESH_CALIBRATE`, `PROBE`, `PROBE_ACCURACY`, `PROBE_CALIBRATE`, `G427`,
+`INDX_TOOL_OFFSET_CALIBRATE`, `INDX_TOOL_OFFSET_MEASURE`, `NOZZLE_CLEAN_GATE`, `LOAD_CELL_TOUCH`,
+and `SHAPER_CALIBRATE` and `TEST_RESONANCES`, which shake the head low over the middle of the bed.
+This is also checked for the steps of a macro, so a macro of your own can't do it either. A home of
+X and Y alone (`G28 X Y`, `COREXY_HOME`) is taken: `PAUSE` has lifted the head off the part, and
+`RESUME` goes back to where the print was. After `M25` it is refused, because the head was not
+lifted and `M24` would continue the print from the corner where the home ends.
 
 It does not matter who sends the command, whether Klipper still holds the pause, or by which name a
 command is sent: what a macro renamed (`rename_existing`) has the rule of the command it was. The
@@ -977,6 +988,8 @@ lists the mapping), `M84 E` (the motor of the extruder, also by its name), `M84`
 `SDCARD_RESET_FILE` in the print of a host, which has no file. Spool joins (`M864`) may be made and
 taken back in a print. Heaters are never refused: `TURN_OFF_HEATERS`, `M104 S0` and `M140 S0` turn
 them off in any state. To end a print whose host has gone without a word, send `CANCEL_PRINT`.
+`RESTART` and `FIRMWARE_RESTART` always run too, because they are what gets a stuck printer going
+again. In a print they end it without asking.
 
 Three things are taken after all: `UNLOAD_FILAMENT` of the tool that the first prompt of a cold pull
 asks to be unloaded, `INDX_PICK_TOOL` of a cold pull's own tool (its next step says so if the tool
@@ -2915,7 +2928,8 @@ the printer configuration has to include the bin.
   meanwhile (`quick_clean`), leave the bin. Without a known filament: purge at
   `default_cleaning_temp`, wipe at `probing_temp_limit`.
 - `INDX_CLEANER_CALIBRATE [SAMPLES=<n>]` — find the cleaner with the nozzle in the head, cold
-  (`SAMPLES`: touches each time, default: that of `[load_cell_touch]`, 5): see
+  (`SAMPLES`: touches each time, default: that of `[load_cell_touch]`, 5). A nozzle that was just
+  picked is locked tight first (`INDX_FINISH_LOCK`), and the load cell gets 5 s to come to rest. See
   [Where the cleaner is](#where-the-cleaner-is).
 - `INDX_CLEAN_TOOLS [TOOLS=<n>,<n>,...] [TEMP=<°C>]` — pick the tools one after the other and
   wipe each nozzle hot (the printing temperature of its filament, or `TEMP`, or
@@ -3290,6 +3304,11 @@ while a print runs or is paused, of a file or of a host.
   `max_velocity`, and with `[indx_gcode]` a print never accelerates harder than `max_accel`,
   whatever the slicer asks for. `SET_VELOCITY_LIMIT` is not held back: it is the command to
   change either by hand. `M203` and `M205` are ignored.
+- **Every print starts at 100 % speed and 100 % flow.** What you set on a screen for one print
+  (`M220`, `M221`), or what its file set, ends with that print, and `[indx_gcode]` also sets both
+  back when the next file is loaded or a host says that its print begins (`HOST_PRINT`). The
+  console then says what they were. A file or a host that sends an `M220` of its own keeps it.
+  A print of a host that does not say when it begins starts with what is set at that moment.
 
 ## Hotend temperature model
 
@@ -3661,6 +3680,23 @@ printer configuration like those of `menu.cfg`.
 
 "Ex0" in the *Temperature* and *Filament* lists of `menu.cfg` becomes the nozzle that is in the
 head, whichever tool that is.
+
+Other lines of `menu.cfg` are replaced as well, because they know nothing of the docks, the waste
+bin, a print that a host streams, or the part that is still on the bed in a pause:
+
+| List | On this printer |
+|---|---|
+| `Tune` | Only while a print runs, of a file or of a host. `Offset Z` goes 2 mm up or down at most, not 5 |
+| `OctoPrint` | Only while a host prints or has paused its print |
+| `SD Card` | `Start printing` for a file that was just selected. `Resume printing` sends `RESUME`, or `M24` for a print that `M25` paused. `Close failed print` (`SDCARD_RESET_FILE`) for a print that failed and is still loaded |
+| `Control` | `Home All` and `Home X/Y` are `SCREEN_HOME`, which leaves the waste bin first; there is no home of Z alone. `Bed Mesh` homes first. The moves are `SCREEN_MOVE` (over the bed only, with the limits of `[indx_model]`) and `SCREEN_FEED` (the tool in the head, when it is hot, 10 mm at most) |
+| `Filament` | `Unload T0` (`UNLOAD_FILAMENT`) for the tool in the head, and `Feed` (`SCREEN_FEED`). There is no line for a load: push filament into an empty tool, and the printer offers to load it |
+| `Setup` | `Save config` says `Nothing to save` or `Save after print` when that is so. The PID tuning is for the bed only, and the calibration of a delta printer is left out |
+
+None of these moves the head, feeds filament, saves the configuration or restarts Klipper while a
+print runs or is paused. `Setup` is still there after a shutdown, for `Restart FW`. The moves, the
+feeds and the unload need the macros of `coreone/macros` (`screen.cfg`, `filament.cfg`) and are left
+out without them.
 
 Lines that move the head are left out of a list that is opened while the printer moves.
 

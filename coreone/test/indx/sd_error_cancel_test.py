@@ -10,6 +10,8 @@
 # no print of a file without a name (#304).  And what else is on the SD
 # card does not keep a file from being printed (#333, #338).  A file that
 # was cut short since it was selected is an error, not the end (#355).
+# And a print that is set for later (PRINT_AFTER): what would keep it from
+# starting is refused when it is set, and a print that failed does not.
 # And a RESUME that has nothing to resume (#325), or that comes in a
 # filament change (#328), does nothing.  And the 1 mm of a pause is pulled
 # back and pushed forth slowly with a flexible filament (#361).  And a print
@@ -631,6 +633,115 @@ def test_job_count(m):
     m.start("bad.gcode")
     m.cancel()
     check(count() == 3, "jobs after a failed one: %d" % (count(),))
+
+# PRINT_AFTER of print_delay.cfg, whose print starts hours later with nobody
+# there: against the virtual sdcard and the tool changer of a Machine
+class Later(harness.Printer):
+    CONFIGS = [harness.CONFIG, os.path.join(harness.macros_test.MACRO_DIR,
+                                            "print_delay.cfg")]
+    MACRO = "gcode_macro PRINT_AFTER"
+    def __init__(self, m, tc):
+        self.m, self.tc = m, tc
+        def named(func):
+            name = lambda: re.search(r'FILENAME="(.*)"', self.ran[-1]).group(1)
+            return lambda p: func(m.gcmd(FILENAME=name()))
+        harness.Printer.__init__(self, configs=self.CONFIGS, on={
+            "_SDCARD_CHECK_START": named(m.sd.cmd__SDCARD_CHECK_START),
+            "SDCARD_PRINT_FILE": named(m.sd.cmd_SDCARD_PRINT_FILE),
+            "SDCARD_RESET_FILE":
+                lambda p: m.sd.cmd_SDCARD_RESET_FILE(m.gcmd())})
+    def _command(self, line):
+        m, tc = self.m, self.tc
+        self.status['print_stats'] = harness.Status(
+            state=m.stats.state, job_count=m.stats.job_count)
+        self.status['indx_toolchanger'] = harness.Status(
+            print_active=tc.print_or_pause(), hands_on=tc.get_hands_on(),
+            host_prints=tc.host_prints)
+        harness.Printer._command(self, line)
+    def set(self, name="good.gcode"):
+        del self.ran[:]
+        self.run('PRINT_AFTER FILE="%s" HOURS=8' % (name,))
+    # Its time has come
+    def fire(self):
+        del self.ran[:], self.m.gcode.ran[:]
+        self.run("[LATER]")
+        self.m.reactor.run()
+    def run(self, script):
+        if script == "[LATER]":
+            script = "_PRINT_AFTER_START ID=%d" % (self.status[self.MACRO].id,)
+        harness.Printer.run(self, script)
+
+def test_delayed_print(m):
+    sd_dir = m.sd.sdcard_dirname
+    def machine():
+        m = Machine(sd_dir)
+        m.printer.objects['print_stats'] = m.stats
+        tc = host_changer(m)
+        return m, tc, Later(m, tc)
+    printed = lambda m: (m.gcode.ran == ["G1 X2", "G1 X3"]
+                         and m.stats.state == 'complete'
+                         and m.stats.filename == "good.gcode")
+    # A print that failed is still loaded, and nobody is there to close it
+    m, tc, p = machine()
+    m.start("bad.gcode")
+    check(m.stats.state == 'error', "the failed print")
+    p.set()
+    check(m.stats.state == 'error' and m.sd.current_file is not None,
+          "the failed print is there until the other one starts")
+    p.fire()
+    check(printed(m) and "SDCARD_RESET_FILE" in p.ran,
+          "after a failed print: %s, %s" % (m.stats.state, p.ran))
+    # ... also one that failed since: once the plate is clear
+    m, tc, p = machine()
+    p.set()
+    m.start("bad.gcode")
+    p.fire()
+    check(p.status[p.MACRO].asking and m.stats.state == 'error'
+          and not m.gcode.ran, "asks for the plate: %s" % (p.ran,))
+    p.run("_PRINT_AFTER_CLEAR")
+    m.reactor.run()
+    check(printed(m), "a clear plate after a failed print: %s, %s"
+          % (m.stats.state, p.ran))
+    # (nothing is closed if nothing failed)
+    m, tc, p = machine()
+    m.start("good.gcode")
+    p.set()
+    p.fire()
+    check(printed(m) and "SDCARD_RESET_FILE" not in p.ran,
+          "after a good print: %s, %s" % (m.stats.state, p.ran))
+    # What is known when it is set is said then, and changes nothing: not
+    # the print that waits either
+    logging.disable(logging.CRITICAL)
+    try:
+        for what, begin, name, said in (
+                ("a file that is not there", None, "gone.gcode",
+                 "can't open the file gone.gcode"),
+                ("one of a folder", None, "/Sub dir/gone.gcode",
+                 "can't open the file /Sub dir/gone.gcode"),
+                ("a load that waits", ("LOAD_FILAMENT", "waiting"),
+                 "good.gcode", "a filament load is waiting"),
+                ("a cold pull", ("COLD_PULL", "step"), "good.gcode",
+                 "a cold pull is waiting"),
+                # (it waits for nobody's hand, but a start is refused)
+                ("the rest of a row of loads", ("_FILAMENT_QUEUE", "loads"),
+                 "good.gcode", "a load of several tools is waiting")):
+            m, tc, p = machine()
+            p.set("/good.gcode")
+            before = dict(p.status[p.MACRO])
+            if begin is not None:
+                m.printer.objects["gcode_macro " + begin[0]] = FakeStatus(
+                    **{begin[1]: "pull"})
+            msg = refused(p.set, name)
+            check(msg is not None and said in msg and p.ran[-1].startswith(
+                      "_SDCARD_CHECK_START") and len(p.ran) == 1
+                  and dict(p.status[p.MACRO]) == before,
+                  "%s: '%s', ran %s" % (what, msg, p.ran))
+            m.printer.objects.pop("gcode_macro " + (begin or [""])[0], None)
+            p.fire()
+            check(printed(m), "the print that waited beside %s: %s"
+                  % (what, p.ran))
+    finally:
+        logging.disable(logging.NOTSET)
 
 # The macros of a print (Mainsail's PAUSE and RESUME, client.cfg, M600 of
 # filament.cfg, idle_timeout.cfg) run by the stand-in of
@@ -2130,7 +2241,7 @@ def test_resume_without_a_pause(m):
 # (#328) A change of filament (M600) that still needs somebody: RESUME is
 # refused at each of its steps, wherever the nozzle is
 NOT_DONE = ("the filament change isn't finished", "M600")
-LAST_MOVES = ("last moves", "waste bin", "G12 S91", "RESUME")
+LAST_MOVES = ("last moves", "waste bin", "M600", "G12 S91", "RESUME")
 
 # A print that waits at a prompt of M600
 def paused_change(sd_dir, how, step="unloaded"):
@@ -2443,13 +2554,14 @@ def test_resume_without_a_tool(m):
 
 # The last moves of a change, after its last question, are interrupted:
 # nobody is needed any more, and RESUME is the way on once the nozzle is
-# out of the bin
+# out of the bin.  Or M600 asks its last question again, and goes on
 def test_resume_after_interrupted_last_moves(m):
     sd_dir = m.sd.sdcard_dirname
     class Interrupted(Exception):
         pass
     for how in ("a file", "a host's print"):
-        for at in ("M109", "G12", "G90"):
+        for at, again in (("M109", False), ("G12", False), ("G90", False),
+                          ("M109", True), ("G12", True), ("G90", True)):
             # (a print that was paused in the bin goes on in there)
             for inside in (False, True):
                 m, tc, p, dispatch, change = paused_change(sd_dir, how,
@@ -2472,12 +2584,20 @@ def test_resume_after_interrupted_last_moves(m):
                       % (what, in_bin))
                 if in_bin:
                     resume_declined(m, p, dispatch, what, *LAST_MOVES)
+                if again:
                     p.run("M600")
-                    check("G12 S91" in p.ran[-1] and m.pr.is_paused,
-                          "M600 %s: %s" % (what, p.ran))
+                    check(change.step == "loaded" and m.pr.is_paused
+                          and p.status['indx_nozzle_cleaner'].in_cleaner,
+                          "M600 %s: %s, %s" % (what, change, p.ran))
+                    resume_declined(m, p, dispatch, what + ", and M600",
+                                    *NOT_DONE)
+                elif in_bin:
                     p.run("G12 S91")
                 del p.ran[:], m.gcode.ran[:], m.gcode.responses[:]
-                dispatch.run_script_from_command("RESUME")
+                if again:
+                    p.run("_PRINT_CHANGE_RESUME PAUSE=%d" % (change.pause,))
+                else:
+                    dispatch.run_script_from_command("RESUME")
                 goes_on(m, how, "RESUME " + what)
                 check(("G12 S90" in p.ran) == inside, "RESUME %s, paused in"
                       " the bin %s: %s" % (what, inside, p.ran))

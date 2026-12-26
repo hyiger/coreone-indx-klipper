@@ -29,6 +29,10 @@
 #   M204 S<a>          the acceleration, up to that limit and up to the
 #                      max_accel of the printer configuration
 #
+# And each print starts at a speed and a flow of 100 % (M220, M221): what
+# somebody set on a screen for the one before it, or what that one's file
+# set, is not for the next.
+#
 # coreone/slicer has a profile that needs less of this.
 import logging
 from . import soft_cancel
@@ -91,6 +95,51 @@ class IndxGcode:
         self.ignored = {}
         self.printer.register_event_handler("klippy:connect",
                                             self._handle_connect)
+        self._watch_prints()
+    # Speed and flow are those of one print.  They are set back when it is
+    # over, and before the first line of the next one: when its file is
+    # loaded, or when its host says that it begins (HOST_PRINT).  Never
+    # after that, a file may set its own.
+    def _watch_prints(self):
+        for event, func in (
+                ("virtual_sdcard:reset_file", self._handle_reset_file),
+                ("indx_toolchanger:host_print", self._handle_host_print),
+                ("indx_toolchanger:job", self._handle_job)):
+            self.printer.register_event_handler(event, func)
+    # (a host that hands its print to a file has begun it already)
+    def _handle_reset_file(self):
+        # (nor is the text on the display one of this print: what a load
+        # that failed or a print that was canceled has left there)
+        display = self.printer.lookup_object('display_status', None)
+        if display is not None:
+            display.message = None
+        if self.changer.current_job(fresh=False)[1] != "host":
+            self._reset_factors()
+    # (a print of a host that is only seen by its moves has sent what it
+    # wants by then: that one starts with what the one before it left when
+    # it ended)
+    def _handle_host_print(self, state, marked=False):
+        if ((marked or state == "end")
+            and self.changer.current_job(fresh=False)[1] != "file"):
+            self._reset_factors()
+    # (the job of a host also ends when a file takes it over, and that is
+    # seen once the file prints: only the end of a file's is meant)
+    def _handle_job(self, number, source, state, prev_state):
+        if source == "file" and state == "none":
+            self._reset_factors()
+    def _reset_factors(self):
+        gcode_move = self.printer.lookup_object('gcode_move')
+        status = gcode_move.get_status(self.reactor.monotonic())
+        speed, flow = status['speed_factor'], status['extrude_factor']
+        if abs(speed - 1.) < .0001 and abs(flow - 1.) < .0001:
+            return
+        for cmd, func in (('M220', gcode_move.cmd_M220),
+                          ('M221', gcode_move.cmd_M221)):
+            func(self.gcode.create_gcode_command(cmd, cmd + " S100",
+                                                 {'S': "100"}))
+        self.gcode.respond_info(
+            "Speed and flow are back at 100%% for the next print (they were"
+            " %.0f%% and %.0f%%)" % (speed * 100., flow * 100.))
     # Other sections have their commands by the time klippy connects:
     # what is there is kept (or wrapped), what is not is added
     def _handle_connect(self):

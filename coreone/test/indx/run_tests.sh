@@ -291,6 +291,7 @@ if [ "$RUN_SIM" = 1 ]; then
     if want head; then
         echo "=== screen test"
         "$PYTHON" "$TEST_DIR/screen_ui_test.py"
+        "$PYTHON" "$TEST_DIR/stock_menu_test.py"
         "$PYTHON" "$TEST_DIR/prompt_fit_test.py"
     fi
 
