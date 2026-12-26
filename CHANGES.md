@@ -2949,6 +2949,29 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `correction_gain` and `correction_chamber_max` (Prusa's `chamber.cpp`: 6 and 60 on a Core One,
   8 and 65 on the L). The defaults are the numbers that were there. New `indx_model_test.py`.
   — 2026-12-20
+- **The installer: an update that is cut off, the services of Filament DB in an update, a damaged
+  NFC tag, and two smaller cases (Raspberry Pi only, NO reflash).** From a review before the first
+  release. (1) A checkout that was cut off (a full card, Ctrl-C, a closed SSH window, no power) left
+  a mix of two versions: git ends without an error when it can not write a file, so Klipper was
+  started with it, and every later run stopped with "changed by hand". `install.sh` now notes the
+  checkout in `.git` (`coreone-checkout`) before it begins, and looks at the files after it. Cut off,
+  it puts the files of before back and starts Klipper; when that fails too, Klipper stays off and it
+  says what to type. A run that finds the note finishes that checkout first, but only when no other
+  file was changed. A file of the owner's where the new version has one stops the update before
+  anything is written. `dockside-web.sh` does the same for `~/dockside`, also for its first clone,
+  and `check-install.sh` names an update that was cut off. (2) An update left the container and the
+  bridge of Filament DB, and the NFC reader's code in it, at the version of before. New
+  `filament-db.sh stale` (what is older than this Klipper) and `update` (renews that alone; the
+  connection string and the switch stay, and the container starts again only when its version
+  changed and it is switched on). `install.sh` runs it with sudo when something is older; a failure
+  there does not end the update, and `check-install.sh` names it. (3) `nfc-reader.sh install` took
+  packages that were removed, and not purged, for installed. (4) A tag whose main region is said to
+  be outside its data (also a negative number, or no number) was read at a wrong place or ended in
+  an error of Python: it is "not an OpenPrintTag" now. (5) `filament-db.sh install` refuses a system
+  whose Podman can not make a service of the container's file (it looks for Podman's generator),
+  before it sets anything up. Tests in `install_update_test.sh`, `install_dockside_test.sh`,
+  `check_install_test.sh`, `filament_db_test.sh`, `nfc_reader_install_test.sh` and
+  `nfc_reader_test.py`. — 2026-12-25
 - **Old prompts and the cleanup after a cancel wait for a host's print too (macros, NO
   reflash; ⚠ SIMULATED ONLY).** A print that a host streams line by line leaves
   `print_stats` at `standby`, also while it is paused, and the guards of the macros only asked

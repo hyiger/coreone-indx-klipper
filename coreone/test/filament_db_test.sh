@@ -1,8 +1,8 @@
 #!/bin/bash
 # coreone/host/filament-db.sh as the user of Klipper: connect, on, off,
 # forget and state, against a stand-in for Moonraker and for Filament DB on
-# a port of this machine.  And the service that install writes.  Needs no
-# root, no Podman and no network.
+# a port of this machine.  And install and update, with stand-ins for what
+# they ask of the system.  Needs no root, no Podman and no network.
 set -eu
 HERE="$(cd "$(dirname "$0")" && pwd)"
 SCRIPT="$HERE/../host/filament-db.sh"
@@ -168,6 +168,7 @@ chmod +x "$TMP/bin/"* "$TMP/full/grep"
 remove() {
   # shellcheck disable=SC1091,SC2034
   (set -e; PATH="$1:$TMP/bin:$PATH" UNIT=filament-db BRIDGE=b QUADLET="$TMP/q" BRIDGE_UNIT="$TMP/b"
+   PENDING="$TMP/b.update"
    ETC="$TMP/none" CONNECTION="$TMP/none/c" SWITCH="$TMP/none/on"
    . "$TMP/remove.sh"; remove_service someone) > "$TMP/out.txt" 2>&1
 }
@@ -181,4 +182,155 @@ echo filament-db > "$ASVC"
 remove "$TMP/bin" && [ -f "$ASVC" ] && [ ! -s "$ASVC" ] || fail "remove: a list of this service alone"
 [ "$(ls "$TMP/account/printer_data")" = moonraker.asvc ] || fail "remove: files left behind"
 ok "remove takes the service off the list of Moonraker, and leaves that whole"
+
+# --- install and update, as root ------------------------------------------
+# (the script in a folder of its own, next to programs of the bridge whose
+# time is set here.  "someone" is whoever runs this test)
+P="$TMP/program" ACCOUNT="$TMP/new account"
+mkdir -p "$P" "$TMP/root" "$TMP/apt" "$TMP/tools" "$TMP/units" "$ACCOUNT/printer_data" \
+  "$ACCOUNT/moonraker/moonraker/assets"
+cp "$SCRIPT" "$P/filament-db.sh"
+touch "$P/filament_db_bridge.py" "$P/nfc_reader.py"
+printf 'klipper_mcu\nwebcamd\n' > "$ACCOUNT/moonraker/moonraker/assets/default_allowed_services"
+MY_UID="$(id -u)" MY_GID="$(id -g)"
+[ "$MY_UID" != 0 ] || MY_UID=1000 MY_GID=1000
+export CALLS="$TMP/root.txt" APT="$TMP/apt" RUNS_FOR=0 RUNS_AS=4711 MY_UID MY_GID
+cat > "$TMP/root/id" <<'EOF'
+#!/bin/sh
+case "$*" in
+  -u) echo "${AS:-0}" ;;
+  "-u someone") echo "$MY_UID" ;;
+  "-g someone") echo "$MY_GID" ;;
+  *) exit 1 ;;
+esac
+EOF
+printf '#!/bin/sh\necho "someone:x:1:1::%s:/bin/sh"\n' "$ACCOUNT" > "$TMP/root/getent"
+# (the bridge runs as process 4711, for $RUNS_FOR s)
+cat > "$TMP/root/systemctl" <<'EOF'
+#!/bin/sh
+[ "$1" = show ] || { echo "systemctl $*" >> "$CALLS"; [ "$1 $2" != "${FAILS:-}" ]; exit; }
+[ -z "${NO_SYSTEMD:-}" ] || exit 1
+echo "$RUNS_AS"
+EOF
+cat > "$TMP/root/ps" <<'EOF'
+#!/bin/sh
+case "$*" in *4711) echo "   $RUNS_FOR" ;; *) exit 1 ;; esac
+EOF
+# (apt-get brings Podman)
+cat > "$TMP/root/apt-get" <<'EOF'
+#!/bin/sh
+echo "apt-get $1" >> "$CALLS"
+[ "$1" = install ] || exit 0
+for C in podman nft; do echo '#!/bin/sh' > "$APT/$C"; chmod +x "$APT/$C"; done
+EOF
+chmod +x "$TMP/root/"*
+# (and nothing else of this machine, which may have a Podman)
+for C in awk bash cat chmod chown cmp cp cut date dirname grep install mkdir mv rm sed sh tail tr; do
+  ln -s "$(command -v "$C")" "$TMP/tools/$C"
+done
+Q="$TMP/units/containers/filament-db.container" B="$TMP/units/bridge.service" E="$TMP/units/etc"
+ROOT() {
+  : > "$CALLS"
+  /usr/bin/env -u SUDO_USER PATH="$TMP/root:$TMP/apt:$TMP/tools" FILAMENT_DB_ETC="$E" \
+    FILAMENT_DB_QUADLET="$Q" FILAMENT_DB_BRIDGE_UNIT="$B" FILAMENT_DB_GENERATOR="$TMP/units/generator" \
+    "$P/filament-db.sh" "$@" > "$TMP/out.txt" 2>&1
+}
+did() { tr '\n' ';' < "$CALLS"; }
+# is <what stale has to say, a space behind each word>
+is() {
+  AS=1000 ROOT stale || { cat "$TMP/out.txt"; fail "stale"; }
+  [ "$(tr '\n' ' ' < "$TMP/out.txt")" = "$1" ] || fail "stale says '$(cat "$TMP/out.txt")', not '$1'"
+}
+
+# A Podman that makes no service of the file: refused, and nothing is set up.
+# One that was not there before is named
+for WHAT in "Podman was installed for it" "Nothing was set up$"; do
+  ! ROOT install --user someone || fail "install with a Podman that is too old"
+  says "is too old for Filament DB" "install with a Podman that is too old"
+  says "$WHAT" "install with a Podman that is too old"
+  [ -z "$(ls "$TMP/units")$(ls "$ACCOUNT/printer_data")" ] \
+    || fail "install with a Podman that is too old left files: $(ls "$TMP/units" "$ACCOUNT/printer_data")"
+done
+[ -z "$(did)" ] || fail "install with a Podman that is too old did: $(did)"
+ok "install refuses a system whose Podman is too old, before it sets anything up"
+
+printf '#!/bin/sh\n' > "$TMP/units/generator"
+chmod +x "$TMP/units/generator"
+is ""
+! ROOT update || fail "update of what is not installed"
+ROOT install --user someone || { cat "$TMP/out.txt"; fail "install"; }
+[ "$(did)" = "systemctl enable filament-db-bridge;systemctl daemon-reload;systemctl restart filament-db-bridge;" ] \
+  || fail "install did: $(did)"
+[ "$(tr '\n' ' ' < "$ACCOUNT/printer_data/moonraker.asvc")" = "klipper_mcu webcamd filament-db " ] \
+  || fail "install: Moonraker's list is $(cat "$ACCOUNT/printer_data/moonraker.asvc")"
+grep -qx "User=$MY_UID" "$B" || fail "install: the bridge is not of its user"
+is ""
+ok "install sets up the service and the bridge, and none of it is old then"
+
+# After an update of Klipper: what is old, and that alone.  The connection,
+# the switch and Moonraker's list stay
+cp "$Q" "$TMP/q.now"; cp "$B" "$TMP/b.now"
+printf 'MONGODB_URI=%s\n' "$SECRET" > "$E/connection.env"
+cp "$E/connection.env" "$TMP/c.now"; cp "$ACCOUNT/printer_data/moonraker.asvc" "$TMP/a.now"
+UNITS="$(ls "$TMP/units")"
+# renewed <what> <what stale says before> <on: 1 or 0> <what update asks of systemd> [<what stale says after>]
+renewed() {
+  if [ "$3" = 1 ]; then touch "$E/on"; else rm -f "$E/on"; fi
+  is "$2"
+  ! AS=1000 ROOT update || fail "$1: update without root"
+  ROOT update || { cat "$TMP/out.txt"; fail "$1: update"; }
+  [ "$(did)" = "$4" ] || fail "$1: update did '$(did)'"
+  secret_not_said "$1"
+  cmp -s "$Q" "$TMP/q.now" || fail "$1: the container is not of this version"
+  cmp -s "$B" "$TMP/b.now" || fail "$1: the bridge's service is not of this version"
+  cmp -s "$E/connection.env" "$TMP/c.now" || fail "$1: the connection string was changed"
+  if [ -e "$E/on" ]; then [ "$3" = 1 ]; else [ "$3" = 0 ]; fi || fail "$1: it was switched"
+  cmp -s "$ACCOUNT/printer_data/moonraker.asvc" "$TMP/a.now" || fail "$1: Moonraker's list was changed"
+  [ "$(ls "$TMP/units/containers")" = filament-db.container ] && [ "$(ls "$TMP/units")" = "$UNITS" ] || fail "$1: files left behind"
+  is "${5:-}"
+}
+RELOAD="systemctl daemon-reload;" BRIDGE_AGAIN="systemctl restart filament-db-bridge;"
+old_container() { sed 's|^Image=.*|Image=ghcr.io/example/filament-db:1.0.0|' "$TMP/q.now" > "$Q"; }
+renewed "nothing is old" "" 1 ""
+old_container
+renewed "another container, on" "container " 1 "${RELOAD}systemctl restart --no-block filament-db;"
+old_container
+renewed "another container, off" "container " 0 "$RELOAD"
+echo "# (of before)" >> "$B"
+renewed "another service of the bridge" "unit " 1 "$RELOAD$BRIDGE_AGAIN"
+# (the stand-in for ps goes on saying that it runs since before)
+for F in filament_db_bridge.py nfc_reader.py; do
+  touch -t 202601010000 "$P/"*.py
+  RUNS_FOR=100
+  is ""
+  touch "$P/$F"
+  renewed "$F is new, and the bridge runs since before" "bridge " 1 "$RELOAD$BRIDGE_AGAIN" "bridge "
+  RUNS_AS=0
+  is ""
+  RUNS_AS=4711 RUNS_FOR=0
+  is ""
+done
+ok "update renews the container, the bridge and its program where they are old, and nothing else"
+
+# systemd does not take it: the files are new then, and the next update still
+# does all of it
+for FAILS in "daemon-reload " "restart --no-block" "restart filament-db-bridge"; do
+  touch "$E/on"
+  old_container
+  echo "# (of before)" >> "$B"
+  ! FAILS="$FAILS" ROOT update || fail "update where systemctl $FAILS fails"
+  cmp -s "$Q" "$TMP/q.now" || fail "systemctl $FAILS fails: the container is not of this version"
+  renewed "after systemctl $FAILS failed" "container unit " 1 \
+    "${RELOAD}systemctl restart --no-block filament-db;$BRIDGE_AGAIN"
+done
+ok "an update that systemd did not take is made again by the next one"
+
+# What is the owner's own stays: no service of Filament DB, and a bridge that
+# is not of a user by number (it would run as root)
+rm "$Q"
+is ""
+grep -v "^User=" "$TMP/b.now" > "$B"
+is ""
+! NO_SYSTEMD=1 AS=1000 ROOT stale || fail "stale without an answer of systemd"
+ok "what the owner took away or made is not old, and no answer is no 'nothing is old'"
 echo "PASSED"

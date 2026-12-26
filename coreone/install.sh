@@ -25,10 +25,10 @@
 #
 # It is run by the user that Klipper runs as.  It asks for the password of
 # sudo only where it has to: for the rule with the name of the xBuddy, for
-# the lines of the web server for Dockside, and for Dockside on a display,
-# each when it is new or changed.  An update of an installation from the
-# SD card image of a release needs none of them.  It does not touch the
-# printer: its firmware is flashed from a USB stick (coreone/docs/INSTALL.md).
+# the lines of the web server for Dockside, for Dockside on a display, and for
+# the services of Filament DB, each when it is new or changed.  It does not
+# touch the printer: its firmware is flashed from a USB stick
+# (coreone/docs/INSTALL.md).
 set -euo pipefail
 umask 022
 
@@ -42,6 +42,7 @@ CONFIG="$DATA/config"
 RULE="${COREONE_UDEV_RULE:-/etc/udev/rules.d/99-coreone-indx.rules}"
 DOCKSIDE_UNIT="${COREONE_DOCKSIDE_UNIT:-/etc/systemd/system/dockside.service}"
 DOCKSIDE_DIR="$HOME/dockside"
+BRIDGE_UNIT="${FILAMENT_DB_BRIDGE_UNIT:-/etc/systemd/system/filament-db-bridge.service}"
 VERSION="" BBF="" NEW_CONFIG=0 UNCHECKED=0 IMAGE=0 DOCKSIDE=1 CHECK=0
 
 say()  { echo "==> $*"; }
@@ -131,6 +132,73 @@ klipper_service() {
     || sudo systemctl "$1" klipper
 }
 
+# --- A checkout that is cut off -------------------------------------------
+# By a full card, Ctrl-C, a closed SSH window or no power: a part of the files
+# is new then, and git takes them for changed by hand.  So a checkout is noted
+# in .git until all of it is on the card (NOTED: the commit of before, and the
+# one that it goes to), with a copy of this script (SPARE), as the one in
+# ~/klipper may be missing then.  dockside-web.sh does the same.  (No <<< and
+# no << here: bash can need a file for them, and the card may be full)
+
+# Was a checkout cut off?  WAS and GOAL are its two commits then.  Not when a
+# file is changed too that it had no reason to change
+cut_off() {
+  local CHANGED ITS
+  WAS="" GOAL=""
+  [ ! -e "$NOTED" ] || read -r WAS GOAL < "$NOTED" || true
+  [ -n "$GOAL" ] || return 1
+  case "$(git rev-parse HEAD)" in "$WAS"|"$GOAL") ;; *) return 1 ;; esac
+  CHANGED="$(git diff --name-only --no-renames HEAD -- \
+             && git diff --name-only --no-renames --cached HEAD --)" \
+    && ITS="$(git diff --name-only --no-renames "$WAS" "$GOAL" --)" || return 1
+  [ -z "$(comm -23 <(printf '%s\n' "$CHANGED" | sort -u) <(printf '%s\n' "$ITS" | sort))" ]
+}
+
+# drop <commit> <commit>: away with the files that only the first one has
+drop() {
+  git diff -z --name-only --no-renames --diff-filter=D "$1" "$2" -- | xargs -0 rm -f --
+}
+
+# (a git that was killed leaves its lock)
+unlock() {
+  [ -e "$GIT_FILES/index.lock" ] || return 0
+  ! pgrep -x git > /dev/null && rm -f "$GIT_FILES/index.lock"
+}
+
+# check_out <commit> [-f].  -f: the rest of one that was cut off, noted before.
+# (With a full card git says that it could not write a file, and ends without
+# an error, at the new commit: so the files are looked at)
+check_out() {
+  if [ $# = 1 ]; then
+    printf '%s\n' "$SELF_TEXT" > "$SPARE"
+    echo "$(git rev-parse HEAD) $1" > "$NOTED.new"
+    mv "$NOTED.new" "$NOTED"
+    sync
+  fi
+  git checkout -q "${@:2}" -B main "$1" && git diff --quiet HEAD -- || return 1
+  sync
+  rm -f "$NOTED" "$SPARE"
+}
+
+# The options as they were understood here, for another installer
+options() {
+  OPTS=()
+  [ -z "$VERSION" ] || OPTS+=(--version "$VERSION")
+  [ -z "$BBF" ] || OPTS+=(--prusa-bbf "$BBF")
+  [ "$NEW_CONFIG" = 0 ] || OPTS+=(--new-config)
+  [ "$UNCHECKED" = 0 ] || OPTS+=(--unchecked)
+  [ "$DOCKSIDE" = 1 ] || OPTS+=(--no-dockside)
+  [ "$IMAGE" = 0 ] || OPTS+=(--image)
+}
+
+# shellcheck disable=SC2329  # (for the trap "finish")
+# The files of before again.  (First goes what the new version adds: that
+# makes room on a full card)
+put_back() {
+  cut_off && unlock && drop "$GOAL" "$WAS" && git reset -q --hard "$WAS" \
+    && git diff --quiet HEAD -- && sync && rm -f "$NOTED" "$SPARE"
+}
+
 # Is a display connected to the Raspberry Pi?
 display_connected() {
   local F
@@ -181,6 +249,24 @@ dockside() {
   fi
 }
 
+# The services of Filament DB, which the image has, and the program that runs
+# in one of them (its bridge to Moonraker, with the NFC reader) go with
+# Klipper.  They are root's: sudo, but only when one is older.  Klipper is up to
+# date without them, so nothing here ends the update
+filament_db() {
+  local FDB="$KLIPPER/coreone/host/filament-db.sh" OLD
+  [ -f "$BRIDGE_UNIT" ] && [ -f "$FDB" ] || return 0
+  if ! OLD="$(bash "$FDB" stale 2> /dev/null)"; then
+    echo "Can not tell whether Filament DB and its bridge are up to date. They are after the next start of the Raspberry Pi" >&2
+  elif [ -n "$OLD" ]; then
+    say "Filament DB and its bridge to Klipper: the new version (sudo)"
+    sudo bash "$FDB" update || {
+      echo "Filament DB or its bridge is still the old version. Klipper itself is up to date." >&2
+      echo "To try once more, type this: sudo $FDB update" >&2
+    }
+  fi
+}
+
 # (in a function, which bash reads to its end before it runs it: the
 # checkout below can replace this very file)
 main() {
@@ -222,9 +308,18 @@ if [ -n "$BBF" ]; then
 fi
 
 cd "$KLIPPER"
-[ -z "$(git status --porcelain --untracked-files=no)" ] \
-  || stop "files in $KLIPPER were changed by hand ('git status' there lists them): they would be lost"
-[ -z "$(git log --oneline -n 1 HEAD --branches --not --remotes --tags)" ] \
+GIT_FILES="$(git rev-parse --absolute-git-dir)"
+NOTED="$GIT_FILES/coreone-checkout" SPARE="$GIT_FILES/coreone-install.sh" HALF=0
+if cut_off; then
+  HALF=1
+  say "The last update was cut off. This one finishes it first"
+else
+  [ -z "$(git status --porcelain --untracked-files=no)" ] \
+    || stop "files in $KLIPPER were changed by hand ('git status' there lists them): they would be lost"
+  rm -f "$NOTED"
+fi
+# (refs/coreone: what this script fetched, also when it was cut off after that)
+[ -z "$(git log --oneline -n 1 HEAD --branches --not --remotes --tags --glob='refs/coreone/*')" ] \
   || stop "there are commits in $KLIPPER that are nowhere else: they would be lost"
 
 [ "$IMAGE" = 1 ] || check_no_print
@@ -236,7 +331,29 @@ STOPPED=0
 # shellcheck disable=SC2329  # (the trap below)
 finish() {
   local RES=$?
+  # (to its end, whatever fails, and also when Ctrl-C is pressed twice)
+  set +e
+  trap '' INT TERM HUP PIPE
   rm -rf "$TMP"
+  rm -f "$NOTED.new"
+  if [ ! -e "$NOTED" ]; then
+    rm -f "$SPARE"
+  elif put_back; then
+    echo "The update was cut off. The files of Klipper are whole again: $(git describe --always --tags). Run the update again" >&2
+    # (also one that an earlier run left off)
+    STOPPED=$((1 - IMAGE))
+  else
+    # (a mix of two versions is not to move a printer)
+    [ "$STOPPED$IMAGE" != 00 ] || klipper_service stop
+    options
+    echo
+    echo "KLIPPER STAYS OFF: only a part of its new files is there, and the old ones could not be put back."
+    echo "  1. Do not restart the Raspberry Pi yet. That would start Klipper."
+    echo "  2. If the card is full, delete old print files in Mainsail (G-Code Files)."
+    echo "  3. Type this. It finishes the update and starts Klipper:"
+    printf '     bash'; printf ' %q' "$SPARE" ${OPTS[0]+"${OPTS[@]}"}; echo
+    exit "$RES"
+  fi >&2
   if [ "$STOPPED" = 1 ]; then
     klipper_service start \
       || echo "Klipper was not started: do it in Mainsail, or restart the Raspberry Pi" >&2
@@ -302,7 +419,16 @@ say "Klipper $VERSION"
 # (the branch is on the commit of the release.  The one of the official
 # Klipper goes: "Soft recovery" in Mainsail would return to it.)
 [ "$VERSION" = main ] || git update-ref "refs/tags/$VERSION" "refs/coreone/tags/$VERSION"
-git checkout -q -B main "$WANTED"
+unlock || stop "git is at work in $KLIPPER. Wait a minute, then run this again"
+if [ "$HALF" = 1 ]; then
+  drop "$WAS" "$GOAL"
+  check_out "$GOAL" -f
+fi
+# (a file of the owner's where the new version has one: git refuses that too,
+# but here nothing is noted yet, and what is in the way later is this script's)
+git read-tree -m -u -n HEAD "$WANTED" \
+  || stop "a file in $KLIPPER is in the way of the new version (its name is above). Move it, then run this again"
+check_out "$WANTED"
 git remote remove origin 2> /dev/null || true
 git remote add -t main origin "$REPO_URL"
 git update-ref refs/remotes/origin/main refs/coreone/main
@@ -318,14 +444,9 @@ NEW_INSTALL="$KLIPPER/coreone/install.sh"
 if [ -z "${COREONE_INSTALL_HANDED:-}" ] && [ -f "$NEW_INSTALL" ] \
    && [ "$(cat "$NEW_INSTALL")" != "$SELF_TEXT" ]; then
   say "The installer of $VERSION goes on"
-  HAND=(--version "$VERSION")
-  [ -z "$BBF" ] || HAND+=(--prusa-bbf "$BBF")
-  [ "$NEW_CONFIG" = 0 ] || HAND+=(--new-config)
-  [ "$UNCHECKED" = 0 ] || HAND+=(--unchecked)
-  [ "$DOCKSIDE" = 1 ] || HAND+=(--no-dockside)
-  [ "$IMAGE" = 0 ] || HAND+=(--image)
+  options
   RES=0
-  COREONE_INSTALL_HANDED=1 bash "$NEW_INSTALL" "${HAND[@]}" || RES=$?
+  COREONE_INSTALL_HANDED=1 bash "$NEW_INSTALL" "${OPTS[@]}" || RES=$?
   # (that one has started Klipper, or tried to)
   [ "$RES" != 0 ] || STOPPED=0
   exit "$RES"
@@ -426,8 +547,9 @@ if [ "$IMAGE" = 0 ] && [ "$MOON_RESTART" = 1 ]; then
   done
 fi
 
-# --- Dockside -------------------------------------------------------------
+# --- Filament DB and Dockside ---------------------------------------------
 
+[ "$IMAGE" = 1 ] || filament_db
 [ "$IMAGE" = 1 ] || [ "$DOCKSIDE" = 0 ] || dockside
 
 FIRMWARE="https://github.com/hyiger/coreone-indx-klipper/releases/tag/$VERSION"

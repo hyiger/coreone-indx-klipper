@@ -49,10 +49,15 @@ polkit.addRule(function(action, subject) {
 EOR
 }
 
+# (dpkg -s knows a package that was removed too, by the settings that it left)
+there() {
+  [[ "$(dpkg-query -W -f '${Status}' "$1" 2> /dev/null)" == *"ok installed" ]]
+}
+
 install_reader() {
   local NAME="$1"
   id -u "$NAME" > /dev/null 2>&1 || stop "there is no user '$NAME'"
-  if ! dpkg -s pcscd libccid > /dev/null 2>&1; then
+  if ! there pcscd || ! there libccid; then
     say "pcscd and libccid, of Debian (about 170 kB)"
     apt-get update -q
     DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \

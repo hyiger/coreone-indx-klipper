@@ -475,11 +475,11 @@ Raspberry Pi, and the firmware on the printer. Do it when nothing is printing.
 
        ~/klipper/coreone/install.sh --version <version>
 
-   It updates Klipper and Dockside together. When the part of Dockside that runs the display has
-   changed, it asks for the password of your account on the Raspberry Pi (the one you chose in
-   Imager): type it and press Enter. Nothing is shown while you type. It ends with a check: until
-   you have done step 3, the check says that the printer's firmware is another version, or that
-   it "does not fit this Klipper". That is expected.
+   It updates Klipper and Dockside together. When the part of Dockside that runs the display, or
+   Filament DB, has changed, it asks for the password of your account on the Raspberry Pi (the one
+   you chose in Imager): type it and press Enter. Nothing is shown while you type. It ends with a
+   check: until you have done step 3, the check says that the printer's firmware is another version,
+   or that it "does not fit this Klipper". That is expected.
 
    If it ends with "Done" and **no check after it**, the installer on your Raspberry Pi was an
    older one, which updates Klipper only. Type the same command once more: the new installer is

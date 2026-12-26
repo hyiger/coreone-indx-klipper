@@ -116,9 +116,9 @@ def cbor(data, at, depth=0):
 
 
 def records(memory):
-    """The NDEF records of the memory of an NFC-V tag: (kind, type, payload).
-    One that is cut off has what there is of its payload; Cut, if not even
-    its beginning is there."""
+    """The NDEF records of the memory of an NFC-V tag: (kind, type, payload,
+    how long the payload is).  One that is cut off has what there is of its
+    payload; Cut, if not even its beginning is there."""
     if memory[0] not in (0xe1, 0xe2):
         return
     at, message, whole = 4 if memory[2] else 8, None, 0
@@ -150,7 +150,7 @@ def records(memory):
         if payload > len(message):
             raise Cut()
         yield (head[0] & 7, bytes(message[first:first + message[at + 1]]),
-               message[payload:payload + size])
+               message[payload:payload + size], size)
         at = payload + size
         if head[0] & 0x40:
             return
@@ -179,16 +179,20 @@ def decode(memory):
     (#rrggbb or None) and instance_id, the number of the spool ("" for what it
     leaves out).  Raises TagError for a tag that is none, and Cut for one that
     was not read to the end of what counts."""
-    payload = next((p for kind, name, p in records(memory)
-                    if kind == 2 and name.lower() == MIME), None)
+    payload, size = next(((p, s) for kind, name, p, s in records(memory)
+                          if kind == 2 and name.lower() == MIME), (None, 0))
     if payload is None:
         raise TagError(NOT_OPENPRINTTAG)
     try:
         meta, at = cbor(payload, 0)
         if not isinstance(meta, dict):
             raise ValueError("no meta region")
-        # (where the main region begins, if it says so: else after this one)
-        main, _ = cbor(payload, meta[0] if type(meta.get(0)) is int else at)
+        # (where the main region begins, if it says so: else after this one.
+        # The tag can say anything: True and -1 are places to Python too)
+        place = meta.get(0, at)
+        if type(place) is not int or not at <= place < size:
+            raise ValueError("a main region outside the payload")
+        main, _ = cbor(payload, place)
         if not isinstance(main, dict):
             raise ValueError("no main region")
     except (ValueError, OverflowError, RecursionError):

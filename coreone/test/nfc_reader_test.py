@@ -21,8 +21,8 @@ def cbor(value, endless=False):
         if n < 256:
             return bytes([major << 5 | 24, n])
         return bytes([major << 5 | 25]) + n.to_bytes(2, "big")
-    if isinstance(value, bool):
-        return b"\xf5" if value else b"\xf4"
+    if value is None or isinstance(value, bool):
+        return {None: b"\xf6", True: b"\xf5", False: b"\xf4"}[value]
     if isinstance(value, int):
         return head(0, value) if value >= 0 else head(1, -1 - value)
     if isinstance(value, float):
@@ -158,6 +158,35 @@ class DecodeTest(unittest.TestCase):
         self.assertLess(len(data), 12)
         data += b"\xff" * (12 - len(data)) + cbor(BLUE)
         self.says(memory(record(nfc.MIME, data)))
+
+    # A place that is none: before the payload, in the meta region, behind the
+    # end, or no number.  (True is 1, and -1 the last byte, to Python)
+    def test_no_place_of_the_main_region(self):
+        for place in (-1, -2, -1000, 0, 1, True, False, None, "12", b"\x0c",
+                      1.0, 5000, 0xffff):
+            for aux in (0, 40):
+                with self.subTest(place=place, aux=aux):
+                    self.nothing(tag(meta={0: place, 2: 200}, aux=aux),
+                                 nfc.NOT_OPENPRINTTAG)
+        # (the first byte behind the payload)
+        for main in (BLUE, {}):
+            size = len(cbor({0: 100})) + len(cbor(main))
+            self.nothing(tag(main, meta={0: max(size, 24)}, aux=0),
+                         nfc.NOT_OPENPRINTTAG)
+
+    # Every length and place that a tag gives, with any number in it
+    def test_lengths_that_are_none(self):
+        opt = payload(BLUE)
+        for major in range(8):
+            for size, low in ((1, 24), (2, 25), (4, 26), (8, 27)):
+                for value in (0, 1, 0x7f, 0x80, 0xff):
+                    odd = bytes([major << 5 | low]) + bytes([value]) * size
+                    for data in (odd + opt, cbor({}) + odd + cbor(BLUE),
+                                 b"\xa1\x00" + odd + cbor(BLUE)):
+                        try:
+                            nfc.decode(memory(record(nfc.MIME, data)))
+                        except (nfc.TagError, nfc.Cut):
+                            pass
 
     def test_none(self):
         for what, data in (
@@ -461,6 +490,7 @@ class ReaderTest(unittest.TestCase):
                 (Card(memory(record(b"text/plain", b"hello"))),
                  nfc.NOT_OPENPRINTTAG),
                 (Card(b"", ends=0, fails=None), nfc.NOT_OPENPRINTTAG),
+                (Card(tag(meta={0: -1})), nfc.NOT_OPENPRINTTAG),
                 (Card(tag(), ends=9, fails=None), nfc.UNREADABLE),
                 (Card(tag({**BLUE, nfc.CLASS: 1})), nfc.NOT_FILAMENT)):
             self.desk.put(card=card)
