@@ -14,7 +14,8 @@ xBuddy-extension). It is the single source of record for the port — the host (
 **single squashed commit**; see [History model](#history-model) for this repository).
 
 ## What's in the fork
-- **Base:** vanilla Klipper **v0.13.0-699** (`c707dd19214709dc23684b254a68e3bf69e4cfb3`).
+- **Base:** vanilla Klipper **v0.13.0-699** (`c707dd19214709dc23684b254a68e3bf69e4cfb3`), with
+  eleven later fixes of upstream (listed in [CHANGES.md](CHANGES.md) under "Host timing").
 - **What the port contains** (logical groupings — these are *not* separate commits in the
   original's public log):
   - vendored STM32H5 HAL/CMSIS for the H503
