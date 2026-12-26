@@ -1547,6 +1547,49 @@ def test_prompt(options):
     say(printer, "show", "text x", "nonsense")
     check(pp.layout() == 'status', "other messages")
 
+# The knob starts on the main button, wherever it is: a press of somebody who
+# reads no further than the title is not to redo the docks
+def test_prompt_main_button(options):
+    pp = PromptPrinter(loaded=["PLA"] * 8)
+    printer = pp.printer
+    for what, buttons, main in (
+            ("a footer below others",
+             ["button No, redo docks|G4 P1|secondary",
+              "footer_button Yes, continue|G4 P2|primary",
+              "footer_button Skip|G4 P3|secondary",
+              "footer_button Stop|G4 P4|error"], "Yes, continue"),
+            ("the footer named first",
+             ["footer_button Start|G4 P1|primary",
+              "button One step|G4 P2|secondary"], "Start"),
+            ("the second of a row",
+             ["footer_button Back|G4 P1|secondary",
+              "footer_button Go|G4 P2|primary"], "Go"),
+            ("two main ones", ["button Find file|G4 P1|primary",
+                               "footer_button Continue|G4 P2|primary"],
+             "Find file"),
+            ("no main one", ["button A|G4 P1|secondary",
+                             "footer_button B|G4 P2|error"], "A"),
+            ("no styles", ["button A|G4 P1", "button B|G4 P2"], "A")):
+        say(printer, "begin A question", *(buttons + ["show"]))
+        check(pp.chosen() == main, "%s: the knob starts on %r, not on %r"
+              % (what, main, pp.chosen()))
+        check_tiling(printer, what)
+    # A prompt that was hidden and comes back keeps what was chosen
+    say(printer, "begin A question", "button One step|G4 P1|secondary",
+        "footer_button Start|G4 P2|primary", "show")
+    pp.key('up')
+    check(pp.chosen() == "One step", "the knob still gets to the others")
+    pp.key('long_click')
+    pp.key('long_click')
+    check(pp.chosen() == "One step", "the choice stays while it is hidden")
+    # With more buttons than there is room for, the main one is in view
+    names = ["Step %d of a long name" % (i,) for i in range(1, 27)]
+    say(printer, "begin Which step?",
+        *(["button %s|G4|secondary" % (name,) for name in names]
+          + ["footer_button Start|G4|primary", "show"]))
+    check(pp.chosen() == "Start", "the footer of a long list")
+    check_tiling(printer, "a long list with the footer chosen")
+
 # More buttons than there is room for: the footer stays in view, the others
 # scroll, and the hint says how many there are.  Long labels get as many
 # buttons in a row as they have room for
@@ -1854,6 +1897,7 @@ def main():
     test_menu_docks(options)
     test_menu_commands()
     test_prompt(options)
+    test_prompt_main_button(options)
     test_prompt_many(options)
     test_prompt_safety(options)
     test_prompt_sizes(options)
