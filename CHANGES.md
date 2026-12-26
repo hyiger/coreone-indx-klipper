@@ -3299,6 +3299,19 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `_MACHINE_BEGIN` / `_MACHINE_END` (`_SCREEN_ASIDE_RUN`), with the Z50 clearance as before.
   `homing_override_test.py`: `test_names` (offsets of X and Y, also a home of Z alone after a
   pickup), `test_screen_home`; `run_macro_screen_test.py`: `test_home`. — 2026-12-22
+- **One short beep when the printer asks something after it was busy (`indx_beeper.py`, NO
+  reflash).** Somebody who looks away during a load, a filament change, a cold pull or a calibration
+  did not hear that the printer waits for them. There is one rule for all prompts of macros, and no
+  line in each macro: the beeper reads them as the printer's own screen does, and beeps when one
+  came up while the printer worked for 3 to 4 seconds or longer (a command ran, or moves were
+  left), once it is at rest. Pages that somebody clicks through, a prompt that is only shown again,
+  and one of a print that stopped by itself, which has the three beeps, do not get it. In a print
+  that goes on, a question beeps after 10 seconds. An unload and `INDX_DOCK_CALIBRATE` have no
+  prompt and ask by themselves: new `BEEPER ASK=1` for macros, and the event `indx_beeper:asks`.
+  `BEEPER ENABLE=0` switches it off with the others. New in `printer.indx_beeper`: `question`.
+  Tests: `beeper_test.py` (with the real macros), `head_in_dock_test.py`, `run_print_test.py`
+  `test_question`. ⚠ SIMULATED ONLY. — 2026-12-25
+
 - **The printer beeps when it needs somebody (new module `indx_beeper.py`, NO reflash).** The buzzer
   of the xBuddy (PA0) was not used. Now three short beeps say that a print stopped by itself and
   waits: a `PAUSE` or `M600` in its file (after the unload), filament that ran out or is stuck, a

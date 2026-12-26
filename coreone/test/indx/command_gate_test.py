@@ -833,7 +833,9 @@ OWN_STEPS = {
     'indx_filament_sensors.py': "a runout is part of the print",
     'indx_stuck_filament.py': "a filament that is stuck pauses the print",
     'indx_toolchanger.py': "a nozzle that was lost pauses the print",
-    'chamber_protection.py': "a chamber that is too hot"}
+    'chamber_protection.py': "a chamber that is too hot",
+    'indx_beeper.py': "it only looks whether g-code runs, and keeps its"
+                      " switch"}
 
 def test_timers_and_the_knob():
     found = set()

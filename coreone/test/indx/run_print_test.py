@@ -78,7 +78,7 @@ def build_config(cfg):
     # (and a tool that feeds nothing in its purge pauses the print)
     return (cfg + "\n[indx_auto_retract]\n"
             "\n[indx_stuck_filament]\nenable: True\n"
-            "\n[indx_beeper]\npin: gpio17\n")
+            "\n[indx_beeper]\npin: gpio17\n\n[respond]\n")
 
 class PrintSession(Session):
     def read_config(self):
@@ -403,9 +403,29 @@ class Tests(run_filament_test.Tests):
         wait_for(lambda: self.dock_fan() == 0., 5.,
                  "the fan of the docks to stop after CANCEL_PRINT")
         self.check_clean()
+    # A question of a macro beeps when it comes after the printer has
+    # worked, once that is over; one that comes at once does not
+    def test_question(self):
+        api = self.session.api
+        def ask(title, work=""):
+            api.gcode_ok(work + "\n".join(
+                ['RESPOND TYPE=command MSG="action:prompt_%s"' % (line,)
+                 for line in ("end", "begin " + title, "show")]))
+        def beeps():
+            return api.query("indx_beeper")['question']
+        count = beeps()
+        # (the five seconds are still to come when the prompt is there)
+        ask("After some work", "G4 P5000\n")
+        check(beeps() == count, "it beeps before the printer waits")
+        wait_for(lambda: beeps() == count + 1, 12., "the beep of a question")
+        ask("At once")
+        time.sleep(3.)
+        check(beeps() == count + 1, "a question that came at once: %d beeps"
+              % (beeps() - count,))
+        self.check_clean()
     def get_tests(self):
         return [self.test_startup, self.test_print, self.test_empty,
-                self.test_dock_fan]
+                self.test_dock_fan, self.test_question]
     def run(self):
         try:
             return run_filament_test.Tests.run(self)

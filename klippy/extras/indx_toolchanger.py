@@ -1888,6 +1888,7 @@ class IndxToolchanger:
             "The X and Y motors are off. Push the head into dock %d by hand"
             " until it stops, then use INDX_DOCK_ACCEPT (or INDX_DOCK_ABORT"
             " to give up)." % (dock_id,))
+        self.printer.send_event("indx_beeper:asks")
     cmd_INDX_DOCK_ABORT_help = "Give up the calibration of an INDX dock"
     def cmd_INDX_DOCK_ABORT(self, gcmd):
         if self.calibrating is None:
