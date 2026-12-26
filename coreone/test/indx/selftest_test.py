@@ -46,7 +46,9 @@ class FakeFan:
         self.fan = self
     def set_speed_from_command(self, value):
         self.speed = value
-        self.requests.append(value)
+        # (the same again is nothing new)
+        if self.requests[-1:] != [value]:
+            self.requests.append(value)
     def step(self, dt):
         for i in range(len(self.rpm)):
             if self.rpm[i] is None:
@@ -72,6 +74,7 @@ class FakeHead:
         self.latched_faults = []
         self.voltage = 23.
         self.timeouts, self.reports = 1, 190000
+        self.bad_frames = self.exceptions = 0
         self.selftest_mode = False
         self.modes = []
         self.heatbreak_stalled = False
@@ -93,6 +96,8 @@ class FakeHead:
     def get_status(self, eventtime):
         res = {'state': self.state, 'latched_faults': self.latched_faults,
                'voltage': self.voltage, 'bus_timeouts': self.timeouts,
+               'bus_bad_frames': self.bad_frames,
+               'bus_exceptions': self.exceptions,
                'status_reports': self.reports}
         res.update(self.temps)
         return res
@@ -277,7 +282,19 @@ def test_boards():
             ("19 V", lambda m: setattr(m.head, 'voltage', 19.), "19.0 V"),
             ("28 V", lambda m: setattr(m.head, 'voltage', 28.), "28.0 V"),
             ("a bus that loses", lambda m: setattr(m.head, 'timeouts', 900),
-             "900 of 190000"),
+             "900 of 190000 requests to the INDX head failed (900 got no"
+             " answer)"),
+            ("a bus with noise", lambda m: setattr(m.head, 'bad_frames',
+                                                   60000),
+             "60001 of 190000 requests to the INDX head failed (1 got no"
+             " answer, 60000 got a damaged answer)"),
+            ("a head that refuses", lambda m: setattr(m.head, 'exceptions',
+                                                      190), "190 were refused"),
+            # (none of the three is much by itself)
+            ("a bit of each", lambda m: m.head.__dict__.update(
+                timeouts=70, bad_frames=70, exceptions=70),
+             "210 of 190000 requests to the INDX head failed (70 got no"
+             " answer, 70 got a damaged answer, 70 were refused)"),
             ("no extension board", lambda m: m.extension.status.update(
                 state="startup"), "extension board is not ready"),
             ("a head without power", lambda m: m.extension.status.update(
@@ -297,9 +314,14 @@ def test_boards():
     m, result, msg = one("boards", bare)
     check(result == "passed" and msg == "the head at 23.0 V",
           "the head alone: %s, %s" % (result, msg))
-    # Some timeouts since the start are nothing
-    m, result, msg = one("boards", lambda m: setattr(m.head, 'timeouts', 5))
-    check(result == "passed", "5 timeouts: %s, %s" % (result, msg))
+    # Some failures are nothing: five at the start of klippy, and one in a
+    # thousand after that
+    for counts in (dict(timeouts=5, reports=10),
+                   dict(timeouts=2, bad_frames=2, exceptions=1, reports=10),
+                   dict(timeouts=60, bad_frames=60, exceptions=60)):
+        m, result, msg = one("boards", lambda m: m.head.__dict__.update(
+            counts))
+        check(result == "passed", "%s: %s, %s" % (counts, result, msg))
 
 def test_temperatures():
     for what, change, text in (
@@ -332,6 +354,9 @@ def test_load_cell():
     for what, change, text in (
             ("a loud one", lambda m: setattr(m.load_cell, 'noise', 400.),
              "changes by 400 g"),
+            # (a sensor that sends, and measures nothing)
+            ("a dead one", lambda m: setattr(m.load_cell, 'noise', 0.),
+             "sent the same reading for 3 seconds"),
             ("a slow one", lambda m: setattr(m.load_cell, 'rate', 250.),
              "250 samples a second"),
             # (in the average that the load cell tells, a spike is gone)
@@ -350,6 +375,10 @@ def test_load_cell():
         m, result, msg = one("load_cell", change)
         check(result == "failed" and text in msg, "%s: %s, %s"
               % (what, result, msg))
+    # No floor for the noise is made up: a reading that moves at all is fine
+    m, result, msg = one("load_cell", lambda m: setattr(m.load_cell, 'noise',
+                                                        .01))
+    check(result == "passed", "a very quiet one: %s, %s" % (result, msg))
     m, result, msg = one("load_cell")
     check(result == "passed" and 2.9 <= m.reactor.now <= 3.6
           and "366 samples a second, steady within 20 g" in msg,
@@ -425,6 +454,31 @@ def test_fans():
     check(result == "passed" and m.fans['fan_generic chamber_fans'].requests
           == [1., 0.4], "a fan that ran: %s" % (
               m.fans['fan_generic chamber_fans'].requests,))
+    # Fans that their sections run by themselves meanwhile, as
+    # [chamber_filtration] runs the filter for ten minutes after a print,
+    # and [chamber_cooling] the chamber's: set back once a second
+    for name, speed in (('fan_generic filtration_fan', .4),
+                        ('fan_generic chamber_fans', 0.)):
+        def section(m):
+            fan, times = m.fans[name], []
+            fan.speed = speed
+            def step(dt):
+                if m.reactor.now >= len(times):
+                    times.append(m.reactor.now)
+                    fan.speed = speed
+            m.reactor.steps.append(step)
+        m, result, msg = one("fans", section)
+        check(result == "passed" and m.fans[name].speed == speed
+              and m.fans[name].requests == [1., speed],
+              "%s, which a section runs: %s, %s, left at %s"
+              % (name, result, msg, m.fans[name].speed))
+        # ... and a fan that is broken is not made good by it
+        def broken(m):
+            section(m)
+            m.fans[name].stuck[0] = True
+        m, result, msg = one("fans", broken)
+        check(result == "failed" and "only reached 0" in msg,
+              "%s, stuck: %s, %s" % (name, result, msg))
     # A printer without the filtration, and a fan without a tachometer
     def fewer(m):
         del m.printer.objects['fan_generic filtration_fan']

@@ -3229,11 +3229,11 @@ a print runs or is paused, of a file or of a host that streams it, and in a paus
 
 | Check | Passes when |
 |---|---|
-| `boards` | the head is ready, reports no fault and gets 21 to 26 V, and its bus loses next to nothing; the extension board is ready and powers the head; the tool offset sensor is ready (each of the last two only where the printer has it) |
+| `boards` | the head is ready, reports no fault and gets 21 to 26 V, and next to no request to it failed: one in a thousand, counting those without an answer, with a damaged one, and those it refused (the message says which); the extension board is ready and powers the head; the tool offset sensor is ready (each of the last two only where the printer has it) |
 | `temperatures` | nozzle, head board, bed and chamber read something that can be true (5 C and up; warm from a print is fine) |
-| `load_cell` | for 3 seconds it delivers its samples at its rate, and all of them are within 150 g of each other with nothing at the nozzle |
+| `load_cell` | for 3 seconds it delivers its samples at its rate, and all of them are within 150 g of each other with nothing at the nozzle. A reading that doesn't change at all is a load cell that measures nothing, and fails |
 | `filament_sensors` | the sensors of the tools answer (which tools have filament is told, and so is a sensor that is not calibrated yet: neither is a fault) |
-| `fans` | every fan gets to its speed at full power within 10 seconds: the print fan (3000 rpm), each of the two chamber fans (4000), the fan of the advanced filtration (1500), the fan of the docks (3000), and the fan of the heat break. Each runs for some seconds and is then what it was. A fan whose speed can not be read is named and not judged |
+| `fans` | every fan gets to its speed at full power within 10 seconds: the print fan (3000 rpm), each of the two chamber fans (4000), the fan of the advanced filtration (1500), the fan of the docks (3000), and the fan of the heat break. Each runs for some seconds and is then what it was. A section that runs a fan by itself meanwhile, as the filter's does for ten minutes after a print, doesn't spoil its test. A fan whose speed can not be read is named and not judged |
 
 The speeds are well below what the first printer's fans run at (5900, 8500, 3400 and 5800 rpm).
 

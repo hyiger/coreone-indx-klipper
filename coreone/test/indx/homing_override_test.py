@@ -9,6 +9,9 @@
 # Nothing homes while a dock is calibrated by hand: not that script, and
 # not the commands that home without it.
 #
+# And the extension board is asked again after a homing move that failed
+# before it moved.
+#
 # The script is the one of coreone/config/machine.cfg, with the commands
 # that it sends made up here.
 #
@@ -21,7 +24,7 @@ sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
 import configfile, gcode
 from extras import corexy_home_refine, force_move, gcode_macro, gcode_move
 from extras import homing, homing_override, indx_toolchanger, mscnt_home
-from extras import precise_home
+from extras import indx_filament_sensors, precise_home, stock_extension
 
 def check(cond, what):
     if not cond:
@@ -512,6 +515,90 @@ def test_calibrating_direct():
               % (name, error, m.did))
     print("ok   ... nor by the commands that home without G28")
 
+# While a homing move runs, the extension board is not asked: not for the
+# sensors of the tools, and its fans are not set.  A move that fails at its
+# start (a motor driver that can not be written) has no end: the board is
+# asked again all the same, right after it and after the homes that follow.
+class MoveToolhead(Toolhead):
+    def get_steppers(self):
+        return []
+    def calc_position(self, kin_spos):
+        return [None, None, None]
+    def flush_step_generation(self):
+        pass
+    def dwell(self, delay):
+        pass
+    def drip_move(self, newpos, speed, completion):
+        self.held()
+
+class Board:
+    port_control, runtime_user, mcu = False, None, None
+    def register_chip(self, name, chip):
+        pass
+    def add_sensor_factory(self, name, factory):
+        pass
+    def register_timer(self, callback, waketime=None):
+        return callback
+
+def test_board_hold():
+    printer, board = Printer(), Board()
+    printer.toolhead = toolhead = MoveToolhead()
+    printer.reactor.register_timer = board.register_timer
+    printer.reactor.register_callback = lambda callback: None
+    printer.add_object = lambda name, obj: None
+    gc = gcode.GCodeDispatch(printer)
+    printer.objects.update({
+        'gcode': gc, 'toolhead': toolhead, 'puppybus': board, 'pins': board,
+        'heaters': board, 'pause_resume': None})
+    parser = configfile.ConfigFileReader().build_fileconfig(
+        "[stock_extension]\n[indx_filament_sensors]\n", "test.cfg")
+    for name, module in (("stock_extension", stock_extension),
+                         ("indx_filament_sensors", indx_filament_sensors)):
+        printer.objects[name] = module.load_config(
+            configfile.ConfigWrapper(printer, parser, {}, name))
+    users = [printer.objects["stock_extension"],
+             printer.objects["indx_filament_sensors"]]
+    held, broken = [], []
+    toolhead.held = lambda: held.append([bool(u.hold) for u in users])
+    def driver(hmove):
+        if broken:
+            raise gcode.CommandError("Unable to write tmc spi 'stepper_x'")
+    printer.register_event_handler("homing:homing_move_begin", driver)
+    def move(gcmd):
+        homing.HomingMove(printer, []).homing_move([0., 0., 0., 0.], 10.)
+    gc.register_command("MOVE", move)
+    gc.is_printer_ready = True
+    gc.gcode_handlers = gc.ready_gcode_handlers
+    def run(fails, what):
+        broken[:] = [True] * fails
+        del held[:]
+        try:
+            gc.run_script_from_command("MOVE")
+            check(not fails, "%s did not fail" % (what,))
+        except gcode.CommandError as e:
+            check(fails and "tmc spi" in str(e), "%s: %s" % (what, e))
+        check(held == [[True, True]] * (not fails),
+              "%s: held while it moved: %s" % (what, held))
+        check(not any([u.hold for u in users]),
+              "%s: the board is not asked after it" % (what,))
+    run(False, "a homing move")
+    for i in range(3):
+        run(True, "homing move %d that fails at its start" % (i + 1,))
+    run(False, "the homing move after them")
+    # A module that tries again by itself: no command has failed
+    def again(gcmd):
+        for fails in (True, True, False):
+            broken[:] = [True] * fails
+            try:
+                move(gcmd)
+            except gcode.CommandError:
+                pass
+    gc.register_command("AGAIN", again)
+    gc.run_script_from_command("AGAIN")
+    check(not any([u.hold for u in users]), "a home that is tried again: the"
+          " board is not asked after it")
+    print("ok   the extension board after a homing move that failed")
+
 def main():
     for params, homed, fails, want in (
             # As it goes
@@ -539,6 +626,7 @@ def main():
     test_calibrating()
     test_calibrating_direct()
     test_probe_home()
+    test_board_hold()
     print("PASSED")
 
 if __name__ == "__main__":

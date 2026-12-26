@@ -3059,6 +3059,22 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   and sends the board the same commands; only the order in which it creates the bed heater, and with
   it the checksum of the board's configuration and when two of its queries start, changed.
   `printer_config_test.py` knows the new file. — 2026-12-20
+- **INDX: a self-test that passed broken parts, and an extension board that was not asked again
+  (host-side, NO reflash; ⚠ SIMULATED ONLY).** Four finds of a review. `INDX_SELFTEST` passed a
+  load cell whose reading never changed at all, as "steady within 0 g": it fails now. No floor for
+  the noise is made up, only a reading that is the same to the last digit counts. `boards` looked
+  at the requests to the head that got no answer, and not at the damaged answers and the refusals:
+  60000 damaged ones of 190000 passed. The three count together now, under the same limit (five,
+  or one in a thousand reports), and the message says how many there are of each. `fans` asked for
+  full power once, and `[chamber_filtration]` sets the filter's fan back every second for ten
+  minutes after a print that needs it: a good fan failed, at the 40 % of its section. Full power
+  is asked for again at each look, four times a second; what the fan did before is still restored.
+  And `[stock_extension]` and `[indx_filament_sensors]` counted the homing moves that began and
+  ended. One that failed at its start (a motor driver that can't be written) has no end, so the
+  count stayed up: the filament sensors were not read any more, and the fans and lights of the
+  board kept what they had, until klippy was restarted. It is a flag now, which a new homing move,
+  the end of one and a command that failed set right; `homing.py` is unchanged. Tests:
+  `selftest_test.py`, and `homing_override_test.py` for the homing moves. — 2026-12-25
 - **INDX: M600 in a print that a host sends, and old buttons of its prompts (macros, NO reflash;
   ⚠ SIMULATED ONLY).** `M600` of `filament.cfg` took only `print_stats` for a print, which stays at
   `standby` while a host sends its g-code line by line: a color change of the slicer failed there,
