@@ -24,6 +24,7 @@ All of it runs in simulation. "On the printer" is the first printer, as of 2026-
 | Nozzle heater | `heater_pin: indx_head:heater` — Klipper sends the target, the head runs its own control loop | yes |
 | Temperatures | `sensor_type: indx_head` — nozzle (compensated or raw), ambient (TPiS), board, MCU | yes |
 | Print fan | `pin: indx_head:print_fan`; RPM of both fans reported | yes |
+| Heat break fan | `[indx_heatbreak_fan]`: the head runs this fan by itself; when it doesn't turn while the nozzle is hot, the print is paused and the nozzle goes off — see [Heat break fan](#heat-break-fan) | the fan and its speed: yes; the pause: no |
 | Load cell | `sensor_type: indx_head` for `[load_cell]` / `[load_cell_probe]`; trigger evaluated on the xBuddy | yes |
 | Nozzle presence | `INDX_HEAD_QUERY_NOZZLE` | yes |
 | Tool changing | `[indx_toolchanger]`: `T0`…`T7`, `P0`, per-tool temperature targets and offsets — see [Tool changing](#tool-changing) | yes: all eight tools picked, parked and printed with (2026-12-14) |
@@ -813,7 +814,7 @@ or feed filament first. The same goes for the print of a host that Klipper pause
 said that it is over (`HOST_PRINT STATE=end`), or that the next one begins (`STATE=start`), `RESUME`
 does nothing for the old pause.
 
-`RESUME` does nothing at all, and no macro in its place (Mainsail's) heats, moves or feeds, in two
+`RESUME` does nothing at all, and no macro in its place (Mainsail's) heats, moves or feeds, in three
 more cases:
 
 - **Klipper holds no pause**: after `CLEAR_PAUSE`, after a cancel, or a second time. It says "Print
@@ -826,6 +827,25 @@ more cases:
   are interrupted, `G12 S91` takes the nozzle out of the bin, and then `RESUME` goes on with the
   print; before that it is refused and says so. After a change whose print the host has ended,
   `CLEAR_PAUSE` ends the pause.
+- **The tool of the print is not in the head**: "The print was paused with tool 5, and tool 2 is in
+  the head. Pick tool 5 (INDX_PICK_TOOL TOOL=5), then resume." The rest would be printed in another
+  filament, or in the air. Klipper notes the tool at each pause (`printer.pause_resume.paused_tool`,
+  -1 for an empty head). It picks nothing by itself, since somebody may have a hand in the printer.
+  After a nozzle that the print has lost, that is the lost one: put it back into its dock and pick it.
+
+A paused print can get another tool on purpose, and `RESUME` goes on with that one: `INDX_SPOOL_JOIN`
+in the pause, a tool mapping that gives its g-code tool another tool (`M863`, from the host that prints
+or from a macro), and a `T<n>` or `P0` of the print itself, from the rest of a macro that paused it or
+from a line that the host had sent before it knew of the pause. (What somebody types in the terminal of a
+host that does not send `HOST_PRINT STATE=pause` is not told from such a line.) A macro that parks the
+tool in every pause has to pick it again before `RESUME`, not in it.
+
+**A print that was paused with an empty head**, after its `P0` or before its first `T<n>`, goes on
+without a tool: `RESUME` does not ask for a hot nozzle then, and heats and feeds nothing. Its next
+`T<n>` picks and heats the nozzle. After a tool change that failed nobody knows which tool the print
+needs: with an empty head `RESUME` asks for one, and goes on with whichever it gets. `M24` after `M25`,
+and a host that goes on by itself after a pause of its own (`HOST_PRINT STATE=resume`), do not look at
+the tool. (Simulated only.)
 
 Klipper's own `RESUME` is still there under the name that the macro gave it (`RESUME_BASE`), and is
 refused in the same cases when somebody sends it.
@@ -871,7 +891,8 @@ is pushed into it later is offered again. The question whether filament came out
 well. A tool that was empty before the load counts as empty after it, whatever was fed, so that no
 print takes it for a loaded one: `UNLOAD_FILAMENT TOOL=<n>` frees filament that is stuck in it, and a
 load starts again from the beginning. A tool that had filament before the load keeps the material:
-`CLEAR_FILAMENT TOOL=<n>` if there is none in it. If the prompt waited until the
+`CLEAR_FILAMENT TOOL=<n>` if there is none in it, or pull the filament out where a sensor sees it.
+If the prompt waited until the
 idle timeout turned X and Y off, or a step of the load ended with an error and the nozzle is not in
 the bin, nothing is moved, and the message says how to dock the tool. Each button of a load,
 of a change and of a cold pull carries the number of what it was shown for
@@ -959,7 +980,9 @@ them off in any state. To end a print whose host has gone without a word, send `
 
 Three things are taken after all: `UNLOAD_FILAMENT` of the tool that the first prompt of a cold pull
 asks to be unloaded, `INDX_PICK_TOOL` of a cold pull's own tool (its next step says so if the tool
-was put away), and `SCREEN_PICK` in the pause of a print whose nozzle was lost.
+was put away), and `SCREEN_PICK` in the pause of a print whose nozzle was lost. Not while the filament
+change of that print waits (`M600`), as a hand may be at the tool: put the nozzle back into its dock,
+and `M600` picks it up and goes on with the change.
 
 What the check does not see: moves (`G0`, `G1`), what a command runs itself (a macro of your own that
 picks a tool is your macro's responsibility; `INDX_SPOOL_JOIN` and the lever of the vent look
@@ -1110,7 +1133,8 @@ a shorter `unlock_y_offset`; they are marked as provisional there and are not de
 `printer.indx_toolchanger` has `state` (`unchecked`, `ready`, `unknown_nozzle`), `tool` (-1: none),
 `head_open`, `busy` (a tool change is under way), `notice` (a lost nozzle, until the head holds a
 tool again), `targets`, `docks`, `offsets`, `calibrating`, `head_in_dock` (the dock that the head
-was put into by hand, until it is out), and for a record of how it does:
+was put into by hand, or that a tool change was cut short in, until it is out), and for a record of
+how it does:
 
 - `stats` — since Klipper started: `changes`, `print_picks` (the changes of them that fetched a
   tool for a print), `failed_changes` (a tool change that did not end with the tool that was
@@ -1174,6 +1198,12 @@ change without `FILAMENT=` gives a tool the material that it has. If that is one
 loaded (`SET_FILAMENT` notes any name), the change asks for `FILAMENT=`. All of this is checked, for
 every tool of a `CHANGE_ALL`, before anything is picked, unloaded or noted.
 
+`M865 S"<name>" T<nozzle> P<preheat> B<bed>` sets the temperatures of a material and keeps them, under
+the name as it is written (`PLA+` is neither `PLA` nor `PLA-CF`); `M865 S"<name>" R` goes back to the
+defaults. A temperature that is less than 5 °C below the `max_temp` of its heater is refused, and one
+that was saved and is too high for the printer now is ignored when Klipper starts, which says so. In
+a `[filaments NAME]` section it is an error of the configuration.
+
 `TEMP=` of `LOAD_FILAMENT`, `UNLOAD_FILAMENT`, `CHANGE_FILAMENT` and `PURGE_FILAMENT` is checked at
 the same point: a number from `min_extrude_temp` to `max_temp` of `[extruder]`.
 
@@ -1215,8 +1245,15 @@ Pages and slicers read it per tool in `printer.filaments.slots`: `material`, `ve
   (`LOAD_FILAMENT` sets the material when it begins to feed), `M865 L`, a print that adopts its material, a removal that
   a filament sensor sees, `CLEAR_FILAMENT`. A tool that was loaded again holds a spool that nobody
   has named yet. A removal while a print runs or is paused, of a file or of a
-  [host](#tool-changing), forgets nothing: a filament change of the print names what goes in. A
-  `PAUSE` without a print is no print here.
+  [host](#tool-changing), forgets nothing until the print is over: a filament change of the print
+  puts another spool of the material in. If the filament is not back by the end of the print (it ran
+  out), the tool is empty then. So it is with filament that is pulled out while a load asks whether
+  filament came out. A `PAUSE` without a print is no print here.
+- **A filament change of the print (`M600`) that is not finished leaves the tool empty.** From its
+  unload on, `save_variables` has no material for the tool, so a restart of Klipper finds it empty.
+  `printer.filaments` still says what the tool had while the prompt waits, with `out` true for the
+  tool, and the material counts again once the new filament is fed. If the print ends first (a
+  cancel, also one of its host), the tool is empty at once.
 - G-code takes `#` and `;` for a comment: a colour goes without its `#` (or quoted), and a name
   in quotes when it has spaces. A name loses `"`, `'`, `\`, `;`, `%` and control characters (they
   cannot be kept in `save_variables`) and is cut at 80 characters; an id is letters, digits, `-`
@@ -1255,6 +1292,17 @@ that is to start. Push the head out of the docks, to the middle of the bed, and 
 `INDX_DOCK_ASIDE` (or "Head out of dock" in the menu of the screen, under the docks; the guided
 calibration asks by itself). A dock that was measured, or in which the head met no stop, clears the
 note: the motors have taken the head out.
+
+**A tool change that is cut short in the last dock leaves the same note** (an emergency stop, a
+shutdown, the power, an error while the head is in there). Behind that dock stands the front wall of
+the waste bin, and a home goes back first: with a nozzle in the head it would run into that wall. So
+nothing homes after such a stop until the head was pushed straight out of the dock and to the
+middle of the bed, and `INDX_DOCK_ASIDE` was sent. The note is part of what the tool changer writes
+down when a pick or a park begins, and gone with what it writes when that has ended: a tool change
+writes to the card as often as before (twice for the park, twice for the pick). Only a nozzle that
+is parked by its number (`INDX_PARK_NOZZLE`) in the last dock is written down once more, before the
+head goes in. The other docks (all that are not in `home_clearance_docks`) need no note: a home
+leaves them by the back.
 
 `INDX_DOCK_ACCEPT`, `INDX_DOCK_ABORT` and `INDX_DOCK_ASIDE` take `DOCK=<n>`, for the button of a
 screen: they are refused when it is another dock that waits. `INDX_DOCK_ACCEPT` and
@@ -1510,9 +1558,13 @@ something stops the head at about a tenth of a kilogram.
   lane - where a purge, a wipe or a cleaning that was cut short leaves it - is in it again. **Not covered: a nozzle that somebody put between the lane and the wall by
   hand**, in front of that notch. The step can not tell the wall from the notch, the home goes
   back from there as it would without the step, and into the notch.
-- **A head in a dock** is not helped by this and not harmed: the step is ended by the load
-  cell or by motors that give at `safe_start_current`, and the home leaves the dock by the
-  back as it always did.
+- **A head in a dock** is not helped by this: the step is ended by the load cell or by motors
+  that give at `safe_start_current`, and the home leaves the dock by the back as it always did.
+  Behind the last dock that way ends at the front wall of the bin. A tool change that was cut
+  short in there is on record, and no home begins until the head is
+  [out of the dock](#dock-calibration); in front of that dock the step is enough. **Not
+  covered: a head with a nozzle that somebody pushed into the last dock by hand**, with no
+  calibration of it under way.
 - `COREXY_HOME SAFE_START=0` leaves the step out, `SAFE_START=1` makes it where the config does
   not. The homes that a failed measurement repeats start from the origin point and do without.
 - **Without a `[load_cell_touch]` (or with `safe_start_touch: 0`) there is no step, and no home
@@ -1645,6 +1697,11 @@ whole numbers of the last home, relative to the calibration), `homes` and `failu
   printer's, if that is lower) and puts back what it found, also when it ends with an error.
   Prusa's firmware homes a Core One at 1250 mm/s². The first printer was calibrated at 500 and
   homes at 500, with `max_accel: 7000` for its prints.
+- **A velocity limit does not slow a home down.** The drivers report a stall only above a speed
+  (`coolstep_threshold`, 33 mm/s here), so at `SET_VELOCITY_LIMIT VELOCITY=30` the motors would
+  push on at the stops. A home, a calibration and a measurement run with at least the
+  `max_velocity` of the configuration and put back what was set, also after an error; the check
+  that a dock is free and the push into a dock that is calibrated do the same for their own speed.
 - A stall is only noted at speed. A stop that one motor meets before it is at `measure_speed`
   can not be measured (the command says so): take a larger `origin_offset` then.
 - One motor moves the head less than two do, and it moves it alone: the stall sensitivity that
@@ -1728,6 +1785,7 @@ gcode:
     SET_KINEMATIC_POSITION SET_HOMED=z CLEAR_HOMED=z
     {% endif %}
     INDX_PICK_TOOL TOOL=0 S=1 L=0 D=0
+    SET_KINEMATIC_POSITION SET_HOMED=z CLEAR_HOMED=z
     SET_KINEMATIC_POSITION Z=3 SET_HOMED=z
     {% endif %}
     G1 X10 Y10 F12000
@@ -1764,7 +1822,9 @@ gcode:
   the tool of the printer that is picked (`INDX_PICK_TOOL`), whatever a print has mapped its
   tools to: `T0` would go by that mapping. Once the tool is picked Z is made up again for the
   way to where it homes: the mesh of the last print may still be there, and a move through a
-  mesh is a move of Z. A head that holds a nozzle homes with it, and `G28 X Y` picks nothing.
+  mesh is a move of Z. A home that ends in between, with an error or a stop, leaves Z not homed,
+  also when it was homed before. A head that holds a nozzle homes with it, and `G28 X Y` picks
+  nothing.
 - **Z homes where there is a bed**: X10 Y10 is the `Z_SAFE_HOMING` point of Prusa's firmware
   for a Core One with INDX. In front of the bed are the docks, to its right the tool offset
   sensor and the waste bin.
@@ -2105,7 +2165,10 @@ A `runout_gcode` that fails pauses the print too (`pause_on_runout`, on by defau
 is resumed while the sensor still sees no filament is stopped again, the same way.
 
 The sensor of a tool that waits in its dock stops nothing. The runout counts, as above, when that
-tool is picked and still has no filament. A print is a file that the printer prints from its
+tool is picked and still has no filament. Nor does that of a tool that was merely left in the head
+when the print began, or that the printer picks by itself for the lever of the chamber vent: a tool
+counts once the g-code of the print picks it (`T<n>`, also when it is in the head already), feeds
+filament with it, or a spool join takes it. A print is a file that the printer prints from its
 virtual SD card, or one that a host prints by sending its g-code line by line (the host is told
 to stop: `action:paused`); g-code that a user types is none, and a tool without filament can be
 moved about.
@@ -2127,7 +2190,15 @@ another one in the pause, every button of the change is refused before it heats 
 anything. The same goes for an SD print that a macro unloads in the pause (`SDCARD_RESET_FILE`), also one
 that a host handed to the SD card, even before the host sends its `HOST_PRINT STATE=end`; `M600`
 is refused then as well. A pause that the host announced
-(`HOST_PRINT STATE=pause`) is still the print, and its buttons work. Simulated only.
+(`HOST_PRINT STATE=pause`) is still the print, and its buttons work. A cancel (`CANCEL_PRINT`) also
+closes the prompt of the change on every screen. Simulated only.
+
+`M600` changes the filament at the temperature that the print has the nozzle at. If that is more than
+15 °C below the nozzle temperature of the tool's filament in `[filaments]`, it takes the latter, and
+gives the print its own temperature back at the end: after each pick of a tool the slicer first heats
+to about 45 °C below the temperature it prints at (`coreone/slicer`), and before the first layer the
+nozzle is as warm as for probing. A print that is up to 15 °C cooler than the preset is changed at
+its own temperature. Simulated only.
 
 ### Configuration
 
@@ -2144,10 +2215,10 @@ is refused then as well. A pause that the host announced
 #                               # INDX_FILAMENT_SENSOR_CALIBRATE and SAVE_CONFIG
 
 [filaments]                     # forgets what a tool had loaded when its filament is pulled out
-                                # (not in a print, or in the pause of one)
+                                # (in a print, or in the pause of one: once that is over)
 sensor_tool0: filament_switch_sensor tool0
 sensor_tool1: filament_switch_sensor tool1
-# ...
+# ...                           # (the printer.cfg of coreone/config has all eight)
 
 [indx_head]
 #aux_requests: True             # False: as with a firmware that has no such requests
@@ -2218,7 +2289,8 @@ tube off at the tool and pull the rest out there.
   with none. A sensor that is not connected, or that the board has not read yet, is left out
   and named. `SAVE_CONFIG` keeps the result.
 - `QUERY_FILAMENT_SENSOR SENSOR=tool<n>`, `SET_FILAMENT_SENSOR SENSOR=tool<n> ENABLE=<0|1>` —
-  as for any filament sensor of Klipper. A sensor that is switched off stops no print.
+  as for any filament sensor of Klipper. A sensor that is switched off stops no print, and
+  `[filaments]` forgets nothing for it.
 - `STOCK_EXTENSION_STATUS` lists the eight readings as the board reports them.
 
 `printer.indx_filament_sensors` has `state` (`ok`; `no_answer`: the board stopped answering,
@@ -2253,7 +2325,8 @@ acted on last in the print that runs or is paused, and the number of that print
   pauses a print that has filament. Calibrate with all filaments in (or all out), and look at
   `INDX_FILAMENT_SENSORS` afterwards.
 - A sensor that drops off the board (`disconnected`), and a board that stops answering, keep
-  what was known: neither is a runout. `state` and the sensor's `state` tell.
+  what was known: neither is a runout, nor filament that was pulled out. `state` and the sensor's
+  `state` tell.
 - A board that does not answer keeps the bus for the 10ms that its answer may take, twice a
   second, and the head is not asked for anything in that time. No such request is made during a
   homing or probing move; the temperature and the samples for anything else arrive that much
@@ -2395,6 +2468,70 @@ lowest pull in a purge, which should stay well above 1 kg.
   likely cause, and has not been confirmed.
 - A roll that turns hard, or a tight bend of the tube, adds to the pull. If the highest pull of a
   tool comes near the limit, look at the way of its filament first.
+
+## Heat break fan
+
+> New (2026-12-25), and **on** in the stock configuration. The pause has only been tested with a
+> simulated head. How the real head reports a fan that has stopped comes from the sources of its
+> firmware: nobody has stopped the fan of a printer yet.
+
+The small fan on the head keeps the filament above the nozzle cold. Without it, that filament
+goes soft and sticks, and the nozzle clogs some minutes into the print. The head runs the fan by
+itself, at full power while the nozzle is heated or hotter than 50 °C and for two minutes after
+that. It reports the speed and whether the fan turns, and it goes on heating when it doesn't.
+
+`[indx_heatbreak_fan]` looks at those reports. When the nozzle is hot or heated, the fan is
+switched on, and every report of ten seconds in a row says that it isn't turning, the message
+"The heat break fan on the tool head isn't turning" appears. What happens then:
+
+| | |
+|---|---|
+| In a print, of a file or of a host | The `stall_gcode` runs, between two commands of the print. In the stock configuration that is `_HEATBREAK_FAN_STALLED` of [coreone/macros](../macros/README.md): the print is paused as with `PAUSE`, the nozzle goes off (the bed stays on), a prompt says what to check, and the printer [beeps](#beeper). `RESUME` heats the nozzle again and continues the print |
+| Without a print | The nozzle heater is turned off |
+| In a pause that somebody else made | Only the message: the filament change, for one, needs its hot nozzle. If the fan still isn't turning ten seconds after the print goes on, the print is paused for it |
+
+**A print is paused once for each stall.** If you resume with a fan that still isn't turning, a
+message says so and the print goes on. Once the fan has turned, the next stall pauses the print
+again, and so does the same stall in the next print.
+
+A command that is running is finished first. The start of a print is one long command: a fan that
+fails while the bed heats up gives its message at once, and the pause comes after the start.
+
+To check the fan between two prints, run `INDX_SELFTEST CHECKS=fans` (see
+[Self-test](#self-test)). The first printer's read 13363 rpm there.
+
+### Configuration
+
+To switch it off, write this into `printer.cfg`, after the includes:
+
+```
+[indx_heatbreak_fan]
+enable: False
+```
+
+| Option | Default | |
+|---|---|---|
+| `enable` | `True` | Whether the fan is looked at |
+| `stall_time` | 10 | How long it may stand still (s, 3 to 60) |
+| `stall_gcode` | none: `PAUSE` and `M104 S0` | What to do about it in a print. The stock configuration has `_HEATBREAK_FAN_STALLED`. After the default, the nozzle has to be heated by hand before `RESUME` |
+
+`printer.indx_heatbreak_fan` has `enabled` and `stalled`.
+
+### What is no stall
+
+- A fan that is off because the nozzle is cold, and one that runs for the head's board alone.
+- A fan that turns now and then: one good report in ten seconds is enough. A fan that turns
+  slowly is good for the head, too: its firmware only tells whether it saw the fan turn at all.
+- A head that isn't ready, or whose last report is older than a second.
+- The [self-test](#self-test) and the [heater self-test](#heater-self-test), which run the fan
+  themselves and say what they find.
+
+### Where it differs from Prusa's firmware
+
+The firmware (`marlin_server.cpp`) also warns, pauses a print and turns the nozzle off, whose
+temperature the resume brings back. It does so at the first bad report, and also turns the nozzle
+off in a pause. And it pauses a print again at each resume until the fan turns, where this one
+lets it go on.
 
 ## Tool offset calibration
 
@@ -3093,6 +3230,15 @@ have arc fitting on, and Klipper knows `G2` and `G3` only with that section), a 
 and an `[extruder]` with `max_extrude_cross_section: 50` and `max_extrude_only_distance: 100` —
 a purge is a lot of filament on a short way.
 
+Of an object that was canceled in a print (`EXCLUDE_OBJECT`) only the lines of the file are left
+out. What the printer does by itself is carried out, also while the file is inside of such an
+object: a tool change with its purge in the waste bin, a home, and the steps of `PAUSE`, `M600`
+and the other macros. `RESUME` goes to where the file goes on, and the rest of the object is still
+left out. After a tool change, a visit to the waste bin or a home nothing is made up for the way to
+a canceled object. (Before, the first `G0 Z` in the waste bin could take the nozzle through its
+wall, and `PAUSE` and `M600` did not move.) With the print canceled the list of its objects is
+empty.
+
 A configuration of your own also wants `[gc_tune]`, which `coreone/config/machine-common.cfg` has.
 Klipper runs Python's garbage collection itself when it looks idle, also between the steps of a
 homing or probing move, and those are sent only 0.1 s ahead. Without the section a full collection
@@ -3119,8 +3265,8 @@ while a print runs or is paused, of a file or of a host.
   `M25`, heats it again and waits before the print goes on. A `PAUSE` (or `M600`) after such
   a timeout in an `M25` pause heats to the temperature the nozzle had before the timeout.
   `RESUME` does not go on while the nozzle is set below `min_extrude_temp`: heat it, then
-  `RESUME` again. Without a paused print the idle timeout turns the heaters and the motors
-  off. (Simulated only.)
+  `RESUME` again. (A print that was paused with an empty head goes on without a nozzle.) Without
+  a paused print the idle timeout turns the heaters and the motors off. (Simulated only.)
 - **A pause before the first layer** finds the nozzle too cold to extrude, as it should be: at
   100 to 120 °C while the bed heats up, and at the temperature for probing (150 °C for PLA) from the
   cleaning before the bed mesh until the mesh is done. `RESUME` goes on at the temperature that the
@@ -3248,11 +3394,11 @@ a print runs or is paused, of a file or of a host that streams it, and in a paus
 
 | Check | Passes when |
 |---|---|
-| `boards` | the head is ready, reports no fault and gets 21 to 26 V, and its bus loses next to nothing; the extension board is ready and powers the head; the tool offset sensor is ready (each of the last two only where the printer has it) |
+| `boards` | the head is ready, reports no fault and gets 21 to 26 V, and next to no request to it failed: one in a thousand, counting those without an answer, with a damaged one, and those it refused (the message says which); the extension board is ready and powers the head; the tool offset sensor is ready (each of the last two only where the printer has it) |
 | `temperatures` | nozzle, head board, bed and chamber read something that can be true (5 C and up; warm from a print is fine) |
-| `load_cell` | for 3 seconds it delivers its samples at its rate, and all of them are within 150 g of each other with nothing at the nozzle |
+| `load_cell` | for 3 seconds it delivers its samples at its rate, and all of them are within 150 g of each other with nothing at the nozzle. A reading that doesn't change at all is a load cell that measures nothing, and fails |
 | `filament_sensors` | the sensors of the tools answer (which tools have filament is told, and so is a sensor that is not calibrated yet: neither is a fault) |
-| `fans` | every fan gets to its speed at full power within 10 seconds: the print fan (3000 rpm), each of the two chamber fans (4000), the fan of the advanced filtration (1500), the fan of the docks (3000), and the fan of the heat break. Each runs for some seconds and is then what it was. A fan whose speed can not be read is named and not judged |
+| `fans` | every fan gets to its speed at full power within 10 seconds: the print fan (3000 rpm), each of the two chamber fans (4000), the fan of the advanced filtration (1500), the fan of the docks (3000), and the fan of the heat break. Each runs for some seconds and is then what it was. A section that runs a fan by itself meanwhile, as the filter's does for ten minutes after a print, doesn't spoil its test. A fan whose speed can not be read is named and not judged |
 
 The speeds are well below what the first printer's fans run at (5900, 8500, 3400 and 5800 rpm).
 
@@ -3444,7 +3590,7 @@ The xBuddy has a buzzer, and `[indx_beeper]` uses it when the printer needs some
 
 | | When |
 |---|---|
-| Three short beeps | A print stopped by itself: a `PAUSE` or `M600` in its file, filament that ran out or [is stuck](#stuck-filament), a tool that feeds nothing, a nozzle that the head lost, a chamber that got too hot, an error. Also when a print that was to start later asks whether the plate is clear |
+| Three short beeps | A print stopped by itself: a `PAUSE` or `M600` in its file, filament that ran out or [is stuck](#stuck-filament), a tool that feeds nothing, a [heat break fan](#heat-break-fan) that isn't turning, a nozzle that the head lost, a chamber that got too hot, an error. Also when a print that was to start later asks whether the plate is clear |
 | One long beep | A file was printed to its end |
 | One short beep | The printer worked by itself for some seconds, and now waits for an answer or for a hand: "Push the filament into the tool", "Did filament come out of the nozzle?", a filament that can be pulled out after an unload, the steps of a filament change, a cold pull, the calibration, the self-test and the setup |
 
@@ -4317,9 +4463,13 @@ What is open:
   things in. The simulated bed is stiff and cold, and its load cell is as good as its numbers:
   what a real nozzle with filament on it, a sheet that is not there, a bed that heats up or a
   load cell that drifts do to a probe is not in it, and was seen on that one printer only.
-- **A home from in front of the last dock** (above) is still what happens when the head got
-  there some other way: moved by hand with the motors off, or after an emergency stop in the
-  middle of a change. A `G28` does not know where the head is.
+- **A home from the last dock.** With a nozzle in the head the way back is through the front wall
+  of the waste bin. In front of the dock the step to the side of `safe_start` makes the way free;
+  in the dock it can not. A tool change that is cut short in there (an emergency stop, the power)
+  is on record, and nothing homes until the head was pushed out
+  ([Dock calibration](#dock-calibration)). A head that got into that dock some other
+  way, moved by hand with the motors off, is on no record: a `G28` does not know where the head
+  is. (Simulated only.)
 - **Tool changes at speed**: five rounds over all tools worked, the last one at 50 mm/s, which
   is as fast as the `max_velocity` of the bring-up lets it. Prusa's
   firmware goes into a dock at 100 mm/s and homes at 70 mm/s with a stall sensitivity of -2 on
@@ -4415,6 +4565,9 @@ limit for others:
   integrator.
 - The self-test mode of the head: that the heatbreak fan runs in it and reports a speed within
   three seconds.
+
+Of the [heat break fan](#heat-break-fan), only one that turns has been seen. What the head reports
+of one that has stopped is read from its firmware's sources, and the pause that follows has not run on a printer.
 
 Of the hotend temperature model, only the arithmetic is verified (the section is not in the
 configuration of the first printer):

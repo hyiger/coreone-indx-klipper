@@ -52,7 +52,7 @@ def tip(moves):
 def status(name):
     # (the real parameters of a material, by the name that a user gives)
     fil = object.__new__(filaments.Filaments)
-    fil.overrides = {}
+    fil.overrides, fil.old_names = {}, {}
     return bool(fil.params(name)['is_flexible'])
 
 def test_which_is_soft():

@@ -23,6 +23,7 @@ TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
 sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
 from extras import (gcode_macro, indx_filament_sensors, indx_gate,
+                    indx_tool_mapping,
                     indx_toolchanger, virtual_sdcard, pause_resume,
                     print_stats)
 import gcode as klippy_gcode
@@ -85,6 +86,8 @@ class FakeGcmd:
         if minval is not None and value < minval:
             raise ValueError("%s below %s" % (name, minval))
         return value
+    def get_int(self, name, default=None, **kw):
+        return int(self.params.get(name, default))
     def get_raw_command_parameters(self):
         return self.raw
     def respond_raw(self, msg):
@@ -164,6 +167,7 @@ class Machine:
         pr.recover_velocity = 50.
         pr.is_paused = pr.sd_paused = pr.pause_command_sent = False
         pr.pause_count, pr.host_print = 0, None
+        pr.print_tool = (None, None)
         self.pr = self.printer.objects['pause_resume'] = pr
     def gcmd(self, raw="", **params):
         return FakeGcmd(self.gcode, raw, **params)
@@ -939,6 +943,60 @@ def test_idle_timeout(m):
               and p.status['toolhead'].homed_axes == "", "idle %s (%s): %s"
               % (what, m.stats.state, ran))
 
+def test_heatbreak_fan(m):
+    # The fan of the heat break stops in a print ([indx_heatbreak_fan] of
+    # machine-common.cfg runs its script; when, is tested in
+    # stuck_filament_test.py): the print is paused and the nozzle goes off,
+    # not the bed.  RESUME heats it again before the print goes on.
+    p = Macros(m)
+    def stalls(target):
+        p.status['extruder']['target'] = target
+        del p.ran[:]
+        m.gcode.on_line = lambda script: (
+            script == "G1 X5" and p.run("_HEATBREAK_FAN_STALLED"))
+        m.start("m25.gcode")
+        m.gcode.on_line = None
+        del m.gcode.ran[:]
+        check(m.pr.is_paused and m.stats.state == 'paused'
+              and p.status['extruder'].target == 0.
+              and p.status['heater_bed'].target == 60.
+              and p.status['toolhead'].homed_axes == "xyz"
+              and p.ran[-1].endswith("action:prompt_show\""),
+              "a fan that has stopped: %s, ran %s" % (m.stats.state, p.ran))
+        ran = [l for l in p.ran if l.startswith(("M10", "PAUSE"))]
+        del p.ran[:]
+        return ran
+    # (also when nothing happens for long: the idle timeout changes nothing
+    # in that)
+    for idle in (False, True):
+        check(stalls(215.) == ["PAUSE_BASE", "M104 S0"], "the heater")
+        if idle:
+            p.idle()
+        check(refused(p.run, "M24") is not None, "M24 in the pause")
+        del p.ran[:]
+        p.run("RESUME")
+        m.reactor.run()
+        heat = [l for l in p.ran if l.startswith(("M10", "RESUME"))]
+        check(heat == ["M109 S215.0", "RESUME_BASE VELOCITY=50.0"]
+              and p.status['extruder'].target == 215.,
+              "RESUME after it: %s" % (p.ran,))
+        ran_rest(m, "RESUME after it", [
+            "RESTORE_GCODE_STATE NAME=PAUSE_STATE MOVE=1 MOVE_SPEED=50.0000",
+            "M25"])
+    # A nozzle that was hot and not heated: nothing to switch off, and
+    # RESUME tells to heat it, as always.  (The client's macro says so when
+    # the nozzle is too cold by then, _RESUME_AT_BIN when it is still hot)
+    check(stalls(0.) == ["PAUSE_BASE"], "a nozzle that is off")
+    msg = None
+    try:
+        p.run("RESUME")
+    except harness.Refused as e:
+        msg = str(e)
+    check(("at least 170 C" in str(msg) or "not hot enough" in str(p.ran))
+          and "RESUME_BASE" not in str(p.ran) and m.pr.is_paused,
+          "RESUME with the nozzle off: %s, ran %s" % (msg, p.ran))
+    m.cancel()
+
 def test_pause_after_m25_idle(m):
     # (#258) After M25 and the idle timeout the nozzle is off, and what it
     # was set to is noted in M24.  A PAUSE in that pause (M600, or PAUSE)
@@ -1435,6 +1493,10 @@ def host_changer(m):
     tc = object.__new__(indx_toolchanger.IndxToolchanger)
     tc.printer, tc.reactor, tc.gcode = m.printer, m.reactor, m.gcode
     tc.calibrating = None
+    # (tool 0 is in the head, see also put_tool)
+    tc.tool, tc.verified, tc.unknown_nozzle = 0, True, False
+    tc.lost_tool = tc.notice = tc.tool_mapping = None
+    tc.last_change = {'id': 0, 'completed': False}
     tc._init_stream()
     objects['indx_toolchanger'] = tc
     return tc
@@ -1948,8 +2010,9 @@ def resume_machine(sd_dir):
     tc = host_changer(m)
     p = Macros(m)
     p.job, p._find_job = tc.print_job, tc._find_job
-    m.printer.objects['print_stats'] = m.stats
-    for section in ("gcode_macro M600", "indx_nozzle_cleaner"):
+    m.printer.objects.update(print_stats=m.stats, virtual_sdcard=m.sd)
+    for section in ("gcode_macro M600", "gcode_macro _RESUME_EMPTY_HEAD",
+                    "indx_nozzle_cleaner"):
         m.printer.objects[section] = FakeMacro(p, section)
     p.macros["CLIENT"] = p.macros.pop("RESUME")
     p.sections["CLIENT"] = p.sections.pop("RESUME")
@@ -1958,6 +2021,8 @@ def resume_machine(sd_dir):
     dispatch = resume_dispatch(m, collections.namedtuple(
         'Client', 'run')(client))
     p.on["RESUME"] = lambda p: dispatch.run_script_from_command(p.ran[-1])
+    dispatch.register_command("_RESUME_EMPTY_HEAD", lambda gcmd:
+                              harness.Printer.run(p, gcmd.get_commandline()))
     return m, tc, p, dispatch
 
 # RESUME does nothing: no line of the client's macro runs, and nothing
@@ -2136,6 +2201,245 @@ def test_resume_in_a_filament_change(m):
                 check(change.step == "" and p.ran[-1].startswith(
                     "RESUME_BASE"), "the change ended with %s, %s"
                     % (change, p.ran[-3:]))
+
+# A tool change that came to its end (None: P0), and its nozzle, hot or not
+def put_tool(tc, p, tool, target=215.):
+    if tool is None:
+        target = 0.
+    tc.tool, tc.verified, tc.unknown_nozzle = tool, True, False
+    tc.notice = None
+    tc.last_change = {'id': tc.last_change['id'] + 1, 'completed': True}
+    p.status['indx_toolchanger']['tool'] = -1 if tool is None else tool
+    p.status['extruder'].update(target=target, can_extrude=target > 170.)
+
+# A print that is paused with this in the head.  then: what the print does
+# itself after its PAUSE
+def paused_with(sd_dir, how, tool, then=None, before=None):
+    m, tc, p, dispatch = resume_machine(sd_dir)
+    put_tool(tc, p, tool)
+    if before is not None:
+        before(m, tc, p)
+    def pause(script=None):
+        p.run("PAUSE")
+        if then is not None:
+            then(m, tc, p)
+    if how == "a host's print":
+        host_print(m, tc, "start")
+        pause()
+        host_print(m, tc, "pause")
+    elif how == "M25":
+        start_m25(m)
+        pause()
+    else:
+        m.gcode.on_line = lambda script: script == "M25" and pause()
+        m.start("m25.gcode")
+        m.gcode.on_line = None
+    check(m.pr.is_paused, "%s is not paused" % (how,))
+    del p.ran[:], m.gcode.ran[:], m.gcode.responses[:]
+    return m, tc, p, dispatch
+PRINTS = ("a file", "M25", "a host's print")
+
+# RESUME goes on with the tool that the print was paused with, and with no
+# other: it would draw the rest in another filament, or in the air.  Which
+# one that is, it says before anything is heated or moved.
+def test_resume_with_another_tool(m):
+    sd_dir = m.sd.sdcard_dirname
+    another = ("The print was paused with tool 5, and tool 2 is in the head.",
+               "Pick tool 5", "INDX_PICK_TOOL TOOL=5")
+    empty = ("The print was paused with tool 5, and there's no tool in the"
+             " head.", "in dock 5", "INDX_PICK_TOOL TOOL=5")
+    for how in PRINTS:
+        m, tc, p, dispatch = paused_with(sd_dir, how, 5)
+        status = m.pr.get_status(0.)
+        check(status['paused_tool'] == 5, "%s: %s" % (how, status))
+        put_tool(tc, p, 2)
+        msg = resume_declined(m, p, dispatch, "with tool 2, " + how, *another)
+        check(msg is not None, "%s: tool 2 is no error" % (how,))
+        # (an empty head can't be heated)
+        put_tool(tc, p, None)
+        msg = resume_declined(m, p, dispatch, "without one, " + how, *empty)
+        check(msg is not None and "M109" not in msg, "%s: %s" % (how, msg))
+        tc.unknown_nozzle = True
+        resume_declined(m, p, dispatch, "with an unknown one, " + how,
+                        "doesn't know which nozzle", "INDX_PARK_NOZZLE")
+        # The tool of the print is back
+        put_tool(tc, p, 5)
+        dispatch.run_script_from_command("RESUME")
+        goes_on(m, how, "RESUME with the tool of the print")
+        status = m.pr.get_status(0.)
+        check(status['paused_tool'] is None and p.ran, "%s" % (status,))
+    # The next pause is one of the tool that it has then
+    m, tc, p, dispatch = paused_with(sd_dir, "M25", 5)
+    put_tool(tc, p, 2)
+    m.pr.cmd_CLEAR_PAUSE(m.gcmd())
+    p.run("PAUSE")
+    check(m.pr.get_status(0.)['paused_tool'] == 2, "the next pause")
+    # A printer without the tool changer
+    m = Machine(sd_dir)
+    start_m25(m)
+    m.pr.cmd_PAUSE(m.gcmd())
+    check(m.pr.get_status(0.)['paused_tool'] is None, "without INDX")
+    m.pr.cmd_RESUME(m.gcmd())
+    m.reactor.run()
+    check(m.stats.state == 'complete', "RESUME without INDX")
+
+# A nozzle that a print has lost is still the one that it goes on with
+def test_resume_after_a_lost_nozzle(m):
+    sd_dir = m.sd.sdcard_dirname
+    m, tc, p, dispatch = resume_machine(sd_dir)
+    put_tool(tc, p, 5)
+    class Quiet:
+        def __getattr__(self, name):
+            return lambda *args: None
+    tc.name, tc.busy, tc.counts = "changer", False, {'lost_nozzles': 0}
+    tc.heater = tc.head = Quiet()
+    tc.auto_retract = tc.state_file = tc.head_in_dock = None
+    tc.home_clearance_docks = (7,)
+    def on_line(script):
+        if script == "M25":
+            tc._handle_lost_tool(0.)
+        elif script == "PAUSE":
+            check(tc.tool is None, "the head still has tool %s" % (tc.tool,))
+            p.status['indx_toolchanger']['tool'] = -1
+            p.status['extruder'].update(target=0., can_extrude=False)
+            p.run("PAUSE")
+    m.gcode.on_line = on_line
+    m.start("m25.gcode")
+    m.gcode.on_line = None
+    check(m.stats.state == 'paused' and tc.counts['lost_nozzles'] == 1
+          and m.pr.get_status(0.)['paused_tool'] == 5
+          and tc.get_print_tool() == (None, None),
+          "a lost nozzle: %s, %s" % (m.pr.get_status(0.), tc.notice))
+    msg = resume_declined(m, p, dispatch, "without the lost nozzle",
+                          "paused with tool 5", "no tool in the head")
+    check("M109" not in msg, msg)
+    put_tool(tc, p, 2)
+    resume_declined(m, p, dispatch, "with another one", "Pick tool 5")
+    put_tool(tc, p, 5)
+    del m.gcode.ran[:]
+    dispatch.run_script_from_command("RESUME")
+    goes_on(m, "a file", "RESUME with the nozzle that was lost")
+
+# The print gets another tool in its pause on purpose: a spool join, its
+# tool mapping, or a line that is the print's own
+def test_resume_with_a_new_tool(m):
+    sd_dir = m.sd.sdcard_dirname
+    def mapped(m, tc, p):
+        mapping = object.__new__(indx_tool_mapping.IndxToolMapping)
+        mapping.mapper = indx_tool_mapping.ToolMapper(8)
+        mapping.mapper.set_mapping(1, 5)
+        mapping.mapper.set_enable(True)
+        tc.tool_mapping = mapping
+    for how in PRINTS:
+        # T1 of the g-code is tool 5, and then tool 2
+        m, tc, p, dispatch = paused_with(sd_dir, how, 5, before=mapped)
+        put_tool(tc, p, 1)
+        resume_declined(m, p, dispatch, "with tool 1", "Pick tool 5")
+        put_tool(tc, p, 2)
+        resume_declined(m, p, dispatch, "with tool 2", "Pick tool 5")
+        tc.tool_mapping.mapper.set_mapping(1, 2)
+        dispatch.run_script_from_command("RESUME")
+        goes_on(m, how, "RESUME with the tool of the new mapping")
+        # A join (do_join notes it: tool_mapping_test.py): tool 5 is empty
+        m, tc, p, dispatch = paused_with(sd_dir, how, 5, before=mapped)
+        put_tool(tc, p, 2)
+        tc.tool_mapping.mapper.set_mapping(1, 2)
+        m.pr.note_tool()
+        put_tool(tc, p, 5)
+        resume_declined(m, p, dispatch, "with the tool that ran out",
+                        "paused with tool 2", "Pick tool 2")
+        put_tool(tc, p, 2)
+        dispatch.run_script_from_command("RESUME")
+        goes_on(m, how, "RESUME after a join")
+    # T<n> and P0 of the print itself, after its PAUSE
+    def change(m, tc, p, tool):
+        tc._change_tool = lambda tool, **params: put_tool(tc, p, tool)
+        tc._map_tool = lambda tool: tool
+        if tool is None:
+            tc.cmd_P0(m.gcmd())
+        else:
+            tc.cmd_T(m.gcmd(), tool)
+    def sent(m, tc, p, tool):
+        # (a line that the host had sent before it knew of the pause)
+        m.printer.objects['gcode_io'].is_dispatching = True
+        change(m, tc, p, tool)
+        m.printer.objects['gcode_io'].is_dispatching = False
+    for how, own in (("a file", change), ("a host's print", sent)):
+        for tool in (2, None):
+            m, tc, p, dispatch = paused_with(
+                sd_dir, how, 5, lambda m, tc, p: own(m, tc, p, tool))
+            what = "tool %s that %s took" % (tool, how)
+            check(m.pr.get_status(0.)['paused_tool']
+                  == (-1 if tool is None else tool), what)
+            dispatch.run_script_from_command("RESUME")
+            goes_on(m, how, "RESUME with the " + what)
+            # ... but not once somebody else sends it
+            m, tc, p, dispatch = paused_with(sd_dir, how, 5)
+            own(m, tc, p, tool)
+            check(m.pr.get_status(0.)['paused_tool'] == 5,
+                  "%s, from somebody" % (what,))
+            resume_declined(m, p, dispatch, what + ", from somebody",
+                            "paused with tool 5")
+
+# A print that was paused with an empty head, after its P0 or before its
+# first T<n>, goes on without a tool: nothing is heated and nothing is fed
+def test_resume_without_a_tool(m):
+    sd_dir = m.sd.sdcard_dirname
+    def heats(p):
+        return [l for l in p.ran if l.startswith(("M104", "M109"))
+                and l != "M109 S0"]
+    for how in PRINTS:
+        for idle in (False, True):
+            what = "%s, idle %s" % (how, idle)
+            m, tc, p, dispatch = paused_with(sd_dir, how, None)
+            check(m.pr.get_status(0.)['paused_tool'] == -1, what)
+            if idle:
+                p.idle()
+                del p.ran[:]
+            dispatch.run_script_from_command("RESUME")
+            goes_on(m, how, "RESUME with an empty head, " + what)
+            check(p.ran[-1].startswith("RESUME_BASE") and not heats(p)
+                  and not [l for l in p.ran if l.startswith("G1 E")]
+                  and p.status['extruder'].target == 0.,
+                  "RESUME with an empty head, %s: ran %s" % (what, p.ran))
+        # A tool that somebody picked in that pause: the print picks its
+        # own.  It stays as hot as it is, and a cold one is refused as ever
+        m, tc, p, dispatch = paused_with(sd_dir, how, None)
+        put_tool(tc, p, 2, 100.)
+        p.status['extruder']['can_extrude'] = True
+        msg = None
+        try:
+            dispatch.run_script_from_command("RESUME")
+        except Exception as e:
+            msg = str(e)
+        # (by _RESUME_AT_BIN, or by Mainsail's macro once it is cold)
+        check(m.pr.is_paused and not heats(p)
+              and ("can't resume yet" in (msg or "")
+                   or "not hot enough" in str(p.ran)),
+              "RESUME with a tool that cools down in %s: %s, ran %s"
+              % (how, msg, p.ran))
+        put_tool(tc, p, 2)
+        del p.ran[:], m.gcode.ran[:]
+        dispatch.run_script_from_command("RESUME")
+        goes_on(m, how, "RESUME with a tool that was picked in the pause")
+        check(p.status['extruder'].target == 215. and "M109 S0" not in p.ran,
+              "a tool that was picked in the pause: ran %s" % (p.ran,))
+    # A head that is empty and that no print has emptied: a tool change
+    # that failed, or a nozzle that fell off before the pause
+    def failed(m, tc, p):
+        tc.last_change['completed'] = False
+    def fell_off(m, tc, p):
+        tc.notice = "The head lost the nozzle of T5"
+    for before in (failed, fell_off):
+        m, tc, p, dispatch = paused_with(sd_dir, "a host's print", None,
+                                         before=before)
+        msg = resume_declined(m, p, dispatch, before.__name__,
+                              "no tool in the head", "INDX_PICK_TOOL")
+        check("M109" not in msg, msg)
+        # (nobody knows which one it was)
+        put_tool(tc, p, 3)
+        dispatch.run_script_from_command("RESUME")
+        goes_on(m, "a host's print", "RESUME after " + before.__name__)
 
 # The last moves of a change, after its last question, are interrupted:
 # nobody is needed any more, and RESUME is the way on once the nozzle is
@@ -2695,7 +2999,8 @@ def test_next_print_in_an_old_pause(m):
                         m.pr.send_pause_command()
                     p.run("PAUSE")
                     check(status(m) == {'is_paused': True, 'pause_count':
-                                        count + 1, 'print_gone': False}
+                                        count + 1, 'paused_tool': 0,
+                                        'print_gone': False}
                           and "action:paused" in " ".join(m.gcode.responses)
                           and tc.current_job()[1:] == ("host", "paused"),
                           "%s in the next print %s: %s, %s"
@@ -2752,6 +3057,7 @@ class RunoutGcode:
 # Returns them, and their next look with what it asks for.
 def runout_sensors(m, tc):
     tc.tool, tc.busy = 0, False
+    tc.note_print_tool()
     m.printer.objects['idle_timeout'].status['state'] = "Printing"
     m.gcode.mutex = PtyMutex()
     m.reactor.register_callback = (

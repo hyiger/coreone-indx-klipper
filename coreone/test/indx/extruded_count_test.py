@@ -38,6 +38,7 @@ def make(tools=3):
     changer.applied_offset = (0., 0., 0.)
     changer.finish_lock = 0.
     changer.auto_retract = None
+    changer.print_job = indx_toolchanger.PrintJob(lambda *args: None)
     changer.tool = None
     changer.tool_count = tools
     changer.extruded = [0.] * tools

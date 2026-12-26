@@ -208,6 +208,19 @@ class UsageTest(unittest.TestCase):
         usage, _ = fb.usage_of(start, end, self.items)
         self.assertEqual([u["spoolId"] for u in usage], ["s1"])
 
+    # A print that is cancelled while M600 waits for the new filament: the
+    # tool is empty then, and the old spool fed all that was used
+    def test_cancelled_in_a_filament_change(self):
+        start = reading("k1", [100.], ["s1"])
+        end = reading("k1", [1100.], [None])
+        for material, changes, want in (("---", 5, ["s1"]), ("---", 6, []),
+                                        ("PLA", 5, []), (None, 5, [])):
+            start["slots"][0]["changes"] = 4
+            end["slots"][0].update(material=material, changes=changes)
+            usage, skipped = fb.usage_of(start, end, self.items)
+            self.assertEqual([u["spoolId"] for u in usage], want)
+            self.assertEqual(len(skipped), 1 - len(want))
+
     def test_left_out(self):
         start = reading("k1", [0., 0.], ["s4", "s3"])
         end = reading("k1", [500., 500.], ["s4", "s3"])

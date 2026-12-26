@@ -118,6 +118,11 @@ def check_files():
     for path in re.findall(r'\[include ../../klipper/([^\]]+)\]', data):
         check(os.path.exists(os.path.join(REPO_DIR, path)),
               "printer.cfg includes %s" % (path,))
+    # A tool forgets its filament when that leaves the sensor of the tool
+    tools = re.findall(r'(?m)^sensor_tool(\d): (.*)$', data)
+    check(tools == [(str(i), "filament_switch_sensor tool%d" % (i,))
+                    for i in range(8)], "the sensors of [filaments]: %s"
+          % (tools,))
     # Nothing of the printer that it was made on
     for name in names:
         check(re.search(r'stm32f427xx_[0-9A-F]{6}|/home/', read(name)) is None,

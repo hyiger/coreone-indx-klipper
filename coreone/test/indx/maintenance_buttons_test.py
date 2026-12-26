@@ -103,7 +103,7 @@ def make(tool=0, vent=True, **state):
         'INDX_PICK_TOOL': pick, 'G12': clean,
         '_FILAMENT_MATERIAL_CHECK': material}, **state)
     printer.materials = object.__new__(filament_spool_test.fm.Filaments)
-    printer.materials.overrides = {}
+    printer.materials.overrides, printer.materials.old_names = {}, {}
     st = printer.status
     st['indx_toolchanger'] = Changer(printer, st['indx_toolchanger'])
     st['indx_toolchanger'].update(
@@ -1660,6 +1660,31 @@ def test_autoload_in_a_print():
               and printer.status["gcode_macro LOAD_FILAMENT"].waiting
               and printer.status[al].asking == -1,
               "PLA after %s: %s" % (what, printer.ran))
+
+# The new filament of an M600 is offered by nobody while its prompt waits,
+# nor once it is loaded.  It is when the print is cancelled at that prompt:
+# the tool is empty then ([filaments], and what M600 has on record)
+def test_autoload_after_a_change():
+    for cancelled in (False, True):
+        printer = autoload_printer()
+        fil, stats = printer.status['filaments'], printer.status['print_stats']
+        fil.loaded[1], fil['out'] = "PLA", [False] * 8
+        insert(printer)
+        watch(printer)
+        stats.update(state="paused")
+        fil.out[1] = True
+        for there in (True, False, True):
+            insert(printer, there)
+            for i in range(2):
+                check(not watch(printer), "an offer in a filament change: %s"
+                      % (printer.ran,))
+        fil.out[1] = False
+        if cancelled:
+            fil.loaded[1] = "---"
+        watch(printer)
+        stats.update(state="cancelled" if cancelled else "complete")
+        check(bool(watch(printer)) == cancelled, "after the change, cancelled"
+              " %s: %s" % (cancelled, printer.ran))
 
 # An offer that is answered when something else has begun: it and the
 # prompt of the other one stay

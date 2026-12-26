@@ -15,11 +15,22 @@ class ExcludeObject:
         self.gcode_move = self.printer.load_object(config, 'gcode_move')
         self.printer.register_event_handler('klippy:connect',
                                         self._handle_connect)
-        self.printer.register_event_handler("virtual_sdcard:reset_file",
-                                            self._reset_file)
+        # (the next file, and a print that was canceled: of a file, or of a
+        # host)
+        for event in ("virtual_sdcard:reset_file",
+                      "virtual_sdcard:cancel_file",
+                      "pause_resume:cancel_host_print"):
+            self.printer.register_event_handler(event, self._reset_file)
+        self.printer.register_event_handler("indx_toolchanger:host_print",
+                                            self._handle_host_print)
+        self.printer.register_event_handler("homing:home_rails_end",
+                                            self._handle_homed)
+        self.printer.register_event_handler("homing:home_via_probe_end",
+                                            self._handle_homed)
         self.next_transform = None
+        # Where the last move that was made has left the head, past the
+        # offsets
         self.last_position_extruded = [0., 0., 0., 0.]
-        self.last_position_excluded = [0., 0., 0., 0.]
 
         self._reset_state()
         self.gcode.register_command(
@@ -46,15 +57,13 @@ class ExcludeObject:
             self.next_transform = self.gcode_move.set_move_transform(self,
                                                                      force=True)
             self.extrusion_offsets = {}
-            self.max_position_extruded = 0
-            self.max_position_excluded = 0
-            self.extruder_adj = 0
+            # How far the filament is pulled back: as the g-code has it,
+            # and really (which differs behind an excluded object)
+            self.retracted_gcode = self.retracted = 0.
             self.initial_extrusion_moves = 5
-            self.last_position = [0., 0., 0., 0.]
-
-            self.get_position()
-            self.last_position_extruded[:] = self.last_position
-            self.last_position_excluded[:] = self.last_position
+            self.last_position_extruded[:] = self.next_transform.get_position()
+            self.last_position = list(self.last_position_extruded)
+            self.last_extruder = self.toolhead.get_extruder().get_name()
 
     def _handle_connect(self):
         self.toolhead = self.printer.lookup_object('toolhead')
@@ -80,7 +89,29 @@ class ExcludeObject:
 
     def _reset_file(self):
         self._reset_state()
+        self._clear_offsets((0, 1, 2))
         self._unregister_transform()
+
+    # The print of a host is over, or its host says that one begins (one that
+    # is seen by its moves has sent its objects by then).  Not while a file
+    # prints: a host may have handed its print to the virtual SD card.
+    def _handle_host_print(self, state, marked=False):
+        sdcard = self.printer.lookup_object('virtual_sdcard', None)
+        if ((marked or state == "end")
+            and getattr(sdcard, 'current_file', None) is None):
+            self._reset_file()
+
+    # A homed axis is where it was homed, whatever the g-code had for it
+    def _handle_homed(self, homing_state, rails):
+        self._clear_offsets(homing_state.get_axes())
+
+    def _clear_offsets(self, axes):
+        if self.next_transform is None:
+            return
+        for offset in self.extrusion_offsets.values():
+            for axis in axes:
+                offset[axis] = 0.
+        self.gcode_move.reset_last_position()
 
     def _get_extrusion_offsets(self, num_coord):
         ename = self.toolhead.get_extruder().get_name()
@@ -92,26 +123,50 @@ class ExcludeObject:
             offset.extend([0.] * (num_coord - len(offset)))
         return offset
 
+    # This is asked for whenever the printer has moved the head by itself (a
+    # tool change, the nozzle cleaner, a home): the g-code goes on from
+    # there.  An offset in X or Y that an excluded object has left is of the
+    # place where the head was before, and a later line would make up for it
+    # with a move to the side - in the waste bin, for one.  The height is
+    # still the one that the g-code has: a tool change ends where it began.
     def get_position(self):
         pos = self.next_transform.get_position()
         offset = self._get_extrusion_offsets(len(pos))
-        for i in range(len(pos)):
-            self.last_position[i] = pos[i] + offset[i]
+        last = self.last_position_extruded
+        if abs(pos[0] - last[0]) > 1e-6 or abs(pos[1] - last[1]) > 1e-6:
+            offset[0] = offset[1] = 0.
+        ename = self.toolhead.get_extruder().get_name()
+        if ename != self.last_extruder:
+            self.last_extruder = ename
+            self.retracted_gcode = self.retracted = 0.
+        else:
+            delta_e = pos[3] - last[3]
+            self.retracted_gcode = max(0., self.retracted_gcode - delta_e)
+            self.retracted = max(0., self.retracted - delta_e)
+        last[:] = pos
+        self.last_position[:] = [p + o for p, o in zip(pos, offset)]
         return list(self.last_position)
+
+    # Follow the retraction of the g-code.  (A line that prints does so with
+    # a full nozzle, also the first one of a tool that was just picked.)
+    def _track_retraction(self, newpos):
+        delta_e = newpos[3] - self.last_position[3]
+        if delta_e > 0. and newpos[:2] != self.last_position[:2]:
+            self.retracted_gcode = 0.
+        else:
+            self.retracted_gcode = max(0., self.retracted_gcode - delta_e)
 
     def _normal_move(self, newpos, speed):
         offset = self._get_extrusion_offsets(len(newpos))
+        moves_xy = newpos[:2] != self.last_position[:2]
+        moves_e = newpos[3] != self.last_position[3]
 
-        if self.initial_extrusion_moves > 0 and \
-            self.last_position[3] != newpos[3]:
+        if self.initial_extrusion_moves > 0 and moves_e \
+            and self._is_file_line():
             # Since the transform is not loaded until there is a request to
             # exclude an object, the transform needs to track a few extrusions
             # to get the state of the extruder
             self.initial_extrusion_moves -= 1
-
-        self.last_position[:] = newpos
-        self.last_position_extruded[:] = self.last_position
-        self.max_position_extruded = max(self.max_position_extruded, newpos[3])
 
         # These next few conditionals handle the moves immediately after leaving
         # and excluded object.  The toolhead is at the end of the last printed
@@ -120,27 +175,26 @@ class ExcludeObject:
         # Ideally, there will be Z and E moves right away to adjust any offsets
         # before moving away from the last position.  Any remaining corrections
         # will be made on the firs XY move.
-        if (offset[0] != 0 or offset[1] != 0) and \
-            (newpos[0] != self.last_position_excluded[0] or \
-            newpos[1] != self.last_position_excluded[1]):
+        if moves_xy:
             for i in range(len(newpos)):
                 if i != 3:
-                    offset[i] = 0
-            offset[3] += self.extruder_adj
-            self.extruder_adj = 0
+                    offset[i] = 0.
+        elif newpos[2] != self.last_position[2]:
+            offset[2] = 0.
 
-        if offset[2] != 0 and newpos[2] != self.last_position_excluded[2]:
-            offset[2] = 0
+        if moves_xy or moves_e:
+            # This adjustment value is used to compensate for any retraction
+            # differences between the last object printed and excluded one.
+            offset[3] += self.retracted_gcode - self.retracted
+            self._track_retraction(newpos)
+            self.retracted = self.retracted_gcode
 
-        if self.extruder_adj != 0 and \
-            newpos[3] != self.last_position_excluded[3]:
-            offset[3] += self.extruder_adj
-            self.extruder_adj = 0
-
+        self.last_position[:] = newpos
         tx_pos = newpos[:]
         for i in range(len(newpos)):
             tx_pos[i] = newpos[i] - offset[i]
         self.next_transform.move(tx_pos, speed)
+        self.last_position_extruded[:] = tx_pos
 
     def _ignore_move(self, newpos, speed):
         offset = self._get_extrusion_offsets(len(newpos))
@@ -148,9 +202,8 @@ class ExcludeObject:
             if i != 3:
                 offset[i] = newpos[i] - self.last_position_extruded[i]
         offset[3] = offset[3] + newpos[3] - self.last_position[3]
+        self._track_retraction(newpos)
         self.last_position[:] = newpos
-        self.last_position_excluded[:] = self.last_position
-        self.max_position_excluded = max(self.max_position_excluded, newpos[3])
 
     def _move_into_excluded_region(self, newpos, speed):
         self.in_excluded_region = True
@@ -158,18 +211,35 @@ class ExcludeObject:
 
     def _move_from_excluded_region(self, newpos, speed):
         self.in_excluded_region = False
-
-        # This adjustment value is used to compensate for any retraction
-        # differences between the last object printed and excluded one.
-        self.extruder_adj = self.max_position_excluded \
-            - self.last_position_excluded[3] \
-            - (self.max_position_extruded - self.last_position_extruded[3])
         self._normal_move(newpos, speed)
 
     def _test_in_excluded_region(self):
         # Inside cancelled object
         return self.current_object in self.excluded_objects \
-            and self.initial_extrusion_moves == 0
+            and self.initial_extrusion_moves == 0 \
+            and self._is_file_line() and not self._is_in_cleaner()
+
+    # Only the lines of the file are of an object: those that come from the
+    # virtual SD card, or from a host that is not paused.  The steps of a
+    # macro (PAUSE, M600, a home) and what somebody sends in between move the
+    # printer as they would anywhere else.  (The move of a G10 is the G10.)
+    def _is_file_line(self):
+        retraction = self.printer.lookup_object('firmware_retraction', None)
+        own = getattr(retraction, 'is_running', False)
+        if self.gcode.script_depth > own:
+            return False
+        sdcard = self.printer.lookup_object('virtual_sdcard', None)
+        if sdcard is not None and sdcard.is_cmd_from_sd():
+            return not sdcard.is_on_error_running()
+        gcode_io = self.printer.lookup_object('gcode_io', None)
+        pause_resume = self.printer.lookup_object('pause_resume', None)
+        return getattr(gcode_io, 'is_dispatching', False) \
+            and not getattr(pause_resume, 'is_paused', False)
+
+    # ... nor is the purge of a tool change, over the waste bin
+    def _is_in_cleaner(self):
+        cleaner = self.printer.lookup_object('indx_nozzle_cleaner', None)
+        return cleaner is not None and cleaner.is_in_cleaner()
 
     def get_status(self, eventtime=None):
         status = {

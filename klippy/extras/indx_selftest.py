@@ -34,10 +34,14 @@ FAN_SETTLE_TIME = 2.
 # The head keeps the fan of the heat break off for this long before it
 # tells if the fan turns (as indx_heater_selftest.py)
 HEATBREAK_FAN_TIME = 3.
-# Bus timeouts that are nothing to tell of: some, and one in so many
-# status reports
-BUS_TIMEOUTS_FEW = 5
-BUS_TIMEOUT_SHARE = 0.001
+# Failed requests to the head that are nothing to tell of: some, and one
+# in so many status reports
+BUS_FAILURES_FEW = 5
+BUS_FAILURE_SHARE = 0.001
+# What the micro-controller counts of them, and what each says
+BUS_FAILURES = (('bus_timeouts', "got no answer"),
+                ('bus_bad_frames', "got a damaged answer"),
+                ('bus_exceptions', "were refused"))
 # What a sensor may read at most (C), by what it is
 BOARD_MAX_TEMP = 90.
 
@@ -121,11 +125,16 @@ class IndxSelftest:
                             % (voltage, self.voltage_min, self.voltage_max))
         else:
             found.append("the head at %.1f V" % (voltage,))
-        timeouts = status.get('bus_timeouts', 0)
+        failures = [(status.get(key) or 0, text)
+                    for key, text in BUS_FAILURES]
+        failed = sum([count for count, text in failures])
         reports = status.get('status_reports', 0)
-        if timeouts > max(BUS_TIMEOUTS_FEW, BUS_TIMEOUT_SHARE * reports):
-            problems.append("%d of %d requests to the INDX head got no"
-                            " answer" % (timeouts, reports))
+        if failed > max(BUS_FAILURES_FEW, BUS_FAILURE_SHARE * reports):
+            problems.append(
+                "%d of %d requests to the INDX head failed (%s)"
+                % (failed, reports, ", ".join(["%d %s" % (count, text)
+                                               for count, text in failures
+                                               if count])))
         extension = self._status('stock_extension')
         if extension is not None:
             if extension.get('state') != "ready":
@@ -227,7 +236,14 @@ class IndxSelftest:
                                                 * rate):
                 problems.append("the load cell sends %.0f samples a second"
                                 " instead of %.0f" % (measured, rate))
-            if max(forces) - min(forces) > self.load_cell_noise:
+            if max(forces) == min(forces):
+                # (the last digits of a load cell that measures are never
+                # still)
+                problems.append("the load cell sent the same reading for"
+                                " %.0f seconds: a load cell that works is"
+                                " never perfectly still, so check the load"
+                                " cell and its wiring" % (span,))
+            elif max(forces) - min(forces) > self.load_cell_noise:
                 problems.append("the load cell reading changes by %.0f g with"
                                 " nothing touching the nozzle (at most %.0f g"
                                 " is allowed)"
@@ -291,18 +307,26 @@ class IndxSelftest:
         return [(what, self.printer.lookup_object(name), kind, read)
                 for what, name, kind, read in fans
                 if self.printer.lookup_object(name, None) is not None]
+    # At full power for a time.  It is asked for again and again: a
+    # section that runs the fan by itself (the chamber's, the filter's)
+    # may set it back at any moment, and a good fan would then be slow.
+    def _full_power(self, obj, duration):
+        end = self.reactor.monotonic() + duration
+        while (self.reactor.monotonic() < end
+               and not self.printer.is_shutdown()):
+            obj.fan.set_speed_from_command(1.)
+            self._pause(POLL_TIME)
     def _run_fan(self, what, obj, min_rpm, read):
         before = obj.get_status(self.reactor.monotonic())['speed']
         if None in read():
             return None, "%s (its speed can't be read)" % (what,)
-        obj.fan.set_speed_from_command(1.)
         try:
             end = self.reactor.monotonic() + self.fan_time
             while 1:
-                self._pause(POLL_TIME)
+                self._full_power(obj, POLL_TIME)
                 rpm = read()
                 if None not in rpm and min(rpm) >= min_rpm:
-                    self._pause(FAN_SETTLE_TIME)
+                    self._full_power(obj, FAN_SETTLE_TIME)
                     rpm = read()
                     if None not in rpm and min(rpm) >= min_rpm:
                         break
