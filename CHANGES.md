@@ -4302,6 +4302,25 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `test_hands_on`. The simulator suites of the calibration and of the
   cancel, which started a file in the middle of a procedure, expect the refusal. — 2026-12-22
 
+- **INDX: tool changes, pauses and cancels with a canceled object in the print (host-side, NO
+  reflash; ⚠ SIMULATED ONLY).** `[exclude_object]` leaves out the moves of an object that was
+  canceled and makes up for the way later. It took every move for one of the file. When the
+  canceled object was the last one of its tool in a layer, the head changed the tool and went to
+  the waste bin, and the first `G0 Z` there made up for the way to that object: with an object
+  in front of the last printed one the nozzle went through the wall of the bin at travel speed,
+  and with one to the right of it the print stopped with "Move out of range". And while the file
+  was inside of a canceled object, the steps of `PAUSE` and `M600` were left out too: no lift, no
+  park, no unload and no load; after a cancel there the bed did not go down and the next jog
+  jumped. Now only lines of the file are left out (from the virtual SD card, or from a host that
+  is not paused): macros, buttons, a home and the purge in the waste bin are carried out, and the
+  rest of the object is still left out after a `RESUME`. Once the printer has moved the head by
+  itself, nothing is made up for in X and Y, and nothing in Z after a home. How far the filament
+  is pulled back is followed through all of that, so that the next object begins with a full
+  nozzle. `CANCEL_PRINT` and the end of a host's print empty the list of objects: the next
+  print of a host left out an object of the same name. The `G10` and `G11` of
+  `[firmware_retraction]` in a canceled object are left out as before. New
+  `exclude_object_test.py`; `run_macro_cancel_test.py` prints with two tools and a canceled object,
+  pauses inside of it and cancels. — 2026-12-25
 - **`FIRMWARE_RESTART` works after the micro-controller was lost in a home (host-side, NO reflash).**
   The USB link of a printer dropped while X homed. Klipper went to "shutdown" and took every
   `FIRMWARE_RESTART` without running one; only a restart of the Klipper service helped. The cause is

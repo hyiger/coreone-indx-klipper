@@ -434,6 +434,7 @@ def host_machine(changer=True, command=True):
         'idle_timeout': FakeStatus(state="Ready"),
         'gcode_io': FakeGcodeIO()})
     resume = object.__new__(pause_resume.PauseResume)
+    resume.printer = printer
     resume.gcode, resume.v_sd = gcode, None
     resume.is_paused = resume.sd_paused = resume.pause_command_sent = False
     resume.pause_count, resume.print_tool = 0, (None, None)
