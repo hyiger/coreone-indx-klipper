@@ -3060,12 +3060,14 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   it the checksum of the board's configuration and when two of its queries start, changed.
   `printer_config_test.py` knows the new file. — 2026-12-20
 - **INDX: a self-test that passed broken parts, and an extension board that was not asked again
-  (host-side, NO reflash; ⚠ SIMULATED ONLY).** Four finds of a review. `INDX_SELFTEST` passed a
+  (host-side, NO reflash; ⚠ SIMULATED ONLY).** Finds of a review. `INDX_SELFTEST` passed a
   load cell whose reading never changed at all, as "steady within 0 g": it fails now. No floor for
   the noise is made up, only a reading that is the same to the last digit counts. `boards` looked
   at the requests to the head that got no answer, and not at the damaged answers and the refusals:
   60000 damaged ones of 190000 passed. The three count together now, under the same limit (five,
-  or one in a thousand reports), and the message says how many there are of each. `fans` asked for
+  or one in a thousand reports), and the message says how many there are of each. All of them are
+  counted from the start of klippy: the micro-controller counts on through a `RESTART`, while the
+  reports begin again there. `fans` asked for
   full power once, and `[chamber_filtration]` sets the filter's fan back every second for ten
   minutes after a print that needs it: a good fan failed, at the 40 % of its section. Full power
   is asked for again at each look, four times a second; what the fan did before is still restored.

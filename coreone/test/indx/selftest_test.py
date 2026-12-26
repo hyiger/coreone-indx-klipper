@@ -4,12 +4,12 @@
 # thing wrong at a time
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import os, sys
+import os, sys, threading
 
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
 sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
-from extras import indx_selftest as st
+from extras import indx_head, indx_selftest as st
 import print_job_test as job
 
 def check(cond, what):
@@ -322,6 +322,24 @@ def test_boards():
         m, result, msg = one("boards", lambda m: m.head.__dict__.update(
             counts))
         check(result == "passed", "%s: %s, %s" % (counts, result, msg))
+
+# The micro-controller counts from its own start, and a RESTART of klippy
+# leaves it running: its old failures are none of the requests since then
+def test_bus_counts():
+    head = object.__new__(indx_head.IndxHead)
+    head.lock, head.stats_count = threading.Lock(), 0
+    head.bus_stats = dict(indx_head.NO_BUS_STATS)
+    head.bus_counts_start = None
+    head.mcu = FakeMcu()
+    head.mcu.seconds_to_clock = lambda time: time * 1000.
+    keys = ('bus_timeouts', 'bus_bad_frames', 'bus_exceptions')
+    for counts, want in (((900, 40, 3), (0, 0, 0)), ((900, 40, 3), (0, 0, 0)),
+                         ((902, 41, 3), (2, 1, 0)),
+                         ((905, 41, 9), (5, 1, 6))):
+        head._handle_stats(dict(zip(('timeouts', 'bad_frames', 'exceptions'),
+                                    counts), max_response=3.))
+        found = tuple([head.bus_stats[key] for key in keys])
+        check(found == want, "%s counted: %s, not %s" % (counts, found, want))
 
 def test_temperatures():
     for what, change, text in (
