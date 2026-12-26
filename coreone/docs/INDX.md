@@ -3533,7 +3533,9 @@ then shows a dialog with a button for each answer (a filament load asks for the 
 whether it came out). With `ui: graphic` the screen of the printer shows the same dialog
 (`klippy/extras/ili9488_prompt.py`), with or without a tool changer:
 
-- **Turn the knob** to choose a button, **press it** to send the g-code of that button.
+- **Turn the knob** to choose a button, **press it** to send the g-code of that button. A new
+  dialog starts on its main button (the first one of the style `primary`), also when others are
+  above it.
 - **Hold the knob** to hide the dialog: the status screen and the menu are there again, and the
   line under the position says that a question waits. Hold it once more to see the dialog.
 - It does not matter who answers, here or in the web interface: the macro ends the prompt and it
