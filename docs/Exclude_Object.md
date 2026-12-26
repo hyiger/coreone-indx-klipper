@@ -80,6 +80,12 @@ The status is reset when:
 - There is a reset of the `[virtual_sdcard]`.  Notably, this is reset by Klipper
   at the start of a print.
 - When an `EXCLUDE_OBJECT_DEFINE RESET=1` command is issued.
+- The print is canceled (`CANCEL_PRINT`).
+
+Only the lines of the print itself are left out for an excluded object: those
+that come from the `[virtual_sdcard]`, or from a host that is not paused.  The
+steps of a macro, and commands that are sent while a file prints, are carried
+out as usual, also while the print is inside of an excluded object.
 
 The list of defined objects is represented in the `exclude_object.objects`
 status field.  In a well defined gcode file, this will be done with

@@ -3071,6 +3071,15 @@ have arc fitting on, and Klipper knows `G2` and `G3` only with that section), a 
 and an `[extruder]` with `max_extrude_cross_section: 50` and `max_extrude_only_distance: 100` —
 a purge is a lot of filament on a short way.
 
+Of an object that was canceled in a print (`EXCLUDE_OBJECT`) only the lines of the file are left
+out. What the printer does by itself is carried out, also while the file is inside of such an
+object: a tool change with its purge in the waste bin, a home, and the steps of `PAUSE`, `M600`
+and the other macros. `RESUME` goes to where the file goes on, and the rest of the object is still
+left out. After a tool change, a visit to the waste bin or a home nothing is made up for the way to
+a canceled object. (Before, the first `G0 Z` in the waste bin could take the nozzle through its
+wall, and `PAUSE` and `M600` did not move.) With the print canceled the list of its objects is
+empty.
+
 A configuration of your own also wants `[gc_tune]`, which `coreone/config/machine-common.cfg` has.
 Klipper runs Python's garbage collection itself when it looks idle, also between the steps of a
 homing or probing move, and those are sent only 0.1 s ahead. Without the section a full collection

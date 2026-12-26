@@ -17,6 +17,11 @@ MAINSAIL = ("gcode_macro CANCEL_PRINT", "gcode_macro SET_PAUSE_NEXT_LAYER",
             "gcode_macro SET_PAUSE_AT_LAYER",
             "gcode_macro SET_PRINT_STATS_INFO")
 PARKED = (242., 205.)
+# The tool changes of the sample print, as the slicer has them: from the
+# first tool to the second one in its first layer, and back in the second
+CHANGES = ("; Change Tool0 -> Tool1 (layer 0)", "; Change Tool1 -> Tool0"
+           " (layer 1)")
+CHANGE_END = "M573 R\n"
 START = 'G28 X Y\nCHAMBER_VENT PRINT="%s"\nT0 S1\nG28 Z\nG1 Z10 F600\n'
 WAIT = "G4 P200\n" * 600
 
@@ -401,6 +406,101 @@ class Tests(filament.Tests):
         api.gcode_ok("P0", 60.)
         self.seen()
         self.check_clean()
+    # A canceled object that is the last one of its tool in a layer, and a
+    # tool change; then a pause while the g-code is inside such an object,
+    # and a cancel.  The nozzle comes out of the waste bin by the way of the
+    # cleaner (it went through the wall of it, for the way to the canceled
+    # object), the pause parks it and the bed goes down after the cancel.
+    def test_canceled_object(self):
+        api, machine = self.session.api, self.machine
+        with open(os.path.join(filament.TEST_DIR, filament.PRINT_FILE)) as f:
+            text = f.read()
+        changes = []
+        for mark in CHANGES:
+            check(text.count(mark) == 1, "the print file changed")
+            part = text.split(mark)[1]
+            check(CHANGE_END in part, "the print file changed")
+            changes.append(part.split(CHANGE_END)[0] + CHANGE_END)
+        def square(name, x, y, z, back=True, wait=""):
+            lines = ["EXCLUDE_OBJECT_START NAME=%s" % (name,)]
+            lines += ["G1 E-.8 F2400"] * back
+            lines += ["G1 X%.1f Y%.1f F21000" % (x, y), "G1 Z%.1f F720" % (z,),
+                      "G1 E.8 F1800"]
+            lines += ["G1 X%.1f Y%.1f E.7 F2700" % (x + dx, y + dy)
+                      for dx, dy in ((20., 0.), (20., 20.))]
+            lines += [wait] * bool(wait)
+            lines += ["G1 X%.1f Y%.1f E.7 F2700" % (x + dx, y + dy)
+                      for dx, dy in ((0., 20.), (0., 0.))]
+            return "\n".join(lines + ["EXCLUDE_OBJECT_END NAME=%s" % (name,),
+                                      ""])
+        wait = "G4 P200\n" * 100
+        self.feel_filament()
+        for tool in filament.PRINT_TOOLS:
+            self.push_filament(tool)
+            with machine.lock:
+                machine.get_filament(tool).retracted = 0.
+        api.gcode_ok("SET_INDX_RETRACTED TOOL=0 DISTANCE=0")
+        with machine.lock:
+            machine.printed, machine.printed_box = {}, {}
+            machine.print_top = {}
+        self.start("canceled_object.gcode", START % ("PLA",)
+                   + "M109 S215\nM83\nG12 S90\nG12 S30\nG1 E15 F180\nM400\n"
+                   "G12 S91\nEXCLUDE_OBJECT NAME=corner\n"
+                   + square("kept", 105., 95., .2)
+                   + square("corner", 50., 30., .2) + "G1 E-.8 F2400\n"
+                   + changes[0] + square("other", 130., 95., .2, back=False)
+                   + square("corner", 50., 30., .2) + "G1 E-.8 F2400\n"
+                   + changes[1] + square("kept", 105., 95., .4, back=False)
+                   + square("corner", 50., 30., .4, wait=wait)
+                   + square("kept", 105., 95., .6)
+                   + square("corner", 50., 30., .6, wait=wait))
+        def in_corner(z):
+            check(self.print_state() == "printing", "the print is '%s': %s"
+                  % (self.print_state(), self.output()[-1500:]))
+            return (api.query("exclude_object")['current_object'] == "CORNER"
+                    and abs(api.query("gcode_move")['gcode_position'][2] - z)
+                    < 0.001)
+        def check_printed(what, first):
+            api.gcode_ok("M400", 60.)
+            self.check_clean()
+            check(machine.spilled == 0., "%s: %.2fmm of filament spilled"
+                  % (what, machine.spilled))
+            for tool, x, want in ((0, 105., first), (1, 130., 2.8)):
+                printed = machine.printed.get(tool, 0.)
+                box = machine.printed_box.get(tool)
+                check(abs(printed - want) < 0.5 and box is not None
+                      and run_toolchanger_test.near(
+                          box, (x, 95., x + 20., 115.), 1.),
+                      "%s: tool %d printed %.2fmm at %s, and not %.2fmm at"
+                      " %.0f, 95" % (what, tool, printed, box, want, x))
+        wait_for(lambda: in_corner(.4), 400., "the canceled object of the"
+                 " second layer", api)
+        events = self.seen()
+        check([e for e in events if e[:6] in ("parked", "picked")][-4:]
+              == ["parked in 0", "picked 1", "parked in 1", "picked 0"],
+              "the tool changes: %s" % (events,))
+        check_printed("two tool changes after a canceled object", 5.6)
+        z = self.settled(machine.z_position)
+        api.gcode_ok("PAUSE\nM400", 60.)
+        check(self.print_state() == "paused", "the print is not paused")
+        self.check_head_at((125., 190.), "a pause in a canceled object", 0.3)
+        lifted = self.settled(machine.z_position) - z
+        check(abs(lifted - 5.) < 0.2, "a pause in a canceled object lifted"
+              " the nozzle by %.2fmm" % (lifted,))
+        api.gcode_ok("RESUME", 120.)
+        self.check_head_at((70., 50.), "the print after the pause", 1.)
+        wait_for(lambda: in_corner(.6), 120., "the canceled object of the"
+                 " third layer", api)
+        check_printed("a pause in a canceled object", 8.4)
+        self.feel_filament(False)
+        self.cancel("cancelled in a canceled object")
+        self.closed("cancelled in a canceled object")
+        objects = api.query("exclude_object")
+        check(objects['excluded_objects'] == objects['objects'] == [],
+              "after the cancel: %s" % (objects,))
+        print("     tool 0 printed %.2fmm, tool 1 %.2fmm; %.1fmm in the waste"
+              " bin" % (machine.printed[0], machine.printed[1],
+                        machine.bin_fill))
     def events_so_far(self):
         with self.machine.lock:
             events = list(self.machine.events)
@@ -413,7 +513,8 @@ class Tests(filament.Tests):
                 self.test_cancel_closed, self.test_cancel_renamed,
                 self.test_pause_renamed, self.test_pause_offset,
                 self.test_error,
-                self.test_pause_in_bin, self.test_old_buttons]
+                self.test_pause_in_bin, self.test_old_buttons,
+                self.test_canceled_object]
 
 if __name__ == "__main__":
     sys.setswitchinterval(0.0005)

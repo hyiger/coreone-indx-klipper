@@ -211,6 +211,7 @@ class PauseResume:
             self.v_sd.do_cancel()
         else:
             gcmd.respond_info("action:cancel")
+            self.printer.send_event("pause_resume:cancel_host_print")
         if self.v_sd is not None:
             # A print from the virtual sdcard that stopped with an error
             # (or that M25 paused) is still loaded
