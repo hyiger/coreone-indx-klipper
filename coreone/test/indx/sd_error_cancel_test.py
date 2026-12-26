@@ -160,6 +160,7 @@ class Machine:
         sd.print_stats = stats
         sd.must_pause_work = sd.cmd_from_sd = False
         sd.paused_by_file = False
+        sd.pause_place = None
         sd.work_timer = None
         sd.on_error_gcode = FakeTemplate()
         sd.on_error_running = False
@@ -169,7 +170,7 @@ class Machine:
         pr.recover_velocity = 50.
         pr.is_paused = pr.sd_paused = pr.pause_command_sent = False
         pr.pause_count, pr.host_print = 0, None
-        pr.print_tool = (None, None)
+        pr.print_tool, pr.in_bin = (None, None), False
         self.pr = self.printer.objects['pause_resume'] = pr
     def gcmd(self, raw="", **params):
         return FakeGcmd(self.gcode, raw, **params)
@@ -1791,8 +1792,8 @@ class PtyDispatch:
 class PtyPrinter:
     def __init__(self, gcode, fd):
         self.gcode, self.fd = gcode, fd
-    def lookup_object(self, name):
-        return self.gcode
+    def lookup_object(self, name, default=None):
+        return self.gcode if name == 'gcode' else default
     def get_start_args(self):
         return {'gcode_fd': self.fd}
     def get_reactor(self):
@@ -2566,7 +2567,7 @@ def test_resume_after_interrupted_last_moves(m):
             for inside in (False, True):
                 m, tc, p, dispatch, change = paused_change(sd_dir, how,
                                                            "loaded")
-                p.status["gcode_macro _PAUSE_AT_BIN"]['inside'] = inside
+                m.pr.in_bin = inside
                 on = dict(p.on)
                 def stop(p):
                     raise Interrupted()
@@ -2601,6 +2602,123 @@ def test_resume_after_interrupted_last_moves(m):
                 goes_on(m, how, "RESUME " + what)
                 check(("G12 S90" in p.ran) == inside, "RESUME %s, paused in"
                       " the bin %s: %s" % (what, inside, p.ran))
+
+# (#438) A file that M25 paused goes on from where the head is: not from the
+# waste bin, where somebody has cleaned the nozzle, and not with another
+# tool.  Back where it was, it does.  And one that paused in the bin goes on
+# in there
+def test_m24_from_somewhere_else(m):
+    sd_dir = m.sd.sdcard_dirname
+    def paused(in_bin=False):
+        m, tc, p, dispatch = resume_machine(sd_dir)
+        p.status['indx_nozzle_cleaner']['in_cleaner'] = in_bin
+        start_m25(m)
+        return m, tc, p
+    def declined(m, p, what, *words):
+        before = sd_state(m)
+        for send in (lambda: p.run("M24"), lambda: m.sd.cmd_M24(m.gcmd())):
+            msg = refused(send)
+            m.reactor.run()
+            check(msg is not None and all([w in msg for w in words])
+                  and sd_state(m) == before and not m.gcode.ran,
+                  "M24 %s: %s, ran %s" % (what, msg, m.gcode.ran))
+    def goes_on(m, p, what):
+        p.run("M24")
+        m.reactor.run()
+        ran_rest(m, "M24 " + what)
+    m, tc, p = paused()
+    goes_on(m, p, "with nothing changed")
+    m, tc, p = paused()
+    check(m.sd.get_pause_problem() is None, "a problem with nothing changed")
+    p.run("G12 S90")
+    declined(m, p, "in the bin", "in the waste bin", "G12 S91")
+    p.run("G12 S91")
+    goes_on(m, p, "out of the bin again")
+    m, tc, p = paused()
+    put_tool(tc, p, 3)
+    declined(m, p, "with another tool", "tool 0", "INDX_PICK_TOOL TOOL=0")
+    put_tool(tc, p, 0)
+    goes_on(m, p, "with its tool again")
+    m, tc, p = paused(in_bin=True)
+    goes_on(m, p, "of a print that is in the bin")
+    m, tc, p = paused(in_bin=True)
+    p.run("G12 S91")
+    declined(m, p, "outside of the bin", "G12 S90")
+    p.run("G12 S90")
+    goes_on(m, p, "in the bin again")
+    # A pause in that pause has a way back of its own
+    m, tc, p, dispatch = resume_machine(sd_dir)
+    start_m25(m)
+    p.run("PAUSE")
+    p.run("G12 S90")
+    dispatch.run_script_from_command("RESUME")
+    m.reactor.run()
+    check("G12 S91" in p.ran and m.stats.state == 'complete',
+          "RESUME after M25 and PAUSE: %s" % (p.ran,))
+
+# (#443) The way back of RESUME is a straight line, not through the wall of
+# the bin: klippy's own RESUME, by the name that the macro gave it, says so.
+# The macro takes the nozzle out - or back in, for a print that was paused in
+# there, also when a RESUME before this one had got it in and was refused
+def test_resume_at_the_bin(m):
+    sd_dir = m.sd.sdcard_dirname
+    def paused(in_bin):
+        m, tc, p, dispatch = resume_machine(sd_dir)
+        m.gcode.on_line = lambda script: script == "M25" and p.run("PAUSE")
+        p.status['indx_nozzle_cleaner']['in_cleaner'] = in_bin
+        m.start("m25.gcode")
+        m.gcode.on_line = None
+        # (the pause parks outside)
+        p.status['indx_nozzle_cleaner']['in_cleaner'] = False
+        del p.ran[:], m.gcode.ran[:], m.gcode.responses[:]
+        check(m.pr.is_paused and m.pr.get_status(0.)['paused_in_bin']
+              == in_bin, "a pause: %s" % (m.pr.get_status(0.),))
+        return m, p, dispatch
+    def send(dispatch, line):
+        try:
+            dispatch._process_commands([line], need_ack=False)
+        except (CommandError, klippy_gcode.CommandError) as e:
+            return str(e)
+    def base(m, p, dispatch, *words):
+        msg = send(dispatch, "RESUME_BASE")
+        check(msg is not None and all([w in msg for w in words])
+              and not m.gcode.ran and m.pr.is_paused,
+              "RESUME_BASE: %s, ran %s" % (msg, m.gcode.ran))
+    moves = lambda p: [line for line in p.ran if line.startswith("G12")]
+    for macro in (True, False):
+        m, p, dispatch = paused(False)
+        p.run("G12 S90")
+        base(m, p, dispatch, "in the waste bin", "G12 S91")
+        if not macro:
+            p.run("G12 S91")
+        del p.ran[:]
+        msg = send(dispatch, "RESUME" if macro else "RESUME_BASE")
+        check(msg is None, "RESUME was refused: %s" % (msg,))
+        m.reactor.run()
+        check(moves(p) == ["G12 S91"] * macro and m.stats.state == 'complete',
+              "RESUME after a purge by hand: %s, print '%s'"
+              % (p.ran, m.stats.state))
+        m, p, dispatch = paused(True)
+        base(m, p, dispatch, "G12 S90")
+        if macro:
+            # (refused once it was in there)
+            def no(gcmd):
+                raise CommandError("not yet")
+            m.pr._check_way, check_way = no, m.pr._check_way
+            msg = send(dispatch, "RESUME")
+            check(msg == "not yet" and moves(p) == ["G12 S90"],
+                  "a RESUME that is refused: %s, ran %s" % (msg, p.ran))
+            m.pr._check_way = check_way
+        else:
+            p.run("G12 S90")
+        del p.ran[:]
+        msg = send(dispatch, "RESUME" if macro else "RESUME_BASE")
+        check(msg is None, "RESUME was refused: %s" % (msg,))
+        m.reactor.run()
+        check(moves(p) == ["G12 S91", "G12 S90"] * macro
+              and m.stats.state == 'complete' and not m.pr.is_paused,
+              "RESUME of a print in the bin: %s, print '%s'"
+              % (p.ran, m.stats.state))
 
 # A change whose print its host ended or cancelled, or that began the next
 # one in the same pause, is answered by nobody (#274): its RESUME would go
@@ -3120,6 +3238,7 @@ def test_next_print_in_an_old_pause(m):
                     p.run("PAUSE")
                     check(status(m) == {'is_paused': True, 'pause_count':
                                         count + 1, 'paused_tool': 0,
+                                        'paused_in_bin': False,
                                         'print_gone': False}
                           and "action:paused" in " ".join(m.gcode.responses)
                           and tc.current_job()[1:] == ("host", "paused"),

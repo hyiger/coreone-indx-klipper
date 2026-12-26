@@ -720,6 +720,25 @@ class IndxToolchanger:
         return ("The print was paused with tool %d, and tool %d is in the"
                 " head. Pick tool %d (INDX_PICK_TOOL TOOL=%d), then resume."
                 % (tool, self.tool, tool, tool))
+    # Whether the nozzle is in the waste bin (or at its brush), which it
+    # enters by G12 S90 and leaves by G12 S91 only
+    def is_in_bin(self):
+        cleaner = self._nozzle_cleaner()
+        return cleaner is not None and bool(cleaner.get_status(
+            self.reactor.monotonic())['in_cleaner'])
+    # Why the head can't go straight back to a print that was paused with
+    # the nozzle in the bin or not, and what to do, or None: the straight
+    # line leads through the wall of the bin (#438, #443)
+    def get_bin_problem(self, was_in_bin):
+        in_bin = self.is_in_bin()
+        if in_bin and not was_in_bin:
+            return ("The nozzle is in the waste bin. Run G12 S91 to move it"
+                    " out, then resume.")
+        if was_in_bin and not in_bin:
+            return ("The print was paused with the nozzle in the waste bin, and"
+                    " it isn't there now. Run G12 S90 to move it back in, then"
+                    " resume.")
+        return None
     # A T<n> or P0 in a pause that is the print's own: from the rest of a
     # macro that paused it, or from a line that its host had sent before it
     # knew of the pause.  (After a HOST_PRINT STATE=pause it is somebody at

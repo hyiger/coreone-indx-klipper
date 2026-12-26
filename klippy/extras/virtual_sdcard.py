@@ -33,6 +33,8 @@ class VirtualSD:
         self.reactor = self.printer.get_reactor()
         self.must_pause_work = self.cmd_from_sd = False
         self.paused_by_file = False
+        # (what a print that was paused goes on with, note_pause_place)
+        self.pause_place = None
         self.next_file_position = 0
         self.work_timer = None
         # Error handling
@@ -135,6 +137,26 @@ class VirtualSD:
         # its end: one that M25 (or PAUSE) paused
         return (self.work_timer is None and self.current_file is not None
                 and self.print_stats.state == 'paused')
+    # What a print that M25 pauses goes on with, from where the head is
+    # when M24 comes: the tool, and whether the nozzle is in the waste bin
+    def note_pause_place(self):
+        changer = self.printer.lookup_object('indx_toolchanger', None)
+        self.pause_place = None
+        if changer is not None:
+            self.pause_place = (changer.get_print_tool(), changer.is_in_bin())
+    # (a spool join gave the paused print another tool)
+    def note_pause_tool(self):
+        changer = self.printer.lookup_object('indx_toolchanger', None)
+        if changer is not None and self.pause_place is not None:
+            self.pause_place = (changer.get_print_tool(), self.pause_place[1])
+    # Why M24 can't go on with it now, and what to do, or None (#438)
+    def get_pause_problem(self):
+        if self.pause_place is None:
+            return None
+        changer = self.printer.lookup_object('indx_toolchanger')
+        tool, in_bin = self.pause_place
+        return (changer.get_resume_problem(*tool)
+                or changer.get_bin_problem(in_bin))
     def do_pause(self):
         if self.work_timer is not None:
             # (a line of the file asks for it, and nobody else)
@@ -151,6 +173,8 @@ class VirtualSD:
         # only read once the g-code that runs now is done, and what is
         # still in that must not get the head in between (#372)
         if self.current_file is not None:
+            if self.print_stats.state != 'paused':
+                self.printer.send_event("virtual_sdcard:start_file")
             self.print_stats.note_start()
         self.work_timer = self.reactor.register_timer(
             self.work_handler, self.reactor.NOW)
@@ -347,6 +371,9 @@ class VirtualSD:
             if self.print_stats.state == 'paused':
                 self._check_host_job(gcmd, handoff=True)
                 self._check_change_done(gcmd)
+                problem = self.get_pause_problem()
+                if problem is not None:
+                    raise gcmd.error(problem)
             else:
                 self._check_can_start(gcmd, handoff=True)
     def cmd_M24(self, gcmd):
@@ -529,6 +556,7 @@ class VirtualSD:
             by_itself = not soft_cancel.is_aborting(self.printer)
         elif self.current_file is not None:
             self.print_stats.note_pause()
+            self.note_pause_place()
             by_itself = self.must_pause_work and self.paused_by_file
         else:
             self.print_stats.note_complete()
