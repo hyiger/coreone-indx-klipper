@@ -267,6 +267,8 @@ def set_up(**found):
     def change(printer):
         printer.status['indx_setup'] = setup.parts(**found)
     return change
+def in_a_print(printer):
+    printer.status['toolhead']['extruder'] = "extruder"
 def nothing(printer):
     pass
 
@@ -314,7 +316,9 @@ PROMPTS = [
     ("_SETUP_PARTS_SHOW", set_up(sensor="found", restart=True)),
     ("", offer), ("", scanned), ("", due_print), ("", full_bin),
     ("", bin_in_print),
-    ("", failed_step), ("", heater_results)]
+    ("", failed_step), ("", heater_results),
+    ("_FILAMENT_STUCK TOOL=2", in_a_print),
+    ("_HEATBREAK_FAN_STALLED", in_a_print)]
 PROMPTS += [("_CAL_GO STEP=" + step, nothing) for step in make().status[
     runner.CAL].order]
 

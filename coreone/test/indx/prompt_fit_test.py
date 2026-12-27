@@ -247,7 +247,7 @@ def scanned_prompts():
 # (of texts that are alternatives, {% if %} and {% else %}, each one)
 # The two of a full bin, with the numbers of an extended one and all buttons
 def waste_bin_prompts():
-    path = os.path.join(MACRO_DIR, "wastebin.cfg")
+    path = os.path.join(macros_test.MACRO_DIR, "wastebin.cfg")
     for name, command in (("a full bin", "_WASTEBIN_WARN"),
                           ("a full bin in a print", "_WASTEBIN_ASK")):
         for pause in (0, 1):

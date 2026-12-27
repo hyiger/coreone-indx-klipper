@@ -773,7 +773,9 @@ the line, and the `ok` that it waits for; the lines around it run.
   `STATE=start` is refused while somebody may have a hand at the tools, as the start of a file is
   (see below), and `STATE=resume` while the filament change of the print is not done. The error says
   what waits, and the host is told to cancel (`action:cancel`) or to stay paused (`action:paused`):
-  what it would send next are moves, and those are not checked.
+  what it would send next are moves, and those are not checked. `STATE=pause` is refused in the same
+  way while something waits and no print is known: it would begin a print there, and a `PAUSE` or
+  `M600` of that print would move the head. The pause of a print that is known is always taken.
 
 While a print of a host runs or is paused, the virtual SD card starts no print of its own:
 `SDCARD_PRINT_FILE`, and `M24` of a file selected with `M23` (before that print or during it), are
@@ -880,9 +882,10 @@ refused in the same cases when somebody sends it.
 `CLEAR_PAUSE` ends a pause whose print is gone, or that never had one. While the file that was paused
 is still loaded it is refused, and so it is in the filament change of any print that is not done:
 `RESUME` goes on with the print, `CANCEL_PRINT` ends it. (Without its pause the print could go on from
-wherever the head is, with a hand still at the tool.) A macro may clear the pause as one of its steps;
-if that happens in the middle of a filament change, `M24` does not go on with the file, and
-`CANCEL_PRINT` ends the print.
+wherever the head is, with a hand still at the tool.) A macro may clear the pause as one of its steps,
+as one that cancels the print by itself does. That is no error, and the macro goes on, but the pause
+stays until the print is gone (`CANCEL_PRINT`, `SDCARD_RESET_FILE`, or the end that a host sends) and
+then ends by itself. If the macro does not end the print, `RESUME` still continues it from where it stopped.
 
 The pause of a print that is gone counts for no other print. While the next print of a host runs in it,
 `M600` is refused before anything is heated or moved ("the print is over, but Klipper is still paused.
@@ -929,7 +932,9 @@ still shows is refused and changes nothing, so it cannot move, feed or heat the 
 one. The same command typed without the number answers the current one. The buttons of
 `INDX_RELEASE_NOZZLE` (`RELEASE=<n>`), of a full waste bin (`WARNING=<n>`; the question of a paused
 print also ends with that pause), of an autoload offer
-(`OFFER=<n>`), of the filament change of a print (`CHANGE=<n>`) and of a delayed print that asks for a
+(`OFFER=<n>`), of the filament change of a print (`CHANGE=<n>`), of a message about a print that was
+paused (**Close**, `WARNING=<n>`: filament that is stuck, a tool that feeds nothing, the fan of the
+heat break) and of a delayed print that asks for a
 clear plate (`ID=<n>`) do the same. All of these numbers come from one count that is kept in
 `[save_variables]` (`question_asked`), so none comes twice, also not after a restart of Klipper: a
 screen that reconnects and still shows a question from before it cannot answer the one that waits
@@ -985,7 +990,7 @@ from a screen, a console, a timer or a file, when its turn comes
 | Loads, unloads, changes, purges, cold pulls, `SCREEN_*`, the setup, the self-test, the calibration and each measurement of it (`COREXY_HOME_CALIBRATE`, `INDX_DOCK_CALIBRATE`, `INDX_CLEANER_CALIBRATE`, `INDX_FILAMENT_SENSOR_CALIBRATE`, ...), and the buttons of their questions | refused | refused, except the answer to the question itself, `COLD_PULL` and `CALIBRATE_PRINTER` once more (they show or explain their own question), and a load or a cold pull at the two questions of the calibration that ask for filament (filament sensors, nozzle offsets) |
 | What a print does too: `T<n>`, `P0`, `G27`, `INDX_PICK_TOOL`, `INDX_PARK_NOZZLE`, `G28`, `COREXY_HOME`, `G12`, `INDX_CLEAN_NOZZLE`, `BED_MESH_CALIBRATE`, `G427`, `INDX_TOOL_OFFSET_CALIBRATE`, `INDX_PA_CALIBRATE`, `SHAPER_CALIBRATE`, `INDX_SPOOL_JOIN`, `M870 O` and `C`, `CHAMBER_VENT PRINT=` and `PRINT_END=1`, ... | taken from the file that prints, refused from anywhere else while it prints; taken in a pause, except for what goes down to the bed (see below) | refused, also in a print; and until the filament change of the print (`M600`) is done |
 | `PAUSE`, `RESUME` and `M601` | taken | refused: with no print, `PAUSE` would park the head all the same |
-| `CLEAR_PAUSE` | refused while the paused file is loaded or the filament change of the print is not done | taken |
+| `CLEAR_PAUSE` | refused while the paused file is loaded or the filament change of the print is not done; as a step of a macro it waits until the print is gone | taken |
 | What the print can not do without: its tool mapping (`M863` with a change, `INDX_TOOL_MAPPING KEEP=1` and `RESTORE=1`), its motors (`M84`, `M18`, `SET_STEPPER_ENABLE`), its file (`SDCARD_RESET_FILE`), and Klipper itself (`SAVE_CONFIG`, which restarts it) | taken from the print itself, refused from anywhere else, also in its pause | taken |
 | What ends something (every Abort, Close and Stop, `CANCEL_PRINT`), and what moves nothing (temperatures, settings, reports) | taken | taken |
 
