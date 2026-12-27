@@ -3187,6 +3187,19 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   and `RESUME`), `run_macro_cancel_test.py` `test_heatbreak_fan` (a simulated head whose fan has
   stopped). How the real head reports such a fan is read from its firmware's sources, and has not
   been seen on a printer. — 2026-12-25
+- **INDX: a macro's `CLEAR_PAUSE` keeps the pause of a print that is still there.** Typed, it was
+  refused already. As a step of a macro it ended the pause: in a filament change `PAUSE` and `M600`
+  then parked the head where a hand may be, and `M24` continued a paused file from where the pause had
+  parked the head. The pause now stays until the print is gone (a cancel, `SDCARD_RESET_FILE`, the end
+  that a host sends) and then ends by itself. The macro goes on, and `RESUME` still works. Without an
+  INDX nothing changes. Tests: `sd_error_cancel_test.py` `test_clear_pause`. — 2026-12-26
+- **INDX: three timers and buttons that got in the way of a question.** After a canceled print the bed
+  stays where it is while the head is still in the dock that was calibrated by hand. The result of the
+  heater test goes to the console if a question came meanwhile, and does not take its place. And the
+  **Close** of the messages about stuck filament, a tool that feeds nothing and the fan of the heat
+  break carries the number of its message, so that it closes no later question. All of these were
+  found by `waiting_states_test.py`, whose list of open problems is empty now. Simulated only.
+  — 2026-12-26
 - **INDX: a host's pause of a print that Klipper has not seen.** `HOST_PRINT STATE=pause` or `resume`
   stopped Klipper with an internal error when a `PAUSE` at idle was still held and X and Y were not
   homed: the print that it noted was over again before the command was done. It is now the print of

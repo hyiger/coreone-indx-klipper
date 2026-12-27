@@ -372,6 +372,9 @@ class World:
             'heaters': {'extruder': tc.heater}})()
         self.register_event_handler("indx_toolchanger:host_print",
                                     m.pr.handle_host_print)
+        for event in ("reset_file", "cancel_file"):
+            self.register_event_handler("virtual_sdcard:" + event,
+                                        m.pr._handle_print_gone)
         self.register_event_handler("klippy:ready", m.pr.handle_ready)
         for o, names in ((m.pr, "PAUSE RESUME CLEAR_PAUSE CANCEL_PRINT"),
                          (m.sd, "M23 M24 M25 M26 M27 SDCARD_RESET_FILE"
@@ -827,6 +830,7 @@ def get_key(world):
             tuple([plain(line) for line in asked['buttons'].values()]),
             state.hands is not None, tc.current_job(False)[1:],
             m.stats.state, m.pr.is_paused, m.pr.sd_paused, m.sd.is_active(),
+            m.pr.clear_asked,
             world.is_print_gone(), m.sd.pause_place is None,
             state.paused_in_bin, state.moved is None,
             world.status['indx_nozzle_cleaner']['in_cleaner'],
@@ -934,7 +938,6 @@ def judge(world, line, how, error, sent, print_runs):
 Case = collections.namedtuple('Case', 'rule question line event')
 STEP = r"(\d of \d: )?"
 ANY = "((host|terminal): )?"
-CLEARED = r"(.* > )?CLEAR_PAUSE \(from a macro\)"
 # What a rule forbids and is right after all, and why
 ALLOWED = {
     # They show the question again that waits
@@ -950,31 +953,15 @@ ALLOWED = {
     # hand there yet
     Case("hands", "INDX cold pull", "(UNLOAD_FILAMENT|INDX_PICK_TOOL)", ""),
     # A line more that a host has sent before it knew of the pause for its
-    # filament change: one that is lost would be missing in the print
-    Case("hands", "Filament change", "host: ", "(IDLE_TIMEOUT)?$"),
+    # filament change: one that is lost would be missing in the print.  (A
+    # macro's CLEAR_PAUSE changes nothing there: the pause stays)
+    Case("hands", "Filament change", "host: ",
+         r"(CLEAR_PAUSE \(from a macro\))?( > )?(IDLE_TIMEOUT)?$"),
     # (klippy's own command, as a button of Mainsail's RESUME sends it)
     Case("hands", "", ANY + "RESPOND", ""),
 }
 # What this test has found and is still open
-KNOWN = {
-    # A macro clears the pause (which is not looked at, see _clear of
-    # indx_gate.py): PAUSE and M600 park the head in the middle of the
-    # filament change (and what a host sends is let in after that PAUSE), and
-    # M24 goes on from where the pause has parked it
-    Case("hands", "Filament change", ANY + "(PAUSE|M601|M600)", CLEARED),
-    Case("hands", "Filament change", "host: ", CLEARED
-         + " > (PAUSE|HOST_PRINT STATE=pause)"),
-    Case("file", "", ANY + "M24(.1)?", CLEARED),
-    # Two Close buttons without a number take any question off the screens
-    Case("hands", "", ANY + "_(FILAMENT_STUCK|HEATBREAK_FAN)_CLOSE", ""),
-    # The result of the heater test takes the place of a question that came
-    # while the timer waited for its turn
-    Case("hands", "", ANY + "TIMER _ST_HEAT_SHOW", ""),
-    # The bed goes down after a cancelled print, with the head still in the
-    # dock that somebody has to push it out of
-    Case("hands", "a dock is calibrated by hand",
-         "TIMER _VENT_AFTER_CANCEL", ""),
-}
+KNOWN = set()
 
 ######################################################################
 # All of it
