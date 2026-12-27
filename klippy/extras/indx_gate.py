@@ -205,6 +205,26 @@ def build_rules(tool_count):
         rules["T%d" % (tool,)] = (HEAD, ())
     return rules
 
+# Why a pause can not be cleared, and what ends it, or None.  A pause whose
+# print is still there ends with the print or with its RESUME.  Cleared, a
+# file would go on (M24) from where the pause has put the head, and out of
+# the hands of who changes its filament (#373).  (The print of a host is
+# paused in the host as well, and one that was cancelled there may leave its
+# pause here: that one can be cleared, but not in the middle of a filament
+# change.)  Without an INDX klippy clears any.
+def get_clear_problem(printer, fresh=True):
+    pause_resume = printer.lookup_object('pause_resume', None)
+    changer = printer.lookup_object('indx_toolchanger', None)
+    if pause_resume is None or changer is None:
+        return None
+    if changer.get_change_waits(fresh) is not None:
+        return ("the print's filament change isn't finished. Answer its"
+                " prompt, or run CANCEL_PRINT to end the print")
+    if pause_resume.is_sd_paused() and not pause_resume.is_sd_print_gone():
+        return ("the print is paused, not over. Run RESUME to continue it,"
+                " or CANCEL_PRINT to end it")
+    return None
+
 class IndxGate:
     def __init__(self, config):
         self.printer = config.get_printer()
@@ -353,24 +373,11 @@ class IndxGate:
                     " Resume or cancel it first")
         return ("not available while a print is paused, because the print is"
                 " still on the bed. Resume or cancel it first")
-    # A pause whose print is still there ends with the print or with its
-    # RESUME.  Cleared, a file would go on (M24) from where the pause has
-    # put the head, and out of the hands of who changes its filament (#373).
-    # (The print of a host is paused in the host as well, and one that was
-    # cancelled there may leave its pause here: that one can be cleared,
-    # but not in the middle of a filament change.  A macro that cancels a
-    # print may clear its pause first: a step, which is not looked at.)
+    # (A macro that cancels a print may clear its pause first: a step, which
+    # is not refused.  Klippy keeps the pause until that print is gone,
+    # cmd_CLEAR_PAUSE of pause_resume.py.)
     def _clear(self):
-        pause_resume = self.printer.lookup_object('pause_resume', None)
-        if pause_resume is None:
-            return None
-        if self.changer.get_change_waits() is not None:
-            return ("the print's filament change isn't finished. Answer its"
-                    " prompt, or run CANCEL_PRINT to end the print")
-        if pause_resume.is_sd_paused() and not pause_resume.is_sd_print_gone():
-            return ("the print is paused, not over. Run RESUME to continue it,"
-                    " or CANCEL_PRINT to end it")
-        return None
+        return get_clear_problem(self.printer)
     # What is of the print that runs or is paused: from that print only.
     # (What is left of a host's print after the file that it handed it to
     # is none.  A line that somebody types in the terminal of a host is

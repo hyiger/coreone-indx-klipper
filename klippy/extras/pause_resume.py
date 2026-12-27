@@ -3,6 +3,7 @@
 # Copyright (C) 2019  Eric Callahan <arksine.code@gmail.com>
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
+from . import indx_gate
 
 class PauseResume:
     def __init__(self, config):
@@ -24,6 +25,13 @@ class PauseResume:
         # (whether it was paused with the nozzle in the waste bin)
         self.in_bin = False
         self.pause_command_sent = False
+        # (a macro has cleared the pause of a print that is still there:
+        # it ends once that print is gone)
+        self.clear_asked = False
+        for event in ("virtual_sdcard:reset_file",
+                      "virtual_sdcard:cancel_file"):
+            self.printer.register_event_handler(event,
+                                                self._handle_print_gone)
         self.printer.register_event_handler("klippy:connect",
                                             self.handle_connect)
         self.printer.register_event_handler("indx_toolchanger:host_print",
@@ -66,6 +74,12 @@ class PauseResume:
         if (what == "start" and self.is_pause_held() and not self.sd_paused
             and self.host_print is None):
             self.host_print = 0 if marked else self._find_host_print()
+        if what == "end":
+            self._handle_print_gone()
+    def _handle_print_gone(self):
+        if (self.clear_asked
+            and indx_gate.get_clear_problem(self.printer, False) is None):
+            self._forget_pause()
     def _handle_cancel_request(self, web_request):
         self.gcode.run_script("CANCEL_PRINT")
     def _handle_pause_request(self, web_request):
@@ -139,6 +153,7 @@ class PauseResume:
                 self.host_print = self._find_host_print()
                 self.gcode.respond_info("action:paused")
             self.pause_command_sent = True
+            self.clear_asked = False
     cmd_PAUSE_help = ("Pauses the current print")
     def cmd_PAUSE(self, gcmd):
         self._drop_old_pause()
@@ -170,7 +185,7 @@ class PauseResume:
         else:
             self.gcode.respond_info("action:resumed")
         self.host_print = None
-        self.pause_command_sent = False
+        self.pause_command_sent = self.clear_asked = False
     def _check_resume(self, gcmd):
         # (no error: it stops nothing, and a host's script may send one
         # RESUME more than there are pauses)
@@ -245,11 +260,23 @@ class PauseResume:
     cmd_CLEAR_PAUSE_help = (
         "Clears the current paused state without resuming the print")
     def cmd_CLEAR_PAUSE(self, gcmd):
+        # With an INDX a command that somebody sends is refused while the
+        # print of the pause is still there.  This is a step of a macro,
+        # which goes on, as it may be about to end that print: until then
+        # the pause stays, with the place that RESUME goes back to and with
+        # all that looks for a pause before it moves the head.
+        problem = indx_gate.get_clear_problem(self.printer)
+        if problem is not None:
+            self.clear_asked = True
+            gcmd.respond_info("CLEAR_PAUSE: %s. The pause stays until then."
+                              % (problem,))
+            return
         self._forget_pause()
     def _forget_pause(self):
         # (also the pause of a print from the virtual sdcard: else the
         # CANCEL_PRINT of a later print of a host would not tell it)
         self.is_paused = self.pause_command_sent = self.sd_paused = False
+        self.clear_asked = False
         self.host_print = None
     cmd_CANCEL_PRINT_help = ("Cancel the current print")
     def cmd_CANCEL_PRINT(self, gcmd):
@@ -262,7 +289,7 @@ class PauseResume:
             # A print from the virtual sdcard that stopped with an error
             # (or that M25 paused) is still loaded
             self.v_sd.cancel_stopped_job()
-        self.cmd_CLEAR_PAUSE(gcmd)
+        self._forget_pause()
 
 def load_config(config):
     return PauseResume(config)
