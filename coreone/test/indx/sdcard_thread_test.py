@@ -19,10 +19,10 @@ import gcode as klippy_gcode, reactor
 from extras import (aio_executor, filament_switch_sensor, gcode_macro,
                     pause_resume, print_stats, virtual_sdcard)
 
-# How long the disk takes for a read (s), and how long nothing else may
-# have to wait meanwhile
+# How long the disk takes for a read (s), and how long a loaded machine may
+# take until klippy has its next turn
 SLOW = .25
-HELD_UP = .1
+TURN = 2.
 # More than two reads of virtual_sdcard.py
 LINES = 3000
 
@@ -98,6 +98,8 @@ class SlowFile(io.FileIO):
         self.disk.reads += 1
         self.disk.hold(self.disk.reads)
         time.sleep(self.disk.slow)
+        if self.disk.watch:
+            self.disk.wait_turn()
         if self.disk.bad is not None and self.tell() >= self.disk.bad:
             raise OSError(errno.EIO, "Input/output error")
         return io.FileIO.readinto(self, buf)
@@ -107,8 +109,10 @@ class SlowFile(io.FileIO):
         io.FileIO.close(self)
 
 class Disk:
-    def __init__(self, slow=SLOW, bad=None, hold_at=None):
-        self.slow, self.bad = slow, bad
+    def __init__(self, slow=SLOW, bad=None, hold_at=None, watch=False):
+        self.slow, self.bad, self.watch = slow, bad, watch
+        # What else klippy did (Machine.tick), and the reads that held it up
+        self.turns, self.held_up = 0, []
         self.reads, self.readers = 0, set()
         # (the read by its number, or "close", that takes until release())
         self.hold_at, self.held, self.go_on = hold_at, False, threading.Event()
@@ -118,6 +122,15 @@ class Disk:
             self.go_on.wait(20.)
     def release(self):
         self.go_on.set()
+    # A read is not over before klippy has done something else: that comes by
+    # itself, however slow the machine is, unless klippy waits for this read
+    def wait_turn(self):
+        turns, end = self.turns, time.monotonic() + TURN
+        while self.turns == turns:
+            if time.monotonic() > end:
+                self.held_up.append(self.reads)
+                return
+            time.sleep(.001)
     # (the open() of the module "io" that virtual_sdcard.py sees)
     def open(self, name, mode, **kwargs):
         if mode != 'rb':
@@ -151,16 +164,11 @@ class Machine:
         self.stats = printer.objects['print_stats']
         printer.send_event("klippy:connect")
         printer.send_event("klippy:ready")
-        # What else klippy has to do: every 5 ms (the longest time that it
-        # did not get to that)
-        self.held_up, self.last = 0., None
+        # What else klippy has to do: every 5 ms
         self.reactor.register_timer(self.tick, self.reactor.NOW)
     def tick(self, eventtime):
-        now = self.reactor.monotonic()
-        if self.last is not None:
-            self.held_up = max(self.held_up, now - self.last)
-        self.last = now
-        return now + .005
+        self.disk.turns += 1
+        return self.reactor.monotonic() + .005
     def write_file(self, count):
         with open(self.path, "w") as f:
             f.write("".join(["MARK N=%d\n" % (i,) for i in range(count)]))
@@ -197,7 +205,7 @@ class Machine:
 
 # A slow disk: every line runs once, in its order, and nothing else waits
 def test_slow_disk():
-    m = Machine()
+    m = Machine(watch=True)
     def script():
         m.start()
         m.wait(m.is_over, "the end of the print")
@@ -205,15 +213,15 @@ def test_slow_disk():
         check(m.ran == list(range(LINES)), "ran %d lines" % (len(m.ran),))
         check(m.sd.current_file is None and m.disk.reads > 3,
               "%d reads" % (m.disk.reads,))
-        check(m.held_up < HELD_UP, "klippy was held up for %.3fs"
-              % (m.held_up,))
+        check(not m.disk.held_up, "klippy waited for the reads %s"
+              % (m.disk.held_up,))
         check(threading.current_thread() not in m.disk.readers
               and len(m.disk.readers) == 1, "who read: %s" % (m.disk.readers,))
     m.run(script)
 
 # The disk fails within the print: that is an error of the print
 def test_disk_fails():
-    m = Machine(slow=.05, bad=16384)
+    m = Machine(slow=.05, bad=16384, watch=True)
     def script():
         m.start()
         m.wait(m.is_over, "the end of the print")
@@ -225,7 +233,8 @@ def test_disk_fails():
                                                   " print file after byte")]
         check(len(said) == 1 and "Input/output error" in said[0],
               "said %s" % (m.said,))
-        check(m.held_up < HELD_UP, "held up for %.3fs" % (m.held_up,))
+        check(not m.disk.held_up, "klippy waited for the reads %s"
+              % (m.disk.held_up,))
     m.run(script)
 
 # The file has lost its end since it was selected
