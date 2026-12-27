@@ -269,10 +269,10 @@ class SoftCancel:
         sc = self
 
         def queue_gcode(mself, script):
-            cmd = (script or '').strip().upper()
+            gcmd = sc.gcode.get_single_command(script or '')
             # SOFT_ABORT only -- SOFT_ABORT_RESET must take the normal path (it is not
             # urgent, and only tells whether an abort is under way).
-            if cmd == 'SOFT_ABORT' or cmd.startswith('SOFT_ABORT '):
+            if gcmd is not None and gcmd.get_command() == 'SOFT_ABORT':
                 sc._do_abort("lcd menu")
                 try:
                     sc.gcode.respond_info("Soft abort requested (LCD)")
@@ -396,6 +396,13 @@ class SoftCancel:
                     self.gcode.respond_info("action:cancel")
                     self.printer.send_event("pause_resume:cancel_host_print")
                 self.gcode.run_script_in_mutex("TURN_OFF_HEATERS")
+        except Exception:
+            # Without [pause_resume], which sees to that itself: a macro may
+            # have turned one on before it failed.  (A print that it has begun
+            # keeps its heaters)
+            if vsd is None or not vsd.is_active():
+                self._heaters_off()
+            raise
         finally:
             # A file that is still loaded (there is no CANCEL_PRINT, or it
             # failed): nothing is to go on with it

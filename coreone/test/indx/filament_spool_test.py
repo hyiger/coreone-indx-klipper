@@ -14,6 +14,7 @@ TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
 sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
 sys.path.insert(0, TEST_DIR)
+import gcode as klippy_gcode
 from extras import filaments as fm
 from extras import save_variables as sv_module
 import print_job_test
@@ -26,14 +27,17 @@ def check(cond, what):
 class CommandError(Exception):
     pass
 
+PARSER = object.__new__(klippy_gcode.GCodeDispatch)
+
 class Gcmd:
     def __init__(self, line):
         self.line = line
         # As klippy: a ';' ends the line, then the parameters as a shell
         # would split them, with '#' and ';' for comments
-        line = line.split(';', 1)[0]
-        cmd, _, raw = line.strip().partition(' ')
-        self.command = cmd.upper()
+        gcmd = PARSER._parse_line(line)
+        self.command = gcmd.get_command()
+        self.raw = gcmd.get_raw_command_parameters()
+        raw = self.raw.split(';', 1)[0]
         s = shlex.shlex(raw, posix=True)
         s.whitespace_split = True
         s.commenters = '#;'
@@ -53,6 +57,8 @@ class Gcmd:
         return v if v is None else int(v)
     def get_commandline(self):
         return self.line
+    def get_raw_command_parameters(self):
+        return self.raw
     def error(self, msg):
         return CommandError(msg)
     def respond_info(self, msg):
@@ -513,6 +519,13 @@ def test_limits(varfile):
               and before == (f.overrides, f.printer.objects[
                   'save_variables'].allVariables),
               "M865 S\"PLA\" %s is refused: %s" % (line, msg))
+    # (what stands behind it is no parameter: a comment, or a checksum)
+    gcode.run('M865 S"PLA" T205 B55 ; the filament of tool 1, R to reset')
+    check(f.overrides["PLA"] == {'nozzle': 205, 'bed': 55},
+          "a comment: %s" % (f.overrides,))
+    gcode.run('N12 M865 S"PLA" T206*71')
+    check(f.overrides["PLA"] == {'nozzle': 206, 'bed': 55},
+          "a checksum: %s" % (f.overrides,))
     # (no heater of the material: the chamber)
     gcode.run('M865 S"PLA" T285 P285 B115 E300')
     f, gcode = start(varfile)

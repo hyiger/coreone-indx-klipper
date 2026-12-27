@@ -159,11 +159,13 @@ class IndxHeatbreakFan:
         return (state == "printing" and number != self.paused_job
                 and self.changer.is_printing())
 
+    def _is_heated(self, eventtime):
+        return bool(self.head.get_status(eventtime)['target'])
     # Without a print the nozzle does not stay on, however often somebody
     # heats it while the fan stands.  (A pause keeps its nozzle as it is,
     # also one with no print: somebody may be busy there.)
     def _is_to_switch_off(self, eventtime):
-        return (bool(self.head.get_status(eventtime)['target'])
+        return (self._is_heated(eventtime)
                 and not self.changer.print_or_pause(False))
 
     def _act(self, eventtime):
@@ -177,6 +179,12 @@ class IndxHeatbreakFan:
         except Exception:
             logging.exception("%s: a fan that has stopped", self.name)
         self.acting = False
+    def _switch_off(self):
+        self.gcode.run_script_from_command("M104 S0")
+        self.off_time = self.reactor.monotonic()
+        self.gcode.respond_info(
+            "The nozzle heater was turned off because the heat break fan"
+            " isn't turning")
     # Returns whether it paused a print
     def _handle_stall(self):
         # This had to wait for the command that was running, however long
@@ -184,12 +192,9 @@ class IndxHeatbreakFan:
         if not self.stalled or self.printer.is_shutdown():
             return False
         if not self._is_to_pause():
+            # (if it is still to be done)
             if self._is_to_switch_off(self.reactor.monotonic()):
-                self.gcode.run_script_from_command("M104 S0")
-                self.off_time = self.reactor.monotonic()
-                self.gcode.respond_info(
-                    "The nozzle heater was turned off because the heat break"
-                    " fan isn't turning")
+                self._switch_off()
             return False
         self.told = True
         self.paused_job = self.changer.current_job(False)[0]
@@ -206,12 +211,18 @@ class IndxHeatbreakFan:
                 return True
         # A script that failed must not leave the print going on, nor the
         # nozzle hot when it had paused the print by then
-        if self.changer.is_printing():
-            self.printer.lookup_object('pause_resume').send_pause_command()
+        pause_resume = self.printer.lookup_object('pause_resume')
+        if self.changer.is_printing() and pause_resume.send_pause_command():
             try:
                 self.gcode.run_script_from_command("PAUSE")
             except Exception:
                 logging.exception("%s: PAUSE", self.name)
+        if not pause_resume.is_pause_held():
+            # (the print came to its end before it could stop, or has just
+            # failed: there is nothing to resume)
+            if self._is_heated(self.reactor.monotonic()):
+                self._switch_off()
+            return False
         self.gcode.run_script_from_command("M104 S0\nM400")
         self.gcode.respond_info(
             "The print is paused and the nozzle heater is off because the"
