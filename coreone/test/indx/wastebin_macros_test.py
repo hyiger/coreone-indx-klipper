@@ -3,6 +3,8 @@
 # counters of klippy have at a look is added to the fill that is saved.
 # The counters start at 0 with klippy, and so does the count of what was
 # seen of them: a purge before the first look is a purge too (#228).
+# And the pause of a print for a full bin: once, with buttons that go on
+# with that print only.
 #
 # The macros are the real ones, and run by the small stand-in for klippy
 # of calibration_buttons_test.
@@ -18,10 +20,12 @@ PURGE = 8.6
 
 check = runner.check
 
-def make(fill=None):
+def make(fill=None, on={}):
     variables = {} if fill is None else {'wastebin_fill': fill}
     printer = runner.Printer(configs=(runner.CONFIG, CONFIG),
-                             variables=variables)
+                             variables=variables, on=on)
+    printer.status['toolhead']['extruder'] = "extruder"
+    printer.status['extruder'] = runner.Status(target=215.)
     printer.status['indx_toolchanger']['stats'] = runner.Status(
         print_picks=0)
     printer.status['indx_nozzle_cleaner']['sequence_counts'] = (
@@ -146,6 +150,203 @@ def test_stale_buttons():
     printer.run(now["Emptied"])
     check(printer.variables['wastebin_fill'] == 0., "after a restart: %s"
           % (printer.variables,))
+
+######################################################################
+# A print that is paused for it
+######################################################################
+
+# A print of this printer, and what the commands of the pause do to it
+class Print:
+    def __init__(self, fill=3000., target=215., **variables):
+        self.printer = printer = make(fill, on={
+            'PAUSE': self.pause, 'RESUME': self.resume})
+        printer.variables.update(variables)
+        printer.status['extruder']['target'] = target
+        printer.status["gcode_macro RESUME"] = runner.Status(
+            idle_state=False)
+        self.start()
+    def start(self):
+        changer = self.printer.status['indx_toolchanger']
+        changer.update(job=changer.job + 1, job_state="printing")
+        self.printer.status['pause_resume'].update(is_paused=False,
+                                                   print_gone=False)
+    def pause(self, printer=None):
+        pr = self.printer.status['pause_resume']
+        pr.update(is_paused=True, pause_count=pr.pause_count + 1)
+        self.printer.status['indx_toolchanger']['job_state'] = "paused"
+    def resume(self, printer=None):
+        self.printer.status['pause_resume']['is_paused'] = False
+        self.printer.status['indx_toolchanger']['job_state'] = "printing"
+    def end(self):
+        self.printer.status['pause_resume']['is_paused'] = False
+        self.printer.status['indx_toolchanger']['job_state'] = "none"
+    # A purge of a tool change is over.  Returns what was run for it, and
+    # the buttons of the question
+    def purged(self, more=1.):
+        self.printer.variables['wastebin_fill'] += more
+        return self.run("_WASTEBIN_PURGED")
+    def run(self, command):
+        self.printer.ran = []
+        self.printer.run(command)
+        shown = " ".join(self.printer.ran)
+        return (self.steps(), dict(re.findall(
+            r"footer_button ([^|]+)\|(_[^|]+)\|", shown)))
+    # What was run, without what is only noted or shown
+    def steps(self):
+        return [line for line in self.printer.ran if line.split()[0]
+                not in ("RESPOND", "SAVE_VARIABLE", "SET_GCODE_VARIABLE")]
+    def refused(self, command, why="an earlier warning"):
+        before = dict(self.printer.status[WASTEBIN]), dict(
+            self.printer.variables)
+        self.printer.ran = []
+        try:
+            self.printer.run(command)
+        except runner.Refused as e:
+            check(why in str(e) and not self.printer.ran and before
+                  == (dict(self.printer.status[WASTEBIN]),
+                      dict(self.printer.variables)),
+                  "%s: %s, %s" % (command, e, self.printer.ran))
+            return
+        check(False, "%s was taken: %s" % (command, self.printer.ran))
+
+PAUSED = ["PAUSE", "M104 S0", "M400"]
+ENDED = "RESPOND TYPE=command MSG=\"action:prompt_end\""
+
+def test_pause():
+    p = Print(fill=2000.)
+    check(p.purged() == ([], {}), "room in the bin: %s" % (p.printer.ran,))
+    p = Print(fill=2999.)
+    steps, buttons = p.purged()
+    check(steps == PAUSED and sorted(buttons) == [
+        "Emptied", "Extended bin", "Go on anyway"]
+          and p.printer.status["gcode_macro RESUME"].idle_state is True,
+          "a full bin: %s, %s" % (steps, buttons))
+    check(len(p.printer.ran) and "(3000 of 3000 pellets)" in " ".join(
+        p.printer.ran), "the numbers: %s" % (p.printer.ran,))
+    # A nozzle that is off stays off, and RESUME does not heat it
+    p = Print(target=0.)
+    steps, buttons = p.purged()
+    check(steps == ["PAUSE", "M400"]
+          and p.printer.status["gcode_macro RESUME"].idle_state is False,
+          "a cold nozzle: %s" % (steps,))
+    # Who has said which bin it is isn't asked
+    p = Print(wastebin_capacity=3000.)
+    check(sorted(p.purged()[1]) == ["Emptied", "Go on anyway"],
+          "a bin that is known")
+    # Switched off: the print goes on, and the ordinary warning is all
+    p = Print(wastebin_pause=0)
+    steps, buttons = p.purged()
+    check(not steps and sorted(buttons) == ["Emptied", "Extended bin"]
+          and "A running print will continue" in " ".join(p.printer.ran),
+          "PAUSE=0: %s, %s" % (steps, p.printer.ran))
+
+# Once in a print, until there is room again
+def test_pause_once():
+    p = Print()
+    check(p.purged()[0] == PAUSED, "the first print")
+    p.resume()
+    check(p.purged() == ([], {}), "the same print: %s" % (p.printer.ran,))
+    check(p.run("_WASTEBIN_LOOK") == ([], {}), "the timer in that print")
+    p.end()
+    check("Emptied" in p.run("_WASTEBIN_LOOK")[1]
+          and "Otherwise the next print pauses" in " ".join(p.printer.ran),
+          "after it: %s" % (p.printer.ran,))
+    p.start()
+    check(p.purged()[0] == PAUSED, "the next print")
+    p.resume()
+    for command in ("WASTEBIN EMPTIED=1", "WASTEBIN BIN=EXTENDED",
+                    "WASTEBIN CAPACITY=9000"):
+        p.printer.variables.update(wastebin_fill=4000.)
+        p.run(command)
+        check(p.purged() == ([], {}), "%s: room" % (command,))
+        p.printer.variables.update(wastebin_fill=150000.)
+        check(p.purged()[0] == PAUSED, "%s: full again" % (command,))
+        p.resume()
+
+def test_pause_buttons():
+    for name, does in (("Emptied", "wastebin_fill"),
+                       ("Extended bin", "wastebin_capacity"),
+                       ("Go on anyway", None)):
+        p = Print()
+        command = p.purged()[1][name]
+        before = dict(p.printer.variables)
+        steps, buttons = p.run(command)
+        ran = p.printer.ran
+        changed = [k for k in p.printer.variables
+                   if p.printer.variables[k] != before.get(k)]
+        check(steps == ["RESUME"] and ran[0] == ENDED and ran[-1] == "RESUME"
+              and changed == ([does] if does else []),
+              "%s: %s, changed %s" % (name, ran, changed))
+        # Pressed once more, in the print that goes on and in its next pause
+        p.refused(command)
+        p.pause()
+        p.refused(command)
+    for name in ("Emptied", "Extended bin", "Go on anyway"):
+        # The print is over, or gone from its pause
+        p = Print()
+        command = p.purged()[1][name]
+        p.end()
+        p.refused(command)
+        p = Print()
+        command = p.purged()[1][name]
+        p.printer.status['pause_resume']['print_gone'] = True
+        p.refused(command)
+        # A filament change that was begun in this pause waits for hands
+        p = Print()
+        command = p.purged()[1][name]
+        p.printer.status['indx_toolchanger']['hands_on'] = "M600"
+        p.refused(command, "Another prompt is waiting")
+    # WASTEBIN EMPTIED=1 typed in the pause doesn't go on by itself: the
+    # question is still there for that
+    p = Print()
+    buttons = p.purged()[1]
+    check(p.run("WASTEBIN EMPTIED=1")[0] == [], "typed: %s" % (p.steps(),))
+    check(p.run(buttons["Emptied"])[0] == ["RESUME"], "and then the button")
+
+# The ordinary warning never goes on with a print
+def test_warning_never_resumes():
+    p = Print(wastebin_pause=0)
+    buttons = p.purged()[1]
+    number = buttons["Emptied"].split("WARNING=")[1]
+    p.pause()
+    p.refused("_WASTEBIN_GO_ON WARNING=" + number)
+    p.refused("_WASTEBIN_GO_ON")
+    check(p.run(buttons["Emptied"])[0] == [], "Emptied in another's pause: %s"
+          % (p.steps(),))
+    # The pause is switched off while its question is up: no other one
+    # takes its place
+    p = Print()
+    buttons = p.purged()[1]
+    p.printer.status['indx_waste_bin']['asking'] = True
+    p.run("WASTEBIN PAUSE=0")
+    check(p.run("_WASTEBIN_LOOK") == ([], {}), "a second question: %s"
+          % (p.printer.ran,))
+    check(p.run(buttons["Go on anyway"])[0] == ["RESUME"], "its button")
+    p.end()
+    p.printer.status['indx_waste_bin']['asking'] = False
+    check("Emptied" in p.run("_WASTEBIN_LOOK")[1], "the warning after it")
+
+def test_pause_switch():
+    printer = make(fill=10.)
+    for value in ("0", "1"):
+        printer.ran = []
+        printer.run("WASTEBIN PAUSE=" + value)
+        check(printer.variables['wastebin_pause'] == int(value)
+              and "WASTEBIN PAUSE=%d turns that" % (1 - int(value),)
+              in printer.ran[-1], "PAUSE=%s: %s" % (value, printer.ran))
+        printer.ran = []
+        printer.run("WASTEBIN")
+        check("PAUSE=%d turns" % (1 - int(value),) in printer.ran[-1],
+              "WASTEBIN after it: %s" % (printer.ran,))
+    for value in ("2", "", "x", "-1"):
+        before = dict(printer.variables)
+        try:
+            printer.run("WASTEBIN EMPTIED=1 PAUSE=" + value)
+        except runner.Refused as e:
+            check("Use 0 or 1" in str(e) and printer.variables == before,
+                  "PAUSE=%s: %s" % (value, e))
+            continue
+        check(False, "PAUSE=%s was taken" % (value,))
 
 def main():
     for name, func in sorted(globals().items()):

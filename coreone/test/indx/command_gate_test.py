@@ -941,6 +941,7 @@ OWN_STEPS = {
                              " switches the nozzle off",
     'indx_stuck_filament.py': "a filament that is stuck pauses the print",
     'indx_toolchanger.py': "a nozzle that was lost pauses the print",
+    'indx_waste_bin.py': "a waste bin that is full pauses the print",
     'chamber_protection.py': "a chamber that is too hot",
     'indx_beeper.py': "it only looks whether g-code runs, and keeps its"
                       " switch"}

@@ -1324,6 +1324,15 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   compared with the emulated RS-485 bus (reported 4 to 45µs longer than they are on the bus). Run
   once by hand against a real InfluxDB 1.8 with Grafana and against Prusa's unchanged handler; that
   is not part of `run_tests.sh`. See `coreone/telemetry/README.md`. — 2026-12-08
+- **A full waste bin pauses the print (host-side, NO reflash; ⚠ SIMULATED ONLY).** The count of
+  `wastebin.cfg` only showed a message, and the print went on with waste that no longer drops into
+  the bin. New `klippy/extras/indx_waste_bin.py`, `[indx_waste_bin]` of `wastebin.cfg`: when the purge of a
+  tool change is over and the nozzle is out of the bin, and before the next line of the print, the
+  bin is counted, and a full one pauses the print, of a file or of a host: parked, nozzle off, three
+  beeps, and a question with `Emptied`, `Go on anyway` and `Extended bin`. Once in a print, until
+  there is room again. `WASTEBIN PAUSE=0` leaves it out. An error on the way never ends the print.
+  Prusa's firmware does the same, and purges once more before it goes on; this doesn't. New event
+  `indx_nozzle_cleaner:purge_over` of `G12 S91`. — 2026-12-26
 - **INDX: head power through an extension board on Prusa's stock firmware (host-side, NO
   reflash; run on one printer after the fix in the next entry).** The head is powered from a port of the extension board, which
   is off until the board's firmware is told to turn it on - so far that took the board on this fork's

@@ -64,7 +64,8 @@ All of it runs in simulation. "On the printer" is the first printer, as of 2026-
 - **Parts of Prusa's tool changer.** Docking, picking, dock calibration, tool offset calibration,
   the check that a dock is free before an unknown nozzle is parked in it, tool mapping, spool
   join and the nozzle cleaner with the calibration of its position are ported (below), and
-  `coreone/macros` counts what goes into the waste bin (`wastebin.cfg`). Not ported: the speed
+  `coreone/macros` counts what goes into the waste bin and pauses a print when it is full
+  (`wastebin.cfg`). Not ported: the speed
   limits of stealth mode, and the dialogs of a failed tool change — an error here ends the command
   (and with it a print) with a message. The [screen](#screen) shows that message. (The questions of
   the macros it does ask.)
@@ -926,7 +927,8 @@ of a change and of a cold pull carries the number of what it was shown for
 `_COLD_PULL_PICK PULL=<n>`, and so their Abort): a button of an earlier one that another screen
 still shows is refused and changes nothing, so it cannot move, feed or heat the tool of a later
 one. The same command typed without the number answers the current one. The buttons of
-`INDX_RELEASE_NOZZLE` (`RELEASE=<n>`), of a full waste bin (`WARNING=<n>`), of an autoload offer
+`INDX_RELEASE_NOZZLE` (`RELEASE=<n>`), of a full waste bin (`WARNING=<n>`; the question of a paused
+print also ends with that pause), of an autoload offer
 (`OFFER=<n>`), of the filament change of a print (`CHANGE=<n>`) and of a delayed print that asks for a
 clear plate (`ID=<n>`) do the same. All of these numbers come from one count that is kept in
 `[save_variables]` (`question_asked`), so none comes twice, also not after a restart of Klipper: a
@@ -3064,6 +3066,29 @@ homed. `printer.indx_nozzle_cleaner` has `origin_offset` and `last_calibration`.
 firmware, for a cleaner that is within those 3 mm; the touches and the two moves across the
 line of the wall stop at 80 g, the moves along the lanes do not.
 
+### A full waste bin
+
+`WASTEBIN` (`wastebin.cfg` of [coreone/macros](../macros/README.md)) counts what goes into the bin.
+When the count reaches the capacity in a print, `[indx_waste_bin]` pauses it. New, and simulated
+only.
+
+- **When:** the purge of a tool change is over, the nozzle is out of the bin (`G12 S91`), and the next
+  line of the print has not run. This holds for a file and for a host's print. A print with one tool
+  is only looked at after the purge at its start.
+- **What happens:** `PAUSE` parks the head, the nozzle heater goes off, the beeper sounds three times,
+  and a question comes up. **Emptied** sets the count to 0 and goes on. **Go on anyway** goes on
+  without that. **Extended bin** is there until somebody has said which bin the printer has. The
+  nozzle heats up first, then the head moves, so take your hands out before you press a button.
+- **Once in a print:** it isn't paused again for the same full bin. When the count was set to 0 and
+  gets there again, it is.
+- **From Mainsail or a console:** empty the bin, then `WASTEBIN EMPTIED=1` and `RESUME`. `RESUME` alone
+  goes on without emptying it.
+- **For prints that nobody watches:** `WASTEBIN PAUSE=0` leaves the pause out until `WASTEBIN PAUSE=1`,
+  and a message says that the bin is full. The choice is kept (`wastebin_pause`).
+
+`printer.indx_waste_bin` has `asking`: the print is paused for the bin, and its question is up. The
+section is in `wastebin.cfg`; its one option, `purged_gcode`, is what runs after each of those purges.
+
 ### Where it differs from Prusa's firmware
 
 - The calibration of the cleaner has the two touches of the firmware's, and nothing of its
@@ -3077,9 +3102,11 @@ line of the wall stop at 80 g, the moves along the lanes do not.
   counted as there (2.8 pellets each time; `printer.indx_auto_retract.bin_rams`), and so are
   the patterns of the pressure advance calibration (a pellet for 10 mm;
   `printer.indx_pressure_advance.bin_extruded`); the ram of an unload counts by its 19 mm, the
-  unload of a flexible filament, which has no ram, by the 2 mm it pushes out first. Not
-  taken over: the pause of a print when the bin is full (a
-  prompt says so), and the check before a print whether it will fit.
+  unload of a flexible filament, which has no ram, by the 2 mm it pushes out first.
+- A full bin pauses the print, as there ([A full waste bin](#a-full-waste-bin)), with two
+  differences: the nozzle doesn't purge once more before the print goes on, and a bin that was
+  full before the print pauses it after its first purge. Not taken over: the check before a print
+  whether its waste will fit.
 - The automatic retraction after a purge (the firmware's `M1705`) is
   [`[indx_auto_retract]`](#automatic-retraction)'s: without that section `purge_clean` leaves
   the filament where the purge ended.
@@ -3658,7 +3685,7 @@ The xBuddy has a buzzer, and `[indx_beeper]` uses it when the printer needs some
 
 | | When |
 |---|---|
-| Three short beeps | A print stopped by itself: a `PAUSE` or `M600` in its file, filament that ran out or [is stuck](#stuck-filament), a tool that feeds nothing, a [heat break fan](#heat-break-fan) that isn't turning, a nozzle that the head lost, a chamber that got too hot, an error. Also when a print that was to start later asks whether the plate is clear |
+| Three short beeps | A print stopped by itself: a `PAUSE` or `M600` in its file, filament that ran out or [is stuck](#stuck-filament), a tool that feeds nothing, a [full waste bin](#a-full-waste-bin), a [heat break fan](#heat-break-fan) that isn't turning, a nozzle that the head lost, a chamber that got too hot, an error. Also when a print that was to start later asks whether the plate is clear |
 | One long beep | A file was printed to its end |
 | One short beep | The printer worked by itself for some seconds, and now waits for an answer or for a hand: "Push the filament into the tool", "Did filament come out of the nozzle?", a filament that can be pulled out after an unload, the steps of a filament change, a cold pull, the calibration, the self-test and the setup |
 
@@ -3674,8 +3701,8 @@ The short beep is for somebody who looked away while the printer was busy:
 - Pages that you click through do not beep, nor does the offer to load a tool that you just pushed
   filament into, nor a prompt that is only shown again.
 - A prompt of a print that stopped by itself has the three beeps, and not this one as well.
-- A question that comes up in the middle of a print that goes on, as that of a full waste bin,
-  beeps after 10 seconds without an answer.
+- A question that comes up in the middle of a print that goes on, as that of a full waste bin with
+  `WASTEBIN PAUSE=0`, beeps after 10 seconds without an answer.
 - Several unloads in a row (`UNLOAD_ALL`, `CHANGE_ALL`) beep once, after the last one.
 - When Klipper has restarted for the setup or the calibration, the question that goes on with it
   beeps.
