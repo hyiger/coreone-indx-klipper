@@ -1233,7 +1233,8 @@ how it does:
   is still a print for `print_active` and `host_print`, as before. Klipper sections get each change
   once, as the tool changer sees it, with the event `indx_toolchanger:job` (number, source,
   state, state before). Chamber cooling, filtration and protection, and `M600` of the macros,
-  tell one print from the next by this number.
+  tell one print from the next by this number. The event `indx_toolchanger:change` says that a tool
+  change begins (`True`, with nothing moving) and that it is over (`False`, also after an error).
 
 With a `[filaments]` section, the filament of the printer is the one of the tool in the head:
 `printer.filaments.active_tool` follows the tool changer (-1 for an empty head or an unknown
@@ -1291,6 +1292,12 @@ Pages and slicers read it per tool in `printer.filaments.slots`: `material`, `ve
   `filament_stock/set` (in Moonraker `printer.filament_stock.set`, `{"spools": [...]}`, at most
   1000), which replaces the whole list. Klipper keeps it in memory only: it is empty after a start
   until the bridge sends it again, and while Filament DB is switched off.
+- `LOAD_ALL TOOLS=<n,n,...>` and `CHANGE_ALL TOOLS=<n,n,...>` take a material and a spool for each of
+  their tools: `FILAMENTS=<material,...>` and `SPOOLS=<spool_id,...>`, in the order of `TOOLS`, with as
+  many entries. An empty entry (`SPOOLS=<spool_id>,,<spool_id>`) is a tool that has none there. All of it
+  is checked before the first tool is picked. A printer that doesn't know these lists ignores them and
+  loads one material into every tool: a screen offers them only where
+  `printer["gcode_macro _FILAMENT_QUEUE"].per_tool` is there.
 - `printer.filament_stock.reader` says whether an NFC reader is ready, and
   `printer.filament_stock.scan` what was held to it last: `number` (counted from 1; 0 before the
   first), `last` (the number of the last tag that was read, whose scan may still be to come: a question
@@ -2446,6 +2453,13 @@ spool by hand first:
 
 A filament that is still held stops the print again.
 
+**Tool changes do not count.** The motor of the extruder turns the lock of the tools as well, and
+that pulls the filament of the tool tight. In a print of 2026-12-26 the pull went from -2.6 to 7 kg
+when a tool was picked, and stayed at 5.5 kg until it was put away. In the print before, tool 3 was
+noted with 13.4 kg that way, picked only to open the chamber vent. So what is measured from the
+beginning of a tool change to its end is neither a stuck filament nor part of the highest pull. A
+filament that is stuck when the tool begins to print is found as ever.
+
 What Klipper had already sent to the motors when the filament went tight is still carried out,
 about a second of the print. The extruder slips meanwhile, so that piece gets too little
 filament.
@@ -2458,18 +2472,24 @@ sees filament all the same. On 2026-12-25 a tool printed air for a quarter of an
 after its filament had been tangled in the print before.
 
 That is looked for each time a tool purges into the waste bin, so before it prints. The pull has
-to be higher than it was with the extruder at rest, by `min_pull` at the least. Only filament that
+to get higher than it was with the extruder at rest, by `min_pull` at the least. Only filament that
 leaves the nozzle counts: what was pulled back before the purge comes forth to the tip again
 first, 8 mm after a print or a cleaning and 9 mm after a tool change, and may do so without much
 of a pull. [`[indx_auto_retract]`](#automatic-retraction) knows how far that is. Then 1 mm more is
-left out, and the next 2 mm that go in at 2.5 mm/s or faster are measured:
+left out, and each 2 mm that go in at 2.5 mm/s or faster are measured:
 
 | Purges, PLA, 0.4 mm nozzles, 4 to 20 mm/s of filament | Pull over the one at rest |
 |---|---|
 | 92 of three tools that fed | 2.1 to 6.7 kg |
 | 8 of the tool that did not | 0.5 kg at most |
 
-If it is not, the print is paused with the nozzle out of the waste bin, and a message asks to load
+One stretch of 2 mm with enough of a pull will do. A nozzle that is not full yet takes its time: in
+the first purge of a tool that had waited for a day, on 2026-12-26, the pull went up by 0.8 kg at
+first and by 4.4 kg after 30 mm. (Until then the first 2 mm alone counted, and that print was paused
+although the tool did feed.) So nothing is said before the purge is over: when the extruder stops or
+pulls back, when the nozzle leaves the bin, or after 20 mm that were measured.
+
+If no stretch had it, the print is paused with the nozzle out of the waste bin, and a message asks to load
 the tool again (`_FILAMENT_EMPTY`, with `M600` on its button). In the start of a print this can be
 before the bed mesh: the nozzle is then cleaned for it once more after the change. The purges in the
 pause are not judged, but the next one of the print is, so a tool that still feeds nothing stops the
@@ -3804,6 +3824,11 @@ bin, a print that a host streams, or the part that is still on the bed in a paus
 | `Control` | `Home All` and `Home X/Y` are `SCREEN_HOME`, which leaves the waste bin first; there is no home of Z alone. `Bed Mesh` homes first. The moves are `SCREEN_MOVE` (over the bed only, with the limits of `[indx_model]`) and `SCREEN_FEED` (the tool in the head, when it is hot, 10 mm at most) |
 | `Filament` | `Unload T0` (`UNLOAD_FILAMENT`) for the tool in the head, and `Feed` (`SCREEN_FEED`). There is no line for a load: push filament into an empty tool, and the printer offers to load it |
 | `Setup` | `Save config` says `Nothing to save` or `Save after print` when that is so. The PID tuning is for the bed only, and the calibration of a delta printer is left out |
+
+`Offset Z` and `SCREEN_LIVE_Z` of a touchscreen are for the print that runs: the Z offset is back at 0
+when the print is over, as it is before each print in Prusa's firmware, and so are speed and flow at
+100 %. An offset that is set in a pause is gone after `RESUME`. What is to be kept (`SHEET_SAVE_Z` of
+`[sheets]`, `Z_OFFSET_APPLY_PROBE`) has to be saved while the print runs.
 
 None of these moves the head, feeds filament, saves the configuration or restarts Klipper while a
 print runs or is paused. `Setup` is still there after a shutdown, for `Restart FW`. The moves, the

@@ -73,14 +73,16 @@ def get_params(name):
     return found
 
 # Those that are no number
+# (nor are the materials and the spools of a row: test_rows_of_loads of
+# maintenance_buttons_test.py)
 TEXTS = {"FILAMENT", "TYPE", "FILE", "STEP", "BIN", "PART", "AXES", "SPOOL",
-         "DO"}
+         "FILAMENTS", "SPOOLS", "DO"}
 # ... but one that has the name of a text
 FLAGS = {("_CAL_SENSORS_RUN", "FILAMENT")}
 # The numbers of what is asked or offered: a button of anything else than
 # what is up now does nothing, and what is no number is no such button
 COUNTS = {"ASK", "LOAD", "CHANGE", "PULL", "OFFER", "RELEASE", "WARNING",
-          "ID", "JOBS", "AFTER", "SCAN"}
+          "ID", "JOBS", "AFTER", "SCAN", "JOB"}
 # (nothing at all is what a macro passes on if it was not given this)
 MAY_BE_EMPTY = {"ASK", ("_CAL_DOCK_MEASURE", "DOCK"),
                 ("_CAL_DOCK_SKIP", "DOCK"), ("_ST_HEAT_RUN", "TOOL")}
@@ -134,6 +136,10 @@ FLOATS = {
                            ("95.1", "-95.1"), moved("Y", 105.)),
     ("SCREEN_MOVE", "Z"): (("245", "-18", "0.01", "1e-1"),
                            ("245.1", "-18.1"), moved("Z", 20.)),
+    ("SCREEN_LIVE_Z", "Z"): (
+        ("-0.5", "1", "0", "0.025", "-1e-2", "-0.001"),
+        ("-0.501", "1.001", "-5", "9999"),
+        lambda printer: last(printer, "SET_GCODE_OFFSET", "Z")),
     ("PRINT_AFTER", "HOURS"): (("24", "0.001", "1.5"),
                                ("24.1", "-0.1", "0"), waits(3600.)),
     ("PRINT_AFTER", "MINUTES"): (("1440", "0.02", "5"),
@@ -246,6 +252,10 @@ def failed_step(printer):
     printer.run("_CAL_WATCHED")
 def held_nozzle(printer):
     printer.status['indx_head']['nozzle_present'] = "present"
+def printing(printer):
+    printer.status['print_stats']['state'] = "printing"
+    printer.status['indx_toolchanger'].update(job=3, job_state="printing",
+                                              job_source="file")
 def unknown_nozzle(printer):
     held_nozzle(printer)
     printer.status['indx_toolchanger']['tool'] = None
@@ -299,7 +309,7 @@ TYPED = [
     ("PRINT_AFTER FILE=a.gcode MINUTES=1 AFTER=0", nothing),
     ("SCREEN_PICK TOOL=2", nothing), ("SCREEN_FEED TOOL=1 LENGTH=5", nothing),
     ("SCREEN_MOVE X=1", nothing), ("SCREEN_MOVE Y=1", nothing),
-    ("SCREEN_MOVE Z=1", nothing),
+    ("SCREEN_MOVE Z=1", nothing), ("SCREEN_LIVE_Z Z=0.05 JOB=3", printing),
     ("_RELEASE_NOZZLE_RUN DOCK=1", held_nozzle)]
 # The prompts, whose buttons are pressed one after the other: each of them
 # has its own numbers
