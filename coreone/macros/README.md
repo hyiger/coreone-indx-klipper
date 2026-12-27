@@ -39,15 +39,10 @@ They need the INDX sections of [INDX.md](../docs/INDX.md) - `[indx_toolchanger]`
   ```
 - **To leave files out**, include the ones you want instead of `indx.cfg`, as in
   [Only some of the files](#only-some-of-the-files).
-- **A filament that runs out** starts the filament change, `M600`: `machine.cfg` of
-  `coreone/config` has
-  ```ini
-  [indx_filament_sensors]
-  runout_gcode:
-      M600
-  ```
-  This joins no spools. For a print that goes on with a joined spool, see "A spool join on a
-  runout" in [INDX.md](../docs/INDX.md#a-spool-join-on-a-runout).
+- **A filament that runs out** starts the filament change, `M600`, unless a second spool is joined to
+  that tool (`M864`, or Dockside before the print): then the print goes on with that one. Both are set
+  in `machine.cfg` of `coreone/config`. "A spool join on a runout" in
+  [INDX.md](../docs/INDX.md#a-spool-join-on-a-runout) shows how to change it.
 - **A filament that is stuck** (a tangled spool, or a nozzle that is partly clogged) pauses the
   print and says which tool it is and what to check, with `_FILAMENT_STUCK` of `filament.cfg`. So does **a tool that feeds nothing** when it purges,
   with `_FILAMENT_EMPTY`, which offers to load it again. Both are off until you switch them on:
@@ -100,9 +95,8 @@ Then add what you want, with what it needs before it. Each file names that at it
 | `selftest.cfg` | - | `[respond]`, `[save_variables]`, `[indx_selftest]`; `[indx_heater_selftest]` for the heater test |
 | `setup.cfg` | `selftest.cfg` and `calibration.cfg` | `[save_variables]`; `[indx_setup]` for the parts that not every printer has (without it, the setup goes on to the calibration) |
 
-The stock configuration has all of these sections but `[indx_tool_mapping]`: `machine.cfg` the
-INDX ones, `[force_move]`, `[save_variables]` and `[homing_override]`; `mainsail.cfg`
-`[respond]` and `[virtual_sdcard]`; the `printer.cfg` of `coreone/config` `[filaments]`, and
+The stock configuration has all of these sections: `machine.cfg` the INDX ones, `[force_move]`,
+`[save_variables]` and `[homing_override]`; `mainsail.cfg` `[respond]` and `[virtual_sdcard]`; the `printer.cfg` of `coreone/config` `[filaments]`, and
 `[indx_chamber_vent]` as a line to switch on. Where a file only looks whether a prompt of another
 file waits, it does without that file: the table has the files whose macros are run.
 

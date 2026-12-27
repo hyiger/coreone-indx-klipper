@@ -111,6 +111,11 @@ def check_files():
     tune = options(read('machine-common.cfg')).get('gc_tune')
     check(tune is not None and 'enabled' not in tune,
           "machine-common.cfg keeps the garbage collection short ([gc_tune])")
+    # Tool mapping and spool joins are there, and a runout knows of them
+    common = options(read('machine-common.cfg'))
+    check('no_join_gcode' in common.get('indx_tool_mapping', {})
+          and 'runout_gcode' in common.get('indx_filament_sensors', {}),
+          "machine-common.cfg has the tool mapping and the runout")
     data = read('printer.cfg')
     for name in OPTIONAL:
         check("#[include ../../klipper/coreone/config/%s]\n" % (name,)
@@ -187,7 +192,8 @@ def check_klippy(dictionary):
             "M107", "M141 S30", "M141 S0", "M140 S60", "M140 S0",
             "SET_LED LED=status_light GREEN=1", "SET_LED LED=chamber_light",
             "_CHAMBER_LIGHT_FOLLOW", "SET_FAN_SPEED FAN=dock_fan SPEED=1",
-            "WASTEBIN", "G4 P3000"]
+            "WASTEBIN", "M863", "M863 M P1 L0", "M863 E1", "M863 R",
+            "M864 J A0 B1", "M864", "M864 R", "G4 P3000"]
     workdir = tempfile.mkdtemp(prefix="indx_config_logs.")
     run_klippy(workdir, "as it is copied", template, dictionary,
                safe + ["G28 X Y"])
@@ -200,6 +206,18 @@ def check_klippy(dictionary):
                safe + ["SET_KINEMATIC_POSITION X=100 Y=100 Z=10",
                        "INDX_TOOLCHANGER_STATUS", "T0", "T1", "G1 X50 Y50",
                        "P0"])
+    # The lines that INDX.md had for a join, in a printer.cfg of then
+    marker = "\n#*# <"
+    check(saved.count(marker) == 1, "the saved part of printer.cfg")
+    run_klippy(workdir, "with a join of its own", saved.replace(marker, """
+[indx_tool_mapping]
+no_join_gcode:
+    M600
+
+[indx_filament_sensors]
+runout_gcode:
+    INDX_SPOOL_JOIN
+""" + marker), dictionary, safe)
     shutil.rmtree(workdir)
 
 def main():

@@ -160,8 +160,11 @@ Three short beeps mean that a print has stopped and needs you.
 ### The filament ran out
 
 The printer unloads what's left and asks for new filament. Follow the questions, and the print goes
-on. If you joined a second tool to this one before the print, the printer switches to that tool
-instead.
+on. If you set a backup for this tool, the printer switches to the backup and keeps printing.
+
+To set a backup, load the same filament into a tool that the file doesn't use. Open the file in
+Dockside, tap the tool that might run out, and under **If T0 runs out** choose the backup. It counts for
+that print only.
 
 ### "Tool 7's filament is stuck"
 

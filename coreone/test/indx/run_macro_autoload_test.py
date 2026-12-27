@@ -16,6 +16,7 @@ import os, re, sys, time
 
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 MACRO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", "macros"))
+CONFIG_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", "config"))
 MAINSAIL_CFG = os.path.join(TEST_DIR, "mainsail.cfg")
 sys.path.insert(0, TEST_DIR)
 import run_filament_sensor_test, run_toolchanger_test
@@ -39,12 +40,25 @@ def sections(path, names):
             res.append(part.rstrip() + "\n\n")
     return "".join(res)
 
+# One option of the shipped configuration, with the lines that belong to it
+def option(section, name):
+    text = sections(os.path.join(CONFIG_DIR, "machine-common.cfg"), (section,))
+    m = re.search(r'(?m)^%s:.*\n(?:[ \t]+.*\n)*' % (name,), text)
+    check(m is not None, "machine-common.cfg has no %s" % (name,))
+    return m.group(0)
+
 def build_config(cfg):
     cfg = run_filament_sensor_test.build_config(cfg)
-    # A runout starts the filament change of the print
+    # A runout joins a spool or starts the filament change of the print, as
+    # machine.cfg has it
     old = run_filament_sensor_test.OLD_SENSORS
     check(cfg.count(old) == 1, "the config of the sensor test changed")
-    cfg = cfg.replace(old, old + "runout_gcode: M600\n")
+    cfg = cfg.replace(old, old + option("indx_filament_sensors",
+                                        "runout_gcode"))
+    check(cfg.count("[indx_tool_mapping]\n") == 1,
+          "the config of the sensor test changed")
+    cfg = cfg.replace("[indx_tool_mapping]\n", "[indx_tool_mapping]\n"
+                      + option("indx_tool_mapping", "no_join_gcode"))
     extra = "\n[indx_auto_retract]\n\n"
     extra += sections(MAINSAIL_CFG, MAINSAIL)
     extra += sections(os.path.join(MACRO_DIR, "client.cfg"),
@@ -626,7 +640,7 @@ class Tests(run_filament_sensor_test.Tests):
         api.gcode_ok("SET_FILAMENT TYPE=PLA TOOL=4")
         self.check_clean()
     # A filament that runs out in a print: the change of the print starts
-    # by itself (runout_gcode: M600), and the print goes on after it
+    # by itself (no spool is joined to it), and the print goes on after it
     def test_runout(self):
         api, machine = self.session.api, self.machine
         m600 = lambda: api.query("gcode_macro M600")
@@ -752,6 +766,63 @@ class Tests(run_filament_sensor_test.Tests):
               " sensor went empty; [filaments] had '%s' for the tool then and"
               " has '%s' after the print"
               % (took, had, self.loaded()[0]))
+    # ... and a tool that a spool is joined to: the print goes on with that
+    # one, and nobody is asked anything.  When that runs out as well, it is
+    # the change.
+    def test_runout_joined(self):
+        api, machine = self.session.api, self.machine
+        m600 = lambda: api.query("gcode_macro M600")
+        api.gcode_ok("AUTOLOAD ENABLE=0")
+        self.wait_sensors(["has_filament"] * 8)
+        api.gcode_ok("T0 S1", 120.)
+        for tool in (0, 1):
+            api.gcode_ok("SET_FILAMENT TYPE=PLA TOOL=%d" % (tool,))
+        machine.set_filament(1)
+        with machine.lock:
+            machine.get_filament(1).retracted = 8.
+        api.gcode_ok("SET_INDX_RETRACTED TOOL=1 DISTANCE=8")
+        api.gcode_ok("INDX_FINISH_LOCK", 60.)
+        check(api.query("toolhead")['homed_axes'] == "xyz", "Z is not homed")
+        api.gcode_ok("M109 S215", 300.)
+        api.gcode_ok("M864 J A0 B1")
+        mapping = lambda: api.query("indx_tool_mapping")
+        joins = mapping()['join_count']
+        pos = api.output_pos()
+        self.start_print()
+        time.sleep(3.)
+        self.set_filament(0, False)
+        wait_for(lambda: mapping()['join_count'] == joins + 1, 180.,
+                 "tool 1 to take over", api)
+        out = api.output_since(pos)
+        check(self.changer()['tool'] == 1 and machine.head_nozzle == 1
+              and self.print_state() == "printing" and m600()['step'] == ""
+              and "Tool 0 ran out of filament" in out
+              and "now printing with tool 1" in out
+              and "action:prompt" not in out and "!!" not in out,
+              "a runout with a joined spool: print '%s', %s\n%s"
+              % (self.print_state(), m600(), out[-1500:]))
+        self.check_clean()
+        self.set_filament(1, False)
+        wait_for(lambda: self.print_state() != "printing"
+                 and m600()['step'] not in ("", "unloading"), 400.,
+                 "the change after the second runout", api)
+        m = m600()
+        check(self.print_state() == "paused" and m['step'] == "unloaded"
+              and m['tool'] == 1 and mapping()['join_count'] == joins + 1,
+              "the second runout: print '%s', %s" % (self.print_state(), m))
+        self.check_clean()
+        api.gcode_ok("CANCEL_PRINT", 60.)
+        api.gcode_ok("TURN_OFF_HEATERS")
+        wait_for(lambda: not mapping()['enabled'] and not mapping()['joins'],
+                 8., "the mapping to end with its print")
+        api.gcode_ok("G12 S91\nM400", 60.)
+        self.set_filament(0, True)
+        self.set_filament(1, True)
+        self.wait_sensors(["has_filament"] * 8)
+        for tool in (0, 1):
+            api.gcode_ok("SET_FILAMENT TYPE=PLA TOOL=%d" % (tool,))
+        api.gcode_ok("AUTOLOAD ENABLE=1")
+        self.check_clean()
     # A sensor that is turned off says nothing about the filament
     def test_sensor_off(self):
         api, machine = self.session.api, self.machine
@@ -899,7 +970,8 @@ class Tests(run_filament_sensor_test.Tests):
                 self.test_direct_load, self.test_wastebin,
                 self.test_print_after, self.test_plate,
                 self.test_stale_answers, self.test_runout,
-                self.test_sensor_off, self.test_which_filament,
+                self.test_runout_joined, self.test_sensor_off,
+                self.test_which_filament,
                 self.test_scan]
 
 if __name__ == "__main__":

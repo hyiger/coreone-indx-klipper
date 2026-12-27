@@ -3818,6 +3818,16 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   and without its own `M862.1`), a host's print then a file, two files, two prints of a host, the
   hand-off, and `M862.1` before a host's print is seen. — 2026-12-22
 
+- **Tool mapping and backup spools work as the printer is installed (configuration only, NO reflash;
+  ⚠ SIMULATED ONLY).** `machine.cfg` had no `[indx_tool_mapping]`, so a new printer had no `M863` and
+  `M864`, Dockside offered neither, and a runout was always a filament change. It now has the section, and
+  its `runout_gcode` goes on with the joined spool where there is one. Without a join a runout is `M600`,
+  as before, and so is one whose join is declined because of the nozzle. Nothing is mapped or joined until
+  somebody does it, for one print. A `printer.cfg` with sections of its own keeps them, if they come after
+  the includes. Two that have to be changed: a `[gcode_macro M863]`, `M864` or `INDX_SPOOL_JOIN` of one's
+  own (Klipper does not start: "already registered"), and a `[indx_tool_mapping]` before the includes,
+  whose `no_join_gcode` the one of `machine.cfg` replaces. — 2026-12-26
+
 - **Docs: tool mapping, spool joins and a runout have run on the printer (no code).** `INDX.md`
   said that they had not. It now has the runs of 2026-12-15 and 2026-12-23, and that a join leaves
   the rest of the old filament in the tool. — 2026-12-23
