@@ -1168,7 +1168,68 @@ def test_lines_behind_a_failed_line(world, idle, undisturbed):
 def test_other_lines(world, idle, undisturbed):
     wire = Wire(world)
     tc, m, gc = world.changer, world.shop, world.gcode
-    pr = world.machine.pr
+    pr, handlers = world.machine.pr, gc.ready_gcode_handlers
+    more = b"\nG1 X120\nG1 X130 Y90\n"
+    # A RESUME that is refused, that fails, or after which the print is still
+    # paused: the host hears so, and what it sent with it doesn't run in the
+    # pause.  It can resume the print later
+    def fail(gcmd):
+        raise gc.error("It failed")
+    resume = pr.prev["RESUME"]
+    for what, prev, tool in (("another tool", resume, 3),
+                             ("a macro that fails", fail, 0),
+                             ("a macro that only says so",
+                              lambda gcmd: gcmd.respond_info("no"), 0)):
+        for line in (b"RESUME", b"NEST"):
+            start_on_wire(world, wire, idle)
+            handlers["NEST"] = lambda gcmd: gc.run_script_from_command("RESUME")
+            wire.write(b"PAUSE\n")
+            wire.read()
+            printed, place = len(world.printed), list(m.pos)
+            pr.prev["RESUME"], tc.tool = prev, tool
+            wire.soon = [b"G1 X131\n"]
+            wire.write(line + more)
+            pr.prev["RESUME"], tc.tool = resume, 0
+            said = wire.read()
+            check(world.printed[printed:] == [] and m.pos == place
+                  and tc.current_job() == (1, "host", "paused")
+                  and [s for s in said if "action:" in s]
+                  == ["// action:paused"] and said.count("ok") == 4
+                  and world.status['extruder']['target'],
+                  "%s, %s: printed %s, %s, the host was told %s" % (
+                      line, what, world.printed[printed:], tc.current_job(),
+                      said))
+            wire.write(b"RESUME" + more)
+            check([p.line for p in world.printed[printed:]]
+                  == ["G1 X120", "G1 X130 Y90"]
+                  and tc.current_job() == (1, "host", "printing"),
+                  "%s, %s, resumed later: %s, %s" % (
+                      line, what, world.printed[printed:], wire.read()))
+    # (one too many stops nothing, nor does one of a console)
+    start_on_wire(world, wire, idle)
+    printed = len(world.printed)
+    wire.write(b"RESUME" + more)
+    check(len(world.printed) == printed + 2, "a RESUME without a pause")
+    wire.write(b"PAUSE\n")
+    wire.read()
+    tc.tool = 3
+    error, sent = world.send("RESUME")
+    tc.tool = 0
+    check(error and "action:" not in "".join(wire.read()),
+          "a RESUME of a console: %s" % (error,))
+    # The same for one with HOST_PRINT whose nozzle doesn't heat up again
+    start_on_wire(world, wire, idle)
+    wire.write(b"HOST_PRINT STATE=pause\n")
+    m109, tc.from_host.pause_temp = handlers["M109"], 210.
+    handlers["M109"] = fail
+    printed, ignored = len(world.printed), wire.read()
+    wire.write(b"HOST_PRINT STATE=resume" + more)
+    handlers["M109"], said = m109, wire.read()
+    check(len(world.printed) == printed
+          and tc.current_job() == (1, "host", "paused")
+          and [s for s in said if "action:" in s] == ["// action:paused"],
+          "STATE=resume that can't heat: printed %s, %s, the host was told %s"
+          % (world.printed[printed:], tc.current_job(), said))
     # A tool change that fails among the lines that a pause waits for: that
     # is no time for a question, and there is no print to pause
     start_on_wire(world, wire, idle)
@@ -1186,6 +1247,7 @@ def test_other_lines(world, idle, undisturbed):
           and not world.status['extruder']['target'],
           "a change that fails before a pause: %s, %s, %s, %s" % (
               world.printed[printed:], tc.current_job(), world.due(), said))
+    del handlers["NEST"]
     wire.close()
 
 # A nozzle that is lost while a line of the host runs which then fails, or

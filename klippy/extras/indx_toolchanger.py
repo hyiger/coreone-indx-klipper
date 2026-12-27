@@ -1110,6 +1110,14 @@ class IndxToolchanger:
         if getattr(gcode_io, 'is_dispatching', False):
             gcode_io.cancel_lines(until_cancel=True)
         self.gcode.respond_info("action:%s" % (action,))
+    # A line of the host was to let its print go on, and klippy still holds
+    # the pause: its next lines are for a print that goes on
+    def note_still_paused(self):
+        gcode_io = self.printer.lookup_object('gcode_io', None)
+        if (getattr(gcode_io, 'is_dispatching', False)
+            and not self.printer.is_shutdown()
+            and self.current_job(False)[1:] == ("host", "paused")):
+            self._stop_host("paused")
     # The print of a host that runs or is paused, by its number (as
     # host_prints counts them), or None: for a pause, that belongs to it
     # (look: it may have begun or ended since the last look)
@@ -1303,7 +1311,11 @@ class IndxToolchanger:
                            host.pause_temp)
                 gcmd.respond_info("Heating the nozzle back to %d C before the"
                                   " print continues" % (round(temp),))
-                self.gcode.run_script_from_command("M109 S%.1f" % (temp,))
+                try:
+                    self.gcode.run_script_from_command("M109 S%.1f" % (temp,))
+                except self.printer.command_error:
+                    self.note_still_paused()
+                    raise
                 host.pause_temp = 0.
             host.paused = state == 'pause'
         self._update_job()

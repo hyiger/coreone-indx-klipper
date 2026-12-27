@@ -440,7 +440,15 @@ class PauseResume:
         problem = changer.get_bin_problem(self.in_bin)
         if problem is not None:
             raise gcmd.error(problem)
+    # A host goes on with its next lines, whatever came of its RESUME
     def cmd_RESUME_checked(self, gcmd):
+        try:
+            self._resume(gcmd)
+        finally:
+            changer = self.printer.lookup_object('indx_toolchanger', None)
+            if self.is_paused and changer is not None:
+                changer.note_still_paused()
+    def _resume(self, gcmd):
         if not self._check_resume(gcmd):
             return
         self._check_hands_off(gcmd)
