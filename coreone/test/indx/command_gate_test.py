@@ -192,7 +192,7 @@ class Changer:
         real.calibrating = self.bench.status['indx_toolchanger'][
             'calibrating']
         return real
-    def get_change_waits(self):
+    def get_change_waits(self, fresh=True):
         return self._real().get_change_waits()
     def get_questions(self):
         return self._real().get_questions()

@@ -238,6 +238,9 @@ class FakePause:
     def note_tool(self):
         mapping = self.test.mapping
         self.test.noted.append((mapping.changer.tool, mapping.get_tool(0)))
+    # (nobody has canceled the print, see soft_cancel.py)
+    def is_cancel_asked(self):
+        return False
 
 class FakePrinter:
     command_error = Failed

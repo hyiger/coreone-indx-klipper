@@ -2201,6 +2201,11 @@ def test_cancel():
         cancel(printer)
         change(printer)
         skipped(printer, "waiting", what)
+    # ... or the head is still in the dock that was calibrated by hand
+    printer = make()
+    cancel(printer)
+    printer.status['indx_toolchanger'].real.head_in_dock = 2
+    skipped(printer, "because the head may still be in dock 2.", "in a dock")
     # The print that was cancelled is no other print (#260): one of a
     # host still runs out its last moves (print_active), or an idle host
     # polls beside a print of a file that was cancelled.  A print that
@@ -2239,6 +2244,48 @@ def test_cancel():
     skipped(printer, "a load", "an error, behind a load")
     check(not printer.status["gcode_macro _AFTER_CANCEL"].failed,
           "the error is kept: %s" % (printer.ran,))
+
+# The Close of a message about a print that was paused (filament that is
+# stuck, a tool that feeds nothing, the fan of the heat break) closes that
+# message, and no question that came after it
+def test_close_of_a_message():
+    for command, close in (
+            ("_FILAMENT_STUCK TOOL=0", "_FILAMENT_STUCK_CLOSE"),
+            ("_FILAMENT_EMPTY TOOL=0", "_FILAMENT_STUCK_CLOSE"),
+            ("_HEATBREAK_FAN_STALLED", "_HEATBREAK_FAN_CLOSE")):
+        def message():
+            printer = make()
+            printer.status['toolhead']['extruder'] = "extruder"
+            printer.run(command)
+            button = buttons(printer)["Close"]
+            check(re.match(close + r" WARNING=\d+$", button), "%s: %s"
+                  % (command, button))
+            printer.ran = []
+            return printer, button
+        def stays(printer, line, what):
+            printer.ran = []
+            try:
+                printer.run(line)
+            except runner.Refused as e:
+                check("earlier message" in str(e) and not printer.ran,
+                      "%s: %s, %s" % (what, e, printer.ran))
+                return
+            check(False, "%s was taken: %s" % (what, printer.ran))
+        ends = ['RESPOND TYPE=command MSG="action:prompt_end"']
+        for typed in (False, True):
+            printer, button = message()
+            printer.run(close if typed else button)
+            check([line for line in printer.ran if "prompt" in line] == ends,
+                  "%s: %s" % (button, printer.ran))
+        # A later message, or a question
+        printer, button = message()
+        printer.run(command)
+        stays(printer, button, "%s of an earlier message" % (button,))
+        for typed in (False, True):
+            printer, button = message()
+            printer.status["gcode_macro COLD_PULL"].update(step="flush")
+            stays(printer, close if typed else button, "%s at a question"
+                  % (button,))
 
 # A pause of klippy with no print (PAUSE at idle, #262): the head is not
 # taken, and the refusal says how to end that pause

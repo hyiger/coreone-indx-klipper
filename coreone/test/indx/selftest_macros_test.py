@@ -323,6 +323,15 @@ def test_hands_on():
     press(printer, "Bed and nozzle")
     check(printer.ran[-1] == "INDX_HEATER_SELFTEST BED=1 NOZZLE=1",
           "after it: %s" % (printer.ran,))
+    # The result of a test that has just ended does not take the
+    # place of a question that came meanwhile
+    printer.status['indx_toolchanger']['hands_on'] = (
+        "a cold pull is waiting for an answer. Answer its prompt")
+    printer.ran = []
+    printer.run(printer.macros["DELAYED _ST_HEAT_SHOW"])
+    check(not [line for line in printer.ran if "prompt" in line]
+          and "Heaters: " in " ".join(printer.ran), "the result: %s"
+          % (printer.ran,))
 
 def main():
     for name, func in sorted(globals().items()):
