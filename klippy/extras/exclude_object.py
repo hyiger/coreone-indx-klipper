@@ -201,25 +201,28 @@ class ExcludeObject:
         # Ideally, there will be Z and E moves right away to adjust any offsets
         # before moving away from the last position.  Any remaining corrections
         # will be made on the firs XY move.
+        #
+        # (If the move is refused, they are still to be made.)
+        new_offset = list(offset)
         if moves_xy:
             for i in range(len(newpos)):
                 if i != 3:
-                    offset[i] = 0.
+                    new_offset[i] = 0.
         elif newpos[2] != self.last_position[2]:
-            offset[2] = 0.
+            new_offset[2] = 0.
 
         if moves_xy or moves_e:
             # This adjustment value is used to compensate for any retraction
             # differences between the last object printed and excluded one.
-            offset[3] += self.retracted_gcode - self.retracted
+            new_offset[3] += self.retracted_gcode - self.retracted
+
+        tx_pos = [p - o for p, o in zip(newpos, new_offset)]
+        self.next_transform.move(tx_pos, speed)
+        offset[:] = new_offset
+        if moves_xy or moves_e:
             self._track_retraction(newpos)
             self.retracted = self.retracted_gcode
-
         self.last_position[:] = newpos
-        tx_pos = newpos[:]
-        for i in range(len(newpos)):
-            tx_pos[i] = newpos[i] - offset[i]
-        self.next_transform.move(tx_pos, speed)
         self.last_position_extruded[:] = tx_pos
 
     # What somebody moves in the middle of the print (#448): by as much as they

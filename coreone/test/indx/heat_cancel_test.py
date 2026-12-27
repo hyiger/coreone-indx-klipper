@@ -859,7 +859,12 @@ def test_filament():
         s._tool_in_head = lambda: 0
         s._print_state = lambda: m.stats.state
         s.handled, s.runout_gcode, s.runout_pause = {0}, script, True
-        return s, lambda: s._runout(0)
+        def found():
+            if m.tc is not None:
+                m.tc.tool = 0
+                m.tc.note_print_tool()
+            s._runout(0, s._job_number())
+        return s, found
     def stuck(m):
         s = object.__new__(indx_stuck_filament.IndxStuckFilament)
         s.changer = types.SimpleNamespace(

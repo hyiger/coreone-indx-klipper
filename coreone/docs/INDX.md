@@ -773,8 +773,9 @@ Klipper the print is over, as every print is.
 
 `printer.indx_toolchanger.change_due` is what waits, or none: `tool` (the one that the print wants, none
 for a `P0`), `dock` and `kind` (`park` or `pick`: the half that failed, and its tool), `motors_off`, and
-`number`, which each question counts up (0 until it is asked). `INDX_RETRY_CHANGE CHANGE=<number>` is the
-button **Try again**; it does nothing for an earlier number.
+`number`, which each question counts up (0 until it is asked; the first one after a start of Klipper is
+any large number, so none comes twice, and a full disk doesn't matter). `INDX_RETRY_CHANGE
+CHANGE=<number>` is the button **Try again**; it does nothing for an earlier number.
 
 A line that a host sends and that is not UTF-8 text is not run. The host gets an error that shows
 the line, and the `ok` that it waits for; the lines around it run.
@@ -1065,7 +1066,8 @@ print also ends with that pause), of an autoload offer
 paused (**Close**, `WARNING=<n>`: filament that is stuck, a tool that feeds nothing, the fan of the
 heat break) and of a delayed print that asks for a
 clear plate (`ID=<n>`) do the same. All of these numbers come from one count that is kept in
-`[save_variables]` (`question_asked`), so none comes twice, also not after a restart of Klipper: a
+`[save_variables]` (`question_asked`), so none comes twice, also not after a restart of Klipper (a
+number that can't be saved, as with a full disk, is an error, and nothing is asked): a
 screen that reconnects and still shows a question from before it cannot answer the one that waits
 now. In the setup, the self-test and the calibration every question has a
 number of its own, and its buttons carry it (`_CAL_DOCK_MEASURE DOCK=<n> ASK=<n>`): a button that is
@@ -2239,11 +2241,17 @@ before a print, or `M863` and `M864`. Options of your own go into a section of t
 ```
 
 The three are templates as in `[gcode_macro]`; they get `old_tool`, `new_tool` and `temperature`.
-`purge_gcode` is run once, when the new tool has reached its temperature; one that has nothing to
-do this time still takes the place of the waste bin. Without a `purge_gcode`, a printer with an
+`purge_gcode` is run once, when the new tool has reached its temperature; one that has nothing to do
+this time still takes the place of the waste bin. Without a `purge_gcode`, a printer with an
 `[indx_nozzle_cleaner]` section purges into the waste bin and wipes the nozzle (`enter_cleaner`,
-`purge_clean`, `clean`, `exit_cleaner`); one without only waits for the temperature. `temperature` is
-what the print has in `unload_gcode`, and what the nozzle purges at in `purge_gcode`.
+`purge_clean`, `clean`, `exit_cleaner`); one without only waits for the temperature. `temperature`
+is what the print has in `unload_gcode`, and what the nozzle purges at in `purge_gcode`. These two
+may set a temperature of their own (`M104`): afterwards, and also when the join fails, the nozzle and
+the stored target of its tool have the temperature of the print again, and the print goes on once a
+nozzle that was left colder has reached it. A heater that `purge_gcode` turned off stays off, and so
+does one that `unload_gcode` turned off if the join then fails with the old tool still in the head: a
+new tool that is picked is always heated to the temperature of the print. What `no_join_gcode` sets
+stays.
 
 ### Commands
 
@@ -2373,14 +2381,15 @@ Without a `runout_gcode`:
 A `runout_gcode` that fails pauses the print too (`pause_on_runout`, on by default). A print that
 is resumed while the sensor still sees no filament is stopped again, the same way.
 
-The sensor of a tool that waits in its dock stops nothing. The runout counts, as above, when that
-tool is picked and still has no filament. Nor does that of a tool that was merely left in the head
-when the print began, or that the printer picks by itself for the lever of the chamber vent: a tool
-counts once the g-code of the print picks it (`T<n>`, also when it is in the head already), feeds
-filament with it, or a spool join takes it. A print is a file that the printer prints from its
-virtual SD card, or one that a host prints by sending its g-code line by line (the host is told
-to stop: `action:paused`); g-code that a user types is none, and a tool without filament can be
-moved about.
+A runout that is seen in the last command of a print has no effect on the next print, which is
+stopped only for a tool of its own. The sensor of a tool that waits in its dock stops nothing. The
+runout counts, as above, when that tool is picked and still has no filament. Nor does that of a
+tool that was merely left in the head when the print began, or that the printer picks by itself for
+the lever of the chamber vent: a tool counts once the g-code of the print picks it (`T<n>`, also
+when it is in the head already), feeds filament with it, or a spool join takes it. A print is a
+file that the printer prints from its virtual SD card, or one that a host prints by sending its
+g-code line by line (the host is told to stop: `action:paused`); g-code that a user types is none,
+and a tool without filament can be moved about.
 
 `M600` of the macros takes a print the same way (the print job of `printer.indx_toolchanger`,
 `job_state`: a print of the virtual SD card or of a host, running or paused, but not a pause with
@@ -2731,7 +2740,8 @@ message says so and the print goes on. Once the fan has turned, the next stall p
 again, and so does the same stall in the next print.
 
 A command that is running is finished first. The start of a print is one long command: a fan that
-fails while the bed heats up gives its message at once, and the pause comes after the start.
+fails while the bed heats up gives its message at once, and the pause comes after the start. If
+another print has begun by then, its fan has ten seconds of its own.
 
 To check the fan between two prints, run `INDX_SELFTEST CHECKS=fans` (see
 [Self-test](#self-test)). The first printer's read 13363 rpm there.

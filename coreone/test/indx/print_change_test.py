@@ -104,6 +104,7 @@ class Machine:
     _find_job = indx_toolchanger.IndxToolchanger._find_job
     _klippy_paused = indx_toolchanger.IndxToolchanger._klippy_paused
     current_job = indx_toolchanger.IndxToolchanger.current_job
+    is_print_tool = indx_toolchanger.IndxToolchanger.is_print_tool
 
 class Printer(runner.Printer):
     def __init__(self, machine):
@@ -203,7 +204,9 @@ def runout(printer, tool):
     sensors.handled = set()
     machine.objects['indx_toolchanger'] = machine
     machine.tool = tool
-    sensors._handle_runout(tool)
+    job = machine.current_job(False)[0]
+    machine.print_tool = (job, tool)
+    sensors._handle_runout(tool, job)
     return ran
 
 def unloaded(printer, what):

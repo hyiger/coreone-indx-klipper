@@ -1435,6 +1435,23 @@ def test_pause_before_first_layer_runout(m):
             m.reactor.run()
             check(m.stats.state == 'complete', "%s: %s"
                   % (what, m.stats.state))
+    # It has its turn after the RESUME that runs, which has taken the state
+    # back by then: nothing is left of it for the next pause, or the next
+    # print (#486)
+    run_start(m, p, "M190 S60", lambda: p.run("PAUSE"))
+    resume = p.status["gcode_macro RESUME"]
+    resume['idle_state'] = False
+    script = p.env.from_string(p.macros["DELAYED _PAUSE_LOW_WATCH"]).render(
+        printer=p.status)
+    resume['idle_state'] = True
+    p.run("RESUME")
+    check(not m.pr.is_paused and not resume.idle_state, "a RESUME: %s"
+          % (p.ran,))
+    del p.ran[:]
+    p.run(script)
+    check(not resume.idle_state and watch not in p.ran,
+          "a look that waited for a RESUME: %s" % (p.ran,))
+    m.reactor.run()
     # A pause after the first layer has begun is none of these
     run_start(m, p, "G1 X7", lambda: p.run("PAUSE"))
     check(not watched() and not p.ran
@@ -3386,7 +3403,8 @@ def runout_sensors(m, tc):
     s.gcode, s.reactor, s.printer, s.name = (m.gcode, m.reactor, m.printer,
                                              "test")
     s.sensors = [NoFilament(tool) for tool in range(8)]
-    s.handled, s.was_printing = set(), True
+    s.handled, s.handled_job = set(), tc.current_job()[0]
+    s.was_printing = True
     s.runout_gcode, s.runout_pause = RunoutGcode(), True
     def look():
         s._check_runout()
@@ -3413,7 +3431,7 @@ def test_runout_in_m25(m):
               % (what, m.gcode.ran, tc.current_job()))
         # A runout that was seen just before the M25, and has its turn now
         s.handled.add(0)
-        s._runout(0)
+        s._runout(0, tc.current_job()[0])
         check(not ran() and 0 not in s.handled, "a runout seen before the"
               " M25 %s: %s" % (what, m.gcode.ran))
         # The operator may change the filament in it all the same

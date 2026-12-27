@@ -59,11 +59,13 @@ class FirmwareRetraction:
             self.gcode.run_script_from_command(
                 "SAVE_GCODE_STATE NAME=_retract_state\n"
                 "G91\n"
-                "G1 E%.5f F%d\n"
-                "RESTORE_GCODE_STATE NAME=_retract_state"
+                "G1 E%.5f F%d"
                 % (length, speed*60))
         finally:
             self.is_running = False
+            # (also if the move is refused: the G91 ends with it)
+            self.gcode.run_script_from_command(
+                "RESTORE_GCODE_STATE NAME=_retract_state")
 
     def cmd_G10(self, gcmd):
         if not self.is_retracted:
