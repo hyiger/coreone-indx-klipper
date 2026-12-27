@@ -1397,8 +1397,15 @@ class IndxToolchanger:
     def _homed_axes(self):
         curtime = self.reactor.monotonic()
         return self.toolhead.get_status(curtime)['homed_axes']
+    # (the homing script of the printer moves with G90 and at its own speed:
+    # what the print has said of these stays)
     def _home_xy(self):
-        self.gcode.run_script_from_command("G28 X Y")
+        gcode_move = self.printer.lookup_object('gcode_move')
+        absolute, speed = gcode_move.absolute_coord, gcode_move.speed
+        try:
+            self.gcode.run_script_from_command("G28 X Y")
+        finally:
+            gcode_move.absolute_coord, gcode_move.speed = absolute, speed
     def _ensure_xy_homed(self):
         homed_axes = self._homed_axes()
         if 'x' in homed_axes and 'y' in homed_axes:
@@ -1775,8 +1782,12 @@ class IndxToolchanger:
             sdcard = self.printer.lookup_object('virtual_sdcard')
             return (sdcard.is_cmd_from_sd()
                     and not sdcard.is_on_error_running())
+        # (a host that has sent more of its print already, before the `ok` of
+        # this line: that would run at the wrong place, or be lost)
         gcode_io = self.printer.lookup_object('gcode_io', None)
-        return getattr(gcode_io, 'is_dispatching', False)
+        return (gcode_io is not None and gcode_io.is_dispatching
+                and not [line for line in gcode_io.get_waiting_lines()
+                         if RUNS_IN_A_STOP.match(line) is None])
     # False: it failed, and the print waits
     def _change_for(self, gcmd, tool):
         params = self._get_change_params(gcmd)
@@ -1867,10 +1878,15 @@ class IndxToolchanger:
         z = min(max(due['pos'][2] + 10., CHANGE_WAIT_Z), max_z - 1.)
         if z > self.toolhead.get_position()[2]:
             self._move(z=z, speed=self.z_hop_speed)
-    # (not fast: how well a nozzle is held is not known)
+    # (not fast: how well a nozzle is held is not known.  From beside the
+    # waste bin around its corner)
     def _goto_pause_park(self):
-        x, y = self.printer.lookup_object('indx_model').pause_park
-        self._move(x=x, y=y, speed=self.dock_speed)
+        way = [self.printer.lookup_object('indx_model').pause_park]
+        cleaner = self._nozzle_cleaner()
+        if cleaner is not None:
+            way = cleaner.get_way_back(*way[0])
+        for x, y in way:
+            self._move(x=x, y=y, speed=self.dock_speed)
         self.toolhead.wait_moves()
     # A home, as between two tries (the motors may have lost steps), and from
     # there to where a pause parks the head.  False: the head is in a dock,

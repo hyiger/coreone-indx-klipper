@@ -19,7 +19,7 @@ import collections, itertools, logging, os, sys, tempfile
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(TEST_DIR, "..", "..", "..", "klippy"))
 import gcode
-from extras import gcode_move, indx_toolchanger
+from extras import gcode_move, indx_nozzle_cleaner, indx_toolchanger
 import maintenance_buttons_test as maintenance
 import waiting_states_test as waiting
 
@@ -32,6 +32,9 @@ FRONT = DOCK_Y + SAFE_Y
 # (how the motor of the lock turns: what tells a lock that closes from one
 # that opens, below)
 LOCK, UNLOCK = 10., 12.
+# The front corner of the wall of a standard waste bin, where a nozzle meets
+# it from outside (INDX.md)
+BIN_X, BIN_Y = 252.4, 57.
 OFFSETS = {2: (.1, -.2, .05), 3: (-.3, .15, -.1), 7: (.2, .2, .2)}
 
 # X, Y, Z and E, the docks, and the nozzles in them and in the head
@@ -122,6 +125,11 @@ class Machine:
                 if (self.in_head is not None
                     and self.in_docks[dock] is not None):
                     self.fault("two nozzles in dock %d" % (dock,))
+        for i in range(101):
+            x, y = [a + (b - a) * i / 100. for a, b
+                    in zip(old[:2], newpos[:2])]
+            if self.in_head is not None and x > BIN_X and y > BIN_Y:
+                self.fault("into the wall of the waste bin")
         self.pos, self.motors_on = list(newpos), True
     # A move that may end at something
     def move_to_stall(self, pos, speed, check_triggered=True):
@@ -157,7 +165,8 @@ class Machine:
                 self.fail_picks -= 1
             else:
                 self.in_head, self.in_docks[dock] = self.in_docks[dock], None
-    # The home of X and Y, and what it does to the names of the places
+    # The home of X and Y, and what it does to the names of the places, to
+    # G91 and to the speed (as [homing_override] of machine.cfg)
     def home(self, gcmd):
         self.log = self.log + [("home",)]
         self.world.write_down(gcmd)
@@ -166,6 +175,7 @@ class Machine:
             self.fault("a home from in the docks")
         if self.pos[0] > 235. and self.pos[1] < 5.:
             self.fault("a home beside the last dock")
+        self.world.gcode.run_script_from_command("G90\nG1 F600")
         if self.homes_left is not None:
             self.homes_left -= 1
             if self.homes_left < 0:
@@ -224,15 +234,20 @@ class Stepper:
 class Cleaner:
     def __init__(self, world):
         self.status = lambda: world.status['indx_nozzle_cleaner']
-        self.world = world
+        self.world, self.changer = world, world.changer
     def get_status(self, eventtime):
         return self.status()
     def is_in_cleaner(self):
         return self.status()['in_cleaner']
     def clear_way(self, x):
         self.status()['in_cleaner'] = False
-    def get_way_back(self, x, y):
-        return [(x, y)]
+    # (the ways around the bin are the real ones)
+    def _toolhead(self):
+        return self.world.shop
+    def get_origin(self):
+        return indx_nozzle_cleaner.DEFAULT_ORIGIN
+    get_way_back = indx_nozzle_cleaner.IndxNozzleCleaner.get_way_back
+    head_position = indx_nozzle_cleaner.IndxNozzleCleaner.head_position
 class Heater:
     short_name = "extruder"
     def __init__(self, world):
@@ -341,6 +356,7 @@ class World(waiting.World):
     def must(self, line, how="console"):
         error, sent = self.send(line, how)
         check(error is None, "%s: %s" % (line, error))
+        return [s.name for s in sent]
     # (that another question closed, or somebody at a screen)
     def close_prompt(self):
         self.must('RESPOND TYPE=command MSG="action:prompt_end"')
@@ -690,7 +706,9 @@ def test_head_is_out(world, idle, undisturbed):
 def test_jogs(world, idle, undisturbed):
     # (a place, as Dockside's arrows move the head, or a line)
     ways = ([(10., 20., 4.)], [(240., 5.)], [(111., 0.), (111., -15.)],
-            [(259., 0.), (259., -10.)], [(None, None, 2.)],
+            [(259., 0.), (259., -10.)], [(240., 50.), (262., 50.)],
+            [(240., 50.), (258., 54.)],
+            [(None, None, 2.)],
             ["G91", "G1 X5"],
             ["M82"], ["G92 X0 Y0 Z0"], ["G1 X100 F60"], ["M220 S50"],
             ["SET_GCODE_OFFSET X=3 Y=2"])
@@ -772,7 +790,8 @@ def test_cancel(world, idle, undisturbed):
               % (what, world.due(), world.state.asked,
                  world.changer.current_job()))
 
-# The host ends its print: the question waits until its pause is cleared
+# The host ends its print: the question waits until its pause is cleared, and
+# keeps nothing warm
 def test_host_ends(world, idle, undisturbed):
     for source, nth, kind, what in each_change():
         if source != "host":
@@ -785,10 +804,64 @@ def test_host_ends(world, idle, undisturbed):
         for line in ("INDX_RETRY_CHANGE CHANGE=%d" % (number,), "T1", "G28",
                      "HOST_PRINT STATE=start"):
             world.refused(line, "tool change of a finished print")
+        ran = world.must("IDLE_TIMEOUT")
+        check("TURN_OFF_HEATERS" in ran and "M84" in ran,
+              "%s: the idle timeout after the print: %s" % (what, ran))
         world.must("CLEAR_PAUSE")
         check(world.due() is None and world.state.asked is None,
               "%s: the pause is over: %s" % (what, world.state.asked))
         world.must("G28")
+
+# A host that has sent more of its print before the change was over gets the
+# error, as it did before there was a question: those lines would run at the
+# place of the pause.  What asks for the state of the printer, or ends the
+# print, is none of them
+def test_lines_ahead(world, idle, undisturbed):
+    io = world.objects['gcode_io']
+    for ahead, asks in (((), True), (("M105",), True),
+                        (("N7 M105*32", "M114"), True),
+                        (("HOST_PRINT STATE=end",), True),
+                        (("G1 X5 E1",), False), (("M105", "G1 X5"), False),
+                        (("N8 G1 X5*3", "M105"), False), (("G1",), False),
+                        (("M104 S0",), False), (("T2",), False)):
+        play = Play(world, idle, "host")
+        fail_at(world, 1, fail_parks=3)
+        io.waiting_lines = ahead
+        world.must("HOST_PRINT STATE=start", "host")
+        for line in play.lines[:4]:
+            world.must(line, "host")
+        error, sent = world.send(play.lines[4], "host")
+        io.waiting_lines = ()
+        check((error is None) == asks and (world.due() is not None) == asks
+              and world.machine.pr.is_paused == asks,
+              "%s sent ahead: %s, %s" % (ahead, error, world.due()))
+        if not asks:
+            check("Couldn't park tool 0" in error, error)
+
+# What closes its own prompt, or asks something, leaves this question alone
+def test_other_prompts(world, idle, undisturbed):
+    def macro(name):
+        return world.objects["gcode_macro " + name].variables
+    for source, nth, kind, what in each_change():
+        if nth != 1:
+            continue
+        play = Play(world, idle, source)
+        fail_at(world, nth, **FAILS[kind])
+        play.go()
+        title = get_title(nth, kind)
+        world.must("_WASTEBIN_WARN FILL=3000 CAPACITY=3000")
+        play.paused(title, what + ", the waste bin is full")
+        macro("AUTOLOAD").update(asking=5)
+        world.must("_AUTOLOAD_OVER")
+        check(macro("AUTOLOAD")['asking'] == -1, "the offer isn't over")
+        play.paused(title, what + ", an offer to load is over")
+        macro("PRINT_AFTER").update(asking=True)
+        world.must("PRINT_AFTER CANCEL=1")
+        check(not macro("PRINT_AFTER")['asking'], "still asks for the plate")
+        play.paused(title, what + ", no delayed print")
+        world.press("Try again")
+        play.go_on()
+        play.like(undisturbed, what + ", other prompts")
 
 # Who is not asked: a change that is no line of the print itself ends with
 # its error, as does every one without the macros of the question

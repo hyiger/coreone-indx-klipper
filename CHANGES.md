@@ -1208,7 +1208,9 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   (`hold_filament_callback` of `gcode_move.py`), as the extruder's motor turns the lock. A nozzle that is
   stuck half way, where the head can't tell, now counts as still there after a park, which is repeated;
   before, that ended the print at once. A home between two tries no longer loses what a `G92` of the print
-  called X and Y. New `change_retry_test.py`; two simulated prints in `run_macro_cancel_test.py`. —
+  called X and Y, nor its `G91` and its speed (the homing script moves with `G90`): the next relative move
+  went to that place as an absolute one. A host that has sent lines ahead gets the error as before
+  (`get_waiting_lines()` of `gcode.py`). New `change_retry_test.py`; two simulated prints in `run_macro_cancel_test.py`. —
   2026-12-26
 - **INDX: a nozzle lost during a print no longer blocks g-code (host-side, NO reflash).** The check
   for a lost nozzle paused a running print with `run_script("PAUSE")` while it held the mutex of the

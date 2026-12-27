@@ -758,13 +758,16 @@ While the question waits:
 - G-code moves no filament (`G1 E` leaves the filament out and says so): the motor of the extruder turns
   the lock, and that of a nozzle that did not come off may be half open.
 - After the idle timeout the nozzle is off and the bed stays warm. **Try again** heats the tool that is
-  picked as the print had it.
+  picked as the print had it. If the host has ended its print meanwhile (`HOST_PRINT STATE=end`), the
+  idle timeout turns off the heaters and the motors.
 - **Cancel print** asks once more. The head stays where it is after it, with the nozzle that did not come
   off still in it as tool *n*, and the vent of the chamber stays open if it was: `P0` tries to park it.
 
 Limits: a tool change **inside a macro** still ends the print with the error, since the rest of the macro
-could not be done later; so does every one without `tool_change.cfg`. After a restart of Klipper the
-print is over, as every print is.
+could not be done later; so does every one without `tool_change.cfg`. So does one of a host that has
+already sent more of its print before the tool change was over (OctoPrint waits for the `ok` of each line,
+unless its setting for the lines it may send ahead is raised): those lines would run while the question
+waits. After a restart of Klipper the print is over, as every print is.
 
 `printer.indx_toolchanger.change_due` is what waits, or none: `tool` (the one that the print wants, none
 for a `P0`), `dock` and `kind` (`park` or `pick`: the half that failed, and its tool), `motors_off`, and

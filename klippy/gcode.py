@@ -442,6 +442,8 @@ class GCodeIO:
         # (it holds the mutex: no command of the API runs meanwhile)
         self.moves_run = 0
         self.is_dispatching = False
+        # (those lines, and which of them runs)
+        self.dispatching, self.dispatch_pos = [], 0
         # The lines that were read and that had their turn, and how many had
         # been read when the print of the host was last cancelled
         self.lines_read = self.lines_run = self.lines_cancelled = 0
@@ -532,8 +534,10 @@ class GCodeIO:
             self.pending_commands = []
             with self.gcode_mutex:
                 self.is_dispatching = True
+                self.dispatching = pending_commands
                 try:
-                    for line in pending_commands:
+                    for i, line in enumerate(pending_commands):
+                        self.dispatch_pos = i
                         self.lines_run += 1
                         if isinstance(line, InvalidLine):
                             self.gcode.refuse_line(
@@ -550,11 +554,19 @@ class GCodeIO:
                         self.gcode._process_commands([line])
                 finally:
                     self.is_dispatching = False
+                    self.dispatching = []
             pending_commands = self.pending_commands
         self.is_processing_data = False
         if self.fd_handle is None:
             self.fd_handle = self.reactor.register_fd(self.fd,
                                                       self._process_data)
+    # The commands that were read after the line that runs now, also the start
+    # of one
+    def get_waiting_lines(self):
+        lines = (self.dispatching[self.dispatch_pos + 1:]
+                 + self.pending_commands
+                 + [self.partial_input.decode(errors='backslashreplace')])
+        return [line for line in lines if line.split(';')[0].strip()]
     # (the rest of what a host sent of a print that is being stopped)
     def _is_line_stopped(self, line):
         changer = self.printer.lookup_object('indx_toolchanger', None)

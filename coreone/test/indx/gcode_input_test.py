@@ -232,6 +232,24 @@ def test_partial_line():
     finally:
         host.close()
 
+# What a host has sent after the line that runs (the tool changer asks)
+def test_waiting_lines():
+    host, waiting = Host(), []
+    host.on_run["G1 X1 ; a"] = lambda: (
+        waiting.append(host.io.get_waiting_lines()),
+        host.send(b"M104 S1\n\nM1"),
+        waiting.append(host.io.get_waiting_lines()))
+    host.on_run["G1 X3"] = lambda: waiting.append(host.io.get_waiting_lines())
+    try:
+        host.send(b"G1 X1 ; a\n ; b\nG1 X2\nG1 X3\n")
+    finally:
+        host.close()
+    # (the commandline is what a handler sees of it)
+    check(waiting == [["G1 X2", "G1 X3"], ["G1 X2", "G1 X3", "M104 S1", "M1"],
+                      ["M104 S1", "M1"]], "what waits: %s" % (waiting,))
+    check(host.io.get_waiting_lines() == ["M1"], "after them: %s"
+          % (host.io.get_waiting_lines(),))
+
 # What comes in while a command runs (one that waits for a temperature
 # lets the input be read): an M112 stops the printer at once, and many
 # lines that wait stop the reading until they ran
