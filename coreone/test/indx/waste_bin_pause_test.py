@@ -61,6 +61,8 @@ class Printer(print_job_test.Machine):
         pause_resume.pause_count, pause_resume.sent = 0, False
         pause_resume.is_pause_held = (
             lambda: pause_resume.is_paused or pause_resume.sent)
+        # (nobody has canceled the print, see soft_cancel.py)
+        pause_resume.is_cancel_asked = lambda: False
         fileconfig = configfile.ConfigFileReader().build_fileconfig(
             "[indx_waste_bin]\npurged_gcode:\n    %s\n" % (SCRIPT,),
             "printer.cfg")
