@@ -2287,6 +2287,11 @@ it is refused if that one is over, and begins none. `M600 JOB=<j>` is refused in
 for a screen, whose command may wait for its turn until the change or the print is over. Simulated
 only.
 
+A printer that doesn't know one of these parameters ignores it without a word. So a screen sends them only
+to one that lists them in `printer["gcode_macro _SCREEN_CHECK"].covers`: `job` (`JOB` of `CANCEL_PRINT`,
+`PAUSE`, `RESUME`, `M600` and `EXCLUDE_OBJECT`), `change` (`CHANGE` of `M600`) and `last_object` (with
+`JOB`, `EXCLUDE_OBJECT` refuses the last object).
+
 `M600` changes the filament at the temperature that the print has the nozzle at. If that is more than
 15 °C below the nozzle temperature of the tool's filament in `[filaments]`, it takes the latter, and
 gives the print its own temperature back at the end: after each pick of a tool the slicer first heats

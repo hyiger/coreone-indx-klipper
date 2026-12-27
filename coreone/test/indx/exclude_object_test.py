@@ -13,7 +13,7 @@
 # the toolhead is made up: it keeps the moves that it gets.
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import os, re, sys, tempfile
+import ast, os, re, sys, tempfile
 
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
@@ -803,6 +803,20 @@ def test_sent_by_a_screen():
 
 # Two canceled objects, one after the other, and a retraction between them:
 # the lift after them is straight up from the last one that was printed
+# What a screen may send is listed (covers of screen.cfg), as a printer that
+# does not know a parameter ignores it.  JOB and CHANGE of M600 are tried in
+# print_change_test.py, JOB of a cancel and a pause in heat_cancel_test.py
+def test_listed_for_screens():
+    path = os.path.join(REPO_DIR, "coreone", "macros", "screen.cfg")
+    with open(path) as f:
+        found = re.findall(r"^variable_covers: (.*)$", f.read(), re.M)
+    check(found and ast.literal_eval(found[0]) == [
+        "job", "change", "last_object"], "the list for screens: %s"
+          % (found,))
+    for name in ("CANCEL_PRINT", "PAUSE", "RESUME"):
+        m = pause_resume.SENT_R.match("%s JOB=12" % (name,))
+        check(m and m.group(2) == "12", "%s with JOB" % (name,))
+
 def test_two_canceled():
     printer = start("left")
     printer.send("EXCLUDE_OBJECT NAME=middle")
