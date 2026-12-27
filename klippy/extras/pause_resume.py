@@ -14,10 +14,14 @@ LAST_LINE_TIME = .100
 
 class PauseResume:
     # What screens have sent and what waits for its turn: (command, number
-    # of the print).  And whether a cancel of these runs, and the pause that
-    # waits was told of
+    # of the print), and whether the pause that waits was told of
     requests = ()
-    canceling = canceled = pause_told = False
+    pause_told = False
+    # The print that there was when the PAUSE or the CANCEL_PRINT that runs
+    # began (_find_job).  And whether a cancel runs, and its base command has
+    # done its work
+    begun_in = (None, None)
+    canceling = canceled = False
     def __init__(self, config):
         self.printer = config.get_printer()
         self.gcode = self.printer.lookup_object('gcode')
@@ -40,10 +44,10 @@ class PauseResume:
         # (a macro has cleared the pause of a print that is still there:
         # it ends once that print is gone)
         self.clear_asked = False
-        for event in ("virtual_sdcard:reset_file",
-                      "virtual_sdcard:cancel_file"):
-            self.printer.register_event_handler(event,
-                                                self._handle_print_gone)
+        self.printer.register_event_handler("virtual_sdcard:reset_file",
+                                            self._handle_print_gone)
+        self.printer.register_event_handler("virtual_sdcard:cancel_file",
+                                            self._handle_sd_cancel)
         self.printer.register_event_handler("klippy:connect",
                                             self.handle_connect)
         self.printer.register_event_handler("indx_toolchanger:host_print",
@@ -67,13 +71,19 @@ class PauseResume:
                                    self._handle_resume_request)
     def handle_connect(self):
         self.v_sd = self.printer.lookup_object('virtual_sdcard', None)
+    # A client may have a macro in place of each of these commands
+    # (Mainsail's, say), which does more before and after the one here.  In
+    # front of it, or of the one here, comes a step that everybody goes
+    # through who sends the command: a screen, a file, a host or a macro
     def handle_ready(self):
-        # A client's macro in place of RESUME (Mainsail's, say) heats the
-        # nozzle and feeds filament before it gets to the one here: what
-        # that would refuse is refused before the macro begins
-        self.prev_resume = self.gcode.register_command("RESUME", None)
-        if self.prev_resume is not None:
-            self.gcode.register_command("RESUME", self.cmd_RESUME_checked)
+        self.prev = {}
+        for name, func in (("PAUSE", self.cmd_PAUSE_checked),
+                           ("RESUME", self.cmd_RESUME_checked),
+                           ("CANCEL_PRINT", self.cmd_CANCEL_PRINT_checked)):
+            prev = self.gcode.register_command(name, None)
+            if prev is not None:
+                self.prev[name] = prev
+                self.gcode.register_command(name, func)
     # The print of a host that runs or is paused now, or None.  (look: the
     # tool changer looks for one first, which asks for the status here)
     def _find_host_print(self, look=True):
@@ -91,6 +101,12 @@ class PauseResume:
     def _handle_print_gone(self):
         if (self.clear_asked
             and indx_gate.get_clear_problem(self.printer, False) is None):
+            self._forget_pause()
+    # A print that is canceled leaves no pause, whoever cancels it: a stop
+    # (soft_cancel.py, chamber_protection.py) does so itself where a macro in
+    # place of CANCEL_PRINT did not
+    def _handle_sd_cancel(self):
+        if self.sd_paused:
             self._forget_pause()
     def _handle_cancel_request(self, web_request):
         self.run_sent("CANCEL_PRINT")
@@ -164,7 +180,7 @@ class PauseResume:
             # again and again)
             self.requests.remove(request)
             if self._is_due(name, job):
-                self._run_request(name, script)
+                self.gcode.run_script_in_mutex(script)
     def _is_due(self, name, job):
         now, source = self._find_job()
         # (no print when it was sent, and one of a host now: that one was
@@ -181,34 +197,6 @@ class PauseResume:
                                     " wasn't %s" % (DONE[name],))
             return False
         return True
-    def _run_request(self, name, script):
-        job = self._find_job()[0]
-        self.canceling, self.canceled = name == "CANCEL_PRINT", False
-        try:
-            self.gcode.run_script_in_mutex(script)
-        except self.gcode.error:
-            if self.canceling and not self.printer.is_shutdown():
-                self._finish_cancel(job)
-            raise
-        finally:
-            self.canceling = False
-    # The macro in place of CANCEL_PRINT failed, before the cancel in it or
-    # after that.  What it leaves out is done here: nobody else turns the
-    # heaters off (#479), and a print whose wait was cut short for the cancel
-    # must not go on without that temperature
-    def _finish_cancel(self, job):
-        now = self._find_job()[0]
-        if now is not None and now != job:
-            # (the macro has begun the next print)
-            return
-        heaters = self.printer.lookup_object('heaters', None)
-        if heaters is not None:
-            heaters.turn_off_all_heaters()
-        # (also without a number: a print of a host that is not known, or a
-        # file that is still loaded or a pause that is held after its print)
-        if not self.canceled:
-            self.cmd_CANCEL_PRINT(self.gcode.create_gcode_command(
-                "CANCEL_PRINT", "CANCEL_PRINT", {}))
     def _is_asked(self, name):
         if not self.requests:
             return False
@@ -320,13 +308,25 @@ class PauseResume:
             self.pause_command_sent = True
             self.clear_asked = False
         return True
+    # Whether the print of a file that there was when this PAUSE or
+    # CANCEL_PRINT began is over: it needs no g-code to come to its end, and
+    # does so while a client's macro waits for something.  (A print of a host
+    # needs g-code for that, and the macro has it)
+    def _is_begun_over(self):
+        return self.begun_in[1] == "file" and self._find_job() != self.begun_in
+    def cmd_PAUSE_checked(self, gcmd):
+        outer, self.begun_in = self.begun_in, self._find_job()
+        try:
+            self.prev["PAUSE"](gcmd)
+        finally:
+            self.begun_in = outer
     cmd_PAUSE_help = ("Pauses the current print")
     def cmd_PAUSE(self, gcmd):
         self._drop_old_pause()
         if self.is_paused:
             gcmd.respond_info("Print already paused")
             return
-        if not self.send_pause_command():
+        if self._is_begun_over() or not self.send_pause_command():
             msg = "That print is already over, so it wasn't paused"
             if self.gcode.script_depth:
                 # (a step of a macro, which would go on to park the head)
@@ -420,7 +420,7 @@ class PauseResume:
         if (self.print_tool[0] == -1 and self.printer.lookup_object(
                 'gcode_macro _RESUME_EMPTY_HEAD', None) is not None):
             self.gcode.run_script_from_command("_RESUME_EMPTY_HEAD")
-        self.prev_resume(gcmd)
+        self.prev["RESUME"](gcmd)
     cmd_RESUME_help = ("Resumes the print from a pause")
     def cmd_RESUME(self, gcmd):
         if not self._check_resume(gcmd):
@@ -466,11 +466,45 @@ class PauseResume:
             and not getattr(gcode_io, 'is_dispatching', False)):
             reactor = self.printer.get_reactor()
             reactor.pause(reactor.monotonic() + LAST_LINE_TIME)
+    # A client's macro may fail, before the cancel in it or after that.  What
+    # it leaves out is done here: nobody else turns the heaters off (#479),
+    # and a print whose wait was cut short for the cancel must not go on
+    # without that temperature
+    def cmd_CANCEL_PRINT_checked(self, gcmd):
+        if self.canceling:
+            # (a step of the cancel that runs)
+            self.prev["CANCEL_PRINT"](gcmd)
+            return
+        outer, self.begun_in = self.begun_in, self._find_job()
+        self.canceling, self.canceled = True, False
+        try:
+            self.prev["CANCEL_PRINT"](gcmd)
+        except self.gcode.error:
+            if not self.printer.is_shutdown():
+                self._finish_cancel(gcmd)
+            raise
+        finally:
+            self.canceling, self.begun_in = False, outer
+    def _finish_cancel(self, gcmd):
+        job = self._find_job()
+        if job[1] == "file" and job != self.begun_in:
+            # (the macro has begun the next print)
+            return
+        heaters = self.printer.lookup_object('heaters', None)
+        if heaters is not None:
+            heaters.turn_off_all_heaters()
+        # (also without a print: one of a host that is not known, a file that
+        # is still loaded or a pause that is held after its print)
+        if not self.canceled:
+            self.cmd_CANCEL_PRINT(gcmd)
     cmd_CANCEL_PRINT_help = ("Cancel the current print")
     def cmd_CANCEL_PRINT(self, gcmd):
-        if self.is_sd_active() or self.sd_paused:
-            if (not self.v_sd.do_cancel()
-                and self.v_sd.print_stats.state == "complete"):
+        on_file = self.is_sd_active() or self.sd_paused
+        if on_file:
+            self.v_sd.do_cancel()
+        if on_file or self._is_begun_over():
+            # (no print of a host: that is told nothing)
+            if self.v_sd.print_stats.state == "complete":
                 gcmd.respond_info("That print is already over, so it wasn't"
                                   " canceled")
         else:

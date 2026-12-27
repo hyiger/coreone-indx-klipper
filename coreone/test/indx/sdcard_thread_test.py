@@ -380,13 +380,15 @@ def test_end_in_a_print():
     m.sd.current_file.close()
 
 # The same with [pause_resume], and what a client has in place of its
-# commands: %s is the command of [pause_resume]
+# commands, also with a step first that lets the print run on (M400, a G4):
+# %s is the command of [pause_resume]
 CLIENT = {"PAUSE": "MARK N=100\n%s\nMARK N=101",
           "CANCEL_PRINT": "MARK N=200\n%s\nMARK N=201"}
+SLOW_CLIENT = {name: "SLOW\n" + script for name, script in CLIENT.items()}
 NOT_CANCELED = "That print is already over, so it wasn't canceled"
 NOT_PAUSED = "That print is already over, so it wasn't paused"
 class PauseMachine(Machine):
-    def __init__(self, client=False, **disk):
+    def __init__(self, client={}, **disk):
         Machine.__init__(self, **disk)
         self.resume = pause_resume.PauseResume(FakeConfig(
             self.printer, "pause_resume"))
@@ -398,8 +400,12 @@ class PauseMachine(Machine):
         self.gcode.register_command("FAIL", self.cmd_FAIL)
         self.gcode.register_command("SLOW", lambda gcmd: self.reactor.pause(
             self.reactor.monotonic() + .1))
-        for name, script in CLIENT.items() if client else ():
+        for name, script in client.items():
             self.add_macro(name, script)
+        # (a macro of the printer that cancels or pauses, as M600 does)
+        for name in CLIENT:
+            self.gcode.register_command("STEP_" + name, lambda gcmd, name=name:
+                self.gcode.run_script_from_command(name + "\nMARK N=102"))
         # How each print ended, and what was told of that
         self.ends, self.events = [], []
         note_finish = self.stats._note_finish
@@ -420,6 +426,12 @@ class PauseMachine(Machine):
         self.gcode.register_command(
             name, lambda gcmd: self.gcode.run_script_from_command(
                 script % ("BASE_" + name,)))
+    # (klippy is ready once every macro of the test is there)
+    def run(self, func):
+        def script():
+            self.resume.handle_ready()
+            func()
+        Machine.run(self, script)
     # (a line that takes a while and fails then)
     def cmd_FAIL(self, gcmd):
         self.reactor.pause(self.reactor.monotonic() + .1)
@@ -510,6 +522,9 @@ def test_end_in_a_wait():
         ("a cancel", lambda m: [m.typed("CANCEL_PRINT")], NOT_CANCELED),
         ("a pause of a screen", lambda m: [m.sent("PAUSE")], NOT_PAUSED),
         ("a pause", lambda m: [m.typed("PAUSE")], NOT_PAUSED),
+        ("a pause of a macro", lambda m: [m.typed("STEP_PAUSE")], NOT_PAUSED),
+        ("a cancel of a macro", lambda m: [m.sent("STEP_CANCEL_PRINT")],
+         NOT_CANCELED),
         ("a runout", lambda m: [m.runs_out], None),
         ("M25", lambda m: [m.typed("M25")], None),
         ("SDCARD_RESET_FILE", lambda m: [reset(m)], None),
@@ -526,11 +541,14 @@ def test_end_in_a_wait():
         ("a cancel and a reset", lambda m: [m.sent("CANCEL_PRINT"),
                                             reset(m)], NOT_CANCELED))
     for name in FILES:
-        for client in (False, True):
+        for client in ({}, CLIENT, SLOW_CLIENT):
+            if client is SLOW_CLIENT and name != 'a print':
+                continue
             for in_close in (False, True):
                 for action, make, told in actions:
                     what = "%s, %s%s%s" % (
-                        action, name, ", client" if client else "",
+                        action, name, ["", ", client", ", slow client"][
+                            [{}, CLIENT, SLOW_CLIENT].index(client)],
                         ", in the close" if in_close else "")
                     m, start = at_the_end(name, client, in_close)
                     def script():
@@ -548,11 +566,16 @@ def test_end_in_a_wait():
                               and not m.printer.shutdowns
                               and [n for n in m.ran if n < 100] == lines
                               and 101 not in m.ran and 300 not in m.ran
+                              and (102 in m.ran)
+                              == (action == "a cancel of a macro")
+                              and not m.told("action:cancel")
+                              and not m.told("action:paused")
                               and m.sd.current_file is None
                               and (told is None or m.told(told)),
                               "%s: %s, %s" % (what, errors, m.state()))
                         check([e for e in errors if e != NOT_PAUSED] == []
-                              and (not errors or client),
+                              and (not errors or client
+                                   or "macro" in action),
                               "%s: errors %s" % (what, errors))
                         m.check_next(what)
                     m.run(script)
@@ -560,7 +583,7 @@ def test_end_in_a_wait():
 # ... also if that starts before the sensor looks again: the pause was not for
 # that one
 def test_next_print_in_a_wait():
-    m, start = at_the_end('a print', False, False)
+    m, start = at_the_end('a print', {}, False)
     def script():
         start()
         def start_next():
@@ -586,7 +609,7 @@ def test_next_print_in_a_wait():
 # The disk fails while a cancel waits, or a pause: the print is canceled, or
 # paused (and the file is read again when it goes on)
 def test_disk_fails_in_a_wait():
-    for client in (False, True):
+    for client in ({}, CLIENT, SLOW_CLIENT):
         for action, state in (("CANCEL_PRINT", "cancelled"),
                               ("PAUSE", "paused"), ("M25", "paused")):
             m = PauseMachine(client, slow=0., hold_at=3)
@@ -612,8 +635,8 @@ def test_disk_fails_in_a_wait():
 # such a print runs: no pause is held by a print that failed, and a cancel
 # is one
 def test_failed_line_in_a_wait():
-    for client, script in ((False, None), (True, None),
-                           (False, "CANCEL_PRINT"), (True, "CANCEL_PRINT")):
+    for client, script in (({}, None), (CLIENT, None), (SLOW_CLIENT, None),
+                           ({}, "CANCEL_PRINT"), (CLIENT, "CANCEL_PRINT")):
         for action, make, state in (
                 ("a pause of a screen", lambda m: m.sent("PAUSE"), "error"),
                 ("a pause", lambda m: m.typed("PAUSE"), "error"),

@@ -397,8 +397,9 @@ class SoftCancel:
                     self.printer.send_event("pause_resume:cancel_host_print")
                 self.gcode.run_script_in_mutex("TURN_OFF_HEATERS")
         except Exception:
-            # The macro may have turned one on before it failed.  (A print that
-            # it has begun keeps its heaters)
+            # Without [pause_resume], which sees to that itself: a macro may
+            # have turned one on before it failed.  (A print that it has begun
+            # keeps its heaters)
             if vsd is None or not vsd.is_active():
                 self._heaters_off()
             raise

@@ -870,19 +870,20 @@ change) keeps g-code to itself, and the command of a screen would only run after
   read only when the command is the whole script, but for comments, and the macro of that name doesn't
   get it. Other parameters (`RESUME JOB=<n> VELOCITY=50`) reach the command. A `JOB` that is no whole
   number is an error, and nothing is done.
-- If the `CANCEL_PRINT` macro fails, before the cancel in it or after that, the print is over all the
-  same and the heaters go off, unless the macro has begun the next print. The same for a macro that
-  fails at a soft abort or a critical chamber, and for an `on_error_gcode` that fails.
 
 This is for what Moonraker, a screen of the printer (menu, touch) or another client of the API sends as
-the one command of a script. In a macro, in a file and in the terminal of a host these commands are what
-they were.
+the one command of a script. What follows is for every `CANCEL_PRINT` and `PAUSE`, also one in a macro, in
+a file or from the terminal of a host. (Simulated only.)
 
-A file whose last line has run may still take a moment to stop. A cancel or a pause that comes then,
-from anywhere, finds a print that is **complete**, and it stays that: nothing is canceled, no pause is
-held, and the next file can start at once. `PAUSE` and `CANCEL_PRINT` say so ("That print is already
-over, so it wasn't paused"); in a macro that is an error of `PAUSE`, so that the macro doesn't go on to
-park the head. The same for a pause that comes when a line of the file has failed. (Simulated only.)
+- If the `CANCEL_PRINT` macro fails, before the cancel in it or after that, the print is over all the
+  same, its pause is too, and the heaters go off, unless the macro has begun the next print. (An
+  `on_error_gcode` that fails turns them off as well.)
+- A file whose last line has run may still take a moment to stop, and a macro in place of these commands
+  may wait for something before it gets to the `PAUSE` or `CANCEL_PRINT` of Klipper. A print that comes
+  to its end meanwhile is **complete**, and it stays that: nothing is canceled, no pause is held, and
+  the next file can start at once. `PAUSE` and `CANCEL_PRINT` say so ("That print is already over, so it
+  wasn't paused"); in a macro that is an error of `PAUSE`, so that the macro doesn't go on to park the
+  head. The same for a pause that comes when a line of the file has failed.
 
 A file counts as printing from the moment that its start is accepted, before its first line is read:
 a command that is sent together with the start, or in the same script after it, finds a print that
