@@ -291,14 +291,14 @@ class IndxToolMapping:
             cleaner.run_sequence("purge_clean")
             cleaner.run_sequence("clean")
             cleaner.run_sequence("exit_cleaner")
-        # The print gets its own temperature back.  (A heater that was
-        # turned off meanwhile stays off.)
+    # The print gets its own temperature back.  (A heater that was turned
+    # off meanwhile stays off.)
+    def _restore_temp(self, low, temp, purge_temp, wait=False):
         heater = self.changer.heater
         eventtime = self.printer.get_reactor().monotonic()
         if (low or purge_temp != temp) and heater.get_temp(eventtime)[1]:
             pheaters = self.printer.lookup_object('heaters')
-            pheaters.set_temperature(
-                heater, temp, bool(low and temp and self.has_purge_gcode))
+            pheaters.set_temperature(heater, temp, wait)
     # Back to the print: over it first, then down.  (A print that purges is
     # in the waste bin, and so may be a purge_gcode: not through its wall)
     def _return_to_print(self, cleaner, place, pos, z_homed, state_name):
@@ -427,12 +427,16 @@ class IndxToolMapping:
         back = (cleaner, place, return_pos, z_homed, state_name)
         try:
             self._purge(cleaner, new_tool, low, temp, purge_temp, context)
+            self._restore_temp(low, temp, purge_temp, bool(
+                low and temp and self.has_purge_gcode))
         except Exception:
             # The pause that follows keeps where the nozzle is as the place
-            # that the print goes on from: that must not be the waste bin,
-            # whose wall the next line of the file knows nothing of
+            # that the print goes on from, and its temperature: that must
+            # not be the waste bin, whose wall the next line of the file
+            # knows nothing of, nor what the tool purged at
             if (not self.printer.is_shutdown()
                 and not soft_cancel.is_aborting(self.printer)):
+                self._restore_temp(low, temp, purge_temp)
                 self._return_to_print(*back)
             raise
         self._return_to_print(*back)

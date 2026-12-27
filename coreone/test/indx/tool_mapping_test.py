@@ -561,14 +561,22 @@ def test_join_temperatures():
 # print, because the pause that follows takes where the nozzle is for the
 # place to go on from.  Not after a shutdown, nor when all is to stop.
 def test_join_purge_fails():
-    for fail, params in (
-            ("enter_cleaner", {'temp': 215.}),
-            ("purge_clean", {'temp': 215.}), ("purge_clean", {'temp': 175.}),
-            ("exit_cleaner", {'temp': 215.}), ("prepare", {'temp': 120.}),
-            ("PURGE", {'temp': 215., 'purge': FakeTemplate("PURGE")})):
+    purge = FakeTemplate("PURGE")
+    for fail, params, heat in (
+            ("enter_cleaner", {'temp': 215.}, []),
+            ("purge_clean", {'temp': 215.}, []),
+            ("purge_clean", {'temp': 175.}, ["175"]),
+            ("exit_cleaner", {'temp': 175.}, ["175"]),
+            ("exit_cleaner", {'temp': 215.}, []),
+            ("prepare", {'temp': 120.}, ["120"]),
+            ("PURGE", {'temp': 215., 'purge': purge}, []),
+            ("PURGE", {'temp': 175., 'purge': purge}, ["175"]),
+            ("PURGE", {'temp': 120., 'purge': purge}, ["120"])):
         test, res = cold_join(fail=fail, **params)
         ran = test.ran[test.ran.index(fail) + 1:]
-        check(res == "failed" and ran == BACK,
+        # (the print has its temperature again, before it is paused)
+        check(res == "failed" and ran == heat + BACK
+              and test.mapping.changer.heater.target == params['temp'],
               "%s fails: %s, then ran %s" % (fail, res, ran))
         check(test.mapping.join_count == 0 and test.mapping.changer.tool == 1
               and test.mapping.map_tool(0) == 1, "%s fails: state" % (fail,))
