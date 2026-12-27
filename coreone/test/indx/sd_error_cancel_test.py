@@ -11,7 +11,8 @@
 # card does not keep a file from being printed (#333, #338).  A file that
 # was cut short since it was selected is an error, not the end (#355).
 # And a print that is set for later (PRINT_AFTER): what would keep it from
-# starting is refused when it is set, and a print that failed does not.
+# starting is refused when it is set, and a print that failed does not.  It
+# starts with the tools that were kept for it (#482), or not at all.
 # And a RESUME that has nothing to resume (#325), or that comes in a
 # filament change (#328), does nothing.  And the 1 mm of a pause is pulled
 # back and pushed forth slowly with a flexible filament (#361).  And a print
@@ -19,7 +20,7 @@
 # extrude, goes on as cold as it was, and clean after a filament change.
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import collections, contextlib, logging, os, re, sys, tempfile
+import collections, contextlib, logging, os, re, shlex, sys, tempfile
 
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
@@ -90,7 +91,8 @@ class FakeGcmd:
             raise ValueError("%s below %s" % (name, minval))
         return value
     def get_int(self, name, default=None, **kw):
-        return int(self.params.get(name, default))
+        value = self.params.get(name, default)
+        return value if value is None else int(value)
     def get_raw_command_parameters(self):
         return self.raw
     def respond_raw(self, msg):
@@ -144,6 +146,9 @@ class FakePrinter:
                         "virtual_sdcard:cancel_file")
               and 'pause_resume' in self.objects):
             self.objects['pause_resume']._handle_print_gone()
+        elif (event == "indx_toolchanger:job"
+              and 'indx_tool_mapping' in self.objects):
+            self.objects['indx_tool_mapping']._handle_job(*params)
 
 class Machine:
     def __init__(self, sd_dir):
@@ -658,8 +663,41 @@ class Later(harness.Printer):
             "SDCARD_PRINT_FILE": named(m.sd.cmd_SDCARD_PRINT_FILE),
             "SDCARD_RESET_FILE":
                 lambda p: m.sd.cmd_SDCARD_RESET_FILE(m.gcmd())})
+        for name in ("INDX_TOOL_MAPPING", "M863", "M864"):
+            self.on[name] = lambda p, name=name: getattr(
+                self.mapping, "cmd_" + name)(self._params())
+        self.mapping = None
+    # The parameters of the last command: A=1, or as M863 has them (A1)
+    def _params(self):
+        params = {}
+        for word in shlex.split(self.ran[-1])[1:]:
+            name, value = (word.split("=", 1) if "=" in word
+                           else (word[:1], word[1:]))
+            params[name] = value
+        gcmd = self.m.gcmd(**params)
+        gcmd.get_command_parameters = lambda: params
+        return gcmd
+    # With an [indx_tool_mapping]
+    def add_mapping(self):
+        mapping = object.__new__(indx_tool_mapping.IndxToolMapping)
+        mapping.printer, mapping.changer = self.m.printer, self.tc
+        self.tc.tool_count = 8
+        mapping.mapper = indx_tool_mapping.ToolMapper(8)
+        mapping.joins = indx_tool_mapping.SpoolJoin(8)
+        mapping.join_count = 0
+        mapping.kept = mapping.kept_id = mapping.job = None
+        later = self
+        class Gcode:
+            respond_info = self.m.gcode.respond_info
+            def run_script_from_command(gcode, script):
+                later.run(script)
+        mapping.gcode = Gcode()
+        self.mapping = self.m.printer.objects['indx_tool_mapping'] = mapping
     def _command(self, line):
         m, tc = self.m, self.tc
+        if self.mapping is not None:
+            self.status['indx_tool_mapping'] = harness.Status(
+                self.mapping.get_status(0.))
         self.status['print_stats'] = harness.Status(
             state=m.stats.state, job_count=m.stats.job_count)
         self.status['indx_toolchanger'] = harness.Status(
@@ -750,6 +788,150 @@ def test_delayed_print(m):
                   % (what, p.ran))
     finally:
         logging.disable(logging.NOTSET)
+
+# (#482) A delayed print prints with the tools that were kept for it, or not
+# at all: what was kept or mapped for something else stays as it is.  The
+# printer has eight tools; the file asks for T0, which is tool 2 for it, and
+# tool 3 takes over from that one.
+MINE = "M863 M P2 L0\nM863 E1\nM864 J A2 B3"
+OTHER = "M863 M P1 L0\nM863 E1"
+def later_with_tools(sd_dir, mapping=True):
+    m = Machine(sd_dir)
+    m.printer.objects['print_stats'] = m.stats
+    p = Later(m, host_changer(m))
+    # (what the T0 of the file picks, with which joins)
+    m.picks = []
+    if mapping:
+        p.add_mapping()
+        p.run(MINE)
+        m.gcode.on_line = lambda script: script == "T0" and m.picks.append(
+            (p.mapping.map_tool(0), list(p.mapping.joins.joins)))
+    p.set("tools.gcode")
+    return m, p
+def of_mapping(p):
+    st = p.mapping.get_status(0.)
+    return [st[name] for name in ('enabled', 'gcode_to_tool', 'joins', 'kept',
+                                  'kept_id', 'kept_tools', 'kept_joins')]
+
+def test_delayed_print_tools(m):
+    sd_dir = m.sd.sdcard_dirname
+    with open(os.path.join(sd_dir, "tools.gcode"), "w") as f:
+        f.write("T0\nG1 X20\n")
+    printed = lambda m: (m.gcode.ran == ["T0", "G1 X20"]
+                         and m.stats.state == 'complete')
+    mine = [(2, [(2, 3)])]
+    # Nobody else keeps any; somebody maps for another print
+    m, p = later_with_tools(sd_dir)
+    p.run(OTHER)
+    p.fire()
+    check(printed(m) and m.picks == mine, "its own tools: %s, %s"
+          % (m.picks, p.ran))
+    # No [indx_tool_mapping]: nothing was kept, and it starts
+    m, p = later_with_tools(sd_dir, mapping=False)
+    p.fire()
+    check(printed(m) and "DROP" not in "".join(p.ran),
+          "without a tool mapping: %s" % (p.ran,))
+    # What became of its tools while it waited
+    for became, then in (
+            ("replaced", OTHER + "\nINDX_TOOL_MAPPING KEEP=1 ID=77"),
+            ("replaced, no number", OTHER + "\nINDX_TOOL_MAPPING KEEP=1"),
+            ("replaced, and mapped again", OTHER + "\nINDX_TOOL_MAPPING KEEP=1"
+             " ID=77\nM863 M P5 L0\nM863 E1\nM864 J A5 B6"),
+            ("dropped", "INDX_TOOL_MAPPING DROP=1"),
+            ("dropped, and mapped again",
+             "INDX_TOOL_MAPPING DROP=1\n" + OTHER),
+            ("used", "INDX_TOOL_MAPPING RESTORE=1")):
+        for asks in ("no", "before", "after"):
+            m, p = later_with_tools(sd_dir)
+            what = "%s, asks: %s" % (became, asks)
+            if asks == "before":
+                m.stats.job_count += 1
+                p.tc.current_job()
+                p.fire()
+                check(p.status[p.MACRO].asking, "%s: %s" % (what, p.ran))
+            p.run(then)
+            before = of_mapping(p)
+            if asks == "after":
+                # (no question about the plate for a print that can't start)
+                m.stats.job_count += 1
+            if asks == "before":
+                del p.ran[:]
+                p.run("_PRINT_AFTER_CLEAR")
+                m.reactor.run()
+            else:
+                p.fire()
+            said = "\n".join(p.ran)
+            if asks == "after":
+                # (that print took what was mapped along)
+                before = before[3:]
+            check(not m.gcode.ran and m.stats.state == 'standby'
+                  and "TYPE=error" in said and "wasn't started" in said
+                  and "tool mapping was replaced or dropped" in said
+                  and "schedule" in said and "prompt_begin" not in said,
+                  "%s: ran %s, %s, picks %s"
+                  % (what, m.gcode.ran, said, m.picks))
+            check(of_mapping(p)[-len(before):] == before,
+                  "%s: %s, was %s" % (what, of_mapping(p), before))
+            check(not p.status[p.MACRO].file and not p.status[p.MACRO].asking,
+                  "%s: it still waits" % (what,))
+    # Canceled, or not started for another reason: that takes its own tools
+    # along, and nobody else's
+    def cancel(m, p):
+        p.run("PRINT_AFTER CANCEL=1")
+    def in_a_print(m, p):
+        m.stats.state = 'printing'
+        p.fire()
+        m.stats.state = 'standby'
+    def hands_on(m, p):
+        m.printer.objects["gcode_macro LOAD_FILAMENT"] = FakeStatus(
+            waiting=True)
+        p.fire()
+    def screws(m, p):
+        p.variables['calibrate_screws'] = 1
+        p.fire()
+    for end in (cancel, in_a_print, hands_on, screws):
+        m, p = later_with_tools(sd_dir)
+        end(m, p)
+        check(of_mapping(p)[3:] == [False, None, None, None]
+              and not m.gcode.ran, "%s: %s, ran %s"
+              % (end.__name__, of_mapping(p), m.gcode.ran))
+        m, p = later_with_tools(sd_dir)
+        p.run(OTHER + "\nINDX_TOOL_MAPPING KEEP=1 ID=77")
+        before = of_mapping(p)
+        end(m, p)
+        check(of_mapping(p) == before and before[4] == 77
+              and not m.gcode.ran, "%s, with the tools of another one: %s"
+              % (end.__name__, of_mapping(p)))
+        # (nothing waits any more)
+        p.run("PRINT_AFTER CANCEL=1")
+        check(of_mapping(p) == before, "canceled again: %s" % (of_mapping(p),))
+    # Nothing was ever set: what somebody keeps is not dropped
+    m = Machine(sd_dir)
+    p = Later(m, host_changer(m))
+    p.add_mapping()
+    p.run(OTHER + "\nINDX_TOOL_MAPPING KEEP=1 ID=0\nPRINT_AFTER CANCEL=1")
+    check(of_mapping(p)[3:5] == [True, 0], "PRINT_AFTER CANCEL=1 with no"
+          " print: %s" % (of_mapping(p),))
+    # Another delayed print in its place: that one's tools
+    m, p = later_with_tools(sd_dir)
+    p.run(OTHER)
+    p.set("tools.gcode")
+    check(of_mapping(p)[4] == p.status[p.MACRO].id == 2, "the second one's: %s"
+          % (of_mapping(p),))
+    p.fire()
+    check(printed(m) and m.picks == [(1, [])], "the second one: %s, %s"
+          % (m.picks, p.ran))
+    # The file is gone: its tools go with it, and what is mapped stays
+    m, p = later_with_tools(sd_dir)
+    p.run(OTHER)
+    now = of_mapping(p)[:3]
+    os.remove(os.path.join(sd_dir, "tools.gcode"))
+    logging.disable(logging.CRITICAL)
+    msg = refused(p.fire)
+    logging.disable(logging.NOTSET)
+    check(msg is not None and of_mapping(p) == now + [False, None, None, None]
+          and not m.gcode.ran, "the file is gone: '%s', %s"
+          % (msg, of_mapping(p)))
 
 # The macros of a print (Mainsail's PAUSE and RESUME, client.cfg, M600 of
 # filament.cfg, idle_timeout.cfg) run by the stand-in of

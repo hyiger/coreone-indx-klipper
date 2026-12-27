@@ -2229,11 +2229,15 @@ what the print has in `unload_gcode`, and what the nozzle purges at in `purge_gc
   chain, each tool is held against what the file asked of the g-code tool it takes over.
 - `INDX_TOOL_MAPPING KEEP=1` puts the mapping and the joins away: there are none then.
   `RESTORE=1` puts them back, once, in the place of what there is, and `DROP=1` forgets them.
-  `RESTORE=1 FILENAME="<name>"` starts that file with them; if it can't be started, they are
-  forgotten, and the mapping that there was stays. For a
+  `RESTORE=1 FILENAME="<name>"` starts that file with them; if it can't be started,
+  they are forgotten, and the mapping that there was stays. One mapping can be put away at a time:
+  another `KEEP=1` takes its place. `ID=<n>` with `KEEP=1` gives it a number, and `RESTORE=1` and
+  `DROP=1` with an `ID` touch only the one with that number: otherwise `RESTORE=1` is an error, and
+  `DROP=1` does nothing. For a
   print that starts later (`PRINT_AFTER` of [coreone/macros](../macros/README.md)): it prints with
   the tools that were chosen for it, whatever somebody mapped while it waited, and a print that
-  starts before it does not. `printer.indx_tool_mapping.kept` says whether something is put away;
+  starts before it does not. If what was put away for it was replaced or dropped, it doesn't start,
+  and the console says so. `printer.indx_tool_mapping.kept` says whether something is put away;
   `kept_tools` and `kept_joins` are the tools and the joins that this print will have, as
   `gcode_to_tool` and `joins`, and `kept_id` is the number of `KEEP=1 ID=<n>`: the `id` of
   `PRINT_AFTER`. All three are `None` when nothing is put away.
