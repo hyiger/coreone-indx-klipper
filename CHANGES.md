@@ -4194,8 +4194,12 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   print, the host's next line still ran, from where the head was parked, and was missing in the print.
   `PAUSE` now tells the host, runs what it had sent by then, and only then notes the place. The look at the
   waste bin was dropped if a tool had changed or the next purge had begun by then: it now stays due until
-  the nozzle is out of the bin and the same print is printing, also after another pause (#485). New
-  `host_lines_test.py`; `change_retry_test.py`, `waste_bin_pause_test.py`, `wait_end_test.py`. — 2026-12-27
+  the nozzle is out of the bin and the same print is printing, also after another pause (#485). **Resume:**
+  Resume pressed in OctoPrint (`HOST_PRINT STATE=resume`) after a pause that the printer had made let the
+  print go on from where the head was parked, and Klipper held its pause for the rest of it, so a runout
+  paused nothing. It runs `RESUME` now. The other way round, `RESUME` at the printer ends a pause of the
+  host's own as well. New `host_lines_test.py`; `change_retry_test.py`, `waste_bin_pause_test.py`,
+  `wait_end_test.py`. — 2026-12-27
 
 - **INDX: one check of which command may run now (host-side, NO reflash; ⚠ SIMULATED ONLY).** Each macro
   and module looked for itself whether a print runs or somebody has a hand at a tool, and each new one

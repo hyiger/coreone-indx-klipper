@@ -821,6 +821,12 @@ the line, and the `ok` that it waits for; the lines around it run.
   Keep what these scripts already have (the cancel script turns the heaters and the motors off) and
   add the line to it.
 
+  With these lines a pause can be ended at either end. **Resume** in OctoPrint also ends a pause that
+  the printer made in that print (**Pause** on a screen, a runout, stuck filament, a full waste bin):
+  `HOST_PRINT STATE=resume` runs `RESUME` then, which checks what it always checks and takes the head
+  back. If it is refused, the print stays paused at both ends. And `RESUME` at the printer tells the host
+  to go on (`action:resumed`), also after a pause of the host's own. (Simulated only.)
+
   `STATE=start` is refused while somebody may have a hand at the tools, as the start of a file is
   (see below), and `STATE=resume` while the filament change of the print is not done. The error says
   what waits, and the host is told to cancel (`action:cancel`) or to stay paused (`action:paused`):
@@ -878,10 +884,14 @@ console, for a runout, stuck filament, the fan of the heat break, a lost nozzle,
 finds the next line of the host on its way, and with some hosts a few more. Klipper tells the host first
 (`action:paused`), reads until nothing has come for 0.1 s, and runs those lines. Then `PAUSE` runs, and
 notes the place where the print really is. So none of them runs from the place where the pause parked the
-head, and `RESUME` goes on with the next one. If the print ends with those lines, or one of them fails and
-stops it, there is nothing to pause ("That print is already over, so it wasn't paused"). If one of them
+head, and `RESUME` goes on with the next one. If one of them waits for a temperature, the pause comes after
+that and says so ("The print will pause after this step"). If the print ends with those lines, or one of
+them fails and stops it, there is nothing to pause ("That print is already over, so it wasn't paused"),
+and a host that has another print to send is told to go on (`action:resumed`). If one of them
 is a tool change, the print goes on with that tool, and an `M600` that was sent by a screen changes no
-filament and says so. A file, and a `PAUSE` with no print, wait for nothing. (Simulated only.)
+filament and says so. A file, and a `PAUSE` with no print, wait for nothing. Nor does a pause that finds
+the head in a dock or, but for a print that purges with its own lines, in the waste bin: from there a line
+of the print would lead through a wall, so those lines run in the pause. (Simulated only.)
 
 **Cancel, Pause and Resume of a screen while the printer heats.** A wait for a temperature (`M109`,
 `M190`, `M191`, `TEMPERATURE_WAIT`, `SOAK_WAIT`, the waits in a tool change, a purge or a filament
@@ -980,7 +990,7 @@ cases as well:
 A paused print can get another tool on purpose, and `RESUME` goes on with that one: `INDX_SPOOL_JOIN`
 in the pause, a tool mapping that gives its g-code tool another tool (`M863`, from the host that prints
 or from a macro), and a `T<n>` or `P0` of the print itself, from the rest of a macro that paused it or
-from a line that the host had sent before it knew of the pause. (What somebody types in the terminal of a
+from a line that the host had sent behind its own `PAUSE`. (What somebody types in the terminal of a
 host that does not send `HOST_PRINT STATE=pause` is not told from such a line.) A macro that parks the
 tool in every pause has to pick it again before `RESUME`, not in it.
 

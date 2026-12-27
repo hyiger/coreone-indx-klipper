@@ -126,6 +126,10 @@ class Changer:
         return None
     def get_change_due(self):
         return None
+    def note_still_paused(self):
+        pass
+    def note_host_resumed(self):
+        pass
     def is_at_print(self):
         return True
     def get_unfinished(self):

@@ -3373,10 +3373,15 @@ def test_next_print_in_an_old_pause(m):
     m, tc, p, dispatch = resume_machine(sd_dir)
     host_print(m, tc, "pause")
     p.run("PAUSE")
-    host_print(m, tc, "resume")
     check(not status(m)['print_gone']
           and tc.current_job()[1:] == ("host", "paused"),
           "a pause of the same print: %s, %s"
+          % (status(m), tc.current_job()))
+    # (which ends both, whoever paused it: test_host_resumes)
+    host_print(m, tc, "resume")
+    check(not status(m)['is_paused']
+          and tc.current_job()[1:] == ("host", "printing"),
+          "a resume of the same print: %s, %s"
           % (status(m), tc.current_job()))
 
 # (#404) A file that M25 has paused is no print that a runout stops, also

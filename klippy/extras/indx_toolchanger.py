@@ -1109,6 +1109,9 @@ class IndxToolchanger:
         gcode_io = self.printer.lookup_object('gcode_io', None)
         if getattr(gcode_io, 'is_dispatching', False):
             gcode_io.cancel_lines(until_cancel=True)
+        pause_resume = self.printer.lookup_object('pause_resume', None)
+        if pause_resume is not None and action == "cancel":
+            pause_resume.note_host_canceled()
         self.gcode.respond_info("action:%s" % (action,))
     # A line of the host was to let its print go on, and klippy still holds
     # the pause: its next lines are for a print that goes on
@@ -1118,6 +1121,13 @@ class IndxToolchanger:
             and not self.printer.is_shutdown()
             and self.current_job(False)[1:] == ("host", "paused")):
             self._stop_host("paused")
+    # RESUME has told the host to go on, which it does without a word: a pause
+    # of its own (after which somebody changed the filament here, say) is over
+    # as well
+    def note_host_resumed(self):
+        if self.from_host is not None:
+            self.from_host.paused, self.from_host.pause_temp = False, 0.
+            self._update_job()
     # The print of a host that runs or is paused, by its number (as
     # host_prints counts them), or None: for a pause, that belongs to it
     # (look: it may have begun or ended since the last look)
@@ -1269,6 +1279,7 @@ class IndxToolchanger:
             raise gcmd.error("HOST_PRINT: TEMP=%s isn't a number"
                              % (pause_temp,))
         gcode_io = self.printer.lookup_object('gcode_io', None)
+        pause_resume = self.printer.lookup_object('pause_resume', None)
         moves_run = getattr(gcode_io, 'moves_run', 0)
         # Not while somebody may have a hand at a tool, as for a print of
         # a file.  The host is told to stop as well: what it would send
@@ -1317,6 +1328,11 @@ class IndxToolchanger:
                     self.note_still_paused()
                     raise
                 host.pause_temp = 0.
+            # (a pause of klippy: RESUME checks what has to be right for the
+            # print to go on, takes the head back, and says why if it doesn't)
+            if (state == 'resume' and pause_resume is not None
+                and not pause_resume.resume_for_host(host.number)):
+                return
             host.paused = state == 'pause'
         self._update_job()
     def _lost_tool_event(self, eventtime):

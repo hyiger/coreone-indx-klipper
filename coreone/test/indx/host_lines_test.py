@@ -40,19 +40,25 @@ class Host:
             pass
         said = self.text.split("\n")
         self.text = said.pop()
+        self.go_on()
         for line in said:
             if line == "ok":
                 self.answered += 1
-            elif line.startswith("// action:"):
+            elif (line.startswith("// action:")
+                  and not line.startswith("// action:prompt_")):
                 self.told.append(line.split(":")[1])
                 self.runs = line.endswith(("resumed", "cancel"))
                 if line.endswith("cancel"):
                     self.lines[self.out:] = self.end
+            # (the next line goes out for an "ok" also if what was read with it
+            # says to stop)
+            self.go_on()
+        return eventtime + .0002
+    def go_on(self):
         while (self.runs and self.out < len(self.lines)
                and self.out - self.answered < self.ahead):
             self.send(self.lines[self.out])
             self.out += 1
-        return eventtime + .0002
     def send(self, line):
         self.m.at(self.m.reactor.now + self.delay,
                   lambda: self.peer.sock.sendall((line + "\n").encode()))
@@ -138,7 +144,7 @@ def by_runout(b):
                 runout_gcode=None, runout_pause=True, runout_tool=None,
                 sensors=[types.SimpleNamespace(state="no_filament",
                                                enabled=True)])
-    return lambda: s._runout(0)
+    return lambda: s._runout(0, 1)
 def by_stuck_filament(b):
     s = section(b, indx_stuck_filament.IndxStuckFilament, enabled=True,
                 min_pull=1000., limit=12000., stuck_tool=None, scripts={},
@@ -149,7 +155,7 @@ def by_fan(b):
     s = section(b, indx_heatbreak_fan.IndxHeatbreakFan, stalled=True,
                 told=True, acting=True, paused_job=None, message_job=None,
                 script=None, head=head)
-    return lambda: s._act(0.)
+    return lambda: s._act(1)
 def by_lost_nozzle(b):
     tc = b.tc
     tc.heater = types.SimpleNamespace(set_temp=lambda temp: None)
@@ -261,12 +267,13 @@ def test_lines():
             # (either a pause, or a word about that)
             check(held or source is not by_screen or b.said(ALREADY_OVER),
                   "%s: said %s" % (what, b.m.said))
-        # Its print ends with them
+        # Its print ends with them (and a host that was told to wait may have
+        # another one: test_next_print)
         for end in (["HOST_PRINT STATE=end"], ["CANCEL_PRINT"],
                     ["M84", "CANCEL_PRINT", "HOST_PRINT STATE=end"]):
             b = run_with(["G1 X1"] + end + ["M105"], source)
             check(b.m.moved == ["M105"], "%s: %s" % (end, b.m.moved))
-            told = ["paused"] + ["cancel"] * ("CANCEL_PRINT" in end)
+            told = ["paused", "cancel" if "CANCEL_PRINT" in end else "resumed"]
             check_ran(end, b, ["G1 X1"] + [l for l in end if "HOST" in l],
                       "none", told, False)
         # It is paused by them: once.  (What comes behind such a line runs in
@@ -288,6 +295,140 @@ def test_lines():
                   True)
         check(b.look[1] == 1, "the macro has seen tool %s" % (b.look[1],))
     print("ok   what a host sends for itself before a pause")
+
+# A host that prints one job after the other: a pause that comes as the first
+# one ends is none of the next, and the host doesn't wait for a RESUME that
+# nobody has a reason to send
+def test_next_print():
+    first = ["G1 X1", "G1 X2", "G1 X3", "HOST_PRINT STATE=end"]
+    second = ["HOST_PRINT STATE=start"] + ["G1 Y%d" % i for i in range(20)]
+    for source in (by_screen, by_runout, by_switch_sensor):
+        taken_back = 0
+        for ahead, delay in HOSTS:
+            what = "%s, %d lines ahead, %.4f s" % (source.__name__, ahead,
+                                                   delay)
+            b = Bench(.5)
+            host = Host(b.m, b.peer, first + second, ahead, delay)
+            ask, asked = source(b), []
+            def watch(eventtime):
+                if "G1 X3" in b.ran and not asked:
+                    asked.append(b.m.reactor.register_callback(
+                        lambda e: ask()))
+                return eventtime + .01
+            b.m.reactor.register_timer(watch, 2.)
+            b.m.run(30.)
+            lines, job = first + second, b.tc.current_job(False)
+            if b.m.resume.is_paused:
+                # (it came before the end was on its way)
+                check(b.ran == first[:3] + ["PAUSE"]
+                      and host.told == ["paused"] and job[2] == "paused",
+                      "%s, paused: ran %s, told %s, %s"
+                      % (what, b.ran, host.told, job))
+                continue
+            check(b.ran == lines and host.told in ([], ["paused", "resumed"])
+                  and job == (2, "host", "printing"),
+                  "%s: ran %s, told %s, %s" % (what, b.ran, host.told, job))
+            taken_back += len(host.told) > 0
+        check(taken_back, "%s: never as the print ended" % (source.__name__,))
+    print("ok   the next print of a host whose last one ended in a pause")
+
+# A wait for a temperature among those lines takes minutes.  The pause is due
+# until then: a screen shows it, and klippy says so, once
+def test_wait_ahead():
+    for source in (by_screen, by_runout):
+        b = Bench(0.)
+        m, states = b.m, []
+        host = Host(m, b.peer, [HEAT, "SLOW SECONDS=2", base.WAIT, "G1 X1"])
+        m.at(3., source(b))
+        def look(eventtime):
+            job = m.resume.get_status(eventtime)['pause_job']
+            state = (job, m.resume.is_paused)
+            if not states or states[-1] != state:
+                states.append(state)
+            return eventtime + .1
+        m.reactor.register_timer(look, 2.)
+        m.run(300.)
+        check(states == [(None, False), (1, False), (None, True)]
+              and b.ran == ["PAUSE"] and host.told == ["paused"]
+              and host.out == 3,
+              "%s, a wait on its way: %s, ran %s, told %s, %d sent" % (
+                  source.__name__, states, b.ran, host.told, host.out))
+        said = b.said("The print will pause after this step")
+        check(len(said) == 1, "%s: said %s" % (source.__name__, said))
+    print("ok   a pause that waits for a temperature is due")
+
+# The user of the host presses Resume there, for a pause that somebody else
+# asked for.  All that the host sends is what its script says
+def test_host_resumes():
+    resume = "HOST_PRINT STATE=resume"
+    # Its next lines are these (after a time in which nothing comes)
+    def goes_on(host, lines):
+        host.lines[host.out:], host.runs = lines, True
+    for source in SOURCES:
+        what = source.__name__
+        b = Bench(0.)
+        m, tc = b.m, b.tc
+        base_resume, resumed = m.gcode.ready_gcode_handlers["RESUME"], []
+        def macro(gcmd):
+            resumed.append(len(b.ran))
+            base_resume(gcmd)
+        m.gcode.ready_gcode_handlers["RESUME"] = macro
+        ask = source(b)
+        host = Host(m, b.peer, PURGE + ["SLOW SECONDS=1", "G1 X1"])
+        if ask is not None:
+            m.at(2.5, ask)
+        seen = {}
+        def look(name):
+            seen[name] = (tc.current_job(), m.resume.is_paused, len(b.ran),
+                          list(host.told))
+        def in_the_host():
+            look("paused")
+            # (what a lost nozzle needs is done)
+            tc.tool = 0
+            goes_on(host, [resume, "G1 X50", "G1 X51"])
+        m.at(6., in_the_host)
+        m.at(8., lambda: look("resumed"))
+        # The next pause is one again, and is ended at the printer.  A pause
+        # that the host has by then is over with it
+        for when, own in ((9., False), (12., True)):
+            if own:
+                m.at(when - .5, lambda: b.peer.sock.sendall(
+                    b"HOST_PRINT STATE=pause\n"))
+            m.at(when, lambda: b.screen("PAUSE JOB=1"))
+            m.at(when + 1., lambda own=own: look(("paused", own)))
+            m.at(when + 1.1, lambda: b.screen("RESUME JOB=1"))
+            m.at(when + 2., lambda own=own: look(("resumed", own)))
+        m.run(15.)
+        paused, prints = (1, "host", "paused"), (1, "host", "printing")
+        count = seen["paused"][2]
+        check(seen["paused"][:2] == (paused, True), "%s: %s, ran %s"
+              % (what, seen, b.ran))
+        check(seen["resumed"] == (prints, False, count + 3,
+                                  ["paused", "resumed"])
+              and b.ran[count:count + 3]
+              == ["(paused) " + resume, "G1 X50", "G1 X51"]
+              and resumed[0] == count + 1,
+              "%s, resumed in the host: %s, ran %s, RESUME after %s"
+              % (what, seen, b.ran, resumed))
+        for own in (False, True):
+            check(seen["paused", own][:2] == (paused, True)
+                  and seen["resumed", own][:2] == (prints, False),
+                  "%s, the next pause, one of the host too: %s, %s"
+                  % (what, own, seen))
+    # One that is refused: the host stays paused, and so does the print
+    b = Bench(0.)
+    m, tc = b.m, b.tc
+    host = Host(m, b.peer, ["SLOW SECONDS=1"], 4)
+    tc.get_resume_problem = lambda *tool: "Another tool is in the head"
+    m.at(2.5, by_screen(b))
+    m.at(5., lambda: goes_on(host, [resume] + ["G1 X50"] * 5))
+    m.run(8.)
+    check(b.ran == ["PAUSE", "(paused) " + resume] and m.resume.is_paused
+          and host.told == ["paused", "paused"]
+          and tc.current_job() == (1, "host", "paused")
+          and b.said("Another tool is in the head"), "refused: %s, told %s, %s"
+          % (b.ran, host.told, tc.current_job()))
+    print("ok   a print that is resumed in its host")
 
 # A pause that waits for the lines of a host does not hold up what is urgent,
 # and one without a host waits for nothing
@@ -507,6 +648,9 @@ def test_own_cancel():
 def main():
     test_pause()
     test_lines()
+    test_next_print()
+    test_wait_ahead()
+    test_host_resumes()
     test_around()
     test_stop()
     test_own_cancel()
