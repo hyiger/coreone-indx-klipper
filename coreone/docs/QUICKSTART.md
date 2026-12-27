@@ -1,0 +1,102 @@
+# Quick start: Klipper on a Core One with INDX
+
+> **There is no release to install yet.** Steps 1 and 2 need two files from the
+> [releases page](https://github.com/hyiger/coreone-indx-klipper/releases). This page is the short
+> version. The [installation guide](INSTALL.md) has every detail and what to do when a step doesn't
+> work.
+
+**You need:** a Core One with INDX on Prusa's firmware (main board revision 37 or later), a
+Raspberry Pi 4 or 5 with its power supply, a microSD card of 16 GB or more, a short USB cable, a USB
+stick, and a computer on your Wi-Fi. From the same release: the `.bbf` and the
+`.rpi-imager-manifest` file. Also download Prusa's `.bbf` for the version your printer runs now, so
+that you can go back.
+
+Before step 2, put every tool in its dock from the printer's menu, and break off the "appendix" on
+the main board ([how](INSTALL.md#1-prepare-the-printer)). That step can't be undone.
+
+## Install
+
+**1. Make the card.** Double-click the `.rpi-imager-manifest` file. In Raspberry Pi Imager (version 2
+or later), choose your Raspberry Pi, the system **Core One with INDX, Klipper**, and the card. Name
+the printer `printer`, choose a user name and password (write them down), enter your Wi-Fi, and turn
+SSH on. Write the card and put it into the Raspberry Pi.
+
+**2. Flash the printer.** Copy the release's `.bbf` onto the USB stick as its only `.bbf`, and plug
+it into the printer. Press the reset button next to the knob, press the knob once when the logo
+appears, and choose **FLASH**. The printer restarts and its screen freezes. That's expected.
+
+**3. Connect.** Plug the Raspberry Pi into the printer with the USB cable, power it on, and wait two
+minutes. Then open **`http://printer.local/dockside/`** in a browser.
+
+<img src="pictures/qs-home.png" alt="Dockside's Home page with eight tools" width="640">
+
+**4. Set it up.** After a few seconds the printer asks **"Set up this printer"**. Press **Start**.
+It runs a self-test, looks for optional parts, and then calibrates in nine steps, each of which you
+start yourself. That takes about an hour and a half. **Stay at the printer with your hand near the
+reset button**: pressing it stops the printer at once.
+
+<img src="pictures/qs-setup.png" alt="Set up this printer: Start" width="640">
+
+<img src="pictures/qs-calibrate.png" alt="Calibration, step 1 of 9: Homing" width="640">
+
+**You're done when** Dockside says **"The printer is calibrated"**. To check everything at once, open
+a [command window](INSTALL_SSH.md#opening-a-command-window) to the Raspberry Pi and type
+`~/klipper/coreone/install.sh --check`:
+
+<img src="pictures/qs-term-check.png" alt="install.sh --check: everything that was looked at is right" width="720">
+
+## Your first print with Dockside
+
+**1. Load filament.** On Home, tap an empty tool, then **Load**.
+
+<img src="pictures/qs-tool.png" alt="Tool 6 is empty: Load" width="640">
+
+Choose the material and color. Then **hold** the **Load tool** button until it starts.
+
+<img src="pictures/qs-load.png" alt="Load tool 6: hold to start" width="640">
+
+Push the filament into the tool until Dockside says **Filament detected at the inlet**, and press
+**Continue**. The printer heats up and feeds it. Answer **Yes** only if you saw filament come out of
+the nozzle.
+
+<img src="pictures/qs-push.png" alt="Push the filament in: filament detected at the inlet" width="640">
+
+**2. Slice and send.** Prusa's own printer profile doesn't work with Klipper. Make the Klipper
+profile once ([how](INSTALL.md#6-set-up-prusaslicer)), slice something small with one tool, and
+send it to `printer.local`.
+
+**3. Print.** Tap **Files**, then your file. Dockside shows which tool prints what. **Hold**
+**Start print**.
+
+<img src="pictures/qs-file.png" alt="A file in Dockside: hold Start print" width="640">
+
+**Watch the whole first print.** **Pause**, **Adjust** (speed, flow, cooling), and **Cancel print**
+are on the same page.
+
+<img src="pictures/qs-print.png" alt="A print at 25 percent" width="640">
+
+**4. Clear the plate.** When the print is done, take it off and tap **Plate is clear**. The next
+print can't start until you do.
+
+<img src="pictures/qs-plate.png" alt="Remove the print from the plate" width="640">
+
+[Dockside's tour](https://github.com/hyiger/dockside/blob/main/docs/TUTORIAL.md) shows the rest:
+changing filament, several tools, questions from the printer, and STOP.
+
+## Updating
+
+When nothing is printing, open a command window to the Raspberry Pi and type the command with the
+version you're updating to. Your Raspberry Pi password may be asked for. Then flash that release's
+`.bbf` as in step 2, and run `--check` again.
+
+<img src="pictures/qs-term-update.png" alt="install.sh --version: Klipper and Dockside updated" width="720">
+
+Don't update Klipper from Mainsail's update page: it would install the official Klipper, which
+doesn't know INDX.
+
+---
+
+The command-window pictures on this page are drawn from the scripts' own words, with a made-up
+version (`coreone/docs/pictures/terminal_pictures.py`). The Dockside pictures come from Dockside's
+simulated printer, at the version this Klipper installs
+(`coreone/docs/pictures/dockside_pictures.mjs`).

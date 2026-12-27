@@ -10,6 +10,8 @@
 >   firmware to a first print yet. [What still has to be tried](PRACTICE_INSTALL.md) is listed on a
 >   page of its own.
 
+Want the short version first? The [quick start](QUICKSTART.md) fits on one page, with pictures.
+
 Klipper replaces the firmware on the printer's main board. A Raspberry Pi next to the printer does
 the thinking, and you run the printer from a browser on your computer, tablet, or phone. The
 printer's own screen and knob keep working.
