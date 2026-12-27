@@ -304,6 +304,8 @@ def test_lines_ahead():
             p = Printer()
             p.begin(kind)
             return p
+        def is_sent(p, sent):
+            p.objects['pause_resume'].sent = sent
         def tool_change(p):
             p.changer.last_change = {'id': p.changer.last_change['id'] + 1}
         for what, lines in (
@@ -338,16 +340,23 @@ def test_lines_ahead():
             got = p.took()
             check(got == asked and p.asking(), "%s, %s: %s"
                   % (kind, what, got))
-        # Paused by one of these lines: when the print goes on.  (With a purge
-        # of a filament change in that pause, which is none of the print)
-        p = begin()
-        p.batch(90, 30, 91, p.pause)
-        p.batch(90, 30, 91)
-        check(p.took() == NOTHING, "%s, paused by a line" % (kind,))
-        p.resume()
-        p.turn()
-        got = p.took()
-        check(got == asked and p.asking(), "%s, goes on: %s" % (kind, got))
+        # Paused by one of these lines, or for a runout that was seen during
+        # the purge (klippy's own sensor asks for its pause at once): when the
+        # print goes on.  (With a purge of a filament change in that pause,
+        # which is none of the print)
+        for what, lines in (
+                ("a line", [90, 30, 91, lambda: p.pause()]),
+                ("a sensor", [90, 30, lambda: is_sent(p, True), 91,
+                              lambda: is_sent(p, False), lambda: p.pause()])):
+            p = begin()
+            p.batch(*lines)
+            p.batch(90, 30, 91)
+            check(p.took() == NOTHING, "%s, paused by %s" % (kind, what))
+            p.resume()
+            p.turn()
+            got = p.took()
+            check(got == asked and p.asking(), "%s, paused by %s, goes on: %s"
+                  % (kind, what, got))
         # A bin with room is looked at, too, and the print goes on
         p = begin()
         p.full = False

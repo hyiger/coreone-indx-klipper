@@ -60,10 +60,9 @@ class IndxWasteBin:
     # The number of the print that prints now, or None
     def _get_print(self):
         number, source, state = self.changer.current_job(False)
-        if state != "printing" or self.pause_resume.is_pause_held():
-            return None
-        return number
-    # (the way out of the bin comes next, with the same command)
+        return number if state == "printing" else None
+    # (the way out of the bin comes next, with the same command.  A pause that
+    # was asked for by then comes first)
     def _handle_purge_over(self):
         job = self._get_print()
         if job is not None:
@@ -74,6 +73,7 @@ class IndxWasteBin:
             self.reactor.register_callback(self._act)
     def _is_safe(self):
         if (self.due_job is None or self._get_print() != self.due_job
+            or self.pause_resume.is_pause_held()
             or self.printer.is_shutdown()
             or soft_cancel.is_aborting(self.printer)
             or self.changer.busy or self.changer.is_in_bin()):
