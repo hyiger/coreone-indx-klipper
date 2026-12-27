@@ -2116,7 +2116,12 @@ firmware does (`tool_mapper.cpp`, `spool_join.cpp`, `M863`, `M864`):
 - **Spool join.** Two tools carry the same filament. When the first one runs out, the print goes
   on with the second: the g-code tool of the first is mapped to the second (which switches the
   mapping on), the first is parked with its heater off, the second is picked with the target the
-  first one had, purged, and returned to where the print stopped.
+  first one had, purged, and returned to where the print stopped. A print whose nozzle is more than
+  15 °C below the temperature of the filament, as the slicer has it right after each pick, purges at
+  the temperature of the filament and gets its own back afterwards. Before the first layer, while the
+  bed heats or is measured, the new nozzle is cleaned as at the start of a print: purged, wiped and
+  cooled down again (`INDX_CLEAN_NOZZLE FOR_PROBING=1`). If the purge fails, the nozzle goes back over
+  the print first, and then the print is paused.
 
 ### Configuration
 
@@ -2138,7 +2143,8 @@ The three are templates as in `[gcode_macro]`; they get `old_tool`, `new_tool` a
 `purge_gcode` is run once, when the new tool has reached its temperature; one that has nothing to
 do this time still takes the place of the waste bin. Without a `purge_gcode`, a printer with an
 `[indx_nozzle_cleaner]` section purges into the waste bin and wipes the nozzle (`enter_cleaner`,
-`purge_clean`, `clean`, `exit_cleaner`); one without only waits for the temperature.
+`purge_clean`, `clean`, `exit_cleaner`); one without only waits for the temperature. `temperature` is
+what the print has in `unload_gcode`, and what the nozzle purges at in `purge_gcode`.
 
 ### Commands
 
@@ -2363,8 +2369,11 @@ runout_gcode:
 
 - A tool with a joined spool (`M864 J A0 B1`, tool 0 runs out): the print goes on with tool 1.
 - A tool without one: "No spool is joined to tool 0", then `M600`, the guided change.
-- A join that fails (the dock of the new tool is not known, an error on the way): the print is
-  paused (`PAUSE`), with "The next step failed (see the log), so the print is paused".
+- A join that fails (the dock of the new tool is not known, a nozzle that isn't parked or picked up, an
+  error on the way): the print is paused (`PAUSE`), with "The next step failed (see the log), so the print
+  is paused". The head goes back over the print first, so that `RESUME` continues where the print stopped.
+  Put the nozzle right, pick a tool (`INDX_PICK_TOOL TOOL=<n>`), heat it (`M109 S<temperature>`), then
+  `RESUME`. After a nozzle that wasn't parked, run `P0` first: its lock may be half open.
 
 **The join, and a plain pause where no spool is joined:**
 

@@ -139,6 +139,37 @@ def test_abort(state_file):
     bench.ok("INDX_DOCK_ASIDE")
     Bench(state_file).free("... and after a restart")
 
+# Whether the head may go over the bed from where it is, for a spool join
+# whose tool change failed: from the front of the docks on, homed, and not
+# while it may still be in one
+def test_out_of_docks(state_file):
+    bench = Changing(state_file, 3)
+    tc, pos = bench.changer, bench.toolhead.pos
+    tc.docks = [None] + list(tc.nominal_docks[1:])
+    tc.docks[5] = (tc.docks[5][0], tc.docks[5][1] - 1.)
+    front = tc.docks[3][1] + tc.safe_y_offset
+    for x, y, out in ((111., front, True), (111., front - .1, False),
+                      (111., tc.docks[3][1], False), (125., 190., True),
+                      (0., -1., False), (185., front - 1., True),
+                      (185., front - 1.1, False)):
+        pos[:2] = [x, y]
+        check(tc.is_out_of_docks() == out, "at X%s Y%s: %s"
+              % (x, y, tc.is_out_of_docks()))
+    # (after a change, one that went through, and one that failed)
+    pos[:2] = [125., 80.]
+    bench.ok("CHANGE", TO="4")
+    check(tc.is_out_of_docks(), "after a change: at %s" % (pos,))
+    pos[:2] = [125., 80.]
+    tc.head_in_dock = 7
+    check(not tc.is_out_of_docks(), "it may still be in dock 7")
+    tc.head_in_dock = None
+    for axis in "xy":
+        bench.toolhead.homed.discard(axis)
+        check(not tc.is_out_of_docks() and not tc.is_xy_homed(),
+              "%s is not homed" % (axis,))
+        bench.toolhead.homed.add(axis)
+    check(tc.is_out_of_docks() and tc.is_xy_homed(), "homed again")
+
 # The power goes, or the cable, with a hand on the head
 def test_restart(state_file):
     in_dock(state_file, 7)
@@ -523,7 +554,8 @@ def test_change_event(state_file):
 
 def main():
     logging.disable(logging.CRITICAL)
-    for test in (test_abort, test_restart, test_accept, test_accept_fails,
+    for test in (test_out_of_docks, test_abort, test_restart, test_accept,
+                 test_accept_fails,
                  test_state_file, test_commands, test_change_cut_short,
                  test_change_fails, test_velocity_limit, test_change_event):
         with tempfile.TemporaryDirectory() as path:
