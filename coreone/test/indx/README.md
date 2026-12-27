@@ -79,6 +79,7 @@ coreone/test/indx/run_tests.sh --sim --emu --prusa ~/src/Prusa-Firmware-Buddy
 | `bed_wait_test.py` | A wait for the bed whose heater is turned off meanwhile (`indx_gcode.py`, `heaters.py`) |
 | `calibration_buttons_test.py` | Buttons of the guided calibration that are pressed late, for example when a print was started meanwhile; also the stand-in for klippy that the other macro tests below use |
 | `extruded_count_test.py` | The filament that g-code feeds through each tool, as the tool changer counts it |
+| `fan_watch_test.py` | The fans of a print that are only told of (`klippy/extras/indx_fan_watch.py`): one that stands still gives one message and the print goes on; what is no fan that stands |
 | `filament_spool_test.py` | Which filament each tool has beyond its material: `SET_FILAMENT VENDOR= NAME= COLOR= FILAMENT_ID= SPOOL_ID=`, `SET_FILAMENT_SPOOL`, the slots of the status; filament that is pulled out in a print, in a load and out of one, and a sensor without a reading; what `M865` saves, and what the heaters can't reach |
 | `g29_phase_test.py` | The phase of a `G29` (`indx_gcode.py`): P1 measures the bed, the other phases of Prusa's firmware have nothing to do |
 | `hx71x_channel_test.py` | Which samples of an HX711 or HX717 a `[load_cell]` gets: those of the channel its `gain` names |

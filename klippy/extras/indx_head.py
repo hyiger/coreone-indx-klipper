@@ -124,9 +124,9 @@ NO_STATUS = dict.fromkeys([
     'firmware_size', 'read_time', 'nozzle_temp', 'nozzle_temp_raw',
     'nozzle_temp_rate', 'ambient_temp', 'board_temp', 'mcu_temp',
     'heater_power', 'heater_current', 'energy', 'print_fan_rpm',
-    'print_fan_speed', 'heatbreak_fan_rpm', 'heatbreak_fan_speed',
-    'heatbreak_fan_ok', 'voltage', 'nozzle_present', 'nozzle_token',
-    'ringdown_decay'])
+    'print_fan_speed', 'print_fan_ok', 'heatbreak_fan_rpm',
+    'heatbreak_fan_speed', 'heatbreak_fan_ok', 'voltage',
+    'nozzle_present', 'nozzle_token', 'ringdown_decay'])
 
 # Check if config sequence number "seq" is at or past "want" (they wrap)
 def seq_reached(seq, want):
@@ -1063,6 +1063,7 @@ class IndxHead:
                        | fields['energy_uj_lo']) * 1e-6,
             'print_fan_rpm': fields['print_fan_rpm'],
             'print_fan_speed': fields['print_fan_pwm'] / 255.,
+            'print_fan_ok': bool(fields['print_fan_rpm_ok']),
             'heatbreak_fan_rpm': fields['heatbreak_fan_rpm'],
             'heatbreak_fan_speed': fields['heatbreak_fan_pwm'] / 255.,
             'heatbreak_fan_ok': bool(fields['heatbreak_fan_rpm_ok']),
