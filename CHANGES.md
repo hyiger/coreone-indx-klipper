@@ -3176,6 +3176,18 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   board kept what they had, until klippy was restarted. It is a flag now, which a new homing move,
   the end of one and a command that failed set right; `homing.py` is unchanged. Tests:
   `selftest_test.py`, and `homing_override_test.py` for the homing moves. — 2026-12-25
+- **A tool change is no stuck filament (`indx_stuck_filament.py`, `indx_toolchanger.py`, NO reflash).**
+  The motor of the extruder turns the lock of the tools, and that pulls the filament of the tool
+  tight. In a print of 2026-12-26 tool 3 was noted that way with 13.4 kg, more than the limit of 12 kg:
+  the printer had picked it to open the chamber vent, and put it away again. That print went on, because
+  another tool was in the head by then. With `[indx_chamber_vent]` a print could have been paused for no
+  reason, if the vent was moved with a tool in the head whose own filament was that tight, or by a start
+  macro that picks tool 3 as well. The tool changer now says when a change begins and when it is over
+  (event `indx_toolchanger:change`), and the check leaves out what is measured in between, by its time.
+  The highest pull of a tool (`M591`, `highest_pull`) no longer has the pull of a tool change in it, so it
+  can be lower than before. A filament that is stuck right after a change is found as ever. Tests:
+  `stuck_filament_test.py` `test_tool_change`; `head_in_dock_test.py` `test_change_event`.
+  ⚠ SIMULATED ONLY. — 2026-12-26
 - **INDX: a heat break fan that doesn't turn pauses the print (host-side and macros, NO reflash;
   ⚠ SIMULATED ONLY).** The head runs the fan of its heat break by itself, reports when it doesn't
   turn, and goes on heating; nothing in the port looked at that report outside the two self-tests.

@@ -22,7 +22,7 @@ REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
 sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
 import gcode
 import homing_override_test as homes
-from extras import indx_gate, indx_toolchanger
+from extras import indx_chamber_vent, indx_gate, indx_toolchanger
 
 def check(cond, what):
     if not cond:
@@ -465,11 +465,67 @@ def test_velocity_limit(state_file):
             check(bench.toolhead.limits == (limit, 5000.), "it leaves %s"
                   % (bench.toolhead.limits,))
 
+# Whoever measures at the extruder (indx_stuck_filament.py) is told when a
+# tool change begins and when it is over, also when it fails: no turn of the
+# lock is outside of that.  The lever of the chamber vent is two changes.
+def test_change_event(state_file):
+    def bench(tool, fails_at):
+        if os.path.exists(state_file):
+            os.unlink(state_file)
+        bench = Changing(state_file, tool)
+        told, turns = [], []
+        bench.printer.register_event_handler("indx_toolchanger:change",
+                                             told.append)
+        def lock_move(dist, speed):
+            turns.append(told[-1:] == [True])
+            if len(turns) == fails_at:
+                raise gcode.CommandError("no answer of a driver")
+        bench.changer._lock_move = lock_move
+        return bench, told, turns
+    def over(what, error, fails_at, told, turns, changes=1):
+        failed = fails_at is not None and len(turns) >= fails_at
+        check((error is not None) == failed, "%s: %s" % (what, error))
+        check(all(turns), "%s: the lock turns outside of it" % (what,))
+        check(told == [True, False] * (len(told) // 2)
+              and (0 < len(told) if failed else len(told) == 2 * changes),
+              "%s: %s" % (what, told))
+    for fails_at in (None, 1, 2, 3, 4, 5):
+        for tool, params in ((3, {}), (None, {'TO': "3"}), (3, {'TO': "2"})):
+            b, told, turns = bench(tool, fails_at)
+            error = b.home("CHANGE", **params)
+            check(turns, "the lock does not turn")
+            over("tool %s to %s" % (tool, params), error, fails_at, told,
+                 turns)
+        b, told, turns = bench(3, fails_at)
+        with Homing(b, lambda pos: pos):
+            error = b.home("INDX_PARK_NOZZLE", DOCK="3")
+        over("a nozzle that is parked", error, fails_at, told, turns)
+        for tool, changes in ((0, 2), (None, 2), (3, 0)):
+            b, told, turns = bench(tool, fails_at)
+            b.printer.objects['indx_nozzle_cleaner'] = None
+            vent = object.__new__(indx_chamber_vent.IndxChamberVent)
+            vent.printer, vent.reactor = b.printer, b.changer.reactor
+            vent.changer, vent.toolhead = b.changer, b.toolhead
+            vent.name, vent.tool, vent.state = "vent", 3, None
+            vent.speed, vent.accel, vent.approach_speed = 60., 1000., 130.
+            vent.paths = {'open': indx_chamber_vent.DEFAULT_OPEN_PATH}
+            error = None
+            try:
+                vent.move_vent('open')
+            except gcode.CommandError as e:
+                error = e
+            over("the vent, tool %s" % (tool,), error, fails_at, told, turns,
+                 changes)
+    # The tool that is there already: no change
+    b, told, turns = bench(3, None)
+    check(b.home("CHANGE", TO="3") is None and not told and not turns,
+          "no change: %s" % (told,))
+
 def main():
     logging.disable(logging.CRITICAL)
     for test in (test_abort, test_restart, test_accept, test_accept_fails,
                  test_state_file, test_commands, test_change_cut_short,
-                 test_change_fails, test_velocity_limit):
+                 test_change_fails, test_velocity_limit, test_change_event):
         with tempfile.TemporaryDirectory() as path:
             test(os.path.join(path, "indx_toolchanger.state"))
         print("ok   %s" % (test.__name__,))

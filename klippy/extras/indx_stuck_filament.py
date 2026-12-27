@@ -180,6 +180,8 @@ class IndxStuckFilament:
         # The samples from this time on are of the print that there is, or
         # None while that is not known yet.  (And how often it was set.)
         self.begin, self.begins = 0., 0
+        # A tool is being changed: the motor of the extruder turns the lock
+        self.changing = False
         # A filament that was found stuck, and is being dealt with
         self.acting = False
         # The one of the pause that there is, or None, with the number of
@@ -198,6 +200,8 @@ class IndxStuckFilament:
         printer.register_event_handler("klippy:ready", self._handle_ready)
         printer.register_event_handler("indx_toolchanger:job",
                                        self._handle_job)
+        printer.register_event_handler("indx_toolchanger:change",
+                                       self._handle_change)
         printer.register_event_handler("indx_nozzle_cleaner:purge_position",
                                        self._handle_purge_position)
         printer.register_event_handler("indx_nozzle_cleaner:leaves_bin",
@@ -247,11 +251,25 @@ class IndxStuckFilament:
                                             or number != self.stuck_job):
             self.stuck_tool = self.stuck_job = self.cause = None
             self.gcode.respond_raw("// action:prompt_end")
+    # A tool change is no part of the print, nor are the two of the chamber
+    # vent.  The motor of the extruder turns the lock then, and with that
+    # pulls the filament of the tool tight: that pull stays (5.5 kg in one
+    # record), and the turns of the lock would make it one of a filament that
+    # is fed.  The samples come in late, so the print goes on by their time.
+    def _handle_change(self, changing):
+        self.changing = changing
+        self.window.clear()
+        self._note_begin()
     # The print begins, or goes on, with what is sent from now on: after the
-    # moves that are queued, which may be the last ones of another print
+    # moves that are queued, which may be the last ones of another print, or
+    # of a tool change that failed
     def _note_begin(self):
         self.begins += 1
         begins = self.begins
+        if self.changing:
+            # (once that is over)
+            self.begin = None
+            return
         toolhead = self.printer.lookup_object('toolhead')
         print_time, est_print_time, is_empty = toolhead.check_busy(
             self.reactor.monotonic())

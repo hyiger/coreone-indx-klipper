@@ -295,6 +295,20 @@ class Printer:
     # the load cell
     def add_client(self, callback):
         self.client = callback
+    # A tool change begins or is over
+    def change(self, changing):
+        self.handlers["indx_toolchanger:change"](changing)
+    # The samples from now on come late: once this is called again
+    held = None
+    def hold(self, on):
+        if on:
+            self.held, self.real_client = [], self.client
+            self.client = lambda msg: self.held.append(msg) or True
+            return
+        self.client, held, self.held = self.real_client, self.held, None
+        for msg in held:
+            check(self.client(msg), "it left the load cell")
+        self.run_callbacks()
     # So many seconds of a force, one that changes (values in turn), or
     # one that stays.  Returns when the print was paused, from the start
     # of it (s), or None
@@ -564,6 +578,86 @@ def test_borders():
         check(p.purge_pull()[0] is not None and bool(p.ran) == alarm,
               "S1 %.1f s after a purge began: %s" % (lag, p.ran))
     print("ok   a pull before the switch, or before the print, is none")
+
+# The lock of a tool whose nozzle is put into its dock: the motor goes back
+# and forth by 0.27 mm, stands still while its current is set, and opens it
+LOCK = ([0.] * 9 + [-.09, -.18, -.27, -.27, -.18, -.09] + [0.] * 27
+        + [-.2 * i for i in range(1, 60)])
+LOCK_PULL = -13400.
+
+# A tool change is no part of the print: the motor of the extruder turns the
+# lock.  (Seen on 2026-12-26: 13.4 kg of tool 3, which the printer had picked
+# for the lever of the chamber vent and put away again)
+def test_tool_change():
+    def quiet(p, what):
+        check(not p.ran and not any(p.module.peaks) and not p.module.acting,
+              "%s: %s, %s" % (what, p.ran, p.module.peaks))
+    def lock(p):
+        p.play(LOCK_PULL, places=LOCK, seconds=1.)
+    p = Printer(ON)
+    lock(p)
+    check(p.ran, "the lock is no pull: this test says nothing")
+    # On time, and with all its samples, or the last of them, too late
+    for late in (None, 0., .9):
+        p = Printer(ON)
+        p.tool = 3
+        p.change(True)
+        if late is not None:
+            p.play(0., late or .01)
+            p.hold(True)
+        lock(p)
+        p.change(False)
+        if late is not None:
+            p.hold(False)
+        quiet(p, "a tool change, late: %s" % (late,))
+        # ... and a filament that is stuck right after it is found as ever
+        when = p.play(-15000., 1.)
+        check(when is not None and when < .35 and p.module.stuck_tool == 3,
+              "stuck right after a tool change: %s" % (when,))
+    # What was pulled right before it does not add to what comes after it
+    p = Printer(ON)
+    p.play(-18000., .19)
+    p.change(True)
+    p.change(False)
+    check(p.play(-18000., .15) is None, "a pull across a tool change")
+    # The lever of the vent, between two changes
+    p = Printer(ON)
+    for i in range(2):
+        p.change(True)
+        lock(p)
+        p.change(False)
+        p.speed = 0.
+        p.play(-15000., 1.)
+    quiet(p, "the vent")
+    # It fails, and its last moves are still queued
+    p = Printer(ON)
+    p.change(True)
+    p.busy = True
+    p.change(False)
+    lock(p)
+    quiet(p, "a tool change that failed")
+    p.flush(p.now)
+    check(p.play(-15000., 1.) is not None, "none after one that failed")
+    # The next one begins before that is known
+    p = Printer(ON)
+    p.busy = True
+    p.change(True)
+    p.change(False)
+    p.change(True)
+    p.flush(p.now)
+    lock(p)
+    quiet(p, "the second of two")
+    # The print is only seen to have begun, or goes on, in the middle of it
+    p = Printer(ON)
+    p.set_state("none")
+    p.change(True)
+    p.set_state("printing", 2)
+    lock(p)
+    quiet(p, "a print that begins in a tool change")
+    p.change(False)
+    check(p.play(-15000., 1.) is not None and p.module.stuck_job == 2,
+          "none in a print that began in a tool change")
+    print("ok   a tool change is no pull at the filament")
 
 def test_message():
     end = "// action:prompt_end"
@@ -1226,6 +1320,7 @@ def main():
     test_no_alarm()
     test_action()
     test_borders()
+    test_tool_change()
     test_message()
     test_M591()
     test_empty()
