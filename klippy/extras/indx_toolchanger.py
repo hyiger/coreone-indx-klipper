@@ -2852,7 +2852,9 @@ class IndxToolchanger:
                 'host_print': host is not None,
                 'host_prints': self.host_prints,
                 # ... and whether its host said that it is paused (#277)
-                'host_paused': host is not None and host.paused}
+                'host_paused': host is not None and host.paused,
+                # ... and what the idle timeout switched off in that pause
+                'host_pause_temp': 0. if host is None else host.pause_temp}
 
 def load_config(config):
     # (which commands may run now: a table of all of them)

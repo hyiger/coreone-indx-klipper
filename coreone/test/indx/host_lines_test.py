@@ -25,13 +25,16 @@ ALREADY_OVER = "That print is already over, so it wasn't paused"
 # A host that waits for the answers: no more than `ahead` lines are out that
 # have none, each is sent by itself, `delay` seconds after the host read what
 # lets it go out.  It stops for "action:paused" and "action:cancel" once it
-# reads them, goes on for "action:resumed", and sends `end` for a cancel
+# reads them, goes on for "action:resumed", and sends `end` for a cancel.  For
+# an error OctoPrint (2.0.3) ends its print, also if it was told of a pause but
+# a line still waits for its "ok": those are kept in `errors`
 class Host:
     def __init__(self, m, peer, lines, ahead=1, delay=.005, end=()):
         self.m, self.peer, self.lines = m, peer, list(lines)
         self.ahead, self.delay, self.end = ahead, delay, list(end)
         self.out = self.answered = 0
         self.runs, self.told, self.text = True, [], ""
+        self.errors, self.messages = [], []
         m.reactor.register_timer(self.poll, 2.)
     def poll(self, eventtime):
         try:
@@ -44,6 +47,11 @@ class Host:
         for line in said:
             if line == "ok":
                 self.answered += 1
+            elif line.startswith("!!"):
+                if self.runs or self.out > self.answered:
+                    self.errors.append(line)
+            elif not line.startswith("// action:"):
+                self.messages.append(line)
             elif (line.startswith("// action:")
                   and not line.startswith("// action:prompt_")):
                 self.told.append(line.split(":")[1])
@@ -216,8 +224,9 @@ def test_pause():
                 check(b.look[0] == lines[:where] and states[0][1:]
                       == (where + 1, where) and 0 < where < len(lines),
                       "%s: %s, after %d" % (what, states, where))
-                check(host.told == ["paused", "resumed"],
-                      "%s: told %s" % (what, host.told))
+                check(host.told == ["paused", "resumed"] and not host.errors,
+                      "%s: told %s, errors %s"
+                      % (what, host.told, host.errors))
                 if source is by_waste_bin:
                     check(where <= 13 + 2 * ahead + 2, "%s: late, %d"
                           % (what, where))
@@ -429,6 +438,109 @@ def test_host_resumes():
           and b.said("Another tool is in the head"), "refused: %s, told %s, %s"
           % (b.ran, host.told, tc.current_job()))
     print("ok   a print that is resumed in its host")
+
+# What a host reads of an error.  It ends its print for each one that says "!!"
+def test_errors():
+    resume = "HOST_PRINT STATE=resume"
+    said = lambda b, text: [s for s in b.said(text) if s.startswith("!!")]
+    # A RESUME that is refused, before the macro of the client, by a step of it
+    # or by a message of it: the print stays paused in the host as well.  So
+    # does one whose nozzle doesn't get back to its temperature
+    def refused(b):
+        b.tc.get_resume_problem = lambda *tool: "It is refused"
+    def by_macro_with(step):
+        def prepare(b):
+            def macro(gcmd):
+                step(b)
+                raise gcmd.error("It is refused")
+            b.m.resume.prev["RESUME"] = macro
+        return prepare
+    def by_heating(b):
+        def heat(gcmd):
+            raise gcmd.error("It is refused")
+        b.m.gcode.register_command("M109", None)
+        b.m.gcode.register_command("M109", heat)
+        b.tc.from_host.pause_temp = 215.
+        b.tc.heater = types.SimpleNamespace(get_temp=lambda t: (25., 0.))
+    nested = lambda b: b.m.gcode.run_script_from_command("FAIL")
+    message = lambda b: b.m.gcode.respond_raw("!! It is refused")
+    for name, prepare in (
+            ("refused", refused), ("a step", by_macro_with(nested)),
+            ("a message", by_macro_with(message)), ("M109", by_heating)):
+        for line in ([resume], ["RESUME"], [resume, "RESUME"]):
+            if name == "M109" and line == ["RESUME"]:
+                continue
+            for ahead in (1, 4):
+                what = "%s, %s, %d ahead" % (name, line, ahead)
+                b = Bench(0.)
+                host = Host(b.m, b.peer, ["SLOW SECONDS=1"], ahead)
+                b.m.at(2.5, by_screen(b))
+                def goes_on():
+                    prepare(b)
+                    host.lines[host.out:] = line + ["G1 X50"] * 5
+                    host.runs = True
+                b.m.at(5., goes_on)
+                b.m.run(8.)
+                texts = [s for s in host.messages if s.endswith(
+                    ("It is refused", "a line that fails"))]
+                check(not host.errors and texts and host.told[-1] == "paused"
+                      and b.tc.current_job() == (1, "host", "paused")
+                      and "G1 X50" not in b.ran, "%s: errors %s, messages %s,"
+                      " told %s, ran %s" % (what, host.errors, host.messages,
+                                            host.told, b.ran))
+                # (everybody else is told of an error)
+                check(said(b, texts[0][3:]), "%s: %s" % (what, b.said("")))
+    # An error of somebody else while the host prints: a button that is
+    # refused, a macro of a timer, a nozzle that is lost
+    lines = ["G1 X%d" % (i,) for i in range(60)]
+    def button(b):
+        return lambda: b.screen("PAUSE JOB=7")
+    def script(b):
+        def run():
+            try:
+                b.m.gcode.run_script("FAIL")
+            except klippy_gcode.CommandError:
+                pass
+        return run
+    for source, text in ((button, "Another print has started"),
+                         (script, "a line that fails")):
+        for ahead in (1, 4):
+            b = Bench()
+            host = Host(b.m, b.peer, lines, ahead)
+            b.m.at(2.5, source(b))
+            b.m.run(12.)
+            check(not host.errors and not host.told and said(b, text)
+                  and [s for s in host.messages if text in s]
+                  and [r for r in b.ran if r != "FAIL"] == lines,
+                  "%s: errors %s, told %s, messages %s, ran %s"
+                  % (text, host.errors, host.told, host.messages, b.ran))
+    b = Bench()
+    host = Host(b.m, b.peer, lines)
+    b.m.at(2.5, by_lost_nozzle(b))
+    b.m.run(5.)
+    check(not host.errors and said(b, "lost its nozzle")
+          and [s for s in host.messages if "lost its nozzle" in s],
+          "a lost nozzle: %s, %s" % (host.errors, host.messages))
+    # One of its own lines is an error to it, and so is anything once klippy
+    # has shut down, and without a print of a host
+    b = Bench()
+    host = Host(b.m, b.peer, ["G1 X1", "FAIL", "G1 X2"])
+    b.m.run(4.)
+    check(host.errors == ["!! a line that fails"], "a line of the host: %s"
+          % (host.errors,))
+    for what in ("shutdown", "no print"):
+        b = Bench()
+        host = Host(b.m, b.peer, lines)
+        def ask():
+            if what == "shutdown":
+                b.shutdown = True
+            else:
+                b.tc._close_host_print()
+            b.m.gcode.respond_raw("!! this one")
+        b.m.at(2.5, ask)
+        b.m.run(4.)
+        check(host.errors == ["!! this one"], "%s: %s" % (what, host.errors))
+    print("ok   an error that ends no print of a host is a message to it")
 
 # A pause that waits for the lines of a host does not hold up what is urgent,
 # and one without a host waits for nothing
@@ -651,6 +763,7 @@ def main():
     test_next_print()
     test_wait_ahead()
     test_host_resumes()
+    test_errors()
     test_around()
     test_stop()
     test_own_cancel()

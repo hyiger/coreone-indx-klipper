@@ -806,7 +806,8 @@ the line, and the `ok` that it waits for; the lines around it run.
   (10 minutes) in such a pause, the bed and the motors stay on and only the nozzle is switched
   off (`idle_timeout.cfg` of `coreone/macros`); `HOST_PRINT STATE=resume` then heats it to its
   temperature from before and waits before the host goes on. (The idle timeout notes that
-  temperature with `HOST_PRINT STATE=pause TEMP=<target>`.) A `HOST_PRINT` with a `STATE` or a
+  temperature with `HOST_PRINT STATE=pause TEMP=<target>`. A `PAUSE` or an `M600` at the printer in that
+  pause uses it too.) A `HOST_PRINT` with a `STATE` or a
   `TEMP` that is not valid is refused and changes nothing. For OctoPrint, put the lines in its
   GCODE scripts (Settings > GCODE Scripts):
 
@@ -821,11 +822,13 @@ the line, and the `ok` that it waits for; the lines around it run.
   Keep what these scripts already have (the cancel script turns the heaters and the motors off) and
   add the line to it.
 
-  With these lines a pause can be ended at either end. **Resume** in OctoPrint also ends a pause that
-  the printer made in that print (**Pause** on a screen, a runout, stuck filament, a full waste bin):
-  `HOST_PRINT STATE=resume` runs `RESUME` then, which checks what it always checks and takes the head
-  back. If it is refused, the print stays paused at both ends. And `RESUME` at the printer tells the host
-  to go on (`action:resumed`), also after a pause of the host's own. (Simulated only.)
+  With these lines a pause that the printer made in that print (**Pause** on a screen, a runout, stuck
+  filament, a full waste bin) can be ended at either end. **Resume** in OctoPrint sends
+  `HOST_PRINT STATE=resume`, which runs `RESUME` then: it checks what it always checks and takes the head
+  back. If it is refused, the print stays paused at both ends, and OctoPrint's terminal has the reason.
+  `RESUME` at the printer tells OctoPrint to go on (`action:resumed`), also if the print was paused there
+  as well. A pause that was only made in OctoPrint is ended there: `RESUME` at the printer has nothing to
+  resume then. (Simulated only.)
 
   `STATE=start` is refused while somebody may have a hand at the tools, as the start of a file is
   (see below), and `STATE=resume` while the filament change of the print is not done. The error says
@@ -872,6 +875,13 @@ A host whose print is to go on or to start, and doesn't, is told so in the same 
 that is refused or fails while its print stays paused (`action:paused`), and after a `HOST_PRINT` that is
 refused while somebody may have a hand at the tools. The lines that it had sent behind it are left out as
 well, and the heaters stay as they are. (Simulated only.)
+
+**What a host reads of an error.** A line with `!!` ends the print in OctoPrint (it cancels the print, or
+disconnects, as its settings say), whatever the error was about, and also while it pauses or resumes. So
+while a host prints, only an error of one of its own lines gets there as `!!`. One of somebody else, as of
+a button of a screen that is refused, and any error while the print is paused, as of a `RESUME` that is
+refused, is a message there (`//`). Screens and Moonraker get all of them as errors, and after a shutdown
+so does the host. (Simulated only.)
 
 **A host that sends lines ahead**, before the `ok` of the last one, is best told not to (in OctoPrint
 that is the setting for unacknowledged lines). A failed tool change can't be asked about then and stops
@@ -1351,6 +1361,7 @@ how it does:
   end it, as a text for a refusal; `None` when nothing waits. No print starts then (see above).
 - `host_print` — a print of a host runs or is paused.
 - `host_paused` — that print is paused, as its host said with `HOST_PRINT STATE=pause`.
+  `host_pause_temp` is what the idle timeout switched the nozzle off from in that pause, or 0.
 - `host_prints` — how many prints of such a host there were since Klipper started, each counted
   once, also one that was over before anybody looked. `print_stats.job_count` counts those of
   files. A print that starts later (`PRINT_AFTER` of [coreone/macros](../macros/README.md))
