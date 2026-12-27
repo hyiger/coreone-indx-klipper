@@ -244,6 +244,18 @@ def scanned_prompts():
         maintenance.scan(printer, match="spool", spool=long)
         yield "scanned: in another tool", printer
 
+# The two of a full bin, with the numbers of an extended one and all buttons
+def waste_bin_prompts():
+    path = os.path.join(macros_test.MACRO_DIR, "wastebin.cfg")
+    for name, command in (("a full bin", "_WASTEBIN_WARN"),
+                          ("a full bin in a print", "_WASTEBIN_ASK")):
+        for pause in (0, 1):
+            printer = runner.Printer(configs=(runner.CONFIG, path),
+                                     variables={'wastebin_pause': pause})
+            printer.status['pause_resume']['is_paused'] = True
+            printer.run(command + " FILL=150012 CAPACITY=150000")
+            yield "wastebin.cfg, %s, pause %d" % (name, pause), printer
+
 # (of texts that are alternatives, {% if %} and {% else %}, each one)
 def static_prompts(path):
     prompt, others = None, []
@@ -285,7 +297,7 @@ def all_prompts():
         if prompt is not None:
             yield "calibration.cfg, " + name, prompt
     for prompts in (selftest_prompts(), setup_prompts(), stock_prompts(),
-                    scanned_prompts()):
+                    scanned_prompts(), waste_bin_prompts()):
         # (a printer goes on to its next prompt after this one)
         for name, printer in prompts:
             prompt = shown(printer)

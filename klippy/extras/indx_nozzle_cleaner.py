@@ -423,6 +423,11 @@ class IndxNozzleCleaner:
         if number not in G12_SEQUENCES:
             raise gcmd.error("G12 S%d: unknown sequence" % (number,))
         name = G12_SEQUENCES[number]
+        if name == 'exit_cleaner' and self.is_inside_bin():
+            # The purge of a tool change is over.  (Sent before the way
+            # out: what waits for the g-code now gets it right after this
+            # command, before the next line of a file.)
+            self.printer.send_event("indx_nozzle_cleaner:purge_over")
         self.run_sequence(name)
         if name == 'eject_blob':
             self._at_purge_position()

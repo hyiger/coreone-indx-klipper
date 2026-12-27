@@ -76,7 +76,7 @@ def get_params(name):
 # (nor are the materials and the spools of a row: test_rows_of_loads of
 # maintenance_buttons_test.py)
 TEXTS = {"FILAMENT", "TYPE", "FILE", "STEP", "BIN", "PART", "AXES", "SPOOL",
-         "FILAMENTS", "SPOOLS"}
+         "FILAMENTS", "SPOOLS", "DO"}
 # ... but one that has the name of a text
 FLAGS = {("_CAL_SENSORS_RUN", "FILAMENT")}
 # The numbers of what is asked or offered: a button of anything else than
@@ -234,6 +234,14 @@ def due_print(printer):
 def full_bin(printer):
     printer.variables['wastebin_fill'] = 5000.
     printer.run("_WASTEBIN_LOOK")
+def bin_in_print(printer):
+    printer.variables['wastebin_fill'] = 5000.
+    printer.status['toolhead']['extruder'] = "extruder"
+    printer.status['extruder'] = runner.Status(target=215.)
+    printer.status["gcode_macro RESUME"] = runner.Status(idle_state=False)
+    printer.status['indx_toolchanger'].update(job=1, job_state="printing")
+    printer.status['pause_resume'].update(is_paused=True, pause_count=1)
+    printer.run("_WASTEBIN_PURGED")
 def row(printer):
     printer.status["gcode_macro _FILAMENT_QUEUE"]['loads'] = [
         "TOOL=2 FILAMENT=PLA"]
@@ -292,6 +300,7 @@ TYPED = [
     ("AUTOLOAD ENABLE=1", nothing),
     ("WASTEBIN EMPTIED=1", nothing), ("WASTEBIN CAPACITY=2500", nothing),
     ("WASTEBIN BIN=EXTENDED EMPTIED=1", nothing),
+    ("WASTEBIN PAUSE=0", nothing),
     ("PRINT_AFTER FILE=a.gcode HOURS=1", nothing),
     ("PRINT_AFTER FILE=a.gcode MINUTES=1", nothing),
     ("PRINT_AFTER FILE=a.gcode SECONDS=1", nothing),
@@ -316,6 +325,7 @@ PROMPTS = [
     ("_SETUP_PARTS_SHOW", set_up(sensor="found", filter_fan="found")),
     ("_SETUP_PARTS_SHOW", set_up(sensor="found", restart=True)),
     ("", offer), ("", scanned), ("", due_print), ("", full_bin),
+    ("", bin_in_print),
     ("", failed_step), ("", heater_results),
     ("_FILAMENT_STUCK TOOL=2", in_a_print),
     ("_HEATBREAK_FAN_STALLED", in_a_print)]

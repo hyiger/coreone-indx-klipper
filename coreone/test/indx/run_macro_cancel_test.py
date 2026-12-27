@@ -6,7 +6,7 @@
 #   run_macro_cancel_test.py --mcu out/klipper.elf --gpio-sim gpio_sim.so
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import os, sys, time
+import os, re, sys, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import run_macro_filament_test as filament
@@ -209,6 +209,64 @@ class Tests(filament.Tests):
               % (self.print_state(), out[-1500:]))
         self.check_clean()
         self.seen()
+    # The waste bin gets full in a print ([indx_waste_bin]): the print is
+    # paused when the purge is over, before its next line, and its question
+    # goes on with it.  Not again in that print, but in the next one.
+    def test_full_bin(self):
+        api, sim = self.session.api, self.sim
+        # (S20: the purge that is counted, 8.6 pellets)
+        purge = "G12 S90\nG12 S20\nG12 S91\n"
+        text = (START.replace("CHAMBER_VENT", ";") % ("",)
+                + "M109 S215\nM83\n" + purge + "G1 X120 Y100 F9000\n"
+                + "G4 P2000\n" + purge + "G1 X130 Y100 F9000\nM400\nP0\n")
+        api.gcode_ok("WASTEBIN EMPTIED=1 CAPACITY=5")
+        try:
+            for name, answer in (("full1.gcode", "_WASTEBIN_GO_ON"),
+                                 ("full2.gcode", "_WASTEBIN_EMPTIED")):
+                pos = api.output_pos()
+                self.start(name, text)
+                wait_for(lambda: self.print_state() == "paused", 240.,
+                         "the print to be paused for the bin", api)
+                api.gcode_ok("M400", 60.)
+                out, what = api.output_since(pos), "a full bin, " + answer
+                check("The print is paused because the waste bin is full"
+                      in out and "!!" not in out
+                      and "Unknown command" not in out
+                      and api.query("indx_waste_bin")['asking']
+                      and self.changer()['tool'] == 0,
+                      "%s: %s" % (what, out[-1500:]))
+                wait_for(lambda: sim.target == 0, 2., "the nozzle to be off",
+                         api)
+                self.check_head_at((125., 190.), what, 0.3)
+                self.check_clean()
+                pos = api.output_pos()
+                # (what the button that is shown sends: it has the number of
+                # its warning)
+                buttons = re.findall(r"action:prompt_footer_button [^|\n]*\|("
+                                     + answer + r" [^|\n]*)", out)
+                check(buttons, "%s: no button: %s" % (what, out[-1500:]))
+                api.gcode_ok(buttons[-1], 180.)
+                check(self.print_state() == "printing" and sim.target == 215
+                      and not api.query("indx_waste_bin")['asking'],
+                      "%s: the print is '%s', the nozzle at %d"
+                      % (what, self.print_state(), sim.target))
+                if answer == "_WASTEBIN_EMPTIED":
+                    # (full again by the second purge of the same print)
+                    wait_for(lambda: self.print_state() == "paused", 120.,
+                             "the second pause", api)
+                    api.gcode_ok("M400", 60.)
+                    api.gcode_ok("RESUME", 180.)
+                wait_for(lambda: self.print_state() not in (
+                    "printing", "paused"), 180., "the print to end", api)
+                out = api.output_since(pos)
+                check(self.print_state() == "complete" and "!!" not in out
+                      and "action:prompt_end" in out,
+                      "%s: the print ended as '%s':\n%s"
+                      % (what, self.print_state(), out[-1500:]))
+                self.check_clean()
+                self.seen()
+        finally:
+            api.gcode_ok("WASTEBIN EMPTIED=1 BIN=STANDARD")
     # With the vent closed no tool is changed: as before
     def test_cancel_closed(self):
         self.start("asa.gcode", START % ("ASA",) + "G1 X120 Y100 F9000\n"
@@ -658,7 +716,8 @@ class Tests(filament.Tests):
                 self.test_pause_without_tool,
                 self.test_heatbreak_fan, self.test_print_fan,
                 self.test_error,
-                self.test_pause_in_bin, self.test_old_buttons]
+                self.test_pause_in_bin, self.test_full_bin,
+                self.test_old_buttons]
 
 if __name__ == "__main__":
     sys.setswitchinterval(0.0005)
