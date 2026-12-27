@@ -1192,6 +1192,11 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   turned off, and the heater self-test waited for ever for a reading or a nozzle that was gone while a
   heater cooled down. New `gcode_input_test.py` and `wait_end_test.py`, which lists every loop of
   `klippy/extras` that waits, with what ends it. — 2026-12-24
+- **Pause works while the bed or the chamber heats (host-side, NO reflash; ⚠ SIMULATED ONLY).** A Pause
+  of a screen during `M190` or `M191` of a file had to wait until they were warm. It now ends that wait
+  as a Cancel does, the targets stay, and `RESUME` runs the line again (`is_wait_line()` of
+  `klippy/extras/virtual_sdcard.py`). In any other wait it comes after that command, as before.
+  — 2026-12-26
 - **Cancel works while the printer heats (host-side, NO reflash; ⚠ SIMULATED ONLY).** A Cancel on a
   screen waited until the nozzle, the bed or the chamber was warm, as a wait for a temperature keeps
   g-code to itself. `klippy/extras/pause_resume.py` now notes what a screen sends before it waits for

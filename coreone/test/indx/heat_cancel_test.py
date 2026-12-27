@@ -2,7 +2,8 @@
 # Cancel, Pause and Resume of a screen while the printer heats
 # (klippy/extras/pause_resume.py, soft_cancel.py).  Each of them needs
 # g-code to itself, which a wait for a temperature has: a cancel ends that
-# wait and then has its turn, a pause says that it comes after this step.
+# wait and then has its turn, a pause does so with a line of the file that
+# can run again and says otherwise that it comes after this step.
 # And each is for the print that there was when it was sent, not for the
 # next one.
 #
@@ -82,7 +83,7 @@ class Machine(base.Machine):
         def run(gcmd):
             self.macro_params.append(gcmd.get_command_parameters())
             self.depths.append(self.gcode.script_depth)
-            self.nest(script % ("BASE_" + name,))
+            self.nest(script.replace("%s", "BASE_" + name))
         self.gcode.register_command(name, None)
         self.gcode.register_command(name, run)
     # What a screen sends: when its turn came and was over, and the error
@@ -411,6 +412,87 @@ def test_pause():
               and "Print canceled during" in wait['error']
               and m.stats.state == "cancelled",
               "%s: a wait in a pause: %s, %s" % (what, wait, m.state()))
+
+# A line of the file that waits for the bed or the chamber: the print is
+# paused at once, what was set stays set, and the line runs again - and
+# waits - when the print goes on
+def test_pause_of_a_wait_line():
+    for lines, warm in (("M190 S60", None), ("m190 S60 ; the bed", None),
+                        ("N7 M190 S60", None), ("M190 R60", heat_bed),
+                        ("M191 S45", None)):
+        for what, m in all_machines(on_error="MARK"):
+            what = "%s, %s" % (lines, what)
+            if warm is not None:
+                warm(m)
+            m.print_file("SLOW SECONDS=1", lines, "MARK")
+            target = 0. if "191" in lines else 60.
+            asked = m.ask(10., "pause_resume/pause")
+            m.at(11.2, lambda: check(
+                m.stats.state == "paused" and m.resume.is_paused
+                and m.ran == ["SLOW", "PAUSE"] and asked['error'] is None
+                and m.bed.target_temp == target and not m.gcode.mutex.test()
+                and not m.has_said(WILL_PAUSE) and not m.has_said("!!"),
+                "%s: a pause: %s, %s" % (what, asked, m.state())))
+            m.ask(12., "pause_resume/resume")
+            # (it waits again, and no more than once)
+            m.at(13., lambda: check(m.stats.state == "printing"
+                                    and m.gcode.mutex.test()
+                                    and m.ran == ["SLOW", "PAUSE"],
+                                    "%s: no wait: %s" % (what, m.state())))
+            m.at(20., lambda: setattr(m.room, 'temp', 46.))
+            m.run(1500.)
+            check(m.ran == ["SLOW", "PAUSE", "MARK"]
+                  and m.stats.state == "complete" and not m.has_said("!!"),
+                  "%s: %s" % (what, m.state()))
+    # A pause that fails: the line waits again, and to its end
+    for what, m in all_machines(on_error="MARK"):
+        m.add_macro("PAUSE", "FAIL\n%s")
+        m.print_file("M190 S60", "MARK")
+        asked = m.ask(10., "pause_resume/pause")
+        m.at(15., lambda: check(asked['error'] == "a command that fails"
+                                and m.stats.state == "printing",
+                                "%s: %s" % (what, asked)))
+        m.run(600.)
+        check(m.ran == ["MARK"] and m.stats.state == "complete",
+              "%s: a pause that fails: %s" % (what, m.state()))
+    # A cancel in that pause, and one that comes right after the pause
+    for when in (10.01, 14.):
+        for what, m in all_machines():
+            m.print_file("M190 S100", "MARK")
+            m.ask(10., "pause_resume/pause")
+            asked = m.ask(when, "pause_resume/cancel")
+            m.run(20.)
+            check(m.ran[-1:] == ["CANCEL_PRINT"] and "MARK" not in m.ran
+                  and m.stats.state == "cancelled" and not asked['error'],
+                  "%s: a cancel at %.2f: %s" % (what, when, m.state()))
+    # What else a line may be is not run twice: a macro in place of the
+    # command, another command that waits for the bed, and a line that
+    # somebody typed
+    for name, line in (("M190", "M190 S60"), ("NEST", "NEST")):
+        for what, m in all_machines():
+            m.add_macro(name, "MARK\nTEMPERATURE_WAIT SENSOR=extruder"
+                        " MINIMUM=60")
+            m.print_file("M104 S60", line, "SLOW SECONDS=1")
+            m.ask(8., "pause_resume/pause")
+            m.ask(200., "pause_resume/resume")
+            m.at(199., lambda: check(m.ran == ["MARK", "PAUSE"]
+                                     and m.stats.state == "paused",
+                                     "%s: %s" % (what, m.state())))
+            m.run(300.)
+            check(m.ran == ["MARK", "PAUSE", "SLOW"] and m.has_said(WILL_PAUSE)
+                  and m.stats.state == "complete",
+                  "%s, a macro as %s: %s" % (what, name, m.state()))
+    for first in ("SLOW", "M190 S30"):
+        m = Machine()
+        m.print_file(first, "MARK")
+        typed = m.script(2.5, "M190 S60")
+        m.ask(20., "pause_resume/pause")
+        m.at(22., lambda: check(m.stats.state == "printing"
+                                and m.gcode.mutex.test(), "a typed line"))
+        m.run(300.)
+        check(m.stats.state == "paused" and m.ran[-1:] == ["PAUSE"]
+              and "MARK" not in m.ran and typed['error'] is None,
+              "a typed M190 after %s: %s, %s" % (first, typed, m.state()))
 
 # The steps of a command are its own: a PAUSE in it pauses, also with a
 # cancel that waits

@@ -806,7 +806,12 @@ change) keeps g-code to itself, and the command of a screen would only run after
   that waited, and every other line of the file, is left out. The print counts as canceled, not as
   failed: `on_error_gcode` doesn't run. Who typed the wait in a console gets "Print canceled during heat
   wait". A move, a dwell (`G4`), a homing move and a mesh still go on to their end first.
-- A **pause** comes after the command that waits, and says so: "The print will pause after this step".
+- A **pause** ends `M190` and `M191` of a file at once. The bed and the chamber keep what they were
+  set to, and `RESUME` runs that line again, so the print still waits for them. `RESUME` needs a
+  nozzle that is heated or not there: a start g-code that waits for the bed first should set the nozzle
+  before that (the one in `coreone/slicer` does).
+- Any other **pause** comes after the command that waits, and says so: "The print will pause after this
+  step". That is also a pause of `M190` in the print of a host, or of a macro in its place.
 - Each of them is **for the print that there was when it was sent**. If that print is over when its turn
   comes, nothing is done ("That print is already over, so it wasn't canceled"), and the next print is
   left alone ("Another print has started since, so it wasn't canceled. Try again if you mean this one",

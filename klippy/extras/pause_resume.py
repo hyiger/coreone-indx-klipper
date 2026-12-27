@@ -176,13 +176,18 @@ class PauseResume:
     # canceled (the waits of the cancel itself go on)
     def is_cancel_asked(self):
         return not self.canceling and self._is_asked("CANCEL_PRINT")
-    # ... and, for a pause that has to wait for the step that runs, a word
-    # about that (once)
-    def tell_pause(self):
-        if (not self.pause_told and not self.is_pause_held()
-            and self._is_asked("PAUSE")):
+    # ... and whether a pause ends the wait that runs now: one that is a
+    # line of the file by itself, which runs again when the print goes on.
+    # Any other pause has to wait for the step that runs, and says so once
+    def is_pause_due(self):
+        if self.is_pause_held() or not self._is_asked("PAUSE"):
+            return False
+        if self.v_sd is not None and self.v_sd.is_wait_line():
+            return True
+        if not self.pause_told:
             self.pause_told = True
             self.gcode.respond_info("The print will pause after this step")
+        return False
     def _find_request(self, name):
         for sent, job in self.requests:
             if sent == name:
