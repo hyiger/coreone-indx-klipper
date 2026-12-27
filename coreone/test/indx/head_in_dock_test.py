@@ -280,7 +280,7 @@ class Changing(Bench):
         tc.e_stepper = tc.xy_steppers[0]
         tc.tool = tool
         class Quiet:
-            state = "ready"
+            state, status = "ready", {'nozzle_present': "present"}
             def set_temp(self, temp):
                 pass
             def set_heater_inhibit(self, reason):

@@ -1,0 +1,855 @@
+#!/usr/bin/env python3
+# A tool change of a print that fails, also after the tries that the printer
+# makes by itself (klippy/extras/indx_toolchanger.py, _pause_failed): the
+# print is paused and asks (coreone/macros/tool_change.cfg).  Try again does
+# the change once more and the print goes on, as if nothing had happened:
+# every line of it is printed once, with the same nozzle, at the same place
+# and as fast as in a print that nothing disturbs.
+#
+# The tool changer, gcode_move, the pause, the virtual SD card, the gate and
+# the macros are the real ones.  Made up are the motors, the docks and the
+# nozzles: which one is in the head and which in its dock, and what a hand
+# does with them.  Never two nozzles in one place, no way sideways through
+# the docks, no home from in there, and no move while somebody may have a
+# hand at a dock.
+#
+# This file may be distributed under the terms of the GNU GPLv3 license.
+import collections, itertools, logging, os, sys, tempfile
+
+TEST_DIR = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(TEST_DIR, "..", "..", "..", "klippy"))
+import gcode
+from extras import gcode_move, indx_toolchanger
+import maintenance_buttons_test as maintenance
+import waiting_states_test as waiting
+
+def check(cond, what):
+    if not cond:
+        raise SystemExit("FAIL %s" % (what,))
+
+DOCK_Y, SAFE_Y, UNLOCK_Y = -29., 28.6, 11.
+FRONT = DOCK_Y + SAFE_Y
+# (how the motor of the lock turns: what tells a lock that closes from one
+# that opens, below)
+LOCK, UNLOCK = 10., 12.
+OFFSETS = {2: (.1, -.2, .05), 3: (-.3, .15, -.1), 7: (.2, .2, .2)}
+
+# X, Y, Z and E, the docks, and the nozzles in them and in the head
+class Machine:
+    rails = [None, None, None]
+    def __init__(self, world):
+        self.world = world
+        self.reset()
+    def reset(self):
+        self.pos = [100., 100., 5., 0.]
+        self.in_docks = {i: i for i in range(1, 8)}
+        self.in_docks[0] = None
+        self.in_head, self.motors_on, self.lock_open = 0, True, False
+        # (somebody has pulled at the head: the motors have lost steps)
+        self.lost_steps = False
+        # How often something still fails.  (unknown: how often the head
+        # can't tell whether there is a nozzle in it, in this half or at the
+        # look before a repeat)
+        self.fail_parks = self.fail_picks = 0
+        # After how many homes of X and Y one fails, and after how many turns
+        # of the lock in a dock its motor does
+        self.homes_left = self.locks_left = None
+        self.unknown, self.unknown_in = 0, None
+        # (a dock with something in it that is no nozzle)
+        self.blocked = None
+        self.log, self.is_jog, self.faults = [], False, []
+    # The toolhead
+    @property
+    def homed(self):
+        return self.world.status['toolhead']['homed_axes']
+    @homed.setter
+    def homed(self, axes):
+        self.world.status['toolhead']['homed_axes'] = "".join(
+            [a for a in "xyz" if a in axes])
+    def get_status(self, eventtime):
+        return dict(self.world.status['toolhead'], position=maintenance.Vec(
+            self.pos), axis_minimum=maintenance.Vec([-1., -34.5, -2., 0.]),
+            axis_maximum=maintenance.Vec([262., 206.5, 270., 0.]))
+    def get_kinematics(self):
+        return self
+    def clear_homing_state(self, axes):
+        self.homed = [a for a in self.homed if a not in axes]
+    def get_position(self):
+        return list(self.pos)
+    def get_last_move_time(self):
+        return 0.
+    def wait_moves(self):
+        pass
+    dwell = flush_step_generation = lambda self, *args: None
+    def manual_move(self, pos, speed):
+        self.move([old if new is None else new for old, new
+                   in zip(self.pos, list(pos) + [None] * (4 - len(pos)))],
+                  speed)
+        self.world.send_event("toolhead:manual_move")
+    # (kept as well: the virtual SD card catches every error of a line)
+    def fault(self, what):
+        self.faults.append(
+            "%s: from %s, nozzle %s in the head, docks %s, after\n  %s"
+            % (what, self.pos, self.in_head, self.in_docks,
+               "\n  ".join([str(step) for step in self.log[-12:]])))
+        raise SystemExit("FAIL " + self.faults[0])
+    def move(self, newpos, speed):
+        old, self.log = self.pos, self.log + [("move", list(newpos), speed)]
+        for i, axis in enumerate("xyz"):
+            if abs(newpos[i] - old[i]) > 1e-9 and axis not in self.homed:
+                raise gcode.CommandError("Must home axis first: %s" % (axis,))
+        state = self.world.state
+        if (state.hands is not None and not state.answers and not self.is_jog
+            and newpos[:3] != old[:3]):
+            self.fault("a move while a hand may be at the docks")
+        if min(old[1], newpos[1]) < FRONT - .06:
+            if self.lost_steps:
+                self.fault("into the docks, and nobody knows where they are")
+            if abs(newpos[0] - old[0]) > .06:
+                self.fault("sideways through the docks")
+            dock = int(round(newpos[0] / 37.))
+            if abs(newpos[0] - 37. * dock) > .06:
+                self.fault("into no dock")
+            if (newpos[1] < DOCK_Y + UNLOCK_Y - 1. and old[1] > newpos[1]
+                and self.in_head is None and not self.lock_open
+                and self.in_docks[dock] is not None):
+                self.fault("a closed head onto nozzle %d" % (dock,))
+            if newpos[1] < DOCK_Y + .5 and old[1] > newpos[1]:
+                if dock == self.blocked:
+                    self.fault("into what is in dock %d" % (dock,))
+                if self.in_head is not None and dock != self.in_head:
+                    self.fault("nozzle %d into dock %d" % (self.in_head, dock))
+                if (self.in_head is not None
+                    and self.in_docks[dock] is not None):
+                    self.fault("two nozzles in dock %d" % (dock,))
+        self.pos, self.motors_on = list(newpos), True
+    # A move that may end at something
+    def move_to_stall(self, pos, speed, check_triggered=True):
+        dock = int(round(pos[0] / 37.))
+        if dock == self.blocked or self.in_docks[dock] is not None:
+            pos = [pos[0], pos[1] + 9.] + pos[2:]
+        self.move(pos, speed)
+    # The lock, which the motor of the extruder turns
+    def lock(self, dist, speed):
+        self.log = self.log + [("lock", dist)]
+        dock = int(round(self.pos[0] / 37.))
+        at_bottom = self.pos[1] < DOCK_Y + .5
+        if self.locks_left is not None and at_bottom:
+            self.locks_left -= 1
+            if self.locks_left < 0:
+                self.locks_left = None
+                raise gcode.CommandError("The motor of the lock has a fault")
+        if dist == LOCK:
+            self.lock_open = False
+        if dist == -UNLOCK and self.in_head is not None:
+            if not at_bottom:
+                self.fault("the nozzle falls off")
+            if self.fail_parks:
+                self.fail_parks -= 1
+            else:
+                self.in_docks[dock], self.in_head = self.in_head, None
+                self.lock_open = True
+        elif dist == -UNLOCK:
+            self.lock_open = True
+        elif (dist == LOCK and at_bottom and self.in_head is None
+              and self.in_docks[dock] is not None):
+            if self.fail_picks:
+                self.fail_picks -= 1
+            else:
+                self.in_head, self.in_docks[dock] = self.in_docks[dock], None
+    # The home of X and Y, and what it does to the names of the places
+    def home(self, gcmd):
+        self.log = self.log + [("home",)]
+        self.world.write_down(gcmd)
+        axes = [a for a in "XYZ" if a in gcmd.get_command_parameters()]
+        if self.pos[1] < FRONT - .06:
+            self.fault("a home from in the docks")
+        if self.pos[0] > 235. and self.pos[1] < 5.:
+            self.fault("a home beside the last dock")
+        if self.homes_left is not None:
+            self.homes_left -= 1
+            if self.homes_left < 0:
+                self.homes_left = None
+                self.clear_homing_state("xy")
+                raise gcmd.error("No stall was found homing X")
+        self.pos[:2], self.lost_steps = [125., 105.], False
+        self.homed = self.homed + "".join(axes or "XYZ").lower()
+        class State:
+            get_axes = lambda self: ["XYZ".index(a) for a in axes or "XYZ"]
+        self.world.send_event("homing:home_rails_end", State(), [])
+    # The motors of X and Y ([stepper_enable])
+    def set_motors_enable(self, names, enable):
+        if "stepper_x" in names:
+            self.motors_on = enable
+            self.log = self.log + [("motors", enable)]
+    # The head
+    state, status = "ready", {'nozzle_present': "present"}
+    def query_nozzle(self, timeout):
+        step = (self.world.changer.step or ("look",))[0]
+        if self.unknown and self.unknown_in == step:
+            self.unknown -= 1
+            self.status = {'nozzle_present': "unknown"}
+            raise gcode.CommandError("The head can't tell")
+        there = self.in_head is not None
+        self.status = {'nozzle_present': "present" if there else "absent"}
+        return there
+    def set_heater_inhibit(self, reason):
+        pass
+    @property
+    def mcu(self):
+        return self
+    def is_fileoutput(self):
+        return False
+    # What a hand does.  (It can push the head only without the motors)
+    def push_head(self):
+        check(not self.motors_on, "the motors hold the head")
+        self.pos[:2] = [140., 90.]
+    def put_back(self, dock):
+        check(self.in_docks[dock] is None, "dock %d is taken" % (dock,))
+        self.in_docks[dock], self.in_head = self.in_head, None
+        self.lost_steps = True
+    def put_in_head(self, dock):
+        check(self.in_head is None, "there is a nozzle in the head")
+        self.in_docks[dock], self.in_head = None, dock
+        self.lost_steps, self.lock_open = True, False
+
+class Motors:
+    def __init__(self, machine):
+        self.set_motors_enable = machine.set_motors_enable
+        self.get_status = lambda eventtime: {'steppers': dict.fromkeys(
+            ("stepper_x", "stepper_y"), machine.motors_on)}
+class Stepper:
+    def __init__(self, name):
+        self.get_name = lambda: name
+class Cleaner:
+    def __init__(self, world):
+        self.status = lambda: world.status['indx_nozzle_cleaner']
+        self.world = world
+    def get_status(self, eventtime):
+        return self.status()
+    def is_in_cleaner(self):
+        return self.status()['in_cleaner']
+    def clear_way(self, x):
+        self.status()['in_cleaner'] = False
+    def get_way_back(self, x, y):
+        return [(x, y)]
+class Heater:
+    short_name = "extruder"
+    def __init__(self, world):
+        self.world = world
+    def set_temp(self, temp):
+        self.world.status['extruder'].update(target=temp)
+    def get_temp(self, eventtime):
+        status = self.world.status['extruder']
+        return status['temperature'], status['target']
+
+Printed = collections.namedtuple('Printed', 'line nozzle place speed fed heat')
+
+class World(waiting.World):
+    def _add_failing_change(self):
+        tc, m = self.changer, Machine.__new__(Machine)
+        m.world, self.shop, self.printed = self, m, []
+        nothing = lambda *args, **kwargs: None
+        tc.__dict__.pop('_verify_state')
+        tc.heater = self.objects['heaters'].heaters['extruder'] = Heater(self)
+        tc.__dict__.update({name: .5 for name in (
+            "partial_unlock_distance", "partial_unlock_speed",
+            "wiggle_distance", "wiggle_speed", "lock_speed", "lock_current",
+            "wiggle_current")})
+        tc.__dict__.update(
+            name="indx_toolchanger", toolhead=m, head=m, bed_mesh=None,
+            docks=[(37. * i, DOCK_Y) for i in range(8)],
+            offsets=[OFFSETS.get(i, (0.,) * 3) for i in range(8)],
+            applied_offset=(0.,) * 3, targets=[200. + i for i in range(8)],
+            safe_y_offset=SAFE_Y, unlock_y_offset=UNLOCK_Y,
+            travel_speed=300., dock_speed=100., open_head_speed=250.,
+            z_hop=2., z_hop_speed=10., home_clearance=40.,
+            home_clearance_docks=(7,), home_if_needed=True,
+            bump_speed=20., bump_current=None, bump_tolerance=.5,
+            bump_retreat=25., dock_dwell=0., park_retries=2,
+            pickup_retries=1, finish_lock_distance=0., nozzle_timeout=1.,
+            lock_distance=LOCK, unlock_distance=UNLOCK, auto_retract=None,
+            state_file=None, stored={'tool': 0}, _lock_move=m.lock,
+            _move_to_stall=m.move_to_stall, e_stepper=Stepper("extruder"),
+            xy_steppers=[Stepper("stepper_x"), Stepper("stepper_y")],
+            lost_count=0, print_tool=(0, None), counts={name: 0 for name in (
+                'changes', 'print_picks', 'failed_changes', 'park_retries',
+                'pickup_retries', 'lost_nozzles')},
+            _set_heater=lambda temp, wait=False: tc.heater.set_temp(temp))
+        self.reactor.register_callback = (
+            lambda callback: self.reactor.timers.append(callback))
+        cleaner = Cleaner(self)
+        tc._nozzle_cleaner = lambda: cleaner
+        self.objects['stepper_enable'] = Motors(m)
+        self.objects['toolhead'] = m
+        self.gcode_move = move = self.objects['gcode_move'] = (
+            gcode_move.GCodeMove(waiting.Config(self, "gcode_move")))
+        tc.next_transform = move.set_move_transform(tc, force=True)
+        move.hold_filament_callback = tc._is_filament_held
+        for name in ("G0", "G1", "SAVE_GCODE_STATE", "RESTORE_GCODE_STATE"):
+            real = self.gcode.register_command(name, None)
+            self.gcode.register_command(name, self._and_note(real))
+        commands = {"T%d" % (i,): (lambda gcmd, tool=i: tc.cmd_T(gcmd, tool))
+                    for i in range(8)}
+        commands.update({name: getattr(tc, "cmd_" + name) for name in (
+            "P0", "INDX_PICK_TOOL", "INDX_RETRY_CHANGE")}, G28=m.home)
+        for name, func in commands.items():
+            self.gcode.register_command(name, func)
+    def _add_hardware(self):
+        waiting.World._add_hardware(self)
+        self.objects['toolhead'] = self.shop
+        self.objects['indx_model'].pause_park = (125., 190.)
+        self.shop.reset()
+        self.register_event_handler("indx_beeper:needs_user", self._beep)
+    def _beep(self):
+        self.beeps += 1
+    def write_down(self, gcmd):
+        self._write_down(gcmd.get_commandline(), gcmd.get_command(),
+                         gcmd.get_command_parameters())
+    # A line of [gcode_move]; those of the print are kept
+    def _and_note(self, func):
+        def run(gcmd):
+            self.write_down(gcmd)
+            before, m = list(self.shop.pos), self.shop
+            func(gcmd)
+            if gcmd.get_command() == "G1" and not self.gcode.script_depth and (
+                    self.machine.sd.is_cmd_from_sd()
+                    or self.objects['gcode_io'].is_dispatching):
+                self.printed.append(Printed(
+                    gcmd.get_commandline(), m.in_head,
+                    tuple([round(p, 6) for p in m.pos[:3]]),
+                    round(self.gcode_move.speed, 6),
+                    round(m.pos[3] - before[3], 6),
+                    self.status['extruder']['target']))
+        return run
+    # The printer as it was switched on, homed and with tool 0
+    def fresh(self, idle):
+        self.restore(idle[0])
+        self.gcode_move.__dict__.clear()
+        self.gcode_move.__dict__.update(waiting.copied(idle[1]))
+        self.shop.reset()
+        self.shop.homed = "xyz"
+        self.gcode_move.reset_last_position()
+        self.printed = []
+        self.status['extruder'].update(target=200., temperature=200.,
+                                       can_extrude=True)
+        self.beeps = 0
+    def send(self, line, how="console"):
+        found = waiting.World.send(self, line, how)
+        check(not self.shop.faults, "%s: %s" % (line, self.shop.faults))
+        return found
+    def must(self, line, how="console"):
+        error, sent = self.send(line, how)
+        check(error is None, "%s: %s" % (line, error))
+    # (that another question closed, or somebody at a screen)
+    def close_prompt(self):
+        self.must('RESPOND TYPE=command MSG="action:prompt_end"')
+        check(self.state.asked is None, "the prompt is still open")
+    def refused(self, line, words):
+        before = self.where()
+        error, sent = self.send(line)
+        check(error is not None and words in error, "%s: %s" % (line, error))
+        check(self.where() == before, "%s was refused, after %s"
+              % (line, self.shop.log[-6:]))
+    def where(self):
+        due = self.changer.change_due
+        return (list(self.shop.pos), self.shop.in_head, len(self.shop.log),
+                self.shop.motors_on, due and due['number'],
+                len(self.printed), self.machine.pr.is_paused)
+    def due(self):
+        return self.changer.get_status(0.)['change_due']
+    def press(self, label):
+        asked = self.state.asked
+        check(asked is not None and label in asked['buttons'],
+              "no button '%s': %s" % (label, asked))
+        self.must(asked['buttons'][label])
+
+######################################################################
+# The print
+######################################################################
+
+# Every kind of change, with places that are counted from the last one, a
+# G92, a speed that is set once, a part cooling fan... and the tools that
+# have an offset
+LINES = """
+G90
+M83
+G1 X100 Y80 Z5 F6000
+G1 X110 E1 F1200
+%s
+G1 X120 E1
+G1 X130 Y90 E.5
+G91
+G92 E0
+G1 X-5 E.4
+%s
+G1 X-5 Y2 E.3
+G1 Z.2
+G90
+G92 X50
+G1 X55 E.2
+M82
+G92 E7
+%s
+G1 X60 E8
+G1 X65 E8.5 F900
+%s
+G1 X70 E9
+P0
+G1 Z40 F600
+""".strip()
+CHANGES = ("T3", "T7", "T2", "T7")
+STARTS_AT = 215.
+
+class Play:
+    def __init__(self, world, idle, kind, changes=CHANGES):
+        self.world, self.kind = world, kind
+        world.fresh(idle)
+        self.lines = (LINES % changes).split("\n")
+        if kind == "file":
+            self.name = "print-%s.gcode" % ("-".join(changes).replace(" ", ""),)
+            path = os.path.join(world.sd_dir, self.name)
+            with open(path, "w") as f:
+                f.write("\n".join(self.lines) + "\n")
+    # Until its end, or until it is paused
+    def go(self):
+        world = self.world
+        if self.kind == "file":
+            world.must("SDCARD_PRINT_FILE FILENAME=" + self.name)
+            return
+        world.must("HOST_PRINT STATE=start", "host")
+        self.go_on()
+    # (a host goes on by itself once the printer has resumed; the file has)
+    def go_on(self):
+        world = self.world
+        while (self.kind == "host" and self.lines
+               and not world.machine.pr.is_paused):
+            world.must(self.lines.pop(0), "host")
+    def is_over(self):
+        if self.kind == "host":
+            return not self.lines and not self.world.machine.pr.is_paused
+        return self.world.machine.stats.state == "complete"
+    def paused(self, title, what, motors_off=False):
+        world, asked = self.world, self.world.state.asked
+        m, tc = world.shop, world.changer
+        check(world.machine.pr.is_paused and not self.is_over(),
+              "%s: the print is not paused, %s" % (what, world.printed[-1:]))
+        check(tc.current_job() == (1, self.kind, "paused"), "%s: %s"
+              % (what, tc.current_job()))
+        check(asked is not None and asked['title'] == title, "%s: asked %s"
+              % (what, asked))
+        due = world.due()
+        check(due['motors_off'] == motors_off and due['number'] > 0
+              and ("Head is out" if motors_off else "Try again")
+              in asked['buttons'], "%s: %s, %s" % (what, due, asked))
+        if motors_off:
+            check(not m.motors_on and m.homed == "z"
+                  and tc.head_in_dock is not None, "%s: motors %s, homed %s"
+                  % (what, m.motors_on, m.homed))
+        else:
+            check(m.pos[:2] == [125., 190.] and m.pos[2] >= 50.
+                  and m.homed == "xyz" and tc.head_in_dock is None,
+                  "%s: it waits at %s, homed %s" % (what, m.pos, m.homed))
+        # (once for the pause, klippy/extras/indx_beeper.py: the file says
+        # so itself)
+        check(world.beeps == 1 and not tc.busy,
+              "%s: %d beeps, busy %s" % (what, world.beeps, tc.busy))
+    def like(self, undisturbed, what):
+        world = self.world
+        check(self.is_over(), "%s: the print isn't over: %s, asked %s" % (
+            what, world.printed[-1:], world.state.asked))
+        for was, is_now in itertools.zip_longest(undisturbed, world.printed):
+            check(was == is_now, "%s: printed\n  %s\n  not\n  %s"
+                  % (what, is_now, was))
+        check(world.due() is None and world.state.asked is None
+              and world.changer.head_in_dock is None, "%s: %s, %s, in dock %s"
+              % (what, world.due(), world.state.asked,
+                 world.changer.head_in_dock))
+        check(world.shop.in_head is None and world.shop.in_docks
+              == {i: i for i in range(8)}, "%s: the nozzles: %s, %s"
+              % (what, world.shop.in_head, world.shop.in_docks))
+
+######################################################################
+# The tests
+######################################################################
+
+def get_undisturbed(world, idle, changes=CHANGES):
+    found = {}
+    for kind in ("file", "host"):
+        play = Play(world, idle, kind, changes)
+        play.go()
+        play.like(world.printed, "undisturbed, " + kind)
+        found[kind] = world.printed
+        check([p.nozzle for p in world.printed] == [0] * 2 + [3] * 3 + [7] * 3
+              + [2] * 2 + [7, None], str(world.printed))
+    check(found["file"] == found["host"], "a host prints something else")
+    return found["file"]
+
+# What fails, and the title of the question.  nth: the change of the print,
+# and how often the park or the pick of it fails
+def fail_at(world, nth, **fails):
+    tc, count = world.changer, [0]
+    change = indx_toolchanger.IndxToolchanger._change_tool
+    def counted(*args, **kwargs):
+        if kwargs.get('repeat') is None:
+            count[0] += 1
+            if count[0] == nth:
+                world.shop.__dict__.update(fails)
+        return change(tc, *args, **kwargs)
+    tc._change_tool = counted
+
+TOOLS = (0, 3, 7, 2, 7, None)
+def get_title(nth, kind):
+    if kind == "park":
+        return "Tool %d wasn't parked" % (TOOLS[nth - 1],)
+    return "Tool %d wasn't picked up" % (TOOLS[nth],)
+
+def each_change():
+    for source in ("file", "host"):
+        for nth in range(1, 6):
+            for kind in ("park", "pick"):
+                if TOOLS[nth] is not None or kind == "park":
+                    yield source, nth, kind, "%s, change %d, %s" % (
+                        source, nth, kind)
+FAILS = {"park": {'fail_parks': 3}, "pick": {'fail_picks': 2}}
+
+def test_try_again(world, idle, undisturbed, changes=CHANGES):
+    for source, nth, kind, what in each_change():
+        # (the tries that the printer makes by itself ask nobody)
+        play = Play(world, idle, source, changes)
+        fail_at(world, nth, **{name: count - 1 for name, count
+                               in FAILS[kind].items()})
+        play.go()
+        play.like(undisturbed, what + ", its own tries")
+        # One more, and it fails twice more after Try again
+        play = Play(world, idle, source, changes)
+        fail_at(world, nth, **FAILS[kind])
+        play.go()
+        title = get_title(nth, kind)
+        numbers = []
+        for i in range(3):
+            play.paused(title, what)
+            numbers.append(world.due()['number'])
+            check(world.due()['kind'] == kind, str(world.due()))
+            # (a button of the question before)
+            if i:
+                for button in ("INDX_RETRY_CHANGE CHANGE=%d",
+                               "_TOOL_CHANGE_CANCEL CHANGE=%d",
+                               "_TOOL_CHANGE_CANCEL SURE=1 CHANGE=%d"):
+                    world.refused(button % (numbers[-2],), "earlier question")
+            if i < 2:
+                world.shop.__dict__.update(FAILS[kind])
+            world.press("Try again")
+        check(numbers == sorted(set(numbers)), "%s: numbers %s"
+              % (what, numbers))
+        play.go_on()
+        play.like(undisturbed, what)
+        if undisturbed is not world.undisturbed:
+            continue
+        # (what the waste bin counts.  A host's are told by a printer that
+        # is busy, which this one never is)
+        check(world.changer.counts['print_picks'] == 4 or source == "host",
+              "%s: %s" % (what, world.changer.counts))
+
+# The same with changes that end at the dock (S1), do not lift the nozzle (L0)
+# or leave it up there (D0)
+def test_try_again_with_params(world, idle, undisturbed):
+    for changes in (("T3 S1", "T7 D0", "T2 L0", "T7 S1 D0"),
+                    ("T3 D0", "T7 S1", "T2 L0 D0", "T7 S1 L0")):
+        test_try_again(world, idle, get_undisturbed(world, idle, changes),
+                       changes)
+
+# The head can't tell whether it holds a nozzle: no try is counted as done
+def test_unknown(world, idle, undisturbed):
+    for source, nth, kind, what in each_change():
+        play = Play(world, idle, source)
+        # (no other try of a pick then: that would open the lock, and the
+        # nozzle may be in it)
+        fail_at(world, nth, unknown=3 if kind == "park" else 1,
+                unknown_in=kind)
+        play.go()
+        play.paused(get_title(nth, kind), what)
+        if kind == "pick":
+            # (somebody has to take it out)
+            world.shop.unknown, world.shop.unknown_in = 1, "look"
+            moved = len(world.shop.log)
+            world.press("Try again")
+            play.paused(get_title(nth, kind), what + ", still unknown")
+            check(not [s for s in world.shop.log[moved:] if s[0] == "lock"],
+                  "%s: the lock turned: %s" % (what, world.shop.log[moved:]))
+        world.press("Try again")
+        play.go_on()
+        play.like(undisturbed, what + ", unknown")
+
+# Somebody puts the nozzle into its dock, or into the head
+def test_by_hand(world, idle, undisturbed):
+    for source, nth, kind, what in each_change():
+        play = Play(world, idle, source)
+        fail_at(world, nth, **FAILS[kind])
+        play.go()
+        m, tool = world.shop, TOOLS[nth - 1 if kind == "park" else nth]
+        if kind == "park":
+            check(m.in_head == tool, "%s: %s in the head" % (what, m.in_head))
+            m.put_back(tool)
+        else:
+            check(m.in_head is None, "%s: %s in the head" % (what, m.in_head))
+            m.put_in_head(tool)
+            # (it is parked before it is picked, and that fails)
+            m.fail_parks = 3
+            world.press("Try again")
+            play.paused("Tool %d wasn't parked" % (tool,), what + ", stuck")
+        world.press("Try again")
+        play.go_on()
+        play.like(undisturbed, what + ", by hand")
+
+# The printer notices by itself that the nozzle is out of the head: that is
+# what was asked for, and no nozzle that a print has lost
+def test_nozzle_is_out(world, idle, undisturbed):
+    for source, nth, kind, what in each_change():
+        if kind != "park":
+            continue
+        play = Play(world, idle, source)
+        fail_at(world, nth, **FAILS[kind])
+        play.go()
+        tc = world.changer
+        world.shop.put_back(TOOLS[nth - 1])
+        world.shop.status = {'nozzle_present': "absent"}
+        for i in range(indx_toolchanger.LOST_TOOL_CHECK_COUNT):
+            check(tc.tool == TOOLS[nth - 1], "%s: %s" % (what, tc.tool))
+            tc._lost_tool_event(0.)
+        world.reactor.run()
+        check(tc.tool is None and tc.notice is None and tc.lost_tool is None
+              and not tc.counts['lost_nozzles'], "%s: tool %s, '%s', %s"
+              % (what, tc.tool, tc.notice, tc.counts))
+        play.paused(get_title(nth, kind), what + ", out of the head")
+        world.press("Try again")
+        play.go_on()
+        play.like(undisturbed, what + ", out of the head")
+
+# The dock of a nozzle in the head is taken: it stops in front of it and asks
+def test_dock_taken(world, idle, undisturbed):
+    for source, nth, kind, what in each_change():
+        if kind != "pick":
+            continue
+        play = Play(world, idle, source)
+        fail_at(world, nth, **FAILS[kind])
+        play.go()
+        m, tool = world.shop, TOOLS[nth]
+        m.put_in_head(tool)
+        m.blocked = tool
+        world.press("Try again")
+        play.paused("Tool %d wasn't parked" % (tool,), what + ", taken")
+        m.blocked = None
+        world.press("Try again")
+        play.go_on()
+        play.like(undisturbed, what + ", taken")
+
+# X and Y can't be homed any more: the motors are off, a hand takes the head
+# out of the docks, and nobody goes on before that
+# (homes_left 0: between the printer's own tries.  1 or 2: on the way to where
+# a pause parks.  locks_left: the head stays in the dock)
+def test_head_is_out(world, idle, undisturbed):
+    for (source, nth, kind, what), fails in itertools.product(
+            each_change(), ("first home", "last home", "lock")):
+        what = "%s, %s" % (what, fails)
+        play = Play(world, idle, source)
+        if fails == "lock":
+            # (a pick comes after the park: that one turns it four times)
+            turns = 0
+            if kind == "pick" and TOOLS[nth - 1] is not None:
+                turns = 4
+            fail_at(world, nth, locks_left=turns)
+        else:
+            homes = 0
+            if fails == "last home":
+                homes = 2 if kind == "park" else 1
+            fail_at(world, nth, homes_left=homes, **FAILS[kind])
+        play.go()
+        title = get_title(nth, kind)
+        play.paused(title, what, motors_off=True)
+        check(world.changer.tool == (TOOLS[nth - 1] if kind == "park"
+                                     else None),
+              "%s: tool %s" % (what, world.changer.tool))
+        first = world.due()['number']
+        # (somebody has switched them on: nobody has pushed the head)
+        world.shop.motors_on = True
+        before = len(world.shop.log)
+        world.press("Head is out")
+        play.paused(title, what + ", the motors on", motors_off=True)
+        check(world.due()['number'] > first and not [
+            step for step in world.shop.log[before:] if step[0] != "motors"],
+              "%s: the motors were on, %s"
+              % (what, world.shop.log[before:]))
+        world.shop.push_head()
+        world.press("Head is out")
+        play.go_on()
+        play.like(undisturbed, what + ", out by hand")
+
+# Where the head and the bed are when somebody presses Try again is all the
+# same: a jog may have left them anywhere
+def test_jogs(world, idle, undisturbed):
+    # (a place, as Dockside's arrows move the head, or a line)
+    ways = ([(10., 20., 4.)], [(240., 5.)], [(111., 0.), (111., -15.)],
+            [(259., 0.), (259., -10.)], [(None, None, 2.)],
+            ["G91", "G1 X5"],
+            ["M82"], ["G92 X0 Y0 Z0"], ["G1 X100 F60"], ["M220 S50"],
+            ["SET_GCODE_OFFSET X=3 Y=2"])
+    for source, nth, kind, what in each_change():
+        if nth not in (1, 4):
+            continue
+        for lines in ways:
+            play = Play(world, idle, source)
+            fail_at(world, nth, **FAILS[kind])
+            play.go()
+            world.shop.is_jog = True
+            for line in lines:
+                if isinstance(line, tuple):
+                    world.shop.manual_move(line, 50.)
+                else:
+                    world.must(line)
+            world.shop.is_jog = False
+            world.press("Try again")
+            play.go_on()
+            play.like(undisturbed, "%s, %s" % (what, lines))
+
+# While it waits g-code moves no filament: its motor turns the lock
+def test_no_filament(world, idle, undisturbed):
+    for source, nth, kind, what in each_change():
+        play = Play(world, idle, source)
+        fail_at(world, nth, **FAILS[kind])
+        play.go()
+        fed = world.shop.pos[3]
+        world.shop.is_jog = True
+        for line in ("G1 E5", "G1 E-5 F300", "G1 X100 E3", "M83", "G1 E2",
+                     "G90", "M82", "G92 E1", "G1 E5"):
+            world.must(line)
+        # (as if a G92 had said so)
+        says = world.gcode_move.get_status()['gcode_position'][3]
+        check(says == 5., "%s: E is %s after G1 E5" % (what, says))
+        world.shop.is_jog = False
+        check(world.shop.pos[3] == fed, "%s: %s of filament"
+              % (what, world.shop.pos[3] - fed))
+        world.press("Try again")
+        play.go_on()
+        play.like(undisturbed, what + ", G1 E meanwhile")
+
+# The idle timeout switches the heaters off, and M84 the motors: the nozzle
+# is heated again as the print had it, and nobody guesses where the head is
+def test_idle_timeout(world, idle, undisturbed):
+    for source, nth, kind, what in each_change():
+        play = Play(world, idle, source)
+        fail_at(world, nth, **FAILS[kind])
+        play.go()
+        world.must("IDLE_TIMEOUT")
+        world.changer.targets = [0.] * 8
+        play.paused(get_title(nth, kind), what + ", idle timeout")
+        world.press("Try again")
+        play.go_on()
+        play.like(undisturbed, what + ", idle timeout")
+
+# Cancel print asks once more, and ends the print
+def test_cancel(world, idle, undisturbed):
+    for source, nth, kind, what in each_change():
+        play = Play(world, idle, source)
+        fail_at(world, nth, **FAILS[kind])
+        play.go()
+        title = get_title(nth, kind)
+        world.press("Cancel print")
+        check(world.state.asked['title'] == "Cancel the print?", what)
+        world.press("Keep print")
+        play.paused(title, what + ", kept")
+        # (somebody has closed the question: Resume shows it again)
+        world.close_prompt()
+        world.refused("RESUME", "isn't")
+        play.paused(title, what + ", asked again")
+        world.press("Cancel print")
+        printed = len(world.printed)
+        world.press("Cancel print")
+        check(world.due() is None and world.state.asked is None
+              and world.changer.current_job()[2] == "none"
+              and len(world.printed) == printed
+              and not world.machine.pr.is_paused, "%s: canceled: %s, %s, %s"
+              % (what, world.due(), world.state.asked,
+                 world.changer.current_job()))
+
+# The host ends its print: the question waits until its pause is cleared
+def test_host_ends(world, idle, undisturbed):
+    for source, nth, kind, what in each_change():
+        if source != "host":
+            continue
+        play = Play(world, idle, source)
+        fail_at(world, nth, **FAILS[kind])
+        play.go()
+        number = world.due()['number']
+        world.must("HOST_PRINT STATE=end", "host")
+        for line in ("INDX_RETRY_CHANGE CHANGE=%d" % (number,), "T1", "G28",
+                     "HOST_PRINT STATE=start"):
+            world.refused(line, "tool change of a finished print")
+        world.must("CLEAR_PAUSE")
+        check(world.due() is None and world.state.asked is None,
+              "%s: the pause is over: %s" % (what, world.state.asked))
+        world.must("G28")
+
+# Who is not asked: a change that is no line of the print itself ends with
+# its error, as does every one without the macros of the question
+def test_who_is_asked(world, idle, undisturbed):
+    def fails(what):
+        check(not world.machine.pr.is_paused and world.due() is None
+              and world.changer.change_due is None
+              and world.state.asked is None, "%s: %s, %s" % (
+                  what, world.due(), world.state.asked))
+    world.fresh(idle)
+    for line in ("T3", "INDX_PICK_TOOL TOOL=3", "P0"):
+        world.shop.fail_parks = 3
+        error, sent = world.send(line)
+        check("Couldn't park tool 0" in str(error), "%s: %s" % (line, error))
+        fails(line)
+    # (a step of a macro: the rest of it could not be done later)
+    for source in ("file", "host"):
+        play = Play(world, idle, source, ("SCRIPT", "T7", "T2", "T7"))
+        def script(gcmd):
+            world.gcode.run_script_from_command("T3")
+        world.gcode.ready_gcode_handlers["SCRIPT"] = script
+        fail_at(world, 1, fail_parks=3)
+        if source == "file":
+            play.go()
+            check(world.machine.stats.state == "error", "a macro in a file: %s"
+                  % (world.machine.stats.state,))
+        else:
+            world.must("HOST_PRINT STATE=start", "host")
+            for line in play.lines[:4]:
+                world.must(line, "host")
+            error, sent = world.send("SCRIPT", "host")
+            check("Couldn't park" in str(error), "a macro of a host: %s"
+                  % (error,))
+        fails("a macro, " + source)
+        del world.gcode.ready_gcode_handlers["SCRIPT"]
+    # Without the question
+    ask = world.objects.pop("gcode_macro _TOOL_CHANGE_ASK")
+    play = Play(world, idle, "file")
+    fail_at(world, 1, fail_parks=3)
+    play.go()
+    check(world.machine.stats.state == "error", "without the question: %s"
+          % (world.machine.stats.state,))
+    fails("without the question")
+    world.objects["gcode_macro _TOOL_CHANGE_ASK"] = ask
+
+def main():
+    logging.disable(logging.CRITICAL)
+    with tempfile.TemporaryDirectory() as sd_dir:
+        for name in waiting.FILES:
+            with open(os.path.join(sd_dir, name), "w") as f:
+                f.write("G1 X1\n")
+        world = World(sd_dir)
+        world.sd_dir = sd_dir
+        idle = world.save(), waiting.copied(world.gcode_move.__dict__)
+        undisturbed = world.undisturbed = get_undisturbed(world, idle)
+        only = sys.argv[1:]
+        for name, func in sorted(globals().items()):
+            if name.startswith("test_") and (not only or name in only):
+                func(world, idle, undisturbed)
+                print("ok   %s" % (name,))
+    print("PASSED")
+
+if __name__ == '__main__':
+    main()

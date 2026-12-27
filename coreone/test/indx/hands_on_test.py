@@ -84,6 +84,22 @@ def test_questions():
           "a row of loads: '%s', '%s'"
           % (c.get_hands_on(), c.get_unfinished()))
 
+# A tool change of the print that failed: said before all others, as its
+# answer is the one that lets the print go on
+def test_change_due():
+    for to_tool, dock, what in ((3, 3, "the change to tool 3 isn't finished"),
+                                (3, 1, "the change to tool 3 isn't finished"),
+                                (None, 1, "tool 1 isn't parked yet")):
+        c = changer(("file", "paused"), True, COLD_PULL={'step': "pick"})
+        check(c.get_change_due() is None, "a change is due at the start")
+        c.change_due = {'to_tool': to_tool, 'dock': dock, 'job': 7}
+        for said in (c.get_hands_on(), c.get_unfinished()):
+            check(said is not None and said.startswith(what)
+                  and "INDX_RETRY_CHANGE" in said, "to %s, dock %s: '%s'"
+                  % (to_tool, dock, said))
+        check([name for name, waits in c.get_questions()]
+              == ["change", "COLD_PULL"], str(c.get_questions()))
+
 # The filament change of a print: until its last question is answered, or
 # its print and the pause are over
 def test_change():
@@ -118,10 +134,12 @@ PARTS = {
     # the gate: a question lets its own answers in, and CLEAR_PAUSE is
     # refused in the filament change of the print alone
     ("indx_gate.py", "get_questions"), ("indx_gate.py", "get_change_waits"),
+    ("indx_gate.py", "get_change_due"),
     # RESUME: also the way out of the waste bin after the last question
     ("pause_resume.py", "get_pause_waits"),
     # M24 of a file whose change is not done, and what a start may not have
-    ("virtual_sdcard.py", "get_change_waits")}
+    ("virtual_sdcard.py", "get_change_waits"),
+    ("virtual_sdcard.py", "get_change_due")}
 def test_one_answer():
     found = set()
     asked = set()
@@ -131,7 +149,8 @@ def test_one_answer():
             tree = ast.parse(f.read())
         for node in ast.walk(tree):
             if (isinstance(node, ast.Attribute) and node.attr in (
-                    "get_questions", "get_change_waits", "get_pause_waits")
+                    "get_questions", "get_change_waits", "get_change_due",
+                    "get_pause_waits")
                 and name != "indx_toolchanger.py"):
                 found.add((name, node.attr))
             if (isinstance(node, ast.Attribute)

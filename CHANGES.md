@@ -1193,6 +1193,23 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `indx_nozzle_cleaner.py` and `indx_tool_offset.py` end with an error when the heater is turned off
   under them. Tested on the simulated machine: a nozzle lost during the `M109` of a printed file
   (the print is paused) and while the cleaner heats it. — 2026-12-07
+- **INDX: a tool change that fails in a print asks what to do, ⚠ NOT RUN ON HARDWARE (host-side, NO
+  reflash).** A `T<n>` or `P0` of a print that failed, also after the tries that the printer makes by
+  itself, canceled the print. Now the print is paused: the bed goes down, X and Y are homed, the head
+  parks where a pause does, and the printer asks. **Try again** repeats the tool change and continues the
+  print from where it would have been, as often as needed; **Cancel print** ends it. If X and Y can't be
+  homed, or the head is still in the dock, their motors go off and a hand has to pull the head out first
+  (**Head is out**). Prusa's firmware asks the same (`handle_toolchange_failure()` of
+  `toolchanger_indx.cpp`), but waits inside the command, which would lock out the buttons, a cancel and the
+  idle timeout here. New `INDX_RETRY_CHANGE`, the status `change_due` of `[indx_toolchanger]` and
+  `coreone/macros/tool_change.cfg`, which `indx.cfg` includes; without that file such a print is canceled
+  as before, and so is one whose tool change is a step of a macro. While the question waits, `RESUME` shows
+  it again, whatever would move the head is refused, and g-code moves no filament
+  (`hold_filament_callback` of `gcode_move.py`), as the extruder's motor turns the lock. A nozzle that is
+  stuck half way, where the head can't tell, now counts as still there after a park, which is repeated;
+  before, that ended the print at once. A home between two tries no longer loses what a `G92` of the print
+  called X and Y. New `change_retry_test.py`; two simulated prints in `run_macro_cancel_test.py`. —
+  2026-12-26
 - **INDX: a nozzle lost during a print no longer blocks g-code (host-side, NO reflash).** The check
   for a lost nozzle paused a running print with `run_script("PAUSE")` while it held the mutex of the
   g-code dispatcher, which that call takes again: the handler waited for itself, the print was not

@@ -124,6 +124,8 @@ class Changer:
         return None
     def get_change_waits(self, fresh=True):
         return None
+    def get_change_due(self):
+        return None
     def get_unfinished(self):
         return None
     def get_print_tool(self):

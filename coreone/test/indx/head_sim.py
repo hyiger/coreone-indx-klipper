@@ -94,6 +94,8 @@ class HeadSim:
         self.accel_rate_scale = 1.013
         self.accel_queue_size = ACCEL_QUEUE
         self.nozzle = True
+        # (as with one that is stuck half way: the head can't tell)
+        self.nozzle_unknown = False
         self.ambient = 25.
         self.feedrate = 0.          # filament through the nozzle (mm/s)
         self.heat_capacity = 6.1    # ... and the heat it takes (J/K/m)
@@ -347,7 +349,8 @@ class HeadSim:
                 rate_c100 = int(max(-100., min(100., rate)) * 100.)
             self.last_reading, self.last_reading_time = reading, now
         nozzle_present = 0
-        if now > self.nozzle_token_time + 0.15:
+        if (now > self.nozzle_token_time + 0.15
+            and not self.nozzle_unknown):
             nozzle_present = 1 if self.nozzle else 2
         fan_rpm = self.fan_pwm * 30
         hb_pwm = 0

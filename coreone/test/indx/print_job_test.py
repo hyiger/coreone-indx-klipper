@@ -457,6 +457,38 @@ def test_motors_off():
     m.poll()
     expect(m, [(1, "host", "none", "printing")], "the motors off")
 
+# A tool change of its print that failed: the printer itself gives up the
+# place of X and Y, on its way to where the print waits or where nobody
+# knows where the head is.  Only a host that switches the motors off while
+# the head has a place ends the print, and with it the change.
+def test_motors_off_for_a_change():
+    m = Machine()
+    c = m.changer
+    m.host_print('start')
+    m.host_streams()
+    m.poll()
+    m.stops()
+    m.took()
+    c.change_due = {'job': 1, 'to_tool': 2, 'dock': 1, 'kind': "park",
+                    'number': 4, 'motors_off': False}
+    toolhead = m.objects['toolhead']
+    for busy, motors_off in ((True, False), (False, True)):
+        c.busy, c.change_due['motors_off'] = busy, motors_off
+        toolhead.homed_axes = "z"
+        m.poll()
+        check(m.look() == (1, "host", "printing"), "busy %s, motors off %s: %s"
+              % (busy, motors_off, m.look()))
+        toolhead.homed_axes = "xyz"
+    check(m.status()['change_due'] == {
+        'tool': 2, 'dock': 1, 'kind': "park", 'number': 4,
+        'motors_off': True}, str(m.status()['change_due']))
+    c.busy = c.change_due['motors_off'] = False
+    m.poll()
+    expect(m, [], "a tool change that failed")
+    toolhead.homed_axes = ""
+    m.poll()
+    expect(m, [(1, "host", "none", "printing")], "the motors off by the host")
+
 # Each change is sent once: also when a section that is sent it looks
 # again then
 def test_once():
