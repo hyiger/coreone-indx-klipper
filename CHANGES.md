@@ -1246,6 +1246,13 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   the parking code of the firmware does). **The position of the cleaner is a constant of Prusa's firmware that the firmware
   corrects per printer; the moves are made at the full speed of the printer** — see
   `coreone/docs/INDX.md` before the first `G12`. — 2026-12-07
+- **INDX: a message when a fan stops in a print (host-side, NO reflash; ⚠ SIMULATED ONLY).** Only the
+  heat break fan was watched. New `klippy/extras/indx_fan_watch.py`, `[indx_fan_watch]` of
+  `machine-common.cfg`: the print fan, the dock fan, the chamber fans and the fan of the filter. One
+  that is on and hasn't turned for ten seconds gets a message, once in a print, and the print goes
+  on. (Prusa's firmware pauses for the print fan.) The head reads its print fan at full power only,
+  so it is only judged there. `printer.indx_fan_watch` has `fans` and `stopped`, and
+  `printer.indx_head` the head's own `print_fan_ok`. — 2026-12-26
 - **INDX: the heater self-test, ⚠ NOT RUN ON HARDWARE (host-side, NO reflash).** New
   `klippy/extras/indx_heater_selftest.py` (`[indx_heater_selftest]`, `INDX_HEATER_SELFTEST`), after
   `heaters_selftest.cpp` and the self-test mode of `indx_hotend.cpp` in Prusa's firmware: the nozzle is

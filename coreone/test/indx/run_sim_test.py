@@ -395,7 +395,8 @@ class Tests:
         sim, api = self.sim, self.session.api
         api.gcode_ok("M106 S128")
         wait_for(lambda: sim.fan_pwm == 128, 2., "fan pwm 128")
-        wait_for(lambda: self.head()["print_fan_rpm"] == 128 * 30, 2.,
+        api.gcode_ok("M106")
+        wait_for(lambda: self.head()["print_fan_rpm"] == 255 * 30, 2.,
                  "fan rpm report")
         api.gcode_ok("M107")
         wait_for(lambda: sim.fan_pwm == 0, 2., "fan off")
