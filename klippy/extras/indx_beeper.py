@@ -39,7 +39,7 @@ DONE_EVENT = "indx_beeper:print_done"
 ASKS_EVENT = "indx_beeper:asks"
 
 # The patterns (s): on, off, on ...  Those of Prusa's firmware, whose tone
-# and volume are the defaults, too
+# is the default, too.  Its volume (.35) was not loud enough on the printer
 PATTERNS = {'needs_user': (.2, .2, .2, .2, .2), 'done': (.8,),
             'question': (.2,)}
 # From now to the first beep, and between two patterns (s)
@@ -70,7 +70,7 @@ class IndxBeeper:
         self.reactor = printer.get_reactor()
         self.gcode = printer.lookup_object('gcode')
         self.enabled = config.getboolean('enable', True)
-        self.duty = VOLUME_TO_DUTY * config.getfloat('volume', .35, above=0.,
+        self.duty = VOLUME_TO_DUTY * config.getfloat('volume', 1., above=0.,
                                                      maxval=1.)
         self.period = 1. / config.getfloat('frequency', 950., minval=100.,
                                            maxval=5000.)
