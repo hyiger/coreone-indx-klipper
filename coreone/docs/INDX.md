@@ -2464,18 +2464,24 @@ sees filament all the same. On 2026-12-25 a tool printed air for a quarter of an
 after its filament had been tangled in the print before.
 
 That is looked for each time a tool purges into the waste bin, so before it prints. The pull has
-to be higher than it was with the extruder at rest, by `min_pull` at the least. Only filament that
+to get higher than it was with the extruder at rest, by `min_pull` at the least. Only filament that
 leaves the nozzle counts: what was pulled back before the purge comes forth to the tip again
 first, 8 mm after a print or a cleaning and 9 mm after a tool change, and may do so without much
 of a pull. [`[indx_auto_retract]`](#automatic-retraction) knows how far that is. Then 1 mm more is
-left out, and the next 2 mm that go in at 2.5 mm/s or faster are measured:
+left out, and each 2 mm that go in at 2.5 mm/s or faster are measured:
 
 | Purges, PLA, 0.4 mm nozzles, 4 to 20 mm/s of filament | Pull over the one at rest |
 |---|---|
 | 92 of three tools that fed | 2.1 to 6.7 kg |
 | 8 of the tool that did not | 0.5 kg at most |
 
-If it is not, the print is paused with the nozzle out of the waste bin, and a message asks to load
+One stretch of 2 mm with enough of a pull will do. A nozzle that is not full yet takes its time: in
+the first purge of a tool that had waited for a day, on 2026-12-26, the pull went up by 0.8 kg at
+first and by 4.4 kg after 30 mm. (Until then the first 2 mm alone counted, and that print was paused
+although the tool did feed.) So nothing is said before the purge is over: when the extruder stops or
+pulls back, when the nozzle leaves the bin, or after 20 mm that were measured.
+
+If no stretch had it, the print is paused with the nozzle out of the waste bin, and a message asks to load
 the tool again (`_FILAMENT_EMPTY`, with `M600` on its button). In the start of a print this can be
 before the bed mesh: the nozzle is then cleaned for it once more after the change. The purges in the
 pause are not judged, but the next one of the print is, so a tool that still feeds nothing stops the
