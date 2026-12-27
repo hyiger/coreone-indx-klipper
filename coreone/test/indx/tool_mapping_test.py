@@ -550,7 +550,96 @@ def cold_join(temp, nozzle=215., probing=None, purge=None, fail=None,
         cleaner.run_sequence = switched_off
     mapping.has_purge_gcode = purge is not None
     mapping.purge_gcode = purge
+    if isinstance(purge, OwnTarget):
+        purge.changer = changer
     return test, test.join()
+
+# A script of the printer's own that sets a temperature itself: by M104 (the
+# heater and what is stored for the tool in the head), or the heater alone
+# (SET_HEATER_TEMPERATURE, or TURN_OFF_HEATERS)
+class OwnTarget(FakeTemplate):
+    def __init__(self, script, temp, stored=True):
+        self.script, self.temp, self.stored = script, temp, stored
+    def render(self, context):
+        self.changer.heater.target = self.temp
+        if self.stored:
+            self.changer.targets[self.changer.tool] = self.temp
+        return self.script
+
+# The print has its own temperature after a join, whatever a script of the
+# printer has set, and also if it fails then (#487): the heater, and what the
+# tool gets at its next pick.  Nothing waits for the nozzle to cool down
+# where nothing did before.  One that was turned off stays off.
+def test_own_temperature():
+    for temp, nozzle, heat in (
+            (215., 215., "215"), (200., 215., "200"), (175., 215., "175"),
+            (120., 240., "120+"), (0., 215., "0")):
+        for own in (245., 100.):
+            for stored in (True, False):
+                for fail in (None, "PURGE"):
+                    test, res = cold_join(temp, nozzle, fail=fail,
+                                          purge=OwnTarget("PURGE", own,
+                                                          stored))
+                    what = "%g in the purge_gcode of a print at %g, %s" % (
+                        own, temp, fail)
+                    changer = test.mapping.changer
+                    ran = test.ran[test.ran.index("PURGE") + 1:]
+                    check(res == ("failed" if fail else True)
+                          and changer.heater.target == temp
+                          and changer.targets[1] == temp,
+                          "%s: %s, heater %g, stored %s" % (
+                              what, res, changer.heater.target,
+                              changer.targets[:2]))
+                    want = heat.strip("+") if fail else heat
+                    check(ran == [want] + BACK, "%s: then ran %s"
+                          % (what, ran))
+        for stored in (True, False):
+            for fail in (None, "PURGE"):
+                test, res = cold_join(temp, nozzle, fail=fail,
+                                      purge=OwnTarget("PURGE", 0., stored))
+                changer = test.mapping.changer
+                check(res == ("failed" if fail else True)
+                      and changer.heater.target == 0.
+                      and changer.targets[1] == (0. if stored else temp)
+                      and test.ran[-4:] == BACK
+                      and test.ran[-5] == "PURGE",
+                      "turned off in the purge_gcode of a print at %g, %s:"
+                      " heater %g, stored %s, ran %s" % (
+                          temp, fail, changer.heater.target,
+                          changer.targets[:2], test.ran))
+    # The unload_gcode of a join that fails: the old tool prints on after
+    # the pause, if it is still in the head.  (In its dock it is off.)
+    for fail in ("UNLOAD", "park", "pickup", "lost"):
+        for own in (245., 0.):
+            test = JoinTest(fail)
+            changer = test.mapping.changer
+            changer.heater.target = 205.
+            unload = test.mapping.unload_gcode = OwnTarget("UNLOAD", own)
+            unload.changer = changer
+            change_tool = changer._change_tool
+            def parks_cold(*args, **params):
+                changer.heater.target = 0.
+                change_tool(*args, **params)
+            changer._change_tool = parks_cold
+            check(test.join() == "failed" and test.state() == test.before
+                  and changer.heater.target == (
+                      205. if fail == "UNLOAD" and own else 0.),
+                  "%g in the unload_gcode, %s fails: heater %g, %s"
+                  % (own, fail, changer.heater.target, test.state()))
+    # Everything is to stop: no heater is set any more
+    before = FakePrinter.shutdown, tm.soft_cancel.is_aborting
+    for what in ("shutdown", "stop"):
+        try:
+            if what == "shutdown":
+                FakePrinter.shutdown = True
+            else:
+                tm.soft_cancel.is_aborting = lambda printer: True
+            test, res = cold_join(215., purge=OwnTarget("PURGE", 245.),
+                                  fail="PURGE")
+        finally:
+            FakePrinter.shutdown, tm.soft_cancel.is_aborting = before
+        check(res == "failed" and test.ran[-1] == "PURGE", "%s: ran %s"
+              % (what, test.ran))
 
 def test_join_temperatures():
     def purged(*heats):
@@ -911,6 +1000,8 @@ if __name__ == "__main__":
     print("ok   the purge of a spool join runs once, at its temperature")
     test_join_temperatures()
     print("ok   a spool join before the first layer, and right after a pick")
+    test_own_temperature()
+    print("ok   the temperature after a script that has set its own")
     test_join_purge_fails()
     print("ok   a spool join whose purge fails goes back to the print")
     test_join_nozzles()

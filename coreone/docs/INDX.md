@@ -2193,11 +2193,14 @@ before a print, or `M863` and `M864`. Options of your own go into a section of t
 ```
 
 The three are templates as in `[gcode_macro]`; they get `old_tool`, `new_tool` and `temperature`.
-`purge_gcode` is run once, when the new tool has reached its temperature; one that has nothing to
-do this time still takes the place of the waste bin. Without a `purge_gcode`, a printer with an
+`purge_gcode` is run once, when the new tool has reached its temperature; one that has nothing to do
+this time still takes the place of the waste bin. Without a `purge_gcode`, a printer with an
 `[indx_nozzle_cleaner]` section purges into the waste bin and wipes the nozzle (`enter_cleaner`,
-`purge_clean`, `clean`, `exit_cleaner`); one without only waits for the temperature. `temperature` is
-what the print has in `unload_gcode`, and what the nozzle purges at in `purge_gcode`.
+`purge_clean`, `clean`, `exit_cleaner`); one without only waits for the temperature. `temperature`
+is what the print has in `unload_gcode`, and what the nozzle purges at in `purge_gcode`. A script
+may set a temperature of its own (`M104`): afterwards, and also when the join fails, the nozzle and
+the stored target of its tool have the temperature of the print again. A heater that a script turned
+off stays off.
 
 ### Commands
 
