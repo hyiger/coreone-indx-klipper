@@ -27,14 +27,17 @@
 # ground down, or was never pushed in as far as the gears.  The sensor at
 # the inlet sees filament then, too, and the extruder turns without any
 # pull.  That is looked for when a tool purges into the waste bin, before
-# it prints: the pull has to be higher than it was with the extruder at
+# it prints: the pull has to get higher than it was with the extruder at
 # rest.  Only filament that leaves the nozzle counts.  What was pulled
 # back before the purge - by the printer (indx_auto_retract.py), by the
 # file, or by both - comes forth to the tip again first, and may do so
 # without a pull.  Where the filament is not known the purge says nothing.
 # In 92 purges of three tools with PLA the pull went up by 2.1 to 6.7 kg,
 # in 8 of a tool that fed nothing by 0.5 kg at most (0.4 mm nozzles, 4 to
-# 20 mm/s).
+# 20 mm/s).  A nozzle that is not full yet takes its time: in the first
+# purge of a tool that had waited for a day the pull went up from 0.8 to
+# 4.4 kg within 30 mm.  So one stretch of a purge with a pull is enough,
+# and a tool feeds nothing when none had one until the purge was over.
 #
 # M591 is that of Prusa's firmware: S1 and S0 switch the detection on and
 # off for the moves that follow, R goes back to what the configuration
@@ -57,13 +60,18 @@ MAX_SAMPLE = 2.
 # A purge: the pull at rest is that of the last REST_TIME before the
 # extruder begins to push, and at least of MIN_REST (s).  What brings the
 # filament back to the tip of the nozzle does not count, nor SKIP_LENGTH
-# after that, and what counts then is CHECK_LENGTH of filament (mm) that
-# went in at MIN_SPEED (mm/s) or more.  (The purge of a tool change in a
-# print is 13 mm, and 9 of them were pulled back before.)
+# after that, and what counts then is each CHECK_LENGTH of filament (mm)
+# that went in at MIN_SPEED (mm/s) or more.  (The purge of a tool change in
+# a print is 13 mm, and 9 of them were pulled back before.)  It is over
+# when the extruder has stood still for STOP_TIME (s) after that or pulls
+# back, some two seconds before the tool prints; when the nozzle leaves the
+# bin; or after MAX_LENGTH (mm) that counted.
 REST_TIME = .5
 MIN_REST = .2
 SKIP_LENGTH = 1.
 CHECK_LENGTH = 2.
+MAX_LENGTH = 20.
+STOP_TIME = .2
 MIN_SPEED = 2.5
 # The extruder stands still when it moves less than this between two
 # batches of samples (mm)
@@ -75,18 +83,24 @@ MAX_NOZZLE = .4
 # The purge of a tool whose filament is pulled back by so much (mm).
 # feed() takes the samples batch by batch, as the mean pull and the time
 # and the place of the extruder at both ends.  It returns by how much the
-# pull went up from rest when enough filament has gone in, else None.
-# (done: there is nothing more to come; end: when the nozzle leaves the
-# waste bin, once that is known.  What it extrudes after that is no purge,
-# also when the purge was too short.  alarm: the detection was not switched
-# on only in the middle of it)
+# pull went up from rest, once that is enough or the purge is over, else
+# None.  (best: the most that it went up by in a stretch of CHECK_LENGTH,
+# or None before there is one; done: there is nothing more to come; end:
+# when the nozzle leaves the waste bin, once that is known.  What it
+# extrudes after that is no purge, also when the purge was too short.
+# alarm: the detection was not switched on only in the middle of it)
 class PurgeCheck:
-    def __init__(self, tool, begin, back):
+    def __init__(self, tool, begin, back, enough):
         self.tool, self.begin, self.end = tool, begin, None
-        self.back = back
+        self.back, self.enough = back, enough
         self.rest = collections.deque()
         self.rest_pull = self.first = self.top = None
-        self.pull_time = self.time = self.length = 0.
+        # The filament that counts: the last stretch of it, and all of it
+        self.stretch = collections.deque()
+        self.pull_time = self.time = self.length = self.counted = 0.
+        self.best = None
+        # When the extruder pushed last
+        self.pushed_at = begin
         self.done, self.alarm = False, True
     def feed(self, start, end, pull, e_start, e_end):
         pushed = e_end - e_start
@@ -111,14 +125,31 @@ class PurgeCheck:
         if (e_start >= self.top - STANDS_STILL
             and e_start - self.first >= self.back + SKIP_LENGTH
             and pushed >= MIN_SPEED * (end - start)):
-            self.pull_time += pull * (end - start)
-            self.time += end - start
-            self.length += pushed
+            self.counted += pushed
+            self._add(pushed, end - start, pull)
         self.top = max(self.top, e_end)
-        if self.length < CHECK_LENGTH:
+        if pushed >= STANDS_STILL:
+            self.pushed_at = end
+        if (self.best is None
+            or (self.best < self.enough and self.counted < MAX_LENGTH
+                and pushed > -STANDS_STILL
+                and end - self.pushed_at < STOP_TIME)):
             return None
         self.done = True
-        return self.pull_time / self.time - self.rest_pull
+        return self.best
+    def _add(self, pushed, seconds, pull):
+        self.stretch.append((pushed, seconds, pull))
+        self.length += pushed
+        self.time += seconds
+        self.pull_time += pull * seconds
+        while self.length - self.stretch[0][0] >= CHECK_LENGTH:
+            pushed, seconds, pull = self.stretch.popleft()
+            self.length -= pushed
+            self.time -= seconds
+            self.pull_time -= pull * seconds
+        if self.length >= CHECK_LENGTH:
+            rise = self.pull_time / self.time - self.rest_pull
+            self.best = rise if self.best is None else max(self.best, rise)
 
 # The mean pull over a window of time.  feed() takes the samples as they
 # come, (time, pull in g), and returns the highest mean among them with
@@ -299,7 +330,7 @@ class IndxStuckFilament:
         mcu = self.printer.lookup_object('mcu')
         self.purge = PurgeCheck(
             tool, mcu.estimated_print_time(self.reactor.monotonic()),
-            auto_retract.retracted[tool])
+            auto_retract.retracted[tool], self.min_pull)
     # ... and it leaves the bin, after the moves that are queued now
     def _handle_leaves_bin(self):
         purge = self.purge
@@ -378,13 +409,16 @@ class IndxStuckFilament:
         purge, start, end = self.purge, data[0][0], data[-1][0]
         if start < purge.begin or end <= start:
             return
-        if (self.changer.tool != purge.tool or not self._is_printing()
-            or (purge.end is not None and end > purge.end)):
+        if self.changer.tool != purge.tool or not self._is_printing():
             self.purge = None
             return
-        pull = purge.feed(start, end,
-                          -sum([row[1] for row in data]) / len(data),
-                          self._motor_place(start), self._motor_place(end))
+        if purge.end is not None and end > purge.end:
+            pull, purge.done = purge.best, True
+        else:
+            pull = purge.feed(start, end,
+                              -sum([row[1] for row in data]) / len(data),
+                              self._motor_place(start),
+                              self._motor_place(end))
         if purge.done:
             self.purge = None
         if pull is None:

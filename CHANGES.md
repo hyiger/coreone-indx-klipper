@@ -3176,6 +3176,16 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   board kept what they had, until klippy was restarted. It is a flag now, which a new homing move,
   the end of one and a command that failed set right; `homing.py` is unchanged. Tests:
   `selftest_test.py`, and `homing_override_test.py` for the homing moves. — 2026-12-25
+- **A nozzle that is not full yet is no tool that feeds nothing (`indx_stuck_filament.py`, NO reflash).**
+  In a print of 2026-12-26 tool 7 was reported as not feeding, and the print was paused, although its
+  filament came out. It had waited for a day, and the pull went up slowly in its first purge: by 0.8 kg
+  in the 2 mm that the check looked at (1 kg is the least), and by 4.4 kg later in the same purge. Now
+  each 2 mm of a purge are looked at, one with enough of a pull will do, and a tool is reported only when
+  its purge is over. A tool that does feed nothing is reported about half a second later than before in
+  the purge of a tool change, still before it prints. Tried on the recordings of three prints with 149
+  purges: the 8 that fed nothing are found as before, and none of the others is taken for one. A purge
+  that is short (13 mm at a tool change, 4 mm of them new filament) still has little time to show a pull.
+  Tests: `stuck_filament_test.py` `test_fills`. ⚠ NOT TRIED ON THE PRINTER. — 2026-12-26
 - **A tool change is no stuck filament (`indx_stuck_filament.py`, `indx_toolchanger.py`, NO reflash).**
   The motor of the extruder turns the lock of the tools, and that pulls the filament of the tool
   tight. In a print of 2026-12-26 tool 3 was noted that way with 13.4 kg, more than the limit of 12 kg:
