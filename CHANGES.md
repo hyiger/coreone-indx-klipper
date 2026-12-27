@@ -3195,6 +3195,43 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   and `RESUME`), `run_macro_cancel_test.py` `test_heatbreak_fan` (a simulated head whose fan has
   stopped). How the real head reports such a fan is read from its firmware's sources, and has not
   been seen on a printer. — 2026-12-25
+- **INDX: a macro's `CLEAR_PAUSE` keeps the pause of a print that is still there.** Typed, it was
+  refused already. As a step of a macro it ended the pause: in a filament change `PAUSE` and `M600`
+  then parked the head where a hand may be, and `M24` continued a paused file from where the pause had
+  parked the head. The pause now stays until the print is gone (a cancel, `SDCARD_RESET_FILE`, the end
+  that a host sends) and then ends by itself. The macro goes on, and `RESUME` still works. Without an
+  INDX nothing changes. Tests: `sd_error_cancel_test.py` `test_clear_pause`. — 2026-12-26
+- **INDX: three timers and buttons that got in the way of a question.** After a canceled print the bed
+  stays where it is while the head is still in the dock that was calibrated by hand. The result of the
+  heater test goes to the console if a question came meanwhile, and does not take its place. And the
+  **Close** of the messages about stuck filament, a tool that feeds nothing and the fan of the heat
+  break carries the number of its message, so that it closes no later question. All of these were
+  found by `waiting_states_test.py`, whose list of open problems is empty now. Simulated only.
+  — 2026-12-26
+- **INDX: a host's pause of a print that Klipper has not seen.** `HOST_PRINT STATE=pause` or `resume`
+  stopped Klipper with an internal error when a `PAUSE` at idle was still held and X and Y were not
+  homed: the print that it noted was over again before the command was done. It is now the print of
+  that pause. And `STATE=pause` for such a print is refused while a question waits (a filament load,
+  a cold pull, the guided calibration, a dock calibrated by hand): it began a print there, so that
+  `PAUSE` and `M600` parked the head where a hand may be, and the buttons of the question were
+  refused. The host is told to stay paused (`action:paused`). A pause of a print that is known is
+  taken as before. Found by `waiting_states_test.py`; also in `sd_error_cancel_test.py`
+  `test_host_print_seen_in_its_pause` and `test_hands_on_sd_start`. Simulated only. — 2026-12-26
+- **INDX: every command in every waiting state (tests only).** New `waiting_states_test.py`. The
+  mistakes that reviews kept finding were commands that nobody had tried in one of the states in
+  which the printer waits for somebody. This test finds the states by itself, by pressing every
+  button of every prompt and by printing files that pause, change filament or stop in the waste
+  bin, and tries each command of the modules, macros, buttons and timers in all of them, and again
+  after what may happen meanwhile (a pause that is cleared, a print that its host ends, an idle
+  timeout, a purge by hand; two of these with a print): 1000 states, 300,000 tries, about 20
+  seconds. The verdict does not come from the table of `indx_gate.py`, but from what the hardware
+  is sent: nothing moves or feeds where a hand may be, no straight way through the wall of the
+  waste bin, a refused command has done nothing, nothing goes back to a print that is over, and
+  nothing else moves the head of a print. A new command, question or macro is tried without being
+  added anywhere; one that the test does not know how to judge makes it fail until it is told. With
+  the code of the last rounds of review it finds all 16 issues of this kind that it was checked
+  against (#349 to #443). What it found that is still open is listed in `KNOWN`, and an entry there
+  that is no longer needed makes it fail. — 2026-12-26
 - **INDX: M600 in a print that a host sends, and old buttons of its prompts (macros, NO reflash;
   ⚠ SIMULATED ONLY).** `M600` of `filament.cfg` took only `print_stats` for a print, which stays at
   `standby` while a host sends its g-code line by line: a color change of the slicer failed there,
