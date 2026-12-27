@@ -798,7 +798,8 @@ the line, and the `ok` that it waits for; the lines around it run.
   timeout turns them off.
 - **By what the host says**, which is better: `HOST_PRINT STATE=start|pause|resume|end`. After
   `start` the print is known from its first line on, before any move, and it is over only on
-  `end`, a `CANCEL_PRINT`, or when the X and Y motors are turned off. A `pause` is still a print
+  `end`, a `CANCEL_PRINT`, when the X and Y motors are turned off, or when a line of it
+  [fails and leaves the head somewhere else](#a-line-of-a-host-that-fails). A `pause` is still a print
   (its chamber settings stay, maintenance commands are refused), but not one that runs: a filament
   sensor or a lost nozzle doesn't pause it again. When nothing happens for the idle timeout
   (10 minutes) in such a pause, the bed and the motors stay on and only the nozzle is switched
@@ -841,10 +842,11 @@ an `M24` while the host's print is paused (`HOST_PRINT STATE=pause` without a `r
 refused.
 
 When such a print is stopped (`SOFT_ABORT`, a chamber that is too hot) or canceled at the printer, the
-lines that the host had sent by then still wait in Klipper. They are answered with `ok` and not run,
-until the print is over and the host is told (`action:cancel`): no heater comes on again, and the head
-stays where the cancel left it. A line of which only the start had arrived is one of them.
-`klippy.log` lists them ("Not run, as the print is being stopped").
+lines that the host had sent by then still wait in Klipper, or are on their way. Klipper reads until
+nothing has come for 0.1 s (3 s at most), and only then tells the host (`action:cancel`). What it has
+read is answered with `ok` and not run: no heater comes on again, and the head stays where the cancel
+left it. A line of which only the start had arrived is one of them. `klippy.log` has how many there were
+and the first of them ("Not run, as the print is being stopped").
 `M105`, `M112`, `M114`, `M115`, `SOFT_ABORT`, `TURN_OFF_HEATERS`, `RESTART`, `FIRMWARE_RESTART` and
 `HOST_PRINT STATE=end` do run. (Simulated only.)
 
@@ -854,17 +856,31 @@ Klipper stops the print if a tool change failed in that line and nobody is asked
 has moved the head and left it somewhere else (at a dock, in the waste bin, down at the bed), or X and Y
 are not homed any more: a home, a purge, a probe, a spool join, or a macro with one of these. The host
 gets the error and then `action:cancel`, the print is over (`HOST_PRINT STATE=end` changes nothing any
-more), and the lines that it had sent by then are left out as above. The head stays where it is, and the
-heaters stay on until the cancel script of the host or the idle timeout turns them off. What the host
-sends after that does run. A move (`G0` to `G3`) that is refused stops nothing, nor does an error in a
-print that is paused or that the host has canceled, or without a print. The lines that were sent behind a
-`HOST_PRINT` that is refused while somebody may have a hand at the tools are left out as well. (Simulated
-only.)
+more), and the lines that it had sent by then are left out as above. The heaters go off, and the head
+stays where it is. What the host sends after that does run. So does its own `CANCEL_PRINT`, if it had sent
+one by then, with all that comes after it. A move (`G0` to `G3`) that is refused stops nothing, nor does
+an error in a print that is paused or that the host has canceled, or without a print.
+
+A host whose print is to go on or to start, and doesn't, is told so in the same way: after a `RESUME`
+that is refused or fails while its print stays paused (`action:paused`), and after a `HOST_PRINT` that is
+refused while somebody may have a hand at the tools. The lines that it had sent behind it are left out as
+well, and the heaters stay as they are. (Simulated only.)
 
 **A host that sends lines ahead**, before the `ok` of the last one, is best told not to (in OctoPrint
-that is the setting for unacknowledged lines). What Klipper has read runs, and nothing holds it back: a
-failed tool change can't be asked about then and stops the print, and the pause for a
-[full waste bin](#a-full-waste-bin) comes after those lines instead of right after the purge.
+that is the setting for unacknowledged lines). A failed tool change can't be asked about then and stops
+the print, and every [pause](#a-pause-of-a-host-print) comes after those lines. A script that writes a
+whole file to the pseudo-terminal and doesn't wait for any answer can be canceled, but not paused in
+order: what it writes runs on in the pause.
+
+<a id="a-pause-of-a-host-print"></a>**A pause that isn't a line of the host** - from a screen or a
+console, for a runout, stuck filament, the fan of the heat break, a lost nozzle, or a full waste bin -
+finds the next line of the host on its way, and with some hosts a few more. Klipper tells the host first
+(`action:paused`), reads until nothing has come for 0.1 s, and runs those lines. Then `PAUSE` runs, and
+notes the place where the print really is. So none of them runs from the place where the pause parked the
+head, and `RESUME` goes on with the next one. If the print ends with those lines, or one of them fails and
+stops it, there is nothing to pause ("That print is already over, so it wasn't paused"). If one of them
+is a tool change, the print goes on with that tool, and an `M600` that was sent by a screen changes no
+filament and says so. A file, and a `PAUSE` with no print, wait for nothing. (Simulated only.)
 
 **Cancel, Pause and Resume of a screen while the printer heats.** A wait for a temperature (`M109`,
 `M190`, `M191`, `TEMPERATURE_WAIT`, `SOAK_WAIT`, the waits in a tool change, a purge or a filament
@@ -3258,9 +3274,10 @@ only.
 - **When:** the purge of a tool change is over, the nozzle is out of the bin (`G12 S91`), and the next
   line of the print has not run. This holds for a file and for a host's print. A print with one tool
   is only looked at after the purge at its start.
-  A host that has sent more lines ahead gets the pause after those that Klipper had read. If the nozzle is
-  in the bin again then, the pause comes after its next way out. If the print is paused then, or because
-  the tool fed nothing in that purge (`[indx_stuck_filament]`), it comes when the print goes on.
+  With a host the pause comes [after the lines that it had sent by then](#a-pause-of-a-host-print), and
+  none of them runs in it. If the nozzle is in the bin again when the bin is to be looked at, the pause
+  comes after its next way out. If the print is paused then, or because the tool fed nothing in that purge
+  (`[indx_stuck_filament]`), it comes when the print goes on.
 - **What happens:** `PAUSE` parks the head, the nozzle heater goes off, the beeper sounds three times,
   and a question comes up. **Emptied** sets the count to 0 and goes on. **Go on anyway** goes on
   without that. **Extended bin** is there until somebody has said which bin the printer has. The
