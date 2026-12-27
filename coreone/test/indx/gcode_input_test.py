@@ -255,7 +255,7 @@ def test_waiting_lines():
 # lines that wait stop the reading until they ran
 def test_busy():
     for m112 in (b"M112\n", b"N7 m112 ; hot " + DEGREE + b"\n",
-                 b"M112 ;\xb0\n"):
+                 b"M112 ;\xb0\n", b"M112;hot\n", b"N7 M112*45\n"):
         for i in range(1, len(m112)):
             host = Host()
             stops = []

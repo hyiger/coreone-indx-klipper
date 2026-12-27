@@ -124,7 +124,9 @@ WAITS = (
     (None, [ROOM + " MINIMUM=30"]), (None, ["NEST"]))
 WAYS = (("pause_resume/cancel", None), ("gcode/script", "CANCEL_PRINT"),
         ("gcode/script", " cancel_print\n"),
-        ("gcode/script", "CANCEL_PRINT JOB=1"))
+        ("gcode/script", "CANCEL_PRINT JOB=1"),
+        ("gcode/script", "CANCEL_PRINT ;of the screen"),
+        ("gcode/script", "CANCEL_PRINT JOB=1 X=5 ;of the screen"))
 
 # A cancel ends the wait: the print is canceled at once, once, and is no
 # print that failed
@@ -289,14 +291,63 @@ def test_job_number():
                   "%s at idle: %s, %s" % (name, asked, m.state()))
     # What a macro of the client is called with has no JOB in it.  (And
     # what may run now is asked for it: indx_gate.py does for depth 0)
-    m = Machine(False, True)
-    m.add_macro("PAUSE", "%s")
-    m.print_file("SLOW", "MARK")
-    m.script(4., "PAUSE JOB=1")
-    m.run(20.)
-    check(m.macro_params == [{}] and m.depths == [0]
-          and m.stats.state == "paused",
-          "the parameters of PAUSE: %s, %s" % (m.macro_params, m.state()))
+    for line, params in (
+            ("PAUSE JOB=1", {}), ("PAUSE ;a note", {}),
+            ("PAUSE JOB=1 X=5", {'X': "5"}),
+            ('PAUSE MSG="a;b \'c" JOB=1 A= ;d',
+             {'MSG': "a;b 'c", 'A': ""}),
+            ('PAUSE JOB=1 MSG="a b" Y=-1.5', {'MSG': "a b", 'Y': "-1.5"}),
+            ("PAUSE X=5 Y='a b' # a note", {'X': "5", 'Y': "a b"})):
+        m = Machine(False, True)
+        m.add_macro("PAUSE", "%s")
+        m.print_file("SLOW", "MARK")
+        m.script(4., line)
+        m.run(20.)
+        check(m.macro_params == [params] and m.depths == [0]
+              and m.stats.state == "paused", "the parameters of %s: %s, %s"
+              % (line, m.macro_params, m.state()))
+
+# However the one command is written that a script is, it is the command that
+# g-code makes of it: a comment, a line number, quotes or another parameter
+# do not take the number of the print from it.  And a number that is none is
+# an error, and nothing is done (#477)
+def test_job_as_written():
+    ways = ("%s JOB={} ;a note", "%s JOB={}; JOB=1", "%s job={} # a note",
+            ";a note\n\n%s JOB={}\n ; one more\n", "N5 %s JOB={}*33",
+            '\t%s \t JOB="{}"\r\n', "%s X=5 JOB={}",
+            "%s JOB={} VELOCITY=50 ;a note")
+    names = (("CANCEL_PRINT", "canceled", "cancelled"),
+             ("PAUSE", "paused", "paused"),
+             ("RESUME", "resumed", "complete"))
+    for i, way in enumerate(ways):
+        for name, done, state in names:
+            for job in (1, 7):
+                m = Machine(False, bool(i % 2))
+                m.print_file("SLOW", "MARK")
+                line = (way % (name if i % 3 else name.lower(),)).format(job)
+                asked = m.script(4., line)
+                m.run(20.)
+                what = "%r: %s, %s" % (line, asked, m.state())
+                if job == 1:
+                    check(asked['error'] is None
+                          and m.stats.state == state, what)
+                else:
+                    check(asked['error'] and m.has_said(
+                        "!! " + OTHER_PRINT + done)
+                          and m.stats.state == "complete"
+                          and m.ran == ["SLOW", "MARK"], what)
+    for i, job in enumerate(("JOB=", "JOB= X=5", "JOB=x", "JOB=-1", "JOB=1.0",
+                             "JOB==1", 'JOB=""', "JOB=1x ;1", "JOB='1 1'",
+                             "JOB", "JOB 1", 'JOB="1', "JOB =1", "JOB= 1")):
+        for name, done, state in names:
+            m = Machine(False, bool(i % 2))
+            m.print_file("SLOW", "MARK")
+            asked = m.script(4., "%s %s" % (name, job))
+            m.run(20.)
+            check(asked['error'] and asked['end'] and m.has_said("!! ")
+                  and m.stats.state == "complete"
+                  and m.ran == ["SLOW", "MARK"],
+                  "%s %s: %s, %s" % (name, job, asked, m.state()))
 
 # A second cancel: that of the first one goes on, also with a wait of its
 # macro, and the second has nothing left to do
@@ -581,12 +632,13 @@ def test_host_print():
 
 # The printer's own screens: a Cancel does not stand in line behind a Pause
 # that waits, and what is refused is shown
+def knob(m):
+    screen = object.__new__(menu.MenuManager)
+    screen.printer, screen.gcode = m.printer, m.gcode
+    screen.gcode_queue = []
+    return screen.queue_gcode
+
 def test_own_screens():
-    def knob(m):
-        screen = object.__new__(menu.MenuManager)
-        screen.printer, screen.gcode = m.printer, m.gcode
-        screen.gcode_queue = []
-        return screen.queue_gcode
     def touch(m):
         screen = object.__new__(gt911_touch.GT911Touch)
         screen.printer, screen.reactor = m.printer, m.reactor
@@ -602,16 +654,40 @@ def test_own_screens():
                                      "%s: %s" % (what, m.state())))
             m.run(20.)
             check(m.ran == ["CANCEL_PRINT"], "%s: %s" % (what, m.state()))
-            m = Machine()
-            send = make(m)
-            m.print_file("SLOW", "MARK")
-            m.at(4., lambda: send("PAUSE JOB=9"))
-            m.at(4.1, lambda: send("MARK"))
-            m.run(20.)
-            check(m.has_said("!! " + OTHER_PRINT + "paused")
-                  and m.stats.state == "complete"
-                  and sorted(m.ran) == ["MARK", "MARK", "SLOW"],
-                  "%s: refused: %s" % (what, m.state()))
+            for line, said in (("PAUSE JOB=9", OTHER_PRINT + "paused"),
+                               ("\nPAUSE JOB=9 ;x", OTHER_PRINT + "paused"),
+                               ("CANCEL_PRINT JOB=", "CANCEL_PRINT: JOB has"
+                                " to be a whole number. No print was"
+                                " canceled.")):
+                m = Machine()
+                send = make(m)
+                m.print_file("SLOW", "MARK")
+                m.at(4., lambda: send(line))
+                m.at(4.1, lambda: send("MARK"))
+                m.run(20.)
+                check(m.has_said("!! " + said) and m.stats.state == "complete"
+                      and sorted(m.ran) == ["MARK", "MARK", "SLOW"],
+                      "%s: %r is refused: %s" % (what, line, m.state()))
+
+# A SOFT_ABORT of the menu goes around the wait that has g-code, however it
+# is written there
+def test_menu_abort():
+    manager = menu.MenuManager
+    try:
+        for script in ("SOFT_ABORT", "\nSOFT_ABORT ;stop\n", "SOFT_ABORT;stop",
+                       "; stop it\nsoft_abort", "N3 SOFT_ABORT*12"):
+            manager._soft_cancel_hooked = False
+            queue_gcode = manager.queue_gcode
+            m = Machine(True, True)
+            send = knob(m)
+            manager.queue_gcode = queue_gcode
+            m.print_file("M109 S215", "MARK")
+            m.at(8., lambda: send(script))
+            m.run(10.)
+            check(m.ran == ["CANCEL_PRINT"] and m.is_over("standby"),
+                  "%r in the menu: %s" % (script, m.state()))
+    finally:
+        manager._soft_cancel_hooked = True
 
 # What a screen can see while its request waits
 def test_status():

@@ -867,7 +867,9 @@ change) keeps g-code to itself, and the command of a screen would only run after
   wasn't paused").
 - A screen can name the print: `CANCEL_PRINT JOB=<n>`, `PAUSE JOB=<n>`, `RESUME JOB=<n>`, with the
   number in `printer.indx_toolchanger.job` (without the tool changer: `print_stats.job_count`). This is
-  read only when it is the whole script, and the macro of that name doesn't get it.
+  read only when the command is the whole script, but for comments, and the macro of that name doesn't
+  get it. Other parameters (`RESUME JOB=<n> VELOCITY=50`) reach the command. A `JOB` that is no whole
+  number is an error, and nothing is done.
 - If the `CANCEL_PRINT` macro fails, the print is over all the same and the heaters go off.
 
 This is for what Moonraker, a screen of the printer (menu, touch) or another client of the API sends as

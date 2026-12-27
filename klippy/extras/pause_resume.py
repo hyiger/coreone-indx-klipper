@@ -3,13 +3,11 @@
 # Copyright (C) 2019  Eric Callahan <arksine.code@gmail.com>
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import re
+import shlex
 from . import indx_gate
 
-# What a screen sends to end, to pause or to resume a print.  (JOB: the
-# number of the print that it means, indx_toolchanger.job)
-SENT_R = re.compile(r'\s*(CANCEL_PRINT|PAUSE|RESUME)(?:\s+JOB=(\d+))?\s*$',
-                    re.IGNORECASE)
+# What a screen sends to end, to pause or to resume a print, and what that
+# did to it
 DONE = {'CANCEL_PRINT': "canceled", 'PAUSE': "paused", 'RESUME': "resumed"}
 # How long a host may take for its next line, once it reads an "ok" (seconds)
 LAST_LINE_TIME = .100
@@ -110,20 +108,53 @@ class PauseResume:
         if stats is None or stats.state not in ("printing", "paused"):
             return None, None
         return stats.job_count, "file"
+    # The cancel, the pause or the resume that a script is, or None.  (In a
+    # longer script they are what they were)
+    def _find_sent(self, script):
+        gcmd = self.gcode.get_single_command(script)
+        if gcmd is None or gcmd.get_command() not in DONE:
+            return None
+        return gcmd
     def is_sent(self, script):
-        return SENT_R.match(script) is not None
+        return self._find_sent(script) is not None
+    # JOB is the number of the print that is meant (indx_toolchanger.job), and
+    # none of the command's own parameters: that number, or None, and the
+    # script without it.  One that is no number is an error, as without it
+    # the command would be for any print (#477)
+    def split_job(self, gcmd, script):
+        name = gcmd.get_command()
+        params = self.gcode._get_extended_params(gcmd).get_command_parameters()
+        if 'JOB' not in params:
+            return None, script
+        try:
+            job = int(params.pop('JOB'))
+        except ValueError:
+            job = -1
+        if job < 0:
+            raise self.gcode.error("%s: JOB has to be a whole number. No print"
+                                   " was %s." % (name, DONE[name]))
+        return job, " ".join([name] + ["%s=%s" % (key, shlex.quote(value))
+                                       for key, value in params.items()])
+    # (a menu and a touch screen only log an error)
+    def _refuse(self, msg):
+        self.gcode._respond_error(msg)
+        raise self.gcode.error(msg)
     # A script as a screen sends it.  A cancel, a pause or a resume is
     # noted for the print that there is now, before it waits for its turn:
     # it is for no other print, and a wait for a temperature ends for a
     # cancel (soft_cancel.py)
     def run_sent(self, script):
-        m = SENT_R.match(script)
-        if m is None:
+        gcmd = self._find_sent(script)
+        if gcmd is None:
             self.gcode.run_script(script)
             return
-        name, job = m.group(1).upper(), self._find_job()[0]
-        if m.group(2) is not None:
-            job = int(m.group(2))
+        name = gcmd.get_command()
+        try:
+            job, script = self.split_job(gcmd, script)
+        except self.gcode.error as e:
+            self._refuse(str(e))
+        if job is None:
+            job = self._find_job()[0]
         request = (name, job)
         self.requests = list(self.requests) + [request]
         if name == "PAUSE":
@@ -133,7 +164,7 @@ class PauseResume:
             # again and again)
             self.requests.remove(request)
             if self._is_due(name, job):
-                self._run_request(name, job)
+                self._run_request(name, script)
     def _is_due(self, name, job):
         now, source = self._find_job()
         # (no print when it was sent, and one of a host now: that one was
@@ -143,20 +174,18 @@ class PauseResume:
                 self.gcode.respond_info("That print is already over, so it"
                                         " wasn't %s" % (DONE[name],))
                 return False
-            msg = ("Another print has started since, so it wasn't %s. Try"
-                   " again if you mean this one" % (DONE[name],))
-            # (a menu and a touch screen only log an error)
-            self.gcode._respond_error(msg)
-            raise self.gcode.error(msg)
+            self._refuse("Another print has started since, so it wasn't %s."
+                         " Try again if you mean this one" % (DONE[name],))
         if name != "CANCEL_PRINT" and self.is_cancel_asked():
             self.gcode.respond_info("The print is being canceled, so it"
                                     " wasn't %s" % (DONE[name],))
             return False
         return True
-    def _run_request(self, name, job):
+    def _run_request(self, name, script):
+        job = self._find_job()[0]
         self.canceling = name == "CANCEL_PRINT"
         try:
-            self.gcode.run_script_in_mutex(name)
+            self.gcode.run_script_in_mutex(script)
         except self.gcode.error:
             # A wait may have been cut short for the cancel: the print must
             # not go on without that temperature
