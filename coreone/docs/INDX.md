@@ -812,7 +812,11 @@ and the procedure that waits stay as they were:
   a cold pull or the guided calibration waits for an answer, or a dock is being calibrated by hand.
   The message says which one and how to end it, as in "Cannot start an SD print: a cold pull is
   waiting for an answer. Answer its prompt, or run _COLD_PULL_ABORT to end it." `printer.indx_toolchanger.hands_on`
-  has that text (`None` when nothing waits), and a delayed print (`PRINT_AFTER`) goes by it too.
+  has that text (`None` when nothing waits), and a delayed print (`PRINT_AFTER`) goes by it too. A
+  delayed print is also refused while the dock screws are tight, from the first dock that the guided
+  calibration measures until **All loosened** (the saved variable `calibrate_screws`): it would pick
+  its first tool from a dock that can't give way, with nobody there. One that was set before that
+  doesn't start.
 
 A paused SD print goes on as before: with `RESUME` after `PAUSE`, with `M24` after `M25`. `RESUME`
 goes on with the print that was paused and with no other. If a macro unloaded that print since
