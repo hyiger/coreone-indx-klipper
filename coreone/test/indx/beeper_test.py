@@ -183,8 +183,8 @@ class Command:
         self.printer.sent.append((self.name, params, minclock, reqclock))
 
 NEEDS, DONE = indx_beeper.NEEDS_USER_EVENT, indx_beeper.DONE_EVENT
-THREE = [(.25, .175), (.45, 0.), (.65, .175), (.85, 0.), (1.05, .175),
-         (1.25, 0.)]
+# (the full volume is a pin that is on for half of each period)
+THREE = [(.25, .5), (.45, 0.), (.65, .5), (.85, 0.), (1.05, .5), (1.25, 0.)]
 
 def test_beeps():
     p = Printer()
@@ -200,18 +200,18 @@ def test_beeps():
     # The next one comes after it, and what would come too late does not
     p.send_event(DONE)
     tones = p.tones()
-    check(tones == [(1.85, .175), (2.65, 0.)], "a beep after it: %s"
+    check(tones == [(1.85, .5), (2.65, 0.)], "a beep after it: %s"
           % (tones,))
     p.send_event(NEEDS)
     check(not p.sent, "a pile of beeps: %s" % (p.sent,))
     p.now += 60.
     p.send_event(DONE)
     tones = p.tones()
-    check(tones == [(.25, .175), (1.05, 0.)], "one long beep: %s" % (tones,))
+    check(tones == [(.25, .5), (1.05, 0.)], "one long beep: %s" % (tones,))
     # Another volume
-    p = Printer("volume: 1.0\n")
+    p = Printer("volume: 0.35\n")
     p.send_event(DONE)
-    check(p.tones()[0][1] == .5, "the full volume")
+    check(p.tones()[0][1] == .175, "a lower volume")
     print("ok   the beeps, one after the other")
 
 def test_switch():
@@ -268,7 +268,7 @@ def test_question():
     while not p.sent and p.now < 200.:
         p.wait(p.waketime - p.now)
     tones = p.tones()
-    check(tones == [(.25, .175), (.45, 0.)], "one short beep: %s" % (tones,))
+    check(tones == [(.25, .5), (.45, 0.)], "one short beep: %s" % (tones,))
     check(p.questions(60.) == 1 and not p.sent, "it beeps again")
     # The same prompt again, also after a move: M600.  Another text of it,
     # at once: a spool that is held to the reader

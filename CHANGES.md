@@ -3467,6 +3467,11 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   Tests: `beeper_test.py` (with the real macros), `head_in_dock_test.py`, `run_print_test.py`
   `test_question`. ⚠ SIMULATED ONLY. — 2026-12-25
 
+- **The beeper is louder (`indx_beeper.py`, NO reflash).** With the volume of Prusa's firmware
+  (`volume: 0.35`) the beeps were not loud enough on the first printer. The default is the full volume
+  now, `volume: 1`; the tone stays at 950 Hz, which was picked there over 2000 to 4000 Hz. A
+  `printer.cfg` that sets `volume` keeps its own. `beeper_test.py`. — 2026-12-26
+
 - **The printer beeps when it needs somebody (new module `indx_beeper.py`, NO reflash).** The buzzer
   of the xBuddy (PA0) was not used. Now three short beeps say that a print stopped by itself and
   waits: a `PAUSE` or `M600` in its file (after the unload), filament that ran out or is stuck, a

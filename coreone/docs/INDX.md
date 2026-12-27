@@ -3649,9 +3649,10 @@ A heater whose temperature is not read for 30 seconds has failed.
 
 ## Beeper
 
-> The pin, the tone and the volume are those of Prusa's firmware. Heard on the printer
-> (2026-12-25): `BEEPER TEST=1`, and the three short beeps of a print that stopped because its
-> filament was stuck. The one short beep has run on the simulated machine only.
+> The pin and the tone are those of Prusa's firmware. Heard on the printer (2026-12-25):
+> `BEEPER TEST=1`, and the three short beeps of a print that stopped because its filament was stuck;
+> on 2026-12-26 the one short beep. The volume of Prusa's firmware (0.35) was not loud enough there:
+> of six beeps between 950 and 4000 Hz the one of 950 Hz at the full volume was picked.
 
 The xBuddy has a buzzer, and `[indx_beeper]` uses it when the printer needs somebody.
 
@@ -3697,7 +3698,7 @@ buzzer then. The beeps do not take part in the moves of a print, and never hold 
 [indx_beeper]
 pin: PA0
 #enable: True       # until BEEPER ENABLE was used once
-#volume: 0.35       # 0 to 1
+#volume: 1.0        # above 0, up to 1 (Prusa's firmware has 0.35)
 #frequency: 950     # Hz
 ```
 
