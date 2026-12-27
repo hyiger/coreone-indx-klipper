@@ -3978,6 +3978,21 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `printer.indx_filament_sensors.runout_tool` is the runout of the print that runs, no longer the last
   one there ever was, and `runout_job` its number (#236). New unit test `print_bound_test.py`; not
   tried on a printer. — 2026-12-24
+- **What was refused, or belongs to the print before, leaves nothing behind (host-side and macros,
+  NO reflash; ⚠ SIMULATED ONLY).** The number of a "Try again" question was given to the next
+  question too when the file of the variables could not be written, so an old button moved the
+  head. These numbers now count from a random start in memory, a write that fails leaves the old
+  variables whole, and every macro saves its number before it shows it (#478).
+  `SET_GCODE_OFFSET Z=.. MOVE=1` kept its new offset when the move was refused ("Move out of
+  range"), and the next line of the print went there. The move comes first now, and
+  `[exclude_object]` and the `G10` of `[firmware_retraction]` leave nothing of a refused move
+  behind either (#484). A runout that was seen in the last command of one print ran the filament
+  change in the next one. It now has the number of its print, and so has a heat break fan that has
+  stopped; the look for filament and the one after a refused `RESUME` decide only when it is their
+  turn (#486). An `M104` in the `purge_gcode` of a spool join, or in the `unload_gcode` of one that
+  fails, stayed as the temperature of the print. The heater and the tool now get the print's again,
+  unless the heater was turned off (#487). Not tried on a printer. — 2026-12-27
+
 - **INDX: a spool join that fails leaves the tool mapping alone, and a cancel sets the purge
   current back (host-side, NO reflash; issues #196, #203).** `do_join` of `indx_tool_mapping.py`
   switched the mapping on, mapped the g-code tool of the old tool to the new one and copied the
