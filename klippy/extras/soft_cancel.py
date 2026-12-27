@@ -22,7 +22,8 @@
 #
 # A CANCEL_PRINT that a screen sends ends the heater waits as well, without
 # this section: pause_resume.py notes it before it waits for the mutex, and
-# check_abort() asks for that too.
+# check_abort() asks for that too.  A PAUSE ends those that the print can do
+# again: M190 and M191 of a file.
 #
 # Config (empty section enables it):
 #   [soft_cancel]
@@ -80,12 +81,15 @@ def check_abort(printer, what="heat wait"):
     pause_resume = printer.lookup_object('pause_resume', None)
     if pause_resume is None:
         return
-    if not pause_resume.is_cancel_asked():
-        pause_resume.tell_pause()
+    if pause_resume.is_cancel_asked():
+        reason = "Print canceled"
+    elif pause_resume.is_pause_due():
+        reason = "Print paused"
+    else:
         return
     # Somebody asked for that, so it is no error of the print (gcode.py and
     # virtual_sdcard.py look at is_asked)
-    error = printer.command_error("Print canceled during %s" % (what,))
+    error = printer.command_error("%s during %s" % (reason, what))
     error.is_asked = True
     raise error
 

@@ -3,7 +3,7 @@
 # Copyright (C) 2018-2024  Kevin O'Connor <kevin@koconnor.net>
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import os, sys, logging, io
+import os, re, sys, logging, io
 from . import soft_cancel
 
 VALID_GCODE_EXTS = ['gcode', 'g', 'gco']
@@ -19,7 +19,12 @@ DEFAULT_ERROR_GCODE = """
 {% endif %}
 """
 
+# A line that sets the temperature of the bed or of the chamber and waits
+WAIT_LINE_R = re.compile(r'\s*(?:N\d+\s*)?M19[01](?!\d)', re.IGNORECASE)
+
 class VirtualSD:
+    # The line of the file that runs
+    line = ""
     def __init__(self, config):
         self.printer = config.get_printer()
         # sdcard state
@@ -462,6 +467,12 @@ class VirtualSD:
             logging.exception("virtual_sdcard on_error")
         self.on_error_running = False
     # (what stops the print does not stop that, see soft_cancel.py)
+    # Whether a line of the file runs that sets the temperature of the bed
+    # or of the chamber and waits for it, and does nothing else: it can run
+    # again.  (Not a macro that somebody has in its place)
+    def is_wait_line(self):
+        return (self.cmd_from_sd and not self.gcode.script_depth
+                and WAIT_LINE_R.match(self.line) is not None)
     def is_on_error_running(self):
         return self.on_error_running
     # Background work timer
@@ -539,7 +550,7 @@ class VirtualSD:
                 continue
             # Dispatch command
             self.cmd_from_sd = True
-            line = lines.pop()
+            self.line = line = lines.pop()
             if sys.version_info.major >= 3:
                 line_size = len(line.encode())
             else:
@@ -550,8 +561,8 @@ class VirtualSD:
                 self.gcode.run_script(line)
             except self.gcode.error as e:
                 if getattr(e, 'is_asked', False):
-                    # A cancel ended its wait and has the next turn.  The
-                    # line isn't done: a print that goes on all the same
+                    # A cancel or a pause ended its wait and has the next
+                    # turn.  The line isn't done: a print that goes on
                     # waits for that temperature again
                     self.cmd_from_sd = False
                     self.next_file_position = self.file_position
