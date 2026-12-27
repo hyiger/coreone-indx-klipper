@@ -852,11 +852,19 @@ class Wire:
         self.io = world.objects['gcode_io'] = gcode.GCodeIO(world)
         world.register_event_handler("pause_resume:cancel_host_print",
                                      self._note_cancel)
-        self.late = b""
+        self.late, self.soon, self.pause = b"", [], world.reactor.pause
+    # Lines that are still on their way when klippy waits for them (soon, each
+    # in a read of its own)
+    def _pause(self, waketime):
+        if self.soon:
+            self.peer.sendall(self.soon.pop(0))
+            self.io._process_data(0.)
+        return self.pause(waketime)
     # A fresh printer, that is busy (as one is that moves).  Before
     # a tool change is on its way to a dock more comes in (late)
     def fresh(self, idle):
         self.world.fresh(idle)
+        self.world.reactor.pause = self._pause
         self.world.status['idle_timeout']['state'] = "Printing"
         self.io.moves_read = self.io.moves_run = self.cancels = 0
         self.read()
@@ -872,6 +880,7 @@ class Wire:
     def close(self):
         world = self.world
         world.objects['gcode_io'] = self.fake
+        world.reactor.pause = self.pause
         for handler in (self._note_cancel, self.io._handle_cancel):
             world.handlers["pause_resume:cancel_host_print"].remove(handler)
         world.handlers["gcode:command_error"].clear()
@@ -958,6 +967,7 @@ def test_lines_behind_a_failed_change(world, idle, undisturbed):
                 ("a second read", [b"T3\n"], moves, b"", 3, ()),
                 ("both", [b"T3\nG1 X120\n"], b"G1 X130 Y90\nM104 S210\n",
                  b"", 4, ()),
+                ("the next reads", [b"T3\n"], b"", b"", 3, ()),
                 ("a line that was started", [b"T3\nG1 X1"], b"2", b"0\n", 2,
                  ()),
                 ("only the start of one", [b"T3\nG1 X12"], b"", b"0\n", 2,
@@ -971,6 +981,9 @@ def test_lines_behind_a_failed_change(world, idle, undisturbed):
             what = "%s, %s" % (kind, name)
             if kind == "refused" and (late or name == "a second read"):
                 continue
+            # (what fails in a dock takes a while: they have come by then)
+            if kind != "refused" and name == "the next reads":
+                continue
             play = start_on_wire(world, wire, idle)
             printed, docks = len(world.printed), list(tc.docks)
             if name == "no question":
@@ -980,7 +993,10 @@ def test_lines_behind_a_failed_change(world, idle, undisturbed):
             else:
                 fail_at(world, 1, **fails)
             wire.late, world.sent = late, []
+            if name == "the next reads":
+                wire.soon = [b"G1 X120\n", b"G1 X130 Y90\n"]
             wire.write(*blocks)
+            check(not wire.soon, "%s: not read" % (what,))
             place = list(m.pos)
             if end:
                 wire.write(end)
@@ -1146,6 +1162,30 @@ def test_lines_behind_a_failed_line(world, idle, undisturbed):
               % (state, world.printed[-2:], said))
     for name in commands:
         del gc.ready_gcode_handlers[name]
+    wire.close()
+
+# What else a line of a host may be that leaves its print where it can't go on
+def test_other_lines(world, idle, undisturbed):
+    wire = Wire(world)
+    tc, m, gc = world.changer, world.shop, world.gcode
+    pr = world.machine.pr
+    # A tool change that fails among the lines that a pause waits for: that
+    # is no time for a question, and there is no print to pause
+    start_on_wire(world, wire, idle)
+    fail_at(world, 1, fail_parks=3)
+    printed, world.sent = len(world.printed), []
+    wire.soon = [b"G1 X115\nT3\nG1 X120\n"]
+    error, sent = world.send("PAUSE")
+    said = wire.read()
+    check([p.line for p in world.printed[printed:]] == ["G1 X115"]
+          and tc.current_job()[2] == "none" and world.due() is None
+          and world.state.asked is None and not pr.is_pause_held()
+          and [s for s in said if "action:" in s]
+          == ["// action:paused", "// action:cancel"]
+          and [s for s in said if "already over" in s]
+          and not world.status['extruder']['target'],
+          "a change that fails before a pause: %s, %s, %s, %s" % (
+              world.printed[printed:], tc.current_job(), world.due(), said))
     wire.close()
 
 # What closes its own prompt, or asks something, leaves this question alone

@@ -9,13 +9,14 @@
 # nozzle is out of the bin, and the next line of the print has not run.
 # Then purged_gcode counts, and pauses the print if the bin is full.
 #
-# A host may have sent more lines by then.  These run first: held back they
-# would be late, and in the pause they would be at the wrong place.  The look
-# at the bin that is due is not dropped for that (#485): it comes as soon as
-# that print is printing, no command runs, and the head is out of the bin.
-# So what stops a look (the nozzle is in the bin again, or the print is
-# paused) also has an end that asks for the next one: the way out of the bin,
-# or the print that goes on.
+# A host may have sent more lines by then.  Those that klippy has read run
+# before the look, and those that come while it looks before the pause (PAUSE
+# of pause_resume.py sees to that): none runs in the pause.  The look that is
+# due is not dropped for them (#485): it comes as soon as that print is
+# printing, no command runs, and the head is out of the bin.  So what stops a
+# look (the nozzle is in the bin again, or the print is paused) also has an end
+# that asks for the next one: the way out of the bin, or the print that goes
+# on.
 #
 # A bin that is full is no reason to lose a print: an error in that script
 # is noted, and the print goes on.

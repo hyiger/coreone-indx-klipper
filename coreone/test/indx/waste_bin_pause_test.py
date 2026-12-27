@@ -371,7 +371,7 @@ def test_lines_ahead():
 # The same with the real mutex of g-code, for which the look waits, and with the
 # real reader of what a host sends (wait_end_test.py): what runs before the
 # pause, for lines that come together, for a host that waits for each "ok" and
-# for a file
+# for a file.  (More hosts: host_lines_test.py)
 def test_with_the_real_mutex():
     import wait_end_test
     purge = ["G12 S90", "G12 S30", "G12 S91"]
@@ -421,8 +421,8 @@ def test_with_the_real_mutex():
     answer.sent = []
     m.reactor.register_timer(answer, 2.)
     m.run(4.)
-    check(m.moved == purge + ["PAUSE", "G1 X1"], "a host that waits for each"
-          " ok: %s" % (m.moved,))
+    check(m.moved == lines + ["PAUSE"] and answers.count("ok") == 4,
+          "a host that waits for each ok: %s" % (m.moved,))
     # A file
     m, tc, peer = machine()
     tc._end_host_print()

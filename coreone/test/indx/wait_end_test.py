@@ -531,20 +531,28 @@ class Peer:
         self.own.setblocking(False)
         start_args = {'gcode_fd': self.own.fileno()}
         m.printer.get_start_args = lambda: start_args
+        # (a socket that is polled by the time of the test, while klippy wants
+        # to read it)
+        self.callback = None
+        m.reactor.register_fd = self.register_fd
+        m.reactor.unregister_fd = lambda handle: self.register_fd(None, None)
         self.io = klippy_gcode.GCodeIO(m.printer)
         self.io._handle_ready()
         m.printer.get_start_args = lambda: {}
-        # (a socket that is polled by the time of the test)
-        m.reactor.unregister_fd(self.io.fd_handle)
         m.reactor.register_timer(self.poll, m.reactor.NOW)
+    def register_fd(self, fd, callback):
+        self.callback = callback
+        return self
     def poll(self, eventtime):
+        if self.callback is None:
+            return eventtime + .001
         try:
             self.own.recv(1, socket.MSG_PEEK)
         except BlockingIOError:
-            return eventtime + .01
+            return eventtime + .001
         # (also while a line of an earlier read runs)
-        self.m.reactor.register_callback(self.io._process_data)
-        return eventtime + .01
+        self.m.reactor.register_callback(self.callback)
+        return eventtime + .001
     def send(self, when, *lines):
         data = "".join([line + "\n" for line in lines]).encode()
         self.m.at(when, lambda: self.sock.sendall(data))
@@ -554,6 +562,8 @@ def add_changer(m):
     tc.printer, tc.reactor, tc.gcode = m.printer, m.reactor, m.gcode
     tc.calibrating, tc.tool = None, None
     tc.toolhead = m.objects['toolhead']
+    tc.name, tc.head_in_dock, tc.lost_tool = "indx_toolchanger", None, None
+    tc.busy, tc.last_change = False, {'id': 0, 'completed': False}
     tc.counts = {'failed_changes': 0}
     tc._init_stream()
     # (what is read of the head, for a pause and its end)
@@ -568,14 +578,15 @@ def add_changer(m):
 # ... and one that prints what a host sends
 def host_machine():
     m = Machine(True)
+    # (klippy has its reader before any section)
+    peer = Peer(m)
+    m.objects['gcode_io'] = peer.io
     tc = add_changer(m)
     m.moved = []
     for name in ("G1", "M105"):
         m.gcode.register_command(name, None)
         m.gcode.register_command(
             name, lambda gcmd: m.moved.append(gcmd.get_commandline()))
-    peer = Peer(m)
-    m.objects['gcode_io'] = peer.io
     tc._start_host_print(True)
     return m, tc, peer
 

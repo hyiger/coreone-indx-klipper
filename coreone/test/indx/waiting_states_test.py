@@ -380,7 +380,8 @@ class World:
             return f, size
         sd_open_file, m.sd._open_file = m.sd._open_file, open_file
         self.objects['heaters'] = type("Heaters", (), {
-            'heaters': {'extruder': tc.heater}})()
+            'heaters': {'extruder': tc.heater}, 'turn_off_all_heaters':
+            lambda s: self.status['extruder'].update(target=0.)})()
         self.register_event_handler("indx_toolchanger:host_print",
                                     m.pr.handle_host_print)
         self.register_event_handler("pause_resume:cancel_host_print",

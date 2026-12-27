@@ -1606,9 +1606,11 @@ class FakeGcodeIO:
     def get_waiting_lines(self):
         return list(self.waiting_lines)
     moves_read = moves_run = 0
-    is_dispatching = False
-    def cancel_lines(self):
+    is_dispatching = in_command = False
+    def cancel_lines(self, until_cancel=False):
         self.waiting_lines = ()
+    def run_sent_lines(self):
+        pass
 
 def host_changer(m):
     objects = m.printer.objects
@@ -1779,6 +1781,7 @@ class PtyMutex:
         pass
 
 class PtyDispatch:
+    script_depth = 0
     def __init__(self, m, tc):
         self.m, self.tc = m, tc
         self.mutex = PtyMutex()

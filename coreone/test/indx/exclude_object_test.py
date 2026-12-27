@@ -126,6 +126,8 @@ class Changer:
         return None
     def get_change_due(self):
         return None
+    def is_at_print(self):
+        return True
     def get_unfinished(self):
         return None
     def get_print_tool(self):
@@ -158,6 +160,8 @@ class Value:
 
 class GcodeIO:
     is_dispatching = False
+    def run_sent_lines(self):
+        pass
 
 class Tower:
     active = False
