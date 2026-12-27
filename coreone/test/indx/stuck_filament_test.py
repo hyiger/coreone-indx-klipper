@@ -301,8 +301,13 @@ class Printer:
         self.said.append(msg)
     def respond_raw(self, msg):
         self.raw.append(msg)
+    # (or the print comes to its end before it can stop: no pause)
+    ends = False
     def send_pause_command(self):
         self.ran.append("(pause)")
+        if self.ends:
+            self.set_state("none")
+        return not self.ends
     def run_script_from_command(self, script):
         command = script.split()[0]
         self.ran.append(script)
@@ -482,6 +487,15 @@ def test_action():
     p.play(-15000., .4)
     check(p.ran[1:] == ["(pause)", "PAUSE\nM400"] and p.state == "paused",
           "a script that failed: %s" % (p.ran,))
+    # The print comes to its end before it can stop: no pause is held for it
+    # (#480)
+    for options in (ON + "stuck_gcode:\n", script):
+        p = Printer(options)
+        p.fails, p.ends = ("_FILAMENT_STUCK",), True
+        p.play(-15000., .4)
+        check(p.ran[-1:] == ["(pause)"] and p.state == "none" and not p.beeps
+              and not [s for s in p.said if "is paused" in s],
+              "a pause at the end of the print: %s, %s" % (p.ran, p.said))
     # The turn of the pause comes late: after a tool change, or the end
     for tool, state in ((1, "printing"), (None, "printing"), (0, "none"),
                         (0, "paused")):
@@ -1072,8 +1086,7 @@ class FanPrinter(print_job_test.Machine):
             'gcode': self, 'gcode_macro': self, 'indx_head': self.head,
             'indx_toolchanger': self.changer,
             'indx_selftest': self.selftest})
-        self.objects['pause_resume'].send_pause_command = (
-            lambda: self.ran.append("(pause)"))
+        self.objects['pause_resume'].send_pause_command = self.send_pause
         fileconfig = configfile.ConfigFileReader().build_fileconfig(
             "[indx_heatbreak_fan]\n" + options, "printer.cfg")
         self.module = indx_heatbreak_fan.load_config(
@@ -1081,6 +1094,13 @@ class FanPrinter(print_job_test.Machine):
                                      "indx_heatbreak_fan"))
         if "klippy:ready" in self.handlers:
             self.handlers["klippy:ready"]()
+    # (or the print comes to its end before it can stop: no pause)
+    ends = False
+    def send_pause(self):
+        self.ran.append("(pause)")
+        if self.ends:
+            self.end()
+        return not self.ends
     # klippy
     def get_reactor(self):
         return self.reactor
@@ -1421,6 +1441,19 @@ def test_fan_late():
         check(ran == want and beeps == 1 and p.look()[2] == "paused"
               and p.head.target == 0 and "Heat the nozzle" in said[-1],
               "%r: %s, %s" % (options, said, ran))
+    # The print comes to its end before it can stop: no pause is held for
+    # it, and the nozzle is off (#480)
+    for options, fails in (("", ()), (FAN_SCRIPT, (script,))):
+        p = FanPrinter(options)
+        p.fails, p.ends = fails, True
+        p.print_file()
+        p.head.stopped = True
+        p.play(60.)
+        said, ran, raw, beeps = p.took()
+        check(ran == [script + "\nM400"] * len(fails) + ["(pause)", "M104 S0"]
+              and not beeps and p.look()[2] == "none" and p.head.target == 0
+              and not [s for s in said if "is paused" in s],
+              "%r, at the end of the print: %s, %s" % (options, said, ran))
     print("ok   a pause for the heat break fan that comes late")
 
 def main():

@@ -3,7 +3,8 @@
 # that is slow to answer holds up neither the moves nor the heaters.  The
 # rest of virtual_sdcard.py is to work with that as it did: errors of the
 # disk, files that got shorter, a pause and a cancel while a read is on its
-# way, and what the log gets when klippy shuts down.
+# way, and what the log gets when klippy shuts down.  And a print that comes
+# to its end while a cancel or a pause waits for it to stop: it is complete.
 #
 # This runs klippy's own reactor, in real time, with its g-code, its SD
 # card, [print_stats] and [aio_executor].  Only the disk is slow.
@@ -15,7 +16,8 @@ TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.dirname(os.path.dirname(os.path.dirname(TEST_DIR)))
 sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
 import gcode as klippy_gcode, reactor
-from extras import aio_executor, gcode_macro, print_stats, virtual_sdcard
+from extras import (aio_executor, filament_switch_sensor, gcode_macro,
+                    pause_resume, print_stats, virtual_sdcard)
 
 # How long the disk takes for a read (s), and how long nothing else may
 # have to wait meanwhile
@@ -42,6 +44,7 @@ class FakeConfig:
         return self.section
     def get(self, option, default=None, **limits):
         return self.values.get(option, default)
+    getfloat = get
 
 class FakeGcodeMove:
     class position:
@@ -60,7 +63,7 @@ class Printer:
                'aio_executor': aio_executor}
     def __init__(self):
         self.reactor = reactor.Reactor()
-        self.handlers = {}
+        self.handlers, self.shutdowns = {}, []
         self.objects = {'gcode_move': FakeGcodeMove(),
                         'webhooks': FakeWebhooks()}
     def get_start_args(self):
@@ -68,7 +71,9 @@ class Printer:
     def get_reactor(self):
         return self.reactor
     def is_shutdown(self):
-        return False
+        return bool(self.shutdowns)
+    def invoke_shutdown(self, msg):
+        self.shutdowns.append(msg)
     def get_state_message(self):
         return "ready", "ready"
     def lookup_object(self, name, default=ConfigError):
@@ -91,15 +96,28 @@ class SlowFile(io.FileIO):
     def readinto(self, buf):
         self.disk.readers.add(threading.current_thread())
         self.disk.reads += 1
+        self.disk.hold(self.disk.reads)
         time.sleep(self.disk.slow)
         if self.disk.bad is not None and self.tell() >= self.disk.bad:
             raise OSError(errno.EIO, "Input/output error")
         return io.FileIO.readinto(self, buf)
+    def close(self):
+        if not self.closed:
+            self.disk.hold("close")
+        io.FileIO.close(self)
 
 class Disk:
-    def __init__(self, slow=SLOW, bad=None):
+    def __init__(self, slow=SLOW, bad=None, hold_at=None):
         self.slow, self.bad = slow, bad
         self.reads, self.readers = 0, set()
+        # (the read by its number, or "close", that takes until release())
+        self.hold_at, self.held, self.go_on = hold_at, False, threading.Event()
+    def hold(self, what):
+        if what == self.hold_at and not self.held:
+            self.held = True
+            self.go_on.wait(20.)
+    def release(self):
+        self.go_on.set()
     # (the open() of the module "io" that virtual_sdcard.py sees)
     def open(self, name, mode, **kwargs):
         if mode != 'rb':
@@ -351,6 +369,309 @@ def test_end_in_a_print():
     check(threading.active_count() == before, "a thread is left: %s"
           % (threading.enumerate(),))
     m.sd.current_file.close()
+
+# The same with [pause_resume], and what a client has in place of its
+# commands: %s is the command of [pause_resume]
+CLIENT = {"PAUSE": "MARK N=100\n%s\nMARK N=101",
+          "CANCEL_PRINT": "MARK N=200\n%s\nMARK N=201"}
+NOT_CANCELED = "That print is already over, so it wasn't canceled"
+NOT_PAUSED = "That print is already over, so it wasn't paused"
+class PauseMachine(Machine):
+    def __init__(self, client=False, **disk):
+        Machine.__init__(self, **disk)
+        self.resume = pause_resume.PauseResume(FakeConfig(
+            self.printer, "pause_resume"))
+        self.printer.objects.update(pause_resume=self.resume,
+                                    virtual_sdcard=self.sd)
+        self.resume.handle_connect()
+        for name in ("SAVE_GCODE_STATE", "RESTORE_GCODE_STATE", "M400"):
+            self.gcode.register_command(name, lambda gcmd: None)
+        self.gcode.register_command("FAIL", self.cmd_FAIL)
+        self.gcode.register_command("SLOW", lambda gcmd: self.reactor.pause(
+            self.reactor.monotonic() + .1))
+        for name, script in CLIENT.items() if client else ():
+            self.add_macro(name, script)
+        # How each print ended, and what was told of that
+        self.ends, self.events = [], []
+        note_finish = self.stats._note_finish
+        def note(state, error_message=""):
+            if self.stats.print_start_time is not None:
+                self.ends.append(state)
+            note_finish(state, error_message)
+        self.stats._note_finish = note
+        for event in ("virtual_sdcard:cancel_file", "indx_beeper:print_done",
+                      "pause_resume:cancel_host_print",
+                      "indx_beeper:needs_user"):
+            self.printer.register_event_handler(
+                event, lambda event=event: self.events.append(
+                    event.split(":")[1]))
+    def add_macro(self, name, script):
+        base = self.gcode.register_command(name, None)
+        self.gcode.register_command("BASE_" + name, base)
+        self.gcode.register_command(
+            name, lambda gcmd: self.gcode.run_script_from_command(
+                script % ("BASE_" + name,)))
+    # (a line that takes a while and fails then)
+    def cmd_FAIL(self, gcmd):
+        self.reactor.pause(self.reactor.monotonic() + .1)
+        raise gcmd.error("a command that fails")
+    # What somebody does while the print runs, each in a greenlet of its
+    # own.  Returns the errors
+    def do(self, *actions):
+        errors, done = [], []
+        def act(action):
+            try:
+                action()
+            except self.gcode.error as e:
+                errors.append(str(e))
+            done.append(action)
+        for action in actions:
+            self.reactor.register_callback(lambda e, a=action: act(a))
+        # (they wait for the disk by then)
+        self.reactor.pause(self.reactor.monotonic() + .005)
+        self.disk.release()
+        self.wait(lambda: len(done) == len(actions), "what was sent")
+        self.wait(self.is_over, "the end of the print")
+        return errors
+    def sent(self, script):
+        return lambda: self.resume.run_sent(script)
+    def typed(self, script):
+        return lambda: self.gcode.run_script(script)
+    # A filament sensor: the pause at once, and its command later
+    def runs_out(self):
+        class Config(FakeConfig):
+            getboolean = FakeConfig.get
+        class Template:
+            def render(self):
+                return "MARK N=300"
+        self.printer.objects['gcode_macro'].load_template = (
+            lambda config, option, default='': Template())
+        sensor = filament_switch_sensor.RunoutHelper(Config(
+            self.printer, "filament_switch_sensor x", pause_delay=.01))
+        sensor._runout_event_handler(self.reactor.monotonic())
+        check(sensor.min_event_systime < self.reactor.NEVER,
+              "the sensor is off")
+    # The next print starts at once, and runs to its end
+    def check_next(self, what):
+        self.disk.bad = None
+        self.write_file(3)
+        self.ran, self.ends, self.events = [], [], []
+        self.start()
+        self.wait(self.is_over, "the end of the next print")
+        check(self.ran == [0, 1, 2] and self.stats.state == "complete"
+              and self.ends == ["complete"]
+              and self.events == ["print_done"] and not self.printer.shutdowns,
+              "%s: the next print: %s, %s, %s" % (
+                  what, self.ran, self.ends, self.events))
+    def told(self, msg):
+        return len([s for s in self.said if s.endswith(msg)])
+    def state(self):
+        return ("%s, ran %s, ends %s, events %s, paused %s, said %s"
+                % (self.stats.state, self.ran[-6:], self.ends, self.events,
+                   (self.resume.is_paused, self.resume.is_pause_held()),
+                   self.said[-3:]))
+
+# (the text of the file, and the read after which it is at its end)
+FILES = {'a print': ("MARK N=0\nMARK N=1\n", 3), 'an empty file': ("", 1),
+         'no newline at its end': ("MARK N=0\nMARK N=1", 4)}
+# The print is at the end of its file, and is still busy with that: the last
+# read, or the close
+def at_the_end(name, client, in_close):
+    text, reads = FILES[name]
+    m = PauseMachine(client, slow=0., hold_at="close" if in_close else reads)
+    with open(m.path, "w") as f:
+        f.write(text)
+    def start():
+        m.start()
+        m.wait(lambda: m.disk.held, "the end of the file")
+        return [int(n) for n in text.replace("MARK N=", "").split()]
+    return m, start
+
+# What somebody does then finds a print that is complete once it has its
+# turn: it stays that, no pause is held, and the next print starts (#480)
+def test_end_in_a_wait():
+    def reset(m):
+        return m.typed("SDCARD_RESET_FILE")
+    actions = (
+        # (what is done, what is told, whether the print is "complete" then)
+        ("a cancel of a screen", lambda m: [m.sent("CANCEL_PRINT")],
+         NOT_CANCELED),
+        ("a cancel with its number", lambda m: [m.sent("CANCEL_PRINT JOB=1")],
+         NOT_CANCELED),
+        ("a cancel", lambda m: [m.typed("CANCEL_PRINT")], NOT_CANCELED),
+        ("a pause of a screen", lambda m: [m.sent("PAUSE")], NOT_PAUSED),
+        ("a pause", lambda m: [m.typed("PAUSE")], NOT_PAUSED),
+        ("a runout", lambda m: [m.runs_out], None),
+        ("M25", lambda m: [m.typed("M25")], None),
+        ("SDCARD_RESET_FILE", lambda m: [reset(m)], None),
+        ("a pause and a cancel", lambda m: [
+            m.sent("PAUSE"), m.sent("CANCEL_PRINT")], None),
+        ("two cancels", lambda m: [
+            m.sent("CANCEL_PRINT"), m.sent("CANCEL_PRINT")], NOT_CANCELED),
+        ("two pauses", lambda m: [m.sent("PAUSE"), m.sent("PAUSE")],
+         NOT_PAUSED),
+        ("a runout and a pause", lambda m: [m.runs_out, m.sent("PAUSE")],
+         NOT_PAUSED),
+        ("M25 and a cancel", lambda m: [m.typed("M25"),
+                                        m.sent("CANCEL_PRINT")], None),
+        ("a cancel and a reset", lambda m: [m.sent("CANCEL_PRINT"),
+                                            reset(m)], NOT_CANCELED))
+    for name in FILES:
+        for client in (False, True):
+            for in_close in (False, True):
+                for action, make, told in actions:
+                    what = "%s, %s%s%s" % (
+                        action, name, ", client" if client else "",
+                        ", in the close" if in_close else "")
+                    m, start = at_the_end(name, client, in_close)
+                    def script():
+                        lines = start()
+                        errors = m.do(*make(m))
+                        state = "complete"
+                        if "reset" in action.lower():
+                            state = "standby"
+                        # (a macro of the client goes no further, as it
+                        # would park the head for a pause)
+                        check(m.stats.state == state
+                              and m.ends == ["complete"]
+                              and m.events == ["print_done"]
+                              and not m.resume.is_pause_held()
+                              and not m.printer.shutdowns
+                              and [n for n in m.ran if n < 100] == lines
+                              and 101 not in m.ran and 300 not in m.ran
+                              and m.sd.current_file is None
+                              and (told is None or m.told(told)),
+                              "%s: %s, %s" % (what, errors, m.state()))
+                        check([e for e in errors if e != NOT_PAUSED] == []
+                              and (not errors or client),
+                              "%s: errors %s" % (what, errors))
+                        m.check_next(what)
+                    m.run(script)
+
+# ... also if that starts before the sensor looks again: the pause was not for
+# that one
+def test_next_print_in_a_wait():
+    m, start = at_the_end('a print', False, False)
+    def script():
+        start()
+        def start_next():
+            if m.ends == ["complete"]:
+                # (by itself, as fast as can be: nobody waits for the disk)
+                with open(m.path, "w") as f:
+                    f.write("MARK N=5\nSLOW\nMARK N=6\n")
+                m.sd.current_file = io.open(m.path, newline='')
+                m.sd.file_position = 0
+                m.sd.file_size = os.path.getsize(m.path)
+                m.stats.set_current_file("a.gcode")
+                m.sd.do_resume()
+        m.printer.register_event_handler("indx_beeper:print_done", start_next)
+        paused = []
+        def pause():
+            paused.append(m.resume.send_pause_command())
+        m.do(m.runs_out, pause)
+        check(m.ran == [0, 1, 5, 6] and m.ends == ["complete"] * 2
+              and paused == [False] and not m.resume.is_pause_held(),
+              m.state())
+    m.run(script)
+
+# The disk fails while a cancel waits, or a pause: the print is canceled, or
+# paused (and the file is read again when it goes on)
+def test_disk_fails_in_a_wait():
+    for client in (False, True):
+        for action, state in (("CANCEL_PRINT", "cancelled"),
+                              ("PAUSE", "paused"), ("M25", "paused")):
+            m = PauseMachine(client, slow=0., hold_at=3)
+            def script():
+                m.start()
+                m.wait(lambda: m.disk.held, "the third read")
+                m.disk.bad = 0
+                errors = m.do(m.sent(action))
+                check(m.stats.state == state and not errors
+                      and m.ends == ["cancelled"] * (state == "cancelled")
+                      and m.resume.is_paused == (action == "PAUSE")
+                      and not m.printer.shutdowns,
+                      "%s: %s" % (action, m.state()))
+                if state == "paused":
+                    m.do(m.sent("CANCEL_PRINT"))
+                    check(m.ends == ["cancelled"]
+                          and m.stats.state == "cancelled",
+                          "%s, then a cancel: %s" % (action, m.state()))
+                m.check_next(action)
+            m.run(script)
+
+# A line of the file fails, and a pause or a cancel has its turn before what
+# such a print runs: no pause is held by a print that failed, and a cancel
+# is one
+def test_failed_line_in_a_wait():
+    for client, script in ((False, None), (True, None),
+                           (False, "CANCEL_PRINT"), (True, "CANCEL_PRINT")):
+        for action, make, state in (
+                ("a pause of a screen", lambda m: m.sent("PAUSE"), "error"),
+                ("a pause", lambda m: m.typed("PAUSE"), "error"),
+                ("M25", lambda m: m.typed("M25"), "error"),
+                ("a runout", lambda m: m.runs_out, "error"),
+                ("a cancel", lambda m: m.sent("CANCEL_PRINT"), "cancelled")):
+            m = PauseMachine(client, slow=0.)
+            with open(m.path, "w") as f:
+                f.write("MARK N=0\nFAIL\nMARK N=1\n")
+            if script is not None:
+                # (the on_error_gcode of coreone/macros/cancel.cfg)
+                m.sd.on_error_gcode.render = lambda: "MARK N=-1\n" + script
+                state = "cancelled"
+            def run():
+                m.start()
+                m.wait(lambda: m.sd.cmd_from_sd and m.ran, "the line")
+                errors = m.do(make(m))
+                check(m.stats.state == state and m.ends == [state]
+                      and not m.resume.is_pause_held() and -1 in m.ran
+                      and not [n for n in (1, 101, 300) if n in m.ran]
+                      and not m.printer.shutdowns
+                      and not m.told(NOT_CANCELED),
+                      "%s: %s, %s" % (action, errors, m.state()))
+                # (it goes on with nothing)
+                m.do(m.sent("RESUME"))
+                check(1 not in m.ran and m.stats.state == state,
+                      "%s, then RESUME: %s" % (action, m.state()))
+                if state == "error":
+                    m.do(m.sent("CANCEL_PRINT"))
+                m.check_next(action)
+            m.run(run)
+
+# A pause that begins while the file of the next print is opened (a sensor
+# waits for no g-code): that print doesn't start, as with any other pause
+def test_pause_in_a_start():
+    m = PauseMachine(slow=0., hold_at="close")
+    m.write_file(3)
+    def script():
+        m.gcode.run_script("M23 a.gcode")
+        def pause():
+            m.wait(lambda: m.disk.held, "the close")
+            m.resume.send_pause_command()
+            m.disk.go_on.set()
+        m.disk.release = lambda: None
+        errors = m.do(m.typed("SDCARD_PRINT_FILE FILENAME=a.gcode"), pause)
+        check(len(errors) == 1 and "while Klipper is paused" in errors[0]
+              and not m.ran and m.stats.state == "standby",
+              "%s, %s" % (errors, m.state()))
+        m.gcode.run_script("CLEAR_PAUSE")
+        m.check_next("a pause in a start")
+    m.run(script)
+
+# klippy shuts down while a print that a line of its own has canceled closes
+# its file
+def test_shutdown_in_a_close():
+    m = PauseMachine(slow=0., hold_at="close")
+    with open(m.path, "w") as f:
+        f.write("CANCEL_PRINT\nMARK N=1\n")
+    def script():
+        m.start()
+        m.wait(lambda: m.disk.held, "the close")
+        check(not m.is_over(), "the print is over")
+        shut_down(m)
+        m.disk.release()
+        m.wait(m.is_over, "the end of the print")
+        check(m.ends == ["cancelled"] and not m.ran, m.state())
+    m.run(script)
 
 def main():
     # (each error of a file that is printed is logged)

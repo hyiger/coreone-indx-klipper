@@ -283,18 +283,30 @@ class PauseResume:
     # place that RESUME goes back to is kept until it ends
     def is_pause_held(self):
         return self.is_paused or self.pause_command_sent
+    # (another file: that of the next print)
+    def _is_sd_job_over(self, sd_file):
+        return (self.v_sd.current_file is not sd_file
+                or self.v_sd.is_job_over())
     def send_pause_command(self):
         # This sends the appropriate pause command from an event.  Note
         # the difference between pause_command_sent and is_paused, the
         # module isn't officially paused until the PAUSE gcode executes.
+        # Returns whether there is a pause now: a print that came to its
+        # end, or failed, before it could stop has none (#480)
         self._drop_old_pause()
-        if not self.pause_command_sent:
+        if self.pause_command_sent:
+            if self.sd_paused and self._is_sd_job_over(self.sd_file):
+                self._forget_pause()
+                return False
+        else:
             self.host_print = None
             if self.is_sd_active():
                 # Printing from virtual sd, run pause command
-                self.sd_paused = True
-                self.sd_file = self.v_sd.current_file
+                sd_file = self.v_sd.current_file
                 self.v_sd.do_pause()
+                if self._is_sd_job_over(sd_file):
+                    return False
+                self.sd_paused, self.sd_file = True, sd_file
             elif self.v_sd is not None and self.v_sd.is_job_paused():
                 # A print from the virtual sd that M25 has paused: this
                 # pause is the print's, M24 waits for its RESUME, and
@@ -307,13 +319,20 @@ class PauseResume:
                 self.gcode.respond_info("action:paused")
             self.pause_command_sent = True
             self.clear_asked = False
+        return True
     cmd_PAUSE_help = ("Pauses the current print")
     def cmd_PAUSE(self, gcmd):
         self._drop_old_pause()
         if self.is_paused:
             gcmd.respond_info("Print already paused")
             return
-        self.send_pause_command()
+        if not self.send_pause_command():
+            msg = "That print is already over, so it wasn't paused"
+            if self.gcode.script_depth:
+                # (a step of a macro, which would go on to park the head)
+                raise gcmd.error(msg)
+            gcmd.respond_info(msg)
+            return
         self.note_place()
         self.is_paused = True
         self.pause_count += 1
@@ -450,7 +469,10 @@ class PauseResume:
     cmd_CANCEL_PRINT_help = ("Cancel the current print")
     def cmd_CANCEL_PRINT(self, gcmd):
         if self.is_sd_active() or self.sd_paused:
-            self.v_sd.do_cancel()
+            if (not self.v_sd.do_cancel()
+                and self.v_sd.print_stats.state == "complete"):
+                gcmd.respond_info("That print is already over, so it wasn't"
+                                  " canceled")
         else:
             self._read_last_line()
             gcmd.respond_info("action:cancel")

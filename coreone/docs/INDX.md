@@ -878,6 +878,12 @@ This is for what Moonraker, a screen of the printer (menu, touch) or another cli
 the one command of a script. In a macro, in a file and in the terminal of a host these commands are what
 they were.
 
+A file whose last line has run may still take a moment to stop. A cancel or a pause that comes then,
+from anywhere, finds a print that is **complete**, and it stays that: nothing is canceled, no pause is
+held, and the next file can start at once. `PAUSE` and `CANCEL_PRINT` say so ("That print is already
+over, so it wasn't paused"); in a macro that is an error of `PAUSE`, so that the macro doesn't go on to
+park the head. The same for a pause that comes when a line of the file has failed. (Simulated only.)
+
 A file counts as printing from the moment that its start is accepted, before its first line is read:
 a command that is sent together with the start, or in the same script after it, finds a print that
 runs.

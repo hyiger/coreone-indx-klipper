@@ -23,8 +23,10 @@ DEFAULT_ERROR_GCODE = """
 WAIT_LINE_R = re.compile(r'\s*(?:N\d+\s*)?M19[01](?!\d)', re.IGNORECASE)
 
 class VirtualSD:
-    # The line of the file that runs
+    # The line of the file that runs, and whether the print has failed and
+    # only has its on_error_gcode left
     line = ""
+    failing = False
     def __init__(self, config):
         self.printer = config.get_printer()
         # sdcard state
@@ -70,7 +72,8 @@ class VirtualSD:
         self.printer.register_event_handler("gcode:debuginput_exit",
                                             self._handle_debuginput_exit)
     def _handle_analyze_shutdown(self, msg, details):
-        if self.work_timer is None:
+        # (a print that closes its file may be active without one)
+        if self.work_timer is None or self.current_file is None:
             return
         file_position = self.file_position
         filename = self.current_file.name
@@ -179,6 +182,15 @@ class VirtualSD:
         tool, in_bin = self.pause_place
         return (changer.get_resume_problem(*tool)
                 or changer.get_bin_problem(in_bin))
+    # Whether no print is left to pause: it is at its end, or a line of it
+    # failed (what that runs, on_error_gcode, may still wait for its turn)
+    def is_job_over(self):
+        if self.work_timer is not None:
+            return self.failing
+        return self.current_file is None or self.print_stats.state != 'paused'
+    # This waits for the print to stop, and it may come to its end instead:
+    # look again after it (is_job_over), as at everything that reads, opens
+    # or closes the file, which a thread does (#480)
     def do_pause(self):
         if self.work_timer is not None:
             # (a line of the file asks for it, and nobody else)
@@ -200,14 +212,19 @@ class VirtualSD:
             self.print_stats.note_start()
         self.work_timer = self.reactor.register_timer(
             self.work_handler, self.reactor.NOW)
+    # Returns whether there was a print to cancel: one that came to its end
+    # before it could stop is complete, and stays that
     def do_cancel(self):
-        if self.current_file is not None:
-            self.do_pause()
-            self.current_file.close()
-            self.current_file = None
-            self.print_stats.note_cancel()
-            self.printer.send_event("virtual_sdcard:cancel_file")
+        self.do_pause()
+        f, self.current_file = self.current_file, None
+        if f is None:
+            return False
         self.file_position = self.file_size = 0
+        self.print_stats.note_cancel()
+        self.printer.send_event("virtual_sdcard:cancel_file")
+        # (last, as others run meanwhile)
+        f.close()
+        return True
     def cancel_stopped_job(self):
         # CANCEL_PRINT for a job that neither runs nor was paused by PAUSE:
         # one that stopped with an error, or that M25 paused.  Until it is
@@ -225,13 +242,13 @@ class VirtualSD:
     def cmd_error(self, gcmd):
         raise gcmd.error("SD write not supported")
     def _reset_file(self):
-        if self.current_file is not None:
-            self.do_pause()
-            self.current_file.close()
-            self.current_file = None
+        self.do_pause()
+        f, self.current_file = self.current_file, None
         self.file_position = self.file_size = 0
         self.print_stats.reset()
         self.printer.send_event("virtual_sdcard:reset_file")
+        if f is not None:
+            f.close()
     cmd_SDCARD_RESET_FILE_help = "Clears a loaded SD File. Stops the print "\
         "if necessary"
     def cmd_SDCARD_RESET_FILE(self, gcmd):
@@ -341,6 +358,8 @@ class VirtualSD:
         self._check_can_start(gcmd)
         self._reset_file()
         self._load_file(gcmd, filename, check_subdirs=True)
+        # (a sensor that waits for no g-code may have paused meanwhile)
+        self._check_can_start(gcmd)
         self.do_resume()
     def cmd_M20(self, gcmd):
         # List SD card
@@ -464,7 +483,7 @@ class VirtualSD:
     # What a print that stops with an error runs.  (cmd_from_sd: a
     # CANCEL_PRINT in it does not wait for this print to pause)
     def _run_on_error(self):
-        self.cmd_from_sd = True
+        self.cmd_from_sd = self.failing = True
         try:
             script = self.on_error_gcode.render()
             with self.gcode.get_mutex():
@@ -600,7 +619,7 @@ class VirtualSD:
                 newline = 1
         logging.info("Exiting SD card print (position %d)", self.file_position)
         self.work_timer = None
-        self.cmd_from_sd = False
+        self.cmd_from_sd = self.failing = False
         # (indx_beeper.py: the print stopped, and nobody stopped it)
         by_itself = False
         if error_message is not None:

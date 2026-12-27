@@ -61,10 +61,19 @@ class RunoutHelper:
         changer = self.printer.lookup_object('indx_toolchanger', None)
         return (changer is not None
                 and changer.print_or_pause(bare_pause=False))
+    # Whether the pause that was sent is there: not if the print came to its
+    # end or failed before it could stop, or if it was canceled since
+    def _is_still_paused(self):
+        pause_resume = self.printer.lookup_object('pause_resume')
+        return (pause_resume.is_pause_held()
+                and pause_resume.send_pause_command())
     def _exec_gcode(self, prefix, template, is_runout=False):
         try:
             script = prefix + template.render() + "\nM400"
             with self.gcode.get_mutex():
+                if prefix and not self._is_still_paused():
+                    # (there is nothing to pause any more)
+                    script = "M400"
                 if is_runout and self._is_indx_print():
                     self.gcode.run_script_from_command(script)
                 else:
