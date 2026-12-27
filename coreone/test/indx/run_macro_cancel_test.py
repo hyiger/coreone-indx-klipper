@@ -39,11 +39,11 @@ def build_config(cfg):
     extra = sections(MAINSAIL_CFG, MAINSAIL)
     extra += sections(os.path.join(MACRO_DIR, "cancel.cfg"))
     extra += sections(os.path.join(MACRO_DIR, "tool_change.cfg"))
-    extra += sections(MACHINE_CFG, ("indx_heatbreak_fan",))
+    extra += sections(MACHINE_CFG, ("indx_heatbreak_fan", "indx_fan_watch"))
     for name in MAINSAIL + ("gcode_macro _BED_DOWN_AFTER_CANCEL",
                             "delayed_gcode _VENT_AFTER_CANCEL",
                             "gcode_macro _TOOL_CHANGE_ASK",
-                            "indx_heatbreak_fan"):
+                            "indx_heatbreak_fan", "indx_fan_watch"):
         check("[%s]" % (name,) in extra, "%s is missing" % (name,))
     old = 'variable_user_cancel_macro: ""'
     check(cfg.count(old) == 1, "client.cfg changed")
@@ -389,6 +389,37 @@ class Tests(filament.Tests):
         api.gcode_ok("P0", 60.)
         self.seen()
         self.check_clean()
+    # The print fan stops ([indx_fan_watch] as the stock configuration has
+    # it): a message, and the print goes on
+    def test_print_fan(self):
+        api, sim = self.session.api, self.sim
+        self.start("fan2.gcode", START % ("PLA",) + "M106\nM109 S215\n"
+                   + "G1 X120 Y100 Z0.5 F6000\n" + WAIT)
+        wait_for(lambda: sim.target == 215 and sim.fan_pwm == 255
+                 and api.query("indx_head")['print_fan_rpm'], 180.,
+                 "the print fan to turn", api)
+        time.sleep(1.)
+        watch = api.query("indx_fan_watch")
+        check("print" in watch['fans'] and not watch['stopped'],
+              "a fan that turns: %s" % (watch,))
+        pos = api.output_pos()
+        sim.print_fan_stalled = True
+        wait_for(lambda: api.query("indx_fan_watch")['stopped'], 40.,
+                 "the fan to be found", api)
+        time.sleep(5.)
+        out = api.output_since(pos)
+        check(self.print_state() == "printing"
+              and api.query("indx_fan_watch")['stopped'] == ["print"]
+              and out.count("The print fan isn't turning") == 1
+              and "!!" not in out, "the print is '%s': %s"
+              % (self.print_state(), out[-1500:]))
+        sim.print_fan_stalled = False
+        wait_for(lambda: not api.query("indx_fan_watch")['stopped'], 5.,
+                 "the fan to turn again", api)
+        self.cancel("cancelled after a fan that had stopped")
+        api.gcode_ok("P0", 60.)
+        self.seen()
+        self.check_clean()
     # An error in the print, and a tool change that failed
     def test_error(self):
         machine = self.machine
@@ -724,7 +755,8 @@ class Tests(filament.Tests):
                 self.test_cancel_closed, self.test_cancel_renamed,
                 self.test_pause_renamed, self.test_pause_offset,
                 self.test_pause_without_tool,
-                self.test_heatbreak_fan, self.test_error,
+                self.test_heatbreak_fan, self.test_print_fan,
+                self.test_error,
                 self.test_failed_change, self.test_cancel_failed_change,
                 self.test_pause_in_bin, self.test_old_buttons]
 

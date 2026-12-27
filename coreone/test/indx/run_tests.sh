@@ -191,6 +191,9 @@ echo "=== soft abort of a wait unit test"
 echo "=== refused pressure advance pattern unit test"
 "$PYTHON" "$TEST_DIR/pa_refused_test.py"
 
+echo "=== the fans of a print unit test"
+"$PYTHON" "$TEST_DIR/fan_watch_test.py"
+
 echo "=== the script of a runout unit test"
 "$PYTHON" "$TEST_DIR/runout_gcode_test.py"
 

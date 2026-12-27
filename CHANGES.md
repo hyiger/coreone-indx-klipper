@@ -1151,6 +1151,13 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   the loaded mesh (`ZMesh.set_mesh_offsets()`, what `BED_MESH_OFFSET` sets), on a tool change, on a
   changed offset and when a mesh is loaded (it wraps `set_mesh()` of the `bed_mesh` object;
   `bed_mesh.py` is not changed). — 2026-12-07
+- **A delayed print doesn't start while the dock screws are tight (macros, no reflash).** The guided
+  calibration has the screws of the docks tightened to measure them, and asks for one turn back at the end.
+  Whoever stopped in between and set a print for later (`PRINT_AFTER`) had it pick its first tool from docks
+  that can't give way, with nobody at the printer. It is refused now while the saved variable
+  `calibrate_screws` says that they are tight, and one that waited already is dropped when its time comes,
+  with a message that says what to do. A print that somebody starts by hand is not. Nothing changes for a
+  printer that was never calibrated with the guide. — 2026-12-26
 - **The waste bin: standard or extended (macros, no reflash).** The count of `coreone/macros`
   took every bin as full after 3000 pellets. Prusa's firmware counts alike for both bins and
   has 3000 for the standard and 150000 for the extended one (`Configuration_COREONE_adv.h`).
@@ -1265,6 +1272,13 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   the parking code of the firmware does). **The position of the cleaner is a constant of Prusa's firmware that the firmware
   corrects per printer; the moves are made at the full speed of the printer** — see
   `coreone/docs/INDX.md` before the first `G12`. — 2026-12-07
+- **INDX: a message when a fan stops in a print (host-side, NO reflash; ⚠ SIMULATED ONLY).** Only the
+  heat break fan was watched. New `klippy/extras/indx_fan_watch.py`, `[indx_fan_watch]` of
+  `machine-common.cfg`: the print fan, the dock fan, the chamber fans and the fan of the filter. One
+  that is on and hasn't turned for ten seconds gets a message, once in a print, and the print goes
+  on. (Prusa's firmware pauses for the print fan.) The head reads its print fan at full power only,
+  so it is only judged there. `printer.indx_fan_watch` has `fans` and `stopped`, and
+  `printer.indx_head` the head's own `print_fan_ok`. — 2026-12-26
 - **INDX: the heater self-test, ⚠ NOT RUN ON HARDWARE (host-side, NO reflash).** New
   `klippy/extras/indx_heater_selftest.py` (`[indx_heater_selftest]`, `INDX_HEATER_SELFTEST`), after
   `heaters_selftest.cpp` and the self-test mode of `indx_hotend.cpp` in Prusa's firmware: the nozzle is

@@ -103,6 +103,7 @@ class HeadSim:
         self.heater_efficiency = 1. # (a heater that is weak has less)
         self.heater_current_ma = 2100   # ... of the coil at full power
         self.heatbreak_fan_stalled = False
+        self.print_fan_stalled = False
         # Test observations
         self.requests = {'status': 0, 'config': 0, 'fifo': 0, 'bootloader': 0}
         self.config_log = []
@@ -352,7 +353,11 @@ class HeadSim:
         if (now > self.nozzle_token_time + 0.15
             and not self.nozzle_unknown):
             nozzle_present = 1 if self.nozzle else 2
-        fan_rpm = self.fan_pwm * 30
+        # (its speed can be read at full power only)
+        fan_full = self.fan_pwm >= 250
+        fan_rpm = 0
+        if fan_full and not self.print_fan_stalled:
+            fan_rpm = self.fan_pwm * 30
         hb_pwm = 0
         if self.target or self.temp > 50. or self.selftest:
             hb_pwm = 255
@@ -362,7 +367,8 @@ class HeadSim:
             self.faults, raw_c100, nozzle_c100, rate_c100, self.heater_pwm,
             int(self.energy_uj) & 0xffff, (int(self.energy_uj) >> 16) & 0xffff,
             int(self.ambient * 100.), 38, 41,
-            fan_rpm, self.fan_pwm, 3 if self.fan_pwm else 0, 1,
+            fan_rpm, self.fan_pwm, 3 if self.fan_pwm else 0,
+            int(fan_rpm > 0 or not fan_full),
             hb_rpm, hb_pwm, 3 if hb_pwm else 0, int(hb_rpm > 0 or not hb_pwm),
             24100, clock & 0xffff, clock >> 16,
             nozzle_present, self.nozzle_token, int(temps_valid),
