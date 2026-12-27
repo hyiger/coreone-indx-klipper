@@ -1107,6 +1107,9 @@ def test_rows_of_loads():
         check(not printer.status["gcode_macro _FILAMENT_QUEUE"].loads,
               "%s: what is left" % (command,))
         return slots(printer, *tools)
+    # (what tells a screen that it may send the lists)
+    check(make().status["gcode_macro _FILAMENT_QUEUE"].per_tool is True,
+          "_FILAMENT_QUEUE does not say that it takes FILAMENTS")
     red, black = ("PLA", "Red", "s1"), ("PETG", "Black", "s2")
     plain = lambda material: (material, None, None)
     cases = (
