@@ -10,7 +10,8 @@
 #   the next one (indx_pressure_advance.py)
 # - the fan of the docks that a print turned on goes off when it is over
 #   (indx_gcode.py)
-# - speed and flow are at 100 % when the next one starts (indx_gcode.py)
+# - speed and flow are at 100 % when the next one starts, and the Z offset
+#   is at 0 (indx_gcode.py)
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import os, sys
@@ -401,9 +402,105 @@ def test_factors():
           "E is called %.3f, was %.3f"
           % (m.move._get_gcode_position()[3], before))
 
+# The Z offset (SET_GCODE_OFFSET, the "Live Z" of a screen) goes the same
+# way.  The head stays where it is, and the offsets of X and Y are none of
+# this.
+def test_z_offset():
+    def give(m, **offset):
+        m.move.cmd_SET_GCODE_OFFSET(m.objects['gcode'].create_gcode_command(
+            "SET_GCODE_OFFSET", "", {k: "%s" % (v,)
+                                     for k, v in offset.items()}))
+    def is_at(m, want, what):
+        got = m.move.get_status()['homing_origin'][2]
+        check(abs(got - want) < 1e-9 and abs(m.move.base_position[2] - want)
+              < 1e-9, "%s: the Z offset is %s, not %s" % (what, got, want))
+    for state in ("complete", "cancelled", "error"):
+        for looked in (True, False):
+            what = "a file that ended with %s, %slooked at" % (
+                state, "" if looked else "not ")
+            m = Machine()
+            m.move.last_position = [10., 20., 5., 0.]
+            m.loads()
+            m.file_starts()
+            m.poll()
+            give(m, Z=-.05, X=1.)
+            m.poll()
+            m.file_state("paused")
+            m.poll()
+            m.file_state("printing")
+            m.poll()
+            is_at(m, -.05, "in the print")
+            m.file_state(state)
+            if looked:
+                m.poll()
+                is_at(m, 0., what)
+                check(m.objects['gcode'].said == [
+                    "The Z offset is back at 0 for the next print (it was"
+                    " -0.050 mm)"], "what is said: %s"
+                    % (m.objects['gcode'].said,))
+                give(m, Z=.3)
+            m.changer.host_job()
+            m.loads()
+            is_at(m, 0., "the next print after " + what)
+            check(m.move.last_position == [10., 20., 5., 0.]
+                  and m.move.homing_position[0] == 1., "what moved: %s, %s"
+                  % (m.move.last_position, m.move.homing_position))
+            m.file_starts()
+            give(m, Z=.1)
+            for i in range(3):
+                m.poll()
+            is_at(m, .1, "what the next print sets, after " + what)
+    # A host
+    m = Machine()
+    give(m, Z=.2)
+    m.host_print('start')
+    is_at(m, 0., "a host's print that begins")
+    give(m, Z=-.1)
+    m.host_is_seen()
+    m.host_print('pause')
+    m.host_print('resume')
+    is_at(m, -.1, "a host's print")
+    m.host_print('end')
+    m.host_stops()
+    is_at(m, 0., "after a host's print")
+    # ... that hands its print to a file
+    m = Machine()
+    m.host_print('start')
+    give(m, Z=-.1)
+    m.loads()
+    m.file_starts()
+    m.poll()
+    m.host_print('end')
+    is_at(m, -.1, "the file of a host")
+    # A printer that keeps an offset for each build sheet ([sheets])
+    m = Machine()
+    class Sheets:
+        offset = -.12
+        def get_status(self, eventtime):
+            return {'active': "smooth", 'offset': self.offset}
+    m.objects['sheets'] = sheets = Sheets()
+    give(m, Z=-.12)
+    m.loads()
+    is_at(m, -.12, "the offset of the sheet")
+    check(not m.objects['gcode'].said, "nothing to set back, said: %s"
+          % (m.objects['gcode'].said,))
+    m.file_starts()
+    m.poll()
+    give(m, Z=-.2)
+    m.file_state("complete")
+    m.poll()
+    is_at(m, -.12, "back at the offset of the sheet")
+    check(m.objects['gcode'].said == [
+        "The Z offset is back at -0.120 mm, that of the build sheet, for the"
+        " next print (it was -0.200 mm)"], "what is said: %s"
+        % (m.objects['gcode'].said,))
+    sheets.offset = 0.
+    m.loads()
+    is_at(m, 0., "a sheet without an offset")
+
 if __name__ == "__main__":
     for test in (test_next_print, test_same_print, test_handoff,
-                 test_dock_fan, test_factors):
+                 test_dock_fan, test_factors, test_z_offset):
         test()
         print("ok   %s" % (test.__name__,))
     print("PASSED")

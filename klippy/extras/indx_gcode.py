@@ -96,10 +96,12 @@ class IndxGcode:
         self.printer.register_event_handler("klippy:connect",
                                             self._handle_connect)
         self._watch_prints()
-    # Speed and flow are those of one print.  They are set back when it is
-    # over, and before the first line of the next one: when its file is
-    # loaded, or when its host says that it begins (HOST_PRINT).  Never
-    # after that, a file may set its own.
+    # Speed, flow and the Z offset are those of one print (as in Prusa's
+    # firmware, which sets the "Live adjust Z" of a printer with a load
+    # cell back before every print).  They are set back when it is over,
+    # and before the first line of the next one: when its file is loaded,
+    # or when its host says that it begins (HOST_PRINT).  Never after that,
+    # a file may set its own.
     def _watch_prints(self):
         for event, func in (
                 ("virtual_sdcard:reset_file", self._handle_reset_file),
@@ -114,19 +116,39 @@ class IndxGcode:
         if display is not None:
             display.message = None
         if self.changer.current_job(fresh=False)[1] != "host":
-            self._reset_factors()
+            self._reset_adjustments()
     # (a print of a host that is only seen by its moves has sent what it
     # wants by then: that one starts with what the one before it left when
     # it ended)
     def _handle_host_print(self, state, marked=False):
         if ((marked or state == "end")
             and self.changer.current_job(fresh=False)[1] != "file"):
-            self._reset_factors()
+            self._reset_adjustments()
     # (the job of a host also ends when a file takes it over, and that is
     # seen once the file prints: only the end of a file's is meant)
     def _handle_job(self, number, source, state, prev_state):
         if source == "file" and state == "none":
-            self._reset_factors()
+            self._reset_adjustments()
+    def _reset_adjustments(self):
+        self._reset_factors()
+        self._reset_z_offset()
+    # (nothing moves: only what the height is called.  A printer with
+    # [sheets] keeps an offset for the sheet that is on it)
+    def _reset_z_offset(self):
+        eventtime = self.reactor.monotonic()
+        gcode_move = self.printer.lookup_object('gcode_move')
+        offset = gcode_move.get_status(eventtime)['homing_origin'][2]
+        sheets = self.printer.lookup_object('sheets', None)
+        own = 0. if sheets is None else sheets.get_status(eventtime)['offset']
+        if abs(offset - own) < .00005:
+            return
+        cmd, value = 'SET_GCODE_OFFSET', "%.4f" % (own,)
+        gcode_move.cmd_SET_GCODE_OFFSET(self.gcode.create_gcode_command(
+            cmd, cmd + " Z=" + value, {'Z': value}))
+        self.gcode.respond_info(
+            "The Z offset is back at %s for the next print (it was %.3f mm)"
+            % ("0" if not own else "%.3f mm, that of the build sheet,"
+               % (own,), offset))
     def _reset_factors(self):
         gcode_move = self.printer.lookup_object('gcode_move')
         status = gcode_move.get_status(self.reactor.monotonic())

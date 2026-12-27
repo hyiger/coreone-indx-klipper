@@ -89,7 +89,8 @@ coreone/test/indx/run_tests.sh --sim --emu --prusa ~/src/Prusa-Firmware-Buddy
 | `maintenance_buttons_test.py` | Buttons of a load, a change, a cold pull, an offer to load and a released nozzle that are pressed late |
 | `make_profile_test.py` | `coreone/slicer/make_profile.py`: an output file that is there stays as it was when the input is wrong or was cut short, or when writing fails |
 | `exclude_object_test.py` | A canceled object (`klippy/extras/exclude_object.py`) and what the printer does by itself meanwhile: tool changes and the waste bin, a home, `PAUSE` and `RESUME`, a cancel, a print of a host; where the nozzle goes and that each object begins with a full nozzle |
-| `new_print_test.py` | What belongs to one print, of a file or streamed by a host: what it left pulled back, its pressure advance, the fan of the docks |
+| `new_print_test.py` | What belongs to one print, of a file or streamed by a host: what it left pulled back, its pressure advance, the fan of the docks, speed and flow, the Z offset |
+| `live_z_test.py` | The nozzle height of the print that runs, set from a screen: for which print, how far, and where the nozzle goes |
 | `nozzles_test.py` | The nozzle of each tool (`indx_nozzles.py`), and the tool offsets of some tools measured against one that keeps its own |
 | `number_params_test.py` | Numbers that no command can mean (`nan`, `inf`, `1.5` or `yes` for a 0 or 1, just out of range): every numeric parameter of every macro and button, found in the macros, is refused before anything of it runs, or becomes what was given, as klippy's own parser reads it; also `get_float` of klippy and what the modules make a number of by themselves. A new parameter counts as a 0 or 1 until the tables of the test say what it is |
 | `pa_estimator_test.py` | The math of the pressure advance calibration (`pa_estimator.py`), the firmware's unit tests ported case by case |
@@ -117,7 +118,8 @@ coreone/test/indx/run_tests.sh --sim --emu --prusa ~/src/Prusa-Firmware-Buddy
 | `tool_offset_line_test.py` | The line the nozzles probe the bed on for their Z offsets, on a tilted bed |
 | `tool_offset_park_test.py` | Where `[indx_tool_offset]` leaves the head when a measurement is over |
 | `tool_offset_capture_test.py` | A sweep over the tool offset sensor of which no sample arrived: an error that the measurement knows, and makes the sweep again for |
-| `wastebin_macros_test.py` | The count of the waste bin (`wastebin.cfg`): what klippy counted is added to the saved fill |
+| `waste_bin_pause_test.py` | When a print is paused for a full waste bin (`klippy/extras/indx_waste_bin.py`): after the purge, out of the bin and before the next line, of a file and of a host; what may happen before that, and errors of the macros |
+| `wastebin_macros_test.py` | The count of the waste bin (`wastebin.cfg`): what klippy counted is added to the saved fill; the pause of a print for a full bin, once, and its buttons |
 | `mainsail.cfg` | Mainsail's macros, unchanged, for the tests above (Alex Zellner, GPLv3: [mainsail-config](https://github.com/mainsail-crew/mainsail-config), commit `ff3869a`) |
 | `cortexm_emu.py` | A Cortex-M machine for the firmware as it is built for the boards (the `unicorn` CPU emulator runs the code): virtual time counted in CPU cycles, the interrupt controller, the system timer, and a list of "problems" — things the hardware would not forgive |
 | `stm32_emu.py` | The peripherals of the STM32F427 and the STM32H503 as their registers behave, with what is wired to them: clocks, pins, USART with DMA and an RS-485 bus, FDCAN with its message RAM and a CAN bus (arbitration, acknowledge, error frames, error counters, bus off), the USB device with a host that enumerates it. Register names and addresses are read from the CMSIS headers in `lib/` |

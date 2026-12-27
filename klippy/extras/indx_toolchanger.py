@@ -176,6 +176,11 @@ class PrintJob:
         elif key is not None and state != self.state:
             self._set(state)
 
+# A tool change begins (True), with nothing moving, and is over (False),
+# also after an error: its last moves may still be queued then.  In between
+# the motor of the extruder turns the lock, and that is no extrusion.
+CHANGE_EVENT = "indx_toolchanger:change"
+
 # A print of a host, as the tool changer sees it
 class HostPrint:
     def __init__(self, number, marked, homed):
@@ -1642,6 +1647,7 @@ class IndxToolchanger:
                   'park_time': 0., 'pickup_time': 0.}
         start_time = self.reactor.monotonic()
         try:
+            self.printer.send_event(CHANGE_EVENT, True)
             z_homed = 'z' in self._homed_axes()
             begun = repeat
             if repeat is None:
@@ -1704,6 +1710,7 @@ class IndxToolchanger:
             raise
         finally:
             self.busy = False
+            self.printer.send_event(CHANGE_EVENT, False)
             change['duration'] = self.reactor.monotonic() - start_time
             self.last_change = change
             self.counts['changes' if change['completed']
@@ -2323,6 +2330,7 @@ class IndxToolchanger:
         self._ensure_xy_homed()
         self.busy = True
         try:
+            self.printer.send_event(CHANGE_EVENT, True)
             pos = self.toolhead.get_position()
             if 'z' in self._homed_axes():
                 kin_status = self.toolhead.get_kinematics().get_status(
@@ -2350,6 +2358,7 @@ class IndxToolchanger:
             raise
         finally:
             self.busy = False
+            self.printer.send_event(CHANGE_EVENT, False)
             self._reset_gcode_position()
         gcmd.respond_info("The nozzle is in dock %d" % (tool,))
     cmd_INDX_TOOLCHANGER_STATUS_help = "Report the state of the INDX tools"

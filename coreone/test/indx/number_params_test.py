@@ -73,13 +73,16 @@ def get_params(name):
     return found
 
 # Those that are no number
-TEXTS = {"FILAMENT", "TYPE", "FILE", "STEP", "BIN", "PART", "AXES", "SPOOL"}
+# (nor are the materials and the spools of a row: test_rows_of_loads of
+# maintenance_buttons_test.py)
+TEXTS = {"FILAMENT", "TYPE", "FILE", "STEP", "BIN", "PART", "AXES", "SPOOL",
+         "FILAMENTS", "SPOOLS", "DO"}
 # ... but one that has the name of a text
 FLAGS = {("_CAL_SENSORS_RUN", "FILAMENT")}
 # The numbers of what is asked or offered: a button of anything else than
 # what is up now does nothing, and what is no number is no such button
 COUNTS = {"ASK", "LOAD", "CHANGE", "PULL", "OFFER", "RELEASE", "WARNING",
-          "ID", "JOBS", "AFTER", "SCAN"}
+          "ID", "JOBS", "AFTER", "SCAN", "JOB"}
 # (nothing at all is what a macro passes on if it was not given this)
 MAY_BE_EMPTY = {"ASK", ("_CAL_DOCK_MEASURE", "DOCK"),
                 ("_CAL_DOCK_SKIP", "DOCK"), ("_ST_HEAT_RUN", "TOOL")}
@@ -133,6 +136,10 @@ FLOATS = {
                            ("95.1", "-95.1"), moved("Y", 105.)),
     ("SCREEN_MOVE", "Z"): (("245", "-18", "0.01", "1e-1"),
                            ("245.1", "-18.1"), moved("Z", 20.)),
+    ("SCREEN_LIVE_Z", "Z"): (
+        ("-0.5", "1", "0", "0.025", "-1e-2", "-0.001"),
+        ("-0.501", "1.001", "-5", "9999"),
+        lambda printer: last(printer, "SET_GCODE_OFFSET", "Z")),
     ("PRINT_AFTER", "HOURS"): (("24", "0.001", "1.5"),
                                ("24.1", "-0.1", "0"), waits(3600.)),
     ("PRINT_AFTER", "MINUTES"): (("1440", "0.02", "5"),
@@ -227,6 +234,14 @@ def due_print(printer):
 def full_bin(printer):
     printer.variables['wastebin_fill'] = 5000.
     printer.run("_WASTEBIN_LOOK")
+def bin_in_print(printer):
+    printer.variables['wastebin_fill'] = 5000.
+    printer.status['toolhead']['extruder'] = "extruder"
+    printer.status['extruder'] = runner.Status(target=215.)
+    printer.status["gcode_macro RESUME"] = runner.Status(idle_state=False)
+    printer.status['indx_toolchanger'].update(job=1, job_state="printing")
+    printer.status['pause_resume'].update(is_paused=True, pause_count=1)
+    printer.run("_WASTEBIN_PURGED")
 def row(printer):
     printer.status["gcode_macro _FILAMENT_QUEUE"]['loads'] = [
         "TOOL=2 FILAMENT=PLA"]
@@ -237,6 +252,10 @@ def failed_step(printer):
     printer.run("_CAL_WATCHED")
 def held_nozzle(printer):
     printer.status['indx_head']['nozzle_present'] = "present"
+def printing(printer):
+    printer.status['print_stats']['state'] = "printing"
+    printer.status['indx_toolchanger'].update(job=3, job_state="printing",
+                                              job_source="file")
 def unknown_nozzle(printer):
     held_nozzle(printer)
     printer.status['indx_toolchanger']['tool'] = None
@@ -284,6 +303,7 @@ TYPED = [
     ("AUTOLOAD ENABLE=1", nothing),
     ("WASTEBIN EMPTIED=1", nothing), ("WASTEBIN CAPACITY=2500", nothing),
     ("WASTEBIN BIN=EXTENDED EMPTIED=1", nothing),
+    ("WASTEBIN PAUSE=0", nothing),
     ("PRINT_AFTER FILE=a.gcode HOURS=1", nothing),
     ("PRINT_AFTER FILE=a.gcode MINUTES=1", nothing),
     ("PRINT_AFTER FILE=a.gcode SECONDS=1", nothing),
@@ -292,7 +312,7 @@ TYPED = [
     ("PRINT_AFTER FILE=a.gcode MINUTES=1 AFTER=0", nothing),
     ("SCREEN_PICK TOOL=2", nothing), ("SCREEN_FEED TOOL=1 LENGTH=5", nothing),
     ("SCREEN_MOVE X=1", nothing), ("SCREEN_MOVE Y=1", nothing),
-    ("SCREEN_MOVE Z=1", nothing),
+    ("SCREEN_MOVE Z=1", nothing), ("SCREEN_LIVE_Z Z=0.05 JOB=3", printing),
     ("_RELEASE_NOZZLE_RUN DOCK=1", held_nozzle)]
 # The prompts, whose buttons are pressed one after the other: each of them
 # has its own numbers
@@ -308,6 +328,7 @@ PROMPTS = [
     ("_SETUP_PARTS_SHOW", set_up(sensor="found", filter_fan="found")),
     ("_SETUP_PARTS_SHOW", set_up(sensor="found", restart=True)),
     ("", offer), ("", scanned), ("", due_print), ("", full_bin),
+    ("", bin_in_print),
     ("", failed_step), ("", heater_results),
     ("_FILAMENT_STUCK TOOL=2", in_a_print),
     ("_HEATBREAK_FAN_STALLED", in_a_print),

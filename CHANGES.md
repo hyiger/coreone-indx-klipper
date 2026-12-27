@@ -1357,6 +1357,16 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   compared with the emulated RS-485 bus (reported 4 to 45µs longer than they are on the bus). Run
   once by hand against a real InfluxDB 1.8 with Grafana and against Prusa's unchanged handler; that
   is not part of `run_tests.sh`. See `coreone/telemetry/README.md`. — 2026-12-08
+- **A full waste bin pauses the print (host-side, NO reflash; ⚠ SIMULATED ONLY).** The count of
+  `wastebin.cfg` only showed a message, and the print went on with waste that no longer drops into
+  the bin. New `klippy/extras/indx_waste_bin.py`, `[indx_waste_bin]` of `wastebin.cfg`: when the purge of a
+  tool change is over and the nozzle is out of the bin, and before the next line of the print, the
+  bin is counted, and a full one pauses the print, of a file or of a host: parked, nozzle off, three
+  beeps, and a question with `Emptied`, `Go on anyway` and `Extended bin`. Once in a print, until
+  there is room again. `WASTEBIN PAUSE=0` leaves it out. An error on the way never ends the print. A tool
+  that fed nothing in the same purge comes first (`[indx_stuck_filament]`): the bin pauses at the next one.
+  Prusa's firmware does the same, and purges once more before it goes on; this doesn't. New event
+  `indx_nozzle_cleaner:purge_over` of `G12 S91`. — 2026-12-26
 - **INDX: head power through an extension board on Prusa's stock firmware (host-side, NO
   reflash; run on one printer after the fix in the next entry).** The head is powered from a port of the extension board, which
   is off until the board's firmware is told to turn it on - so far that took the board on this fork's
@@ -3209,6 +3219,28 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   board kept what they had, until klippy was restarted. It is a flag now, which a new homing move,
   the end of one and a command that failed set right; `homing.py` is unchanged. Tests:
   `selftest_test.py`, and `homing_override_test.py` for the homing moves. — 2026-12-25
+- **A nozzle that is not full yet is no tool that feeds nothing (`indx_stuck_filament.py`, NO reflash).**
+  In a print of 2026-12-26 tool 7 was reported as not feeding, and the print was paused, although its
+  filament came out. It had waited for a day, and the pull went up slowly in its first purge: by 0.8 kg
+  in the 2 mm that the check looked at (1 kg is the least), and by 4.4 kg later in the same purge. Now
+  each 2 mm of a purge are looked at, one with enough of a pull will do, and a tool is reported only when
+  its purge is over. A tool that does feed nothing is reported about half a second later than before in
+  the purge of a tool change, still before it prints. Tried on the recordings of three prints with 149
+  purges: the 8 that fed nothing are found as before, and none of the others is taken for one. A purge
+  that is short (13 mm at a tool change, 4 mm of them new filament) still has little time to show a pull.
+  Tests: `stuck_filament_test.py` `test_fills`. ⚠ NOT TRIED ON THE PRINTER. — 2026-12-26
+- **A tool change is no stuck filament (`indx_stuck_filament.py`, `indx_toolchanger.py`, NO reflash).**
+  The motor of the extruder turns the lock of the tools, and that pulls the filament of the tool
+  tight. In a print of 2026-12-26 tool 3 was noted that way with 13.4 kg, more than the limit of 12 kg:
+  the printer had picked it to open the chamber vent, and put it away again. That print went on, because
+  another tool was in the head by then. With `[indx_chamber_vent]` a print could have been paused for no
+  reason, if the vent was moved with a tool in the head whose own filament was that tight, or by a start
+  macro that picks tool 3 as well. The tool changer now says when a change begins and when it is over
+  (event `indx_toolchanger:change`), and the check leaves out what is measured in between, by its time.
+  The highest pull of a tool (`M591`, `highest_pull`) no longer has the pull of a tool change in it, so it
+  can be lower than before. A filament that is stuck right after a change is found as ever. Tests:
+  `stuck_filament_test.py` `test_tool_change`; `head_in_dock_test.py` `test_change_event`.
+  ⚠ SIMULATED ONLY. — 2026-12-26
 - **INDX: a heat break fan that doesn't turn pauses the print (host-side and macros, NO reflash;
   ⚠ SIMULATED ONLY).** The head runs the fan of its heat break by itself, reports when it doesn't
   turn, and goes on heating; nothing in the port looked at that report outside the two self-tests.
@@ -4017,6 +4049,18 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   head that the motors held. The saved variable `calibrate_aside` is gone. New: `head_in_dock_test.py`.
   — 2026-12-24
 
+- **The nozzle height of a running print can be set from a touchscreen, and the Z offset is back at 0 for
+  the next print (macros and host-side, NO reflash; ⚠ SIMULATED ONLY).** New `SCREEN_LIVE_Z Z=<mm>
+  [JOB=<n>]` in `screen.cfg`, for the "Live Z" of Dockside: "Live adjust Z" of Prusa's menu. `Z` is the
+  whole offset and not a step, at most 0.5 mm closer to the bed and 1 mm away from it, and the nozzle
+  moves at once. It is refused without a print, in a pause (`RESUME` would take it back) and for another
+  print than the one that the screen shows. A Z offset of `SET_GCODE_OFFSET`, from wherever it came,
+  stayed for the next print; `[indx_gcode]` now sets it back to 0 where it sets speed and flow back to
+  100 %, and says so: when a print ends, and when the next one is loaded or announced by its host, before
+  its first line. Prusa's firmware does the same on printers with a load cell. An offset that a file sets
+  itself stays, and one for every print belongs in the start g-code. A printer with `[sheets]` goes back
+  to the offset of its active sheet instead, and `SHEET_SAVE_Z` has to come while the print runs. New: `live_z_test.py`. — 2026-12-26
+
 - **Klipper's own menu with a tool changer, the bed in a pause, speed and flow of the last print, and a
   delayed print that nobody is there for (host-side, macros and slicer profile, NO reflash; ⚠ SIMULATED
   ONLY).** From a review of the flow of a print.
@@ -4129,6 +4173,15 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   same, for the limit to be checked with more filaments. New: `printer.indx_stuck_filament`.
   Tests: `stuck_filament_test.py` (with the record), `run_filament_sensor_test.py` `test_stuck`.
   ⚠ THE PAUSE IS SIMULATED ONLY. — 2026-12-25
+
+- **Several tools can be loaded in one go with a filament of its own for each (macros, NO reflash;
+  ⚠ SIMULATED ONLY).** `LOAD_ALL` and `CHANGE_ALL` gave all of their tools the same material, and noted no
+  spool. They now also take `FILAMENTS=<material,...>` and `SPOOLS=<spool_id,...>` with one entry for each
+  tool of `TOOLS`, in its order. An empty entry is a tool without one: it gets `FILAMENT`, else what its
+  spool is, else what it had (`CHANGE_ALL`) or PLA. A list of the wrong length, a material that can't be
+  loaded, a spool that is not in the inventory, is of another material or is there twice are refused
+  before anything is picked, unloaded or noted. A spool that leaves the inventory while the row waits is
+  left out, with a message, and its tool is loaded all the same. — 2026-12-26
 
 - **A load on the printer's own screen asks for the vendor and the color (host-side and macros, NO
   reflash).** After the material of an autoload offer the load began at once, and the tool had a

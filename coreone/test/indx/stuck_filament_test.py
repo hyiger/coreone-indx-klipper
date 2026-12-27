@@ -144,9 +144,62 @@ PURGED = """
 1296 1296 1296 1296 1296 1296 1296 1296 1296 1296 1296 1296 1296 1296 1296 1296
 1296 1296 1296 1296 1296
 """
-FREE, HELD, FEEDS, EMPTY = [[10. * float(v) for v in text.split()]
-                            for text in (FREE, HELD, FEEDS, EMPTY)]
-PURGED = [.01 * float(v) for v in PURGED.split()]
+# The first purge of a tool that had waited for a day (2026-12-26): it feeds,
+# but its nozzle is not full yet, and the pull goes up slowly.  Half as many
+# values a second, and how far the extruder was
+FILLS = """
+-147 -148 -147 -148 -147 -148 -148 -147 -148 -148 -149 -147 -147 -146 -148 -147
+-149 -147 -148 -148 -151 -152 -153 -153 -154 -154 -153 -155 -154 -153 -154 -154
+-154 -154 -154 -155 -154 -154 -154 -182 -191 -203 -212 -210 -206 -213 -214 -210
+-205 -204 -196 -197 -196 -198 -198 -196 -196 -194 -196 -195 -192 -166 -164 -176
+-178 -178 -182 -183 -184 -185 -185 -189 -193 -196 -200 -207 -214 -223 -236 -247
+-260 -257 -266 -285 -291 -290 -301 -308 -308 -304 -303 -303 -274 -233 -224 -219
+-218 -215 -213 -212 -211 -210 -210 -210 -207 -207 -206 -209 -214 -213 -213 -216
+-217 -217 -218 -216 -215 -217 -216 -216 -214 -214 -214 -214 -213 -216 -216 -217
+-216 -214 -214 -216 -216 -215 -217 -215 -215 -216 -215 -221 -253 -278 -285 -285
+-291 -294 -293 -296 -296 -299 -304 -273 -245 -237 -233 -232 -230 -230 -230 -230
+-230 -228 -227 -225 -228 -228 -228 -228 -251 -284 -299 -306 -311 -309 -313 -318
+-318 -321 -317 -317 -269 -255 -249 -248 -247 -247 -247 -248 -247 -245 -246 -247
+-246 -247 -247 -246 -252 -300 -318 -326 -335 -339 -340 -334 -334 -341 -342 -343
+-316 -273 -263 -257 -255 -254 -255 -255 -256 -255 -254 -254 -253 -253 -251 -252
+-250 -280 -326 -337 -339 -345 -351 -349 -344 -345 -352 -355 -354 -301 -268 -261
+-254 -254 -251 -250 -253 -252 -251 -250 -249 -250 -249 -251 -249 -249 -241 -234
+-233 -234 -232 -232 -231 -231 -230 -230 -231 -229 -229 -229 -228 -228 -228 -229
+-239 -241 -240 -243 -242 -242 -243 -242 -242 -240 -242 -241 -242 -243 -243 -245
+-243 -245 -245 -245 -245 -244 -244 -243 -244 -242 -241 -241 -242 -242 -242 -251
+-335 -351 -350 -352 -352 -347 -350 -355 -361 -364 -366 -312 -195 -210 -223 -224
+-228 -226 -229 -228 -228 -227 -227 -230 -229 -230 -230 -228 -278 -380 -369 -366
+-373 -375 -375 -371 -374 -382 -388 -388 -261 -196 -218 -227 -232 -234 -236 -236
+-235 -237 -235 -236 -235 -235 -232
+"""
+FILLED = """
+0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 38 75 113 150
+188 225 263 300 338 375 413 450 488 525 563 600 638 675 713 750 788 800 800 800
+800 800 800 800 800 800 815 832 849 866 883 900 917 933 950 967 984 1001 1018
+1035 1052 1069 1086 1103 1120 1137 1154 1170 1187 1204 1221 1238 1255 1272 1289
+1300 1300 1300 1300 1300 1300 1300 1300 1300 1300 1300 1300 1300 1300 1300 1301
+1302 1304 1306 1307 1309 1311 1312 1314 1316 1317 1319 1321 1323 1324 1326 1328
+1329 1331 1333 1334 1336 1338 1339 1341 1343 1345 1346 1348 1350 1351 1353 1356
+1373 1390 1406 1423 1440 1457 1474 1491 1508 1525 1542 1552 1553 1555 1557 1558
+1560 1562 1564 1565 1567 1569 1570 1572 1574 1575 1577 1579 1588 1604 1621 1638
+1655 1672 1689 1706 1723 1740 1757 1774 1777 1779 1781 1782 1784 1786 1788 1789
+1791 1793 1794 1796 1798 1799 1801 1803 1805 1819 1836 1853 1870 1887 1904 1921
+1938 1955 1972 1989 2001 2003 2005 2006 2008 2010 2012 2013 2015 2017 2018 2020
+2022 2023 2025 2027 2028 2034 2051 2068 2085 2102 2119 2136 2153 2170 2187 2204
+2221 2227 2229 2231 2232 2234 2236 2237 2239 2241 2242 2244 2246 2247 2249 2251
+2253 2254 2254 2254 2254 2254 2254 2254 2254 2254 2254 2254 2254 2254 2254 2254
+2254 2254 2254 2254 2255 2257 2259 2260 2262 2264 2266 2267 2269 2271 2272 2274
+2276 2277 2279 2281 2282 2284 2286 2288 2289 2291 2293 2294 2296 2298 2299 2301
+2303 2304 2306 2308 2315 2332 2349 2366 2383 2400 2417 2434 2451 2467 2484 2501
+2506 2508 2510 2512 2513 2515 2517 2518 2520 2522 2523 2525 2527 2528 2530 2532
+2533 2547 2564 2581 2598 2615 2632 2649 2666 2682 2699 2716 2731 2732 2734 2736
+2737 2739 2741 2742 2744 2746 2747 2749 2751 2752 2754
+"""
+FREE, HELD, FEEDS, EMPTY, FILLS = [
+    [10. * float(v) for v in text.split()]
+    for text in (FREE, HELD, FEEDS, EMPTY, FILLS)]
+PURGED, FILLED = [[.01 * float(v) for v in text.split()]
+                  for text in (PURGED, FILLED)]
 
 def check(cond, what):
     if not cond:
@@ -295,6 +348,20 @@ class Printer:
     # the load cell
     def add_client(self, callback):
         self.client = callback
+    # A tool change begins or is over
+    def change(self, changing):
+        self.handlers["indx_toolchanger:change"](changing)
+    # The samples from now on come late: once this is called again
+    held = None
+    def hold(self, on):
+        if on:
+            self.held, self.real_client = [], self.client
+            self.client = lambda msg: self.held.append(msg) or True
+            return
+        self.client, held, self.held = self.real_client, self.held, None
+        for msg in held:
+            check(self.client(msg), "it left the load cell")
+        self.run_callbacks()
     # So many seconds of a force, one that changes (values in turn), or
     # one that stays.  Returns when the print was paused, from the start
     # of it (s), or None
@@ -326,9 +393,9 @@ class Printer:
         self.path = self.path[-int(2. * RATE):]
         return paused
     # A tool purges into the waste bin
-    def purge(self, force, places=PURGED):
+    def purge(self, force, places=PURGED, **kwargs):
         self.handlers["indx_nozzle_cleaner:purge_position"]()
-        return self.play(force, places=places)
+        return self.play(force, places=places, **kwargs)
     def purge_pull(self):
         return self.module.get_status(0.)['purge_pull']
 
@@ -565,6 +632,86 @@ def test_borders():
               "S1 %.1f s after a purge began: %s" % (lag, p.ran))
     print("ok   a pull before the switch, or before the print, is none")
 
+# The lock of a tool whose nozzle is put into its dock: the motor goes back
+# and forth by 0.27 mm, stands still while its current is set, and opens it
+LOCK = ([0.] * 9 + [-.09, -.18, -.27, -.27, -.18, -.09] + [0.] * 27
+        + [-.2 * i for i in range(1, 60)])
+LOCK_PULL = -13400.
+
+# A tool change is no part of the print: the motor of the extruder turns the
+# lock.  (Seen on 2026-12-26: 13.4 kg of tool 3, which the printer had picked
+# for the lever of the chamber vent and put away again)
+def test_tool_change():
+    def quiet(p, what):
+        check(not p.ran and not any(p.module.peaks) and not p.module.acting,
+              "%s: %s, %s" % (what, p.ran, p.module.peaks))
+    def lock(p):
+        p.play(LOCK_PULL, places=LOCK, seconds=1.)
+    p = Printer(ON)
+    lock(p)
+    check(p.ran, "the lock is no pull: this test says nothing")
+    # On time, and with all its samples, or the last of them, too late
+    for late in (None, 0., .9):
+        p = Printer(ON)
+        p.tool = 3
+        p.change(True)
+        if late is not None:
+            p.play(0., late or .01)
+            p.hold(True)
+        lock(p)
+        p.change(False)
+        if late is not None:
+            p.hold(False)
+        quiet(p, "a tool change, late: %s" % (late,))
+        # ... and a filament that is stuck right after it is found as ever
+        when = p.play(-15000., 1.)
+        check(when is not None and when < .35 and p.module.stuck_tool == 3,
+              "stuck right after a tool change: %s" % (when,))
+    # What was pulled right before it does not add to what comes after it
+    p = Printer(ON)
+    p.play(-18000., .19)
+    p.change(True)
+    p.change(False)
+    check(p.play(-18000., .15) is None, "a pull across a tool change")
+    # The lever of the vent, between two changes
+    p = Printer(ON)
+    for i in range(2):
+        p.change(True)
+        lock(p)
+        p.change(False)
+        p.speed = 0.
+        p.play(-15000., 1.)
+    quiet(p, "the vent")
+    # It fails, and its last moves are still queued
+    p = Printer(ON)
+    p.change(True)
+    p.busy = True
+    p.change(False)
+    lock(p)
+    quiet(p, "a tool change that failed")
+    p.flush(p.now)
+    check(p.play(-15000., 1.) is not None, "none after one that failed")
+    # The next one begins before that is known
+    p = Printer(ON)
+    p.busy = True
+    p.change(True)
+    p.change(False)
+    p.change(True)
+    p.flush(p.now)
+    lock(p)
+    quiet(p, "the second of two")
+    # The print is only seen to have begun, or goes on, in the middle of it
+    p = Printer(ON)
+    p.set_state("none")
+    p.change(True)
+    p.set_state("printing", 2)
+    lock(p)
+    quiet(p, "a print that begins in a tool change")
+    p.change(False)
+    check(p.play(-15000., 1.) is not None and p.module.stuck_job == 2,
+          "none in a print that began in a tool change")
+    print("ok   a tool change is no pull at the filament")
+
 def test_message():
     end = "// action:prompt_end"
     p = Printer(ON)
@@ -767,7 +914,7 @@ def extrude(back, moves, feeds=True):
 # the nozzle again: whoever pulled it back, a tool that feeds is none that
 # does not, and one that does not is still found
 def test_pulled_back():
-    flush = ((1.6, 20.), (6., 3.))
+    flush = ((1.6, 20.), (6., 3.), (0, .5))
     for what, back, moves, shifts in (
         # (the printer pushes it forth by itself, ahead of the first move of
         # the file: the first purge of a print)
@@ -793,7 +940,7 @@ def test_pulled_back():
         # long enough does
         p = Printer(ON)
         p.retracted = [back] * 8
-        force, places = extrude(back, moves[:-1] + ((1., 3.),), False)
+        force, places = extrude(back, moves[:-2] + ((1., 3.), (0, .5)), False)
         check(p.purge(force, places=places) is None
               and p.purge_pull()[0] is None, "pulled back by %s, a short"
               " purge: %s, %s" % (what, p.ran, p.purge_pull()))
@@ -801,6 +948,62 @@ def test_pulled_back():
         check(p.purge(force, places=places) is not None,
               "pulled back by %s, the purge after a short one" % (what,))
     print("ok   filament that was pulled back, and only comes forth again")
+
+# A nozzle that is not full yet: the pull takes its time.  It is no tool
+# that feeds nothing, and one that does not feed is found when its purge is
+# over, however that ends
+def test_fills():
+    # (wherever the batches of the samples begin)
+    for skip in range(8):
+        p = Printer(ON)
+        p.retracted = [8.8] * 8
+        check(p.purge(FILLS[skip:], FILLED[skip:], rate=RATE / 8.) is None
+              and not p.ran and p.purge_pull()[0] >= 1000.,
+              "a nozzle that fills: %s, %s" % (p.said, p.purge_pull()))
+    def paused(moves, leaves=None, length=0.):
+        p = Printer(ON)
+        force, places = extrude(0., ((20., 5.),) + moves, False)
+        if leaves is not None:
+            p.handlers["indx_nozzle_cleaner:purge_position"]()
+            p.handlers["indx_nozzle_cleaner:leaves_bin"]()
+            p.flush(p.now + leaves)
+            when = p.play(force, places=places)
+        else:
+            when = p.purge(force, places=places)
+        check(when is not None and p.ran == ["(pause)", "PAUSE\nM400"]
+              and p.module.purge is None, "a purge without a pull, then %s,"
+              " %s: %s" % (moves, leaves, when))
+        return when - .8
+    # (20 mm take 4 s)
+    for moves in ((0, 2.),), ((-1., 20.), (0, 2.)):
+        when = paused(moves)
+        check(3.9 < when < 4.5, "it stops, %s: %s" % (moves, when))
+    check(3. < paused(((0, 2.),), 3.8) < 3.3, "it leaves the bin")
+    # The pull is enough only in the last samples before the nozzle leaves
+    # the bin, and more of the same batch come after that (#460).  What
+    # comes after it does not count
+    for part, enough in ((.25, False), (.5, False), (.75, True), (1., True)):
+        p = Printer(ON)
+        p.handlers["indx_nozzle_cleaner:purge_position"]()
+        # (60 batches, a third of them at rest)
+        batch = BATCH / RATE
+        places = [0.] * 20 + [5. * batch * i for i in range(41)]
+        p.handlers["indx_nozzle_cleaner:leaves_bin"]()
+        p.flush(p.now + (50. + part) * batch)
+        def pull(at):
+            return 0. if at < 20. else -900. if at < 50.5 else -8000.
+        force = [pull(i / 16.) for i in range(60 * 16)]
+        when = p.play(force, rate=16. / batch,
+                      places=[places[i // 16] + i % 16 / 16.
+                              * (places[i // 16 + 1] - places[i // 16])
+                              for i in range(60 * 16)])
+        check((when is None) == enough and p.module.purge is None,
+              "the nozzle leaves in a batch, %s: %s, %s"
+              % (part, when, p.purge_pull()))
+    # Nothing tells that it is over: it is after 20 mm (and the 9.8 before)
+    when = paused(((60., 5.),))
+    check(5.9 < when < 6.3, "it never ends: %s" % (when,))
+    print("ok   a nozzle that is not full yet, and when a purge is over")
 
 ######################################################################
 # The fan of the heat break
@@ -1226,11 +1429,13 @@ def main():
     test_no_alarm()
     test_action()
     test_borders()
+    test_tool_change()
     test_message()
     test_M591()
     test_empty()
     test_not_empty()
     test_pulled_back()
+    test_fills()
     test_fan_in_a_print()
     test_fan_no_alarm()
     test_fan_without_a_print()
