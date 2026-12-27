@@ -2212,8 +2212,10 @@ this time still takes the place of the waste bin. Without a `purge_gcode`, a pri
 is what the print has in `unload_gcode`, and what the nozzle purges at in `purge_gcode`. These two
 may set a temperature of their own (`M104`): afterwards, and also when the join fails, the nozzle and
 the stored target of its tool have the temperature of the print again, and the print goes on once a
-nozzle that was left colder has reached it. A heater that one of them turned off stays off. What
-`no_join_gcode` sets stays.
+nozzle that was left colder has reached it. A heater that `purge_gcode` turned off stays off, and so
+does one that `unload_gcode` turned off if the join then fails with the old tool still in the head: a
+new tool that is picked is always heated to the temperature of the print. What `no_join_gcode` sets
+stays.
 
 ### Commands
 
