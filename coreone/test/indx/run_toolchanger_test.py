@@ -1399,6 +1399,46 @@ class Tests:
         self.take_events()
         self.take_cleaner()
         self.check_clean()
+    # A join while the nozzle is colder than it prints: before the first
+    # layer it is cleaned as for the probe, and right after a pick it
+    # purges at the temperature of the filament.  Both leave the print at
+    # its own temperature and place.  (The machine notices a filament that
+    # is pushed into a nozzle that is too cold for it.)
+    def test_cold_join(self):
+        api, machine = self.session.api, self.machine
+        api.gcode_ok("SET_FILAMENT TYPE=PLA TOOL=1")
+        for temp, targets, strokes in (
+                (120, [120, 0, 120, 215, 150, 120], 24),
+                (175, [175, 0, 175, 215, 175], 8)):
+            api.gcode_ok("M863 R\nM864 R\nT0", 90.)
+            api.gcode_ok("M864 J A0 B1")
+            machine.set_filament(1, melt_temp=200.)
+            api.gcode_ok("M104 S%d" % (temp,))
+            api.gcode_ok("G1 X100 Y80 Z5 F6000\nM400", 30.)
+            wait_for(lambda: self.sim.target == temp, 5., "the target")
+            self.take_events()
+            self.take_cleaner()
+            joins = api.query("indx_tool_mapping")['join_count']
+            seen = self.watch_targets("INDX_SPOOL_JOIN", 240.)
+            what = "a join at %d" % (temp,)
+            check(seen == targets, "%s: targets %s" % (what, seen))
+            check(self.take_events() == ["parked in 0", "picked 1",
+                                         "lock tight"], what + ": the change")
+            purged = self.take_cleaner()
+            check(abs(purged[0] - 25.) < 0.1 and purged[1] == strokes,
+                  "%s: %.2fmm purged, %d strokes" % ((what,) + purged))
+            self.check_head_at((100., 80.), what)
+            check(abs(self.z_position() - 5.) < 0.02
+                  and self.changer()['targets'][1] == temp
+                  and not api.query("indx_nozzle_cleaner")['in_cleaner']
+                  and api.query("indx_tool_mapping")['join_count']
+                  == joins + 1, "%s: Z %.3f, %s"
+                  % (what, self.z_position(), self.changer()))
+            self.check_clean()
+        with machine.lock:
+            del machine.filaments[1]
+        api.gcode_ok("M104 S0\nM863 R\nM864 R")
+        api.gcode_ok("SET_FILAMENT TYPE=--- TOOL=1")
 
     # Run the heater self-test, with a bed that follows its heater.
     # Returns the error, the heater targets and what the head was told
@@ -1832,7 +1872,8 @@ class Tests:
                 self.test_offsets, self.test_retries, self.test_restart,
                 self.test_park_nozzle, self.test_cleaner,
                 self.test_print_commands, self.test_vent,
-                self.test_tool_mapping, self.test_heater_selftest,
+                self.test_tool_mapping, self.test_cold_join,
+                self.test_heater_selftest,
                 self.test_hotend_model, self.test_lost_tool,
                 self.test_runaway]
     # What the clock of the micro-controller did before the motors were

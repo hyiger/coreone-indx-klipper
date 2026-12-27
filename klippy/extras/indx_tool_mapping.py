@@ -13,6 +13,7 @@
 # next print, of a file or of a host, and is gone when that one is over,
 # however it ended.
 import logging
+from . import soft_cancel
 
 # The tools that the g-code of a print names -> the tools of the printer
 class ToolMapper:
@@ -254,6 +255,65 @@ class IndxToolMapping:
                 msg.append("  When tool %d runs out, tool %d takes over"
                            % (spool_1, spool_2))
             gcmd.respond_info("\n".join(msg))
+    # Whether the print has its nozzle as low as before the first layer:
+    # too cold to extrude, or as the bed is probed with (or it is off)
+    def _is_low(self, cleaner, temp):
+        eventtime = self.printer.get_reactor().monotonic()
+        return (temp < max(self.changer.heater.min_extrude_temp, 150.)
+                or temp == cleaner.get_status(eventtime)['probing_temp'])
+    # What the new tool purges at.  After each pick the slicer has the
+    # nozzle some 45 C below what it prints at (175 C for PLA): then it is
+    # the temperature of the filament, as M600 has it (_PRINT_CHANGE_UNLOAD
+    # in filament.cfg)
+    def _get_purge_temp(self, cleaner, tool, temp, low):
+        filament = cleaner._filament_params(tool)
+        if filament is None:
+            return cleaner.default_cleaning_temp if low else temp
+        if temp >= filament['nozzle'] - 15.:
+            return temp
+        return float(filament['nozzle'])
+    def _purge(self, cleaner, tool, low, temp, purge_temp, context):
+        if self.has_purge_gcode:
+            self._wait_for_temperature(purge_temp)
+            self._run_template(self.purge_gcode,
+                               dict(context, temperature=purge_temp))
+        elif cleaner is None:
+            self._wait_for_temperature(temp)
+        elif low:
+            # The bed may be measured next: purged, wiped and cooled down,
+            # as the start of a print does it
+            cleaner.prepare_for_probing(tool)
+        else:
+            cleaner.run_sequence("enter_cleaner")
+            self._wait_for_temperature(purge_temp)
+            # (for [indx_stuck_filament]: whether anything comes out)
+            self.printer.send_event("indx_nozzle_cleaner:purge_position")
+            cleaner.run_sequence("purge_clean")
+            cleaner.run_sequence("clean")
+            cleaner.run_sequence("exit_cleaner")
+        # The print gets its own temperature back.  (A heater that was
+        # turned off meanwhile stays off.)
+        heater = self.changer.heater
+        eventtime = self.printer.get_reactor().monotonic()
+        if (low or purge_temp != temp) and heater.get_temp(eventtime)[1]:
+            pheaters = self.printer.lookup_object('heaters')
+            pheaters.set_temperature(
+                heater, temp, bool(low and temp and self.has_purge_gcode))
+    # Back to the print: over it first, then down.  (A print that purges is
+    # in the waste bin, and so may be a purge_gcode: not through its wall)
+    def _return_to_print(self, cleaner, place, pos, z_homed, state_name):
+        if cleaner is not None:
+            cleaner.return_to_place(place)
+        self.gcode.run_script_from_command(
+            "G90\nG0 X%.3f Y%.3f F%d" % (pos[0], pos[1],
+                                        self.travel_speed * 60.))
+        if z_homed:
+            self.gcode.run_script_from_command(
+                "G0 Z%.3f F%d" % (pos[2], self.z_hop_speed * 60.))
+        # The extruder is where the print left it
+        self.gcode.run_script_from_command(
+            "RESTORE_GCODE_STATE NAME=%s" % (state_name,))
+        self.printer.lookup_object('toolhead').wait_moves()
     # Go on with the tool that is joined to the one in the head.  Returns
     # False if there is none, or if its nozzle is not the one that the
     # file needs.
@@ -311,10 +371,13 @@ class IndxToolMapping:
         # Where the nozzle is, as the g-code sees it
         return_pos = gcode_move.get_status()['gcode_position']
         cleaner = self.printer.lookup_object('indx_nozzle_cleaner', None)
-        place = None
+        temp = purge_temp = changer.targets[old_tool]
+        place, low = None, False
         if cleaner is not None:
-            place = cleaner.get_place()
-        temp = changer.targets[old_tool]
+            # (the cleaner forgets what it had set for a probe when it is
+            # used again)
+            place, low = cleaner.get_place(), self._is_low(cleaner, temp)
+            purge_temp = self._get_purge_temp(cleaner, new_tool, temp, low)
         targets = (changer.targets[old_tool], changer.targets[new_tool])
         # Only the nozzle in the head is heated: the new one gets its
         # target when it is picked
@@ -361,32 +424,18 @@ class IndxToolMapping:
                     sdcard.note_pause_tool()
             else:
                 changer.targets[old_tool], changer.targets[new_tool] = targets
-        if self.has_purge_gcode:
-            self._wait_for_temperature(temp)
-            self._run_template(self.purge_gcode, context)
-        elif cleaner is not None:
-            cleaner.run_sequence("enter_cleaner")
-            self._wait_for_temperature(temp)
-            cleaner.run_sequence("purge_clean")
-            cleaner.run_sequence("clean")
-            cleaner.run_sequence("exit_cleaner")
-        else:
-            self._wait_for_temperature(temp)
-        # Back to the print: over it first, then down.  (A print that
-        # purges is in the waste bin, and so may be a purge_gcode: not
-        # through its wall)
-        if cleaner is not None:
-            cleaner.return_to_place(place)
-        self.gcode.run_script_from_command(
-            "G90\nG0 X%.3f Y%.3f F%d" % (return_pos[0], return_pos[1],
-                                        self.travel_speed * 60.))
-        if z_homed:
-            self.gcode.run_script_from_command(
-                "G0 Z%.3f F%d" % (return_pos[2], self.z_hop_speed * 60.))
-        # The extruder is where the print left it
-        self.gcode.run_script_from_command(
-            "RESTORE_GCODE_STATE NAME=%s" % (state_name,))
-        toolhead.wait_moves()
+        back = (cleaner, place, return_pos, z_homed, state_name)
+        try:
+            self._purge(cleaner, new_tool, low, temp, purge_temp, context)
+        except Exception:
+            # The pause that follows keeps where the nozzle is as the place
+            # that the print goes on from: that must not be the waste bin,
+            # whose wall the next line of the file knows nothing of
+            if (not self.printer.is_shutdown()
+                and not soft_cancel.is_aborting(self.printer)):
+                self._return_to_print(*back)
+            raise
+        self._return_to_print(*back)
         self.join_count += 1
         self.gcode.respond_info("Spools joined: now printing with tool %d"
                                 % (new_tool,))
