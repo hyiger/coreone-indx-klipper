@@ -406,11 +406,15 @@ The following commands are available when an
 enabled (also see the [exclude object guide](Exclude_Object.md)):
 
 #### `EXCLUDE_OBJECT`
-`EXCLUDE_OBJECT [NAME=object_name] [CURRENT=1] [RESET=1]`:
+`EXCLUDE_OBJECT [NAME=object_name [JOB=<number>]] [CURRENT=1] [RESET=1]`:
 With no parameters, this will return a list of all currently excluded objects.
 
 When the `NAME` parameter is given, the named object will be excluded from
-printing.
+printing. With `JOB` that is done only in the print of that number (`job`
+of the [indx_toolchanger](Status_Reference.md#indx_toolchanger) status, if
+there is one), only for an object that the print has, and not for the last
+one that is left. A screen should send it: its command may have to wait for
+its turn.
 
 When the `CURRENT` parameter is given, the current object will be excluded from
 printing.

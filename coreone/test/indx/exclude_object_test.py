@@ -13,7 +13,7 @@
 # the toolhead is made up: it keeps the moves that it gets.
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import os, re, sys, tempfile
+import ast, os, re, sys, tempfile
 
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
@@ -761,8 +761,62 @@ def test_canceled_in_a_pause():
               "canceled in a pause at line %d: %s" % (at, sorted(extra)))
     print("ok   an object that is canceled in a pause")
 
+# What a screen sends (JOB) is for one print, for an object that this has,
+# and never for its last one.  Without JOB all is as it was
+def test_sent_by_a_screen():
+    printer = start(None)
+    printer.file(["EXCLUDE_OBJECT_DEFINE NAME=" + name
+                  for name in ("left", "middle", "right")
+                  if name.upper() not in [
+                      o["name"] for o in printer.excluded.objects]])
+    number = printer.changer.current_job(False)[0]
+    skip = "EXCLUDE_OBJECT NAME=%s JOB=%d"
+    def skipped():
+        return list(printer.excluded.excluded_objects)
+    def refused(line, text):
+        before = skipped()
+        try:
+            printer.send(line)
+        except gcode.CommandError as e:
+            check(text in str(e), "%s: %s" % (line, e))
+        else:
+            check(False, "%s wasn't refused" % (line,))
+        check(skipped() == before, "%s: %s" % (line, skipped()))
+    refused(skip % ("middle", number + 1), "already over")
+    refused(skip % ("other", number), "no object OTHER")
+    refused("EXCLUDE_OBJECT NAME=middle JOB=x", "JOB")
+    check(printer.excluded.next_transform is None, "a refusal did something")
+    for name in ("middle", "middle", "left"):
+        printer.send(skip % (name, number))
+    check(skipped() == ["LEFT", "MIDDLE"], "skipped: %s" % (skipped(),))
+    refused(skip % ("right", number), "is the last object")
+    printer.send("EXCLUDE_OBJECT NAME=right")
+    check(len(skipped()) == 3, "without JOB: %s" % (skipped(),))
+    printer.send("EXCLUDE_OBJECT RESET=1 NAME=right")
+    check(skipped() == ["LEFT", "MIDDLE"], "RESET: %s" % (skipped(),))
+    # The print is over: its number is still the last one
+    printer.sd.current_file = None
+    printer.sd.work_timer = None
+    if printer.changer.current_job(False)[2] == "none":
+        refused(skip % ("right", number), "already over")
+    print("ok   an object that a screen skips")
+
 # Two canceled objects, one after the other, and a retraction between them:
 # the lift after them is straight up from the last one that was printed
+# What a screen may send is listed (covers of screen.cfg), as a printer that
+# does not know a parameter ignores it.  JOB and CHANGE of M600 are tried in
+# print_change_test.py, JOB of a cancel and a pause in heat_cancel_test.py
+def test_listed_for_screens():
+    path = os.path.join(REPO_DIR, "coreone", "macros", "screen.cfg")
+    with open(path) as f:
+        found = re.findall(r"^variable_covers: (.*)$", f.read(), re.M)
+    check(found and ast.literal_eval(found[0]) == [
+        "job", "change", "last_object"], "the list for screens: %s"
+          % (found,))
+    for name in ("CANCEL_PRINT", "PAUSE", "RESUME"):
+        m = pause_resume.SENT_R.match("%s JOB=12" % (name,))
+        check(m and m.group(2) == "12", "%s with JOB" % (name,))
+
 def test_two_canceled():
     printer = start("left")
     printer.send("EXCLUDE_OBJECT NAME=middle")
@@ -960,7 +1014,8 @@ def test_handed_over():
 
 TESTS = [test_tool_change, test_tool_change_inside, test_height, test_home,
          test_two_extruders,
-         test_pause, test_canceled_in_a_pause, test_two_canceled,
+         test_pause, test_canceled_in_a_pause, test_sent_by_a_screen,
+         test_two_canceled,
          test_firmware_retraction, test_all_canceled, test_reset,
          test_cancel, test_host_print_over, test_on_error, test_handed_over,
          test_jog, test_refused_jog, test_selected_file]
