@@ -4,7 +4,7 @@
 # Copyright (C) 2016-2020  Kevin O'Connor <kevin@koconnor.net>
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import os, logging, ast, configparser
+import os, logging, ast, configparser, shutil
 
 class SaveVariables:
     def __init__(self, config):
@@ -45,19 +45,29 @@ class SaveVariables:
             raise gcmd.error("Unable to parse '%s' as a literal" % (value,))
         newvars = dict(self.allVariables)
         newvars[varname] = value
-        # Write file (a new one: what is saved must survive a full disk)
+        # Write file (a new one, put in its place once it is whole: what is
+        # saved must survive a full disk.  If there is a link to a file that is
+        # kept elsewhere, that one)
         varfile = configparser.ConfigParser()
         varfile.add_section('Variables')
         for name, val in sorted(newvars.items()):
             varfile.set('Variables', name, repr(val))
-        temp_name = self.filename + ".tmp"
+        filename = os.path.realpath(self.filename)
+        temp_name = filename + ".tmp"
         try:
+            # (as ever: made if it is gone, and an error if it is read-only)
+            open(filename, "a").close()
             with open(temp_name, "w") as f:
                 varfile.write(f)
-            os.rename(temp_name, self.filename)
+            shutil.copymode(filename, temp_name)
+            os.rename(temp_name, filename)
         except:
             msg = "Unable to save variable"
             logging.exception(msg)
+            try:
+                os.unlink(temp_name)
+            except OSError:
+                pass
             raise gcmd.error(msg)
         self.loadVariables()
     def get_status(self, eventtime):

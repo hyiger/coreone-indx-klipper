@@ -685,16 +685,18 @@ def test_materials(varfile):
     said = gcode.run('SET_FILAMENT TOOL=2 TYPE=TPU-95A').said
     check("(parameters from FLEX)" in said[-1], "SET_FILAMENT TPU-95A")
 
-# A disk that is full, or that fails in the middle of a write: an error, and
-# what was saved before is still there after a restart.  With it go the
-# numbers of the questions, which would come again from 1 (#478)
+# A disk that is full, or that fails in the middle of a write (some tell it
+# only when the file is closed): an error, and what was saved before is still
+# there after a restart, and nothing beside it.  With it go the numbers of the
+# questions, which would come again from 1 (#478)
 def test_failed_write(varfile):
     f, gcode = start(varfile)
     gcode.run('SAVE_VARIABLE VARIABLE=question_asked VALUE=41')
     gcode.run('SET_FILAMENT TOOL=2 TYPE=PETG COLOR=112233')
     saved = lambda f: dict(f.printer.objects['save_variables'].allVariables)
-    before = saved(f)
-    for fits in (0, 20):
+    files = lambda: sorted(os.listdir(os.path.dirname(varfile)))
+    before = saved(f), files()
+    for fits, closes in ((0, True), (20, True), (99999, False)):
         class FullDisk:
             def __init__(self, name, mode="r"):
                 self.f, self.fits = open(name, mode), fits
@@ -703,12 +705,17 @@ def test_failed_write(varfile):
                 self.fits -= len(text)
                 if self.fits < 0:
                     raise OSError(28, "No space left on device")
+            def close(self):
+                written = self.fits != fits
+                self.f.close()
+                if written and not closes:
+                    raise OSError(28, "No space left on device")
             def __getattr__(self, name):
                 return getattr(self.f, name)
             def __enter__(self):
                 return self
             def __exit__(self, *args):
-                self.f.close()
+                self.close()
         sv_module.open = FullDisk
         logging.disable(logging.CRITICAL)
         try:
@@ -716,15 +723,50 @@ def test_failed_write(varfile):
         finally:
             del sv_module.open
             logging.disable(logging.NOTSET)
-        check(msg == "Unable to save variable" and saved(f) == before,
-              "a write that fails after %d letters: %s, %s"
-              % (fits, msg, saved(f)))
+        check(msg == "Unable to save variable"
+              and (saved(f), files()) == before,
+              "a write that fails after %d letters: %s, %s, %s"
+              % (fits, msg, saved(f), files()))
         f, gcode = start(varfile)
-        check(saved(f) == before, "%d variables after a restart, before it %d"
-              % (len(saved(f)), len(before)))
+        check(saved(f) == before[0], "%d variables after a restart, before it"
+              " %d" % (len(saved(f)), len(before[0])))
     gcode.run('SAVE_VARIABLE VARIABLE=question_asked VALUE=42')
-    check(saved(start(varfile)[0]) == dict(before, question_asked=42),
-          "the next write")
+    check(saved(start(varfile)[0]) == dict(before[0], question_asked=42)
+          and files() == before[1], "the next write: %s" % (files(),))
+    # (somebody has deleted it since)
+    os.unlink(varfile)
+    gcode.run('SAVE_VARIABLE VARIABLE=question_asked VALUE=43')
+    check(saved(start(varfile)[0]) == dict(before[0], question_asked=43)
+          and files() == before[1], "a write without the file: %s" % (files(),))
+
+# The file may be a link to one that is kept elsewhere, in a backup or a git
+# checkout: each write goes there, and the link stays.  So does what its owner
+# lets others do with it
+def test_linked_file():
+    with tempfile.TemporaryDirectory() as tmp:
+        config, kept = os.path.join(tmp, "config"), os.path.join(tmp, "kept")
+        for name in (config, kept):
+            os.mkdir(name)
+        varfile = os.path.join(config, "variables.cfg")
+        for link, target in ((False, varfile),
+                             (True, os.path.join(kept, "saved.cfg"))):
+            if link:
+                os.unlink(varfile)
+                os.symlink(os.path.join("..", "kept", "saved.cfg"), varfile)
+            f, gcode = start(varfile)
+            for mode in (0o600, 0o664):
+                os.chmod(target, mode)
+                gcode.run('SAVE_VARIABLE VARIABLE=a VALUE=%d' % (mode,))
+                with open(target) as saved:
+                    text = saved.read()
+                check(os.path.islink(varfile) == link
+                      and "a = %d\n" % (mode,) in text
+                      and os.stat(target).st_mode & 0o777 == mode
+                      and os.listdir(config) == ["variables.cfg"]
+                      and os.listdir(kept) == ["saved.cfg"] * link,
+                      "a write to the file (a link: %s, mode %o): %s, %o"
+                      % (link, mode, text.split(),
+                         os.stat(target).st_mode & 0o777))
 
 def main():
     tmp = tempfile.mkdtemp()
@@ -850,6 +892,7 @@ def main():
     test_refused(os.path.join(tmp, "refused.cfg"))
     test_materials(os.path.join(tmp, "materials.cfg"))
     test_failed_write(os.path.join(tmp, "write.cfg"))
+    test_linked_file()
     print("PASSED")
 
 if __name__ == '__main__':
