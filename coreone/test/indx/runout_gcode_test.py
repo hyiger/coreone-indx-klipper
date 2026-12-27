@@ -48,11 +48,13 @@ def script(*later):
 class Status(dict):
     __getattr__ = dict.__getitem__
 
-def rendered(fileconfig, joins, tool, runout_tool):
+def rendered(fileconfig, joins, tool, runout_tool, refilled=False):
     env = gcode_macro.create_environment()
     context = {'printer': Status(
         indx_tool_mapping=Status(joins=[list(j) for j in joins]),
-        indx_filament_sensors=Status(runout_tool=runout_tool))}
+        indx_filament_sensors=Status(runout_tool=runout_tool,
+                                     filament_detected=[
+            i != runout_tool or refilled for i in range(8)]))}
     res = []
     for section, option, params in (
             ("indx_filament_sensors", "runout_gcode", {'tool': tool}),
@@ -87,6 +89,10 @@ def test_shipped():
         got = rendered(config, joins, tool, ran_out)
         check(got == want, "joins %s, tool %d, ran out %s: %s"
               % (joins, tool, ran_out, got))
+    # ... also when the filament of that tool was changed since: the record
+    # of its runout stays until the print ends
+    check(rendered(config, [(0, 1)], 0, 0, refilled=True)[1] == [],
+          "INDX_SPOOL_JOIN by hand after a runout and a change")
     # With what an owner has after it: a join, no join, a declined join
     for what, text, want in (
             ("nothing of his own", "", (JOIN, CHANGE, CHANGE)),
