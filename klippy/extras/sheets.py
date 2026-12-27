@@ -4,7 +4,8 @@
 # frozen as the mechanical reference). SET_SHEET applies the active sheet's delta as a
 # gcode offset (SET_GCODE_OFFSET); PRINT_START re-applies it (APPLY_SHEET) so every
 # print starts at the selected sheet's calibrated squish; SHEET_SAVE_Z folds the
-# current live babystep into the active sheet. Values persist in [save_variables]
+# current live babystep into the active sheet (while the print runs: [indx_gcode] sets
+# the offset back to that of the sheet when it is over). Values persist in [save_variables]
 # (no klippy restart -- unlike re-baking the probe z_offset).
 #
 # Selection is printer-side (the gcode can't know which sheet is clipped on). The

@@ -726,6 +726,7 @@ LINES = {"INDX_PICK_TOOL": ["INDX_PICK_TOOL TOOL=2"],
          "_AUTOLOAD_OFFER": ["_AUTOLOAD_OFFER TOOL=2"],
          "_AUTOLOAD_SCANNED": ["_AUTOLOAD_SCANNED TOOL=2 OFFER=1"],
          "SCREEN_FEED": ["SCREEN_FEED TOOL=0 LENGTH=5"],
+         "SCREEN_LIVE_Z": ["SCREEN_LIVE_Z Z=0.05"],
          "M23": ["M23 good.gcode"], "M26": ["M26 S0"],
          "M109": ["M109 S200"], "M104": ["M104 S200"],
          "M574": ["M574 T215 F4 I"], "M870": ["M870 C", "M870 O"],
@@ -806,7 +807,9 @@ def host_prints_again(world):
 
 # The ways to begin: what is there before, and a line that is typed then
 def get_starts(world):
-    own = {numbers.offer: offer, numbers.scanned: scanned}
+    # (a print that runs: there it is only said, here it is one)
+    own = {numbers.offer: offer, numbers.scanned: scanned,
+           numbers.printing: host_prints}
     starts = [(own.get(before, before), line)
               for line, before in numbers.TYPED + numbers.PROMPTS]
     # (a print of a host: host_prints, below)
