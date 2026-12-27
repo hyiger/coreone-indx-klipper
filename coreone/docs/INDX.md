@@ -768,7 +768,8 @@ Limits: a tool change **inside a macro** still ends the print with the error, si
 could not be done later; so does every one without `tool_change.cfg`. So does one of a host that has
 already sent more of its print before the tool change was over (OctoPrint waits for the `ok` of each line,
 unless its setting for the lines it may send ahead is raised): those lines would run while the question
-waits. After a restart of Klipper the print is over, as every print is.
+waits. The print of a host ends as [described below](#a-line-of-a-host-that-fails). After a restart of
+Klipper the print is over, as every print is.
 
 `printer.indx_toolchanger.change_due` is what waits, or none: `tool` (the one that the print wants, none
 for a `P0`), `dock` and `kind` (`park` or `pick`: the half that failed, and its tool), `motors_off`, and
@@ -846,6 +847,18 @@ stays where the cancel left it. A line of which only the start had arrived is on
 `klippy.log` lists them ("Not run, as the print is being stopped").
 `M105`, `M112`, `M114`, `M115`, `SOFT_ABORT`, `TURN_OFF_HEATERS`, `RESTART`, `FIRMWARE_RESTART` and
 `HOST_PRINT STATE=end` do run. (Simulated only.)
+
+<a id="a-line-of-a-host-that-fails"></a>**A line of a host's print that fails.** A file stops at an
+error; a host may go on with its next line. After most errors it can: the head is where it was. But
+Klipper stops the print if a tool change failed in that line and nobody is asked about it, or if the line
+has moved the head and left it somewhere else (at a dock, in the waste bin, down at the bed), or X and Y
+are not homed any more: a home, a purge, a probe, a spool join, or a macro with one of these. The host
+gets the error and then `action:cancel`, the print is over (`HOST_PRINT STATE=end` changes nothing any
+more), and the lines that it had sent by then are left out as above. The head stays where it is, and the
+heaters stay on until the cancel script of the host or the idle timeout turns them off. What the host
+sends after that does run. A move (`G0` to `G3`) that is refused stops nothing, nor does an error in a
+print that is paused or that the host has canceled, or without a print. The lines that were sent behind a `HOST_PRINT` that is refused
+while somebody may have a hand at the tools are left out as well. (Simulated only.)
 
 **Cancel, Pause and Resume of a screen while the printer heats.** A wait for a temperature (`M109`,
 `M190`, `M191`, `TEMPERATURE_WAIT`, `SOAK_WAIT`, the waits in a tool change, a purge or a filament
@@ -1134,8 +1147,8 @@ or a self-test waits for an answer: the console says so, and that the vent stays
 closes it). Another print is a print of a file that runs or is paused, or one that began, or a pause
 that came, since the cancel (`_AFTER_CANCEL` notes `print_stats.job_count` plus `host_prints`, and
 `pause_resume.pause_count`): the print that was cancelled still runs out its last moves in that
-second. A cancelled print of a host is over for the tool changer at once (`_AFTER_CANCEL` sends
-`HOST_PRINT STATE=end`).
+second. A cancelled print of a host is over for the tool changer at once: `CANCEL_PRINT` ends it,
+before the host says `HOST_PRINT STATE=end`.
 
 **Temperatures** belong to tools. `M104`/`M109` with `T<n>` set the target of tool *n*; without `T`
 they mean the tool in the head. Only that one is heated — a parked nozzle is cold, and the target

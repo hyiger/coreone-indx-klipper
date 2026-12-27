@@ -87,6 +87,11 @@ class FakeToolhead:
         return 0.
     def register_lookahead_callback(self, callback):
         pass
+    # (nothing in here moves the head)
+    def get_position(self):
+        return [0., 0., 0., 0.]
+    def get_status(self, eventtime):
+        return {'homed_axes': "xyz"}
 
 class FakeGcodeMove:
     class position:
@@ -545,6 +550,8 @@ def add_changer(m):
     tc = object.__new__(indx_toolchanger.IndxToolchanger)
     tc.printer, tc.reactor, tc.gcode = m.printer, m.reactor, m.gcode
     tc.calibrating, tc.tool = None, None
+    tc.toolhead = m.objects['toolhead']
+    tc.counts = {'failed_changes': 0}
     tc._init_stream()
     # (what is read of the head, for a pause and its end)
     tc.get_print_tool = lambda: (None, None)
@@ -552,6 +559,8 @@ def add_changer(m):
     tc.is_in_bin = lambda: False
     tc._xy_homed = lambda eventtime: True
     m.objects.update(indx_toolchanger=tc, idle_timeout=FakeIdleTimeout())
+    m.printer.register_event_handler("pause_resume:cancel_host_print",
+                                     tc._close_host_print)
     return tc
 # ... and one that prints what a host sends
 def host_machine():
@@ -664,7 +673,8 @@ def test_started_line_of_a_host():
         send(2.13, start[len(start) // 2:])
         stop(m, 2.2)
         if twice:
-            screen(m, 3.4)
+            # (that print is over by then)
+            m.at(3.4, lambda: m.resume.run_sent("CANCEL_PRINT"))
         # (cool again, so that nothing else turns the heater off)
         m.at(3.6, lambda: setattr(m.chamber, 'temp', 25.))
         send(4., end)
@@ -676,11 +686,13 @@ def test_started_line_of_a_host():
         m.run(6.)
         said = "\n".join(m.said).split("\n")
         check(m.moved == moved + ["G1 X1"] and m.nozzle.target_temp == 215.
+              and tc.current_job()[2] == "none"
               and said.count("ok") == oks + 2
               and len([s for s in said if "action:cancel" in s]) == 1 + twice,
               "%s, the lines after it: moved %s, %s, %d ok" % (
                   what, m.moved, m.state(), said.count("ok")))
-    stops = (("a screen", screen), ("SOFT_ABORT", lambda m, when: m.abort(when)),
+    stops = (("a screen", screen),
+             ("SOFT_ABORT", lambda m, when: m.abort(when)),
              ("the chamber", lambda m, when: m.heat_chamber(when)))
     for name, stop in stops:
         for line in (HEAT, "N7 G1 X80 Y65 F3000 ; 20 \u00b0C"):

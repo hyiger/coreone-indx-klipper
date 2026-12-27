@@ -1607,6 +1607,8 @@ class FakeGcodeIO:
         return list(self.waiting_lines)
     moves_read = moves_run = 0
     is_dispatching = False
+    def cancel_lines(self):
+        self.waiting_lines = ()
 
 def host_changer(m):
     objects = m.printer.objects

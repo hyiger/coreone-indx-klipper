@@ -459,6 +459,8 @@ class GCodeIO:
                                        self._handle_analyze_shutdown)
         printer.register_event_handler("pause_resume:cancel_host_print",
                                        self._handle_cancel)
+        printer.register_event_handler("gcode:command_error",
+                                       self._handle_command_error)
     # A cancel that did not come with these lines (a line of the host that
     # cancels its print is followed by what the host wants then): those that
     # wait for their turn were sent before the host could know of it
@@ -547,15 +549,15 @@ class GCodeIO:
                     for i, line in enumerate(pending_commands):
                         self.dispatch_pos = i
                         self.lines_run += 1
-                        if isinstance(line, InvalidLine):
-                            self.gcode.refuse_line(
-                                line, "The line '%s' is not UTF-8, so it"
-                                " was not run" % (line.strip(),))
-                            continue
                         if self._is_line_stopped(line):
                             logging.info("Not run, as the print is being"
                                          " stopped: %s", line.strip())
                             self.gcode.skip_line(line)
+                            continue
+                        if isinstance(line, InvalidLine):
+                            self.gcode.refuse_line(
+                                line, "The line '%s' is not UTF-8, so it"
+                                " was not run" % (line.strip(),))
                             continue
                         if self.move_r.match(line):
                             self.moves_run += 1
@@ -580,6 +582,16 @@ class GCodeIO:
         changer = self.printer.lookup_object('indx_toolchanger', None)
         return changer is not None and changer.is_line_stopped(
             line, self.lines_run <= self.lines_cancelled)
+    # A line of this input ended with an error, and its answer is still to
+    # come: whether the print of the host goes on.  (A move that is refused
+    # leaves the head where it was)
+    def _handle_command_error(self):
+        changer = self.printer.lookup_object('indx_toolchanger', None)
+        if (changer is None or not self.is_dispatching
+            or self.gcode.script_depth
+            or self.move_r.match(self.dispatching[self.dispatch_pos])):
+            return
+        changer.note_failed_line()
     def _respond_raw(self, msg):
         if self.pipe_is_active:
             try:

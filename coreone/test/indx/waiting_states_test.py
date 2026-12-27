@@ -383,6 +383,8 @@ class World:
             'heaters': {'extruder': tc.heater}})()
         self.register_event_handler("indx_toolchanger:host_print",
                                     m.pr.handle_host_print)
+        self.register_event_handler("pause_resume:cancel_host_print",
+                                    tc._close_host_print)
         for event in ("reset_file", "cancel_file"):
             self.register_event_handler("virtual_sdcard:" + event,
                                         m.pr._handle_print_gone)
