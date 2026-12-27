@@ -375,8 +375,8 @@ class ExcludeObject:
         if changer is not None:
             number, source, state = changer.current_job(False)
             if state == "none" or number != job:
-                raise gcmd.error("That print is already over, so no object"
-                                 " was skipped")
+                raise gcmd.error("That print is already over, so nothing was"
+                                 " changed")
     def _check_object(self, gcmd, name):
         names = [obj["name"] for obj in self.objects]
         if name not in names:

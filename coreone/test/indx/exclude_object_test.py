@@ -790,7 +790,9 @@ def test_sent_by_a_screen():
     refused("EXCLUDE_OBJECT NAME=middle JOB=", "JOB")
     # (also without a name: what is asked for is of that print)
     for line in ("CURRENT=1", "RESET=1", "RESET=1 NAME=middle"):
-        for job, text in ((number + 1, "already over"), ("", "JOB")):
+        # (what is refused may be a reset, which skips nothing)
+        for job, text in ((number + 1, "That print is already over, so nothing"
+                           " was changed"), ("", "JOB")):
             refused("EXCLUDE_OBJECT %s JOB=%s" % (line, job), text)
     check(printer.excluded.next_transform is None, "a refusal did something")
     for name in ("middle", "middle", "left"):
