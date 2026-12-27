@@ -2317,8 +2317,11 @@ runout_gcode:
 
 - A tool with a joined spool (`M864 J A0 B1`, tool 0 runs out): the print goes on with tool 1.
 - A tool without one: "No spool is joined to tool 0", then `M600`, the guided change.
-- A join that fails (the dock of the new tool is not known, an error on the way): the print is
-  paused (`PAUSE`), with "The next step failed (see the log), so the print is paused".
+- A join that fails (the dock of the new tool is not known, a nozzle that isn't parked or picked up, an
+  error on the way): the print is paused (`PAUSE`), with "The next step failed (see the log), so the print
+  is paused". The head goes back over the print first, so that `RESUME` continues where the print stopped.
+  Put the nozzle right, pick a tool (`INDX_PICK_TOOL TOOL=<n>`), heat it (`M109 S<temperature>`), then
+  `RESUME`. After a nozzle that wasn't parked, run `P0` first: its lock may be half open.
 
 **The join, and a plain pause where no spool is joined:**
 

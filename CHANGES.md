@@ -3395,7 +3395,10 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   print is more than 15 °C below that, as `M600` does, and the print gets its own back. Before the first
   layer the nozzle is cleaned as for the probe. And a purge that failed left the nozzle in the waste bin,
   where the pause that follows took it for the place of the print: after `RESUME` the next line of the file
-  could have led it through the wall of the bin. It now goes back over the print first. The purge of a join
+  could have led it through the wall of the bin. It now goes back over the print first, also when a nozzle
+  wasn't parked or picked up: the pause kept the front of the dock, 2 mm too high, and the print went on
+  from there. A `purge_gcode` that sets the temperature with `M104` no longer leaves the tool with that
+  one as its stored target. The purge of a join
   is also looked at by `[indx_stuck_filament]`, where that is on. — 2026-12-26
 
 - **INDX: a spool join holds the new tool against the nozzles of the file (host-side, NO

@@ -297,6 +297,9 @@ class IndxToolMapping:
         heater = self.changer.heater
         eventtime = self.printer.get_reactor().monotonic()
         if (low or purge_temp != temp) and heater.get_temp(eventtime)[1]:
+            # (an M104 of the purge_gcode has set the target of the tool too)
+            if self.changer.tool is not None:
+                self.changer.targets[self.changer.tool] = temp
             pheaters = self.printer.lookup_object('heaters')
             pheaters.set_temperature(heater, temp, wait)
     # Back to the print: over it first, then down.  (A print that purges is
@@ -314,6 +317,25 @@ class IndxToolMapping:
         self.gcode.run_script_from_command(
             "RESTORE_GCODE_STATE NAME=%s" % (state_name,))
         self.printer.lookup_object('toolhead').wait_moves()
+    # The same after a step that failed.  The pause that follows keeps where
+    # the head is as the place that the print goes on from: not the front of
+    # a dock, with the nozzle lifted, nor the waste bin, whose wall the next
+    # line of the file knows nothing of
+    def _return_after_error(self, back, position):
+        if (self.printer.is_shutdown()
+            or soft_cancel.is_aborting(self.printer)):
+            return
+        try:
+            if self.changer.is_out_of_docks():
+                self._return_to_print(*back)
+            elif not self.changer.is_xy_homed():
+                # (only the pause is told: nobody knows where the head is)
+                self.gcode.run_script_from_command(
+                    "RESTORE_GCODE_STATE NAME=%s" % (back[-1],))
+                gcode_move = self.printer.lookup_object('gcode_move')
+                gcode_move.last_position[:3] = position[:3]
+        except self.printer.command_error:
+            logging.exception("%s: not back at the print", self.name)
     # Go on with the tool that is joined to the one in the head.  Returns
     # False if there is none, or if its nozzle is not the one that the
     # file needs.
@@ -369,7 +391,9 @@ class IndxToolMapping:
             "SAVE_GCODE_STATE NAME=%s" % (state_name,))
         gcode_move = self.printer.lookup_object('gcode_move')
         # Where the nozzle is, as the g-code sees it
-        return_pos = gcode_move.get_status()['gcode_position']
+        gcode_status = gcode_move.get_status()
+        return_pos = gcode_status['gcode_position']
+        position = gcode_status['position']
         cleaner = self.printer.lookup_object('indx_nozzle_cleaner', None)
         temp = purge_temp = changer.targets[old_tool]
         place, low = None, False
@@ -385,10 +409,11 @@ class IndxToolMapping:
         context = {'old_tool': old_tool, 'new_tool': new_tool,
                    'temperature': temp}
         exchanged = False
+        homed_axes = toolhead.get_status(
+            self.printer.get_reactor().monotonic())['homed_axes']
+        z_homed = 'z' in homed_axes
+        back = (cleaner, place, return_pos, z_homed, state_name)
         try:
-            homed_axes = toolhead.get_status(
-                self.printer.get_reactor().monotonic())['homed_axes']
-            z_homed = 'z' in homed_axes
             if z_homed and self.z_hop:
                 kin_status = toolhead.get_kinematics().get_status(
                     self.printer.get_reactor().monotonic())
@@ -405,6 +430,9 @@ class IndxToolMapping:
                                 z_return=False)
             exchanged = True
             changer.note_print_tool()
+        except Exception:
+            self._return_after_error(back, position)
+            raise
         finally:
             # A change that failed may still have got the new tool into
             # the head.  Otherwise the old tool is still there, or in its
@@ -424,20 +452,17 @@ class IndxToolMapping:
                     sdcard.note_pause_tool()
             else:
                 changer.targets[old_tool], changer.targets[new_tool] = targets
-        back = (cleaner, place, return_pos, z_homed, state_name)
         try:
             self._purge(cleaner, new_tool, low, temp, purge_temp, context)
             self._restore_temp(low, temp, purge_temp, bool(
                 low and temp and self.has_purge_gcode))
         except Exception:
-            # The pause that follows keeps where the nozzle is as the place
-            # that the print goes on from, and its temperature: that must
-            # not be the waste bin, whose wall the next line of the file
-            # knows nothing of, nor what the tool purged at
+            # (the pause keeps the temperature as well: not what the tool
+            # purged at)
             if (not self.printer.is_shutdown()
                 and not soft_cancel.is_aborting(self.printer)):
                 self._restore_temp(low, temp, purge_temp)
-                self._return_to_print(*back)
+            self._return_after_error(back, position)
             raise
         self._return_to_print(*back)
         self.join_count += 1
