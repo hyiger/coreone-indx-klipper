@@ -874,8 +874,11 @@ class IndxToolchanger:
             return False
         status = pause_resume.get_status(eventtime)
         return status['is_paused'] and not (own and status.get('print_gone'))
-    # (marked: its host said so with HOST_PRINT)
-    def _start_host_print(self, marked):
+    # (marked: its host said so with HOST_PRINT.  begins: that it begins now,
+    # and not that it was there already.  It is noted as marked before
+    # anybody is told of it: who looks at it then would find a print that is
+    # over, with X and Y not homed or all heaters off)
+    def _start_host_print(self, marked, begins=None):
         if self.from_host is not None:
             self._end_host_print()
         self.host_prints += 1
@@ -883,7 +886,7 @@ class IndxToolchanger:
                                    self._xy_homed(self.reactor.monotonic()))
         self._update_job()
         self.printer.send_event("indx_toolchanger:host_print", "start",
-                                marked)
+                                marked if begins is None else begins)
     def _end_host_print(self):
         marked = self.from_host.marked
         self.from_host = None
@@ -1166,7 +1169,11 @@ class IndxToolchanger:
         # next are moves, which nothing else looks at.
         if state == 'start':
             waits, told = self.get_unfinished(), "cancel"
-        elif state == 'resume':
+        elif state == 'resume' or (state == 'pause'
+                                   and self.from_host is None):
+            # (a pause of a print that was not seen yet would begin one
+            # here: PAUSE and M600 of a print are let in, and the buttons
+            # of what waits are not)
             waits, told = self.get_hands_on(), "paused"
         else:
             waits = None
@@ -1188,7 +1195,7 @@ class IndxToolchanger:
             # (a print that was not seen yet: the host says that it runs,
             # not that it begins now)
             if self.from_host is None:
-                self._start_host_print(False)
+                self._start_host_print(True, begins=False)
             host = self.from_host
             host.marked = True
             if state == 'resume':

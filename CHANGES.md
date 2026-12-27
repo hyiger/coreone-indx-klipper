@@ -3195,6 +3195,15 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   and `RESUME`), `run_macro_cancel_test.py` `test_heatbreak_fan` (a simulated head whose fan has
   stopped). How the real head reports such a fan is read from its firmware's sources, and has not
   been seen on a printer. — 2026-12-25
+- **INDX: a host's pause of a print that Klipper has not seen.** `HOST_PRINT STATE=pause` or `resume`
+  stopped Klipper with an internal error when a `PAUSE` at idle was still held and X and Y were not
+  homed: the print that it noted was over again before the command was done. It is now the print of
+  that pause. And `STATE=pause` for such a print is refused while a question waits (a filament load,
+  a cold pull, the guided calibration, a dock calibrated by hand): it began a print there, so that
+  `PAUSE` and `M600` parked the head where a hand may be, and the buttons of the question were
+  refused. The host is told to stay paused (`action:paused`). A pause of a print that is known is
+  taken as before. Found by `waiting_states_test.py`; also in `sd_error_cancel_test.py`
+  `test_host_print_seen_in_its_pause` and `test_hands_on_sd_start`. Simulated only. — 2026-12-26
 - **INDX: every command in every waiting state (tests only).** New `waiting_states_test.py`. The
   mistakes that reviews kept finding were commands that nobody had tried in one of the states in
   which the printer waits for somebody. This test finds the states by itself, by pressing every

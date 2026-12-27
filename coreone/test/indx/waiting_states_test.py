@@ -957,14 +957,6 @@ ALLOWED = {
 }
 # What this test has found and is still open
 KNOWN = {
-    # A host that says of a print nobody knew of that it is paused (or goes
-    # on), while a pause without a print is held and X and Y are not homed:
-    # the print is over again before the command has noted it
-    Case("klippy", "", ANY + "HOST_PRINT STATE=(pause|resume)", ""),
-    # The same with a question that waits: there is a print now, and PAUSE
-    # and M600 park the head where the hand is
-    Case("hands", "", ANY + "(PAUSE|M601|M600)",
-         r"(.* > )?HOST_PRINT STATE=pause \(from a host\)"),
     # A macro clears the pause (which is not looked at, see _clear of
     # indx_gate.py): PAUSE and M600 park the head in the middle of the
     # filament change (and what a host sends is let in after that PAUSE), and

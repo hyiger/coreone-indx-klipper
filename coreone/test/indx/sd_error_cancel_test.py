@@ -2807,6 +2807,31 @@ def test_resume_after_a_host_print(m):
         resume_declined(m, p, dispatch, "of a PAUSE at idle, then %s"
                         % (later,), *GONE)
 
+# A host that says of a print that was not seen before that it is paused, or
+# goes on, after a PAUSE at idle and with X and Y not homed: the print is
+# there, and it is the one of that pause.  (It was over again before the
+# command had noted it, which stopped klippy)
+def test_host_print_seen_in_its_pause(m):
+    sd_dir = m.sd.sdcard_dirname
+    for homed in ("", "xyz"):
+        for state, job_state in (("pause", "paused"), ("resume", "printing")):
+            m = Machine(sd_dir)
+            tc = host_changer(m)
+            m.printer.objects['toolhead'].status['homed_axes'] = homed
+            m.pr.cmd_PAUSE(m.gcmd())
+            host_print(m, tc, state)
+            what = "STATE=%s, homed '%s'" % (state, homed)
+            check(tc.host_prints == 1 and tc.from_host is not None
+                  and tc.from_host.marked
+                  and tc.from_host.paused == (state == "pause"),
+                  "%s: no print, %s" % (what, tc.current_job()))
+            check(m.pr.is_paused and m.pr.host_print == 1
+                  and not m.pr.is_print_gone(),
+                  "%s: the pause is of print %s" % (what, m.pr.host_print))
+            host_print(m, tc, "end")
+            check(tc.from_host is None and m.pr.is_print_gone(),
+                  "%s: the print did not end" % (what,))
+
 # The one check of klippy/extras/indx_gate.py, on the printer of a Machine:
 # why a command that somebody sends would be refused now, or None
 def gate_says(m, tc, command, **params):
@@ -3059,6 +3084,10 @@ def test_hands_on_sd_start(m):
         # ... nor a print of a host, which may hand it to the SD card
         # (#396)
         host_refused(m, tc, "start", "cancel", what, waits, end)
+        # ... nor one by the pause or resume of a print that was not seen:
+        # PAUSE and M600 of a print are let in, and would move the head
+        host_refused(m, tc, "pause", "paused", what, waits, end)
+        host_refused(m, tc, "resume", "paused", what, waits, end)
         m.printer.objects['gcode_io'].is_dispatching = True
         sd_refused(m, m.sd.cmd_M24, "the host's M24" + what, waits, end)
         m.printer.objects['gcode_io'].is_dispatching = False

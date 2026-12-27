@@ -772,7 +772,9 @@ the line, and the `ok` that it waits for; the lines around it run.
   `STATE=start` is refused while somebody may have a hand at the tools, as the start of a file is
   (see below), and `STATE=resume` while the filament change of the print is not done. The error says
   what waits, and the host is told to cancel (`action:cancel`) or to stay paused (`action:paused`):
-  what it would send next are moves, and those are not checked.
+  what it would send next are moves, and those are not checked. `STATE=pause` is refused in the same
+  way while something waits and no print is known: it would begin a print there, and a `PAUSE` or
+  `M600` of that print would move the head. The pause of a print that is known is always taken.
 
 While a print of a host runs or is paused, the virtual SD card starts no print of its own:
 `SDCARD_PRINT_FILE`, and `M24` of a file selected with `M23` (before that print or during it), are
