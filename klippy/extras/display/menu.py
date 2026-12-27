@@ -948,6 +948,16 @@ class MenuManager:
     def queue_gcode(self, script):
         if not script:
             return
+        pause_resume = self.printer.lookup_object('pause_resume', None)
+        if pause_resume is not None and pause_resume.is_sent(script):
+            # (a cancel doesn't stand in line behind a pause that waits)
+            def run(eventtime):
+                try:
+                    pause_resume.run_sent(script)
+                except Exception:
+                    logging.exception("Script running error")
+            self.printer.get_reactor().register_callback(run)
+            return
         if not self.gcode_queue:
             reactor = self.printer.get_reactor()
             reactor.register_callback(self.dispatch_gcode)

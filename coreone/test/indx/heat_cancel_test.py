@@ -1,0 +1,642 @@
+#!/usr/bin/env python3
+# Cancel, Pause and Resume of a screen while the printer heats
+# (klippy/extras/pause_resume.py, soft_cancel.py).  Each of them needs
+# g-code to itself, which a wait for a temperature has: a cancel ends that
+# wait and then has its turn, a pause does so with a line of the file that
+# can run again and says otherwise that it comes after this step.
+# And each is for the print that there was when it was sent, not for the
+# next one.
+#
+# This runs klippy's own reactor, g-code, heaters, SD card and sections,
+# on the machine of wait_end_test.py.
+#
+# This file may be distributed under the terms of the GNU GPLv3 license.
+import ast, logging, os, types
+
+import wait_end_test as base
+from wait_end_test import HEAT, WAIT, ROOM, check
+import webhooks
+from extras import (chamber_cooling, gt911_touch, indx_filament_sensors,
+                    indx_gcode, indx_stuck_filament, indx_toolchanger,
+                    soft_cancel)
+from extras.display import menu
+
+ALREADY_OVER = "That print is already over, so it wasn't "
+OTHER_PRINT = "Another print has started since, so it wasn't "
+IS_CANCELED = "The print is being canceled, so it wasn't "
+WILL_PAUSE = "The print will pause after this step"
+
+# What a screen asks for
+class WebRequest:
+    def __init__(self, **params):
+        self.params = params
+    def get_str(self, name):
+        return self.params[name]
+
+class Machine(base.Machine):
+    def __init__(self, soft=False, changer=False, **params):
+        base.Machine.__init__(self, soft, **params)
+        webhooks.GCodeHelper(self.printer)
+        self.endpoints = self.objects['webhooks'].endpoints
+        self.tc = base.add_changer(self) if changer else None
+        self.objects['heater_bed'] = types.SimpleNamespace(heater=self.bed)
+        self.add_heating()
+        self.macro_params, self.depths = [], []
+        self.gcode.register_command("FAIL", self.cmd_FAIL)
+        self.gcode.register_command("NEST", lambda gcmd: self.nest(
+            "M109 S215\nMARK"))
+    def nest(self, script):
+        self.gcode.run_script_from_command(script)
+    def cmd_FAIL(self, gcmd):
+        raise gcmd.error("a command that fails")
+    # The commands of the port that heat and wait
+    def add_heating(self):
+        heat = object.__new__(indx_toolchanger.IndxToolchanger)
+        heat.printer, heat.reactor, heat.heater = (
+            self.printer, self.reactor, self.nozzle)
+        heat.tool = heat.tool_mapping = None
+        heat.tool_count, heat.unknown_nozzle = 8, True
+        heat.head = types.SimpleNamespace(get_max_target_temp=lambda: 290.)
+        self.gcode.register_command("M104", heat.cmd_M104)
+        self.gcode.register_command("M109", heat.cmd_M109)
+        bed = object.__new__(indx_gcode.IndxGcode)
+        bed.printer, bed.reactor = self.printer, self.reactor
+        def set_bed(gcmd, wait=False):
+            self.heaters.set_temperature(self.bed, gcmd.get_float('S'), wait)
+        bed.prev = {'M190': lambda gcmd: set_bed(gcmd, True)}
+        bed._run = self.gcode.run_script_from_command
+        self.gcode.register_command("M140", set_bed)
+        self.gcode.register_command("M190", bed.cmd_M190)
+        room = object.__new__(chamber_cooling.ChamberCooling)
+        room.printer, room.reactor = self.printer, self.reactor
+        room.protection, room.wait_timeout = None, 3600.
+        room.wait_tolerance = 1.
+        room._check_target = lambda gcmd, target: target
+        room._set_target = lambda target: None
+        room._read = lambda eventtime: self.room.temp
+        self.gcode.register_command("M191", room.cmd_M191)
+    # A macro in place of a command: what it runs, and the command itself
+    # with %s
+    def add_macro(self, name, script):
+        prev = self.gcode.ready_gcode_handlers[name]
+        self.gcode.register_command("BASE_" + name, prev)
+        def run(gcmd):
+            self.macro_params.append(gcmd.get_command_parameters())
+            self.depths.append(self.gcode.script_depth)
+            self.nest(script.replace("%s", "BASE_" + name))
+        self.gcode.register_command(name, None)
+        self.gcode.register_command(name, run)
+    # What a screen sends: when its turn came and was over, and the error
+    def ask(self, when, path, **params):
+        result = {'end': None, 'error': None}
+        def run():
+            try:
+                self.endpoints[path](WebRequest(**params))
+            except self.gcode.error as e:
+                result['error'] = str(e)
+            result['end'] = self.reactor.now
+        self.at(when, run)
+        return result
+    def script(self, when, text):
+        return self.ask(when, "gcode/script", script=text)
+    def get_job(self):
+        return self.resume._find_job()[0]
+    def has_said(self, text):
+        return [line for said in self.said for line in said.split("\n")
+                if text in line]
+
+def all_machines(**params):
+    for soft in (False, True):
+        for changer in (False, True):
+            yield ("%s, %s" % ("soft_cancel" if soft else "heaters",
+                               "tool changer" if changer else "no changer"),
+                   Machine(soft, changer, **params))
+
+# Each wait for a temperature: what comes before it, and the line
+def heat_nozzle(m):
+    m.set_temp(m.nozzle, 200.)
+def heat_bed(m):
+    m.set_temp(m.bed, 90.)
+WAITS = (
+    (None, ["M190 S100"]), (heat_bed, ["M190 R40"]), (None, ["M191 S45"]),
+    (None, ["M109 S215"]), (heat_nozzle, ["M109 R60"]),
+    (None, ["M104 S215", "M109 C200"]), (None, [HEAT, WAIT]),
+    (None, [ROOM + " MINIMUM=30"]), (None, ["NEST"]))
+WAYS = (("pause_resume/cancel", None), ("gcode/script", "CANCEL_PRINT"),
+        ("gcode/script", " cancel_print\n"),
+        ("gcode/script", "CANCEL_PRINT JOB=1"))
+
+# A cancel ends the wait: the print is canceled at once, once, and is no
+# print that failed
+def test_cancel_ends_waits():
+    for i, (before, lines) in enumerate(WAITS):
+        for j, (what, m) in enumerate(all_machines(on_error="MARK")):
+            path, script = WAYS[(i + j) % len(WAYS)]
+            what = "%s, %s, %s %r" % (lines[-1], what, path, script)
+            if before is not None:
+                before(m)
+            m.print_file(*(lines + ["MARK"]))
+            m.at(9.99, lambda: check(m.stats.state == "printing"
+                                     and m.gcode.mutex.test() and not m.ran,
+                                     "%s: no wait: %s" % (what, m.state())))
+            asked = m.ask(10., path, **({'script': script} if script else {}))
+            m.run(30.)
+            check(asked['end'] and asked['end'] < 11.2
+                  and asked['error'] is None, "%s: %s" % (what, asked))
+            check(m.ran == ["CANCEL_PRINT"] and m.stats.state == "cancelled"
+                  and m.sd.current_file is None and not m.sd.is_active()
+                  and not m.gcode.mutex.test() and not m.has_said("!!"),
+                  "%s: %s" % (what, m.state()))
+    # (with [soft_cancel])
+    for soak in ("SOAK_WAIT MINUTES=60", WAIT):
+        m = Machine(True, True)
+        m.print_file(HEAT, soak, "MARK")
+        asked = m.ask(10., "pause_resume/cancel")
+        m.run(30.)
+        check(asked['end'] and asked['end'] < 11.2
+              and m.ran == ["CANCEL_PRINT"] and not m.has_said("!!"),
+              "%s: %s, %s" % (soak, asked, m.state()))
+    # A script that has more in it waits for its turn, as ever
+    m = Machine()
+    m.print_file(HEAT, WAIT, "MARK")
+    asked = m.script(10., "CANCEL_PRINT\nM104 S0")
+    m.run(300.)
+    check(m.stats.state in ("cancelled", "complete") and asked['end'] > 60.,
+          "a longer script: %s, %s" % (asked, m.state()))
+
+# What else asks whether it is to stop: it goes on to its end when somebody
+# cancels, and why
+OTHERS = {
+    'dwell': "it ends by itself, and a macro counts on it",
+    'probe': "an error halfway in a G28 turns the motors off",
+    'tap test': "as a probe",
+    'wait for the Palette 2': "no print is started before that",
+    'PHASE_TEST_ROTATE': "no print runs meanwhile"}
+
+def test_other_waits():
+    names = set()
+    for name, source in list(base.read_extras()) + [("toolhead.py", open(
+            os.path.join(base.REPO_DIR, "klippy", "toolhead.py")).read())]:
+        for call in base.calls(ast.parse(source), ('check_abort',)):
+            names.add(call.args[1].value if len(call.args) > 1
+                      else "heat wait")
+    check(names == set(OTHERS) | set(soft_cancel.HEAT_WAITS),
+          "sort these into OTHERS or HEAT_WAITS: %s"
+          % (sorted(names ^ (set(OTHERS) | set(soft_cancel.HEAT_WAITS))),))
+    m, asked = Machine(True, True), []
+    def look():
+        check(soft_cancel.is_aborting(m.printer)
+              and soft_cancel.is_canceled(m.printer)
+              and soft_cancel.get_stop_reason(m.printer) is None,
+              "a cancel that waits")
+        for name in OTHERS:
+            soft_cancel.check_abort(m.printer, name)
+        for name in soft_cancel.HEAT_WAITS:
+            try:
+                soft_cancel.check_abort(m.printer, name)
+            except m.gcode.error as e:
+                asked.append(e.is_asked)
+    m.print_file("SLOW", "G4 P3000", "MARK")
+    m.ask(4., "pause_resume/cancel")
+    m.at(5., look)
+    m.run(20.)
+    check(asked == [True] * 3 and m.ran == ["SLOW", "CANCEL_PRINT"]
+          and m.stats.state == "cancelled", "%s, %s" % (asked, m.state()))
+    # A dwell takes its time, and the cancel comes then
+    m = Machine(True, True)
+    m.print_file("G4 P9000", "MARK")
+    asked = m.ask(4., "pause_resume/cancel")
+    m.run(20.)
+    check(asked['end'] > 7. and m.ran == ["CANCEL_PRINT"],
+          "a dwell: %s, %s" % (asked, m.state()))
+
+# At any moment around the end of a print and the start of the next one,
+# also while the second one waits: each request is for the print that there
+# was, and what comes too late leaves the next one alone
+def test_other_print():
+    told = set()
+    for name in ("CANCEL_PRINT", "PAUSE", "RESUME"):
+        for changer in (False, True):
+            for step in range(32):
+                m = Machine(False, changer)
+                m.write_file("b.gcode", "M104 S60", "M109 C40",
+                             "SLOW SECONDS=1", "MARK")
+                # (it ends at 7.4, and the next one begins half a second
+                # later, by a script that was sent before that)
+                m.print_file("SLOW SECONDS=5")
+                m.send("SLOW SECONDS=.5\nSDCARD_PRINT_FILE FILENAME=b.gcode",
+                       7.351)
+                when = 7. + step * .05
+                jobs = []
+                m.at(when - .0001, lambda: jobs.append(m.get_job()))
+                asked = m.script(when, name)
+                m.run(60.)
+                job, state = jobs[0], m.stats.state
+                what = ("%s at %.2f, changer %s, in print %s: %s, %s"
+                        % (name, when, changer, job, asked, m.state()))
+                check(asked['end'] is not None, what)
+                hit = {"CANCEL_PRINT": "cancelled", "PAUSE": "paused",
+                       "RESUME": "complete"}[name]
+                if m.stats.job_count == 1:
+                    # (the first one was stopped before its end)
+                    check(job == 1 and name != "RESUME", what)
+                elif job == 2:
+                    check(state == hit, what)
+                else:
+                    check(state == "complete" and "MARK" in m.ran[-1:], what)
+                if asked['error'] and "Another print" in asked['error']:
+                    check(m.has_said("!! " + OTHER_PRINT), what)
+                    told.add((name, changer))
+    check(len(told) >= 4, "too late for a print: %s" % (sorted(told),))
+
+# JOB: right, of a print that is over, 0, and with nothing that prints
+def test_job_number():
+    for changer in (False, True):
+        for name, done in (("CANCEL_PRINT", "canceled"), ("PAUSE", "paused"),
+                           ("RESUME", "resumed")):
+            for job, right in ((1, True), (0, False), (7, False)):
+                m = Machine(False, changer)
+                m.print_file("SLOW", "MARK")
+                asked = m.script(4., "%s JOB=%d" % (name, job))
+                m.run(20.)
+                what = "%s JOB=%d: %s, %s" % (name, job, asked, m.state())
+                if right:
+                    check(asked['error'] is None and
+                          m.stats.state == {'canceled': "cancelled",
+                                            'paused': "paused",
+                                            'resumed': "complete"}[done],
+                          what)
+                    continue
+                check(asked['error'] == OTHER_PRINT + done + ". Try again if"
+                      " you mean this one" and m.stats.state == "complete"
+                      and m.ran == ["SLOW", "MARK"], what)
+            # The print is over
+            m = Machine(False, changer)
+            m.print_file("MARK")
+            asked = m.script(8., "%s JOB=1" % (name,))
+            m.run(20.)
+            check(asked['error'] is None and asked['end']
+                  and m.has_said(ALREADY_OVER + done)
+                  and not m.has_said("!!") and m.ran == ["MARK"],
+                  "%s of a print that is over: %s, %s"
+                  % (name, asked, m.state()))
+            # No print, and no number: as ever
+            m = Machine(False, changer)
+            asked = m.script(3., name)
+            m.run(9.)
+            check(asked['error'] is None and not m.has_said("so it wasn't")
+                  and (name == "RESUME" or m.ran == [name]),
+                  "%s at idle: %s, %s" % (name, asked, m.state()))
+    # What a macro of the client is called with has no JOB in it.  (And
+    # what may run now is asked for it: indx_gate.py does for depth 0)
+    m = Machine(False, True)
+    m.add_macro("PAUSE", "%s")
+    m.print_file("SLOW", "MARK")
+    m.script(4., "PAUSE JOB=1")
+    m.run(20.)
+    check(m.macro_params == [{}] and m.depths == [0]
+          and m.stats.state == "paused",
+          "the parameters of PAUSE: %s, %s" % (m.macro_params, m.state()))
+
+# A second cancel: that of the first one goes on, also with a wait of its
+# macro, and the second has nothing left to do
+def test_second_cancel():
+    for what, m in all_machines():
+        m.add_macro("CANCEL_PRINT", "TEMPERATURE_WAIT SENSOR=extruder"
+                    " MINIMUM=100\nMARK\n%s\nM104 S0")
+        m.print_file(HEAT, WAIT)
+        first = m.ask(10., "pause_resume/cancel")
+        others = [m.ask(when, "pause_resume/cancel")
+                  for when in (10.2, 12., 20.)]
+        m.run(100.)
+        check(m.ran == ["MARK", "CANCEL_PRINT"] and m.macro_params == [{}]
+              and first['end'] > 30. and first['error'] is None
+              and m.stats.state == "cancelled" and not m.nozzle.target_temp
+              and not [o for o in others if not o['end'] or o['error']]
+              and len(m.has_said(ALREADY_OVER + "canceled")) == 3
+              and not m.has_said("!!"),
+              "%s: %s, %s, %s" % (what, first, others, m.state()))
+
+# A macro that fails before it has canceled the print: over all the same,
+# with the heaters off
+def test_cancel_that_fails():
+    for what, m in all_machines(on_error="MARK"):
+        m.add_macro("CANCEL_PRINT", "FAIL\n%s")
+        m.print_file(HEAT, WAIT, "MARK")
+        asked = m.ask(10., "pause_resume/cancel")
+        m.run(30.)
+        check(asked['error'] == "a command that fails"
+              and m.has_said("!! a command that fails") and m.ran == []
+              and m.is_over("cancelled"),
+              "%s: %s, %s" % (what, asked, m.state()))
+    # (nothing more is run by a printer that is shut down)
+    m = Machine()
+    m.add_macro("CANCEL_PRINT", "STOP\n%s")
+    def stop(gcmd):
+        m.printer.is_shutdown = lambda: True
+        raise gcmd.error("shut down")
+    m.gcode.register_command("STOP", stop)
+    m.print_file(HEAT, WAIT, "MARK")
+    asked = m.ask(10., "pause_resume/cancel")
+    m.run(40.)
+    check(asked['error'] == "shut down" and m.stats.state != "cancelled"
+          and m.nozzle.target_temp, "a shutdown: %s, %s" % (asked, m.state()))
+
+# What ends a print by itself runs: a cancel does not end its waits
+def test_cleanup_goes_on():
+    wait = ROOM + " MINIMUM=30\nMARK"
+    # The g-code after an error
+    for what, m in all_machines(on_error=wait):
+        m.print_file("FAIL")
+        asked = m.ask(6., "pause_resume/cancel")
+        m.at(12., lambda: setattr(m.room, 'temp', 35.))
+        m.run(20.)
+        check(m.ran == ["MARK"] and asked['end'] > 12.
+              and asked['error'] is None and m.stats.state == "error",
+              "on_error_gcode, %s: %s, %s" % (what, asked, m.state()))
+    # A soft abort, and a chamber that is too hot
+    for name, stop in sorted(base.STOPS.items()):
+        for changer in (False, True):
+            m = Machine(True, changer)
+            m.add_macro("CANCEL_PRINT", wait + "\n%s")
+            m.print_file(HEAT, WAIT)
+            stop(m, 5.)
+            asked = m.ask(9., "pause_resume/cancel")
+            m.at(12., lambda: setattr(m.room, 'temp', 35.))
+            m.run(20.)
+            # (the print has ended with an error by then, so that this is
+            # a cancel without a print: as ever it runs, once more)
+            check(m.ran == ["MARK", "CANCEL_PRINT"] * 2
+                  and asked['end'] > 12. and asked['error'] is None
+                  and m.is_over("standby", "cancelled"),
+                  "%s: %s, %s" % (name, asked, m.state()))
+
+# A pause says that it comes after this step (each once), and does.  Canceled
+# meanwhile, it steps aside, and so does a resume
+def test_pause():
+    for what, m in all_machines():
+        m.print_file("M104 S100", "M109 C90", "MARK")
+        asked = [m.ask(10., "pause_resume/pause"), m.script(12., "PAUSE")]
+        m.at(9.9, lambda: check(not m.has_said("pause"), "too early"))
+        m.at(15., lambda: check(m.resume.get_status(0.)['pause_job'] == 1,
+                                "pause_job"))
+        m.ask(80., "pause_resume/resume")
+        m.at(79.9, lambda: check(
+            m.stats.state == "paused" and m.ran == ["PAUSE", "PAUSE"]
+            and len(m.has_said(WILL_PAUSE)) == 2
+            and m.nozzle.target_temp == 100.,
+            "%s: a pause: %s, %s" % (what, asked, m.state())))
+        m.run(90.)
+        check(m.ran == ["PAUSE", "PAUSE", "MARK"]
+              and m.stats.state == "complete" and not m.has_said("!!"),
+              "%s: a pause and its end: %s" % (what, m.state()))
+        check(m.resume.get_status(0.)['pause_job'] is None, "pause_job stays")
+    for name, done in (("PAUSE", "paused"), ("RESUME", "resumed")):
+        for what, m in all_machines():
+            m.print_file("M109 S215", "MARK")
+            m.script(8., name)
+            m.script(10., "CANCEL_PRINT")
+            m.run(30.)
+            check(m.ran == ["CANCEL_PRINT"] and m.stats.state == "cancelled"
+                  and m.has_said(IS_CANCELED + done)
+                  and not m.has_said("!!"),
+                  "%s, %s and then a cancel: %s" % (what, name, m.state()))
+    # A print that is paused, and a heater that somebody waits for in it
+    for what, m in all_machines():
+        m.print_file("SLOW", "MARK")
+        m.script(4., "PAUSE")
+        wait = m.send("M109 S215", 10.)
+        m.script(14., "CANCEL_PRINT")
+        m.run(30.)
+        check(m.ran == ["SLOW", "PAUSE", "CANCEL_PRINT"]
+              and "Print canceled during" in wait['error']
+              and m.stats.state == "cancelled",
+              "%s: a wait in a pause: %s, %s" % (what, wait, m.state()))
+
+# A line of the file that waits for the bed or the chamber: the print is
+# paused at once, what was set stays set, and the line runs again - and
+# waits - when the print goes on
+def test_pause_of_a_wait_line():
+    for lines, warm in (("M190 S60", None), ("m190 S60 ; the bed", None),
+                        ("N7 M190 S60", None), ("M190 R60", heat_bed),
+                        ("M191 S45", None)):
+        for what, m in all_machines(on_error="MARK"):
+            what = "%s, %s" % (lines, what)
+            if warm is not None:
+                warm(m)
+            m.print_file("SLOW SECONDS=1", lines, "MARK")
+            target = 0. if "191" in lines else 60.
+            asked = m.ask(10., "pause_resume/pause")
+            m.at(11.2, lambda: check(
+                m.stats.state == "paused" and m.resume.is_paused
+                and m.ran == ["SLOW", "PAUSE"] and asked['error'] is None
+                and m.bed.target_temp == target and not m.gcode.mutex.test()
+                and not m.has_said(WILL_PAUSE) and not m.has_said("!!"),
+                "%s: a pause: %s, %s" % (what, asked, m.state())))
+            m.ask(12., "pause_resume/resume")
+            # (it waits again, and no more than once)
+            m.at(13., lambda: check(m.stats.state == "printing"
+                                    and m.gcode.mutex.test()
+                                    and m.ran == ["SLOW", "PAUSE"],
+                                    "%s: no wait: %s" % (what, m.state())))
+            m.at(20., lambda: setattr(m.room, 'temp', 46.))
+            m.run(1500.)
+            check(m.ran == ["SLOW", "PAUSE", "MARK"]
+                  and m.stats.state == "complete" and not m.has_said("!!"),
+                  "%s: %s" % (what, m.state()))
+    # A pause that fails: the line waits again, and to its end
+    for what, m in all_machines(on_error="MARK"):
+        m.add_macro("PAUSE", "FAIL\n%s")
+        m.print_file("M190 S60", "MARK")
+        asked = m.ask(10., "pause_resume/pause")
+        m.at(15., lambda: check(asked['error'] == "a command that fails"
+                                and m.stats.state == "printing",
+                                "%s: %s" % (what, asked)))
+        m.run(600.)
+        check(m.ran == ["MARK"] and m.stats.state == "complete",
+              "%s: a pause that fails: %s" % (what, m.state()))
+    # A cancel in that pause, and one that comes right after the pause
+    for when in (10.01, 14.):
+        for what, m in all_machines():
+            m.print_file("M190 S100", "MARK")
+            m.ask(10., "pause_resume/pause")
+            asked = m.ask(when, "pause_resume/cancel")
+            m.run(20.)
+            check(m.ran[-1:] == ["CANCEL_PRINT"] and "MARK" not in m.ran
+                  and m.stats.state == "cancelled" and not asked['error'],
+                  "%s: a cancel at %.2f: %s" % (what, when, m.state()))
+    # What else a line may be is not run twice: a macro in place of the
+    # command, another command that waits for the bed, and a line that
+    # somebody typed
+    for name, line in (("M190", "M190 S60"), ("NEST", "NEST")):
+        for what, m in all_machines():
+            m.add_macro(name, "MARK\nTEMPERATURE_WAIT SENSOR=extruder"
+                        " MINIMUM=60")
+            m.print_file("M104 S60", line, "SLOW SECONDS=1")
+            m.ask(8., "pause_resume/pause")
+            m.ask(200., "pause_resume/resume")
+            m.at(199., lambda: check(m.ran == ["MARK", "PAUSE"]
+                                     and m.stats.state == "paused",
+                                     "%s: %s" % (what, m.state())))
+            m.run(300.)
+            check(m.ran == ["MARK", "PAUSE", "SLOW"] and m.has_said(WILL_PAUSE)
+                  and m.stats.state == "complete",
+                  "%s, a macro as %s: %s" % (what, name, m.state()))
+    for first in ("SLOW", "M190 S30"):
+        m = Machine()
+        m.print_file(first, "MARK")
+        typed = m.script(2.5, "M190 S60")
+        m.ask(20., "pause_resume/pause")
+        m.at(22., lambda: check(m.stats.state == "printing"
+                                and m.gcode.mutex.test(), "a typed line"))
+        m.run(300.)
+        check(m.stats.state == "paused" and m.ran[-1:] == ["PAUSE"]
+              and "MARK" not in m.ran and typed['error'] is None,
+              "a typed M190 after %s: %s, %s" % (first, typed, m.state()))
+
+# The steps of a command are its own: a PAUSE in it pauses, also with a
+# cancel that waits
+def test_nested_pause():
+    for what, m in all_machines():
+        paused = []
+        def change(gcmd):
+            m.nest("SLOW\nPAUSE")
+            paused.append(m.resume.is_paused)
+        m.gcode.register_command("CHANGE", change)
+        m.print_file("CHANGE", "MARK")
+        m.ask(4., "pause_resume/cancel")
+        m.run(20.)
+        check(paused == [True] and m.ran == ["SLOW", "PAUSE", "CANCEL_PRINT"]
+              and m.stats.state == "cancelled",
+              "%s: a PAUSE in a command: %s, %s" % (what, paused, m.state()))
+
+# A filament that ran out or is stuck: what is run for that waits for a
+# temperature.  A cancel is no step that failed
+def test_filament():
+    script = types.SimpleNamespace(create_template_context=lambda: {},
+                                   render=lambda context: "M109 S100\nMARK")
+    def run_out(m):
+        s = object.__new__(indx_filament_sensors.IndxFilamentSensors)
+        s.sensors = [types.SimpleNamespace(state="no_filament", enabled=True)]
+        s._tool_in_head = lambda: 0
+        s._print_state = lambda: m.stats.state
+        s.handled, s.runout_gcode, s.runout_pause = {0}, script, True
+        return s, lambda: s._runout(0)
+    def stuck(m):
+        s = object.__new__(indx_stuck_filament.IndxStuckFilament)
+        s.changer = types.SimpleNamespace(
+            tool=0, is_printing=lambda: m.stats.state == "printing",
+            current_job=lambda fresh=True: (1, "file", m.stats.state))
+        s.enabled, s.acting, s.window = True, True, []
+        s.min_pull = s.limit = 1000.
+        s.stuck_tool, s.scripts = None, {'stuck': script}
+        return s, lambda: s._found(1, 0, "stuck", 5000.)
+    for make in (run_out, stuck):
+        for changer in (False, True):
+            for cancel in (True, False):
+                m = Machine(False, changer)
+                m.gcode.register_command("M400", lambda gcmd: None)
+                s, found = make(m)
+                s.printer, s.reactor, s.gcode = m.printer, m.reactor, m.gcode
+                s.name = "filament"
+                m.print_file("SLOW", "SLOW")
+                m.at(4., found)
+                if cancel:
+                    m.ask(12., "pause_resume/cancel")
+                m.run(200.)
+                what = "%s, canceled %s: %s" % (make.__name__, cancel,
+                                                m.state())
+                if cancel:
+                    check(m.ran == ["SLOW", "CANCEL_PRINT"]
+                          and m.stats.state == "cancelled", what)
+                else:
+                    check(m.ran == ["SLOW", "MARK", "SLOW"]
+                          and m.stats.state == "complete", what)
+                check(not m.has_said("The next step failed"), what)
+
+# The print of a host: the wait is answered, no further line of it runs,
+# and the host is told once
+def test_host_print():
+    more = [HEAT, "G1 X80", "M105", "MARK", "PAUSE"]
+    for wait in ([HEAT, WAIT], [ROOM + " MINIMUM=30"]):
+        m, tc, peer = base.host_machine()
+        webhooks.GCodeHelper(m.printer)
+        endpoints, asked = m.objects['webhooks'].endpoints, []
+        peer.send(2.4, *(wait + more))
+        def cancel():
+            endpoints["gcode/script"](WebRequest(script="CANCEL_PRINT JOB=1"))
+            asked.append(m.reactor.now)
+        m.at(8., lambda: check(m.resume._find_job() == (1, "host"),
+                               "the host's print"))
+        m.at(8.1, cancel)
+        m.run(20.)
+        said = "\n".join(m.said).split("\n")
+        check(asked and asked[0] < 9.3 and m.ran == ["CANCEL_PRINT"]
+              and "G1 X80" not in m.moved
+              and said.count("ok") == len(wait + more)
+              and len([s for s in said if "action:cancel" in s]) == 1
+              and not [s for s in said if s.startswith("!!")],
+              "a host's print: %s, moved %s, %s, told %s"
+              % (asked, m.moved, m.state(), said))
+
+# The printer's own screens: a Cancel does not stand in line behind a Pause
+# that waits, and what is refused is shown
+def test_own_screens():
+    def knob(m):
+        screen = object.__new__(menu.MenuManager)
+        screen.printer, screen.gcode = m.printer, m.gcode
+        screen.gcode_queue = []
+        return screen.queue_gcode
+    def touch(m):
+        screen = object.__new__(gt911_touch.GT911Touch)
+        screen.printer, screen.reactor = m.printer, m.reactor
+        return screen._run_gcode
+    for make in (knob, touch):
+        for what, m in all_machines():
+            what = "%s, %s" % (make.__name__, what)
+            send = make(m)
+            m.print_file("M109 S215", "MARK")
+            m.at(8., lambda: send("\nPAUSE\n"))
+            m.at(10., lambda: send("\nCANCEL_PRINT\n"))
+            m.at(11.2, lambda: check(m.stats.state == "cancelled",
+                                     "%s: %s" % (what, m.state())))
+            m.run(20.)
+            check(m.ran == ["CANCEL_PRINT"], "%s: %s" % (what, m.state()))
+            m = Machine()
+            send = make(m)
+            m.print_file("SLOW", "MARK")
+            m.at(4., lambda: send("PAUSE JOB=9"))
+            m.at(4.1, lambda: send("MARK"))
+            m.run(20.)
+            check(m.has_said("!! " + OTHER_PRINT + "paused")
+                  and m.stats.state == "complete"
+                  and sorted(m.ran) == ["MARK", "MARK", "SLOW"],
+                  "%s: refused: %s" % (what, m.state()))
+
+# What a screen can see while its request waits
+def test_status():
+    for what, m in all_machines():
+        def status():
+            state = m.resume.get_status(0.)
+            return state['cancel_job'], state['pause_job']
+        seen = []
+        for when in (3., 5., 6.5, 12.):
+            m.at(when, lambda: seen.append(status()))
+        m.print_file("SLOW SECONDS=9", "MARK")
+        m.script(4., "PAUSE")
+        m.script(6., "CANCEL_PRINT")
+        m.run(20.)
+        check(seen == [(None, None), (None, 1), (1, 1), (None, None)],
+              "%s: %s" % (what, seen))
+
+def main():
+    # (each error of a file that is printed is logged)
+    logging.disable(logging.CRITICAL)
+    for name, func in sorted(globals().items()):
+        if name.startswith("test_"):
+            func()
+            print("ok   %s" % (name,))
+    print("PASSED")
+
+if __name__ == "__main__":
+    main()

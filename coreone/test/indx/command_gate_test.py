@@ -942,6 +942,8 @@ OWN_STEPS = {
     'indx_stuck_filament.py': "a filament that is stuck pauses the print",
     'indx_toolchanger.py': "a nozzle that was lost pauses the print",
     'chamber_protection.py': "a chamber that is too hot",
+    'pause_resume.py': "what a screen sent is checked, and the steps are"
+                       " those of PAUSE and RESUME (heat_cancel_test.py)",
     'indx_beeper.py': "it only looks whether g-code runs, and keeps its"
                       " switch"}
 

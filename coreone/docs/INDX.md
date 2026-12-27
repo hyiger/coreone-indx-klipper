@@ -797,6 +797,34 @@ stays where the cancel left it. `klippy.log` lists them ("Not run, as the print 
 `M105`, `M112`, `M114`, `M115`, `SOFT_ABORT`, `TURN_OFF_HEATERS`, `RESTART`, `FIRMWARE_RESTART` and
 `HOST_PRINT STATE=end` do run. (Simulated only.)
 
+**Cancel, Pause and Resume of a screen while the printer heats.** A wait for a temperature (`M109`,
+`M190`, `M191`, `TEMPERATURE_WAIT`, `SOAK_WAIT`, the waits in a tool change, a purge or a filament
+change) keeps g-code to itself, and the command of a screen would only run after it. (Simulated only.)
+
+- A **cancel** ends such a wait within a second, and then `CANCEL_PRINT` runs. The rest of the command
+  that waited, and every other line of the file, is left out. The print counts as canceled, not as
+  failed: `on_error_gcode` doesn't run. Who typed the wait in a console gets "Print canceled during heat
+  wait". A move, a dwell (`G4`), a homing move and a mesh still go on to their end first.
+- A **pause** ends `M190` and `M191` of a file at once. The bed and the chamber keep what they were
+  set to, and `RESUME` runs that line again, so the print still waits for them. `RESUME` needs a
+  nozzle that is heated or not there: a start g-code that waits for the bed first should set the nozzle
+  before that (the one in `coreone/slicer` does).
+- Any other **pause** comes after the command that waits, and says so: "The print will pause after this
+  step". That is also a pause of `M190` in the print of a host, or of a macro in its place.
+- Each of them is **for the print that there was when it was sent**. If that print is over when its turn
+  comes, nothing is done ("That print is already over, so it wasn't canceled"), and the next print is
+  left alone ("Another print has started since, so it wasn't canceled. Try again if you mean this one",
+  an error). While a cancel waits, a pause or a resume does nothing ("The print is being canceled, so it
+  wasn't paused").
+- A screen can name the print: `CANCEL_PRINT JOB=<n>`, `PAUSE JOB=<n>`, `RESUME JOB=<n>`, with the
+  number in `printer.indx_toolchanger.job` (without the tool changer: `print_stats.job_count`). This is
+  read only when it is the whole script, and the macro of that name doesn't get it.
+- If the `CANCEL_PRINT` macro fails, the print is over all the same and the heaters go off.
+
+This is for what Moonraker, a screen of the printer (menu, touch) or another client of the API sends as
+the one command of a script. In a macro, in a file and in the terminal of a host these commands are what
+they were.
+
 A file counts as printing from the moment that its start is accepted, before its first line is read:
 a command that is sent together with the start, or in the same script after it, finds a print that
 runs.

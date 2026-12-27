@@ -37,6 +37,11 @@ class VirtualSD(StatusObject):
     def get_file_list(self, check_subdirs=False):
         return [("one.gcode", 100)]
 
+# (how a Pause or a Cancel gets its turn: heat_cancel_test.py)
+class PauseResume(StatusObject):
+    def is_sent(self, script):
+        return False
+
 MACROS = ("SCREEN_HOME", "SCREEN_MOVE", "SCREEN_FEED", "UNLOAD_FILAMENT")
 
 class Printer(screen.FakePrinter):
@@ -51,7 +56,7 @@ class Printer(screen.FakePrinter):
             'indx_model': StatusObject(screen_area={
                 'x': [5., 240.], 'y': [10., 200.], 'z': [2., 265.]}),
             'virtual_sdcard': VirtualSD(file_path=None, is_active=False),
-            'pause_resume': StatusObject(is_paused=False),
+            'pause_resume': PauseResume(is_paused=False),
             'bed_mesh': StatusObject(), 'probe': StatusObject()})
         self.objects['extruder'].status['temperature'] = 215.
         self.objects['toolhead'].status.update(
