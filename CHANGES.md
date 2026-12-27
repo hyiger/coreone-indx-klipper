@@ -3942,6 +3942,18 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   head that the motors held. The saved variable `calibrate_aside` is gone. New: `head_in_dock_test.py`.
   — 2026-12-24
 
+- **The nozzle height of a running print can be set from a touchscreen, and the Z offset is back at 0 for
+  the next print (macros and host-side, NO reflash; ⚠ SIMULATED ONLY).** New `SCREEN_LIVE_Z Z=<mm>
+  [JOB=<n>]` in `screen.cfg`, for the "Live Z" of Dockside: "Live adjust Z" of Prusa's menu. `Z` is the
+  whole offset and not a step, at most 0.5 mm closer to the bed and 1 mm away from it, and the nozzle
+  moves at once. It is refused without a print, in a pause (`RESUME` would take it back) and for another
+  print than the one that the screen shows. A Z offset of `SET_GCODE_OFFSET`, from wherever it came,
+  stayed for the next print; `[indx_gcode]` now sets it back to 0 where it sets speed and flow back to
+  100 %, and says so: when a print ends, and when the next one is loaded or announced by its host, before
+  its first line. Prusa's firmware does the same on printers with a load cell. An offset that a file sets
+  itself stays, and one for every print belongs in the start g-code. A printer with `[sheets]` goes back
+  to the offset of its active sheet instead, and `SHEET_SAVE_Z` has to come while the print runs. New: `live_z_test.py`. — 2026-12-26
+
 - **Klipper's own menu with a tool changer, the bed in a pause, speed and flow of the last print, and a
   delayed print that nobody is there for (host-side, macros and slicer profile, NO reflash; ⚠ SIMULATED
   ONLY).** From a review of the flow of a print.

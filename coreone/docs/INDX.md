@@ -3741,6 +3741,11 @@ bin, a print that a host streams, or the part that is still on the bed in a paus
 | `Filament` | `Unload T0` (`UNLOAD_FILAMENT`) for the tool in the head, and `Feed` (`SCREEN_FEED`). There is no line for a load: push filament into an empty tool, and the printer offers to load it |
 | `Setup` | `Save config` says `Nothing to save` or `Save after print` when that is so. The PID tuning is for the bed only, and the calibration of a delta printer is left out |
 
+`Offset Z` and `SCREEN_LIVE_Z` of a touchscreen are for the print that runs: the Z offset is back at 0
+when the print is over, as it is before each print in Prusa's firmware, and so are speed and flow at
+100 %. An offset that is set in a pause is gone after `RESUME`. What is to be kept (`SHEET_SAVE_Z` of
+`[sheets]`, `Z_OFFSET_APPLY_PROBE`) has to be saved while the print runs.
+
 None of these moves the head, feeds filament, saves the configuration or restarts Klipper while a
 print runs or is paused. `Setup` is still there after a shutdown, for `Restart FW`. The moves, the
 feeds and the unload need the macros of `coreone/macros` (`screen.cfg`, `filament.cfg`) and are left

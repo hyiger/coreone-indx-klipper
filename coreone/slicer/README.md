@@ -187,7 +187,10 @@ They are Prusa's, step for step, with these differences:
   configuration says. A printer that is set up to move slowly stays slow, and the time that
   the slicer estimates is then too short.
 - **Speed and flow.** The start and the end g-code set both to 100 % (`M220`, `M221`), so that what
-  somebody changed on a screen for one print is not in the next.
+  somebody changed on a screen for one print is not in the next. `[indx_gcode]` does that as well,
+  and sets the Z offset (`SET_GCODE_OFFSET Z=`, the "Live Z" of a screen) back to 0 before each print
+  (with `[sheets]` to that of the active sheet).
+  If all of your prints need one, put it into the start g-code, after `G28 Z`.
 
 Kept as they are, and so needed in the printer configuration: `T<n>` and `P0` with `S`, `L` and
 `D`, `G27 W3` (to the dock, with the filament pulled back on the way), `G12` and `G750`

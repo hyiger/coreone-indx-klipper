@@ -87,7 +87,8 @@ coreone/test/indx/run_tests.sh --sim --emu --prusa ~/src/Prusa-Firmware-Buddy
 | `maintenance_buttons_test.py` | Buttons of a load, a change, a cold pull, an offer to load and a released nozzle that are pressed late |
 | `make_profile_test.py` | `coreone/slicer/make_profile.py`: an output file that is there stays as it was when the input is wrong or was cut short, or when writing fails |
 | `exclude_object_test.py` | A canceled object (`klippy/extras/exclude_object.py`) and what the printer does by itself meanwhile: tool changes and the waste bin, a home, `PAUSE` and `RESUME`, a cancel, a print of a host; where the nozzle goes and that each object begins with a full nozzle |
-| `new_print_test.py` | What belongs to one print, of a file or streamed by a host: what it left pulled back, its pressure advance, the fan of the docks |
+| `new_print_test.py` | What belongs to one print, of a file or streamed by a host: what it left pulled back, its pressure advance, the fan of the docks, speed and flow, the Z offset |
+| `live_z_test.py` | The nozzle height of the print that runs, set from a screen: for which print, how far, and where the nozzle goes |
 | `nozzles_test.py` | The nozzle of each tool (`indx_nozzles.py`), and the tool offsets of some tools measured against one that keeps its own |
 | `number_params_test.py` | Numbers that no command can mean (`nan`, `inf`, `1.5` or `yes` for a 0 or 1, just out of range): every numeric parameter of every macro and button, found in the macros, is refused before anything of it runs, or becomes what was given, as klippy's own parser reads it; also `get_float` of klippy and what the modules make a number of by themselves. A new parameter counts as a 0 or 1 until the tables of the test say what it is |
 | `pa_estimator_test.py` | The math of the pressure advance calibration (`pa_estimator.py`), the firmware's unit tests ported case by case |

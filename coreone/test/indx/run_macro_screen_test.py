@@ -385,6 +385,7 @@ class Tests(cancel.Tests):
         check(self.print_state() == "printing" and self.tool() == 0,
               "after what was sent into the print: '%s', tool %s"
               % (self.print_state(), self.tool()))
+        self.live_z()
         # A load that waited when the print was started does not go on
         for name, scripts in (("waiting", ["_LOAD_FILAMENT_RUN"]),
                               ("check", ["_LOAD_FILAMENT_AGAIN",
@@ -399,6 +400,8 @@ class Tests(cancel.Tests):
         self.ok("PAUSE", 60.)
         time.sleep(1.)
         self.refused(ALL, "while a print is paused", "in a pause")
+        self.refused(["SCREEN_LIVE_Z Z=0.1"], "while the print is paused",
+                     "the nozzle height in a pause")
         # A head without a tool gets one, and nothing else is done
         self.ok("P0")
         self.seen()
@@ -411,7 +414,29 @@ class Tests(cancel.Tests):
               % (self.tool(), self.print_state()))
         self.ok("CANCEL_PRINT", 120.)
         self.idle()
+        wait_for(lambda: self.offset() == 0., 8.,
+                 "the nozzle height to be back at 0 after the print")
+        self.refused(["SCREEN_LIVE_Z Z=0.1"], "only be changed during a print",
+                     "without a print")
         self.check_clean()
+    # The nozzle height of the print that runs: the nozzle is that much
+    # higher or lower at once
+    def offset(self):
+        return self.session.api.query("gcode_move")['homing_origin'][2]
+    def live_z(self):
+        job, z = self.changer()['job'], self.machine.z_position()
+        for value in (-0.1, -0.1, 0.25, -0.1):
+            self.session.api.gcode_ok("SCREEN_LIVE_Z Z=%s JOB=%d"
+                                      % (value, job))
+            wait_for(lambda: abs(self.machine.z_position() - z - value)
+                     < 0.011, 5., "the nozzle to be %.2f mm from where it was"
+                     % (value,))
+            check(self.offset() == value, "what a screen reads: %s"
+                  % (self.offset(),))
+        self.refused(["SCREEN_LIVE_Z Z=0.1 JOB=%d" % (job - 1,)],
+                     "That print is over", "a screen of the print before")
+        self.refused(["SCREEN_LIVE_Z Z=-0.6", "SCREEN_LIVE_Z"], "needs Z=",
+                     "out of the range")
     def get_tests(self):
         return [self.test_startup, self.test_home, self.test_move,
                 self.test_bin, self.test_load, self.test_hands,
