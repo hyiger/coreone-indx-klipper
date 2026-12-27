@@ -73,7 +73,10 @@ def get_params(name):
     return found
 
 # Those that are no number
-TEXTS = {"FILAMENT", "TYPE", "FILE", "STEP", "BIN", "PART", "AXES", "SPOOL"}
+# (nor are the materials and the spools of a row: test_rows_of_loads of
+# maintenance_buttons_test.py)
+TEXTS = {"FILAMENT", "TYPE", "FILE", "STEP", "BIN", "PART", "AXES", "SPOOL",
+         "FILAMENTS", "SPOOLS"}
 # ... but one that has the name of a text
 FLAGS = {("_CAL_SENSORS_RUN", "FILAMENT")}
 # The numbers of what is asked or offered: a button of anything else than

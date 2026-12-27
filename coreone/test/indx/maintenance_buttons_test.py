@@ -1087,6 +1087,106 @@ def test_load_spool():
         check((slot['material'], slot['name']) == ("PETG", "Black"),
               "LOAD_FILAMENT SPOOL=s2: %s" % (slot,))
 
+# A row of loads with a material and a spool for each tool
+def test_rows_of_loads():
+    spool = filament_stock_test.spool
+    spools = [spool("s1", "Red"), spool("s2", "Black", material="PETG"),
+              spool("s3", "Blue"), spool("s4", "Gray", material="PCTG")]
+    def slots(printer, *tools):
+        found = printer.materials.get_status(0.)['slots']
+        return [(found[t]['material'], found[t]['name'],
+                 found[t]['spool_id']) for t in tools]
+    # All of the row, answered as it comes: what the tools have then
+    def row(printer, command, *tools):
+        now = press(printer, command)
+        if command.startswith("CHANGE"):
+            now = press(printer, now["Continue"])
+        for i in range(len(tools)):
+            now = press(printer, now["Continue"])
+            now = press(printer, now["Yes"])
+        check(not printer.status["gcode_macro _FILAMENT_QUEUE"].loads,
+              "%s: what is left" % (command,))
+        return slots(printer, *tools)
+    red, black = ("PLA", "Red", "s1"), ("PETG", "Black", "s2")
+    plain = lambda material: (material, None, None)
+    cases = (
+        ("FILAMENTS=PLA,PETG,TPU", [plain("PLA"), plain("PETG"),
+                                    plain("TPU")]),
+        ("FILAMENTS=pla,petg-cf,Tpu", [plain("PLA"), plain("PETG-CF"),
+                                       plain("TPU")]),
+        ('FILAMENTS="PLA, PETG, ASA"', [plain("PLA"), plain("PETG"),
+                                        plain("ASA")]),
+        # (an empty place: FILAMENT, or what there is without the lists)
+        ("FILAMENTS=,PETG,", [plain("PLA"), plain("PETG"), plain("PLA")]),
+        ("FILAMENTS=,PETG, FILAMENT=ASA", [plain("ASA"), plain("PETG"),
+                                           plain("ASA")]),
+        ("SPOOLS=s1,s2,s3", [red, black, ("PLA", "Blue", "s3")]),
+        ("SPOOLS=,s2,", [plain("PLA"), black, plain("PLA")]),
+        ("SPOOLS=s1,s2, FILAMENTS=PLA,PETG,TPU", [red, black,
+                                                  plain("TPU")]),
+        ("SPOOLS=s1,, FILAMENTS=,,PETG", [red, plain("PLA"),
+                                          plain("PETG")]),
+        # (the order is that of TOOLS)
+        ("TOOLS=3,1,2 SPOOLS=s1,s2,", [black, plain("PLA"), red]))
+    with tempfile.TemporaryDirectory() as folder:
+        for name in ("LOAD_ALL", "CHANGE_ALL"):
+            for given, want in cases:
+                printer, _ = stock_printer(
+                    folder, spools, empty=(1, 2, 3) if name == "LOAD_ALL"
+                    else (4,))
+                command = "%s %s%s" % (
+                    name, "" if "TOOLS" in given else "TOOLS=1,2,3 ", given)
+                got = row(printer, command, 1, 2, 3)
+                check(got == want, "%s: %s, not %s" % (command, got, want))
+            # What is refused, before anything is picked, noted or queued
+            printer, _ = stock_printer(folder, spools, empty=(4,))
+            entry = "one entry for each tool in TOOLS"
+            for given, want in (
+                    ("TOOLS=1,2 FILAMENTS=PLA", "FILAMENTS needs " + entry),
+                    ("TOOLS=1,2 FILAMENTS=PLA,PLA,PLA", entry),
+                    ("TOOLS=1,2 FILAMENTS=", entry),
+                    ("TOOLS=1,2 SPOOLS=s1", "SPOOLS needs " + entry),
+                    ("TOOLS=1 SPOOLS=s1,s2", entry),
+                    ("FILAMENTS=PLA,PETG", entry),
+                    ("SPOOLS=s1", entry),
+                    ("TOOLS=1,1 FILAMENTS=PLA,PLA", "each only once"),
+                    ("TOOLS=1,2 FILAMENTS=PLA,EXAMPLE", "not a material"),
+                    ("TOOLS=1,2 FILAMENTS=EXAMPLE,PLA", "not a material"),
+                    ("TOOLS=1,2 FILAMENTS=PLA,PLA FILAMENT=EXAMPLE",
+                     "not a material"),
+                    ("TOOLS=1,2 SPOOLS=s1,s9", "spool s9 (tool 2) isn't in"
+                                               " the inventory"),
+                    ("TOOLS=1,2 SPOOLS=s1,s4", "not a material"),
+                    ("TOOLS=1,2 SPOOLS=s1,s2 FILAMENTS=PLA,PLA",
+                     "spool s2 (tool 2) is PETG, not PLA"),
+                    ("TOOLS=1,2 SPOOLS=s1,s2 FILAMENT=PLA",
+                     "spool s2 (tool 2) is PETG, not PLA"),
+                    ("TOOLS=1,2 SPOOLS=s1,s1", "is listed for two tools")):
+                untouched(printer, "%s %s" % (name, given), given, want)
+            # One that leaves the inventory while the row waits, or is
+            # something else now: that tool is loaded without it
+            for left in ([spools[0]],
+                         [spools[0], spool("s2", "Black", material="ASA")]):
+                printer, _ = stock_printer(folder, spools, empty=(4,))
+                now = press(printer, name + " TOOLS=1,2 SPOOLS=s1,s2")
+                if name == "CHANGE_ALL":
+                    now = press(printer, now["Continue"])
+                now = press(printer, now["Continue"])
+                printer.stock.spools = printer.stock.clean(left)
+                printer.status['filament_stock']['spools'] = \
+                    printer.stock.spools
+                now = press(printer, now["Yes"])
+                check("Spool s2 is no longer" in " ".join(printer.ran),
+                      "a spool that is gone: %s" % (printer.ran,))
+                press(printer, now["Continue"])
+                check(slots(printer, 1, 2) == [red, plain("PETG")],
+                      "%s, a spool that is gone: %s"
+                      % (name, slots(printer, 1, 2)))
+        # No inventory at all
+        printer = material_printer(folder, {})
+        untouched(printer, "CHANGE_ALL TOOLS=1 SPOOLS=s1", "no inventory",
+                  "isn't in the inventory")
+
 # A printer whose tools can be unloaded too
 def unload_printer():
     printer = make()

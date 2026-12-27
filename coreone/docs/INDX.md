@@ -1279,6 +1279,10 @@ Pages and slicers read it per tool in `printer.filaments.slots`: `material`, `ve
   `filament_stock/set` (in Moonraker `printer.filament_stock.set`, `{"spools": [...]}`, at most
   1000), which replaces the whole list. Klipper keeps it in memory only: it is empty after a start
   until the bridge sends it again, and while Filament DB is switched off.
+- `LOAD_ALL TOOLS=<n,n,...>` and `CHANGE_ALL TOOLS=<n,n,...>` take a material and a spool for each of
+  their tools: `FILAMENTS=<material,...>` and `SPOOLS=<spool_id,...>`, in the order of `TOOLS`, with as
+  many entries. An empty entry (`SPOOLS=<spool_id>,,<spool_id>`) is a tool that has none there. All of it
+  is checked before the first tool is picked.
 - `printer.filament_stock.reader` says whether an NFC reader is ready, and
   `printer.filament_stock.scan` what was held to it last: `number` (counted from 1; 0 before the
   first), `last` (the number of the last tag that was read, whose scan may still be to come: a question
