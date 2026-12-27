@@ -121,6 +121,7 @@ class Printer(runner.Printer):
                                        loaded=["PLA"] * 8),
             'indx_model': runner.Status(bed_center=[125., 105.],
                                         pause_park=[125., 190.]),
+            'indx_tool_mapping': runner.Status(joins=[]),
             'indx_auto_retract': runner.Status(retracted=[1.] * 8,
                                                auto=[False] * 8)})
     def _pause(self, printer):
@@ -222,7 +223,8 @@ def test_host_runout():
     machine = Machine(streamed=True, idle="Printing")
     printer = Printer(machine)
     ran = runout(printer, 0)
-    check(ran == ["M600\nM400"], "the runout ran %s" % (ran,))
+    check([text.split() for text in ran] == [["M600", "M400"]],
+          "the runout ran %s" % (ran,))
     check("PAUSE" in printer.ran and "G12 S90" in printer.ran,
           "the runout of a host's print: %s" % (printer.ran,))
     unloaded(printer, "the runout of a host's print")

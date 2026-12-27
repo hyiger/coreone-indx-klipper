@@ -3475,6 +3475,20 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   for the board, where the head waited at most 5.6ms for its turn, as it does for its own
   status). See "Filament sensors" in `coreone/docs/INDX.md`. — 2026-12-10
 
+- **INDX: a spool join before the first layer, right after a pick, and one whose purge fails (host-side,
+  NO reflash; ⚠ SIMULATED ONLY).** The new tool purged at the temperature that the print had just then. At
+  the start of a print that is 120 °C: the purge was an error ("Extrude below minimum temp"), so a backup
+  could never take over for a first tool that was empty. Right after a pick it is some 40 °C less than the
+  filament prints at (175 °C for PLA). The new tool now purges at the temperature of its filament when the
+  print is more than 15 °C below that, as `M600` does, and the print gets its own back. Before the first
+  layer the nozzle is cleaned as for the probe. And a purge that failed left the nozzle in the waste bin,
+  where the pause that follows took it for the place of the print: after `RESUME` the next line of the file
+  could have led it through the wall of the bin. It now goes back over the print first, also when a nozzle
+  wasn't parked or picked up: the pause kept the front of the dock, 2 mm too high, and the print went on
+  from there. A `purge_gcode` that sets the temperature with `M104` no longer leaves the tool with that
+  one as its stored target. The purge of a join
+  is also looked at by `[indx_stuck_filament]`, where that is on. — 2026-12-26
+
 - **INDX: a spool join holds the new tool against the nozzles of the file (host-side, NO
   reflash; ⚠ SIMULATED ONLY; issue #231).** `M862.1` checked the nozzles at the start of a file
   only, and a join (`do_join` of `indx_tool_mapping.py`) could then map a g-code tool to a tool
@@ -3931,6 +3945,16 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `nozzles_test.py`, with the real print job: a file then a host's print (announced or not, with
   and without its own `M862.1`), a host's print then a file, two files, two prints of a host, the
   hand-off, and `M862.1` before a host's print is seen. — 2026-12-22
+
+- **Tool mapping and backup spools work as the printer is installed (configuration only, NO reflash;
+  ⚠ SIMULATED ONLY).** `machine.cfg` had no `[indx_tool_mapping]`, so a new printer had no `M863` and
+  `M864`, Dockside offered neither, and a runout was always a filament change. It now has the section, and
+  its `runout_gcode` goes on with the joined spool where there is one. Without a join a runout is `M600`,
+  as before, and so is one whose join is declined because of the nozzle. Nothing is mapped or joined until
+  somebody does it, for one print. A `printer.cfg` with sections of its own keeps them, if they come after
+  the includes. Two that have to be changed: a `[gcode_macro M863]`, `M864` or `INDX_SPOOL_JOIN` of one's
+  own (Klipper does not start: "already registered"), and a `[indx_tool_mapping]` before the includes,
+  whose `no_join_gcode` the one of `machine.cfg` replaces. — 2026-12-26
 
 - **Docs: tool mapping, spool joins and a runout have run on the printer (no code).** `INDX.md`
   said that they had not. It now has the runs of 2026-12-15 and 2026-12-23, and that a join leaves

@@ -2164,13 +2164,19 @@ firmware does (`tool_mapper.cpp`, `spool_join.cpp`, `M863`, `M864`):
 - **Spool join.** Two tools carry the same filament. When the first one runs out, the print goes
   on with the second: the g-code tool of the first is mapped to the second (which switches the
   mapping on), the first is parked with its heater off, the second is picked with the target the
-  first one had, purged, and returned to where the print stopped.
+  first one had, purged, and returned to where the print stopped. A print whose nozzle is more than
+  15 °C below the temperature of the filament, as the slicer has it right after each pick, purges at
+  the temperature of the filament and gets its own back afterwards. Before the first layer, while the
+  bed heats or is measured, the new nozzle is cleaned as at the start of a print: purged, wiped and
+  cooled down again (`INDX_CLEAN_NOZZLE FOR_PROBING=1`). If the purge fails, the nozzle goes back over
+  the print first, and then the print is paused.
 
 ### Configuration
 
-`machine.cfg` has no `[indx_tool_mapping]`: without one there are no `M863`, `M864` and
-`INDX_SPOOL_JOIN`. Write the section into `printer.cfg`, after the includes. For a join that
-starts by itself on a runout, see [A spool join on a runout](#a-spool-join-on-a-runout).
+`machine.cfg` has the section, and nothing is mapped or joined until somebody does it: Dockside
+before a print, or `M863` and `M864`. Options of your own go into a section of the same name in
+`printer.cfg`, after the includes. What a runout does with a join is in
+[A spool join on a runout](#a-spool-join-on-a-runout).
 
 ```
 [indx_tool_mapping]
@@ -2179,14 +2185,17 @@ starts by itself on a runout, see [A spool join on a runout](#a-spool-join-on-a-
 #travel_speed: 300      # back to the print
 #unload_gcode:          # a spool join: with the old tool still in the head
 #purge_gcode:           # ... with the new tool in the head, at its temperature
-#no_join_gcode:         # INDX_SPOOL_JOIN for a tool that no spool is joined to
+#no_join_gcode:         # INDX_SPOOL_JOIN for a tool that no spool is joined to, or whose
+#                       # join is declined. machine.cfg: M600 for a runout whose join
+#                       # is declined
 ```
 
 The three are templates as in `[gcode_macro]`; they get `old_tool`, `new_tool` and `temperature`.
 `purge_gcode` is run once, when the new tool has reached its temperature; one that has nothing to
 do this time still takes the place of the waste bin. Without a `purge_gcode`, a printer with an
 `[indx_nozzle_cleaner]` section purges into the waste bin and wipes the nozzle (`enter_cleaner`,
-`purge_clean`, `clean`, `exit_cleaner`); one without only waits for the temperature.
+`purge_clean`, `clean`, `exit_cleaner`); one without only waits for the temperature. `temperature` is
+what the print has in `unload_gcode`, and what the nozzle purges at in `purge_gcode`.
 
 ### Commands
 
@@ -2201,7 +2210,8 @@ do this time still takes the place of the waste bin. Without a `purge_gcode`, a 
   ([Which command may run now](#which-command-may-run-now)).
 - `M864 J A<tool> B<tool>` — when tool A runs out, B goes on. Joins form chains as in the
   firmware: with "0, then 1" set, `A0 B2` means "1, then 2". A tool takes over from one other
-  tool only, and no loops.
+  tool only, and no loops. **Join a tool that the file doesn't use itself**: a join takes the joined
+  tool away from its own number, so a later `T` for that number is an error, which cancels the print.
 - `M864 R` — no joins. `M864` alone lists them.
 - `INDX_SPOOL_JOIN` — the filament of the tool in the head ran out: go on with the tool that is
   joined to it. If there is none, `no_join_gcode` runs (a `PAUSE`, for example); without one it
@@ -2243,11 +2253,10 @@ while it is for the next one.
 ### Where it differs from Prusa's firmware
 
 - **A join starts with `[indx_filament_sensors]`**, as in the firmware: when the sensor of the
-  tool in the head reports a runout during a print and a spool is joined to that tool. **Not
-  with the stock configuration**: its `runout_gcode: M600` comes first, and a runout is a
-  filament change. [A spool join on a runout](#a-spool-join-on-a-runout) has the lines that
-  change that. Without `[indx_filament_sensors]` nothing starts one by itself;
-  `INDX_SPOOL_JOIN` is the command for whatever notices.
+  tool in the head reports a runout during a print and a spool is joined to that tool. A
+  `runout_gcode` of your own comes first: it has to run `INDX_SPOOL_JOIN`
+  ([A spool join on a runout](#a-spool-join-on-a-runout)). Without `[indx_filament_sensors]`
+  nothing starts one by itself; `INDX_SPOOL_JOIN` is the command for whatever notices.
 - There is no unload procedure: the old tool is parked as it is, with what is left of its
   filament, unless `unload_gcode` does something about it. The firmware unloads it, and restores
   the retraction the print had made; here the extruder position of the print is restored
@@ -2297,15 +2306,16 @@ the load cell samples of the head are what such a move ends on.
 Until then a sensor is "not calibrated" and counts for nothing.
 
 When the filament of **the tool in the head** runs out during a print (two readings in a row,
-so within a second), the section's `runout_gcode` runs, if it has one. **`machine.cfg` has
-`runout_gcode: M600`**, so this is what a printer does as it is set up:
+so within a second), the section's `runout_gcode` runs, if it has one. The one of `machine.cfg`
+runs `INDX_SPOOL_JOIN` for a tool that a spool is [joined](#tool-mapping-and-spool-join) to, and
+the print goes on with that one. For any other tool it runs `M600`:
 
 - with [coreone/macros](../macros/README.md) (`indx.cfg`, which the `printer.cfg` of
-  `coreone/config` includes), `M600` is the guided filament change of `filament.cfg`: the print
+  `coreone/config` includes), that is the guided filament change of `filament.cfg`: the print
   is paused, the nozzle goes to the waste bin, and prompts ask for the new filament;
-- without the macros, `M600` is a `PAUSE` (`[indx_gcode]`).
+- without the macros, it is a `PAUSE` (`[indx_gcode]`).
 
-A spool that is joined to the tool (`M864 J`) is not used then. Without a `runout_gcode`:
+Without a `runout_gcode`:
 
 - if a spool is [joined](#tool-mapping-and-spool-join) to that tool (`M864 J`, which needs
   `[indx_tool_mapping]`), the print goes on with it (`INDX_SPOOL_JOIN`), and is paused if that
@@ -2369,8 +2379,8 @@ its own temperature. Simulated only.
 #poll_interval: 0.5
 #pause_on_runout: True
 #runout_gcode:                  # instead of the join and the pause; gets `tool`.
-#                               # machine.cfg sets M600; an empty one in a later
-#                               # section takes that away (the join, or the pause)
+#                               # machine.cfg: the join, or M600. An empty one in a
+#                               # later section takes that away (the join, or the pause)
 #polarity: unknown, unknown, unknown, unknown, unknown, unknown, unknown, unknown
 #                               # "normal" or "inverted" for each tool: written by
 #                               # INDX_FILAMENT_SENSOR_CALIBRATE and SAVE_CONFIG
@@ -2387,12 +2397,22 @@ sensor_tool1: filament_switch_sensor tool1
 
 ### A spool join on a runout
 
-The stock configuration makes a runout a filament change (`runout_gcode: M600` of
-`machine.cfg`) and has no `[indx_tool_mapping]`, so it joins no spools. Do not edit
-`machine.cfg`: write the sections into `printer.cfg`, after the includes. A section of the same
-name there changes the options that it names.
+With the stock configuration (`machine.cfg`), in a print:
 
-**The join, and the filament change where no spool is joined:**
+- A tool with a joined spool (`M864 J A0 B1`, tool 0 runs out): the print goes on with tool 1.
+- A tool without one: `M600`, the guided filament change.
+- A join that is declined, because the nozzle of the other tool is not what the file needs: the
+  reason, then `M600`.
+- A join that fails (the dock of the new tool is not known, a nozzle that isn't parked or picked up, an
+  error on the way): the print is paused (`PAUSE`), with "The next step failed (see the log), so the print
+  is paused". The head goes back over the print first, so that `RESUME` continues where the print stopped.
+  Put the nozzle right, pick a tool (`INDX_PICK_TOOL TOOL=<n>`), heat it (`M109 S<temperature>`), then
+  `RESUME`. After a nozzle that wasn't parked, run `P0` first: its lock may be half open.
+
+For something else, do not edit `machine.cfg`: write the sections into `printer.cfg`, after the
+includes. A section of the same name there changes the options that it names.
+
+**Always the filament change, whatever is joined** (Dockside then offers no backup spool):
 
 ```
 [include mainsail.cfg]
@@ -2400,24 +2420,16 @@ name there changes the options that it names.
 [include ../../klipper/coreone/macros/indx.cfg]
 # ...
 
-[indx_tool_mapping]
-no_join_gcode:
-    M600
-
 [indx_filament_sensors]
 runout_gcode:
-    INDX_SPOOL_JOIN
+    M600
 ```
 
-- A tool with a joined spool (`M864 J A0 B1`, tool 0 runs out): the print goes on with tool 1.
-- A tool without one: "No spool is joined to tool 0", then `M600`, the guided change.
-- A join that fails (the dock of the new tool is not known, an error on the way): the print is
-  paused (`PAUSE`), with "The next step failed (see the log), so the print is paused".
-
-**The join, and a plain pause where no spool is joined:**
+**The join, and a plain pause where no spool is joined or the join is declined:**
 
 ```
 [indx_tool_mapping]
+no_join_gcode:
 
 [indx_filament_sensors]
 runout_gcode:
@@ -2430,11 +2442,11 @@ print goes on without filament.)
 
 The joins are made with `M864 J` - by hand before or during the print, or in the start g-code - and
 end with the print ([Tool mapping and spool join](#tool-mapping-and-spool-join)): make them again
-for the next one. The first configuration
-above runs on the first printer: on 2026-12-23 the filament of tool 0 was cut at the inlet in
-layer 9, and 37 s after the sensor had reported it tool 2 was printing the next layer, with
-nobody touching the printer. Simulated only (`run_filament_sensor_test.py`): a join that fails,
-and the pause. A runout of a tool without a joined spool has not run with this configuration.
+for the next one. A join in a print has run on the first printer, with an older form of these two
+scripts (`runout_gcode: INDX_SPOOL_JOIN`, `no_join_gcode: M600`): on 2026-12-23 the filament of tool 0
+was cut at the inlet in layer 9, and 37 s after the sensor had reported it tool 2 was printing the
+next layer, with nobody touching the printer. Simulated only: the scripts of `machine.cfg` as they are
+now, a join that is declined or fails, one before the first layer, and the pause.
 
 **What is left of the old filament stays in the tool.** A join parks the tool as it is, and the
 end of its filament is then inside the printer, past the sensor, where there may be nothing to
@@ -2468,9 +2480,8 @@ acted on last in the print that runs or is paused, and the number of that print
 - The firmware learns the polarity in its self-test, sensor by sensor, with the filament put in
   and taken out. Here one command takes what is there for filament (or for none).
 - A runout in the firmware starts its filament change (`M600`: unload, ask, load, purge), or
-  its spool join. Here the stock configuration does the same change (`runout_gcode: M600` and
-  [coreone/macros](../macros/README.md)), and no join; a join takes the lines of
-  [A spool join on a runout](#a-spool-join-on-a-runout). A configuration without a
+  its spool join. The stock configuration does the same
+  ([A spool join on a runout](#a-spool-join-on-a-runout)). A configuration without a
   `runout_gcode` pauses the print, and what happens then is the `PAUSE` and `RESUME` of the
   printer configuration.
 - The sensor is where the filament enters the printer. The print stops (or joins) when the end

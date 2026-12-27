@@ -3,7 +3,7 @@
 # (klippy/extras/indx_tool_mapping.py)
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import os, sys
+import logging, os, sys
 
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
@@ -212,14 +212,23 @@ class FakeToolhead:
         self.position[2] = coord[2]
 
 class FakeGcodeMove:
+    # (the file has called X100 X90 with a G92)
+    last_position = [97., 97., 97., 12.]
     def get_status(self, eventtime=None):
-        return {'gcode_position': [100., 80., 5., 12.]}
+        return {'gcode_position': [90., 80., 5., 12.],
+                'position': [100., 80., 5., 12.]}
     def reset_last_position(self):
         pass
 
 class FakeHeaters:
     def set_temperature(self, heater, temp, wait=False):
-        pass
+        heater.target = temp
+
+class FakeHeater:
+    min_extrude_temp = 170.
+    target = 0.
+    def get_temp(self, eventtime):
+        return self.target, self.target
 
 class FakeReactor:
     def monotonic(self):
@@ -232,6 +241,9 @@ class FakePause:
     def note_tool(self):
         mapping = self.test.mapping
         self.test.noted.append((mapping.changer.tool, mapping.get_tool(0)))
+    # (nobody has canceled the print, see soft_cancel.py)
+    def is_cancel_asked(self):
+        return False
 
 class FakePrinter:
     command_error = Failed
@@ -246,6 +258,11 @@ class FakePrinter:
         return self.objects.get(name, default)
     def get_reactor(self):
         return FakeReactor()
+    shutdown = False
+    def is_shutdown(self):
+        return self.shutdown
+    def send_event(self, event):
+        self.lookup_object('toolhead').test.ran.append(event)
 
 class FakeGcode:
     def __init__(self, test):
@@ -273,9 +290,15 @@ class FakeChanger(NoPrint):
         self.tool_count = count
         self.tool = 0
         self.verified = True
-        self.heater = None
+        self.heater = FakeHeater()
         self.targets = [0.] * count
         self.hands_on = None
+        # (where a failed change leaves the head)
+        self.out_of_docks = self.xy_homed = True
+    def is_out_of_docks(self):
+        return self.out_of_docks and self.xy_homed
+    def is_xy_homed(self):
+        return self.xy_homed
     def _check_usable(self):
         pass
     def get_hands_on(self):
@@ -366,7 +389,9 @@ def test_join_hands_on():
 
 def test_join_failures():
     # Nothing has been exchanged: tool 0 is still in the head, or in its
-    # dock and the head is empty, or it is not known what the head holds
+    # dock and the head is empty, or it is not known what the head holds.
+    # The head goes back to the print, before it is paused
+    back = ["G90", "G0", "RESTORE_GCODE_STATE"]
     for fail, ran in (
             ("lift", ["SAVE_GCODE_STATE", "lift"]),
             ("UNLOAD", ["SAVE_GCODE_STATE", "lift", "UNLOAD"]),
@@ -377,12 +402,40 @@ def test_join_failures():
             test = JoinTest(fail, enabled)
             what = "a join whose %s fails (mapping on: %s)" % (fail, enabled)
             check(test.join() == "failed", what)
-            check(test.ran == ran, "%s ran %s" % (what, test.ran))
+            check(test.ran == ran + back, "%s ran %s" % (what, test.ran))
             check(test.state() == test.before, "%s: %s, was %s"
                   % (what, test.state(), test.before))
             check(test.mapping.join_count == 0, what + ": counted")
             check(not test.noted, "%s: a pause noted %s"
                   % (what, test.noted))
+            # X and Y are not homed any more: no move, but the pause keeps
+            # the place of the print.  In a dock: nothing.
+            for name, more, place in (
+                    ("xy_homed", back[-1:], [100., 80., 5.]),
+                    ("out_of_docks", [], [97., 97., 97.])):
+                test = JoinTest(fail, enabled)
+                setattr(test.mapping.changer, name, False)
+                move = test.mapping.printer.objects['gcode_move']
+                move.last_position = list(move.last_position)
+                check(test.join() == "failed" and test.ran == ran + more
+                      and move.last_position == place + [12.],
+                      "%s, not %s: ran %s, then at %s"
+                      % (what, name, test.ran, move.last_position))
+    # What fails on the way back is not what the user reads
+    test = JoinTest("park")
+    run = test.mapping.gcode.run_script_from_command
+    def failing(script):
+        run(script)
+        if script.startswith("G90"):
+            raise Failed("the way back")
+    test.mapping.gcode.run_script_from_command = failing
+    logging.disable(logging.CRITICAL)
+    try:
+        test.mapping.do_join()
+        check(False, "a join whose park fails is done")
+    except Failed as e:
+        check(str(e) == "change", "a failed way back: %s" % (e,))
+    logging.disable(logging.NOTSET)
     # A head that holds a nozzle of the old tool can not be mapped away
     # from it: T0 is still tool 0
     test = JoinTest("UNLOAD")
@@ -442,12 +495,166 @@ class PurgeTemplate(FakeTemplate):
 class FakeCleaner:
     def __init__(self, test):
         self.test = test
+        self.filament = self.probing_temp = None
+    default_cleaning_temp = 215.
     def get_place(self):
-        return None
+        return "place"
     def return_to_place(self, place):
+        check(place == "place", "back to %s" % (place,))
         self.test.ran.append("return")
-    def run_sequence(self, name):
+    def get_status(self, eventtime):
+        return {'probing_temp': self.probing_temp}
+    def _filament_params(self, tool):
+        check(tool == 1, "the filament of tool %s" % (tool,))
+        return self.filament
+    def _run(self, name):
+        # (a sequence or a cleaning: what was set for a probe is over)
+        self.probing_temp = None
         self.test.ran.append(name)
+        if name == self.test.fail:
+            raise Failed(name)
+    def run_sequence(self, name):
+        self._run(name)
+    def prepare_for_probing(self, tool):
+        check(tool == 1, "tool %s is cleaned" % (tool,))
+        self._run("prepare")
+        self.test.mapping.changer.heater.target = 150.
+
+PURGES = "indx_nozzle_cleaner:purge_position"
+CHANGED = ["SAVE_GCODE_STATE", "lift", "UNLOAD", "change"]
+BACK = ["return", "G90", "G0", "RESTORE_GCODE_STATE"]
+
+# A join at another temperature than that of the print: what the heater is
+# set to, in between what runs ("+": and waited for)
+def cold_join(temp, nozzle=215., probing=None, purge=None, fail=None,
+              off=False):
+    test = JoinTest(fail)
+    mapping = test.mapping
+    objects, changer = mapping.printer.objects, mapping.changer
+    objects['indx_nozzle_cleaner'] = cleaner = FakeCleaner(test)
+    if nozzle is not None:
+        cleaner.filament = {'nozzle': nozzle}
+    cleaner.probing_temp = probing
+    changer.targets[0] = changer.heater.target = temp
+    def set_temperature(heater, target, wait=False):
+        test.ran.append("%g%s" % (target, "+" * wait))
+        heater.target = target
+    objects['heaters'].set_temperature = set_temperature
+    if off:
+        # (switched off by somebody while the nozzle is wiped)
+        run_sequence = cleaner.run_sequence
+        def switched_off(name):
+            run_sequence(name)
+            if name == "clean":
+                changer.heater.target = 0.
+        cleaner.run_sequence = switched_off
+    mapping.has_purge_gcode = purge is not None
+    mapping.purge_gcode = purge
+    return test, test.join()
+
+def test_join_temperatures():
+    def purged(*heats):
+        return (CHANGED + ["enter_cleaner", heats[0], PURGES, "purge_clean",
+                           "clean", "exit_cleaner"] + list(heats[1:]) + BACK)
+    for what, params, want in (
+            ("at the print temperature", {'temp': 215.}, purged("215+")),
+            # (up to 15 C less is a print that is meant to be cooler)
+            ("a cooler print", {'temp': 200.}, purged("200+")),
+            # After a pick, before the file heats its nozzle
+            ("after a pick", {'temp': 175.}, purged("215+", "175")),
+            ("after a pick, no known filament",
+             {'temp': 175., 'nozzle': None}, purged("175+")),
+            # A heater that somebody turned off meanwhile stays off
+            ("turned off", {'temp': 175., 'off': True}, purged("215+")),
+            # Before the first layer: cleaned as for the probe, and the
+            # target of the print again
+            ("the bed heats", {'temp': 120.},
+             CHANGED + ["prepare", "120"] + BACK),
+            ("the bed heats, no known filament",
+             {'temp': 120., 'nozzle': None},
+             CHANGED + ["prepare", "120"] + BACK),
+            ("the bed is probed", {'temp': 180., 'probing': 180.},
+             CHANGED + ["prepare", "180"] + BACK),
+            # (off, as the idle timeout leaves it in a pause)
+            ("the nozzle is off", {'temp': 0.},
+             CHANGED + ["prepare", "0"] + BACK)):
+        test, res = cold_join(**params)
+        check(res is True and test.ran == want,
+              "%s: %s, ran %s" % (what, res, test.ran))
+        check(test.mapping.changer.targets[1] == params['temp'],
+              "%s: targets %s" % (what, test.mapping.changer.targets))
+    # A purge_gcode of the printer's own gets the temperature that it has
+    class Purge(FakeTemplate):
+        def render(self, context):
+            self.temperature = context['temperature']
+            return self.script
+    for temp, nozzle, want, after in (
+            (215., 215., 215., []), (175., 215., 215., ["175"]),
+            (120., 240., 240., ["120+"]), (120., None, 215., ["120+"]),
+            (0., 215., 215., ["0"])):
+        purge = Purge("PURGE")
+        test, res = cold_join(temp, nozzle, purge=purge)
+        check(res is True and purge.temperature == want
+              and test.ran == CHANGED + ["%g+" % want, "PURGE"] + after + BACK,
+              "purge_gcode at %g: %s, ran %s"
+              % (temp, purge.temperature, test.ran))
+        # (M104 S{temperature} in it sets the target of the tool as well)
+        class Heats(Purge):
+            def render(self, context):
+                changer = self.changer
+                changer.targets[changer.tool] = context['temperature']
+                return Purge.render(self, context)
+        for fail in (None, "PURGE"):
+            purge = Heats("PURGE")
+            real = tm.IndxToolMapping.do_join
+            def do_join(mapping):
+                purge.changer = mapping.changer
+                return real(mapping)
+            tm.IndxToolMapping.do_join = do_join
+            try:
+                test, res = cold_join(temp, nozzle, purge=purge, fail=fail)
+            finally:
+                tm.IndxToolMapping.do_join = real
+            check(res == ("failed" if fail else True)
+                  and test.mapping.changer.targets[1] == temp,
+                  "an M104 in the purge_gcode at %g, %s: targets %s"
+                  % (temp, fail, test.mapping.changer.targets))
+
+# A purge that fails after the change: first back to the place of the
+# print, because the pause that follows takes where the nozzle is for the
+# place to go on from.  Not after a shutdown, nor when all is to stop.
+def test_join_purge_fails():
+    purge = FakeTemplate("PURGE")
+    for fail, params, heat in (
+            ("enter_cleaner", {'temp': 215.}, []),
+            ("purge_clean", {'temp': 215.}, []),
+            ("purge_clean", {'temp': 175.}, ["175"]),
+            ("exit_cleaner", {'temp': 175.}, ["175"]),
+            ("exit_cleaner", {'temp': 215.}, []),
+            ("prepare", {'temp': 120.}, ["120"]),
+            ("PURGE", {'temp': 215., 'purge': purge}, []),
+            ("PURGE", {'temp': 175., 'purge': purge}, ["175"]),
+            ("PURGE", {'temp': 120., 'purge': purge}, ["120"])):
+        test, res = cold_join(fail=fail, **params)
+        ran = test.ran[test.ran.index(fail) + 1:]
+        # (the print has its temperature again, before it is paused)
+        check(res == "failed" and ran == heat + BACK
+              and test.mapping.changer.heater.target == params['temp'],
+              "%s fails: %s, then ran %s" % (fail, res, ran))
+        check(test.mapping.join_count == 0 and test.mapping.changer.tool == 1
+              and test.mapping.map_tool(0) == 1, "%s fails: state" % (fail,))
+    before = FakePrinter.shutdown, tm.soft_cancel.is_aborting
+    for what in ("shutdown", "stop"):
+        try:
+            if what == "shutdown":
+                FakePrinter.shutdown = True
+            else:
+                tm.soft_cancel.is_aborting = lambda printer: True
+            test, res = cold_join(215., fail="purge_clean")
+        finally:
+            FakePrinter.shutdown, tm.soft_cancel.is_aborting = before
+        check(res == "failed" and test.ran[-1] == "purge_clean",
+              "%s: ran %s" % (what, test.ran))
 
 def test_join_purge():
     start = ["SAVE_GCODE_STATE", "lift", "UNLOAD", "change"]
@@ -477,8 +684,9 @@ def test_join_purge():
                   + back + end, "%s: ran %s" % (what, test.ran))
     test, renders = make("", True, configured=False)
     check(not renders and test.ran == start + [
-        "enter_cleaner", "heated", "purge_clean", "clean", "exit_cleaner",
-        "return"] + end, "no purge_gcode, with a cleaner: %s" % (test.ran,))
+        "enter_cleaner", "heated", PURGES, "purge_clean", "clean",
+        "exit_cleaner", "return"] + end,
+          "no purge_gcode, with a cleaner: %s" % (test.ran,))
     test, renders = make("", False, configured=False)
     check(not renders and test.ran == start + ["heated"] + end,
           "no purge_gcode, no cleaner: %s" % (test.ran,))
@@ -701,6 +909,10 @@ if __name__ == "__main__":
     test_join_purge()
     test_purge_configured()
     print("ok   the purge of a spool join runs once, at its temperature")
+    test_join_temperatures()
+    print("ok   a spool join before the first layer, and right after a pick")
+    test_join_purge_fails()
+    print("ok   a spool join whose purge fails goes back to the print")
     test_join_nozzles()
     print("ok   a spool join holds the new tool against the file's nozzles")
     test_join_stale_offsets()

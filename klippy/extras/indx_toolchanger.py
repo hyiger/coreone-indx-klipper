@@ -1454,6 +1454,18 @@ class IndxToolchanger:
     def _is_near_nominal(self, tool, pos):
         return all([abs(p - n) <= self.dock_tolerance + EPSILON
                     for p, n in zip(pos, self.nominal_docks[tool])])
+    def is_xy_homed(self):
+        homed_axes = self._homed_axes()
+        return 'x' in homed_axes and 'y' in homed_axes
+    # Whether the head may go from where it is to over the bed: known where
+    # it is, and not in a dock
+    def is_out_of_docks(self):
+        if self.head_in_dock is not None or not self.is_xy_homed():
+            return False
+        pos = self.toolhead.get_position()
+        dock = min([dock for dock in self.docks if dock is not None],
+                   key=lambda dock: abs(dock[0] - pos[0]))
+        return pos[1] >= dock[1] + self.safe_y_offset - EPSILON
     # A nozzle that is in the waste bin, or beside it, does not get to
     # where it is to go in a straight line (indx_nozzle_cleaner.py,
     # clear_way).  A head without a nozzle passes over the bin.
