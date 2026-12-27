@@ -16,9 +16,9 @@ import ast, logging, os, types
 import wait_end_test as base
 from wait_end_test import HEAT, WAIT, ROOM, check
 import webhooks
-from extras import (chamber_cooling, gt911_touch, indx_filament_sensors,
-                    indx_gcode, indx_stuck_filament, indx_toolchanger,
-                    soft_cancel)
+from extras import (chamber_cooling, filament_switch_sensor, gt911_touch,
+                    indx_filament_sensors, indx_gcode, indx_stuck_filament,
+                    indx_toolchanger, soft_cancel)
 from extras.display import menu
 
 ALREADY_OVER = "That print is already over, so it wasn't "
@@ -891,6 +891,57 @@ def test_filament():
                     check(m.ran == ["SLOW", "MARK", "SLOW"]
                           and m.stats.state == "complete", what)
                 check(not m.has_said("The next step failed"), what)
+
+# A plain filament sensor goes by whether anything moves (idle_timeout), which
+# it still does when a print has just ended.  With the tool changer it is
+# known that there is no print: nothing is paused then, and the next one
+# starts.  What it does in a print is as ever, also in the first lines that a
+# host streams, which the tool changer counts only every five seconds
+def add_switch(m):
+    m.gcode.register_command("M400", lambda gcmd: None)
+    m.objects['gcode_macro'].load_template = (
+        lambda config, option, default='': types.SimpleNamespace(
+            render=lambda: "MARK"))
+    sensor = filament_switch_sensor.RunoutHelper(base.FakeConfig(
+        m.printer, "filament_switch_sensor x", pause_delay=.5, event_delay=1.))
+    sensor.min_event_systime = 0.
+    sensor.filament_present = True
+    m.objects['idle_timeout'] = base.FakeIdleTimeout()
+    return lambda: sensor.note_filament_present(m.reactor.now, False), sensor
+
+def test_switch_sensor():
+    for what, m in all_machines():
+        run_out, sensor = add_switch(m)
+        m.print_file("SLOW SECONDS=5", "SLOW")
+        m.at(5., run_out)
+        m.run(20.)
+        check(m.ran == ["SLOW", "PAUSE", "MARK"] and m.resume.is_paused
+              and m.stats.state == "paused",
+              "%s, a runout in a print: %s" % (what, m.state()))
+    for soft in (False, True):
+        m = Machine(soft, True)
+        run_out, sensor = add_switch(m)
+        m.print_file("SLOW SECONDS=1")
+        m.at(5., run_out)
+        m.at(9., lambda: check(
+            m.ran == ["SLOW"] and not m.resume.is_pause_held()
+            and m.stats.state == "complete" and not m.has_said("action:")
+            and sensor.min_event_systime < 9.,
+            "a runout after a print: %s" % (m.state(),)))
+        check_next(m, 10., "a runout after a print")
+    m = Machine(True, True)
+    peer = base.Peer(m)
+    m.objects['gcode_io'] = peer.io
+    m.gcode.register_command("G1", None)
+    m.gcode.register_command("G1", lambda gcmd: None)
+    run_out, sensor = add_switch(m)
+    peer.send(2.4, *(["G1 X%d" % (i,) for i in range(40)]
+                     + ["SLOW SECONDS=2"] * 2))
+    m.at(3., run_out)
+    m.run(9.)
+    check(m.resume.is_paused and m.has_said("action:paused")
+          and "MARK" in m.ran and m.tc.host_prints == 1,
+          "a runout in the first lines of a host: %s" % (m.state(),))
 
 # The print of a host: the wait is answered, no further line of it runs,
 # and the host is told once

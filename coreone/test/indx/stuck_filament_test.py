@@ -1086,7 +1086,9 @@ class FanPrinter(print_job_test.Machine):
             'gcode': self, 'gcode_macro': self, 'indx_head': self.head,
             'indx_toolchanger': self.changer,
             'indx_selftest': self.selftest})
-        self.objects['pause_resume'].send_pause_command = self.send_pause
+        resume, self.pause_sent = self.objects['pause_resume'], False
+        resume.send_pause_command = self.send_pause
+        resume.is_pause_held = lambda: resume.is_paused or self.pause_sent
         fileconfig = configfile.ConfigFileReader().build_fileconfig(
             "[indx_heatbreak_fan]\n" + options, "printer.cfg")
         self.module = indx_heatbreak_fan.load_config(
@@ -1094,13 +1096,19 @@ class FanPrinter(print_job_test.Machine):
                                      "indx_heatbreak_fan"))
         if "klippy:ready" in self.handlers:
             self.handlers["klippy:ready"]()
-    # (or the print comes to its end before it can stop: no pause)
-    ends = False
+    # (or there is no pause: the print comes to its end before it can stop, or
+    # a line of it has failed, and it is only over once that has its turn)
+    ends = None
     def send_pause(self):
         self.ran.append("(pause)")
-        if self.ends:
+        self.pause_sent = self.ends is None
+        if self.ends in ("complete", "cold"):
             self.end()
-        return not self.ends
+        if self.ends == "cold":
+            # (its last lines have turned the nozzle off)
+            self.head.target = 0
+            self.head.report(self.reactor.now)
+        return self.pause_sent
     # klippy
     def get_reactor(self):
         return self.reactor
@@ -1441,19 +1449,24 @@ def test_fan_late():
         check(ran == want and beeps == 1 and p.look()[2] == "paused"
               and p.head.target == 0 and "Heat the nozzle" in said[-1],
               "%r: %s, %s" % (options, said, ran))
-    # The print comes to its end before it can stop: no pause is held for
-    # it, and the nozzle is off (#480)
+    # The print comes to its end before it can stop, or has just failed: no
+    # pause is held for it, nobody is told of one, and the nozzle is off (#480)
     for options, fails in (("", ()), (FAN_SCRIPT, (script,))):
-        p = FanPrinter(options)
-        p.fails, p.ends = fails, True
-        p.print_file()
-        p.head.stopped = True
-        p.play(60.)
-        said, ran, raw, beeps = p.took()
-        check(ran == [script + "\nM400"] * len(fails) + ["(pause)", "M104 S0"]
-              and not beeps and p.look()[2] == "none" and p.head.target == 0
-              and not [s for s in said if "is paused" in s],
-              "%r, at the end of the print: %s, %s" % (options, said, ran))
+        for ends in ("complete", "cold", "failing"):
+            off = ends != "cold"
+            p = FanPrinter(options)
+            p.fails, p.ends = fails, ends
+            p.print_file()
+            p.head.stopped = True
+            p.play(60.)
+            said, ran, raw, beeps = p.took()
+            check(ran == [script + "\nM400"] * len(fails)
+                  + ["(pause)"] + ["M104 S0"] * off and not beeps
+                  and p.head.target == 0
+                  and ("nozzle heater was turned off" in said[-1]) == off
+                  and not [s for s in said if "is paused" in s
+                           or "you resume" in s],
+                  "%r, a print that is %s: %s, %s" % (options, ends, said, ran))
     print("ok   a pause for the heat break fan that comes late")
 
 def main():

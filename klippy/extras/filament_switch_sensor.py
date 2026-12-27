@@ -47,8 +47,12 @@ class RunoutHelper:
         # of pause_resume execute immediately.
         pause_prefix = ""
         if self.runout_pause:
-            pause_resume = self.printer.lookup_object('pause_resume')
-            pause_resume.send_pause_command()
+            # (the printer still moves for a moment when a print has ended:
+            # the INDX tool changer knows that there is none to pause.  With a
+            # look at what a host has just begun to stream)
+            changer = self.printer.lookup_object('indx_toolchanger', None)
+            if changer is None or changer.current_job()[2] != "none":
+                self.printer.lookup_object('pause_resume').send_pause_command()
             pause_prefix = "PAUSE\n"
             self.printer.get_reactor().pause(eventtime + self.pause_delay)
         self._exec_gcode(pause_prefix, self.runout_gcode, True)
