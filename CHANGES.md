@@ -1192,6 +1192,13 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   turned off, and the heater self-test waited for ever for a reading or a nozzle that was gone while a
   heater cooled down. New `gcode_input_test.py` and `wait_end_test.py`, which lists every loop of
   `klippy/extras` that waits, with what ends it. — 2026-12-24
+- **Cancel works while the printer heats (host-side, NO reflash; ⚠ SIMULATED ONLY).** A Cancel on a
+  screen waited until the nozzle, the bed or the chamber was warm, as a wait for a temperature keeps
+  g-code to itself. `klippy/extras/pause_resume.py` now notes what a screen sends before it waits for
+  its turn, and `check_abort()` of `soft_cancel.py` ends the wait for a cancel. That is no error of the
+  print. A pause says that it comes after the step that runs. Cancel, Pause and Resume are also only for
+  the print that there was when they were sent, or that they name (`CANCEL_PRINT JOB=3`): one that came
+  too late used to hit the next print. New test `coreone/test/indx/heat_cancel_test.py`. — 2026-12-26
 - **INDX: a nozzle lost while it is heated no longer blocks g-code (host-side, NO reflash).** A lost
   nozzle turns the heater off at once and does the rest when the running g-code lets it. A running
   `M109` never did: with a target of zero the heater of the head counted as busy until the nozzle

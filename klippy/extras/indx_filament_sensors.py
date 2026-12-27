@@ -315,7 +315,10 @@ class IndxFilamentSensors:
                 script = ""
             self.gcode.run_script_from_command(script + "\nM400")
             return True
-        except Exception:
+        except Exception as e:
+            if getattr(e, 'is_asked', False):
+                # (the print is being canceled: that has the next turn)
+                return True
             logging.exception("%s: runout script", self.name)
         # A join (or a script) that failed must not leave the print going
         # on without filament

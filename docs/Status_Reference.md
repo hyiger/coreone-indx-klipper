@@ -408,6 +408,9 @@ The following information is available in the
   paused with, and that RESUME goes on with (-1 if there was none, None
   if that isn't known, without a pause, and on a printer without the
   tool changer).
+- `cancel_job`, `pause_job`: The number of the print that a client has
+  sent CANCEL_PRINT or PAUSE for, while that waits for its turn. None
+  otherwise.
 
 ## print_stats
 

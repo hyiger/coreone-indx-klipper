@@ -3309,7 +3309,9 @@ def test_next_print_in_an_old_pause(m):
                     check(status(m) == {'is_paused': True, 'pause_count':
                                         count + 1, 'paused_tool': 0,
                                         'paused_in_bin': False,
-                                        'print_gone': False}
+                                        'print_gone': False,
+                                        'cancel_job': None,
+                                        'pause_job': None}
                           and "action:paused" in " ".join(m.gcode.responses)
                           and tc.current_job()[1:] == ("host", "paused"),
                           "%s in the next print %s: %s, %s"

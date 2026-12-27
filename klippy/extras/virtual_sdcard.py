@@ -485,7 +485,7 @@ class VirtualSD:
         newline = 1
         error_message = None
         while not self.must_pause_work:
-            if soft_cancel.is_aborting(self.printer):
+            if soft_cancel.get_stop_reason(self.printer) is not None:
                 # The print is being stopped, whatever its last command made
                 # of that: it is cancelled once this has ended (#398)
                 logging.info("The SD card print is being stopped")
@@ -549,6 +549,15 @@ class VirtualSD:
             try:
                 self.gcode.run_script(line)
             except self.gcode.error as e:
+                if getattr(e, 'is_asked', False):
+                    # A cancel ended its wait and has the next turn.  The
+                    # line isn't done: a print that goes on all the same
+                    # waits for that temperature again
+                    self.cmd_from_sd = False
+                    self.next_file_position = self.file_position
+                    lines.append(line)
+                    self.reactor.pause(self.reactor.monotonic() + 0.050)
+                    continue
                 error_message = str(e)
                 self._run_on_error()
                 break
@@ -574,7 +583,7 @@ class VirtualSD:
         by_itself = False
         if error_message is not None:
             self.print_stats.note_error(error_message)
-            by_itself = not soft_cancel.is_aborting(self.printer)
+            by_itself = soft_cancel.get_stop_reason(self.printer) is None
         elif self.current_file is not None:
             self.print_stats.note_pause()
             self.note_pause_place()
