@@ -976,18 +976,15 @@ class IndxToolchanger:
     # or one of such a host that is not paused - then as a filament
     # sensor of klippy tells it, by a printer that is moving.  A file
     # that is paused is the print, also for a host that handed it over
-    # (#404).  (host: a host's print that was seen before, too.)
-    def _is_printing(self, host=False):
+    # (#404).
+    def _is_printing(self):
         eventtime = self.reactor.monotonic()
         print_stats = self.printer.lookup_object('print_stats', None)
         if print_stats is not None:
             state = print_stats.get_status(eventtime)['state']
             if state in ("printing", "paused"):
                 return state == "printing"
-        if self.from_host is None:
-            if not host:
-                return False
-        elif self.from_host.paused:
+        if self.from_host is None or self.from_host.paused:
             return False
         idle_timeout = self.printer.lookup_object('idle_timeout', None)
         return (idle_timeout is not None
@@ -1325,8 +1322,9 @@ class IndxToolchanger:
         held = self.get_held_tool()
         if self.busy or not held[0]:
             return
-        # (before the wait below, which may be for that g-code)
-        host = self._check_stream() or self.from_host is not None
+        # (before the wait below, which may be for that g-code: its print may be
+        # over then, and the next one looks at the head itself)
+        number, source, state = self.current_job()
         # Stop heating at once - the rest has to wait for the g-code
         # that is running
         self.heater.set_temp(0.)
@@ -1354,7 +1352,9 @@ class IndxToolchanger:
             if held[1] is not None:
                 self.notice = "The head lost the nozzle of T%d" % (held[1],)
             pause_resume = self.printer.lookup_object('pause_resume', None)
-            if pause_resume is not None and self._is_printing(host):
+            if (pause_resume is not None and self.is_printing()
+                and (state == "none"
+                     or self.current_job(False)[0] == number)):
                 # (the pause notes the tool, which is the print's)
                 self.lost_tool = held[1]
                 try:
@@ -1787,7 +1787,7 @@ class IndxToolchanger:
             self.counts['changes' if change['completed']
                        else 'failed_changes'] += 1
             if (change['completed'] and new_tool is not None
-                and (repeat is not None or self._is_printing(False))):
+                and (repeat is not None or self._is_printing())):
                 # (a print parks the last tool with a change of its own)
                 self.counts['print_picks'] += 1
             self._reset_gcode_position()

@@ -338,7 +338,7 @@ class Changing(Bench):
                      "wiggle_current"):
             setattr(tc, name, 1.)
         tc._nozzle_present = lambda expected: expected
-        tc._is_printing = lambda host: False
+        tc._is_printing = lambda: False
         self.writes, write = [], tc._write_state
         def noted(*args, **kwargs):
             write(*args, **kwargs)

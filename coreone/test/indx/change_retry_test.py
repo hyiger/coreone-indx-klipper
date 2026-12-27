@@ -1188,6 +1188,71 @@ def test_other_lines(world, idle, undisturbed):
               world.printed[printed:], tc.current_job(), world.due(), said))
     wire.close()
 
+# A nozzle that is lost while a line of the host runs which then fails, or
+# while its print is canceled: that print is over, and there is none to pause.
+# The next one is none of that business
+def test_lost_nozzle(world, idle, undisturbed):
+    wire = Wire(world)
+    tc, m, gc = world.changer, world.shop, world.gcode
+    pr, handlers = world.machine.pr, gc.ready_gcode_handlers
+    def clean(gcmd):
+        m.manual_move([240., 90.], 100.)
+        raise gc.error("The heater was turned off")
+    handlers["CLEAN"] = clean
+    moves = b"".join([b"G1 X%d Y80\n" % (90 + i,) for i in range(25)])
+    announced = b"HOST_PRINT STATE=start\nG1 X90 Y80\n"
+    get_mutex = gc.get_mutex
+    tc.head.set_heater_inhibit = lambda reason: None
+    # What runs before the mutex is free for the lost nozzle
+    def lose(before):
+        class Mutex:
+            def __enter__(self):
+                gc.get_mutex = get_mutex
+                before()
+            def __exit__(self, *args):
+                pass
+        gc.get_mutex = Mutex
+        tc._handle_lost_tool(0.)
+        gc.get_mutex = get_mutex
+        check(tc.tool is None and tc.notice, "the nozzle isn't missed")
+        tc._set_tool(0)
+        tc.notice = None
+    for what, lines, job, told in (
+            ("a line that fails", [b"CLEAN\nG1 X120\n"], (1, None, "none"),
+             ["cancel"]),
+            ("a cancel", [b"CANCEL_PRINT_BASE\n"], (1, None, "none"),
+             ["cancel"]),
+            ("another print", [b"HOST_PRINT STATE=end\n", announced],
+             (2, "host", "printing"), []),
+            ("another print, not announced",
+             [b"HOST_PRINT STATE=end\n", moves], (2, "host", "printing"), []),
+            # (the print goes on: it is paused, with the tool that it had)
+            ("a line", [b"G1 X120\n"], (1, "host", "paused"), ["paused"])):
+        start_on_wire(world, wire, idle)
+        lose(lambda: wire.write(*lines))
+        said = [s[10:] for s in wire.read() if s.startswith("// action:")]
+        check(tc.current_job() == job and said == told
+              and pr.is_pause_held() == (job[2] == "paused")
+              and not tc.pause_without_print(), "%s: %s, held %s, the host was"
+              " told %s" % (what, tc.current_job(), pr.is_pause_held(), said))
+        if pr.is_paused:
+            check(pr.print_tool[0] == 0, "%s: paused with %s"
+                  % (what, pr.print_tool))
+            continue
+        # The next print, or the one that runs, can be paused
+        if job[2] == "none":
+            wire.write(moves)
+        error, sent = world.send("PAUSE")
+        check(error is None and tc.current_job() == (2, "host", "paused"),
+              "%s, the next print: %s, %s" % (what, error, tc.current_job()))
+    # Seen before its host's print is known, and that it is one by then
+    wire.fresh(idle)
+    lose(lambda: wire.write(moves))
+    check(tc.current_job() == (1, "host", "paused"),
+          "in its first moves: %s" % (tc.current_job(),))
+    del handlers["CLEAN"]
+    wire.close()
+
 # What closes its own prompt, or asks something, leaves this question alone
 def test_other_prompts(world, idle, undisturbed):
     def macro(name):

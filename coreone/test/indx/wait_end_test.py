@@ -462,9 +462,9 @@ def test_lost_nozzle():
             name, change_due = "changer", None
             def get_held_tool(self):
                 return self.held
-            def _check_stream(self):
-                return False
-            def _is_printing(self, host):
+            def current_job(self, fresh=True):
+                return 1, "file", "printing"
+            def is_printing(self):
                 return True
             def _set_tool(self, tool):
                 self.held = (False, None)
