@@ -117,6 +117,30 @@ class Tests(filament.Tests):
         time.sleep(1.)
         self.cancel("cancelled in the waste bin")
         self.closed("cancelled in the waste bin")
+    # A print that waits for a temperature it never gets to: the cancel does
+    # not wait for that, and ends the print as any other
+    def test_cancel_heating(self):
+        api = self.session.api
+        self.start("heats.gcode", START % ("PLA",) + "M104 S215\n"
+                   "TEMPERATURE_WAIT SENSOR=extruder MINIMUM=250\n" + WAIT)
+        wait_for(lambda: self.sim.target == 215, 180.,
+                 "the print to heat the nozzle", api)
+        time.sleep(3.)
+        check(self.print_state() == "printing", "a wait: the print is '%s'"
+              % (self.print_state(),))
+        self.seen()
+        job = api.query("indx_toolchanger")['job']
+        api.gcode_ok("CANCEL_PRINT JOB=%d" % (job,), 60.)
+        check(self.print_state() == "cancelled" and api.query(
+            "pause_resume")['cancel_job'] is None, "a wait: the print is '%s'"
+            % (self.print_state(),))
+        time.sleep(2.)
+        self.idle()
+        out = self.output()
+        check("!!" not in out and self.sim.target == 0,
+              "a cancel while the nozzle heats: %s" % (out[-1500:],))
+        self.check_clean()
+        self.closed("a cancel while the nozzle heats")
     # A print that is paused while its nozzle purges goes out of the bin
     # by the cleaner's way and back in by it, also with a filament change
     # in between
