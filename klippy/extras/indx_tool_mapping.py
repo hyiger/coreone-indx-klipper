@@ -569,8 +569,11 @@ class IndxToolMapping:
     def _start_file(self, filename, before):
         number = self.changer.current_job()[0]
         try:
+            # (the very file, or none: SDCARD_PRINT_FILE also takes one
+            # whose name differs in upper and lower case, #483)
             self.gcode.run_script_from_command(
-                'SDCARD_PRINT_FILE FILENAME="%s"' % (filename,))
+                '_SDCARD_CHECK_START FILENAME="%s"\n'
+                'SDCARD_PRINT_FILE FILENAME="%s"' % (filename, filename))
         except Exception:
             # (a macro of that name may fail after the print has begun: the
             # tools are that print's)

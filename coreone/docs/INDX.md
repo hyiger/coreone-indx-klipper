@@ -878,6 +878,12 @@ A file counts as printing from the moment that its start is accepted, before its
 a command that is sent together with the start, or in the same script after it, finds a print that
 runs.
 
+`M23` and `SDCARD_PRINT_FILE` also take a name that differs from the file's only in upper and lower
+case, as old hosts send it, if there is one such file. If there are several, the command is refused and
+lists them. `File opened:` and `print_stats.filename` give the name of the file that was opened, not the
+one that was sent. A delayed print (`PRINT_AFTER`) takes the exact name only, when it is set and when it
+starts. If a new version was uploaded under that name meanwhile, that is what it prints.
+
 A print from the virtual SD card (`SDCARD_PRINT_FILE`, or `M24` of a file selected with `M23`, also
 the one that a host hands over) does not start in two more cases, and the selected file, the pause
 and the procedure that waits stay as they were:
@@ -2229,7 +2235,7 @@ what the print has in `unload_gcode`, and what the nozzle purges at in `purge_gc
   chain, each tool is held against what the file asked of the g-code tool it takes over.
 - `INDX_TOOL_MAPPING KEEP=1` puts the mapping and the joins away: there are none then.
   `RESTORE=1` puts them back, once, in the place of what there is, and `DROP=1` forgets them.
-  `RESTORE=1 FILENAME="<name>"` starts that file with them; if it can't be started,
+  `RESTORE=1 FILENAME="<name>"` starts that file (the exact name) with them; if it can't be started,
   they are forgotten, and the mapping that there was stays. One mapping can be put away at a time:
   another `KEEP=1` takes its place. `ID=<n>` with `KEEP=1` gives it a number, and `RESTORE=1` and
   `DROP=1` with an `ID` touch only the one with that number: otherwise `RESTORE=1` is an error, and

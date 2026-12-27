@@ -12,7 +12,9 @@
 # was cut short since it was selected is an error, not the end (#355).
 # And a print that is set for later (PRINT_AFTER): what would keep it from
 # starting is refused when it is set, and a print that failed does not.  It
-# starts with the tools that were kept for it (#482), or not at all.
+# starts with the tools that were kept for it (#482) and with the very file
+# that it was set for (#483), or not at all.  And a name in other capitals
+# means a file only if there is one such file.
 # And a RESUME that has nothing to resume (#325), or that comes in a
 # filament change (#328), does nothing.  And the 1 mm of a pause is pulled
 # back and pushed forth slowly with a flexible filament (#361).  And a print
@@ -932,6 +934,168 @@ def test_delayed_print_tools(m):
     check(msg is not None and of_mapping(p) == now + [False, None, None, None]
           and not m.gcode.ran, "the file is gone: '%s', %s"
           % (msg, of_mapping(p)))
+
+# (#483) A delayed print is one of the very file that it was set for: one
+# whose name differs only in upper and lower case is another file.  (These
+# tests need a disk that tells the two apart, as Linux has it.)
+def write_file(sd_dir, name, text):
+    os.makedirs(os.path.dirname(os.path.join(sd_dir, name)), exist_ok=True)
+    with open(os.path.join(sd_dir, name), "w") as f:
+        f.write(text)
+
+def test_delayed_print_file(m):
+    sd_dir = os.path.join(m.sd.sdcard_dirname, "delayed")
+    def machine(mapping):
+        m = Machine(sd_dir)
+        m.printer.objects['print_stats'] = m.stats
+        p = Later(m, host_changer(m))
+        if mapping:
+            p.add_mapping()
+            p.run(MINE)
+        return m, p
+    # Its time has come, or somebody says that the plate is clear
+    def start(m, p, asks):
+        if asks:
+            m.stats.job_count += 1
+            p.fire()
+            check(p.status[p.MACRO].asking, "no question: %s" % (p.ran,))
+        def run():
+            if not asks:
+                p.fire()
+            p.run("_PRINT_AFTER_CLEAR")
+            m.reactor.run()
+        return run if asks else p.fire
+    logging.disable(logging.CRITICAL)
+    for name, twin in (("later.gcode", "LATER.GCODE"),
+                       ("/later.gcode", "Later.gcode"),
+                       ("sub/later.gcode", "Sub/later.gcode")):
+        for mapping in (False, True):
+            for asks in (False, True):
+                what = "%s, mapping %s, asks %s" % (name, mapping, asks)
+                path = name.lstrip("/")
+                write_file(sd_dir, path, "G1 X20\n")
+                write_file(sd_dir, twin, "G1 X230\n")
+                # Both are there
+                m, p = machine(mapping)
+                p.set(name)
+                start(m, p, asks)()
+                check(m.gcode.ran == ["G1 X20"] and m.stats.filename == path
+                      and m.stats.state == 'complete',
+                      "%s: ran %s" % (what, m.gcode.ran))
+                # Its file goes away while it waits, or while it asks
+                for late in ((False, True) if asks else (False,)):
+                    write_file(sd_dir, path, "G1 X20\n")
+                    m, p = machine(mapping)
+                    p.set(name)
+                    if late:
+                        run = start(m, p, asks)
+                        os.remove(os.path.join(sd_dir, path))
+                    else:
+                        os.remove(os.path.join(sd_dir, path))
+                        run = start(m, p, asks)
+                    msg = refused(run)
+                    check(msg is not None and name in msg and twin in msg
+                          and not m.gcode.ran and m.stats.state == 'standby'
+                          and "Starting the delayed print" in "".join(p.ran),
+                          "%s, its file is gone: '%s', ran %s"
+                          % (what, msg, m.gcode.ran))
+                    check(not p.status[p.MACRO].file and (
+                              not mapping or not of_mapping(p)[3]),
+                          "%s: something of it is still there" % (what,))
+                # That name can't be set either, and what waits still does
+                write_file(sd_dir, twin, "G1 X230\n")
+                m, p = machine(mapping)
+                p.set(twin)
+                before = dict(p.status[p.MACRO])
+                msg = refused(p.set, name)
+                check(msg is not None and name in msg and twin in msg
+                      and before == dict(p.status[p.MACRO]),
+                      "%s, set for a file that is not there: '%s'"
+                      % (what, msg))
+                os.remove(os.path.join(sd_dir, twin))
+    # A file that was uploaded again under that name is the one that prints
+    write_file(sd_dir, "later.gcode", "G1 X20\n")
+    m, p = machine(True)
+    p.set("later.gcode")
+    write_file(sd_dir, "new", "G1 X30\n")
+    os.replace(os.path.join(sd_dir, "new"),
+               os.path.join(sd_dir, "later.gcode"))
+    p.fire()
+    check(m.gcode.ran == ["G1 X30"], "a new version: ran %s" % (m.gcode.ran,))
+    # A link that leads nowhere by then is no file
+    write_file(sd_dir, "target.gcode", "G1 X40\n")
+    os.symlink("target.gcode", os.path.join(sd_dir, "link.gcode"))
+    write_file(sd_dir, "LINK.gcode", "G1 X230\n")
+    m, p = machine(True)
+    p.set("link.gcode")
+    os.remove(os.path.join(sd_dir, "target.gcode"))
+    msg = refused(p.fire)
+    check(msg is not None and "LINK.gcode" in msg and not m.gcode.ran,
+          "a link: '%s', ran %s" % (msg, m.gcode.ran))
+    logging.disable(logging.NOTSET)
+    # A backslash would not come through the variable as it is
+    write_file(sd_dir, "a\\x41.gcode", "G1 X50\n")
+    write_file(sd_dir, "aA.gcode", "G1 X230\n")
+    m, p = machine(False)
+    try:
+        p.set("a\\x41.gcode")
+    except harness.Refused as e:
+        check("backslash" in str(e) and not p.ran, "a backslash: %s" % (e,))
+    else:
+        p.fire()
+        check(False, "a name with a backslash ran %s" % (m.gcode.ran,))
+
+# M23 and SDCARD_PRINT_FILE: a name in capitals, as old hosts send it, means
+# the one file that differs only in that.  With several it means none, and
+# what is told is the file that is really there (#483)
+def test_name_in_capitals(m):
+    sd_dir = m.sd.sdcard_dirname = os.path.join(m.sd.sdcard_dirname, "case")
+    write_file(sd_dir, "Part.gcode", "G1 X20\n")
+    write_file(sd_dir, "Sub/Part.gcode", "G1 X30\n")
+    logging.disable(logging.CRITICAL)
+    def send(command, name):
+        del m.gcode.ran[:], m.gcode.responses[:]
+        if command == "M23":
+            msg = refused(m.sd.cmd_M23, m.gcmd(raw=name))
+            if msg is None:
+                m.sd.cmd_M24(m.gcmd())
+        else:
+            msg = refused(m.sd.cmd_SDCARD_PRINT_FILE, m.gcmd(FILENAME=name))
+        m.reactor.run()
+        return msg
+    for command, name, real, line in (
+            ("M23", "Part.gcode", "Part.gcode", "G1 X20"),
+            ("M23", "PART.GCODE", "Part.gcode", "G1 X20"),
+            ("M23", "/part.gcode", "Part.gcode", "G1 X20"),
+            ("SDCARD_PRINT_FILE", "PART.GCODE", "Part.gcode", "G1 X20"),
+            ("SDCARD_PRINT_FILE", "/SUB/PART.GCODE", "Sub/Part.gcode",
+             "G1 X30")):
+        msg = send(command, name)
+        check(msg is None and m.gcode.ran == [line]
+              and "File opened:%s Size:7" % (real,) in m.gcode.responses
+              and m.stats.filename == real, "%s %s: '%s', ran %s, told %s, %s"
+              % (command, name, msg, m.gcode.ran, m.gcode.responses,
+                 m.stats.filename))
+    write_file(sd_dir, "PART.gcode", "G1 X230\n")
+    write_file(sd_dir, "sub/part.gcode", "G1 X230\n")
+    for command, name, names in (
+            ("M23", "part.gcode", ("PART.gcode", "Part.gcode")),
+            ("SDCARD_PRINT_FILE", "PART.GCODE", ("PART.gcode", "Part.gcode")),
+            ("SDCARD_PRINT_FILE", "SUB/PART.GCODE",
+             ("Sub/Part.gcode", "sub/part.gcode"))):
+        msg = send(command, name)
+        check(msg is not None and name in msg
+              and all([other in msg for other in names])
+              and not m.gcode.ran and m.sd.current_file is None
+              and m.stats.filename == "", "%s %s of several: '%s', ran %s"
+              % (command, name, msg, m.gcode.ran))
+    # ... but one that has that very name
+    for command, name, line in (("M23", "PART.gcode", "G1 X230"),
+                                ("SDCARD_PRINT_FILE", "Part.gcode", "G1 X20")):
+        check(send(command, name) is None and m.gcode.ran == [line]
+              and m.stats.filename == name, "%s %s: ran %s"
+              % (command, name, m.gcode.ran))
+    logging.disable(logging.NOTSET)
 
 # The macros of a print (Mainsail's PAUSE and RESUME, client.cfg, M600 of
 # filament.cfg, idle_timeout.cfg) run by the stand-in of

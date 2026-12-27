@@ -471,7 +471,9 @@ def test_later_file():
         m = waits(mapped_since)
         m.gcode.start = m.stats.start
         m.tool_mapping(RESTORE=1, FILENAME="a file.gcode")
-        check(m.gcode.ran == ['SDCARD_PRINT_FILE FILENAME="a file.gcode"'],
+        # (the very file, #483: sd_error_cancel_test)
+        check(m.gcode.ran == ['_SDCARD_CHECK_START FILENAME="a file.gcode"\n'
+                              'SDCARD_PRINT_FILE FILENAME="a file.gcode"'],
               "ran %s" % (m.gcode.ran,))
         m.mapped("in the print that waited")
         m.poll()

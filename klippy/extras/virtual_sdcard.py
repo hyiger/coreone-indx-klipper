@@ -360,15 +360,17 @@ class VirtualSD:
         if filename.startswith('/'):
             filename = filename[1:]
         self._load_file(gcmd, filename)
-    def _open_file(self, gcmd, filename, check_subdirs=False):
-        files = self.get_file_list(check_subdirs)
-        flist = [f[0] for f in files]
-        files_by_lower = { fname.lower(): fname for fname, fsize in files }
-        fname = filename
+    # The listed files that a name can mean: the one that has it, or else
+    # all whose names differ only in upper and lower case
+    def _find_files(self, filename, check_subdirs=False):
+        names = [name for name, size in self.get_file_list(check_subdirs)]
+        if filename in names:
+            return [filename]
+        return [name for name in names if name.lower() == filename.lower()]
+    # Open a file by its name in the list
+    def _open_file(self, gcmd, filename):
+        fname = os.path.join(self.sdcard_dirname, filename)
         try:
-            if fname not in flist:
-                fname = files_by_lower[fname.lower()]
-            fname = os.path.join(self.sdcard_dirname, fname)
             f = self.executor.submit(io.open, fname, 'rb', buffering=0)
             f = self.executor.wrap_obj(f)
             f = io.BufferedReader(f)
@@ -381,7 +383,20 @@ class VirtualSD:
             raise gcmd.error("Unable to open file")
         return f, fsize
     def _load_file(self, gcmd, filename, check_subdirs=False):
-        f, fsize = self._open_file(gcmd, filename, check_subdirs)
+        # Old hosts send names in capitals: that is the one file that
+        # differs only in that.  Of several nobody knows which one (#483)
+        names = self._find_files(filename, check_subdirs)
+        if not names:
+            logging.info("virtual_sdcard: there is no file '%s'", filename)
+            raise gcmd.error("Unable to open file")
+        if len(names) > 1:
+            raise gcmd.error(
+                "There is no file %s, but several whose names differ only in"
+                " upper and lower case: %s. Use the exact name of one."
+                % (filename, ", ".join(names)))
+        # (what is told from here on is the file that is really there)
+        filename = names[0]
+        f, fsize = self._open_file(gcmd, filename)
         gcmd.respond_raw("File opened:%s Size:%d" % (filename, fsize))
         gcmd.respond_raw("File selected")
         self.current_file = f
@@ -420,16 +435,26 @@ class VirtualSD:
         self._check_M24(gcmd)
     # For a macro that prints a file later (print_delay.cfg): an error if
     # SDCARD_PRINT_FILE would be refused now, but for a failed print that is
-    # still loaded, which that macro closes itself
+    # still loaded, which that macro closes itself.  And only the very name
+    # will do: a file whose name differs in upper and lower case is another
+    # one, which may be all that is left when the time comes (#483)
     def cmd__SDCARD_CHECK_START(self, gcmd):
         self._check_can_start(gcmd)
         filename = gcmd.get("FILENAME")
         name = filename[1:] if filename.startswith('/') else filename
-        try:
-            self._open_file(gcmd, name, check_subdirs=True)[0].close()
-        except self.gcode.error:
-            raise gcmd.error("The printer can't open the file %s. Check that"
-                             " it is in the G-code folder." % (filename,))
+        names = self._find_files(name, check_subdirs=True)
+        hint = "Check that it is in the G-code folder."
+        if names == [name]:
+            try:
+                self._open_file(gcmd, name)[0].close()
+                return
+            except self.gcode.error:
+                pass
+        elif names:
+            hint = ("The G-code folder has %s, but upper and lower case must"
+                    " match." % (", ".join(names),))
+        raise gcmd.error("The printer can't open the file %s. %s"
+                         % (filename, hint))
     def cmd_M25(self, gcmd):
         # Pause SD print
         self.do_pause()

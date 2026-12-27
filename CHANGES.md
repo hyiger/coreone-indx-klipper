@@ -4547,6 +4547,22 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `test_host_print_sd_start`, `test_host_print_m24`, `test_host_hands_print_to_sd`,
   `test_host_hands_print_on_pty`, `test_no_changer_sd_start`. — 2026-12-22
 
+- **A delayed print starts with its own tools and its own file, or not at all (host-side and macros, NO
+  reflash; ⚠ SIMULATED ONLY).** `PRINT_AFTER` starts a print with nobody there, and two things could
+  change under it without a word:
+  - The tool mapping that was put away for it was put back without a look at its number. If somebody had
+    put another one in its place (`INDX_TOOL_MAPPING KEEP=1`), the print took that one, and if it was
+    dropped, the print used the tools as they were. `RESTORE=1` and `DROP=1` take `ID=<n>` now and leave
+    what has another number alone. A delayed print whose tools are gone does not start and says so (#482).
+  - If its file was deleted, another file whose name differs only in upper and lower case was printed
+    under the old name. Now `PRINT_AFTER` takes the exact name only (and none with a backslash, which
+    would change it), looks for it again right before the start, and names a similar file (#483).
+  - `M23` and `SDCARD_PRINT_FILE` still take a name in other capitals, but only if one file matches: with
+    several they are refused and list them. `File opened:` and `print_stats.filename` have the name of
+    the file that was really opened (#483).
+  Tests: `sd_error_cancel_test.py` (`test_delayed_print_tools`, `test_delayed_print_file`,
+  `test_name_in_capitals`), `print_bound_test.py` (`test_put_away_for_another`). — 2026-12-27
+
 - **One bad entry on the SD card does not stop Klipper, `.GCODE` prints, and a delayed print needs a
   name (host-side, NO reflash; not yet tried on the printer).** Three faults that a review found:
   - `SDCARD_PRINT_FILE` looks at every file below the SD folder first. A link to a deleted file, or
