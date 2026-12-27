@@ -857,8 +857,9 @@ gets the error and then `action:cancel`, the print is over (`HOST_PRINT STATE=en
 more), and the lines that it had sent by then are left out as above. The head stays where it is, and the
 heaters stay on until the cancel script of the host or the idle timeout turns them off. What the host
 sends after that does run. A move (`G0` to `G3`) that is refused stops nothing, nor does an error in a
-print that is paused or that the host has canceled, or without a print. The lines that were sent behind a `HOST_PRINT` that is refused
-while somebody may have a hand at the tools are left out as well. (Simulated only.)
+print that is paused or that the host has canceled, or without a print. The lines that were sent behind a
+`HOST_PRINT` that is refused while somebody may have a hand at the tools are left out as well. (Simulated
+only.)
 
 **A host that sends lines ahead**, before the `ok` of the last one, is best told not to (in OctoPrint
 that is the setting for unacknowledged lines). What Klipper has read runs, and nothing holds it back: a

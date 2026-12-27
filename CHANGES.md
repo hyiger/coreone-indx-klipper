@@ -4143,6 +4143,23 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   Tests: the new `stock_menu_test.py`, and `command_gate_test.py`, `new_print_test.py`,
   `print_change_test.py`, `tool_commands_test.py` and `sd_error_cancel_test.py`. — 2026-12-25
 
+- **What a host has sent ahead no longer runs after its print was stopped, and no longer loses the pause
+  for a full waste bin (host-side `gcode.py`, `indx_toolchanger.py`, `indx_waste_bin.py`, NO reflash; ⚠
+  SIMULATED ONLY).** A host may send more lines of its print than the one that runs. A line of which only
+  the start had arrived when the print was canceled still ran once its end came, and could turn a heater
+  on again: it is now answered with `ok` and left out, as the whole lines are (#476). When a tool change
+  failed and nobody could be asked about it (more lines were waiting, or it was a step of a macro), the
+  host got the error and its next lines ran: from the dock, with the wrong tool. Klipper now stops that
+  print: the host gets `action:cancel`, and none of the lines that were read by then runs. The same goes
+  for every line that fails and leaves the head somewhere else or not homed, as a home, a purge, a probe
+  or a spool join, and for the lines behind a `HOST_PRINT` that is refused. `CANCEL_PRINT` ends the print
+  of a host by itself now, also without the macros (#481). The look that pauses a print for a full waste
+  bin comes after the lines sent ahead. It was dropped if a tool had changed or the next purge had begun
+  by then, or if two purges were among them: it now stays due until the nozzle is out of the bin and the
+  same print is printing, also after another pause (#485). For a file, and for a host that waits for each
+  `ok`, it comes right after the purge as before. `wait_end_test.py`, `change_retry_test.py`,
+  `waste_bin_pause_test.py`. — 2026-12-27
+
 - **INDX: one check of which command may run now (host-side, NO reflash; ⚠ SIMULATED ONLY).** Each macro
   and module looked for itself whether a print runs or somebody has a hand at a tool, and each new one
   had to know of all the others: most faults that the reviews of this month found were a command, a
