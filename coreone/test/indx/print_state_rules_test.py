@@ -14,6 +14,8 @@
 #   write that fails would give the number to the next one as well (#478)
 # - a delayed g-code that decides something itself: it is evaluated before it
 #   waits for its turn, and another print may have begun by then (#486)
+# - a delayed g-code that starts itself again last: an error before that, as
+#   of a full disk, ends it until klippy starts anew
 #
 # A place that looks like one is in a list here, with the reason why it is
 # right (or that it is still to be changed).
@@ -455,9 +457,39 @@ def test_delayed_gcode():
                       % (os.path.basename(name), part.split("\n")[0], line))
     check(count >= 10, "only %d were looked at" % (count,))
 
+# One that starts itself again, or whose macro does: before anything that can
+# fail, as a write to a full disk.  After it, that error ends it until klippy
+# starts anew.
+def test_watches():
+    scripts = {}
+    names = glob.glob(os.path.join(MACROS, "*.cfg"))
+    names += glob.glob(os.path.join(MACROS, "..", "config", "*.cfg"))
+    for name in names:
+        with open(name) as f:
+            for part in re.split(r"^(?=\[)", f.read(), flags=re.M):
+                m = re.match(r"\[(delayed_gcode|gcode_macro) (\S+)\]", part)
+                if m is not None and "gcode:\n" in part:
+                    text = re.sub(r"^ *#.*$", "", part, flags=re.M)
+                    text = re.sub(r"\{%.*?%\}", "", text, flags=re.S)
+                    scripts[m.groups()] = [
+                        line.strip() for line in text.split(
+                            "gcode:\n", 1)[1].split("\n") if line.strip()]
+    found = []
+    for (kind, name), lines in sorted(scripts.items()):
+        if kind != "delayed_gcode":
+            continue
+        again = "UPDATE_DELAYED_GCODE ID=%s " % (name,)
+        for script in [lines] + [scripts.get(("gcode_macro", line.split()[0]),
+                                             []) for line in lines]:
+            if [line for line in script if line.startswith(again)]:
+                found.append(name)
+                check(script[0].startswith(again), "%s: set its next time"
+                      " before this: %s" % (name, script[0]))
+    check(len(found) >= 4, "only these were looked at: %s" % (found,))
+
 if __name__ == "__main__":
     for test in (test_order, test_questions, test_new_prints,
-                 test_question_numbers, test_delayed_gcode):
+                 test_question_numbers, test_delayed_gcode, test_watches):
         test()
         print("ok   %s" % (test.__name__,))
     print("PASSED")
