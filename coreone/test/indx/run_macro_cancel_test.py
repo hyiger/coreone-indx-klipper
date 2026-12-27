@@ -6,7 +6,7 @@
 #   run_macro_cancel_test.py --mcu out/klipper.elf --gpio-sim gpio_sim.so
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import os, sys, time
+import os, re, sys, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import run_macro_filament_test as filament
@@ -216,7 +216,12 @@ class Tests(filament.Tests):
                 self.check_head_at((125., 190.), what, 0.3)
                 self.check_clean()
                 pos = api.output_pos()
-                api.gcode_ok(filament.button(api, answer), 180.)
+                # (what the button that is shown sends: it has the number of
+                # its warning)
+                buttons = re.findall(r"action:prompt_footer_button [^|\n]*\|("
+                                     + answer + r" [^|\n]*)", out)
+                check(buttons, "%s: no button: %s" % (what, out[-1500:]))
+                api.gcode_ok(buttons[-1], 180.)
                 check(self.print_state() == "printing" and sim.target == 215
                       and not api.query("indx_waste_bin")['asking'],
                       "%s: the print is '%s', the nozzle at %d"
