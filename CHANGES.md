@@ -4551,9 +4551,11 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   reflash; ⚠ SIMULATED ONLY).** `PRINT_AFTER` starts a print with nobody there, and two things could
   change under it without a word:
   - The tool mapping that was put away for it was put back without a look at its number. If somebody had
-    put another one in its place (`INDX_TOOL_MAPPING KEEP=1`), the print took that one, and if it was
-    dropped, the print used the tools as they were. `RESTORE=1` and `DROP=1` take `ID=<n>` now and leave
-    what has another number alone. A delayed print whose tools are gone does not start and says so (#482).
+    put another one in its place (`INDX_TOOL_MAPPING KEEP=1 ID=<n>`), the print took that one, and if it
+    was dropped, the print used the tools as they were. `RESTORE=1` and `DROP=1` take `ID=<n>` now and
+    leave what has another number alone. A delayed print whose tools are gone does not start and says so
+    (#482). `KEEP=1` without an `ID` still gives the print that waits other tools, as Dockside does right
+    after `PRINT_AFTER`, and no longer takes its number away.
   - If its file was deleted, another file whose name differs only in upper and lower case was printed
     under the old name. Now `PRINT_AFTER` takes the exact name only (and none with a backslash, which
     would change it), looks for it again when its time comes and right before the start, and names a
@@ -4564,7 +4566,7 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   - `M23` and `SDCARD_PRINT_FILE` still take a name in other capitals, but only if one file matches: with
     several they are refused and list them. `File opened:` and `print_stats.filename` have the name of
     the file that was really opened (#483).
-  Tests: `sd_error_cancel_test.py` (`test_delayed_print_*`, `test_checked_name`,
+  Tests: `sd_error_cancel_test.py` (`test_delayed_print_*`, `test_set_by_a_screen`, `test_checked_name`,
   `test_name_in_capitals`), `print_bound_test.py` (`test_put_away_for_another`). — 2026-12-27
 
 - **One bad entry on the SD card does not stop Klipper, `.GCODE` prints, and a delayed print needs a

@@ -522,7 +522,9 @@ class IndxToolMapping:
     # with KEEP is the number of that print (variable "id" of
     # PRINT_AFTER), for a screen that looks whose tools are kept.  With
     # RESTORE and DROP it says whose are meant: those of another number
-    # are not put back, and stay (#482).
+    # are not put back, and stay (#482).  KEEP without it changes the tools
+    # of the one that has some: a screen that sets a print and its tools in
+    # one script can't know the number in there.
     # FILENAME=<name> with RESTORE starts that file, too: if it can't be
     # started, what was kept goes with it, and what there was stays (#439).
     cmd_INDX_TOOL_MAPPING_help = (
@@ -534,7 +536,8 @@ class IndxToolMapping:
         number = gcmd.get_int('ID', None, minval=0)
         is_other = number is not None and number != self.kept_id
         if gcmd.get_int('KEEP', 0, minval=0, maxval=1):
-            self.kept_id = number
+            if number is not None or self.kept is None:
+                self.kept_id = number
             self.kept = self._get_all()
             self._reset()
         elif gcmd.get_int('DROP', 0, minval=0, maxval=1):

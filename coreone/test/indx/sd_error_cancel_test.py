@@ -841,7 +841,6 @@ def test_delayed_print_tools(m):
     # What became of its tools while it waited
     for became, then in (
             ("replaced", OTHER + "\nINDX_TOOL_MAPPING KEEP=1 ID=77"),
-            ("replaced, no number", OTHER + "\nINDX_TOOL_MAPPING KEEP=1"),
             ("replaced, and mapped again", OTHER + "\nINDX_TOOL_MAPPING KEEP=1"
              " ID=77\nM863 M P5 L0\nM863 E1\nM864 J A5 B6"),
             ("dropped", "INDX_TOOL_MAPPING DROP=1"),
@@ -939,6 +938,56 @@ def test_delayed_print_tools(m):
     check(msg is not None and of_mapping(p) == now + [False, None, None, None]
           and not m.gcode.ran, "the file is gone: '%s', %s"
           % (msg, of_mapping(p)))
+
+# A screen sets a print and its tools in one script, in which it can't know the
+# number yet: its KEEP=1 has none (Dockside, Start later)
+def test_set_by_a_screen(m):
+    sd_dir = m.sd.sdcard_dirname
+    with open(os.path.join(sd_dir, "tools.gcode"), "w") as f:
+        f.write("T0\nG1 X20\n")
+    reset = "M863 R\nM864 R"
+    keep = "\nINDX_TOOL_MAPPING KEEP=1\n"
+    for what, tools, wanted in (
+            ("as sliced", reset + keep, [(0, [])]),
+            ("with tools that were chosen", reset + "\n" + MINE + keep + reset,
+             [(2, [(2, 3)])])):
+        def scheduled():
+            m, p = later_with_tools(sd_dir)
+            p.run("PRINT_AFTER CANCEL=1")
+            # (what another screen had left)
+            p.run(OTHER)
+            p.run('PRINT_AFTER FILE="tools.gcode" MINUTES=60\n' + tools)
+            check(of_mapping(p)[:3] == [False, list(range(8)), []]
+                  and of_mapping(p)[4] == p.status[p.MACRO].id == 2,
+                  "%s: %s" % (what, of_mapping(p)))
+            return m, p
+        for asks in (False, True):
+            m, p = scheduled()
+            m.stats.job_count += asks
+            p.run(OTHER)
+            p.fire()
+            if asks:
+                check(p.status[p.MACRO].asking and not m.gcode.ran,
+                      "%s, another print since: %s" % (what, p.ran))
+                p.run("_PRINT_AFTER_CLEAR")
+                m.reactor.run()
+            check(m.gcode.ran == ["T0", "G1 X20"] and m.picks == wanted
+                  and m.stats.state == 'complete', "%s, asks %s: ran %s, picks"
+                  " %s, %s" % (what, asks, m.gcode.ran, m.picks, p.ran))
+        # Canceled: they go with it
+        m, p = scheduled()
+        p.run("PRINT_AFTER CANCEL=1")
+        check(of_mapping(p)[3:] == [False, None, None, None],
+              "%s, canceled: %s" % (what, of_mapping(p)))
+        # Another number, or dropped and kept again: those of something else
+        for other in ("KEEP=1 ID=77", "DROP=1" + keep.rstrip()):
+            m, p = scheduled()
+            p.run(OTHER + "\nINDX_TOOL_MAPPING " + other)
+            before = of_mapping(p)
+            p.fire()
+            check(not m.gcode.ran and of_mapping(p) == before
+                  and "wasn't started" in "\n".join(p.ran), "%s, %s: ran %s, %s"
+                  % (what, other, m.gcode.ran, p.ran))
 
 # (#483) A delayed print is one of the very file that it was set for: one
 # whose name differs only in upper and lower case is another file.  (These
