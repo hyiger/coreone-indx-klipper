@@ -6,6 +6,8 @@
 import logging
 
 class GCodeMove:
+    # (whether no filament is to move now, see indx_toolchanger.py)
+    hold_filament_callback = None
     def __init__(self, config):
         self.printer = printer = config.get_printer()
         self.is_printer_ready = False
@@ -40,8 +42,6 @@ class GCodeMove:
         self.position_with_transform = (lambda: [0., 0., 0., 0.])
         # (told of the axes of a move to a place, see exclude_object.py)
         self.absolute_move_callback = None
-        # (whether no filament is to move now, see indx_toolchanger.py)
-        self.hold_filament_callback = None
         # Register callbacks
         printer.register_event_handler("klippy:ready", self._handle_ready)
         printer.register_event_handler("klippy:shutdown", self._handle_shutdown)
