@@ -661,7 +661,21 @@ class GCodeIO:
             or self.move_r.match(self.dispatching[self.dispatch_pos])):
             return
         changer.note_failed_line()
+    # A host ends its print for an error, whatever that was about: OctoPrint
+    # cancels it, or disconnects, also while it pauses or resumes (it counts
+    # as paused once the line that it waits for has its "ok").  So one that is
+    # not of a line of its print, as of a button of a screen, or that leaves
+    # the print paused, as a RESUME that is refused, is a message to it
+    def _is_error_for_host(self):
+        changer = self.printer.lookup_object('indx_toolchanger', None)
+        if changer is None or self.printer.is_shutdown():
+            return True
+        source, state = changer.current_job(False)[1:]
+        return (source != "host"
+                or (self.is_dispatching and state != "paused"))
     def _respond_raw(self, msg):
+        if msg.startswith("!!") and not self._is_error_for_host():
+            msg = "//" + msg[2:]
         if self.pipe_is_active:
             try:
                 os.write(self.fd, (msg+"\n").encode())

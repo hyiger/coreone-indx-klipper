@@ -1788,7 +1788,8 @@ def test_pause_after_m25_idle(m):
 def test_resume_cold(m):
     # (#258) A print does not go on with the nozzle off: RESUME after a
     # timeout "restores" what the nozzle was set to at the PAUSE, and that
-    # was 0 here (switched off by hand after M25)
+    # was 0 here (switched off by hand after M25).  The client's macro says
+    # so once the nozzle is cold, else _RESUME_AT_BIN
     p = Macros(m)
     start_m25(m)
     p.run("M104 S0")
@@ -1801,7 +1802,7 @@ def test_resume_cold(m):
     except harness.Refused as e:
         msg = str(e)
     m.reactor.run()
-    check(msg is not None and "at least 170 C" in msg
+    check(("at least 170 C" in str(msg) or "not hot enough" in str(p.ran))
           and "RESUME_BASE" not in str(p.ran) and m.pr.is_paused
           and "G1 X80 Y90" not in m.gcode.ran and m.stats.state == 'paused',
           "RESUME with the nozzle off: '%s', ran %s" % (msg, p.ran))
@@ -1811,6 +1812,25 @@ def test_resume_cold(m):
     m.reactor.run()
     ran_rest(m, "RESUME after the nozzle was heated", [
         "RESTORE_GCODE_STATE NAME=PAUSE_STATE MOVE=1 MOVE_SPEED=50.0000"])
+    # ... with the first RESUME, if it is heated before that: it stays as it
+    # was set.  (As after a nozzle that the head has lost: it is off when the
+    # print is paused, and somebody comes after the timeout)
+    for timeouts in (1, 2):
+        start_m25(m)
+        p.run("M104 S0")
+        p.run("PAUSE")
+        for i in range(timeouts):
+            p.idle()
+            p.run("M109 S203")
+        del p.ran[:]
+        p.run("RESUME")
+        m.reactor.run()
+        check(p.status['extruder'].target == 203. and not m.pr.is_paused
+              and not [l for l in p.ran if l.startswith("M10")],
+              "RESUME of a nozzle that was heated after %d timeouts: %s"
+              % (timeouts, p.ran))
+        ran_rest(m, "RESUME of a nozzle that was heated", [
+            "RESTORE_GCODE_STATE NAME=PAUSE_STATE MOVE=1 MOVE_SPEED=50.0000"])
 
 # The start of a print as coreone/slicer has it.  Each of its lines that
 # heats or cleans is run as the macros of the stand-in see it.
@@ -3958,6 +3978,47 @@ def test_next_print_in_an_old_pause(m):
     p.status['indx_toolchanger'].update(host_paused=True)
     check(p.idle() == ["HOST_PRINT STATE=pause TEMP=205.0", "M104 S0"],
           "the timeout in the host's pause: %s" % (p.ran,))
+    # A PAUSE, or the change of M600, in that pause goes on at what was
+    # noted, as in one of M25 (#258), and RESUME heats the nozzle to it.  One
+    # without the timeout, and one in a later pause, does not
+    p.status['filaments'] = harness.Status(known=False, nozzle=0.)
+    # (as get_status() of the tool changer has them)
+    look = lambda: p.status['indx_toolchanger'].update(
+        host_paused=tc.from_host.paused,
+        host_pause_temp=tc.from_host.pause_temp)
+    for path in ("PAUSE", "M600"):
+        for timeouts in (0, 1, 2):
+            what = "%s in a host's pause, %d timeouts" % (path, timeouts)
+            host_print(m, tc, "pause")
+            p.status['extruder']['target'] = 205.
+            for i in range(timeouts):
+                look()
+                if "HOST_PRINT STATE=pause TEMP=205.0" in p.idle():
+                    tc.cmd_HOST_PRINT(m.gcmd(STATE="pause", TEMP=205.))
+            look()
+            check(p.status['indx_toolchanger']['host_pause_temp']
+                  == (205. if timeouts else 0.), "%s: noted %s"
+                  % (what, p.status['indx_toolchanger']))
+            p.run(path)
+            last = p.status["gcode_macro RESUME"]
+            check(last.last_extruder_temp == {'restore': True, 'temp': 205.}
+                  and bool(last.idle_state) == (timeouts > 0),
+                  "%s: RESUME restores %s" % (what, last))
+            if path == "M600":
+                change = p.status["gcode_macro M600"]
+                check(change.temp == 205., "%s: the change is made at %s C"
+                      % (what, change.temp))
+                p.run("_PRINT_CHANGE_LOAD PAUSE=%d" % (change.pause,))
+                p.run("_PRINT_CHANGE_RESUME PAUSE=%d" % (change.pause,))
+            else:
+                p.run("RESUME")
+            look()
+            check(p.status['extruder'].target == 205.
+                  and not status(m)['is_paused']
+                  and tc.current_job()[1:] == ("host", "printing")
+                  and not p.status['indx_toolchanger']['host_pause_temp'],
+                  "%s: goes on at %s, %s" % (what, p.status['extruder'],
+                                             tc.current_job()))
     # A PAUSE at idle is the pause of the print that is only seen later
     m, tc, p, dispatch = resume_machine(sd_dir)
     host_print(m, tc, "pause")

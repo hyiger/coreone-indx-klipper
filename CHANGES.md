@@ -4197,9 +4197,14 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   the nozzle is out of the bin and the same print is printing, also after another pause (#485). **Resume:**
   Resume pressed in OctoPrint (`HOST_PRINT STATE=resume`) after a pause that the printer had made let the
   print go on from where the head was parked, and Klipper held its pause for the rest of it, so a runout
-  paused nothing. It runs `RESUME` now. The other way round, `RESUME` at the printer ends a pause of the
-  host's own as well. New `host_lines_test.py`; `change_retry_test.py`, `waste_bin_pause_test.py`,
-  `wait_end_test.py`. — 2026-12-27
+  paused nothing. It runs `RESUME` now, and `RESUME` at the printer lets a host go on that has paused the
+  print as well. **Errors:** OctoPrint ends its print for every line with `!!`, so a refused `RESUME`, a
+  lost nozzle or a refused button on a screen canceled it. While a host prints, only an error of its own
+  lines gets there as `!!` now, and none while the print is paused: the others are messages (`//`).
+  **Temperature:** a `PAUSE` or `M600` after the idle timeout in a host's pause goes on at the print's
+  temperature (`host_pause_temp`), and `RESUME` no longer turns off a nozzle that somebody heated after it
+  was lost and the idle timeout had run. New `host_lines_test.py`; `change_retry_test.py`,
+  `waste_bin_pause_test.py`, `wait_end_test.py`, `sd_error_cancel_test.py`. — 2026-12-27
 
 - **INDX: one check of which command may run now (host-side, NO reflash; ⚠ SIMULATED ONLY).** Each macro
   and module looked for itself whether a print runs or somebody has a hand at a tool, and each new one

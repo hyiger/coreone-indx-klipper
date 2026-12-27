@@ -686,14 +686,17 @@ def test_host_says():
             m.poll()
         st = c.get_status(m.reactor.now)
         check(st['print_active'] and st['host_paused'] and st['host_print']
-              and c.host_prints == 1 and c.from_host.pause_temp == 215.,
+              and c.host_prints == 1 and c.from_host.pause_temp == 215.
+              and st['host_pause_temp'] == 215.,
               "after the idle timeout %d: %s" % (count, st))
     check(STARTED not in m.fire(), "started after the idle timeout")
     # Its resume heats the nozzle again, and waits, before the host goes on
     out = m.run("HOST_PRINT STATE=resume")
     check(out == ["HOST_PRINT STATE=resume", "M109 S215.0"]
           and m.nozzle.target == 215. and not c.from_host.paused
-          and c.from_host.pause_temp == 0., "resume: %s" % (out,))
+          and c.from_host.pause_temp == 0.
+          and c.get_status(m.reactor.now)['host_pause_temp'] == 0.,
+          "resume: %s" % (out,))
     m.host_streams()
     m.poll()
     check(c.is_printing() and c.host_prints == 1, "resume: %d"
