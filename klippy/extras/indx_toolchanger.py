@@ -213,6 +213,11 @@ class IndxToolchanger:
     head_in_dock = None
     # The number of a print job and the tool that it uses (note_print_tool)
     print_tool = None
+    # What there was before the line of the pseudo-terminal that runs, for
+    # when it fails (note_failed_line).  None: its tool change has failed
+    line_start = None
+    # Whether the last one that ran left the nozzle in the waste bin
+    line_in_bin = False
     def __init__(self, config):
         self.printer = config.get_printer()
         self.reactor = self.printer.get_reactor()
@@ -377,6 +382,8 @@ class IndxToolchanger:
                                             self._handle_connect)
         self.printer.register_event_handler("klippy:ready",
                                             self._handle_ready)
+        self.printer.register_event_handler("pause_resume:cancel_host_print",
+                                            self._close_host_print)
         self.printer.register_event_handler("idle_timeout:ready",
                                             self._handle_not_busy)
         for i in range(self.tool_count):
@@ -713,7 +720,8 @@ class IndxToolchanger:
     # no tool, as after a P0 or before the first one.  None: nobody knows,
     # as after a tool change that failed.
     def get_print_tool(self):
-        tool = self.lost_tool
+        # (unless a line that its host had sent ahead has picked another one)
+        tool = self.lost_tool if self.tool is None else None
         if tool is None:
             change = self.last_change
             if (not self.verified or self.unknown_nozzle
@@ -774,9 +782,9 @@ class IndxToolchanger:
                     " resume.")
         return None
     # A T<n> or P0 in a pause that is the print's own: from the rest of a
-    # macro that paused it, or from a line that its host had sent before it
-    # knew of the pause.  (After a HOST_PRINT STATE=pause it is somebody at
-    # the terminal of the host.)
+    # macro that paused it, or from a line that its host had sent behind its
+    # own PAUSE or M600.  (After a HOST_PRINT STATE=pause it is somebody at the
+    # terminal of the host.)
     def _note_print_change(self):
         pause_resume = self.printer.lookup_object('pause_resume', None)
         if pause_resume is None or not pause_resume.is_paused:
@@ -920,6 +928,13 @@ class IndxToolchanger:
         self._update_job()
         self.printer.send_event("indx_toolchanger:host_print", "start",
                                 marked if begins is None else begins)
+    # (what was read of it by now is no run of moves of the next print)
+    def _close_host_print(self):
+        if self.from_host is not None:
+            self._end_host_print()
+        self.stream_count = self._stream_moves()
+        self.stream_run = 0
+        self._update_job()
     def _end_host_print(self):
         marked = self.from_host.marked
         self.from_host = None
@@ -961,18 +976,15 @@ class IndxToolchanger:
     # or one of such a host that is not paused - then as a filament
     # sensor of klippy tells it, by a printer that is moving.  A file
     # that is paused is the print, also for a host that handed it over
-    # (#404).  (host: a host's print that was seen before, too.)
-    def _is_printing(self, host=False):
+    # (#404).
+    def _is_printing(self):
         eventtime = self.reactor.monotonic()
         print_stats = self.printer.lookup_object('print_stats', None)
         if print_stats is not None:
             state = print_stats.get_status(eventtime)['state']
             if state in ("printing", "paused"):
                 return state == "printing"
-        if self.from_host is None:
-            if not host:
-                return False
-        elif self.from_host.paused:
+        if self.from_host is None or self.from_host.paused:
             return False
         idle_timeout = self.printer.lookup_object('idle_timeout', None)
         return (idle_timeout is not None
@@ -1043,12 +1055,79 @@ class IndxToolchanger:
     # Whether a line of the pseudo-terminal is not to run any more: it is one
     # of a print of a host (or of what somebody typed there) that is being
     # stopped, or was cancelled when the line waited for its turn (#445).
-    # The host learns of it only then (action:cancel).
+    # The host learns of it only then (action:cancel).  (GCodeIO asks right
+    # before each line runs)
     def is_line_stopped(self, line, cancelled=False):
-        if not cancelled and (not soft_cancel.is_aborting(self.printer)
-                              or self.current_job(False)[1] == "file"):
-            return False
-        return RUNS_IN_A_STOP.match(line) is None
+        if ((cancelled or (soft_cancel.is_aborting(self.printer)
+                           and self.current_job(False)[1] != "file"))
+            and RUNS_IN_A_STOP.match(line) is None):
+            return True
+        self.line_start = self._get_line_start()
+        return False
+    # Those that waited have run: where they left the nozzle the next one
+    # goes on from
+    def note_lines_over(self):
+        self.line_in_bin = self.toolhead is not None and self.is_in_bin()
+    # Whether that is still so, for a pause that lets the next lines run first.
+    # (A script for a runout, say, may have failed in the waste bin or in a
+    # dock.  The pause takes the nozzle out of the bin by its exit, and a line
+    # of the print would lead through the wall)
+    def is_at_print(self):
+        return (self.head_in_dock is None
+                and (self.line_in_bin or not self.is_in_bin()))
+    # (a tool change that failed may have taken the head back to its place.
+    # Before klippy is ready there is no head, and no print)
+    def _get_line_start(self):
+        if self.toolhead is None:
+            return None
+        return (self.toolhead.get_position()[:3], self._homed_axes(),
+                self.counts['failed_changes'])
+    # That line has failed, and the host was told.  Its next lines go on from
+    # where the print was.  If this one has moved the head and left it
+    # somewhere - at a dock, in the waste bin, down at the bed, not homed - or
+    # if a tool change failed in it, they can't: the print is stopped, and no
+    # line runs that was read by now (#481).  (A stop or a cancel that is
+    # under way does that itself, and a print that is paused waits.)
+    def note_failed_line(self):
+        if (self.line_start == self._get_line_start()
+            or self.printer.is_shutdown()
+            or soft_cancel.is_aborting(self.printer)
+            or self.current_job()[1:] != ("host", "printing")):
+            return
+        logging.info("%s: the print of the host is stopped", self.name)
+        # (what turns them off may be among the lines that are left out)
+        self.printer.lookup_object('heaters').turn_off_all_heaters()
+        self._stop_host("cancel")
+        try:
+            self.printer.send_event("pause_resume:cancel_host_print")
+        except Exception:
+            # (an error in here would stop klippy)
+            logging.exception("%s: the end of the host's print", self.name)
+    # A line of the host fails, and its print can't go on: what it has sent
+    # after that line was sent before it could know
+    def _stop_host(self, action):
+        gcode_io = self.printer.lookup_object('gcode_io', None)
+        if getattr(gcode_io, 'is_dispatching', False):
+            gcode_io.cancel_lines(until_cancel=True)
+        pause_resume = self.printer.lookup_object('pause_resume', None)
+        if pause_resume is not None and action == "cancel":
+            pause_resume.note_host_canceled()
+        self.gcode.respond_info("action:%s" % (action,))
+    # A line of the host was to let its print go on, and klippy still holds
+    # the pause: its next lines are for a print that goes on
+    def note_still_paused(self):
+        gcode_io = self.printer.lookup_object('gcode_io', None)
+        if (getattr(gcode_io, 'is_dispatching', False)
+            and not self.printer.is_shutdown()
+            and self.current_job(False)[1:] == ("host", "paused")):
+            self._stop_host("paused")
+    # RESUME has told the host to go on, which it does without a word: a pause
+    # of its own (after which somebody changed the filament here, say) is over
+    # as well
+    def note_host_resumed(self):
+        if self.from_host is not None:
+            self.from_host.paused, self.from_host.pause_temp = False, 0.
+            self._update_job()
     # The print of a host that runs or is paused, by its number (as
     # host_prints counts them), or None: for a pause, that belongs to it
     # (look: it may have begun or ended since the last look)
@@ -1200,6 +1279,7 @@ class IndxToolchanger:
             raise gcmd.error("HOST_PRINT: TEMP=%s isn't a number"
                              % (pause_temp,))
         gcode_io = self.printer.lookup_object('gcode_io', None)
+        pause_resume = self.printer.lookup_object('pause_resume', None)
         moves_run = getattr(gcode_io, 'moves_run', 0)
         # Not while somebody may have a hand at a tool, as for a print of
         # a file.  The host is told to stop as well: what it would send
@@ -1215,18 +1295,13 @@ class IndxToolchanger:
         else:
             waits = None
         if waits is not None:
-            self.gcode.respond_info("action:%s" % (told,))
+            self._stop_host(told)
             raise gcmd.error("HOST_PRINT STATE=%s: %s." % (state, waits))
         if state == 'start':
             self._start_host_print(True)
             self.from_host.mark_moves = moves_run
         elif state == 'end':
-            if self.from_host is not None:
-                self._end_host_print()
-            # (its last lines are no run of moves of the next print)
-            self.stream_count = self._stream_moves()
-            self.stream_run = 0
-            self._update_job()
+            self._close_host_print()
             return
         else:
             # (a print that was not seen yet: the host says that it runs,
@@ -1247,8 +1322,17 @@ class IndxToolchanger:
                            host.pause_temp)
                 gcmd.respond_info("Heating the nozzle back to %d C before the"
                                   " print continues" % (round(temp),))
-                self.gcode.run_script_from_command("M109 S%.1f" % (temp,))
+                try:
+                    self.gcode.run_script_from_command("M109 S%.1f" % (temp,))
+                except self.printer.command_error:
+                    self.note_still_paused()
+                    raise
                 host.pause_temp = 0.
+            # (a pause of klippy: RESUME checks what has to be right for the
+            # print to go on, takes the head back, and says why if it doesn't)
+            if (state == 'resume' and pause_resume is not None
+                and not pause_resume.resume_for_host(host.number)):
+                return
             host.paused = state == 'pause'
         self._update_job()
     def _lost_tool_event(self, eventtime):
@@ -1266,8 +1350,9 @@ class IndxToolchanger:
         held = self.get_held_tool()
         if self.busy or not held[0]:
             return
-        # (before the wait below, which may be for that g-code)
-        host = self._check_stream() or self.from_host is not None
+        # (before the wait below, which may be for that g-code: its print may be
+        # over then, and the next one looks at the head itself)
+        number, source, state = self.current_job()
         # Stop heating at once - the rest has to wait for the g-code
         # that is running
         self.heater.set_temp(0.)
@@ -1295,7 +1380,9 @@ class IndxToolchanger:
             if held[1] is not None:
                 self.notice = "The head lost the nozzle of T%d" % (held[1],)
             pause_resume = self.printer.lookup_object('pause_resume', None)
-            if pause_resume is not None and self._is_printing(host):
+            if (pause_resume is not None and self.is_printing()
+                and (state == "none"
+                     or self.current_job(False)[0] == number)):
                 # (the pause notes the tool, which is the print's)
                 self.lost_tool = held[1]
                 try:
@@ -1728,7 +1815,7 @@ class IndxToolchanger:
             self.counts['changes' if change['completed']
                        else 'failed_changes'] += 1
             if (change['completed'] and new_tool is not None
-                and (repeat is not None or self._is_printing(False))):
+                and (repeat is not None or self._is_printing())):
                 # (a print parks the last tool with a change of its own)
                 self.counts['print_picks'] += 1
             self._reset_gcode_position()
@@ -1764,7 +1851,7 @@ class IndxToolchanger:
                 'z_return': bool(gcmd.get_int('D', 1))}
     cmd_T_help = "Pick up a tool with the INDX head"
     def cmd_T(self, gcmd, tool):
-        if self._change_for(gcmd, self._map_tool(tool)):
+        if self._change_for(gcmd, lambda: self._map_tool(tool)):
             self.note_print_tool()
             self._note_print_change()
     cmd_INDX_PICK_TOOL_help = (
@@ -1772,11 +1859,11 @@ class IndxToolchanger:
     def cmd_INDX_PICK_TOOL(self, gcmd):
         # Unlike T<n>, this is not for the tool of a g-code file: no tool
         # mapping
-        tool = gcmd.get_int('TOOL', minval=0, maxval=self.tool_count - 1)
-        self._change_for(gcmd, tool)
+        self._change_for(gcmd, lambda: gcmd.get_int(
+            'TOOL', minval=0, maxval=self.tool_count - 1))
     cmd_P0_help = "Park the tool that is in the INDX head"
     def cmd_P0(self, gcmd):
-        if self._change_for(gcmd, None):
+        if self._change_for(gcmd, lambda: None):
             self._note_print_change()
 
     # A tool change of a print that failed, after the tries that it makes by
@@ -1802,17 +1889,25 @@ class IndxToolchanger:
             return (sdcard.is_cmd_from_sd()
                     and not sdcard.is_on_error_running())
         # (a host that has sent more of its print already, before the `ok` of
-        # this line: that would run at the wrong place, or be lost)
+        # this line: that would run at the wrong place, or be lost.  Or a
+        # pause that waits for this line, and is no pause for a question)
         gcode_io = self.printer.lookup_object('gcode_io', None)
         return (gcode_io is not None and gcode_io.is_dispatching
+                and not gcode_io.in_command
                 and not [line for line in gcode_io.get_waiting_lines()
                          if RUNS_IN_A_STOP.match(line) is None])
-    # False: it failed, and the print waits
-    def _change_for(self, gcmd, tool):
-        params = self._get_change_params(gcmd)
+    # False: it failed, and the print waits.  (With an error a print of a
+    # host doesn't go on either, see note_failed_line, also if get_tool says
+    # that there is no such tool)
+    def _change_for(self, gcmd, get_tool):
+        # (what is left of a change before this one that failed)
+        self.step = None
         try:
+            params = self._get_change_params(gcmd)
+            tool = get_tool()
             self._change_tool(tool, **params)
         except self.printer.command_error as e:
+            self.line_start = None
             if (self.step is None or not self._is_print_line()
                 or self.printer.lookup_object('pause_resume', None) is None
                 or self.printer.lookup_object(
@@ -1869,25 +1964,19 @@ class IndxToolchanger:
             self.toolhead.get_kinematics().clear_homing_state("xy")
         else:
             due['motors_off'] = False
-        due['number'] = self._next_question(due)
+        due['number'] = self._next_question()
         self.gcode.run_script_from_command("_TOOL_CHANGE_ASK")
-    # All questions are counted together, and on after a restart, so that a
-    # button that a screen kept is of no later one (filament.cfg)
-    def _next_question(self, due):
-        saved = self.printer.lookup_object('save_variables', None)
-        number = due['number']
-        if saved is not None:
-            number = max(number, int(saved.allVariables.get(
-                'question_asked', 0)))
-        number += 1
-        if saved is not None:
-            try:
-                self.gcode.run_script_from_command(
-                    "SAVE_VARIABLE VARIABLE=question_asked VALUE=%d"
-                    % (number,))
-            except self.printer.command_error:
-                logging.exception("%s: question_asked", self.name)
-        return number
+    # The number of a question, in its buttons: a button that a screen kept is
+    # of no later one, also after a restart.  (Those of the macros are counted
+    # in a file, question_asked, and a macro whose write fails asks nothing.
+    # This has to ask, with a full disk too, so it needs no file: each start
+    # of klippy begins at another number, #478.)
+    last_question = None
+    def _next_question(self):
+        if self.last_question is None:
+            self.last_question = random.SystemRandom().randrange(10**9, 10**12)
+        self.last_question += 1
+        return self.last_question
     # The bed down, so that hands get to the docks and to the head
     def _lower_bed(self, due):
         if 'z' not in self._homed_axes():

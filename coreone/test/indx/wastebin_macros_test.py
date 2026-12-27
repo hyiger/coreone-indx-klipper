@@ -79,6 +79,32 @@ def test_nothing():
                    if line.startswith("SAVE_VARIABLE")],
           "nothing done: %s" % (printer.ran,))
 
+# The count can't be saved, as the disk is full: the timer looks again, and
+# what it saw is counted once that goes
+def test_watch_goes_on():
+    def full(printer):
+        raise runner.Refused("Unable to save variable")
+    printer = make(fill=100.0)
+    counters(printer, purges=1)
+    def timer():
+        printer.ran = []
+        try:
+            printer.run(printer.env.from_string(
+                printer.macros["DELAYED _WASTEBIN_WATCH"]).render(
+                    printer=printer.status))
+        except runner.Refused:
+            return False
+        return True
+    again = "UPDATE_DELAYED_GCODE ID=_WASTEBIN_WATCH DURATION=30"
+    for i in range(2):
+        printer.on['SAVE_VARIABLE'] = full
+        check(not timer() and again in printer.ran, "the timer has ended with"
+              " the write that failed: %s" % (printer.ran,))
+        del printer.on['SAVE_VARIABLE']
+    check(timer() and again in printer.ran
+          and abs(printer.variables['wastebin_fill'] - 100. - PURGE) < 0.05,
+          "counted after it: %s" % (printer.variables,))
+
 # What an emptied bin set is not counted again (#125)
 def test_emptied():
     printer = make(fill=500.0)
@@ -229,6 +255,18 @@ def test_pause():
     check(steps == ["PAUSE", "M400"]
           and p.printer.status["gcode_macro RESUME"].idle_state is False,
           "a cold nozzle: %s" % (steps,))
+    # (as it is when the print is paused: the lines that a host had sent by
+    # then come before that, and one of them may switch it on or off)
+    for target in (0., 215.):
+        p = Print(target=215. - target)
+        def pause(printer):
+            p.pause()
+            printer.status['extruder']['target'] = target
+        p.printer.on['PAUSE'] = pause
+        steps, buttons = p.purged()
+        check(steps == (PAUSED if target else ["PAUSE", "M400"])
+              and p.printer.status["gcode_macro RESUME"].idle_state
+              is bool(target), "%.0f C at the pause: %s" % (target, steps))
     # Who has said which bin it is isn't asked
     p = Print(wastebin_capacity=3000.)
     check(sorted(p.purged()[1]) == ["Emptied", "Go on anyway"],

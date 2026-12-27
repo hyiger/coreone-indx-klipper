@@ -2024,6 +2024,23 @@ def test_pause_before_first_layer_runout(m):
             m.reactor.run()
             check(m.stats.state == 'complete', "%s: %s"
                   % (what, m.stats.state))
+    # It has its turn after the RESUME that runs, which has taken the state
+    # back by then: nothing is left of it for the next pause, or the next
+    # print (#486)
+    run_start(m, p, "M190 S60", lambda: p.run("PAUSE"))
+    resume = p.status["gcode_macro RESUME"]
+    resume['idle_state'] = False
+    script = p.env.from_string(p.macros["DELAYED _PAUSE_LOW_WATCH"]).render(
+        printer=p.status)
+    resume['idle_state'] = True
+    p.run("RESUME")
+    check(not m.pr.is_paused and not resume.idle_state, "a RESUME: %s"
+          % (p.ran,))
+    del p.ran[:]
+    p.run(script)
+    check(not resume.idle_state and watch not in p.ran,
+          "a look that waited for a RESUME: %s" % (p.ran,))
+    m.reactor.run()
     # A pause after the first layer has begun is none of these
     run_start(m, p, "G1 X7", lambda: p.run("PAUSE"))
     check(not watched() and not p.ran
@@ -2195,7 +2212,11 @@ class FakeGcodeIO:
     def get_waiting_lines(self):
         return list(self.waiting_lines)
     moves_read = moves_run = 0
-    is_dispatching = False
+    is_dispatching = in_command = False
+    def cancel_lines(self, until_cancel=False):
+        self.waiting_lines = ()
+    def run_sent_lines(self):
+        pass
 
 def host_changer(m):
     objects = m.printer.objects
@@ -2366,6 +2387,7 @@ class PtyMutex:
         pass
 
 class PtyDispatch:
+    script_depth = 0
     def __init__(self, m, tc):
         self.m, self.tc = m, tc
         self.mutex = PtyMutex()
@@ -3940,10 +3962,15 @@ def test_next_print_in_an_old_pause(m):
     m, tc, p, dispatch = resume_machine(sd_dir)
     host_print(m, tc, "pause")
     p.run("PAUSE")
-    host_print(m, tc, "resume")
     check(not status(m)['print_gone']
           and tc.current_job()[1:] == ("host", "paused"),
           "a pause of the same print: %s, %s"
+          % (status(m), tc.current_job()))
+    # (which ends both, whoever paused it: test_host_resumes)
+    host_print(m, tc, "resume")
+    check(not status(m)['is_paused']
+          and tc.current_job()[1:] == ("host", "printing"),
+          "a resume of the same print: %s, %s"
           % (status(m), tc.current_job()))
 
 # (#404) A file that M25 has paused is no print that a runout stops, also
@@ -3970,7 +3997,8 @@ def runout_sensors(m, tc):
     s.gcode, s.reactor, s.printer, s.name = (m.gcode, m.reactor, m.printer,
                                              "test")
     s.sensors = [NoFilament(tool) for tool in range(8)]
-    s.handled, s.was_printing = set(), True
+    s.handled, s.handled_job = set(), tc.current_job()[0]
+    s.was_printing = True
     s.runout_gcode, s.runout_pause = RunoutGcode(), True
     def look():
         s._check_runout()
@@ -3997,7 +4025,7 @@ def test_runout_in_m25(m):
               % (what, m.gcode.ran, tc.current_job()))
         # A runout that was seen just before the M25, and has its turn now
         s.handled.add(0)
-        s._runout(0)
+        s._runout(0, tc.current_job()[0])
         check(not ran() and 0 not in s.handled, "a runout seen before the"
               " M25 %s: %s" % (what, m.gcode.ran))
         # The operator may change the filament in it all the same

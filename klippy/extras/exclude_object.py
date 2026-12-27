@@ -201,25 +201,28 @@ class ExcludeObject:
         # Ideally, there will be Z and E moves right away to adjust any offsets
         # before moving away from the last position.  Any remaining corrections
         # will be made on the firs XY move.
+        #
+        # (If the move is refused, they are still to be made.)
+        new_offset = list(offset)
         if moves_xy:
             for i in range(len(newpos)):
                 if i != 3:
-                    offset[i] = 0.
+                    new_offset[i] = 0.
         elif newpos[2] != self.last_position[2]:
-            offset[2] = 0.
+            new_offset[2] = 0.
 
         if moves_xy or moves_e:
             # This adjustment value is used to compensate for any retraction
             # differences between the last object printed and excluded one.
-            offset[3] += self.retracted_gcode - self.retracted
+            new_offset[3] += self.retracted_gcode - self.retracted
+
+        tx_pos = [p - o for p, o in zip(newpos, new_offset)]
+        self.next_transform.move(tx_pos, speed)
+        offset[:] = new_offset
+        if moves_xy or moves_e:
             self._track_retraction(newpos)
             self.retracted = self.retracted_gcode
-
         self.last_position[:] = newpos
-        tx_pos = newpos[:]
-        for i in range(len(newpos)):
-            tx_pos[i] = newpos[i] - offset[i]
-        self.next_transform.move(tx_pos, speed)
         self.last_position_extruded[:] = tx_pos
 
     # What somebody moves in the middle of the print (#448): by as much as they
@@ -368,15 +371,16 @@ class ExcludeObject:
 
     # What a screen sends may wait for its turn until that print is over, or
     # until somebody else has skipped the other objects.  JOB: the number of
-    # the print that it means (indx_toolchanger.job)
-    def _check_sent(self, gcmd, name):
+    # the print that it means (indx_toolchanger.job), whatever is asked for
+    def _check_job(self, gcmd):
         job = gcmd.get_int('JOB')
         changer = self.printer.lookup_object('indx_toolchanger', None)
         if changer is not None:
             number, source, state = changer.current_job(False)
             if state == "none" or number != job:
-                raise gcmd.error("That print is already over, so no object"
-                                 " was skipped")
+                raise gcmd.error("That print is already over, so nothing was"
+                                 " changed")
+    def _check_object(self, gcmd, name):
         names = [obj["name"] for obj in self.objects]
         if name not in names:
             raise gcmd.error("This print has no object %s, so no object was"
@@ -390,8 +394,10 @@ class ExcludeObject:
         reset = gcmd.get('RESET', None)
         current = gcmd.get('CURRENT', None)
         name = gcmd.get('NAME', '').upper()
-        if name and not reset and gcmd.get('JOB', None) is not None:
-            self._check_sent(gcmd, name)
+        if gcmd.get('JOB', None) is not None:
+            self._check_job(gcmd)
+            if name and not reset:
+                self._check_object(gcmd, name)
 
         if reset:
             if name:

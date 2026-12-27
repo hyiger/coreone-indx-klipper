@@ -1843,6 +1843,51 @@ def test_autoload_in_a_print():
               and printer.status[al].asking == -1,
               "PLA after %s: %s" % (what, printer.ran))
 
+# The look has its turn after the command that runs, and that may have begun a
+# print (#486): the offer is made after it
+def test_autoload_that_waited():
+    al = "gcode_macro AUTOLOAD"
+    printer = autoload_printer()
+    insert(printer)
+    look = printer.env.from_string(printer.macros[
+        "DELAYED _AUTOLOAD_WATCH"]).render(printer=printer.status)
+    host(printer, "printing")
+    printer.ran = []
+    printer.run(look)
+    check("prompt_" not in " ".join(printer.ran)
+          and printer.status[al].asking == -1, "an offer in the print that"
+          " began since: %s" % (printer.ran,))
+    runner.idle(printer)
+    check(sorted(watch(printer)) == ["Not now", "PETG", "PLA"],
+          "the offer after that print: %s" % (printer.ran,))
+
+# The number of an offer can't be saved, as the disk is full: that offer is not
+# made, and the look goes on for the next one
+def test_autoload_with_a_full_disk():
+    def full(printer):
+        raise runner.Refused("Unable to save variable")
+    printer = autoload_printer()
+    again = "UPDATE_DELAYED_GCODE ID=_AUTOLOAD_WATCH DURATION=2"
+    insert(printer)
+    printer.on['SAVE_VARIABLE'] = full
+    try:
+        watch(printer)
+        check(False, "an offer without a number: %s" % (printer.ran,))
+    except runner.Refused:
+        pass
+    check(again in printer.ran and "prompt_" not in " ".join(printer.ran)
+          and printer.status["gcode_macro AUTOLOAD"].asking == -1,
+          "the look has ended with the write that failed: %s"
+          % (printer.ran,))
+    check(not watch(printer) and again in printer.ran, "the same filament"
+          " once more: %s" % (printer.ran,))
+    del printer.on['SAVE_VARIABLE']
+    for there in (False, True):
+        insert(printer, there)
+        offer = watch(printer)
+    check(sorted(offer) == ["Not now", "PETG", "PLA"],
+          "the next offer: %s" % (printer.ran,))
+
 # The new filament of an M600 is offered by nobody while its prompt waits,
 # nor once it is loaded.  It is when the print is cancelled at that prompt:
 # the tool is empty then ([filaments], and what M600 has on record)
@@ -2380,6 +2425,25 @@ def test_close_of_a_message():
             printer.run(close if typed else button)
             check([line for line in printer.ran if "prompt" in line] == ends,
                   "%s: %s" % (button, printer.ran))
+        # What the lines of a host change that run before the pause: whether
+        # the nozzle is on, and the number of the last question
+        for target in (0., 215.):
+            printer = make()
+            printer.status['toolhead']['extruder'] = "extruder"
+            printer.status['extruder']['target'] = 215. - target
+            printer.status["gcode_macro RESUME"] = runner.Status()
+            def pause(p):
+                printer.status['extruder']['target'] = target
+                printer.variables['question_asked'] = 41
+            printer.on['PAUSE'] = pause
+            printer.run(command)
+            check(buttons(printer)["Close"] == close + " WARNING=42"
+                  and printer.variables['question_asked'] == 42,
+                  "%s, after a question: %s" % (command, printer.ran))
+            if "FAN" in command:
+                check(("M104 S0" in printer.ran) == (target > 0.),
+                      "%s, %.0f C at the pause: %s"
+                      % (command, target, printer.ran))
         # A later message, or a question
         printer, button = message()
         printer.run(command)

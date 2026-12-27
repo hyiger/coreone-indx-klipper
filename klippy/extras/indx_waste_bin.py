@@ -9,6 +9,15 @@
 # nozzle is out of the bin, and the next line of the print has not run.
 # Then purged_gcode counts, and pauses the print if the bin is full.
 #
+# A host may have sent more lines by then.  Those that klippy has read run
+# before the look, and those that come while it looks before the pause (PAUSE
+# of pause_resume.py sees to that): none runs in the pause.  The look that is
+# due is not dropped for them (#485): it comes as soon as that print is
+# printing, no command runs, and the head is out of the bin.  So what stops a
+# look (the nozzle is in the bin again, or the print is paused) also has an end
+# that asks for the next one: the way out of the bin, or the print that goes
+# on.
+#
 # A bin that is full is no reason to lose a print: an error in that script
 # is noted, and the print goes on.
 import logging
@@ -27,16 +36,18 @@ class IndxWasteBin:
         self.name = config.get_name()
         self.gcode = printer.lookup_object('gcode')
         self.changer = printer.load_object(config, 'indx_toolchanger')
-        self.cleaner = printer.load_object(config, 'indx_nozzle_cleaner')
+        printer.load_object(config, 'indx_nozzle_cleaner')
         self.pause_resume = printer.load_object(config, 'pause_resume')
         gcode_macro = printer.load_object(config, 'gcode_macro')
         self.script = gcode_macro.load_template(config, 'purged_gcode')
-        self.acting = False
-        # The print whose pause has the question (its number, PrintJob of
-        # the tool changer)
-        self.message_job = None
+        # The print with a purge after which nobody has looked at the bin
+        # yet, and the one whose pause has the question (their numbers,
+        # PrintJob of the tool changer)
+        self.due_job = self.message_job = None
         printer.register_event_handler("indx_nozzle_cleaner:purge_over",
                                        self._handle_purge_over)
+        printer.register_event_handler("indx_nozzle_cleaner:leaves_bin",
+                                       self._look_soon)
         printer.register_event_handler("indx_toolchanger:job",
                                        self._handle_job)
     def _handle_job(self, number, source, state, prev_state):
@@ -44,54 +55,50 @@ class IndxWasteBin:
                                              or number != self.message_job):
             self.message_job = None
             self.gcode.respond_raw("// action:prompt_end")
+        if state == "printing":
+            self._look_soon()
     # The number of the print that prints now, or None
     def _get_print(self):
         number, source, state = self.changer.current_job(False)
-        if (state != "printing" or not self.changer.is_printing()
-            or self.pause_resume.is_pause_held()):
-            return None
-        return number
-    # The tool changes, and the ways out of the bin that were completed
-    def _get_counts(self):
-        return (self.changer.last_change['id'],
-                self.cleaner.sequence_counts['exit_cleaner'])
+        return number if state == "printing" else None
+    # (the way out of the bin comes next, with the same command.  A pause that
+    # was asked for by then comes first)
     def _handle_purge_over(self):
         job = self._get_print()
-        if self.acting or job is None:
-            return
-        self.acting = True
-        changes, exits = self._get_counts()
-        self.reactor.register_callback(
-            lambda e: self._act(job, (changes, exits + 1)))
-    # This had to wait for the command that was running: whether that was
-    # the way out of the bin, and nothing else has happened since
-    def _is_safe(self, job, counts):
-        if (self.printer.is_shutdown() or self._get_print() != job
-            or soft_cancel.is_aborting(self.printer) or self.changer.busy
-            or self.changer.is_in_bin() or self._get_counts() != counts):
+        if job is not None:
+            self.due_job = job
+    # Once the command that runs is over, and those that a host has sent ahead
+    def _look_soon(self):
+        if self.due_job is not None:
+            self.reactor.register_callback(self._act)
+    def _is_safe(self):
+        if (self.due_job is None or self._get_print() != self.due_job
+            or self.pause_resume.is_pause_held()
+            or self.printer.is_shutdown()
+            or soft_cancel.is_aborting(self.printer)
+            or self.changer.busy or self.changer.is_in_bin()):
             return False
         # (a tool that fed nothing in this purge is waiting to pause the
-        # print, and would find it paused: the bin has its turn at the next
-        # purge)
+        # print, and would find it paused: the bin has its turn after that)
         stuck = self.printer.lookup_object('indx_stuck_filament', None)
         if stuck is not None and stuck.acting:
             return False
         toolhead = self.printer.lookup_object('toolhead')
         homed = toolhead.get_status(self.reactor.monotonic())['homed_axes']
         return all([axis in homed for axis in "xyz"])
-    def _act(self, job, counts):
+    def _act(self, eventtime):
         # (an error in a callback of the reactor would stop klippy)
         try:
             # Between two commands
             with self.gcode.get_mutex():
-                paused = self._is_safe(job, counts) and self._run(job)
+                paused = self._is_safe() and self._run()
             if paused:
                 self.printer.send_event("indx_beeper:needs_user")
         except Exception:
             logging.exception("%s: the look at the bin", self.name)
-        self.acting = False
     # Returns whether it paused the print
-    def _run(self, job):
+    def _run(self):
+        job, self.due_job = self.due_job, None
         pause_count, failed = self.pause_resume.pause_count, False
         try:
             self.gcode.run_script_from_command(self.script.render())

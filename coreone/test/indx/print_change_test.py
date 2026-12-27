@@ -104,6 +104,7 @@ class Machine:
     _find_job = indx_toolchanger.IndxToolchanger._find_job
     _klippy_paused = indx_toolchanger.IndxToolchanger._klippy_paused
     current_job = indx_toolchanger.IndxToolchanger.current_job
+    is_print_tool = indx_toolchanger.IndxToolchanger.is_print_tool
 
 class Printer(runner.Printer):
     def __init__(self, machine):
@@ -203,7 +204,9 @@ def runout(printer, tool):
     sensors.handled = set()
     machine.objects['indx_toolchanger'] = machine
     machine.tool = tool
-    sensors._handle_runout(tool)
+    job = machine.current_job(False)[0]
+    machine.print_tool = (job, tool)
+    sensors._handle_runout(tool, job)
     return ran
 
 def unloaded(printer, what):
@@ -409,6 +412,40 @@ def test_sent_late():
     check(printer.press("M600 JOB=%d" % (job,)) is None
           and "PAUSE" in printer.ran, "M600 JOB: %s" % (printer.ran,))
     print("ok   M600 of a screen that comes too late")
+
+# The lines that a host had sent by then run before the pause of an M600 that a
+# screen sends (klippy/extras/pause_resume.py): after a tool change, or a P0,
+# among them no filament of the new tool comes out, and M600 can be sent again
+def test_tool_changed_before_pause():
+    for asked in ("M600", "M600 TOOL=3", "M600 TOOL=0"):
+        for new in (5, 0, -1, None):
+            machine = Machine(streamed=True, idle="Printing")
+            machine.tool = old = 0 if asked.endswith("0") else 3
+            printer = Printer(machine)
+            def pause(p):
+                printer._pause(p)
+                machine.tool = new
+            printer.on['PAUSE'] = pause
+            error, what = printer.press(asked), "%s, then tool %s" % (asked,
+                                                                      new)
+            if new == old:
+                check(error is None, "%s: %s" % (what, error))
+                unloaded(printer, what)
+                continue
+            check("changed to another tool" in str(error)
+                  and printer.ran[-1] == "PAUSE" and machine.paused
+                  and not printer.m600()['step'],
+                  "%s: %s, %s" % (what, error, printer.ran))
+            printer.on['PAUSE'] = printer._pause
+            error = printer.press("M600")
+            if new == 5:
+                check(error is None and unloaded(printer, what)
+                      and "PAUSE" not in printer.ran,
+                      "%s, again: %s, %s" % (what, error, printer.ran))
+            elif new != 0:
+                check("no tool in the head" in str(error),
+                      "%s, again: %s" % (what, error))
+    print("ok   M600 of a screen when the tool changes before the pause")
 
 # The buttons of a change in a host's print, at both of its prompts, after
 # the host ended the print, cancelled it (its script turns the heaters

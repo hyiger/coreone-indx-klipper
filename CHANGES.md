@@ -3906,6 +3906,25 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   are whole numbers from 1 up, sizes are over 0, and the error names the option (#365).
   `checker_model_test.py`. — 2026-12-23
 
+- **A cancel or a pause is for the print that is there when it has its turn, and leaves nothing on
+  (host-side, NO reflash; ⚠ SIMULATED ONLY).** A Cancel that came while a print read the end of its
+  file, or closed it, shut Klipper down, and a Pause at that moment was held for a print that was over:
+  it kept the next file from starting. Such a print is complete now and stays that, no pause is held,
+  and `PAUSE` and `CANCEL_PRINT` say that it is already over, also where a client's macro waits for
+  something before it gets to them. The same for `SDCARD_RESET_FILE`, for the pause of a filament
+  sensor (with an INDX also just after the end), of stuck filament and of a heat break fan that stopped,
+  and for a pause after a failed line or after a cancel in the same macro. A file whose start is refused
+  because a pause begins while it is opened isn't selected any more (#480). `CANCEL_PRINT JOB=7 ;a
+  comment`, and a `JOB=` with a second parameter or without its number, ran for any print. The number
+  holds now however the line is written, and one that is no number is an error. `EXCLUDE_OBJECT
+  CURRENT=1 JOB=` ignored it, the menu didn't know `SOFT_ABORT ;x` or Klipper `M112*22` while it waited,
+  and `M865` took letters of a comment for its parameters (#477). A `CANCEL_PRINT` macro that failed
+  left the nozzle hot, and before its cancel also the print and its pause. Whoever sends it (a screen, a
+  terminal, a file, another macro, a soft abort, a critical chamber), the print and its pause end now and
+  the heaters go off, unless the macro has begun the next print; they also go off when an
+  `on_error_gcode` fails (#479). More cases in `sdcard_thread_test.py` and `heat_cancel_test.py`.
+  — 2026-12-27
+
 - **INDX: a refused command changes nothing, and what is kept for a print goes by the print that
   there is, of a file or of a host (host-side, NO reflash).** `M862.1` noted what it asked before
   its checks: one that was refused for the nozzle or for offsets that were not measured still held
@@ -3978,6 +3997,22 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `printer.indx_filament_sensors.runout_tool` is the runout of the print that runs, no longer the last
   one there ever was, and `runout_job` its number (#236). New unit test `print_bound_test.py`; not
   tried on a printer. — 2026-12-24
+- **What was refused, or belongs to the print before, leaves nothing behind (host-side and macros,
+  NO reflash; ⚠ SIMULATED ONLY).** An old "Try again" button could move the head after a full disk:
+  its number was given twice. These numbers count from a random start in memory now, and every macro
+  saves the number of its question before it shows it. A write of the variables that fails leaves the
+  old ones whole; a file that is a link stays one, with its mode. And the looks at the waste bin and
+  at filament to load go on after an error (#478). `SET_GCODE_OFFSET Z=.. MOVE=1` kept its new offset
+  when the move was refused ("Move out of range"), and the next line of the print went there. The
+  move comes first now, and `[exclude_object]` and the `G10` of `[firmware_retraction]` leave nothing
+  of a refused move behind either (#484). A runout that was seen in the last command of one print ran
+  the filament change in the next one. It now has the number of its print, and so has a heat break
+  fan that has stopped; a print that is over by then gets no pause; and the look for filament and the
+  one after a refused `RESUME` decide only when it is their turn (#486). An `M104` in the
+  `purge_gcode` of a spool join, or in the `unload_gcode` of one that fails, stayed as the
+  temperature of the print. The heater and the tool now get the print's again, unless the heater was
+  turned off, and the print waits for a nozzle that was left colder (#487). Not tried on a
+  printer. — 2026-12-27
 - **INDX: a spool join that fails leaves the tool mapping alone, and a cancel sets the purge
   current back (host-side, NO reflash; issues #196, #203).** `do_join` of `indx_tool_mapping.py`
   switched the mapping on, mapped the g-code tool of the old tool to the new one and copied the
@@ -4142,6 +4177,29 @@ copyright notices and per-file license headers are **retained unchanged**; the l
 
   Tests: the new `stock_menu_test.py`, and `command_gate_test.py`, `new_print_test.py`,
   `print_change_test.py`, `tool_commands_test.py` and `sd_error_cancel_test.py`. — 2026-12-25
+
+- **What a host has sent ahead no longer runs after its print was stopped or in a pause that isn't its own,
+  and no longer loses the pause for a full waste bin (host-side `gcode.py`, `pause_resume.py`,
+  `indx_toolchanger.py`, `indx_waste_bin.py`, and macros, NO reflash; ⚠ SIMULATED ONLY).** The next line of
+  a host is on its way as soon as it reads an `ok`, and some send more ahead. **Stop:** a line of which
+  only the start had arrived when the print was canceled still ran once its end came, and could turn a
+  heater on again, and so did what Klipper had not read yet of a file that a script writes: all of it is
+  now read before the host is told, answered with `ok` and left out (#476). When a tool change failed and
+  nobody could be asked about it, the host's next lines ran from the dock, with the wrong tool. Klipper now
+  stops that print: the heaters go off, the host gets `action:cancel`, and of what it had sent only its own
+  `CANCEL_PRINT` runs, with what comes after it. The same goes for every line that fails and leaves the head
+  somewhere else or not homed. After a `RESUME` or a `HOST_PRINT` that is refused the lines behind it are
+  left out, too. `CANCEL_PRINT` ends the print of a host by itself, also without the macros (#481).
+  **Pause:** when a screen, a runout, stuck filament, the fan, a lost nozzle or the waste bin paused the
+  print, the host's next line still ran, from where the head was parked, and was missing in the print.
+  `PAUSE` now tells the host, runs what it had sent by then, and only then notes the place. The look at the
+  waste bin was dropped if a tool had changed or the next purge had begun by then: it now stays due until
+  the nozzle is out of the bin and the same print is printing, also after another pause (#485). **Resume:**
+  Resume pressed in OctoPrint (`HOST_PRINT STATE=resume`) after a pause that the printer had made let the
+  print go on from where the head was parked, and Klipper held its pause for the rest of it, so a runout
+  paused nothing. It runs `RESUME` now. The other way round, `RESUME` at the printer ends a pause of the
+  host's own as well. New `host_lines_test.py`; `change_retry_test.py`, `waste_bin_pause_test.py`,
+  `wait_end_test.py`. — 2026-12-27
 
 - **INDX: one check of which command may run now (host-side, NO reflash; ⚠ SIMULATED ONLY).** Each macro
   and module looked for itself whether a print runs or somebody has a hand at a tool, and each new one

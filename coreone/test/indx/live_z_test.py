@@ -2,13 +2,15 @@
 # SCREEN_LIVE_Z (coreone/macros/screen.cfg): the nozzle height of the
 # print that runs, set from a screen.  Which print it is for, how far it
 # goes, and what klippy's own gcode_move makes of it: the nozzle moves by
-# what is new and no more, and a command that comes twice does nothing.
-# (That the next print starts at 0: new_print_test.py.)
+# what is new and no more, and a command that comes twice does nothing.  One
+# whose move is refused changes nothing (#484), also of any other
+# SET_GCODE_OFFSET.  (That the next print starts at 0: new_print_test.py.)
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import re
 
 import calibration_buttons_test as runner
+import exclude_object_test
 import new_print_test
 import number_params_test as params
 from number_params_test import check
@@ -98,8 +100,128 @@ def test_moves():
     check(live("0") == [(.6, 5.)], "back: %s" % (moves,))
     check(move.get_status()['homing_origin'][2] == 0., "what a screen reads")
 
+# A printer whose axes have limits, with klippy's own g-code: the head at a
+# height, with an offset
+LIMITS = ((-1., 262.), (-34.5, 206.5), (-5., 270.))
+
+def limited(z, offset):
+    printer = exclude_object_test.start(None)
+    accept = printer.gm.move_with_transform
+    def move(newpos, speed):
+        for value, (low, high) in zip(newpos, LIMITS):
+            if not low <= value <= high:
+                raise printer.command_error("Move out of range")
+        accept(newpos, speed)
+    printer.gm.move_with_transform = move
+    printer.send("SET_GCODE_OFFSET Z=%s" % (offset,))
+    printer.send("G1 X100 Y100 Z%.4f F6000" % (z - offset,))
+    # (a macro, and one that goes on after an error in it)
+    gcode = printer.gcode
+    def carry_on(gcmd):
+        try:
+            gcode.run_script_from_command(gcmd.get('RUN'))
+        except printer.command_error:
+            pass
+    gcode.register_command("MACRO", lambda gcmd: (
+        gcode.run_script_from_command(gcmd.get('RUN'))))
+    gcode.register_command("CARRY_ON", carry_on)
+    printer.moves()
+    return printer
+
+# Where the head is, where the g-code has it, and the offsets
+def places(printer):
+    status = printer.gm.get_status()
+    return [[round(v, 6) for v in list(pos)[:4]] for pos in (
+        printer.toolhead.get_position(), status['position'],
+        status['gcode_position'], status['homing_origin'])]
+
+def test_refused_move():
+    # (at the upper and at the lower limit: a step that is too far, a place
+    # that the next layer of the file can go to, and a step that is not)
+    for z, offset, step, layer, good in (
+            (269.8, 0., .5, 269.9, .1), (269.8, .1, .5, 269.85, .1),
+            (-4.8, 0., -.5, -4.9, -.1), (-4.8, -.1, -.4, -4.85, -.1)):
+        live, = send(make(), "SCREEN_LIVE_Z Z=%.3f JOB=3" % (offset + step,))
+        check(live.endswith("MOVE=1 MOVE_SPEED=5"), "the line: %s" % (live,))
+        for line in (live, "SET_GCODE_OFFSET Z_ADJUST=%s MOVE=1" % (step,),
+                     "SET_GCODE_OFFSET X=2 Y=-1 Z=%s MOVE=1"
+                     % (offset + step,),
+                     "SET_GCODE_OFFSET X_ADJUST=500 Z_ADJUST=%s E=1 MOVE=1"
+                     % (good,),
+                     "SET_GCODE_OFFSET Z=%s MOVE=1 MOVE_SPEED=0" % (good,),
+                     "SET_GCODE_OFFSET Z=%s MOVE=1 MOVE_SPEED=fast"
+                     % (good,),
+                     "SET_GCODE_OFFSET Z=%s MOVE=yes" % (good,),
+                     "SET_GCODE_OFFSET X=1 Z=up"):
+            for sent in ("%s", "MACRO RUN='%s'", "CARRY_ON RUN='%s'"):
+                printer = limited(z, offset)
+                before = places(printer)
+                what = "%s at Z%s with an offset of %s" % (
+                    sent % (line,), z, offset)
+                for again in range(2):
+                    try:
+                        printer.send(sent % (line,))
+                    except printer.command_error:
+                        pass
+                    else:
+                        check(sent.startswith("CARRY_ON"),
+                              "%s was taken" % (what,))
+                    check(places(printer) == before
+                          and not printer.moves(), "%s (%d): %s, not %s"
+                          % (what, again, places(printer), before))
+                # The file goes on, and a step that is not too far works
+                printer.file(["G1 Z%s F720" % (layer,)])
+                check(places(printer)[0][2] == round(layer + offset, 6),
+                      "%s: the next layer at %s" % (what, places(printer)))
+                printer.file(["G1 Z%s F720" % (z - offset,)])
+                printer.send("SET_GCODE_OFFSET Z_ADJUST=%s MOVE=1" % (good,))
+                now = places(printer)
+                check(now[0][2] == round(z + good, 6)
+                      and now[3][2] == round(offset + good, 6)
+                      and now[2] == before[2], "%s: a good one after it: %s"
+                      % (what, now))
+        # Without MOVE nothing can be refused: the lines that come do it
+        printer = limited(z, offset)
+        before = places(printer)
+        printer.send("SET_GCODE_OFFSET Z_ADJUST=%s" % (step,))
+        now = places(printer)
+        check(now[:2] == before[:2] and not printer.moves()
+              and now[3][2] == round(offset + step, 6), "no move: %s" % (now,))
+    # A line that is refused is not where the g-code goes on from
+    for sent in ("%s", "MACRO RUN='%s'", "CARRY_ON RUN='%s'"):
+        printer = limited(100., .1)
+        before = places(printer)
+        for line in ("G1 X50 Z999", "G1 X50 Z1..5", "G1 X50 Z99 F0"):
+            try:
+                printer.send(sent % (line,))
+            except printer.command_error:
+                pass
+            check(places(printer) == before, "%s: %s, not %s"
+                  % (sent % (line,), places(printer), before))
+    # A state that is brought back is there, also if the head can't go back:
+    # the G91 of a macro is not for the lines that come
+    printer = limited(100., .1)
+    printer.send("SAVE_GCODE_STATE NAME=a\nG91\nG1 Z5\nG92 Z0")
+    def not_homed(newpos, speed):
+        raise printer.command_error("Must home axis first")
+    printer.gm.move_with_transform = not_homed
+    for again in range(2):
+        try:
+            printer.send("RESTORE_GCODE_STATE NAME=a MOVE=1")
+        except printer.command_error:
+            pass
+        else:
+            check(False, "it went back")
+        status = printer.gm.get_status()
+        check(status['absolute_coordinates'] and places(printer)[:3] == [
+            [100., 100., 105.] + places(printer)[0][3:]] * 2 + [
+            [100., 100., 104.9] + places(printer)[2][3:]],
+              "a state that was brought back: %s, %s"
+              % (status, places(printer)))
+
 if __name__ == "__main__":
-    for test in (test_which_print, test_limits, test_moves):
+    for test in (test_which_print, test_limits, test_moves,
+                 test_refused_move):
         test()
         print("ok   %s" % (test.__name__,))
     print("PASSED")

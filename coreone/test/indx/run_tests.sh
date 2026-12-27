@@ -184,6 +184,13 @@ echo "=== chamber protection unit test"
 "$PYTHON" "$TEST_DIR/bed_wait_test.py"
 "$PYTHON" "$TEST_DIR/wait_end_test.py"
 "$PYTHON" "$TEST_DIR/heat_cancel_test.py"
+"$PYTHON" "$TEST_DIR/sdcard_thread_test.py"
+"$PYTHON" "$TEST_DIR/stuck_filament_test.py"
+echo "=== the buzzer unit test"
+"$PYTHON" "$TEST_DIR/beeper_test.py"
+echo "=== what a touchscreen sets and moves by hand, unit test"
+"$PYTHON" "$TEST_DIR/live_z_test.py"
+"$PYTHON" "$TEST_DIR/screen_feed_test.py"
 
 echo "=== soft abort of a wait unit test"
 "$PYTHON" "$TEST_DIR/abort_wait_test.py"
@@ -206,6 +213,9 @@ echo "=== M600 in a host's print, and old buttons of its prompts unit test"
 
 echo "=== a tool change of a print that failed is tried again, unit test"
 "$PYTHON" "$TEST_DIR/change_retry_test.py"
+
+echo "=== a pause and a stop of a print that a host sends, unit test"
+"$PYTHON" "$TEST_DIR/host_lines_test.py"
 
 echo "=== a canceled object, and what the printer does by itself, unit test"
 "$PYTHON" "$TEST_DIR/exclude_object_test.py"

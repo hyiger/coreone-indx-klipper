@@ -239,6 +239,7 @@ class GCodeMove:
         self.extrude_factor = new_extrude_factor
     cmd_SET_GCODE_OFFSET_help = "Set a virtual offset to g-code positions"
     def cmd_SET_GCODE_OFFSET(self, gcmd):
+        homing_position = list(self.homing_position)
         move_delta = [0., 0., 0., 0.]
         for pos, axis in enumerate('XYZE'):
             offset = gcmd.get_float(axis, None)
@@ -247,16 +248,20 @@ class GCodeMove:
                 if offset is None:
                     continue
                 offset += self.homing_position[pos]
-            delta = offset - self.homing_position[pos]
-            move_delta[pos] = delta
-            self.base_position[pos] += delta
-            self.homing_position[pos] = offset
-        # Move the toolhead the given offset if requested
+            move_delta[pos] = offset - self.homing_position[pos]
+            homing_position[pos] = offset
+        # Move the toolhead the given offset if requested (first of all: if
+        # the move is refused, the offset is as it was)
         if gcmd.get_int('MOVE', 0):
             speed = gcmd.get_float('MOVE_SPEED', self.speed, above=0.)
+            newpos = list(self.last_position)
             for pos, delta in enumerate(move_delta):
-                self.last_position[pos] += delta
-            self.move_with_transform(self.last_position, speed)
+                newpos[pos] += delta
+            self.move_with_transform(newpos, speed)
+            self.last_position = newpos
+        for pos, delta in enumerate(move_delta):
+            self.base_position[pos] += delta
+        self.homing_position = homing_position
     cmd_SAVE_GCODE_STATE_help = "Save G-Code coordinate state"
     def cmd_SAVE_GCODE_STATE(self, gcmd):
         state_name = gcmd.get('NAME', 'default')
@@ -286,7 +291,8 @@ class GCodeMove:
         # Restore the relative E position
         e_diff = self.last_position[3] - state['last_position'][3]
         self.base_position[3] += e_diff
-        # Move the toolhead back if requested
+        # Move the toolhead back if requested (if that is refused the state is
+        # still restored: a G91 of the macro is not for what comes next)
         if gcmd.get_int('MOVE', 0):
             speed = gcmd.get_float('MOVE_SPEED', self.speed, above=0.)
             self.last_position[:3] = state['last_position'][:3]

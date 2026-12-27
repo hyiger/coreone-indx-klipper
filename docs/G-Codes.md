@@ -406,15 +406,11 @@ The following commands are available when an
 enabled (also see the [exclude object guide](Exclude_Object.md)):
 
 #### `EXCLUDE_OBJECT`
-`EXCLUDE_OBJECT [NAME=object_name [JOB=<number>]] [CURRENT=1] [RESET=1]`:
+`EXCLUDE_OBJECT [NAME=object_name] [CURRENT=1] [RESET=1] [JOB=<number>]`:
 With no parameters, this will return a list of all currently excluded objects.
 
 When the `NAME` parameter is given, the named object will be excluded from
-printing. With `JOB` that is done only in the print of that number (`job`
-of the [indx_toolchanger](Status_Reference.md#indx_toolchanger) status, if
-there is one), only for an object that the print has, and not for the last
-one that is left. A screen should send it: its command may have to wait for
-its turn.
+printing.
 
 When the `CURRENT` parameter is given, the current object will be excluded from
 printing.
@@ -422,6 +418,13 @@ printing.
 When the `RESET` parameter is given, the list of excluded objects will be
 cleared. Additionally including `NAME` will only reset the named object. This
 **can** cause print failures, if layers were already skipped.
+
+When the `JOB` parameter is given, nothing is done in any other print than
+the one of that number (`job` of the
+[indx_toolchanger](Status_Reference.md#indx_toolchanger) status, if there is
+one), whatever the other parameters are. With `NAME`, it is also done only for
+an object that the print has, and not for the last one that is left. A screen
+should send it: its command may have to wait for its turn.
 
 #### `EXCLUDE_OBJECT_DEFINE`
 `EXCLUDE_OBJECT_DEFINE [NAME=object_name [CENTER=X,Y] [POLYGON=[[x,y],...]]
@@ -713,7 +716,8 @@ offset (otherwise the offset will take effect on the next absolute
 G-Code move that specifies the given axis). If "MOVE_SPEED" is
 specified then the toolhead move will be performed with the given
 speed (in mm/s); otherwise the toolhead move will use the last
-specified G-Code speed.
+specified G-Code speed. If the move is refused (for example,
+as it is out of range) then the offset is not changed.
 
 #### SAVE_GCODE_STATE
 `SAVE_GCODE_STATE [NAME=<state_name>]`: Save the current g-code

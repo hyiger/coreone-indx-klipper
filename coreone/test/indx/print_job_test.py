@@ -60,6 +60,8 @@ class PauseResume:
     is_paused = False
     def get_status(self, eventtime):
         return {'is_paused': self.is_paused}
+    def resume_for_host(self, number):
+        return not self.is_paused
 
 class Toolhead:
     homed_axes = "xyz"

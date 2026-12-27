@@ -438,6 +438,30 @@ def test_one_waits():
     out = Machine().run("PRINT_AFTER FILE=%s MINUTES=10" % (FILE,))
     check("was canceled" not in "\n".join(out), "nothing waited: %s" % (out,))
 
+# The number of a new one can't be saved (a full disk): it is refused, and the
+# one that waits still does, whose plate may be asked about by now (#478)
+def test_number_not_saved():
+    def full(printer):
+        raise harness.Refused("Unable to save variable")
+    for question in (False, True):
+        m = Machine()
+        m.schedule()
+        if question:
+            m.objects['print_stats'].job_count += 1
+            check(asked(m.fire()), "the plate is not asked about")
+        before = dict(m.printer.status[PA])
+        m.printer.on['SAVE_VARIABLE'] = full
+        try:
+            m.run("PRINT_AFTER FILE=other.gcode MINUTES=5")
+        except harness.Refused:
+            pass
+        else:
+            check(False, "a print was set without a number")
+        said = [line for line in m.printer.ran if line.startswith("RESPOND")]
+        check(dict(m.printer.status[PA]) == before and not said,
+              "the print that waited: %s, said %s"
+              % (m.printer.status[PA], said))
+
 # The tools that were mapped for it: put away, put back when it starts,
 # and gone with a print that does not come
 def test_mapping():
