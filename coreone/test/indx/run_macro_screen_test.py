@@ -302,9 +302,11 @@ class Tests(cancel.Tests):
               and api.query("gcode_move")['absolute_coordinates'],
               "4mm back: %.2fmm" % (machine.get_filament(0).retracted - back,))
         self.ok("SCREEN_FEED TOOL=0 LENGTH=4")
-        # A long way back, which is an unload once it is as far as one
+        # A long way back, which is an unload once it is as far as one (the
+        # load that test_load aborts leaves it unknown how far it is back)
         self.ok("SET_FILAMENT TOOL=0 TYPE=PLA")
         back = machine.get_filament(0).retracted
+        self.ok("SET_INDX_RETRACTED TOOL=0 DISTANCE=%.2f" % (back,))
         for length, unloaded in ((30, False), (30, True), (60, True)):
             self.ok("SCREEN_FEED TOOL=0 LENGTH=%d" % (-length,))
             back += length
