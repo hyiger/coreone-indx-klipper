@@ -448,7 +448,8 @@ class GCodeIO:
         # (those lines, and which of them runs)
         self.dispatching, self.dispatch_pos = [], 0
         # The lines that were read and that had their turn, and how many had
-        # been read when the print of the host was last cancelled
+        # been read when the print of the host was last cancelled (with one
+        # of which only the start was)
         self.lines_read = self.lines_run = self.lines_cancelled = 0
         self.input_log = collections.deque([], 50)
         # Register event handlers
@@ -463,7 +464,11 @@ class GCodeIO:
     # wait for their turn were sent before the host could know of it
     def _handle_cancel(self):
         if not self.is_dispatching:
-            self.lines_cancelled = self.lines_read
+            self.cancel_lines()
+    # None of the lines that were read so far runs any more, nor does one
+    # once its end comes of which only the start was read (#476)
+    def cancel_lines(self):
+        self.lines_cancelled = self.lines_read + bool(self.partial_input)
     def _handle_ready(self):
         self.is_printer_ready = True
         if self.is_fileinput and self.fd_handle is None:

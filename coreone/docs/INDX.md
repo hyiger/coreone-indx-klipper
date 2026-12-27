@@ -842,7 +842,8 @@ refused.
 When such a print is stopped (`SOFT_ABORT`, a chamber that is too hot) or canceled at the printer, the
 lines that the host had sent by then still wait in Klipper. They are answered with `ok` and not run,
 until the print is over and the host is told (`action:cancel`): no heater comes on again, and the head
-stays where the cancel left it. `klippy.log` lists them ("Not run, as the print is being stopped").
+stays where the cancel left it. A line of which only the start had arrived is one of them.
+`klippy.log` lists them ("Not run, as the print is being stopped").
 `M105`, `M112`, `M114`, `M115`, `SOFT_ABORT`, `TURN_OFF_HEATERS`, `RESTART`, `FIRMWARE_RESTART` and
 `HOST_PRINT STATE=end` do run. (Simulated only.)
 
