@@ -1231,7 +1231,8 @@ how it does:
   is still a print for `print_active` and `host_print`, as before. Klipper sections get each change
   once, as the tool changer sees it, with the event `indx_toolchanger:job` (number, source,
   state, state before). Chamber cooling, filtration and protection, and `M600` of the macros,
-  tell one print from the next by this number.
+  tell one print from the next by this number. The event `indx_toolchanger:change` says that a tool
+  change begins (`True`, with nothing moving) and that it is over (`False`, also after an error).
 
 With a `[filaments]` section, the filament of the printer is the one of the tool in the head:
 `printer.filaments.active_tool` follows the tool changer (-1 for an empty head or an unknown
@@ -2443,6 +2444,13 @@ spool by hand first:
   does not run while a print is paused.
 
 A filament that is still held stops the print again.
+
+**Tool changes do not count.** The motor of the extruder turns the lock of the tools as well, and
+that pulls the filament of the tool tight. In a print of 2026-12-26 the pull went from -2.6 to 7 kg
+when a tool was picked, and stayed at 5.5 kg until it was put away. In the print before, tool 3 was
+noted with 13.4 kg that way, picked only to open the chamber vent. So what is measured from the
+beginning of a tool change to its end is neither a stuck filament nor part of the highest pull. A
+filament that is stuck when the tool begins to print is found as ever.
 
 What Klipper had already sent to the motors when the filament went tight is still carried out,
 about a second of the print. The extruder slips meanwhile, so that piece gets too little
