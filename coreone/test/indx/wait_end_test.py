@@ -610,6 +610,45 @@ def test_no_further_line_of_a_host():
           and m.nozzle.target_temp == 215.,
           "the next print of a host: moved %s, %s" % (m.moved, m.state()))
 
+# A host that sends one line for each "ok", and once it reads "action:cancel"
+# its own end of the print.  A screen cancels while a line runs: the next line
+# of the print, sent for the "ok" of that one, does not run any more, and what
+# the host sends for the cancel does, also if the host had nothing left to
+# send.  A host that cancels its print itself goes on with its lines
+def test_last_line_of_a_host():
+    end = ["G1 X1", "HOST_PRINT STATE=end", "MARK"]
+    for lines, moved in (
+            (["SLOW SECONDS=2", "G1 X80 Y65", HEAT, "MARK"], ["G1 X1"]),
+            (["SLOW SECONDS=2"], ["G1 X1"]),
+            (["SLOW SECONDS=2", "CANCEL_PRINT", "G1 X80 Y65", "MARK"],
+             ["G1 X80 Y65"])):
+        m, tc, peer = host_machine()
+        what, own_cancel = "%s" % (lines,), "CANCEL_PRINT" in lines
+        left, sent = list(lines), []
+        def send_next():
+            if left:
+                sent.append(left.pop(0))
+                peer.send(m.reactor.now + .02, sent[-1])
+        def hear(msg):
+            for line in msg.split("\n"):
+                if "action:cancel" in line and not own_cancel:
+                    left[:] = end
+                    if not sent:
+                        send_next()
+                elif line == "ok":
+                    sent.pop(0)
+                    send_next()
+        m.gcode.register_output_handler(hear)
+        m.gcode.register_command("HOST_PRINT", tc.cmd_HOST_PRINT)
+        m.at(2.4, send_next)
+        if not own_cancel:
+            m.send("TURN_OFF_HEATERS\nCANCEL_PRINT", 3.)
+        m.run(12.)
+        check(m.ran == ["SLOW", "CANCEL_PRINT", "MARK"] and m.moved == moved
+              and not left and not sent
+              and (own_cancel or not m.nozzle.target_temp),
+              "a host with %s: moved %s, %s" % (what, m.moved, m.state()))
+
 class FakeIdleTimeout:
     def get_status(self, eventtime):
         return {'state': "Printing"}

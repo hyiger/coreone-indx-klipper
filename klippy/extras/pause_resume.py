@@ -11,6 +11,8 @@ from . import indx_gate
 SENT_R = re.compile(r'\s*(CANCEL_PRINT|PAUSE|RESUME)(?:\s+JOB=(\d+))?\s*$',
                     re.IGNORECASE)
 DONE = {'CANCEL_PRINT': "canceled", 'PAUSE': "paused", 'RESUME': "resumed"}
+# How long a host may take for its next line, once it reads an "ok" (seconds)
+LAST_LINE_TIME = .100
 
 class PauseResume:
     # What screens have sent and what waits for its turn: (command, number
@@ -389,11 +391,22 @@ class PauseResume:
         self.is_paused = self.pause_command_sent = self.sd_paused = False
         self.clear_asked = False
         self.host_print = None
+    # A host sends its next line for the "ok" of the last one, which may have
+    # gone out just before this cancel had its turn.  That line is read before
+    # the host is told: it is one of the print (GCodeIO._handle_cancel), and
+    # what the host sends for the cancel is not
+    def _read_last_line(self):
+        gcode_io = self.printer.lookup_object('gcode_io', None)
+        if (gcode_io is not None
+            and not getattr(gcode_io, 'is_dispatching', False)):
+            reactor = self.printer.get_reactor()
+            reactor.pause(reactor.monotonic() + LAST_LINE_TIME)
     cmd_CANCEL_PRINT_help = ("Cancel the current print")
     def cmd_CANCEL_PRINT(self, gcmd):
         if self.is_sd_active() or self.sd_paused:
             self.v_sd.do_cancel()
         else:
+            self._read_last_line()
             gcmd.respond_info("action:cancel")
             self.printer.send_event("pause_resume:cancel_host_print")
         if self.v_sd is not None:

@@ -1217,6 +1217,11 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `EXCLUDE_OBJECT NAME=<name> JOB=<j>` only work in that print, and with `JOB` the last object that is
   left isn't skipped. Without these parameters both are as before. `covers` of `_SCREEN_CHECK` lists what the
   printer looks at, for a screen that also runs with older versions. — 2026-12-26
+- **A cancel also stops the line that a computer sends last (host-side, NO reflash; ⚠ SIMULATED ONLY).** A
+  computer that streams a print sends its next line for each `ok`. When a cancel waited behind a long line
+  (`M109`, `G28`), that next line was on its way as the cancel ran, and ran after it: the nozzle could heat
+  again, or the printer home, with nobody printing. `CANCEL_PRINT` now reads it first (0.1 s) and leaves it
+  out. What the computer sends once it reads `action:cancel` runs as before. — 2026-12-26
 - **INDX: a tool change at the end of an axis no longer fails (host-side, NO reflash).** The head
   returns to where the new nozzle is at the place of the last one. With tool offsets that can be
   past the end of an axis — after `G28 X Y`, when the head stands at both endstops, or when a tool
