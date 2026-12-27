@@ -2209,10 +2209,11 @@ The three are templates as in `[gcode_macro]`; they get `old_tool`, `new_tool` a
 this time still takes the place of the waste bin. Without a `purge_gcode`, a printer with an
 `[indx_nozzle_cleaner]` section purges into the waste bin and wipes the nozzle (`enter_cleaner`,
 `purge_clean`, `clean`, `exit_cleaner`); one without only waits for the temperature. `temperature`
-is what the print has in `unload_gcode`, and what the nozzle purges at in `purge_gcode`. A script
-may set a temperature of its own (`M104`): afterwards, and also when the join fails, the nozzle and
-the stored target of its tool have the temperature of the print again. A heater that a script turned
-off stays off.
+is what the print has in `unload_gcode`, and what the nozzle purges at in `purge_gcode`. These two
+may set a temperature of their own (`M104`): afterwards, and also when the join fails, the nozzle and
+the stored target of its tool have the temperature of the print again, and the print goes on once a
+nozzle that was left colder has reached it. A heater that one of them turned off stays off. What
+`no_join_gcode` sets stays.
 
 ### Commands
 

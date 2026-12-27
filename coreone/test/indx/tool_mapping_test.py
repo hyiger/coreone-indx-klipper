@@ -227,8 +227,10 @@ class FakeHeaters:
 class FakeHeater:
     min_extrude_temp = 170.
     target = 0.
+    # (what the nozzle has, None: its target, as if it took no time)
+    temp = None
     def get_temp(self, eventtime):
-        return self.target, self.target
+        return (self.target if self.temp is None else self.temp), self.target
 
 class FakeReactor:
     def monotonic(self):
@@ -495,7 +497,7 @@ class PurgeTemplate(FakeTemplate):
 class FakeCleaner:
     def __init__(self, test):
         self.test = test
-        self.filament = self.probing_temp = None
+        self.filament = self.probing_temp = self.probes_at = None
     default_cleaning_temp = 215.
     def get_place(self):
         return "place"
@@ -517,8 +519,10 @@ class FakeCleaner:
         self._run(name)
     def prepare_for_probing(self, tool):
         check(tool == 1, "tool %s is cleaned" % (tool,))
+        # (two tools with one filament are probed with at one temperature)
+        probing = self.probes_at or self.probing_temp or 150.
         self._run("prepare")
-        self.test.mapping.changer.heater.target = 150.
+        self.test.mapping.changer.heater.target = probing
 
 PURGES = "indx_nozzle_cleaner:purge_position"
 CHANGED = ["SAVE_GCODE_STATE", "lift", "UNLOAD", "change"]
@@ -527,18 +531,20 @@ BACK = ["return", "G90", "G0", "RESTORE_GCODE_STATE"]
 # A join at another temperature than that of the print: what the heater is
 # set to, in between what runs ("+": and waited for)
 def cold_join(temp, nozzle=215., probing=None, purge=None, fail=None,
-              off=False):
+              off=False, probes_at=None):
     test = JoinTest(fail)
     mapping = test.mapping
     objects, changer = mapping.printer.objects, mapping.changer
     objects['indx_nozzle_cleaner'] = cleaner = FakeCleaner(test)
     if nozzle is not None:
         cleaner.filament = {'nozzle': nozzle}
-    cleaner.probing_temp = probing
+    cleaner.probing_temp, cleaner.probes_at = probing, probes_at
     changer.targets[0] = changer.heater.target = temp
     def set_temperature(heater, target, wait=False):
         test.ran.append("%g%s" % (target, "+" * wait))
         heater.target = target
+        if wait:
+            heater.temp = None
     objects['heaters'].set_temperature = set_temperature
     if off:
         # (switched off by somebody while the nozzle is wiped)
@@ -557,11 +563,14 @@ def cold_join(temp, nozzle=215., probing=None, purge=None, fail=None,
 # A script of the printer's own that sets a temperature itself: by M104 (the
 # heater and what is stored for the tool in the head), or the heater alone
 # (SET_HEATER_TEMPERATURE, or TURN_OFF_HEATERS)
+# nozzle: what that has when the script is done, if not that.
 class OwnTarget(FakeTemplate):
-    def __init__(self, script, temp, stored=True):
+    def __init__(self, script, temp, stored=True, nozzle=None):
         self.script, self.temp, self.stored = script, temp, stored
+        self.nozzle = nozzle
     def render(self, context):
         self.changer.heater.target = self.temp
+        self.changer.heater.temp = self.nozzle
         if self.stored:
             self.changer.targets[self.changer.tool] = self.temp
         return self.script
@@ -569,7 +578,8 @@ class OwnTarget(FakeTemplate):
 # The print has its own temperature after a join, whatever a script of the
 # printer has set, and also if it fails then (#487): the heater, and what the
 # tool gets at its next pick.  Nothing waits for the nozzle to cool down
-# where nothing did before.  One that was turned off stays off.
+# where nothing did before (a colder one: test_cold_nozzle).  One that was
+# turned off stays off.
 def test_own_temperature():
     for temp, nozzle, heat in (
             (215., 215., "215"), (200., 215., "200"), (175., 215., "175"),
@@ -590,7 +600,9 @@ def test_own_temperature():
                           "%s: %s, heater %g, stored %s" % (
                               what, res, changer.heater.target,
                               changer.targets[:2]))
-                    want = heat.strip("+") if fail else heat
+                    want = heat.strip("+")
+                    if not fail and ("+" in heat or own < temp):
+                        want += "+"
                     check(ran == [want] + BACK, "%s: then ran %s"
                           % (what, ran))
         for stored in (True, False):
@@ -641,6 +653,52 @@ def test_own_temperature():
         check(res == "failed" and test.ran[-1] == "PURGE", "%s: ran %s"
               % (what, test.ran))
 
+# A print does not go on with a nozzle that is clearly colder than it was, as
+# a script that wipes without oozing leaves it: its next line would not
+# extrude, or too cold.  That is waited for before the way back, whatever the
+# heater is set to by then.  A failed join waits for nothing: it is paused.
+def test_cold_nozzle():
+    for temp, own, nozzle, heat in (
+            (215., 120., 120., ["215+"]), (215., 160., 160., ["215+"]),
+            (215., 180., 180., ["215+"]), (175., 120., 120., ["175+"]),
+            # (the script has put the target back itself, or heats: too late)
+            (215., 215., 120., ["215+"]), (215., 245., 150., ["215+"]),
+            (215., 215., 211., ["215+"]),
+            # (as near as an M109 takes it for there)
+            (215., 215., 213., []), (215., 200., 213., ["215"]),
+            (215., 215., 230., []), (215., 120., 230., ["215"]),
+            # (a print whose nozzle is off)
+            (0., 120., 30., ["0"])):
+        for fail in (None, "PURGE"):
+            test, res = cold_join(temp, fail=fail, purge=OwnTarget(
+                "PURGE", own, nozzle=nozzle))
+            heater = test.mapping.changer.heater
+            what = ("a print at %g whose purge_gcode ends at %g, set to %g"
+                    " (%s fails)" % (temp, nozzle, own, fail))
+            ran = test.ran[test.ran.index("PURGE") + 1:]
+            want = [h.strip("+") for h in heat if h != "%g+" % own]
+            check(ran == (want if fail else heat) + BACK
+                  and heater.target == temp, "%s: then ran %s, heater %g"
+                  % (what, ran, heater.target))
+            check(fail or nozzle >= temp - 3.
+                  or heater.get_temp(0.)[0] == temp,
+                  "%s: goes on at %g" % (what, heater.get_temp(0.)[0]))
+    # The same for a sequence of the cleaner that somebody has changed
+    for fail in (None, "exit_cleaner"):
+        run = FakeCleaner.run_sequence
+        def cools(cleaner, name):
+            if name == "clean":
+                cleaner.test.mapping.changer.heater.temp = 150.
+            run(cleaner, name)
+        FakeCleaner.run_sequence = cools
+        try:
+            test, res = cold_join(215., fail=fail)
+        finally:
+            FakeCleaner.run_sequence = run
+        ran = test.ran[test.ran.index("exit_cleaner") + 1:]
+        check(ran == ([] if fail else ["215+"]) + BACK,
+              "a wipe that cools the nozzle, %s: then ran %s" % (fail, ran))
+
 def test_join_temperatures():
     def purged(*heats):
         return (CHANGED + ["enter_cleaner", heats[0], PURGES, "purge_clean",
@@ -664,6 +722,9 @@ def test_join_temperatures():
              CHANGED + ["prepare", "120"] + BACK),
             ("the bed is probed", {'temp': 180., 'probing': 180.},
              CHANGED + ["prepare", "180"] + BACK),
+            ("the bed is probed, the new filament with a colder nozzle",
+             {'temp': 180., 'probing': 180., 'probes_at': 150.},
+             CHANGED + ["prepare", "180+"] + BACK),
             # (off, as the idle timeout leaves it in a pause)
             ("the nozzle is off", {'temp': 0.},
              CHANGED + ["prepare", "0"] + BACK)):
@@ -1002,6 +1063,8 @@ if __name__ == "__main__":
     print("ok   a spool join before the first layer, and right after a pick")
     test_own_temperature()
     print("ok   the temperature after a script that has set its own")
+    test_cold_nozzle()
+    print("ok   a print goes on once its nozzle is as hot as it was")
     test_join_purge_fails()
     print("ok   a spool join whose purge fails goes back to the print")
     test_join_nozzles()

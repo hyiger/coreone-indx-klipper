@@ -13,7 +13,7 @@
 # next print, of a file or of a host, and is gone when that one is over,
 # however it ended.
 import logging
-from . import soft_cancel
+from . import indx_toolchanger, soft_cancel
 
 # The tools that the g-code of a print names -> the tools of the printer
 class ToolMapper:
@@ -292,19 +292,23 @@ class IndxToolMapping:
             cleaner.run_sequence("clean")
             cleaner.run_sequence("exit_cleaner")
     # The print gets its own temperature back, whatever a script has set by
-    # then (an M104 sets the target of the tool too, #487).  Nothing waits for
-    # a nozzle to cool down, as with an M104 of the file.  A heater that was
-    # turned off meanwhile stays off, also by what stops the print.
-    def _restore_temp(self, temp, low, wait=False):
+    # then (an M104 sets the target of the tool too, #487).  A heater that was
+    # turned off meanwhile stays off, also by what stops the print.  A print
+    # that goes on (done) waits for a nozzle that is colder, and for one that
+    # is hotter only before the first layer: the bed may be measured next.
+    def _restore_temp(self, temp, low, done=False):
         changer = self.changer
         tool, heater = changer.tool, changer.heater
         if (tool is None or self.printer.is_shutdown()
             or soft_cancel.is_aborting(self.printer)):
             return
-        target = heater.get_temp(self.printer.get_reactor().monotonic())[1]
+        nozzle, target = heater.get_temp(
+            self.printer.get_reactor().monotonic())
         if target or changer.targets[tool]:
             changer.targets[tool] = temp
-        if target and (low or target != temp):
+        cold = nozzle < temp - indx_toolchanger.WAIT_TEMP_TOLERANCE
+        wait = done and (cold or bool(low and temp and self.has_purge_gcode))
+        if target and (low or wait or target != temp):
             pheaters = self.printer.lookup_object('heaters')
             pheaters.set_temperature(heater, temp, wait)
     # Back to the print: over it first, then down.  (A print that purges is
@@ -461,8 +465,7 @@ class IndxToolMapping:
                 changer.targets[old_tool], changer.targets[new_tool] = targets
         try:
             self._purge(cleaner, new_tool, low, temp, purge_temp, context)
-            self._restore_temp(temp, low, bool(
-                low and temp and self.has_purge_gcode))
+            self._restore_temp(temp, low, done=True)
         except Exception:
             # (the pause keeps the temperature as well: not what the tool
             # purged at)
