@@ -406,19 +406,25 @@ class IndxStuckFilament:
         return (stepper.get_past_mcu_position(print_time)
                 * stepper.get_step_dist())
     def _look_at_purge(self, data):
-        purge, start, end = self.purge, data[0][0], data[-1][0]
-        if start < purge.begin or end <= start:
+        purge, last = self.purge, data[-1][0]
+        if data[0][0] < purge.begin or last <= data[0][0]:
             return
         if self.changer.tool != purge.tool or not self._is_printing():
             self.purge = None
             return
-        if purge.end is not None and end > purge.end:
-            pull, purge.done = purge.best, True
-        else:
+        leaves = purge.end is not None and last > purge.end
+        if leaves:
+            # (what came before the nozzle left the bin still counts)
+            data = [row for row in data if row[0] <= purge.end]
+        pull = None
+        if len(data) > 1:
+            start, end = data[0][0], data[-1][0]
             pull = purge.feed(start, end,
                               -sum([row[1] for row in data]) / len(data),
                               self._motor_place(start),
                               self._motor_place(end))
+        if leaves and not purge.done:
+            pull, purge.done = purge.best, True
         if purge.done:
             self.purge = None
         if pull is None:

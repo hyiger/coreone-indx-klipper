@@ -979,6 +979,27 @@ def test_fills():
         when = paused(moves)
         check(3.9 < when < 4.5, "it stops, %s: %s" % (moves, when))
     check(3. < paused(((0, 2.),), 3.8) < 3.3, "it leaves the bin")
+    # The pull is enough only in the last samples before the nozzle leaves
+    # the bin, and more of the same batch come after that (#460).  What
+    # comes after it does not count
+    for part, enough in ((.25, False), (.5, False), (.75, True), (1., True)):
+        p = Printer(ON)
+        p.handlers["indx_nozzle_cleaner:purge_position"]()
+        # (60 batches, a third of them at rest)
+        batch = BATCH / RATE
+        places = [0.] * 20 + [5. * batch * i for i in range(41)]
+        p.handlers["indx_nozzle_cleaner:leaves_bin"]()
+        p.flush(p.now + (50. + part) * batch)
+        def pull(at):
+            return 0. if at < 20. else -900. if at < 50.5 else -8000.
+        force = [pull(i / 16.) for i in range(60 * 16)]
+        when = p.play(force, rate=16. / batch,
+                      places=[places[i // 16] + i % 16 / 16.
+                              * (places[i // 16 + 1] - places[i // 16])
+                              for i in range(60 * 16)])
+        check((when is None) == enough and p.module.purge is None,
+              "the nozzle leaves in a batch, %s: %s, %s"
+              % (part, when, p.purge_pull()))
     # Nothing tells that it is over: it is after 20 mm (and the 9.8 before)
     when = paused(((60., 5.),))
     check(5.9 < when < 6.3, "it never ends: %s" % (when,))
