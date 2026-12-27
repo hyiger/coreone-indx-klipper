@@ -777,8 +777,12 @@ class Tests(filament.Tests):
         def in_corner(z):
             check(self.print_state() == "printing", "the print is '%s': %s"
                   % (self.print_state(), self.output()[-1500:]))
-            return (api.query("exclude_object")['current_object'] == "CORNER"
-                    and abs(api.query("gcode_move")['gcode_position'][2] - z)
+            # (asked for at once: between two answers the print goes on, from
+            # the corner of one layer into the next one)
+            now = api.call("objects/query", {"objects": {
+                "exclude_object": None, "gcode_move": None}})['status']
+            return (now['exclude_object']['current_object'] == "CORNER"
+                    and abs(now['gcode_move']['gcode_position'][2] - z)
                     < 0.001)
         def check_printed(what, first):
             api.gcode_ok("M400", 60.)
