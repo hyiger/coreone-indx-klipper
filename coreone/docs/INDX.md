@@ -2254,6 +2254,11 @@ is refused then as well. A pause that the host announced
 (`HOST_PRINT STATE=pause`) is still the print, and its buttons work. A cancel (`CANCEL_PRINT`) also
 closes the prompt of the change on every screen. Simulated only.
 
+`M600 TOOL=<n> CHANGE=<c>` only goes on with that change (`change` of `printer["gcode_macro M600"]`):
+it is refused if that one is over, and begins none. `M600 JOB=<j>` is refused in another print. Both are
+for a screen, whose command may wait for its turn until the change or the print is over. Simulated
+only.
+
 `M600` changes the filament at the temperature that the print has the nozzle at. If that is more than
 15 °C below the nozzle temperature of the tool's filament in `[filaments]`, it takes the latter, and
 gives the print its own temperature back at the end: after each pick of a tool the slicer first heats
@@ -3303,7 +3308,8 @@ and the other macros. `RESUME` goes to where the file goes on, and the rest of t
 left out. After a tool change, a visit to the waste bin or a home nothing is made up for the way to
 a canceled object. (Before, the first `G0 Z` in the waste bin could take the nozzle through its
 wall, and `PAUSE` and `M600` did not move.) With the print canceled the list of its objects is
-empty.
+empty. A screen sends `EXCLUDE_OBJECT NAME=<name> JOB=<j>`: that is refused in another print, and for
+the last object that is left (cancel the print instead).
 
 A configuration of your own also wants `[gc_tune]`, which `coreone/config/machine-common.cfg` has.
 Klipper runs Python's garbage collection itself when it looks idle, also between the steps of a

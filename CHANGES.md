@@ -1199,6 +1199,11 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   paused and no further command ran. It now pauses with `run_script_from_command()`. The simulated
   machine got `[virtual_sdcard]` and `[pause_resume]`, and the test loses its nozzle while a file is
   printed. — 2026-12-07
+- **A filament change and a skipped object name their print (host-side, NO reflash; ⚠ SIMULATED ONLY).** A
+  command that a screen sends may wait behind a long step, and could then begin a second filament change or
+  skip an object of the next print. `M600 CHANGE=<c>` only goes on with that change, `M600 JOB=<j>` and
+  `EXCLUDE_OBJECT NAME=<name> JOB=<j>` only work in that print, and with `JOB` the last object that is
+  left isn't skipped. Without these parameters both are as before. — 2026-12-26
 - **INDX: a tool change at the end of an axis no longer fails (host-side, NO reflash).** The head
   returns to where the new nozzle is at the place of the last one. With tool offsets that can be
   past the end of an axis — after `G28 X Y`, when the head stands at both endstops, or when a tool
