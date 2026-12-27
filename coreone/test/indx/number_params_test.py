@@ -125,8 +125,8 @@ FLOATS = {
         ("1", "25", "33.33", "1e2"), ("0.99", "100.01", "-25"),
         total("G750")),
     ("SCREEN_FEED", "LENGTH"): (
-        ("10", "-10", "1.5", "-0.01", "0.001", "5e-1"),
-        ("10.01", "-10.01", "0", "0.0004", "-0.00001"), total("G1")),
+        ("10", "-60", "-10", "1.5", "-0.01", "0.001", "5e-1"),
+        ("10.01", "-60.01", "0", "0.0004", "-0.00001"), total("G1")),
     ("SCREEN_MOVE", "X"): (("115", "-120", "0.01", "1e-1"),
                            ("115.1", "-120.1"), moved("X", 125.)),
     ("SCREEN_MOVE", "Y"): (("95", "-95", "-0.01", "1e-1"),
@@ -181,7 +181,7 @@ def make():
         screen_area={'x': [5., 240.], 'y': [10., 200.], 'z': [2., 265.]},
         screen_in_bin=[249.5, 50.], screen_bin_wall_x=245.)
     st['extruder'].update(temperature=230.)
-    st['indx_auto_retract'].update(bin_rams=0)
+    st['indx_auto_retract'].update(bin_rams=0, back_at_least=[0.] * 8)
     st['indx_nozzles'] = Status(stale_offsets=[False] * 8, nozzles=[
         Status(diameter=0.4) for i in range(8)])
     st['indx_filament_sensors'] = Status(

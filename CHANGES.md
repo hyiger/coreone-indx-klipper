@@ -2010,6 +2010,14 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   what `M600` does in the pause are by the machine. `SCREEN_FEED` moves so many mm at 100 % as
   well. `run_macro_cancel_test.py`: `test_pause_renamed`; `run_macro_filament_test.py`:
   `test_cold_pull_renamed`; `run_macro_screen_test.py`: `test_feed`. ⚠ SIMULATED ONLY. — 2026-12-21
+- **Macros: a longer pull by hand (configuration, NO reflash; ⚠ SIMULATED ONLY).** On 2026-12-26 a piece
+  of filament stayed in a tool after a cold pull, and 10 mm a command is little to get it out with.
+  `SCREEN_FEED` pulls up to 60 mm now, at 10 mm/s; it still pushes 10 mm at the most. A screen reads the
+  two limits from the macro (`max_push`, `max_pull`). Filament that is as far back as after an unload
+  (55 mm, in one pull or in several) counts as unloaded: before, six pulls of 10 mm left the tool
+  recorded as loaded, and the next print would have pushed all of that forth. For a tool whose distance
+  is not known, the pulls are added up too (`back_at_least` of `indx_auto_retract`). `screen_feed_test.py`,
+  `number_params_test.py`; `run_macro_screen_test.py`: `test_feed`. — 2026-12-26
 - **Macros: filament by hand, a stuck nozzle, a delayed print and the plate (configuration, no
   reflash).** `SCREEN_FEED TOOL=<n> LENGTH=<mm>` pushes or pulls 10 mm at the most, for the tool in
   the head and not below the temperature that its filament needs. `INDX_RELEASE_NOZZLE` is

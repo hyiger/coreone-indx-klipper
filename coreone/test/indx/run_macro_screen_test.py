@@ -277,7 +277,7 @@ class Tests(cancel.Tests):
         self.refused(["SCREEN_FEED TOOL=1 LENGTH=5"], "not in the head",
                      "a feed of another tool")
         self.refused(["SCREEN_FEED TOOL=0" + a for a in
-                      ("", " LENGTH=0", " LENGTH=11", " LENGTH=-10.5",
+                      ("", " LENGTH=0", " LENGTH=11", " LENGTH=-60.5",
                        " LENGTH=A")], "at most 10 mm", "a length")
         # (what the printer has pulled back by itself comes forth first)
         self.ok("SCREEN_FEED TOOL=0 LENGTH=10")
@@ -302,6 +302,29 @@ class Tests(cancel.Tests):
               and api.query("gcode_move")['absolute_coordinates'],
               "4mm back: %.2fmm" % (machine.get_filament(0).retracted - back,))
         self.ok("SCREEN_FEED TOOL=0 LENGTH=4")
+        # A long way back, which is an unload once it is as far as one (the
+        # load that test_load aborts leaves it unknown how far it is back)
+        self.ok("SET_FILAMENT TOOL=0 TYPE=PLA")
+        back = machine.get_filament(0).retracted
+        self.ok("SET_INDX_RETRACTED TOOL=0 DISTANCE=%.2f" % (back,))
+        for length, unloaded in ((30, False), (30, True), (60, True)):
+            self.ok("SCREEN_FEED TOOL=0 LENGTH=%d" % (-length,))
+            back += length
+            is_back = machine.get_filament(0).retracted
+            known = api.query("indx_auto_retract")['retracted'][0]
+            loaded = api.query("filaments")['loaded'][0]
+            check(abs(is_back - back) < 0.1
+                  and (loaded == "---") == unloaded
+                  and (known is None) == unloaded,
+                  "%dmm further back: %.2fmm of %.2fmm, %s, %s"
+                  % (length, is_back, back, loaded, known))
+        # ... also where it was not known how far it was back before
+        self.ok("SET_FILAMENT TOOL=0 TYPE=PLA")
+        for unloaded in (False, True):
+            self.ok("SCREEN_FEED TOOL=0 LENGTH=-30")
+            loaded = api.query("filaments")['loaded'][0]
+            check((loaded == "---") == unloaded,
+                  "30mm back from an unknown place: %s" % (loaded,))
         self.ok("M104 S0")
         self.ok("SCREEN_HOME")
         self.seen()
