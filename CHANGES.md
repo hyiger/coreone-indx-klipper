@@ -1151,6 +1151,13 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   the loaded mesh (`ZMesh.set_mesh_offsets()`, what `BED_MESH_OFFSET` sets), on a tool change, on a
   changed offset and when a mesh is loaded (it wraps `set_mesh()` of the `bed_mesh` object;
   `bed_mesh.py` is not changed). — 2026-12-07
+- **A delayed print doesn't start while the dock screws are tight (macros, no reflash).** The guided
+  calibration has the screws of the docks tightened to measure them, and asks for one turn back at the end.
+  Whoever stopped in between and set a print for later (`PRINT_AFTER`) had it pick its first tool from docks
+  that can't give way, with nobody at the printer. It is refused now while the saved variable
+  `calibrate_screws` says that they are tight, and one that waited already is dropped when its time comes,
+  with a message that says what to do. A print that somebody starts by hand is not. Nothing changes for a
+  printer that was never calibrated with the guide. — 2026-12-26
 - **The waste bin: standard or extended (macros, no reflash).** The count of `coreone/macros`
   took every bin as full after 3000 pellets. Prusa's firmware counts alike for both bins and
   has 3000 for the standard and 150000 for the extended one (`Configuration_COREONE_adv.h`).
