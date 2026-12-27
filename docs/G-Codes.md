@@ -713,7 +713,8 @@ offset (otherwise the offset will take effect on the next absolute
 G-Code move that specifies the given axis). If "MOVE_SPEED" is
 specified then the toolhead move will be performed with the given
 speed (in mm/s); otherwise the toolhead move will use the last
-specified G-Code speed.
+specified G-Code speed. If the move is refused (for example,
+as it is out of range) then the offset is not changed.
 
 #### SAVE_GCODE_STATE
 `SAVE_GCODE_STATE [NAME=<state_name>]`: Save the current g-code
