@@ -17,7 +17,8 @@ REPO_DIR = os.path.dirname(os.path.dirname(os.path.dirname(TEST_DIR)))
 sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
 import gcode as klippy_gcode, reactor
 from extras import (aio_executor, filament_switch_sensor, gcode_macro,
-                    pause_resume, print_stats, virtual_sdcard)
+                    indx_filament_sensors, pause_resume, print_stats,
+                    virtual_sdcard)
 
 # How long the disk takes for a read (s), and how long a loaded machine may
 # take until klippy has its next turn
@@ -387,6 +388,7 @@ CLIENT = {"PAUSE": "MARK N=100\n%s\nMARK N=101",
 SLOW_CLIENT = {name: "SLOW\n" + script for name, script in CLIENT.items()}
 NOT_CANCELED = "That print is already over, so it wasn't canceled"
 NOT_PAUSED = "That print is already over, so it wasn't paused"
+RAN_OUT = "Tool 0 ran out of filament"
 class PauseMachine(Machine):
     def __init__(self, client={}, **disk):
         Machine.__init__(self, **disk)
@@ -472,6 +474,18 @@ class PauseMachine(Machine):
         sensor._runout_event_handler(self.reactor.monotonic())
         check(sensor.min_event_systime < self.reactor.NEVER,
               "the sensor is off")
+    # The same of a tool of the INDX: with a runout_gcode, or without
+    def tool_runs_out(self, script=None):
+        s = object.__new__(indx_filament_sensors.IndxFilamentSensors)
+        s.printer, s.reactor, s.gcode = self.printer, self.reactor, self.gcode
+        s.name, s.handled, s.runout_pause = "sensors", {0}, True
+        s.sensors = [types.SimpleNamespace(state="no_filament", enabled=True)]
+        s._tool_in_head = lambda: 0
+        s.runout_gcode = None
+        if script is not None:
+            s.runout_gcode = types.SimpleNamespace(
+                create_template_context=dict, render=lambda context: script)
+        s._runout(0, s._job_number())
     # The next print starts at once, and runs to its end
     def check_next(self, what):
         self.disk.bad = None
@@ -526,6 +540,17 @@ def test_end_in_a_wait():
         ("a cancel of a macro", lambda m: [m.sent("STEP_CANCEL_PRINT")],
          NOT_CANCELED),
         ("a runout", lambda m: [m.runs_out], None),
+        # (its script fails before the print is over, after that, or as there
+        # is none to pause)
+        ("a runout of a tool", lambda m: [m.tool_runs_out], RAN_OUT),
+        ("a runout, a script that fails at once", lambda m: [
+            lambda: m.tool_runs_out("MARK")], RAN_OUT),
+        ("a runout, a script that fails later", lambda m: [
+            lambda: m.tool_runs_out("FAIL")], RAN_OUT),
+        ("a runout, a script that pauses", lambda m: [
+            lambda: m.tool_runs_out("STEP_PAUSE")], RAN_OUT),
+        ("a runout of a tool and a pause", lambda m: [
+            m.tool_runs_out, m.sent("PAUSE")], NOT_PAUSED),
         ("M25", lambda m: [m.typed("M25")], None),
         ("SDCARD_RESET_FILE", lambda m: [reset(m)], None),
         ("a pause and a cancel", lambda m: [
@@ -570,6 +595,7 @@ def test_end_in_a_wait():
                               == (action == "a cancel of a macro")
                               and not m.told("action:cancel")
                               and not m.told("action:paused")
+                              and not m.told("so the print is paused")
                               and m.sd.current_file is None
                               and (told is None or m.told(told)),
                               "%s: %s, %s" % (what, errors, m.state()))
@@ -642,6 +668,9 @@ def test_failed_line_in_a_wait():
                 ("a pause", lambda m: m.typed("PAUSE"), "error"),
                 ("M25", lambda m: m.typed("M25"), "error"),
                 ("a runout", lambda m: m.runs_out, "error"),
+                ("a runout of a tool", lambda m: m.tool_runs_out, "error"),
+                ("a runout, a script that fails", lambda m:
+                    lambda: m.tool_runs_out("MARK"), "error"),
                 ("a cancel", lambda m: m.sent("CANCEL_PRINT"), "cancelled")):
             m = PauseMachine(client, slow=0.)
             with open(m.path, "w") as f:
@@ -658,7 +687,8 @@ def test_failed_line_in_a_wait():
                       and not m.resume.is_pause_held() and -1 in m.ran
                       and not [n for n in (1, 101, 300) if n in m.ran]
                       and not m.printer.shutdowns
-                      and not m.told(NOT_CANCELED),
+                      and not m.told(NOT_CANCELED)
+                      and not m.told("so the print is paused"),
                       "%s: %s, %s" % (action, errors, m.state()))
                 # (it goes on with nothing)
                 m.do(m.sent("RESUME"))

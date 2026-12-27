@@ -18,7 +18,7 @@
 #   neither (#486)
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import os, sys
+import logging, os, sys
 
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(TEST_DIR, "..", "..", "..", "klippy"))
@@ -102,6 +102,8 @@ class Machine(print_job_test.Machine):
         self.register_event_handler("indx_toolchanger:job", s._handle_job)
     def load_object(self, config, name):
         return self.objects[name]
+    def is_shutdown(self):
+        return False
     def register_event_handler(self, event, callback):
         self.handlers.setdefault(event, []).append(callback)
     def send_event(self, event, *params):
@@ -474,6 +476,50 @@ def test_late_runout():
     check(not m.gcode.ran and not m.sensors.handled, "a tool that the print"
           " no longer has: %s" % (m.gcode.ran,))
 
+# The script of a runout takes its time and fails: the print is paused, if it
+# is still there.  (A pause without a print would be held.
+# sdcard_thread_test.py has the print that ends as it stops)
+def test_failed_script():
+    def start(m, host):
+        if host:
+            m.host_print('start')
+            m.objects['idle_timeout'].state = "Printing"
+        else:
+            m.stats.start()
+    def end(m, host):
+        if host:
+            m.host_print('end')
+        else:
+            m.stats.state = "complete"
+    def paused(m, host):
+        m.objects['pause_resume'].is_paused = True
+        m.stats.state = "standby" if host else "paused"
+    for host in (False, True):
+        for what, happens, pauses in (
+                ("still runs", lambda m, host: None, True),
+                ("is paused by then", paused, True),
+                ("is over by then", end, False)):
+            m = runout_machine()
+            m.gcode.get_mutex = Mutex
+            held, m.sensors.runout_gcode = [], M600
+            m.sensors.runout_pause = True
+            m.objects['pause_resume'].send_pause_command = (
+                lambda: held.append(True) or True)
+            def fails():
+                if m.gcode.ran[-1].startswith("M600"):
+                    happens(m, host)
+                    raise Refused("M600")
+            m.gcode.start = fails
+            start(m, host)
+            m.pick(1)
+            m.sensors._runout(1, m.look()[0])
+            check(m.gcode.ran == ["M600\nM400"] + ["PAUSE\nM400"] * pauses
+                  and len(held) == pauses
+                  and ("so the print is paused" in m.gcode.said[-1])
+                  == pauses, "the script fails and the print (of a host: %s)"
+                  " %s: ran %s, said %s" % (host, what, m.gcode.ran,
+                                            m.gcode.said))
+
 class Mutex:
     def __enter__(self):
         pass
@@ -578,6 +624,8 @@ def test_later_file():
         m.mapped("in a print that began all the same")
 
 def main():
+    # (each script that fails is logged)
+    logging.disable(logging.CRITICAL)
     for name, func in sorted(globals().items()):
         if name.startswith("test_"):
             func()

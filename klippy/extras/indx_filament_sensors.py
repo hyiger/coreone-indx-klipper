@@ -316,7 +316,9 @@ class IndxFilamentSensors:
                 script = "INDX_SPOOL_JOIN"
             elif self.runout_pause:
                 script = "PAUSE"
-                pause_resume.send_pause_command()
+                if not pause_resume.send_pause_command():
+                    # (the print came to its end before it could stop)
+                    return False
             else:
                 script = ""
             self.gcode.run_script_from_command(script + "\nM400")
@@ -327,14 +329,16 @@ class IndxFilamentSensors:
                 return True
             logging.exception("%s: runout script", self.name)
         # A join (or a script) that failed must not leave the print going
-        # on without filament
+        # on without filament.  (One that is over by now, or before it could
+        # stop, has nothing to pause)
         if (script == "PAUSE" or not self.runout_pause
-            or self.printer.is_shutdown()):
+            or self.printer.is_shutdown()
+            or self._print_state() not in ("printing", "paused")
+            or not pause_resume.send_pause_command()):
             return True
         self.gcode.respond_info(
             "The next step failed (see the log), so the print is paused")
         try:
-            pause_resume.send_pause_command()
             self.gcode.run_script_from_command("PAUSE\nM400")
         except Exception:
             logging.exception("%s: pause after a failed runout script",
