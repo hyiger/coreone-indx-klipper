@@ -2303,8 +2303,11 @@ With the stock configuration (`machine.cfg`), in a print:
 - A tool without one: `M600`, the guided filament change.
 - A join that is declined, because the nozzle of the other tool is not what the file needs: the
   reason, then `M600`.
-- A join that fails (the dock of the new tool is not known, an error on the way): the print is
-  paused (`PAUSE`), with "The next step failed (see the log), so the print is paused".
+- A join that fails (the dock of the new tool is not known, a nozzle that isn't parked or picked up, an
+  error on the way): the print is paused (`PAUSE`), with "The next step failed (see the log), so the print
+  is paused". The head goes back over the print first, so that `RESUME` continues where the print stopped.
+  Put the nozzle right, pick a tool (`INDX_PICK_TOOL TOOL=<n>`), heat it (`M109 S<temperature>`), then
+  `RESUME`. After a nozzle that wasn't parked, run `P0` first: its lock may be half open.
 
 For something else, do not edit `machine.cfg`: write the sections into `printer.cfg`, after the
 includes. A section of the same name there changes the options that it names.

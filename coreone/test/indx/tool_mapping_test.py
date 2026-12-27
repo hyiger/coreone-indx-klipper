@@ -3,7 +3,7 @@
 # (klippy/extras/indx_tool_mapping.py)
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import os, sys
+import logging, os, sys
 
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
@@ -212,8 +212,11 @@ class FakeToolhead:
         self.position[2] = coord[2]
 
 class FakeGcodeMove:
+    # (the file has called X100 X90 with a G92)
+    last_position = [97., 97., 97., 12.]
     def get_status(self, eventtime=None):
-        return {'gcode_position': [100., 80., 5., 12.]}
+        return {'gcode_position': [90., 80., 5., 12.],
+                'position': [100., 80., 5., 12.]}
     def reset_last_position(self):
         pass
 
@@ -290,6 +293,12 @@ class FakeChanger(NoPrint):
         self.heater = FakeHeater()
         self.targets = [0.] * count
         self.hands_on = None
+        # (where a failed change leaves the head)
+        self.out_of_docks = self.xy_homed = True
+    def is_out_of_docks(self):
+        return self.out_of_docks and self.xy_homed
+    def is_xy_homed(self):
+        return self.xy_homed
     def _check_usable(self):
         pass
     def get_hands_on(self):
@@ -380,7 +389,9 @@ def test_join_hands_on():
 
 def test_join_failures():
     # Nothing has been exchanged: tool 0 is still in the head, or in its
-    # dock and the head is empty, or it is not known what the head holds
+    # dock and the head is empty, or it is not known what the head holds.
+    # The head goes back to the print, before it is paused
+    back = ["G90", "G0", "RESTORE_GCODE_STATE"]
     for fail, ran in (
             ("lift", ["SAVE_GCODE_STATE", "lift"]),
             ("UNLOAD", ["SAVE_GCODE_STATE", "lift", "UNLOAD"]),
@@ -391,12 +402,40 @@ def test_join_failures():
             test = JoinTest(fail, enabled)
             what = "a join whose %s fails (mapping on: %s)" % (fail, enabled)
             check(test.join() == "failed", what)
-            check(test.ran == ran, "%s ran %s" % (what, test.ran))
+            check(test.ran == ran + back, "%s ran %s" % (what, test.ran))
             check(test.state() == test.before, "%s: %s, was %s"
                   % (what, test.state(), test.before))
             check(test.mapping.join_count == 0, what + ": counted")
             check(not test.noted, "%s: a pause noted %s"
                   % (what, test.noted))
+            # X and Y are not homed any more: no move, but the pause keeps
+            # the place of the print.  In a dock: nothing.
+            for name, more, place in (
+                    ("xy_homed", back[-1:], [100., 80., 5.]),
+                    ("out_of_docks", [], [97., 97., 97.])):
+                test = JoinTest(fail, enabled)
+                setattr(test.mapping.changer, name, False)
+                move = test.mapping.printer.objects['gcode_move']
+                move.last_position = list(move.last_position)
+                check(test.join() == "failed" and test.ran == ran + more
+                      and move.last_position == place + [12.],
+                      "%s, not %s: ran %s, then at %s"
+                      % (what, name, test.ran, move.last_position))
+    # What fails on the way back is not what the user reads
+    test = JoinTest("park")
+    run = test.mapping.gcode.run_script_from_command
+    def failing(script):
+        run(script)
+        if script.startswith("G90"):
+            raise Failed("the way back")
+    test.mapping.gcode.run_script_from_command = failing
+    logging.disable(logging.CRITICAL)
+    try:
+        test.mapping.do_join()
+        check(False, "a join whose park fails is done")
+    except Failed as e:
+        check(str(e) == "change", "a failed way back: %s" % (e,))
+    logging.disable(logging.NOTSET)
     # A head that holds a nozzle of the old tool can not be mapped away
     # from it: T0 is still tool 0
     test = JoinTest("UNLOAD")
@@ -559,6 +598,27 @@ def test_join_temperatures():
               and test.ran == CHANGED + ["%g+" % want, "PURGE"] + after + BACK,
               "purge_gcode at %g: %s, ran %s"
               % (temp, purge.temperature, test.ran))
+        # (M104 S{temperature} in it sets the target of the tool as well)
+        class Heats(Purge):
+            def render(self, context):
+                changer = self.changer
+                changer.targets[changer.tool] = context['temperature']
+                return Purge.render(self, context)
+        for fail in (None, "PURGE"):
+            purge = Heats("PURGE")
+            real = tm.IndxToolMapping.do_join
+            def do_join(mapping):
+                purge.changer = mapping.changer
+                return real(mapping)
+            tm.IndxToolMapping.do_join = do_join
+            try:
+                test, res = cold_join(temp, nozzle, purge=purge, fail=fail)
+            finally:
+                tm.IndxToolMapping.do_join = real
+            check(res == ("failed" if fail else True)
+                  and test.mapping.changer.targets[1] == temp,
+                  "an M104 in the purge_gcode at %g, %s: targets %s"
+                  % (temp, fail, test.mapping.changer.targets))
 
 # A purge that fails after the change: first back to the place of the
 # print, because the pause that follows takes where the nozzle is for the
