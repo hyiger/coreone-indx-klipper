@@ -190,7 +190,8 @@ class Tests(filament.Tests):
     # goes on with it.  Not again in that print, but in the next one.
     def test_full_bin(self):
         api, sim = self.session.api, self.sim
-        purge = "G12 S90\nG12 S30\nG1 E25 F240\nG12 S91\n"
+        # (S20: the purge that is counted, 8.6 pellets)
+        purge = "G12 S90\nG12 S20\nG12 S91\n"
         text = (START.replace("CHAMBER_VENT", ";") % ("",)
                 + "M109 S215\nM83\n" + purge + "G1 X120 Y100 F9000\n"
                 + "G4 P2000\n" + purge + "G1 X130 Y100 F9000\nM400\nP0\n")
