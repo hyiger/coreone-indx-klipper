@@ -868,20 +868,32 @@ change) keeps g-code to itself, and the command of a screen would only run after
   wasn't paused").
 - A screen can name the print: `CANCEL_PRINT JOB=<n>`, `PAUSE JOB=<n>`, `RESUME JOB=<n>`, with the
   number in `printer.indx_toolchanger.job` (without the tool changer: `print_stats.job_count`). This is
-  read only when it is the whole script, and the macro of that name doesn't get it.
-- If the `CANCEL_PRINT` macro fails, the print is over all the same and the heaters go off.
+  read only when the command is the whole script, but for comments, and the macro of that name doesn't
+  get it. Other parameters (`RESUME JOB=<n> VELOCITY=50`) reach the command. A `JOB` that is no whole
+  number is an error, and nothing is done.
 
 This is for what Moonraker, a screen of the printer (menu, touch) or another client of the API sends as
-the one command of a script. In a macro, in a file and in the terminal of a host these commands are what
-they were.
+the one command of a script. What follows is for every `CANCEL_PRINT` and `PAUSE`, also one in a macro, in
+a file or from the terminal of a host. (Simulated only.)
+
+- If the `CANCEL_PRINT` macro fails, before the cancel in it or after that, the print is over all the
+  same, its pause is too, and the heaters go off, unless the macro has begun the next print. (An
+  `on_error_gcode` that fails turns them off as well.)
+- A file whose last line has run may still take a moment to stop, and a macro in place of these commands
+  may wait for something before it gets to the `PAUSE` or `CANCEL_PRINT` of Klipper. A print that comes
+  to its end meanwhile is **complete**, and it stays that: nothing is canceled, no pause is held, and
+  the next file can start at once. `PAUSE` and `CANCEL_PRINT` say so ("That print is already over, so it
+  wasn't paused"); in a macro that is an error of `PAUSE`, so that the macro doesn't go on to park the
+  head. The same for a pause that comes when a line of the file has failed.
 
 A file counts as printing from the moment that its start is accepted, before its first line is read:
 a command that is sent together with the start, or in the same script after it, finds a print that
 runs.
 
 A print from the virtual SD card (`SDCARD_PRINT_FILE`, or `M24` of a file selected with `M23`, also
-the one that a host hands over) does not start in two more cases, and the selected file, the pause
-and the procedure that waits stay as they were:
+the one that a host hands over) does not start in two more cases. The pause and the procedure that waits
+stay as they were, and so does the selected file, unless the pause only begins while
+`SDCARD_PRINT_FILE` opens its file: then no file is selected any more. The cases:
 
 - **Klipper holds a pause**, of a print of a host that is over, of an SD print that a macro unloaded
   (`SDCARD_RESET_FILE`), or of a `PAUSE` typed at idle: "Cannot start an SD print while Klipper

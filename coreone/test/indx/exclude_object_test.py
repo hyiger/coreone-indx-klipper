@@ -824,6 +824,13 @@ def test_sent_by_a_screen():
     refused(skip % ("middle", number + 1), "already over")
     refused(skip % ("other", number), "no object OTHER")
     refused("EXCLUDE_OBJECT NAME=middle JOB=x", "JOB")
+    refused("EXCLUDE_OBJECT NAME=middle JOB=", "JOB")
+    # (also without a name: what is asked for is of that print)
+    for line in ("CURRENT=1", "RESET=1", "RESET=1 NAME=middle"):
+        # (what is refused may be a reset, which skips nothing)
+        for job, text in ((number + 1, "That print is already over, so nothing"
+                           " was changed"), ("", "JOB")):
+            refused("EXCLUDE_OBJECT %s JOB=%s" % (line, job), text)
     check(printer.excluded.next_transform is None, "a refusal did something")
     for name in ("middle", "middle", "left"):
         printer.send(skip % (name, number))
@@ -852,9 +859,13 @@ def test_listed_for_screens():
     check(found and ast.literal_eval(found[0]) == [
         "job", "change", "last_object"], "the list for screens: %s"
           % (found,))
+    sent = object.__new__(pause_resume.PauseResume)
+    sent.gcode = start(None).gcode
     for name in ("CANCEL_PRINT", "PAUSE", "RESUME"):
-        m = pause_resume.SENT_R.match("%s JOB=12" % (name,))
-        check(m and m.group(2) == "12", "%s with JOB" % (name,))
+        line = "%s JOB=12" % (name,)
+        gcmd = sent.gcode.get_single_command(line)
+        check(sent.is_sent(line) and sent.split_job(gcmd, line) == (12, name),
+              "%s with JOB" % (name,))
 
 def test_two_canceled():
     printer = start("left")

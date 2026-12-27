@@ -207,24 +207,33 @@ class GCodeDispatch:
         self._respond_state("Ready")
     # Parse input into commands
     args_r = re.compile('([A-Z_]+|[A-Z*])')
+    def _parse_line(self, line, need_ack=False):
+        # Ignore comments and leading/trailing spaces
+        line = origline = line.strip()
+        cpos = line.find(';')
+        if cpos >= 0:
+            line = line[:cpos]
+        # Break line into parts and determine command
+        parts = self.args_r.split(line.upper())
+        if ''.join(parts[:2]) == 'N':
+            # Skip line number at start of command
+            cmd = ''.join(parts[3:5]).strip()
+        else:
+            cmd = ''.join(parts[:3]).strip()
+        # Build gcode "params" dictionary
+        params = { parts[i]: parts[i+1].strip()
+                   for i in range(1, len(parts), 2) }
+        return GCodeCommand(self, cmd, origline, params, need_ack)
+    # The one command that a script consists of, next to comments, or None:
+    # for who has to know what it is before it has its turn
+    def get_single_command(self, script):
+        gcmds = [self._parse_line(line) for line in script.split('\n')]
+        gcmds = [gcmd for gcmd in gcmds if gcmd.get_command()]
+        return gcmds[0] if len(gcmds) == 1 else None
     def _process_commands(self, commands, need_ack=True):
         for line in commands:
-            # Ignore comments and leading/trailing spaces
-            line = origline = line.strip()
-            cpos = line.find(';')
-            if cpos >= 0:
-                line = line[:cpos]
-            # Break line into parts and determine command
-            parts = self.args_r.split(line.upper())
-            if ''.join(parts[:2]) == 'N':
-                # Skip line number at start of command
-                cmd = ''.join(parts[3:5]).strip()
-            else:
-                cmd = ''.join(parts[:3]).strip()
-            # Build gcode "params" dictionary
-            params = { parts[i]: parts[i+1].strip()
-                       for i in range(1, len(parts), 2) }
-            gcmd = GCodeCommand(self, cmd, origline, params, need_ack)
+            gcmd = self._parse_line(line, need_ack)
+            cmd = gcmd.get_command()
             # Invoke handler for command
             handler = self.gcode_handlers.get(cmd, self.cmd_default)
             try:
@@ -485,7 +494,8 @@ class GCodeIO:
         while not all(self.printer.send_event('gcode:debuginput_exit')):
             self.reactor.pause(self.reactor.monotonic() + 0.010)
         self.gcode.request_restart('exit')
-    m112_r = re.compile(r'^(?:[nN][0-9]+)?\s*[mM]112(?:\s|$)')
+    # (a comment or a checksum may follow without a space)
+    m112_r = re.compile(r'^(?:[nN][0-9]+)?\s*[mM]112(?![0-9.])')
     move_r = re.compile(r'^\s*(?:[nN][0-9]+)?\s*[gG]0*[0-3](?![0-9.])')
     # (whole lines are decoded, as a read may end within a character)
     def _decode_line(self, line):

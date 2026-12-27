@@ -510,9 +510,12 @@ class IndxStuckFilament:
             # A script that failed must not leave the print going on
             if self.printer.is_shutdown() or not self._is_printing():
                 return
+        if not self.printer.lookup_object('pause_resume').send_pause_command():
+            # (the print came to its end before it could stop)
+            return
+        if script is not None:
             self.gcode.respond_info(
                 "The next step failed (see the log), so the print is paused")
-        self.printer.lookup_object('pause_resume').send_pause_command()
         self.gcode.run_script_from_command("PAUSE\nM400")
 
     def _switch(self, enable):

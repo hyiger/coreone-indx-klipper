@@ -49,7 +49,9 @@ class Reactor(reactor.SelectReactor):
         pass
     def _dispatch_loop(self):
         while self._process:
-            self.now += max(1e-6, self._check_timers(self.now, False))
+            # (a timer may wait, and the time goes on meanwhile)
+            delay = self._check_timers(self.now, False)
+            self.now += max(1e-6, delay)
 
 class ConfigError(Exception):
     pass
@@ -234,7 +236,6 @@ class Machine:
         self.gcode.register_command("G4", dwell.cmd_G4)
         for name in ("CANCEL_PRINT", "PAUSE"):
             self.count(name)
-        printer.send_event("klippy:ready")
         self.reactor.register_timer(self.step, self.reactor.NOW)
     def count(self, name):
         func = self.gcode.register_command(name, None)
@@ -298,7 +299,9 @@ class Machine:
                 and not self.sd.is_active() and not self.nozzle.target_temp
                 and not self.bed.target_temp and not self.gcode.mutex.test()
                 and soft_cancel.get_stop_reason(self.printer) is None)
+    # (klippy is ready once every macro of the test is there)
     def run(self, until):
+        self.printer.send_event("klippy:ready")
         self.at(until, self.reactor.end)
         self.reactor.run()
         self.dir.cleanup()
