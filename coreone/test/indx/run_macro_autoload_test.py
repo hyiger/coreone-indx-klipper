@@ -816,6 +816,11 @@ class Tests(run_filament_sensor_test.Tests):
         wait_for(lambda: not mapping()['enabled'] and not mapping()['joins'],
                  8., "the mapping to end with its print")
         api.gcode_ok("G12 S91\nM400", 60.)
+        # (the spool of tool 1 is taken out.  The machine does not see that,
+        # and in the tests after this one what they load would be at the
+        # tip of its nozzle before it is hot)
+        with machine.lock:
+            del machine.filaments[1]
         self.set_filament(0, True)
         self.set_filament(1, True)
         self.wait_sensors(["has_filament"] * 8)
