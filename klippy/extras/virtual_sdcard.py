@@ -472,6 +472,10 @@ class VirtualSD:
                 self.gcode.run_script_in_mutex(script)
         except:
             logging.exception("virtual_sdcard on_error")
+            # (it did not get to the end, where the heaters go off)
+            heaters = self.printer.lookup_object('heaters', None)
+            if heaters is not None and not self.printer.is_shutdown():
+                heaters.turn_off_all_heaters()
         self.on_error_running = False
     # (what stops the print does not stop that, see soft_cancel.py)
     # Whether a line of the file runs that sets the temperature of the bed

@@ -396,6 +396,12 @@ class SoftCancel:
                     self.gcode.respond_info("action:cancel")
                     self.printer.send_event("pause_resume:cancel_host_print")
                 self.gcode.run_script_in_mutex("TURN_OFF_HEATERS")
+        except Exception:
+            # The macro may have turned one on before it failed.  (A print that
+            # it has begun keeps its heaters)
+            if vsd is None or not vsd.is_active():
+                self._heaters_off()
+            raise
         finally:
             # A file that is still loaded (there is no CANCEL_PRINT, or it
             # failed): nothing is to go on with it

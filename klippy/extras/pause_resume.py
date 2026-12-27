@@ -17,7 +17,7 @@ class PauseResume:
     # of the print).  And whether a cancel of these runs, and the pause that
     # waits was told of
     requests = ()
-    canceling = pause_told = False
+    canceling = canceled = pause_told = False
     def __init__(self, config):
         self.printer = config.get_printer()
         self.gcode = self.printer.lookup_object('gcode')
@@ -183,21 +183,32 @@ class PauseResume:
         return True
     def _run_request(self, name, script):
         job = self._find_job()[0]
-        self.canceling = name == "CANCEL_PRINT"
+        self.canceling, self.canceled = name == "CANCEL_PRINT", False
         try:
             self.gcode.run_script_in_mutex(script)
         except self.gcode.error:
-            # A wait may have been cut short for the cancel: the print must
-            # not go on without that temperature
-            if (self.canceling and job is not None
-                and self._find_job()[0] == job
-                and not self.printer.is_shutdown()):
-                self.cmd_CANCEL_PRINT(self.gcode.create_gcode_command(
-                    "CANCEL_PRINT", "CANCEL_PRINT", {}))
-                self.printer.lookup_object('heaters').turn_off_all_heaters()
+            if self.canceling and not self.printer.is_shutdown():
+                self._finish_cancel(job)
             raise
         finally:
             self.canceling = False
+    # The macro in place of CANCEL_PRINT failed, before the cancel in it or
+    # after that.  What it leaves out is done here: nobody else turns the
+    # heaters off (#479), and a print whose wait was cut short for the cancel
+    # must not go on without that temperature
+    def _finish_cancel(self, job):
+        now = self._find_job()[0]
+        if now is not None and now != job:
+            # (the macro has begun the next print)
+            return
+        heaters = self.printer.lookup_object('heaters', None)
+        if heaters is not None:
+            heaters.turn_off_all_heaters()
+        # (also without a number: a print of a host that is not known, or a
+        # file that is still loaded or a pause that is held after its print)
+        if not self.canceled:
+            self.cmd_CANCEL_PRINT(self.gcode.create_gcode_command(
+                "CANCEL_PRINT", "CANCEL_PRINT", {}))
     def _is_asked(self, name):
         if not self.requests:
             return False
@@ -449,6 +460,7 @@ class PauseResume:
             # (or that M25 paused) is still loaded
             self.v_sd.cancel_stopped_job()
         self._forget_pause()
+        self.canceled = True
 
 def load_config(config):
     return PauseResume(config)
