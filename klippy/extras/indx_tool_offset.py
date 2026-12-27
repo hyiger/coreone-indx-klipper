@@ -573,6 +573,8 @@ class IndxToolOffset:
                 try:
                     return measure()
                 except self.printer.command_error as e:
+                    if getattr(e, 'is_asked', False):
+                        raise
                     if (attempt >= self.tool_retries
                         or self.printer.is_shutdown()
                         or soft_cancel.is_aborting(self.printer)):

@@ -137,6 +137,8 @@ class FakeReactor:
         return 0.
     def register_callback(self, callback):
         callback(0.)
+    def pause(self, waketime):
+        return waketime
 
 class FakeTemplate:
     def create_template_context(self):

@@ -410,6 +410,13 @@ For example:
 As with the "gcode/script" endpoint, this endpoint only completes
 after any pending G-Code commands complete.
 
+A command that waits for a temperature ends at once for this request.
+The request is only for the print that runs or is paused when it is
+sent: it does nothing if that print is over when its turn comes, and
+is an error if another one has started since. The same goes for a
+"gcode/script" request that only has CANCEL_PRINT, PAUSE or RESUME in
+it. That may also name the print, as in "CANCEL_PRINT JOB=3".
+
 ### pause_resume/pause
 
 This endpoint is similar to running the "PAUSE" G-Code command. For

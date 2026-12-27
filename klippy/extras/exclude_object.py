@@ -366,11 +366,32 @@ class ExcludeObject:
 
         self.current_object = None
 
+    # What a screen sends may wait for its turn until that print is over, or
+    # until somebody else has skipped the other objects.  JOB: the number of
+    # the print that it means (indx_toolchanger.job)
+    def _check_sent(self, gcmd, name):
+        job = gcmd.get_int('JOB')
+        changer = self.printer.lookup_object('indx_toolchanger', None)
+        if changer is not None:
+            number, source, state = changer.current_job(False)
+            if state == "none" or number != job:
+                raise gcmd.error("That print is already over, so no object"
+                                 " was skipped")
+        names = [obj["name"] for obj in self.objects]
+        if name not in names:
+            raise gcmd.error("This print has no object %s, so no object was"
+                             " skipped" % (name,))
+        if not [n for n in names if n not in self.excluded_objects + [name]]:
+            raise gcmd.error("%s is the last object of this print, so it"
+                             " wasn't skipped. Cancel the print instead"
+                             % (name,))
     cmd_EXCLUDE_OBJECT_help = "Cancel moves inside a specified objects"
     def cmd_EXCLUDE_OBJECT(self, gcmd):
         reset = gcmd.get('RESET', None)
         current = gcmd.get('CURRENT', None)
         name = gcmd.get('NAME', '').upper()
+        if name and not reset and gcmd.get('JOB', None) is not None:
+            self._check_sent(gcmd, name)
 
         if reset:
             if name:

@@ -20,6 +20,11 @@
 #      asks too, and takes no further line of its file; we then run CANCEL_PRINT
 #      for the normal cleanup.
 #
+# A CANCEL_PRINT that a screen sends ends the heater waits as well, without
+# this section: pause_resume.py notes it before it waits for the mutex, and
+# check_abort() asks for that too.  A PAUSE ends those that the print can do
+# again: M190 and M191 of a file.
+#
 # Config (empty section enables it):
 #   [soft_cancel]
 #   #poll: 0.25     # seconds between flag checks during a wait
@@ -36,25 +41,57 @@ import logging
 # A lost nozzle and a heater that is off are no stop: the loops that heat look
 # at the target for those.
 def get_stop_reason(printer):
-    sdcard = printer.lookup_object('virtual_sdcard', None)
-    soft = printer.lookup_object('soft_cancel', None)
-    protection = printer.lookup_object('chamber_protection', None)
-    if ((sdcard is not None and sdcard.is_on_error_running())
-        or getattr(soft, 'cleaning', False)
-        or (protection is not None and protection.is_cancelling())):
+    if _is_cleanup(printer):
         return None
-    if getattr(soft, 'aborting', False):
+    protection = printer.lookup_object('chamber_protection', None)
+    if getattr(printer.lookup_object('soft_cancel', None), 'aborting', False):
         return "Soft abort"
     if protection is not None and protection.is_stopping_print():
         return "Chamber too hot"
     return None
+# What ends a print runs: its own waits go on
+def _is_cleanup(printer):
+    sdcard = printer.lookup_object('virtual_sdcard', None)
+    soft = printer.lookup_object('soft_cancel', None)
+    protection = printer.lookup_object('chamber_protection', None)
+    return ((sdcard is not None and sdcard.is_on_error_running())
+            or getattr(soft, 'cleaning', False)
+            or (protection is not None and protection.is_cancelling()))
+# Whether a cancel that somebody sent waits for its turn (pause_resume.py).
+# That is no stop: the heaters are on, and the SD card waits for the cancel
+def is_canceled(printer):
+    pause_resume = printer.lookup_object('pause_resume', None)
+    return (pause_resume is not None and pause_resume.is_cancel_asked()
+            and not _is_cleanup(printer))
+# Either: what runs now is not to begin anything more
 def is_aborting(printer):
-    return get_stop_reason(printer) is not None
+    return get_stop_reason(printer) is not None or is_canceled(printer)
+
+# The waits that a cancel ends.  (A dwell, a probe and a homing move go on to
+# their end: a probe that stops halfway in a G28 turns the motors off.)
+HEAT_WAITS = ("heat wait", "temperature wait", "heat soak")
+
 # ... for a loop, whose command it ends
 def check_abort(printer, what="heat wait"):
     reason = get_stop_reason(printer)
     if reason is not None:
         raise printer.command_error("%s during %s" % (reason, what))
+    if what not in HEAT_WAITS or _is_cleanup(printer):
+        return
+    pause_resume = printer.lookup_object('pause_resume', None)
+    if pause_resume is None:
+        return
+    if pause_resume.is_cancel_asked():
+        reason = "Print canceled"
+    elif pause_resume.is_pause_due():
+        reason = "Print paused"
+    else:
+        return
+    # Somebody asked for that, so it is no error of the print (gcode.py and
+    # virtual_sdcard.py look at is_asked)
+    error = printer.command_error("%s during %s" % (reason, what))
+    error.is_asked = True
+    raise error
 
 
 class SoftCancel:

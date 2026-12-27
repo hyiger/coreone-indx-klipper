@@ -384,9 +384,13 @@ class GT911Touch:
                 self._run_gcode(arg.upper())
     def _run_gcode(self, script):
         gcode = self.printer.lookup_object('gcode')
+        pause_resume = self.printer.lookup_object('pause_resume', None)
+        run_script = gcode.run_script
+        if pause_resume is not None:
+            run_script = pause_resume.run_sent
         def run(eventtime):
             try:
-                gcode.run_script(script)
+                run_script(script)
             except Exception:
                 logging.exception("gt911_touch: %s failed", script)
         self.reactor.register_callback(run)

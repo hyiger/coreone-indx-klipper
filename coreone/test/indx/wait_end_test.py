@@ -95,8 +95,10 @@ class FakeGcodeMove:
         return {'position': self.position, 'extrude_factor': 1.}
 
 class FakeWebhooks:
+    def __init__(self):
+        self.endpoints = {}
     def register_endpoint(self, path, callback):
-        pass
+        self.endpoints[path] = callback
 
 # The pin of a heater, and its sensor
 class FakePin:
@@ -512,57 +514,64 @@ def test_no_further_line():
               and m.stats.state == "complete" and m.nozzle.target_temp,
               "a print: %s" % (m.state(),))
 
+# The pseudo-terminal of a host
+class Peer:
+    def __init__(self, m):
+        self.m = m
+        self.sock, self.own = socket.socketpair()
+        self.sock.setblocking(False)
+        self.own.setblocking(False)
+        start_args = {'gcode_fd': self.own.fileno()}
+        m.printer.get_start_args = lambda: start_args
+        self.io = klippy_gcode.GCodeIO(m.printer)
+        self.io._handle_ready()
+        m.printer.get_start_args = lambda: {}
+        # (a socket that is polled by the time of the test)
+        m.reactor.unregister_fd(self.io.fd_handle)
+        m.reactor.register_timer(self.poll, m.reactor.NOW)
+    def poll(self, eventtime):
+        try:
+            self.own.recv(1, socket.MSG_PEEK)
+        except BlockingIOError:
+            return eventtime + .01
+        # (also while a line of an earlier read runs)
+        self.m.reactor.register_callback(self.io._process_data)
+        return eventtime + .01
+    def send(self, when, *lines):
+        data = "".join([line + "\n" for line in lines]).encode()
+        self.m.at(when, lambda: self.sock.sendall(data))
+# A tool changer that knows which print there is, and nothing else
+def add_changer(m):
+    tc = object.__new__(indx_toolchanger.IndxToolchanger)
+    tc.printer, tc.reactor, tc.gcode = m.printer, m.reactor, m.gcode
+    tc.calibrating, tc.tool = None, None
+    tc._init_stream()
+    # (what is read of the head, for a pause and its end)
+    tc.get_print_tool = lambda: (None, None)
+    tc.get_resume_problem = lambda tool, gcode_tool: None
+    tc.is_in_bin = lambda: False
+    tc._xy_homed = lambda eventtime: True
+    m.objects.update(indx_toolchanger=tc, idle_timeout=FakeIdleTimeout())
+    return tc
+# ... and one that prints what a host sends
+def host_machine():
+    m = Machine(True)
+    tc = add_changer(m)
+    m.moved = []
+    for name in ("G1", "M105"):
+        m.gcode.register_command(name, None)
+        m.gcode.register_command(
+            name, lambda gcmd: m.moved.append(gcmd.get_commandline()))
+    peer = Peer(m)
+    m.objects['gcode_io'] = peer.io
+    tc._start_host_print(True)
+    return m, tc, peer
+
 # (#445) The print of a host that is stopped: the lines that the host had sent
 # by then are read, or are about to be.  None of them runs, each is answered,
 # and the print is cancelled once.  What ends something, or asks for the
 # state of the printer, does run
 def test_no_further_line_of_a_host():
-    class Peer:
-        def __init__(self, m):
-            self.m = m
-            self.sock, self.own = socket.socketpair()
-            self.sock.setblocking(False)
-            self.own.setblocking(False)
-            start_args = {'gcode_fd': self.own.fileno()}
-            m.printer.get_start_args = lambda: start_args
-            self.io = klippy_gcode.GCodeIO(m.printer)
-            self.io._handle_ready()
-            m.printer.get_start_args = lambda: {}
-            # (a socket that is polled by the time of the test)
-            m.reactor.unregister_fd(self.io.fd_handle)
-            m.reactor.register_timer(self.poll, m.reactor.NOW)
-        def poll(self, eventtime):
-            try:
-                self.own.recv(1, socket.MSG_PEEK)
-            except BlockingIOError:
-                return eventtime + .01
-            # (also while a line of an earlier read runs)
-            self.m.reactor.register_callback(self.io._process_data)
-            return eventtime + .01
-        def send(self, when, *lines):
-            data = "".join([line + "\n" for line in lines]).encode()
-            self.m.at(when, lambda: self.sock.sendall(data))
-    def machine():
-        m = Machine(True)
-        tc = object.__new__(indx_toolchanger.IndxToolchanger)
-        tc.printer, tc.reactor, tc.gcode = m.printer, m.reactor, m.gcode
-        tc.calibrating, tc.tool = None, None
-        tc._init_stream()
-        # (what is read of the head, for a pause and its end)
-        tc.get_print_tool = lambda: (None, None)
-        tc.get_resume_problem = lambda tool, gcode_tool: None
-        tc.is_in_bin = lambda: False
-        tc._xy_homed = lambda eventtime: True
-        m.objects.update(indx_toolchanger=tc, idle_timeout=FakeIdleTimeout())
-        m.moved = []
-        for name in ("G1", "M105"):
-            m.gcode.register_command(name, None)
-            m.gcode.register_command(
-                name, lambda gcmd: m.moved.append(gcmd.get_commandline()))
-        peer = Peer(m)
-        m.objects['gcode_io'] = peer.io
-        tc._start_host_print(True)
-        return m, tc, peer
     more = [HEAT, "N12 G1 X80 Y65 F3000", "", "; a comment", "M105", "MARK",
             "PAUSE", "CANCEL_PRINT"]
     for stop, wait, late in (
@@ -573,7 +582,7 @@ def test_no_further_line_of_a_host():
             (lambda m: None, ["SOFT_ABORT"], False),
             # (read while the first line still waits)
             (lambda m: m.abort(3.2), ["SLOW SECONDS=2"], True)):
-        m, tc, peer = machine()
+        m, tc, peer = host_machine()
         if late:
             peer.send(2.4, *wait)
             peer.send(2.6, *more)
@@ -592,7 +601,7 @@ def test_no_further_line_of_a_host():
               "%s: the host was told %s" % (what, said))
     # The next print of the host, and a line that somebody types in its
     # terminal while a file is stopped, run
-    m, tc, peer = machine()
+    m, tc, peer = host_machine()
     peer.send(2.4, "SOFT_ABORT", "MARK")
     m.at(4., lambda: tc._start_host_print(True))
     peer.send(4.1, HEAT, "G1 X1", "MARK")
@@ -600,6 +609,45 @@ def test_no_further_line_of_a_host():
     check(m.ran == ["CANCEL_PRINT", "MARK"] and m.moved == ["G1 X1"]
           and m.nozzle.target_temp == 215.,
           "the next print of a host: moved %s, %s" % (m.moved, m.state()))
+
+# A host that sends one line for each "ok", and once it reads "action:cancel"
+# its own end of the print.  A screen cancels while a line runs: the next line
+# of the print, sent for the "ok" of that one, does not run any more, and what
+# the host sends for the cancel does, also if the host had nothing left to
+# send.  A host that cancels its print itself goes on with its lines
+def test_last_line_of_a_host():
+    end = ["G1 X1", "HOST_PRINT STATE=end", "MARK"]
+    for lines, moved in (
+            (["SLOW SECONDS=2", "G1 X80 Y65", HEAT, "MARK"], ["G1 X1"]),
+            (["SLOW SECONDS=2"], ["G1 X1"]),
+            (["SLOW SECONDS=2", "CANCEL_PRINT", "G1 X80 Y65", "MARK"],
+             ["G1 X80 Y65"])):
+        m, tc, peer = host_machine()
+        what, own_cancel = "%s" % (lines,), "CANCEL_PRINT" in lines
+        left, sent = list(lines), []
+        def send_next():
+            if left:
+                sent.append(left.pop(0))
+                peer.send(m.reactor.now + .02, sent[-1])
+        def hear(msg):
+            for line in msg.split("\n"):
+                if "action:cancel" in line and not own_cancel:
+                    left[:] = end
+                    if not sent:
+                        send_next()
+                elif line == "ok":
+                    sent.pop(0)
+                    send_next()
+        m.gcode.register_output_handler(hear)
+        m.gcode.register_command("HOST_PRINT", tc.cmd_HOST_PRINT)
+        m.at(2.4, send_next)
+        if not own_cancel:
+            m.send("TURN_OFF_HEATERS\nCANCEL_PRINT", 3.)
+        m.run(12.)
+        check(m.ran == ["SLOW", "CANCEL_PRINT", "MARK"] and m.moved == moved
+              and not left and not sent
+              and (own_cancel or not m.nozzle.target_temp),
+              "a host with %s: moved %s, %s" % (what, m.moved, m.state()))
 
 class FakeIdleTimeout:
     def get_status(self, eventtime):

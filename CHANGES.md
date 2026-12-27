@@ -1192,6 +1192,18 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   turned off, and the heater self-test waited for ever for a reading or a nozzle that was gone while a
   heater cooled down. New `gcode_input_test.py` and `wait_end_test.py`, which lists every loop of
   `klippy/extras` that waits, with what ends it. — 2026-12-24
+- **Pause works while the bed or the chamber heats (host-side, NO reflash; ⚠ SIMULATED ONLY).** A Pause
+  of a screen during `M190` or `M191` of a file had to wait until they were warm. It now ends that wait
+  as a Cancel does, the targets stay, and `RESUME` runs the line again (`is_wait_line()` of
+  `klippy/extras/virtual_sdcard.py`). In any other wait it comes after that command, as before.
+  — 2026-12-26
+- **Cancel works while the printer heats (host-side, NO reflash; ⚠ SIMULATED ONLY).** A Cancel on a
+  screen waited until the nozzle, the bed or the chamber was warm, as a wait for a temperature keeps
+  g-code to itself. `klippy/extras/pause_resume.py` now notes what a screen sends before it waits for
+  its turn, and `check_abort()` of `soft_cancel.py` ends the wait for a cancel. That is no error of the
+  print. A pause says that it comes after the step that runs. Cancel, Pause and Resume are also only for
+  the print that there was when they were sent, or that they name (`CANCEL_PRINT JOB=3`): one that came
+  too late used to hit the next print. New test `coreone/test/indx/heat_cancel_test.py`. — 2026-12-26
 - **INDX: a nozzle lost while it is heated no longer blocks g-code (host-side, NO reflash).** A lost
   nozzle turns the heater off at once and does the rest when the running g-code lets it. A running
   `M109` never did: with a target of zero the heater of the head counted as busy until the nozzle
@@ -1225,6 +1237,17 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   paused and no further command ran. It now pauses with `run_script_from_command()`. The simulated
   machine got `[virtual_sdcard]` and `[pause_resume]`, and the test loses its nozzle while a file is
   printed. — 2026-12-07
+- **A filament change and a skipped object name their print (host-side, NO reflash; ⚠ SIMULATED ONLY).** A
+  command that a screen sends may wait behind a long step, and could then begin a second filament change or
+  skip an object of the next print. `M600 CHANGE=<c>` only goes on with that change, `M600 JOB=<j>` and
+  `EXCLUDE_OBJECT NAME=<name> JOB=<j>` only work in that print, and with `JOB` the last object that is
+  left isn't skipped. Without these parameters both are as before. `covers` of `_SCREEN_CHECK` lists what the
+  printer looks at, for a screen that also runs with older versions. — 2026-12-26
+- **A cancel also stops the line that a computer sends last (host-side, NO reflash; ⚠ SIMULATED ONLY).** A
+  computer that streams a print sends its next line for each `ok`. When a cancel waited behind a long line
+  (`M109`, `G28`), that next line was on its way as the cancel ran, and ran after it: the nozzle could heat
+  again, or the printer home, with nobody printing. `CANCEL_PRINT` now reads it first (0.1 s) and leaves it
+  out. What the computer sends once it reads `action:cancel` runs as before. — 2026-12-26
 - **INDX: a tool change at the end of an axis no longer fails (host-side, NO reflash).** The head
   returns to where the new nozzle is at the place of the last one. With tool offsets that can be
   past the end of an axis — after `G28 X Y`, when the head stands at both endstops, or when a tool

@@ -361,6 +361,53 @@ def test_lost_nozzle():
           "M600 with an empty head: %s, %s" % (error, printer.ran))
     print("ok   a nozzle that is lost while the change waits")
 
+# What a screen sends for a change or a print that is over by its turn: it
+# begins no change, and touches nothing.  (klippy leaves the "=" at a value.)
+def test_sent_late():
+    def change(streamed=False):
+        machine = Machine(state="printing", streamed=streamed, idle="Printing")
+        printer = Printer(machine)
+        check(printer.press("M600") is None, "M600: %s" % (printer.ran,))
+        button = unloaded(printer, "M600")
+        machine.state, machine.idle = "paused", "Ready"
+        number = printer.m600()['change']
+        return machine, printer, button, number
+    def refused(printer, script, text, what):
+        before = dict(printer.m600())
+        error = printer.press(script)
+        check(text in str(error) and "No filament was changed" in str(error)
+              and not printer.ran and dict(printer.m600()) == before,
+              "%s, %s: %s, %s" % (script, what, error, printer.ran))
+    machine, printer, button, number = change()
+    job = printer.status['indx_toolchanger']['job']
+    for equals in ("", "="):
+        for script in ("M600 CHANGE=%s%d", "M600 TOOL=0 CHANGE=%s%d"):
+            error = printer.press(script % (equals, number))
+            check(error is None and "PAUSE" not in printer.ran
+                  and button in printer.buttons().values()
+                  and printer.m600()['change'] == number,
+                  "%s: %s, %s" % (script, error, printer.ran))
+        check(printer.press("M600 JOB=%s%d" % (equals, job)) is None,
+              "the print's own number: %s" % (printer.ran,))
+    for late in (number - 1, number + 1, 0):
+        refused(printer, "M600 TOOL=0 CHANGE=%d" % (late,),
+                "filament change that this was for is over", "another one")
+    refused(printer, "M600 JOB=%d" % (job + 1,), "is over", "another print")
+    for bad in ("", "-1", "x", "1.5", "nan"):
+        for name in ("JOB", "CHANGE"):
+            refused(printer, "M600 %s=%s" % (name, bad), "whole number", "bad")
+    # That change is done, and the print goes on
+    check(printer.press(button) is None, "%s: %s" % (button, printer.ran))
+    check(printer.press(printer.buttons()["_PRINT_CHANGE_RESUME"]) is None
+          and not machine.paused, "Resume print: %s" % (printer.ran,))
+    machine.state = "printing"
+    refused(printer, "M600 TOOL=0 CHANGE=%d" % (number,),
+            "filament change that this was for is over", "after its end")
+    # ... and a first M600 of the print with its number begins one
+    check(printer.press("M600 JOB=%d" % (job,)) is None
+          and "PAUSE" in printer.ran, "M600 JOB: %s" % (printer.ran,))
+    print("ok   M600 of a screen that comes too late")
+
 # The buttons of a change in a host's print, at both of its prompts, after
 # the host ended the print, cancelled it (its script turns the heaters
 # off, not the motors), or started the next one, with klippy still paused

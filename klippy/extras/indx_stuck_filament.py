@@ -502,7 +502,10 @@ class IndxStuckFilament:
                 self.gcode.run_script_from_command(
                     script.render(context) + "\nM400")
                 return
-            except Exception:
+            except Exception as e:
+                if getattr(e, 'is_asked', False):
+                    # (the print is being canceled: that has the next turn)
+                    return
                 logging.exception("%s: %s_gcode", self.name, cause)
             # A script that failed must not leave the print going on
             if self.printer.is_shutdown() or not self._is_printing():

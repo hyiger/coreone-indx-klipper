@@ -230,7 +230,10 @@ class GCodeDispatch:
             try:
                 handler(gcmd)
             except self.error as e:
-                self._respond_error(str(e))
+                # (what somebody ended on purpose is no error to show:
+                # soft_cancel.py)
+                if not getattr(e, 'is_asked', False):
+                    self._respond_error(str(e))
                 self.printer.send_event("gcode:command_error")
                 if not need_ack:
                     raise

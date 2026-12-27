@@ -846,6 +846,34 @@ stays where the cancel left it. `klippy.log` lists them ("Not run, as the print 
 `M105`, `M112`, `M114`, `M115`, `SOFT_ABORT`, `TURN_OFF_HEATERS`, `RESTART`, `FIRMWARE_RESTART` and
 `HOST_PRINT STATE=end` do run. (Simulated only.)
 
+**Cancel, Pause and Resume of a screen while the printer heats.** A wait for a temperature (`M109`,
+`M190`, `M191`, `TEMPERATURE_WAIT`, `SOAK_WAIT`, the waits in a tool change, a purge or a filament
+change) keeps g-code to itself, and the command of a screen would only run after it. (Simulated only.)
+
+- A **cancel** ends such a wait within a second, and then `CANCEL_PRINT` runs. The rest of the command
+  that waited, and every other line of the file, is left out. The print counts as canceled, not as
+  failed: `on_error_gcode` doesn't run. Who typed the wait in a console gets "Print canceled during heat
+  wait". A move, a dwell (`G4`), a homing move and a mesh still go on to their end first.
+- A **pause** ends `M190` and `M191` of a file at once. The bed and the chamber keep what they were
+  set to, and `RESUME` runs that line again, so the print still waits for them. `RESUME` needs a
+  nozzle that is heated or not there: a start g-code that waits for the bed first should set the nozzle
+  before that (the one in `coreone/slicer` does).
+- Any other **pause** comes after the command that waits, and says so: "The print will pause after this
+  step". That is also a pause of `M190` in the print of a host, or of a macro in its place.
+- Each of them is **for the print that there was when it was sent**. If that print is over when its turn
+  comes, nothing is done ("That print is already over, so it wasn't canceled"), and the next print is
+  left alone ("Another print has started since, so it wasn't canceled. Try again if you mean this one",
+  an error). While a cancel waits, a pause or a resume does nothing ("The print is being canceled, so it
+  wasn't paused").
+- A screen can name the print: `CANCEL_PRINT JOB=<n>`, `PAUSE JOB=<n>`, `RESUME JOB=<n>`, with the
+  number in `printer.indx_toolchanger.job` (without the tool changer: `print_stats.job_count`). This is
+  read only when it is the whole script, and the macro of that name doesn't get it.
+- If the `CANCEL_PRINT` macro fails, the print is over all the same and the heaters go off.
+
+This is for what Moonraker, a screen of the printer (menu, touch) or another client of the API sends as
+the one command of a script. In a macro, in a file and in the terminal of a host these commands are what
+they were.
+
 A file counts as printing from the moment that its start is accepted, before its first line is read:
 a command that is sent together with the start, or in the same script after it, finds a print that
 runs.
@@ -2316,6 +2344,16 @@ is refused then as well. A pause that the host announced
 (`HOST_PRINT STATE=pause`) is still the print, and its buttons work. A cancel (`CANCEL_PRINT`) also
 closes the prompt of the change on every screen. Simulated only.
 
+`M600 TOOL=<n> CHANGE=<c>` only goes on with that change (`change` of `printer["gcode_macro M600"]`):
+it is refused if that one is over, and begins none. `M600 JOB=<j>` is refused in another print. Both are
+for a screen, whose command may wait for its turn until the change or the print is over. Simulated
+only.
+
+A printer that doesn't know one of these parameters ignores it without a word. So a screen sends them only
+to one that lists them in `printer["gcode_macro _SCREEN_CHECK"].covers`: `job` (`JOB` of `CANCEL_PRINT`,
+`PAUSE`, `RESUME`, `M600` and `EXCLUDE_OBJECT`), `change` (`CHANGE` of `M600`) and `last_object` (with
+`JOB`, `EXCLUDE_OBJECT` refuses the last object).
+
 `M600` changes the filament at the temperature that the print has the nozzle at. If that is more than
 15 °C below the nozzle temperature of the tool's filament in `[filaments]`, it takes the latter, and
 gives the print its own temperature back at the end: after each pick of a tool the slicer first heats
@@ -3429,7 +3467,8 @@ and the other macros. `RESUME` goes to where the file goes on, and the rest of t
 left out. After a tool change, a visit to the waste bin or a home nothing is made up for the way to
 a canceled object. (Before, the first `G0 Z` in the waste bin could take the nozzle through its
 wall, and `PAUSE` and `M600` did not move.) With the print canceled the list of its objects is
-empty.
+empty. A screen sends `EXCLUDE_OBJECT NAME=<name> JOB=<j>`: that is refused in another print, and for
+the last object that is left (cancel the print instead).
 
 A configuration of your own also wants `[gc_tune]`, which `coreone/config/machine-common.cfg` has.
 Klipper runs Python's garbage collection itself when it looks idle, also between the steps of a
