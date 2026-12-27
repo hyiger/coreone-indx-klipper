@@ -12,6 +12,8 @@
 #   prints (#379).
 # - a question of a macro that is on a screen before its number is saved: a
 #   write that fails would give the number to the next one as well (#478)
+# - a delayed g-code that decides something itself: it is evaluated before it
+#   waits for its turn, and another print may have begun by then (#486)
 #
 # A place that looks like one is in a list here, with the reason why it is
 # right (or that it is still to be changed).
@@ -427,9 +429,35 @@ def test_question_numbers():
                                                 section))
     check(count >= 30, "only %d questions were looked at" % (count,))
 
+######################################################################
+# Delayed g-code
+######################################################################
+
+# What one may read: which print it is for, and when it comes again
+KNOWN_READ = ("_PRINT_AFTER_START ID=", "UPDATE_DELAYED_GCODE ID=")
+
+def test_delayed_gcode():
+    count = 0
+    names = glob.glob(os.path.join(MACROS, "*.cfg"))
+    names += glob.glob(os.path.join(MACROS, "..", "config", "*.cfg"))
+    for name in sorted(names):
+        with open(name) as f:
+            parts = re.split(r"^(?=\[)", f.read(), flags=re.M)
+        for part in parts:
+            if not part.startswith("[delayed_gcode "):
+                continue
+            count += 1
+            for line in part.split("gcode:\n", 1)[1].split("\n"):
+                line = line.strip()
+                check("{" not in line or line.startswith(("#",) + KNOWN_READ),
+                      "%s %s: what it looks at may be over when it has its"
+                      " turn. Look in a macro that it runs: %s"
+                      % (os.path.basename(name), part.split("\n")[0], line))
+    check(count >= 10, "only %d were looked at" % (count,))
+
 if __name__ == "__main__":
     for test in (test_order, test_questions, test_new_prints,
-                 test_question_numbers):
+                 test_question_numbers, test_delayed_gcode):
         test()
         print("ok   %s" % (test.__name__,))
     print("PASSED")

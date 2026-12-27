@@ -2327,14 +2327,15 @@ Without a `runout_gcode`:
 A `runout_gcode` that fails pauses the print too (`pause_on_runout`, on by default). A print that
 is resumed while the sensor still sees no filament is stopped again, the same way.
 
-The sensor of a tool that waits in its dock stops nothing. The runout counts, as above, when that
-tool is picked and still has no filament. Nor does that of a tool that was merely left in the head
-when the print began, or that the printer picks by itself for the lever of the chamber vent: a tool
-counts once the g-code of the print picks it (`T<n>`, also when it is in the head already), feeds
-filament with it, or a spool join takes it. A print is a file that the printer prints from its
-virtual SD card, or one that a host prints by sending its g-code line by line (the host is told
-to stop: `action:paused`); g-code that a user types is none, and a tool without filament can be
-moved about.
+A runout that is seen in the last command of a print has no effect on the next print, which is
+stopped only for a tool of its own. The sensor of a tool that waits in its dock stops nothing. The
+runout counts, as above, when that tool is picked and still has no filament. Nor does that of a
+tool that was merely left in the head when the print began, or that the printer picks by itself for
+the lever of the chamber vent: a tool counts once the g-code of the print picks it (`T<n>`, also
+when it is in the head already), feeds filament with it, or a spool join takes it. A print is a
+file that the printer prints from its virtual SD card, or one that a host prints by sending its
+g-code line by line (the host is told to stop: `action:paused`); g-code that a user types is none,
+and a tool without filament can be moved about.
 
 `M600` of the macros takes a print the same way (the print job of `printer.indx_toolchanger`,
 `job_state`: a print of the virtual SD card or of a host, running or paused, but not a pause with
@@ -2685,7 +2686,8 @@ message says so and the print goes on. Once the fan has turned, the next stall p
 again, and so does the same stall in the next print.
 
 A command that is running is finished first. The start of a print is one long command: a fan that
-fails while the bed heats up gives its message at once, and the pause comes after the start.
+fails while the bed heats up gives its message at once, and the pause comes after the start. If
+another print has begun by then, its fan has ten seconds of its own.
 
 To check the fan between two prints, run `INDX_SELFTEST CHECKS=fans` (see
 [Self-test](#self-test)). The first printer's read 13363 rpm there.

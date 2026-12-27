@@ -144,14 +144,14 @@ class IndxHeatbreakFan:
                 not self._is_to_switch_off(eventtime)
                 or eventtime - self.off_time < STALE_TIME):
             return
+        number, source, state = self.changer.current_job(False)
         if not self.told:
-            number, source, state = self.changer.current_job(False)
             msg = STALLED
             if state == "printing" and number == self.paused_job:
                 msg += GOES_ON
             self.gcode.respond_info(msg)
         self.stalled = self.told = self.acting = True
-        self.reactor.register_callback(self._act)
+        self.reactor.register_callback(lambda e: self._act(number))
     # A print is a file that the printer prints, or one that a host prints
     # by sending its g-code
     def _is_to_pause(self):
@@ -166,19 +166,19 @@ class IndxHeatbreakFan:
         return (bool(self.head.get_status(eventtime)['target'])
                 and not self.changer.print_or_pause(False))
 
-    def _act(self, eventtime):
+    def _act(self, job):
         # (an error in a callback of the reactor would stop klippy)
         try:
             # Between two commands
             with self.gcode.get_mutex():
-                paused = self._handle_stall()
+                paused = self._handle_stall(job)
             if paused and self.changer.current_job(False)[2] == "paused":
                 self.printer.send_event("indx_beeper:needs_user")
         except Exception:
             logging.exception("%s: a fan that has stopped", self.name)
         self.acting = False
-    # Returns whether it paused a print
-    def _handle_stall(self):
+    # Returns whether it paused a print.  job: the one that it was seen in
+    def _handle_stall(self, job):
         # This had to wait for the command that was running, however long
         # that took: the fan may turn again, and the print be over
         if not self.stalled or self.printer.is_shutdown():
@@ -191,9 +191,11 @@ class IndxHeatbreakFan:
                     "The nozzle heater was turned off because the heat break"
                     " fan isn't turning")
             return False
+        if self.changer.current_job(False)[0] != job:
+            # (the fan of the print that began since has its own time to turn)
+            return False
         self.told = True
-        self.paused_job = self.changer.current_job(False)[0]
-        self.message_job = self.paused_job
+        self.paused_job = self.message_job = job
         if self.script is not None:
             try:
                 context = self.script.create_template_context()

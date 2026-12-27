@@ -1843,6 +1843,24 @@ def test_autoload_in_a_print():
               and printer.status[al].asking == -1,
               "PLA after %s: %s" % (what, printer.ran))
 
+# The look has its turn after the command that runs, and that may have begun a
+# print (#486): the offer is made after it
+def test_autoload_that_waited():
+    al = "gcode_macro AUTOLOAD"
+    printer = autoload_printer()
+    insert(printer)
+    look = printer.env.from_string(printer.macros[
+        "DELAYED _AUTOLOAD_WATCH"]).render(printer=printer.status)
+    host(printer, "printing")
+    printer.ran = []
+    printer.run(look)
+    check("prompt_" not in " ".join(printer.ran)
+          and printer.status[al].asking == -1, "an offer in the print that"
+          " began since: %s" % (printer.ran,))
+    runner.idle(printer)
+    check(sorted(watch(printer)) == ["Not now", "PETG", "PLA"],
+          "the offer after that print: %s" % (printer.ran,))
+
 # The new filament of an M600 is offered by nobody while its prompt waits,
 # nor once it is loaded.  It is when the print is cancelled at that prompt:
 # the tool is empty then ([filaments], and what M600 has on record)

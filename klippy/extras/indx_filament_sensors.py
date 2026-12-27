@@ -136,10 +136,10 @@ class IndxFilamentSensors:
         # (set while one runs, as the hold of stock_extension.py)
         self.hold = False
         self.head = None
-        # Tools whose runout was acted on, and the one it was for last in
-        # the print that runs, with the number of that print (PrintJob of
-        # the tool changer)
-        self.handled = set()
+        # Tools whose runout was acted on, and in which print (its number:
+        # PrintJob of the tool changer), and the one it was for last in the
+        # print that runs, with the number of that one
+        self.handled, self.handled_job = set(), None
         self.runout_tool = self.runout_job = None
         self.was_printing = False
         printer.register_event_handler("klippy:ready", self._handle_ready)
@@ -243,16 +243,20 @@ class IndxFilamentSensors:
         if changer is None or changer.tool is None:
             return None
         return changer.tool if changer.tool < SENSOR_COUNT else None
+    def _job_number(self):
+        changer = self.printer.lookup_object('indx_toolchanger', None)
+        return None if changer is None else changer.current_job(False)[0]
     # Did the filament of the tool that prints run out?
     def _check_runout(self):
         state = self._print_state()
         printing = state == "printing"
-        if state not in ("printing", "paused") or (printing
-                                                   and not self.was_printing):
+        job = self._job_number()
+        if (state not in ("printing", "paused") or job != self.handled_job
+            or (printing and not self.was_printing)):
             # A print that starts, or goes on after a pause, is stopped
             # again if the tool is (still) without filament
             self.handled.clear()
-        self.was_printing = printing
+        self.was_printing, self.handled_job = printing, job
         for sensor in self.sensors:
             if sensor.state == "has_filament":
                 self.handled.discard(sensor.tool)
@@ -270,31 +274,33 @@ class IndxFilamentSensors:
             # looked at again once it is clear which one prints)
             return
         self.handled.add(tool)
-        self.reactor.register_callback(lambda e: self._runout(tool))
-    def _runout(self, tool):
+        self.reactor.register_callback(lambda e: self._runout(tool, job))
+    def _runout(self, tool, job):
         # (an error in a callback of the reactor would stop klippy)
         try:
             # Between two commands of the print
             with self.gcode.get_mutex():
-                handled = self._handle_runout(tool)
+                handled = self._handle_runout(tool, job)
             if handled and self._print_state() == "paused":
                 self.printer.send_event("indx_beeper:needs_user")
         except Exception:
             logging.exception("%s: runout of tool %d", self.name, tool)
     # (True: it did run out, and something was done about it)
-    def _handle_runout(self, tool):
+    def _handle_runout(self, tool, job):
         # What was seen may be over by now: this had to wait for the
-        # command that was running, which may have been a tool change
+        # command that was running, which may have been a tool change, or
+        # the last one of the print (what the next one needs is seen by the
+        # next look, #486)
+        if self._job_number() != job:
+            return False
         sensor = self.sensors[tool]
+        changer = self.printer.lookup_object('indx_toolchanger', None)
         if (self._tool_in_head() != tool or sensor.state != "no_filament"
-            or not sensor.enabled or self._print_state() != "printing"):
+            or not sensor.enabled or self._print_state() != "printing"
+            or (changer is not None and not changer.is_print_tool(tool))):
             self.handled.discard(tool)
             return False
-        changer = self.printer.lookup_object('indx_toolchanger', None)
-        self.runout_job = None
-        if changer is not None:
-            self.runout_job = changer.current_job(False)[0]
-        self.runout_tool = tool
+        self.runout_tool, self.runout_job = tool, job
         logging.info("%s: the filament of tool %d ran out", self.name, tool)
         self.gcode.respond_info("Tool %d ran out of filament" % (tool,))
         pause_resume = self.printer.lookup_object('pause_resume', None)

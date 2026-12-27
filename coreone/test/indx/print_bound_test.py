@@ -14,6 +14,8 @@
 # - a runout is one of the print that runs, or none
 # - and one of a tool that the print uses: not of the one that was left in
 #   the head before its first T<n>
+# - one that was seen in a print and has its turn in the next one is of
+#   neither (#486)
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import os, sys
@@ -90,7 +92,7 @@ class Machine(print_job_test.Machine):
             indx_filament_sensors.IndxFilamentSensors)
         s.printer, s.reactor, s.name = self, self.reactor, "sensors"
         s.state, s.gcode, s.hold = "ok", self.gcode, 0
-        s.handled, s.was_printing = set(), False
+        s.handled, s.handled_job, s.was_printing = set(), None, False
         s.runout_tool = s.runout_job = None
         s.runout_gcode, s.runout_pause = None, False
         s.sensors = [type("Sensor", (), {
@@ -301,7 +303,8 @@ def test_runout():
         m.changer.tool = tool
         m.objects['idle_timeout'].state = "Printing"
         m.sensors.sensors[tool].state = "no_filament"
-        m.sensors._handle_runout(tool)
+        m.changer.note_print_tool()
+        m.sensors._handle_runout(tool, m.look()[0])
         m.sensors.sensors[tool].state = "has_filament"
     m.gcode.run_script_from_command = lambda script: None
     check(status() == (None, None), "at the start: %s" % (status(),))
@@ -378,6 +381,110 @@ def test_tool_of_a_file():
     # ... which it picks (T1), as the slicer has it
     m.pick(1)
     check(m.stops_for() == [1], "T1 with tool 1 in the head")
+
+# A runout has its turn between two commands, and that may be in the next
+# print (#486): it is not one of that print, whose own is found all the same
+def test_late_runout():
+    def print_of(m, host):
+        if host:
+            m.host_print('start')
+            m.objects['idle_timeout'].state = "Printing"
+        else:
+            m.stats.start()
+    def over(m, host):
+        if host:
+            m.host_print('end')
+        else:
+            m.stats.state = "complete"
+    for hosts in ((False, False), (True, True), (True, False),
+                  (False, True)):
+        # (looks at the sensors after the first print, and in the next one)
+        for between, since in ((0, 0), (2, 0), (0, 1), (2, 2)):
+            for uses in (False, True):
+                m = runout_machine()
+                waits = []
+                m.reactor.register_callback = waits.append
+                m.changer.busy = False
+                def its_turn():
+                    del m.gcode.ran[:], m.gcode.said[:]
+                    due, waits[:] = waits[:], []
+                    for callback in due:
+                        callback(m.reactor.now)
+                    return [l for l in m.gcode.ran if "M600" in l]
+                m.gcode.start = lambda: None
+                m.gcode.get_mutex = Mutex
+                m.sensors.runout_gcode = M600
+                what = "prints of hosts %s, looks %s, tool used %s" % (
+                    hosts, (between, since), uses)
+                print_of(m, hosts[0])
+                m.pick(1)
+                check(m.stops_for() == [1] and len(waits) == 1,
+                      "%s: the first print: %s" % (what, waits))
+                over(m, hosts[0])
+                for i in range(between):
+                    m.stops_for()
+                print_of(m, hosts[1])
+                number = m.look()[0]
+                if uses:
+                    m.pick(1)
+                for i in range(since):
+                    m.stops_for()
+                own = uses and since
+                check(len(waits) == 1 + bool(own), "%s: %d wait"
+                      % (what, len(waits)))
+                ran = its_turn()
+                st = m.sensors.get_status(m.reactor.now)
+                check(len(ran) == bool(own)
+                      and st['runout_job'] == (number if own else None)
+                      and st['runout_tool'] == (1 if own else None)
+                      and bool(m.gcode.said) == bool(own),
+                      "%s: the runout of the first print ran %s, %s, said %s"
+                      % (what, ran, st, m.gcode.said))
+                if own:
+                    continue
+                # The print picks the tool that is empty: a runout of its own
+                m.pick(1)
+                check(m.stops_for() == [1] and len(its_turn()) == 1
+                      and m.sensors.runout_job == number,
+                      "%s: its own runout, %s" % (what, m.sensors.runout_job))
+    # In the same print, with its tool, also after a pause
+    m = runout_machine()
+    waits = []
+    m.reactor.register_callback = waits.append
+    m.gcode.start, m.gcode.get_mutex = lambda: None, Mutex
+    m.sensors.runout_gcode = M600
+    m.stats.start()
+    m.pick(1)
+    m.stops_for()
+    m.stats.state = "paused"
+    m.stats.state = "printing"
+    waits[0](m.reactor.now)
+    check(m.gcode.ran == ["M600\nM400"], "in its print: %s" % (m.gcode.ran,))
+    # The print has picked another tool, and the vent took the empty one
+    m = runout_machine()
+    m.gcode.start, m.gcode.get_mutex = lambda: None, Mutex
+    m.reactor.register_callback = waits.append
+    m.sensors.runout_gcode = M600
+    m.stats.start()
+    m.pick(1)
+    m.stops_for()
+    m.pick(2)
+    m.changer._change_tool(1)
+    waits[-1](m.reactor.now)
+    check(not m.gcode.ran and not m.sensors.handled, "a tool that the print"
+          " no longer has: %s" % (m.gcode.ran,))
+
+class Mutex:
+    def __enter__(self):
+        pass
+    def __exit__(self, *args):
+        pass
+
+class M600:
+    create_template_context = dict
+    @staticmethod
+    def render(context):
+        return "M600"
 
 # A print without a T<n> uses what is in the head once it feeds
 def test_print_without_a_pick():
