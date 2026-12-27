@@ -84,7 +84,7 @@ Then add what you want, with what it needs before it. Each file names that at it
 |---|---|---|
 | `client.cfg` | `mainsail.cfg`, `filament.cfg` (the moves of a pause by the printer); `cancel.cfg` for its cancel hook, or the hook taken away (above) | `[indx_toolchanger]`, `[indx_nozzle_cleaner]`, `[indx_model]`, `[filaments]` |
 | `filament.cfg` | `client.cfg` (the pause pulls the filament 1 mm back, and `M600` counts on it) | `[respond]`, `[force_move]` with `enable_force_move`, `[indx_toolchanger]`, `[indx_gcode]` (it loads `[indx_model]`), `[indx_nozzle_cleaner]`, `[indx_auto_retract]`, `[filaments]`, `[save_variables]` |
-| `tool_change.cfg` | `client.cfg` (a pause that comes while its question waits is told that the print is paused) | `[respond]`, `[pause_resume]`, `[indx_toolchanger]`; `[save_variables]` to count its questions over a restart |
+| `tool_change.cfg` | `client.cfg` (a pause that comes while its question waits is told that the print is paused) | `[respond]`, `[pause_resume]`, `[indx_toolchanger]` |
 | `cancel.cfg` | `mainsail.cfg`, `client.cfg`, `filament.cfg` | the INDX sections; `[indx_chamber_vent]` if there is one (without it the bed goes down and that is all) |
 | `autoload.cfg` | `filament.cfg` | `[respond]`, `[indx_filament_sensors]`, `[filaments]`, `[save_variables]` |
 | `cold_pull.cfg` | `filament.cfg` (its `_MACHINE_BEGIN` and `_MACHINE_END`: the park, the purge and the packing of the cold pull; its `_FILAMENT_PROMPT_OVER`: Abort and Finish) | as `filament.cfg` |

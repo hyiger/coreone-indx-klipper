@@ -5,10 +5,11 @@
 # save_variables and G-code's quoting as klippy does it, across a restart.
 # And which names of a material a tool may be loaded with (#357): what a
 # macro asks before it does anything (_FILAMENT_MATERIAL_CHECK).  What M865
-# saves for a material, over a restart, and what the heaters can't reach.
+# saves for a material, over a restart, and what the heaters can't reach.  And
+# a write of the saved variables that fails.
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import os, shlex, sys, tempfile
+import logging, os, shlex, sys, tempfile
 
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
@@ -671,6 +672,47 @@ def test_materials(varfile):
     said = gcode.run('SET_FILAMENT TOOL=2 TYPE=TPU-95A').said
     check("(parameters from FLEX)" in said[-1], "SET_FILAMENT TPU-95A")
 
+# A disk that is full, or that fails in the middle of a write: an error, and
+# what was saved before is still there after a restart.  With it go the
+# numbers of the questions, which would come again from 1 (#478)
+def test_failed_write(varfile):
+    f, gcode = start(varfile)
+    gcode.run('SAVE_VARIABLE VARIABLE=question_asked VALUE=41')
+    gcode.run('SET_FILAMENT TOOL=2 TYPE=PETG COLOR=112233')
+    saved = lambda f: dict(f.printer.objects['save_variables'].allVariables)
+    before = saved(f)
+    for fits in (0, 20):
+        class FullDisk:
+            def __init__(self, name, mode="r"):
+                self.f, self.fits = open(name, mode), fits
+            def write(self, text):
+                self.f.write(text[:self.fits])
+                self.fits -= len(text)
+                if self.fits < 0:
+                    raise OSError(28, "No space left on device")
+            def __getattr__(self, name):
+                return getattr(self.f, name)
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                self.f.close()
+        sv_module.open = FullDisk
+        logging.disable(logging.CRITICAL)
+        try:
+            msg = fails(gcode, 'SAVE_VARIABLE VARIABLE=question_asked VALUE=42')
+        finally:
+            del sv_module.open
+            logging.disable(logging.NOTSET)
+        check(msg == "Unable to save variable" and saved(f) == before,
+              "a write that fails after %d letters: %s, %s"
+              % (fits, msg, saved(f)))
+        f, gcode = start(varfile)
+        check(saved(f) == before, "%d variables after a restart, before it %d"
+              % (len(saved(f)), len(before)))
+    gcode.run('SAVE_VARIABLE VARIABLE=question_asked VALUE=42')
+    check(saved(start(varfile)[0]) == dict(before, question_asked=42),
+          "the next write")
+
 def main():
     tmp = tempfile.mkdtemp()
     varfile = os.path.join(tmp, "variables.cfg")
@@ -794,6 +836,7 @@ def main():
     test_limits(os.path.join(tmp, "limits.cfg"))
     test_refused(os.path.join(tmp, "refused.cfg"))
     test_materials(os.path.join(tmp, "materials.cfg"))
+    test_failed_write(os.path.join(tmp, "write.cfg"))
     print("PASSED")
 
 if __name__ == '__main__':

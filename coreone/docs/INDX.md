@@ -772,8 +772,9 @@ waits. After a restart of Klipper the print is over, as every print is.
 
 `printer.indx_toolchanger.change_due` is what waits, or none: `tool` (the one that the print wants, none
 for a `P0`), `dock` and `kind` (`park` or `pick`: the half that failed, and its tool), `motors_off`, and
-`number`, which each question counts up (0 until it is asked). `INDX_RETRY_CHANGE CHANGE=<number>` is the
-button **Try again**; it does nothing for an earlier number.
+`number`, which each question counts up (0 until it is asked; the first one after a start of Klipper is
+any large number, so none comes twice, and a full disk doesn't matter). `INDX_RETRY_CHANGE
+CHANGE=<number>` is the button **Try again**; it does nothing for an earlier number.
 
 A line that a host sends and that is not UTF-8 text is not run. The host gets an error that shows
 the line, and the `ok` that it waits for; the lines around it run.
@@ -1017,7 +1018,8 @@ print also ends with that pause), of an autoload offer
 paused (**Close**, `WARNING=<n>`: filament that is stuck, a tool that feeds nothing, the fan of the
 heat break) and of a delayed print that asks for a
 clear plate (`ID=<n>`) do the same. All of these numbers come from one count that is kept in
-`[save_variables]` (`question_asked`), so none comes twice, also not after a restart of Klipper: a
+`[save_variables]` (`question_asked`), so none comes twice, also not after a restart of Klipper (a
+number that can't be saved, as with a full disk, is an error, and nothing is asked): a
 screen that reconnects and still shows a question from before it cannot answer the one that waits
 now. In the setup, the self-test and the calibration every question has a
 number of its own, and its buttons carry it (`_CAL_DOCK_MEASURE DOCK=<n> ASK=<n>`): a button that is

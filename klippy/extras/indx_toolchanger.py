@@ -1869,25 +1869,19 @@ class IndxToolchanger:
             self.toolhead.get_kinematics().clear_homing_state("xy")
         else:
             due['motors_off'] = False
-        due['number'] = self._next_question(due)
+        due['number'] = self._next_question()
         self.gcode.run_script_from_command("_TOOL_CHANGE_ASK")
-    # All questions are counted together, and on after a restart, so that a
-    # button that a screen kept is of no later one (filament.cfg)
-    def _next_question(self, due):
-        saved = self.printer.lookup_object('save_variables', None)
-        number = due['number']
-        if saved is not None:
-            number = max(number, int(saved.allVariables.get(
-                'question_asked', 0)))
-        number += 1
-        if saved is not None:
-            try:
-                self.gcode.run_script_from_command(
-                    "SAVE_VARIABLE VARIABLE=question_asked VALUE=%d"
-                    % (number,))
-            except self.printer.command_error:
-                logging.exception("%s: question_asked", self.name)
-        return number
+    # The number of a question, in its buttons: a button that a screen kept is
+    # of no later one, also after a restart.  (Those of the macros are counted
+    # in a file, question_asked, and a macro whose write fails asks nothing.
+    # This has to ask, with a full disk too, so it needs no file: each start
+    # of klippy begins at another number, #478.)
+    last_question = None
+    def _next_question(self):
+        if self.last_question is None:
+            self.last_question = random.SystemRandom().randrange(10**9, 10**12)
+        self.last_question += 1
+        return self.last_question
     # The bed down, so that hands get to the docks and to the head
     def _lower_bed(self, due):
         if 'z' not in self._homed_axes():

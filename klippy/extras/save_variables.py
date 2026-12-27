@@ -45,15 +45,16 @@ class SaveVariables:
             raise gcmd.error("Unable to parse '%s' as a literal" % (value,))
         newvars = dict(self.allVariables)
         newvars[varname] = value
-        # Write file
+        # Write file (a new one: what is saved must survive a full disk)
         varfile = configparser.ConfigParser()
         varfile.add_section('Variables')
         for name, val in sorted(newvars.items()):
             varfile.set('Variables', name, repr(val))
+        temp_name = self.filename + ".tmp"
         try:
-            f = open(self.filename, "w")
-            varfile.write(f)
-            f.close()
+            with open(temp_name, "w") as f:
+                varfile.write(f)
+            os.rename(temp_name, self.filename)
         except:
             msg = "Unable to save variable"
             logging.exception(msg)
