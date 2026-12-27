@@ -1408,7 +1408,7 @@ class Tests:
         api, machine = self.session.api, self.machine
         api.gcode_ok("SET_FILAMENT TYPE=PLA TOOL=1")
         for temp, targets, strokes in (
-                (120, [120, 0, 120, 215, 150, 120], 24),
+                (120, [120, 0, 120, 215, 170, 150, 120], 24 + 2),
                 (175, [175, 0, 175, 215, 175], 8)):
             api.gcode_ok("M863 R\nM864 R\nT0", 90.)
             api.gcode_ok("M864 J A0 B1")
