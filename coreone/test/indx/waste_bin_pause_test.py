@@ -246,6 +246,20 @@ def test_not_safe():
             check(got == NOTHING and not p.asking(), "%s, %s: %s"
                   % (kind, what, got))
             check(not p.module.acting, "%s: it still acts" % (what,))
+        # A tool that fed nothing in this purge pauses the print itself, and
+        # the bin does at the next one
+        class Stuck:
+            acting = False
+        p = Printer()
+        p.begin(kind)
+        stuck = p.objects['indx_stuck_filament'] = Stuck()
+        got = p.purge(lambda: setattr(stuck, 'acting', True))
+        check(got == NOTHING and not p.asking(),
+              "%s, a tool that feeds nothing: %s" % (kind, got))
+        stuck.acting = False
+        got = p.purge()
+        check(got == ([SCRIPT], [], [], 1) and p.asking(),
+              "%s, the purge after that: %s" % (kind, got))
         # (the soft abort of a file)
         p = Printer()
         p.begin(kind)

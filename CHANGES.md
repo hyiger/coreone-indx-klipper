@@ -1330,7 +1330,8 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   tool change is over and the nozzle is out of the bin, and before the next line of the print, the
   bin is counted, and a full one pauses the print, of a file or of a host: parked, nozzle off, three
   beeps, and a question with `Emptied`, `Go on anyway` and `Extended bin`. Once in a print, until
-  there is room again. `WASTEBIN PAUSE=0` leaves it out. An error on the way never ends the print.
+  there is room again. `WASTEBIN PAUSE=0` leaves it out. An error on the way never ends the print. A tool
+  that fed nothing in the same purge comes first (`[indx_stuck_filament]`): the bin pauses at the next one.
   Prusa's firmware does the same, and purges once more before it goes on; this doesn't. New event
   `indx_nozzle_cleaner:purge_over` of `G12 S91`. — 2026-12-26
 - **INDX: head power through an extension board on Prusa's stock firmware (host-side, NO

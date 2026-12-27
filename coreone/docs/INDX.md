@@ -3080,6 +3080,8 @@ only.
 - **When:** the purge of a tool change is over, the nozzle is out of the bin (`G12 S91`), and the next
   line of the print has not run. This holds for a file and for a host's print. A print with one tool
   is only looked at after the purge at its start.
+  If the tool fed nothing in that purge (`[indx_stuck_filament]`), the print is paused for that, and for
+  the bin after the next purge.
 - **What happens:** `PAUSE` parks the head, the nozzle heater goes off, the beeper sounds three times,
   and a question comes up. **Emptied** sets the count to 0 and goes on. **Go on anyway** goes on
   without that. **Extended bin** is there until somebody has said which bin the printer has. The

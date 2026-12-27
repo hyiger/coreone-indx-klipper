@@ -14,8 +14,8 @@
 import logging
 from . import soft_cancel
 
-FAILED = ("The waste bin is full, but the print couldn't be paused for it."
-          " See klippy.log.")
+FAILED = ("The check of the waste bin after a purge failed, so the print"
+          " continues. See klippy.log.")
 STEP_FAILED = ("The print is paused because the waste bin is full, but a step"
                " of the pause failed. See klippy.log. Empty the bin, run"
                " WASTEBIN EMPTIED=1, then RESUME.")
@@ -69,6 +69,12 @@ class IndxWasteBin:
         if (self.printer.is_shutdown() or self._get_print() != job
             or soft_cancel.is_aborting(self.printer) or self.changer.busy
             or self.changer.is_in_bin() or self._get_counts() != counts):
+            return False
+        # (a tool that fed nothing in this purge is waiting to pause the
+        # print, and would find it paused: the bin has its turn at the next
+        # purge)
+        stuck = self.printer.lookup_object('indx_stuck_filament', None)
+        if stuck is not None and stuck.acting:
             return False
         toolhead = self.printer.lookup_object('toolhead')
         homed = toolhead.get_status(self.reactor.monotonic())['homed_axes']
