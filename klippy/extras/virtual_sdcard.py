@@ -309,9 +309,10 @@ class VirtualSD:
         if waits is not None:
             raise gcmd.error("Cannot start an SD print: %s." % (waits,))
     def _check_change_done(self, gcmd):
-        # A filament change of this print (M600) that is not done, whose
-        # pause a macro has cleared: the nozzle may be in the waste bin and
-        # somebody's hand at it, and the place to go back to is lost (#373)
+        # A filament change of this print (M600) that is not done, without
+        # its pause: the nozzle may be in the waste bin and somebody's hand
+        # at it, and the place to go back to is lost (#373).  (A macro's
+        # CLEAR_PAUSE keeps that pause, pause_resume.py.)
         changer = self.printer.lookup_object('indx_toolchanger', None)
         if changer is not None and changer.get_change_waits() is not None:
             raise gcmd.error(
