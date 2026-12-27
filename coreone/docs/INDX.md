@@ -25,6 +25,7 @@ All of it runs in simulation. "On the printer" is the first printer, as of 2026-
 | Temperatures | `sensor_type: indx_head` — nozzle (compensated or raw), ambient (TPiS), board, MCU | yes |
 | Print fan | `pin: indx_head:print_fan`; RPM of both fans reported | yes |
 | Heat break fan | `[indx_heatbreak_fan]`: the head runs this fan by itself; when it doesn't turn while the nozzle is hot, the print is paused and the nozzle goes off — see [Heat break fan](#heat-break-fan) | the fan and its speed: yes; the pause: no |
+| Other fans | `[indx_fan_watch]`: the print, dock, chamber or filter fan doesn't turn in a print though it is on: a message, and the print goes on — see [Other fans](#other-fans) | no |
 | Load cell | `sensor_type: indx_head` for `[load_cell]` / `[load_cell_probe]`; trigger evaluated on the xBuddy | yes |
 | Nozzle presence | `INDX_HEAD_QUERY_NOZZLE` | yes |
 | Tool changing | `[indx_toolchanger]`: `T0`…`T7`, `P0`, per-tool temperature targets and offsets — see [Tool changing](#tool-changing) | yes: all eight tools picked, parked and printed with (2026-12-14) |
@@ -813,7 +814,11 @@ and the procedure that waits stay as they were:
   a cold pull or the guided calibration waits for an answer, or a dock is being calibrated by hand.
   The message says which one and how to end it, as in "Cannot start an SD print: a cold pull is
   waiting for an answer. Answer its prompt, or run _COLD_PULL_ABORT to end it." `printer.indx_toolchanger.hands_on`
-  has that text (`None` when nothing waits), and a delayed print (`PRINT_AFTER`) goes by it too.
+  has that text (`None` when nothing waits), and a delayed print (`PRINT_AFTER`) goes by it too. A
+  delayed print is also refused while the dock screws are tight, from the first dock that the guided
+  calibration measures until **All loosened** (the saved variable `calibrate_screws`): it would pick
+  its first tool from a dock that can't give way, with nobody there. One that was set before that
+  doesn't start.
 
 A paused SD print goes on as before: with `RESUME` after `PAUSE`, with `M24` after `M25`. `RESUME`
 goes on with the print that was paused and with no other. If a macro unloaded that print since
@@ -2598,6 +2603,30 @@ The firmware (`marlin_server.cpp`) also warns, pauses a print and turns the nozz
 temperature the resume brings back. It does so at the first bad report, and also turns the nozzle
 off in a pause. And it pauses a print again at each resume until the fan turns, where this one
 lets it go on.
+
+## Other fans
+
+> New (2026-12-26), and **on** in the stock configuration. Only tested with simulated fans.
+
+`[indx_fan_watch]` looks at the print fan, the dock fan, the two chamber fans and the fan of a filter
+during a print. One that is switched on and hasn't turned for ten seconds gets a message, once in a
+print, and **the print goes on**: a part may come out worse, but nothing clogs. Fans that your
+printer doesn't have are left out.
+
+| Fan | When it is looked at |
+|---|---|
+| Print | Only at full power. The head can't read its speed below that, so a print that never runs it at 100 % isn't watched. Shorter times at full power add up |
+| Dock | From 30 % on |
+| Chamber, filter | From 15 % on. One of the two chamber fans is enough for the message |
+
+It never pauses, moves or switches anything, and it has no options. To check the fans between two
+prints, run `INDX_SELFTEST CHECKS=fans`.
+
+`printer.indx_fan_watch` has `fans` (those that are watched) and `stopped` (those that stand still
+now). `printer.indx_head` has `print_fan_ok`, what the head says about its print fan.
+
+**Where it differs from Prusa's firmware:** that one also warns about the fans of the docks, the
+chamber and the filter, but it pauses the print when the print fan stops.
 
 ## Tool offset calibration
 

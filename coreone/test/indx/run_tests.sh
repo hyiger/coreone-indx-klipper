@@ -194,6 +194,9 @@ echo "=== refused pressure advance pattern unit test"
 echo "=== the pause for a full waste bin unit test"
 "$PYTHON" "$TEST_DIR/waste_bin_pause_test.py"
 
+echo "=== the fans of a print unit test"
+"$PYTHON" "$TEST_DIR/fan_watch_test.py"
+
 echo "=== the script of a runout unit test"
 "$PYTHON" "$TEST_DIR/runout_gcode_test.py"
 

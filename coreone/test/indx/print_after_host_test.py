@@ -800,6 +800,61 @@ def test_hands_on():
               and STARTED in out, "nothing waits, step '%s': %s"
               % (step, out))
 
+# The dock screws are tight from the first dock of a calibration until
+# somebody says that they are loosened, also after a stop: the docks can not
+# give way, and nobody is there when a delayed print picks its first tool.
+# No print is set then, and one that waited already does not start
+def test_tight_screws():
+    tight = "dock screws are still tight"
+    for value in (None, 0, 1):
+        m = Machine()
+        if value is not None:
+            m.printer.variables['calibrate_screws'] = value
+        try:
+            m.schedule()
+        except harness.Refused as e:
+            check(value == 1 and tight in str(e)
+                  and not m.printer.status[PA].file and not [
+                      line for line in m.printer.ran
+                      if line.startswith(("UPDATE_DELAYED_GCODE",
+                                          "SAVE_VARIABLE"))],
+                  "refused with %s: %s, %s" % (value, e, m.printer.ran))
+        else:
+            check(value != 1, "a print was set with tight screws")
+    # One that waits stays when another one is refused, and can be dropped
+    m = Machine()
+    m.schedule()
+    m.printer.variables['calibrate_screws'] = 1
+    before = dict(m.printer.status[PA])
+    try:
+        m.run("PRINT_AFTER FILE=other.gcode MINUTES=5")
+    except harness.Refused:
+        pass
+    check(dict(m.printer.status[PA]) == before, "the print that waits: %s"
+          % (m.printer.status[PA],))
+    m.run("PRINT_AFTER CANCEL=1")
+    check(not m.printer.status[PA].file, "it can't be dropped")
+    # Its time comes, and also the answer about the plate comes to nothing
+    for question in (False, True):
+        m = Machine()
+        m.schedule()
+        run = m.fire
+        if question:
+            m.objects['print_stats'].job_count += 1
+            button = m.clear_button(m.fire())
+            run = lambda: m.run(button)
+        m.printer.variables['calibrate_screws'] = 1
+        out = run()
+        said = "\n".join(out)
+        check(STARTED not in out and tight in said and "TYPE=error" in said
+              and not m.printer.status[PA].file
+              and not m.printer.status[PA].asking,
+              "its time comes, question %s: %s" % (question, out))
+        # (the next one starts once they are loosened)
+        m.printer.variables['calibrate_screws'] = 0
+        m.schedule()
+        check(STARTED in m.fire(), "after the screws")
+
 class Gcmd:
     def __init__(self, **params):
         self.params = params

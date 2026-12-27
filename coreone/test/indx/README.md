@@ -80,6 +80,7 @@ coreone/test/indx/run_tests.sh --sim --emu --prusa ~/src/Prusa-Firmware-Buddy
 | `bed_wait_test.py` | A wait for the bed whose heater is turned off meanwhile (`indx_gcode.py`, `heaters.py`) |
 | `calibration_buttons_test.py` | Buttons of the guided calibration that are pressed late, for example when a print was started meanwhile; also the stand-in for klippy that the other macro tests below use |
 | `extruded_count_test.py` | The filament that g-code feeds through each tool, as the tool changer counts it |
+| `fan_watch_test.py` | The fans of a print that are only told of (`klippy/extras/indx_fan_watch.py`): one that stands still gives one message and the print goes on; what is no fan that stands |
 | `filament_spool_test.py` | Which filament each tool has beyond its material: `SET_FILAMENT VENDOR= NAME= COLOR= FILAMENT_ID= SPOOL_ID=`, `SET_FILAMENT_SPOOL`, the slots of the status; filament that is pulled out in a print, in a load and out of one, and a sensor without a reading; what `M865` saves, and what the heaters can't reach |
 | `g29_phase_test.py` | The phase of a `G29` (`indx_gcode.py`): P1 measures the bed, the other phases of Prusa's firmware have nothing to do |
 | `hx71x_channel_test.py` | Which samples of an HX711 or HX717 a `[load_cell]` gets: those of the channel its `gain` names |
@@ -93,7 +94,7 @@ coreone/test/indx/run_tests.sh --sim --emu --prusa ~/src/Prusa-Firmware-Buddy
 | `number_params_test.py` | Numbers that no command can mean (`nan`, `inf`, `1.5` or `yes` for a 0 or 1, just out of range): every numeric parameter of every macro and button, found in the macros, is refused before anything of it runs, or becomes what was given, as klippy's own parser reads it; also `get_float` of klippy and what the modules make a number of by themselves. A new parameter counts as a 0 or 1 until the tables of the test say what it is |
 | `pa_estimator_test.py` | The math of the pressure advance calibration (`pa_estimator.py`), the firmware's unit tests ported case by case |
 | `beeper_test.py` | The buzzer (`klippy/extras/indx_beeper.py`): what the board gets for a beep and when, the switch that is kept, and which end or pause of a file (`virtual_sdcard.py`) beeps |
-| `print_after_host_test.py` | A print that starts later (`print_delay.cfg`) and a print that a host streams to klippy: the delayed print does not start while the host prints |
+| `print_after_host_test.py` | A print that starts later (`print_delay.cfg`) and a print that a host streams to klippy: the delayed print does not start while the host prints, nor while the dock screws are tight |
 | `print_change_test.py` | `M600`, the filament change of a print (`filament.cfg`): its prompts and their buttons, its temperature, what the tool has on record, and a cancel |
 | `print_job_test.py` | The print job of the tool changer: one record of the print that runs or is paused, from a file or streamed by a host |
 | `print_wait_test.py` | The waits of the simulator suites, `wait_for()` of `run_sim_test.py`: one for something that a print leads to fails as soon as that print is over, and says its state, its line and its last errors (with a printer that is made up). And every wait in `run_*.py`, found in the source: those in a print look at the print, those after it do not |
