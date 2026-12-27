@@ -68,7 +68,8 @@ COREXY_HOME COREXY_HOME_CALIBRATE COREXY_HOME_MEASURE FORCE_MOVE
 INDX_AUTO_RETRACT INDX_CLEANER_CALIBRATE INDX_CLEAN_NOZZLE INDX_CLEAN_TOOLS
 INDX_DOCK_ACCEPT INDX_DOCK_CALIBRATE INDX_FILAMENT_SENSOR_CALIBRATE
 INDX_FINISH_LOCK INDX_PARK_NOZZLE INDX_PA_CALIBRATE INDX_PICK_TOOL
-INDX_RETRACT_FOR_PROBING INDX_SELFTEST INDX_TOOL_OFFSET_CALIBRATE
+INDX_RETRACT_FOR_PROBING INDX_RETRY_CHANGE INDX_SELFTEST
+INDX_TOOL_OFFSET_CALIBRATE
 INDX_TOOL_OFFSET_MEASURE LOADCELL_PA_PROBE LOAD_CELL_TOUCH MSCNT_HOME
 MSCNT_HOME_CALIBRATE MSCNT_SNAP_CALIBRATE NOZZLE_CLEAN_GATE PRECISE_HOME
 PROBE PROBE_ACCURACY PROBE_CALIBRATE SG_PROFILE SHAPER_CALIBRATE
@@ -142,6 +143,7 @@ HANDS = [
     r"INDX cold pull - tool \d", r"Remove the PTFE tube", r"Filament check",
     r"Ready to flush", r"Check the nozzle", r"Ready to pull",
     r"Remove the filament by hand",
+    r"Tool \d wasn't (parked|picked up)", r"Cancel the print\?",
     # (a step of the calibration)
     r"(\d of \d: )?(Homing|Docks|Tool change|Bed height|Filament sensors"
     r"|Waste bin|Bed heater|Nozzle offsets|Vibrations|Loosen the dock screws"
@@ -219,6 +221,10 @@ class Hardware:
         self.world, self.name = world, name
     def get_status(self, eventtime):
         return self.world.status[self.name]
+    # (of [save_variables], as the modules read it)
+    @property
+    def allVariables(self):
+        return self.world.variables
 
 class Shutdown(Exception):
     pass
@@ -273,6 +279,10 @@ class State:
         self.paused, self.paused_in_bin = None, False
         # What moved the head since the last line of the file that prints
         self.printed, self.moved = None, None
+        # Whether a tool change fails, and the head is stuck in the dock then
+        self.change_fails = self.stuck = False
+        # Whether a module has closed the prompt in this line
+        self.is_closed = False
 
 # Whether a line is this button, or its command typed without the number of
 # its question.  (A button of an earlier question has another one: it is no
@@ -310,6 +320,7 @@ class World:
                       if handlers[name] is before[name]}
         self.gcode.gcode_handlers = self.gcode.ready_gcode_handlers
         self.gcode.is_printer_ready = True
+        self.gcode.register_output_handler(self._note_output)
     # What the modules ask klippy
     def get_printer(self):
         return self
@@ -398,6 +409,60 @@ class World:
             close_after_print=True, toolchanger=tc, changer=tc)
         for name in ("CHAMBER_VENT", "M870"):
             self.gcode.register_command(name, getattr(vent, "cmd_" + name))
+        self._add_failing_change()
+    # A prompt that a module closes itself (what a macro sends of prompts is
+    # in respond, below)
+    def _note_output(self, msg):
+        if msg == "// action:prompt_end":
+            self.state.asked, self.state.is_closed = None, True
+    # A tool change of the print that fails: what is asked then and what the
+    # answers do is as it is, and the moves are written down (they are for
+    # change_retry_test.py)
+    def _add_failing_change(self):
+        tc, state = self.changer, self.state
+        def fail(kind, tool):
+            tc.step = kind, tool
+            if kind == "pick":
+                tc.tool = None
+            raise self.command_error("Couldn't %s tool %d" % (kind, tool))
+        def change(tool, repeat=None, **params):
+            tc.step, tc.begun = None, {'pos': [1., 1., 1.], 'z_homed': True}
+            self._write_down("T7", "T7", {})
+            if self.state.change_fails:
+                fail(*(("park", tc.tool) if tool is None else ("pick", tool)))
+            tc.tool = tool
+        def step_aside(due):
+            if not self.state.stuck:
+                self._write_down("COREXY_HOME", "COREXY_HOME", {})
+            return not self.state.stuck
+        def clear(axes):
+            self.status['toolhead']['homed_axes'] = "z"
+        def note(dock_id):
+            tc.head_in_dock = dock_id
+        def set_tool(tool):
+            tc.tool, tc.verified = tool, True
+        tc.__dict__.update(
+            head=type("Head", (), {'state': "ready"})(), change=change,
+            _change_tool=change, _step_aside=step_aside, _set_tool=set_tool,
+            _note_in_dock=note, _set_xy_motors=lambda enable: None,
+            _xy_motors_on=lambda: False, _look_at_nozzle=lambda: None,
+            _make_room=lambda due: self._write_down("COREXY_HOME",
+                                                    "COREXY_HOME", {}),
+            toolhead=type("Toolhead", (), {
+                'get_status': lambda s, eventtime: self.status['toolhead'],
+                'wait_moves': lambda s: None, 'get_kinematics': lambda s: s,
+                'clear_homing_state': lambda s, axes: clear(axes)})())
+        def pick_or_park(tool):
+            def run(gcmd):
+                if self.state.change_fails and tc._is_print_line():
+                    tc._change_for(gcmd, tool)
+                else:
+                    self._note(gcmd)
+            return run
+        self.gcode.register_command("P0", pick_or_park(None))
+        self.gcode.register_command("T7", pick_or_park(7))
+        self.gcode.register_command("INDX_RETRY_CHANGE",
+                                    tc.cmd_INDX_RETRY_CHANGE)
     def _add_hardware(self):
         self.status = Statuses(self)
         for name, status in numbers.make().status.items():
@@ -522,6 +587,7 @@ class World:
         state, gcode_io = self.state, self.objects['gcode_io']
         self.reactor.waits, state.closed_by, self.sent = 0, [], []
         name = line.split()[0].upper()
+        state.is_closed = False
         state.answers = state.hands is not None and bool([
             button for button in state.hands['buttons'].values()
             if is_button(line, button)])
@@ -545,14 +611,17 @@ class World:
                 r"jinja2|(Type|Key|Value|Attribute|Index)Error", error),
                   "%s: %s" % (line, error))
         gcode_io.is_dispatching = False
-        until = len(self.sent)
+        # (a screen asks for the status all the time)
+        self.changer.get_status(0.)
+        until, answered = len(self.sent), state.answers
         if error is None:
             if name == "HOST_PRINT" and "START" in line.upper():
                 state.hosts += 1
                 state.host = "print %d of the host" % (state.hosts,)
             elif name == "HOST_PRINT" and "END" in line.upper():
                 state.host = None
-            elif name in ENDS:
+            elif name in ENDS or how == "host" and line in ("M84", "M18"):
+                # (a host that switches its motors off is done)
                 state.host = None
             if state.answers:
                 state.hands = state.asked if (
@@ -562,13 +631,17 @@ class World:
         # (a dock that is calibrated by hand, without the guide)
         if state.hands is None and self.changer.head_in_dock is not None:
             state.hands = BY_HAND
-        # (the filament change of a print that is over and not paused)
+        # (the filament change of a print that is over and not paused, or a
+        # tool change of it that failed)
         hands = state.hands
         if (hands is not None and hands['print'] is not None
             and not self.machine.pr.is_paused and hands['print'][1] is not (
                 state.host if hands['print'][0] == "host"
                 else self.machine.sd.current_file)):
             state.hands = None
+        elif (state.is_closed and hands is not None and hands != BY_HAND
+              and not answered):
+            state.closed_by.append("prompt_end")
         if run:
             self.reactor.run()
         return error, self.sent[:until]
@@ -675,8 +748,12 @@ def respond(world, params):
         state.new['buttons'][label] = line
     elif kind == "show":
         shown, state.new = state.new, None
+        # (a tool change that failed is asked again by its Keep print, and by
+        # RESUME: the prompt may have been closed)
         if (state.hands not in (None, BY_HAND) and not state.answers
-            and shown['text'] != state.hands['text']):
+            and shown['text'] != state.hands['text']
+            and not (state.hands['title'] == "Cancel the print?"
+                     and shown['title'].startswith("Tool "))):
             state.closed_by.append("'%s'" % (shown['title'],))
         state.asked = shown
         if asks_for_hands(shown['title']):
@@ -714,6 +791,8 @@ FILES = {
     'pause.gcode': "G1 X1\nPAUSE\nG1 X2\nG1 X3\n",
     'bin.gcode': "G12 S90\nPAUSE\nG12 S91\nG1 X2\nG1 X3\n",
     'm25.gcode': "G1 X1\nM25\nG1 X2\nG1 X3\n",
+    'park.gcode': "G1 X1\nP0\nG1 X2\nG1 X3\n",
+    'pick.gcode': "G1 X1\nT7\nG1 X2\nG1 X3\n",
     'm25bin.gcode': "G12 S90\nM25\nG12 S91\nG1 X2\nG1 X3\n"}
 
 # The parameters that a command does not do without, and those with which it
@@ -805,21 +884,38 @@ def host_prints_again(world):
         world.send(line, "host")
     host_prints(world)
 
+# A tool change of the print that begins now is to fail, and with the head
+# stuck in the dock
+def change_fails(world):
+    world.state.change_fails = True
+def change_sticks(world):
+    world.state.change_fails = world.state.stuck = True
+# ... of a host's
+def host_change_fails(world):
+    host_prints(world)
+    world.state.change_fails = True
+    world.send("T7", "host")
+
 # The ways to begin: what is there before, and a line that is typed then
 def get_starts(world):
     # (a print that runs: there it is only said, here it is one)
     own = {numbers.offer: offer, numbers.scanned: scanned,
            numbers.printing: host_prints}
     starts = [(own.get(before, before), line)
-              for line, before in numbers.TYPED + numbers.PROMPTS]
+              for line, before in numbers.TYPED + numbers.PROMPTS
+              # (there it is without its print: change_fails, below)
+              if before is not numbers.change_failed]
     # (a print of a host: host_prints, below)
     starts += [(numbers.nothing, line) for line in get_lines(world, [])
                if not line.startswith("HOST_PRINT")]
     starts += [(numbers.nothing, "SDCARD_PRINT_FILE FILENAME=" + name)
                for name in sorted(FILES)]
     starts += [(switched_on, line) for line in ("", "PAUSE", "M600")]
+    starts += [(before, "SDCARD_PRINT_FILE FILENAME=" + name)
+               for before in (change_fails, change_sticks)
+               for name in ("park.gcode", "pick.gcode")]
     return starts + [(selftest_failed, "_ST_RESULT"), (host_prints, ""),
-                     (host_prints_again, "")]
+                     (host_prints_again, ""), (host_change_fails, "")]
 
 # A state: how it was reached, and what there is then
 WaitingState = collections.namedtuple('WaitingState', 'way saved')
@@ -839,7 +935,8 @@ def get_key(world):
             world.status['indx_nozzle_cleaner']['in_cleaner'],
             world.status['toolhead']['homed_axes'],
             world.status['extruder']['target'] > 0.,
-            tc.tool is None, tc.calibrating is None, tc.head_in_dock is None)
+            tc.tool is None, tc.calibrating is None, tc.head_in_dock is None,
+            tc.change_due is None, state.change_fails, state.stuck)
 
 # What a print may do by itself
 IN_PRINT = ["PAUSE", "M600", "_FILAMENT_STUCK TOOL=0",

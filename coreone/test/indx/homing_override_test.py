@@ -365,6 +365,7 @@ class DirectHomes:
             def cmd_G28(self, gcmd):
                 did.append("home")
         class Move:
+            absolute_coord, speed = True, 25.
             def reset_last_position(self):
                 pass
         class Config:

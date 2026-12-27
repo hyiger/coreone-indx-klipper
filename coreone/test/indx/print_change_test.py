@@ -94,6 +94,7 @@ class Machine:
     def lookup_object(self, name, default=None):
         return self.objects.get(name, default)
     # The tool changer's own
+    change_due = None
     is_printing = indx_toolchanger.IndxToolchanger.is_printing
     _is_printing = indx_toolchanger.IndxToolchanger._is_printing
     print_or_pause = indx_toolchanger.IndxToolchanger.print_or_pause
@@ -284,6 +285,25 @@ def test_bare_pause_refused():
     check(printer.press("M600") is None and printer.m600()['step'],
           "M600 in the pause of a host's print: %s" % (printer.ran,))
     print("ok   M600 in a pause with no print is refused")
+
+# After a tool change that failed the lock of the nozzle in the head may be
+# half open: no filament is changed before that change is done
+def test_failed_tool_change():
+    machine = Machine(state="printing", idle="Printing")
+    machine.paused = True
+    printer = Printer(machine)
+    changer = printer.status['indx_toolchanger']
+    changer.update(hands_on="the change to tool 3 isn't finished",
+                   change_due=runner.Status(tool=3, number=7))
+    error = printer.press("M600")
+    check(error == "M600: the change to tool 3 isn't finished."
+          and not printer.ran and printer.m600()['step'] == "",
+          "M600 after a tool change that failed: %s, %s"
+          % (error, printer.ran))
+    changer.update(hands_on=None, change_due=None)
+    check(printer.press("M600") is None and printer.m600()['step'],
+          "M600 once it is done: %s" % (printer.ran,))
+    print("ok   M600 after a tool change that failed is refused")
 
 def test_sd_print():
     machine = Machine(state="printing", idle="Printing")

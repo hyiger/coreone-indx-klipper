@@ -451,7 +451,7 @@ def test_lost_nozzle():
         class Changer:
             printer, gcode, heater, busy = m.printer, m.gcode, m.nozzle, False
             counts, from_host, held = {'lost_nozzles': 0}, None, (True, 3)
-            name = "changer"
+            name, change_due = "changer", None
             def get_held_tool(self):
                 return self.held
             def _check_stream(self):

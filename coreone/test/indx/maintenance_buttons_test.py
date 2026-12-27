@@ -35,7 +35,7 @@ IndxToolchanger = importlib.import_module(
 
 CONFIGS = tuple(os.path.join(macros_test.MACRO_DIR, name) for name in (
     "filament.cfg", "cold_pull.cfg", "cancel.cfg", "calibration.cfg",
-    "autoload.cfg", "screen.cfg"))
+    "autoload.cfg", "screen.cfg", "tool_change.cfg"))
 # What only talks to the screen and the console, or keeps an answer
 TALK = ("RESPOND", "M117", "SET_GCODE_VARIABLE")
 CLEANUP = "DELAYED _VENT_AFTER_CANCEL"

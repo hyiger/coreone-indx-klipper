@@ -66,10 +66,8 @@ All of it runs in simulation. "On the printer" is the first printer, as of 2026-
   the check that a dock is free before an unknown nozzle is parked in it, tool mapping, spool
   join and the nozzle cleaner with the calibration of its position are ported (below), and
   `coreone/macros` counts what goes into the waste bin and pauses a print when it is full
-  (`wastebin.cfg`). Not ported: the speed
-  limits of stealth mode, and the dialogs of a failed tool change — an error here ends the command
-  (and with it a print) with a message. The [screen](#screen) shows that message. (The questions of
-  the macros it does ask.)
+  (`wastebin.cfg`), and asks what to do when a tool change of a print has failed
+  ([below](#a-tool-change-that-fails-in-a-print)). Not ported: the speed limits of stealth mode.
 - **The filament procedures of Prusa's firmware** (load, unload, the change of a filament that
   ran out): they are g-code of the printer configuration. (The automatic retraction is
   [ported](#automatic-retraction).)
@@ -688,7 +686,12 @@ The head can tell *whether* it holds a nozzle, not *which* one.
 If the check in step 5 fails, X and Y are homed again and the step is repeated (`park_retries`,
 `pickup_retries`). When that does not help either, the command fails: after a failed park the tool
 still counts as being in the head (with a lock in an unknown position); after a failed pick the
-head counts as empty.
+head counts as empty. In a print the printer then asks what to do
+([below](#a-tool-change-that-fails-in-a-print)).
+
+A nozzle that is stuck half way reads as neither: the head "can't tell". After a park that counts as
+a nozzle that is still there, and the park is repeated. After a pick the command fails at once: the
+next try would begin by opening the lock, in front of the dock and with a nozzle that may hang in it.
 
 A lock is only tight once the nozzle has seen a little extrusion (Prusa's "tool lock hack"). If the
 first extruder move after a pick is a retraction, `finish_lock_distance` is extruded and retracted
@@ -727,6 +730,50 @@ that host is told to stop (`action:paused`). G-code of the API that is no print
 leave the next one "already paused". An `M109` or a `TEMPERATURE_WAIT` that waits for that nozzle
 to heat up ends, so that the print can be paused; the nozzle cleaner and the tool offset
 calibration end with an error when the heater is turned off while they heat the nozzle.
+
+#### A tool change that fails in a print
+
+A `T<n>`, a `P0` or an `INDX_PICK_TOOL` that is a line of a print, from a file or from a host, and that
+fails also after those tries, does not end the print (`coreone/macros/tool_change.cfg`; simulated only).
+The print is paused, the bed goes down to at least 50 mm, X and Y are homed, the head goes to where a
+pause parks it (X125 Y190), and the printer asks:
+
+| Question | What to check | Buttons |
+|---|---|---|
+| "Tool *n* wasn't parked" | dock *n* is empty and clean; a nozzle that is loose or fell off goes into dock *n* | **Try again**, **Cancel print** |
+| "Tool *n* wasn't picked up" | the nozzle sits straight in dock *n*, all the way down | **Try again**, **Cancel print** |
+| either, when nobody knows where the head is | pull the head straight out of the dock and push it to the middle of the bed: the motors of X and Y are off | **Head is out**, **Cancel print** |
+
+**Try again** homes X and Y, looks at what is in the head, does the tool change once more and continues
+the print. The new nozzle ends where it would have been, and the speed, the relative or absolute moves
+and what a `G92` said are those of the print. If the change fails again, the printer asks again, as often
+as it takes. A nozzle that somebody has put into the head meanwhile is parked first, slowly, as an
+unknown nozzle is (above): if its dock is taken, the printer says so and asks again. If the head can't
+tell whether it holds a nozzle, take it out and put it into its dock.
+
+While the question waits:
+
+- `RESUME` is refused and shows the question again. So do not run `RESUME` after you have put a nozzle
+  right: press **Try again**.
+- Homing, tool changes, loads, `M600` and another print are refused. Jogs and heater targets work.
+- G-code moves no filament (`G1 E` leaves the filament out and says so): the motor of the extruder turns
+  the lock, and that of a nozzle that did not come off may be half open.
+- After the idle timeout the nozzle is off and the bed stays warm. **Try again** heats the tool that is
+  picked as the print had it. If the host has ended its print meanwhile (`HOST_PRINT STATE=end`), the
+  idle timeout turns off the heaters and the motors.
+- **Cancel print** asks once more. The head stays where it is after it, with the nozzle that did not come
+  off still in it as tool *n*, and the vent of the chamber stays open if it was: `P0` tries to park it.
+
+Limits: a tool change **inside a macro** still ends the print with the error, since the rest of the macro
+could not be done later; so does every one without `tool_change.cfg`. So does one of a host that has
+already sent more of its print before the tool change was over (OctoPrint waits for the `ok` of each line,
+unless its setting for the lines it may send ahead is raised): those lines would run while the question
+waits. After a restart of Klipper the print is over, as every print is.
+
+`printer.indx_toolchanger.change_due` is what waits, or none: `tool` (the one that the print wants, none
+for a `P0`), `dock` and `kind` (`park` or `pick`: the half that failed, and its tool), `motors_off`, and
+`number`, which each question counts up (0 until it is asked). `INDX_RETRY_CHANGE CHANGE=<number>` is the
+button **Try again**; it does nothing for an earlier number.
 
 A line that a host sends and that is not UTF-8 text is not run. The host gets an error that shows
 the line, and the `ok` that it waits for; the lines around it run.
@@ -890,8 +937,9 @@ tool in every pause has to pick it again before `RESUME`, not in it.
 
 **A print that was paused with an empty head**, after its `P0` or before its first `T<n>`, goes on
 without a tool: `RESUME` does not ask for a hot nozzle then, and heats and feeds nothing. Its next
-`T<n>` picks and heats the nozzle. After a tool change that failed nobody knows which tool the print
-needs: with an empty head `RESUME` asks for one, and goes on with whichever it gets. A host that goes on
+`T<n>` picks and heats the nozzle. After a tool change that failed in a macro nobody knows which tool the
+print needs: with an empty head `RESUME` asks for one, and goes on with whichever it gets. (One that is a
+line of the print itself [asks what to do](#a-tool-change-that-fails-in-a-print).) A host that goes on
 by itself after a pause of its own (`HOST_PRINT STATE=resume`) does not look at the tool. (Simulated
 only.)
 

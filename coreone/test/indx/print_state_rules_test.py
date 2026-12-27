@@ -51,6 +51,10 @@ KNOWN_ORDER = {
         "the calibration by hand is over, also when nothing is stored",
     ('indx_toolchanger.py', 'cmd_INDX_DOCK_ASIDE'):
         "the motors go off, so that the head can be pushed, and it says so",
+    ('indx_toolchanger.py', 'cmd_INDX_RETRY_CHANGE'):
+        "all that refuses it comes before: what fails then is the change",
+    ('indx_toolchanger.py', '_park_unknown'):
+        "it says which half of the tool change it was, if it fails",
     ('indx_tool_offset.py', '_set_dump'):
         "every measurement sets the folder for itself when it begins",
     ('indx_tool_offset.py', 'cmd_INDX_TOOL_OFFSET_CALIBRATE'):

@@ -244,6 +244,20 @@ def scanned_prompts():
         maintenance.scan(printer, match="spool", spool=long)
         yield "scanned: in another tool", printer
 
+# A tool change that failed: each of its questions
+def change_prompts():
+    for kind in ("park", "pick"):
+        for motors_off in (False, True):
+            printer = maintenance.make(tool=1)
+            printer.status["gcode_macro _PAUSE_AT_BIN"] = runner.Status(
+                pause=0)
+            printer.status['indx_toolchanger']['change_due'] = runner.Status(
+                tool=3, dock=3, kind=kind, number=7, motors_off=motors_off)
+            printer.run("_TOOL_CHANGE_ASK")
+            yield "%s failed, motors off %s" % (kind, motors_off), printer
+    printer.run("_TOOL_CHANGE_CANCEL CHANGE=7")
+    yield "cancel after a tool change that failed", printer
+
 # The two of a full bin, with the numbers of an extended one and all buttons
 def waste_bin_prompts():
     path = os.path.join(macros_test.MACRO_DIR, "wastebin.cfg")
@@ -297,7 +311,8 @@ def all_prompts():
         if prompt is not None:
             yield "calibration.cfg, " + name, prompt
     for prompts in (selftest_prompts(), setup_prompts(), stock_prompts(),
-                    scanned_prompts(), waste_bin_prompts()):
+                    scanned_prompts(), waste_bin_prompts(),
+                    change_prompts()):
         # (a printer goes on to its next prompt after this one)
         for name, printer in prompts:
             prompt = shown(printer)

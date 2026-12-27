@@ -194,6 +194,8 @@ class Changer:
         return real
     def get_change_waits(self, fresh=True):
         return self._real().get_change_waits()
+    def get_change_due(self):
+        return self._real().get_change_due()
     def get_questions(self):
         return self._real().get_questions()
 
@@ -326,6 +328,11 @@ def by_hand(bench):
     bench.status['indx_toolchanger']['calibrating'] = 3
 def misplaced(bench):
     bench.pause_problem = "The nozzle is in the waste bin"
+# (a tool change of the print that failed, and waits to be done again)
+def due(bench):
+    bench.changer._real().change_due = {'to_tool': 3, 'dock': 3, 'job': 3}
+def in_a_dock(bench):
+    bench.changer._real().head_in_dock = 3
 def timed_out(bench):
     bench.idle_timeout.timing_out = True
 
@@ -373,6 +380,7 @@ RUNS, PAUSED = "print is running", "print is paused. Resume or cancel it"
 ON_BED = ("not available while a print is paused, because the print is still"
           " on the bed. Resume or cancel it first.")
 CHANGING = (PAUSED, RUNS, "filament change isn't finished")
+DUE = (PAUSED, "the change to tool 3 isn't finished")
 STATES = (
     ("idle", None, ALL, None),
     ("a file prints", job("file", "printing"), PAUSES, " print"),
@@ -432,6 +440,19 @@ STATES = (
     ("a filament change that takes its last steps",
      both(CHANGE_600, waits("M600", step="resuming"),
           job("file", "paused", paused=True)), ABOVE + PAUSES, PAUSED),
+    # A tool change of the print that failed: a hand may be at a dock, and
+    # the lock of the nozzle in the head may be half open.  No line that a
+    # host sent too late is let in here, as it may be the next tool change
+    ("a tool change of a file that failed",
+     both(due, job("file", "paused", paused=True)), PAUSES, DUE),
+    ("a tool change that failed, with the head in the dock",
+     both(due, in_a_dock, job("file", "paused", paused=True)), PAUSES, DUE),
+    ("a tool change that failed, whose pause was cleared",
+     both(due, job("file", "paused")), PAUSES, DUE),
+    ("a tool change of a host that failed",
+     both(due, job("host", "paused", paused=True)), PAUSES, DUE),
+    ("a line of a host after its tool change that failed",
+     both(due, job("host", "paused", paused=True), streamed), PAUSES, DUE),
     # Somebody may have a hand at a tool: nothing of the kind that waits
     # is begun a second time either (#349), and no pause parks the head
     # (#352)
@@ -489,13 +510,23 @@ A_FILE_IS_THERE = (
     "the filament change of a print whose pause was cleared",
     "a filament change that stopped with an error",
     "a filament change of an earlier pause",
-    "a filament change that takes its last steps")
+    "a filament change that takes its last steps",
+    "a tool change of a file that failed",
+    "a tool change that failed, with the head in the dock",
+    "a tool change that failed, whose pause was cleared")
 A_HOST_IS_THERE = (
+    "a tool change of a host that failed",
     "a host prints", "a host is paused", "a host prints and a load waits",
     "a console in the filament change of the print of a host")
 # CLEAR_PAUSE is let in but where the print of the pause is still there: a
-# file's, or one of a host in its filament change (#373)
+# file's, or one of a host in its filament change (#373) or after a tool
+# change that failed
 KEEPS_ITS_PAUSE = (
+    "a tool change of a file that failed",
+    "a tool change that failed, with the head in the dock",
+    "a tool change that failed, whose pause was cleared",
+    "a tool change of a host that failed",
+    "a line of a host after its tool change that failed",
     "a file is paused", "the filament change of a print",
     "a line of a host in the filament change of its print",
     "a console in the filament change of the print of a host",

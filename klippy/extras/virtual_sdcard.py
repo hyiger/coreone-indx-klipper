@@ -319,7 +319,14 @@ class VirtualSD:
         # at it, and the place to go back to is lost (#373).  (A macro's
         # CLEAR_PAUSE keeps that pause, pause_resume.py.)
         changer = self.printer.lookup_object('indx_toolchanger', None)
-        if changer is not None and changer.get_change_waits() is not None:
+        if changer is None:
+            return
+        if changer.get_change_due() is not None:
+            raise gcmd.error(
+                "A tool change of this print isn't finished, and its pause was"
+                " cleared, so the print can't continue. Run CANCEL_PRINT to"
+                " end it.")
+        if changer.get_change_waits() is not None:
             raise gcmd.error(
                 "The filament change of this print is not done, and its pause"
                 " was cleared, so the print can't continue. Run CANCEL_PRINT"

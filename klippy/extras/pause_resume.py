@@ -274,9 +274,13 @@ class PauseResume:
             gcmd.respond_info("Print already paused")
             return
         self.send_pause_command()
-        self.gcode.run_script_from_command("SAVE_GCODE_STATE NAME=PAUSE_STATE")
+        self.note_place()
         self.is_paused = True
         self.pause_count += 1
+    # Where and how the print goes on: the state of the g-code, the tool, and
+    # whether the nozzle is in the waste bin
+    def note_place(self):
+        self.gcode.run_script_from_command("SAVE_GCODE_STATE NAME=PAUSE_STATE")
         self.note_tool()
         changer = self.printer.lookup_object('indx_toolchanger', None)
         self.in_bin = changer is not None and changer.is_in_bin()
@@ -326,6 +330,8 @@ class PauseResume:
         if waits is None and not step:
             waits = changer.get_pause_waits(self.pause_count)
         if waits is not None:
+            # (whoever closed the prompt of a failed tool change needs it)
+            changer.show_change_prompt()
             raise gcmd.error("Cannot resume the print: %s." % (waits,))
     # Nor does the print go on with the tool that somebody picked in the
     # pause, or without the one that it had

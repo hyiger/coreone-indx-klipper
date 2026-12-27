@@ -137,6 +137,7 @@ TABLE = (
     # to, the dock that is measured
     (FREE, (), "M600 _PRINT_CHANGE_LOAD _PRINT_CHANGE_PURGE"
      " _PRINT_CHANGE_RESUME M24 PRINT_AFTER HOST_PRINT"
+     " INDX_RETRY_CHANGE _TOOL_CHANGE_ASK _TOOL_CHANGE_CANCEL"
      " INDX_DOCK_ACCEPT GC_RECLAIM SDCARD_PRINT_FILE SCREEN_LIVE_Z"
      " _WASTEBIN_EMPTIED _WASTEBIN_EXTENDED _WASTEBIN_GO_ON"),
     # It makes a sound, and nothing else
@@ -219,6 +220,9 @@ def get_clear_problem(printer, fresh=True):
     if changer.get_change_waits(fresh) is not None:
         return ("the print's filament change isn't finished. Answer its"
                 " prompt, or run CANCEL_PRINT to end the print")
+    if changer.get_change_due() is not None:
+        return ("the print's tool change isn't finished. Answer its prompt, or"
+                " run CANCEL_PRINT to end the print")
     if pause_resume.is_sd_paused() and not pause_resume.is_sd_print_gone():
         return ("the print is paused, not over. Run RESUME to continue it,"
                 " or CANCEL_PRINT to end it")

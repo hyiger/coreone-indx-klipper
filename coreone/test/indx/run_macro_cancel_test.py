@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # Cancel a print in the simulated machine: cancel.cfg of coreone/macros
 # with Mainsail's CANCEL_PRINT, and the vent of the chamber.  And the pause
-# of a print whose heat break fan has stopped.
+# of a print whose heat break fan has stopped, or whose tool change failed
+# (tool_change.cfg).
 #
 #   run_macro_cancel_test.py --mcu out/klipper.elf --gpio-sim gpio_sim.so
 #
@@ -26,19 +27,27 @@ CHANGES = ("; Change Tool0 -> Tool1 (layer 0)", "; Change Tool1 -> Tool0"
 CHANGE_END = "M573 R\n"
 START = 'G28 X Y\nCHAMBER_VENT PRINT="%s"\nT0 S1\nG28 Z\nG1 Z10 F600\n'
 WAIT = "G4 P200\n" * 600
+# (a step of a macro that fails ends the print, whatever tool_change.cfg does)
+PICK_MACRO = """
+[gcode_macro PICK_IN_A_MACRO]
+gcode:
+    T1
+"""
 
 def build_config(cfg):
     cfg = filament.build_config(cfg)
     extra = sections(MAINSAIL_CFG, MAINSAIL)
     extra += sections(os.path.join(MACRO_DIR, "cancel.cfg"))
+    extra += sections(os.path.join(MACRO_DIR, "tool_change.cfg"))
     extra += sections(MACHINE_CFG, ("indx_heatbreak_fan", "indx_fan_watch"))
     for name in MAINSAIL + ("gcode_macro _BED_DOWN_AFTER_CANCEL",
                             "delayed_gcode _VENT_AFTER_CANCEL",
+                            "gcode_macro _TOOL_CHANGE_ASK",
                             "indx_heatbreak_fan", "indx_fan_watch"):
         check("[%s]" % (name,) in extra, "%s is missing" % (name,))
     old = 'variable_user_cancel_macro: ""'
     check(cfg.count(old) == 1, "client.cfg changed")
-    return cfg.replace(old, filament.USER_CANCEL) + "\n" + extra
+    return cfg.replace(old, filament.USER_CANCEL) + "\n" + extra + PICK_MACRO
 
 class CancelSession(Session):
     def read_config(self):
@@ -519,9 +528,10 @@ class Tests(filament.Tests):
         self.cancel("cancelled after a print that failed")
         # (the bed was at 100 from the first one: 50 further down)
         self.closed("cancelled after a print that failed", 150.)
-        # A print that has the vent open and a pick that fails twice
-        self.start("pick.gcode", START % ("PLA",) + "P0\nG4 P3000\nT1\n"
-                   + WAIT)
+        # A print that has the vent open and a pick that fails twice, in a
+        # macro
+        self.start("pick.gcode", START % ("PLA",) + "P0\nG4 P3000\n"
+                   "PICK_IN_A_MACRO\n" + WAIT)
         wait_for(lambda: self.changer()['tool'] == -1 and "parked in 0"
                  in self.events_so_far(), 180., "tool 0 to be parked",
                  self.session.api)
@@ -538,6 +548,119 @@ class Tests(filament.Tests):
         self.session.api.gcode_ok("M870 C", 120.)
         check(self.vent() == "closed", "M870 C after it")
         self.machine.take_violations()
+    # A tool change that is a line of the print and fails, also after the
+    # tries of the printer: the print waits, with the bed down and the head
+    # away from the docks, until somebody says that it is to be tried again.
+    # Then it goes on where it would have been
+    def wait_for_change(self, what, title, asked=0, printer=None):
+        api = self.session.api
+        def is_asked():
+            check(self.print_state() in ("printing", "paused"), "%s: the print"
+                  " is '%s': %s" % (what, self.print_state(),
+                                    self.output()[-1500:]))
+            due = self.changer()['change_due']
+            return due is not None and due['number'] > asked
+        wait_for(is_asked, 240., "the question, %s" % (what,), printer)
+        self.idle()
+        due = self.changer()['change_due']
+        check(self.print_state() == "paused" and not due['motors_off']
+              and "action:prompt_begin " + title in self.output(),
+              "%s: %s, %s" % (what, due, self.output()[-1500:]))
+        self.check_head_at((125., 190.), what, 0.3)
+        z = api.query("toolhead")['position'][2]
+        check(z >= 50., "%s: the bed is at %.2f" % (what, z))
+        self.check_clean()
+        return due['number']
+    def test_failed_change(self):
+        api, machine = self.session.api, self.machine
+        begin = START % ("PLA",) + "M104 S200\nG1 X120 Y100 F9000\nM400\n"
+        in_place = lambda: (
+            self.changer()['tool'] == 0
+            and abs(machine.position()[1] - 100.) < 0.2
+            and abs(machine.position()[0] - 120.) < 0.2)
+        for kind, title in (("park", "Tool 0 wasn't parked"),
+                            ("pick", "Tool 1 wasn't picked up"),
+                            ("unknown", "Tool 0 wasn't parked")):
+            what = "a failed change (%s)" % (kind,)
+            self.start("change.gcode", begin + "G4 P3000\nT1\nG91\nG1 X20\n"
+                       "G90\nM400\n" + "G4 P200\n" * 40 + "P0\n")
+            wait_for(in_place, 180., "the print to get to its place", api)
+            z = self.settled(machine.z_position)
+            if kind == "park":
+                machine.fail_parks = 100
+            elif kind == "pick":
+                machine.fail_pickups = 100
+            else:
+                self.sim.nozzle_unknown = True
+            number = self.wait_for_change(what, title, printer=api)
+            # Nothing else goes on with it
+            for line in ("RESUME", "T1", "G28 X Y", "M600"):
+                check(api.gcode(line, 60.) is not None, "%s: %s was not"
+                      " refused" % (what, line))
+            self.check_head_at((125., 190.), what + ", after them", 0.3)
+            if kind == "pick":
+                # Once more in vain
+                api.gcode_ok("INDX_RETRY_CHANGE CHANGE=%d" % (number,), 240.)
+                last, number = number, self.wait_for_change(
+                    what + " once more", title, number, printer=api)
+                self.gcode_error("INDX_RETRY_CHANGE CHANGE=%d" % (last,),
+                                 "an earlier question")
+            machine.fail_parks = machine.fail_pickups = 0
+            self.sim.nozzle_unknown = False
+            api.gcode_ok("INDX_RETRY_CHANGE CHANGE=%d" % (number,), 240.)
+            check(self.changer()['change_due'] is None
+                  and self.changer()['tool'] == 1, "%s: %s"
+                  % (what, self.changer()))
+            old, new = [self.changer()['offsets'][tool] for tool in (0, 1)]
+            pos = [p + o - n for p, o, n in zip((140., 100.), old, new)]
+            wait_for(lambda: run_toolchanger_test.near(
+                machine.position(), pos, .2), 60., "the print to go on at"
+                " %.2f, %.2f and not %.2f, %.2f" % (
+                    tuple(pos) + machine.position()), api)
+            up = self.settled(machine.z_position) - z
+            check(abs(up - (old[2] - new[2])) < .05, "%s: the nozzle is"
+                  " %.3fmm higher" % (what, up))
+            wait_for(lambda: self.print_state() != "printing", 180.,
+                     "the print to end", api)
+            check(self.print_state() == "complete"
+                  and machine.dock_nozzles == list(range(8)), "%s: '%s', %s"
+                  % (what, self.print_state(), machine.dock_nozzles))
+            self.check_clean()
+            self.seen()
+    # ... or until the print is canceled: no filament is moved then, as the
+    # motor of the extruder would turn the lock of the nozzle that did not
+    # come off, and no tool is changed
+    def test_cancel_failed_change(self):
+        api, machine = self.session.api, self.machine
+        self.start("cancel_change.gcode", START % ("PLA",) + "M104 S200\n"
+                   "G1 X120 Y100 F9000\nM400\nG4 P3000\nT1\n" + WAIT)
+        wait_for(lambda: self.changer()['tool'] == 0
+                 and abs(machine.position()[1] - 100.) < 0.2, 180.,
+                 "the print to get to its place", api)
+        machine.fail_parks = 100
+        number = self.wait_for_change("before a cancel",
+                                      "Tool 0 wasn't parked", printer=api)
+        self.seen()
+        e_pos = self.e_position()
+        api.gcode_ok("_TOOL_CHANGE_CANCEL CHANGE=%d" % (number,), 60.)
+        check(self.print_state() == "paused", "Cancel print didn't ask")
+        api.gcode_ok("_TOOL_CHANGE_CANCEL CHANGE=%d SURE=1" % (number,), 120.)
+        time.sleep(2.)
+        self.idle()
+        moved = self.e_position() - e_pos
+        check(self.print_state() == "cancelled"
+              and self.changer()['change_due'] is None and abs(moved) < .01
+              and self.seen() == [] and self.changer()['tool'] == 0,
+              "canceled: '%s', %s, the filament moved by %.2fmm"
+              % (self.print_state(), self.changer(), moved))
+        self.check_clean()
+        machine.fail_parks = 0
+        api.gcode_ok("P0", 120.)
+        check(machine.dock_nozzles == list(range(8)), "%s"
+              % (machine.dock_nozzles,))
+        api.gcode_ok("M870 C", 120.)
+        self.check_clean()
+        self.seen()
     # Buttons of prompts that are over, pressed in a later print: they
     # leave its heater alone, and a filament change of an earlier pause is
     # not one of this
@@ -654,8 +777,12 @@ class Tests(filament.Tests):
         def in_corner(z):
             check(self.print_state() == "printing", "the print is '%s': %s"
                   % (self.print_state(), self.output()[-1500:]))
-            return (api.query("exclude_object")['current_object'] == "CORNER"
-                    and abs(api.query("gcode_move")['gcode_position'][2] - z)
+            # (asked for at once: between two answers the print goes on, from
+            # the corner of one layer into the next one)
+            now = api.call("objects/query", {"objects": {
+                "exclude_object": None, "gcode_move": None}})['status']
+            return (now['exclude_object']['current_object'] == "CORNER"
+                    and abs(now['gcode_move']['gcode_position'][2] - z)
                     < 0.001)
         def check_printed(what, first):
             api.gcode_ok("M400", 60.)
@@ -716,6 +843,7 @@ class Tests(filament.Tests):
                 self.test_pause_without_tool,
                 self.test_heatbreak_fan, self.test_print_fan,
                 self.test_error,
+                self.test_failed_change, self.test_cancel_failed_change,
                 self.test_pause_in_bin, self.test_full_bin,
                 self.test_old_buttons]
 

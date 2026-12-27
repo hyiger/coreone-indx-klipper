@@ -6,6 +6,8 @@
 import logging
 
 class GCodeMove:
+    # (whether no filament is to move now, see indx_toolchanger.py)
+    hold_filament_callback = None
     def __init__(self, config):
         self.printer = printer = config.get_printer()
         self.is_printer_ready = False
@@ -157,6 +159,7 @@ class GCodeMove:
     def cmd_G1(self, gcmd):
         # Move
         params = gcmd.get_command_parameters()
+        start_e = self.last_position[3]
         try:
             for axis, pos in self.axis_map.items():
                 if axis in params:
@@ -181,6 +184,11 @@ class GCodeMove:
         except ValueError as e:
             raise gcmd.error("Unable to parse move '%s'"
                              % (gcmd.get_commandline(),))
+        if (self.hold_filament_callback is not None and 'E' in params
+            and self.hold_filament_callback(params)):
+            # (as if a G92 E had said so)
+            self.base_position[3] += start_e - self.last_position[3]
+            self.last_position[3] = start_e
         if self.absolute_move_callback is not None and self.absolute_coord:
             self.absolute_move_callback(params)
         self.move_with_transform(self.last_position, self.speed)

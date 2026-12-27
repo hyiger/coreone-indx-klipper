@@ -1601,6 +1601,10 @@ class FakeStatus:
 # (the moves that were read, those that ran, and whether a line of the
 # pseudo-terminal runs)
 class FakeGcodeIO:
+    # (what the host has sent already)
+    waiting_lines = ()
+    def get_waiting_lines(self):
+        return list(self.waiting_lines)
     moves_read = moves_run = 0
     is_dispatching = False
 
