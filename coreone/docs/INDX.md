@@ -860,6 +860,11 @@ sends after that does run. A move (`G0` to `G3`) that is refused stops nothing, 
 print that is paused or that the host has canceled, or without a print. The lines that were sent behind a `HOST_PRINT` that is refused
 while somebody may have a hand at the tools are left out as well. (Simulated only.)
 
+**A host that sends lines ahead**, before the `ok` of the last one, is best told not to (in OctoPrint
+that is the setting for unacknowledged lines). What Klipper has read runs, and nothing holds it back: a
+failed tool change can't be asked about then and stops the print, and the pause for a
+[full waste bin](#a-full-waste-bin) comes after those lines instead of right after the purge.
+
 **Cancel, Pause and Resume of a screen while the printer heats.** A wait for a temperature (`M109`,
 `M190`, `M191`, `TEMPERATURE_WAIT`, `SOAK_WAIT`, the waits in a tool change, a purge or a filament
 change) keeps g-code to itself, and the command of a screen would only run after it. (Simulated only.)
@@ -3240,8 +3245,9 @@ only.
 - **When:** the purge of a tool change is over, the nozzle is out of the bin (`G12 S91`), and the next
   line of the print has not run. This holds for a file and for a host's print. A print with one tool
   is only looked at after the purge at its start.
-  If the tool fed nothing in that purge (`[indx_stuck_filament]`), the print is paused for that, and for
-  the bin after the next purge.
+  A host that has sent more lines ahead gets the pause after those that Klipper had read. If the nozzle is
+  in the bin again then, the pause comes after its next way out. If the print is paused then, or because
+  the tool fed nothing in that purge (`[indx_stuck_filament]`), it comes when the print goes on.
 - **What happens:** `PAUSE` parks the head, the nozzle heater goes off, the beeper sounds three times,
   and a question comes up. **Emptied** sets the count to 0 and goes on. **Go on anyway** goes on
   without that. **Extended bin** is there until somebody has said which bin the printer has. The

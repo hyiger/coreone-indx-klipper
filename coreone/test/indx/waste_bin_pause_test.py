@@ -32,6 +32,7 @@ class Cleaner(indx_nozzle_cleaner.IndxNozzleCleaner):
             return
         if not self.inside:
             return
+        self.printer.send_event("indx_nozzle_cleaner:leaves_bin")
         # (what waits for the g-code is already waiting for this command)
         self.printer.running = True
         if self.fails:
@@ -141,15 +142,25 @@ class Printer(print_job_test.Machine):
     # A command of the print, and what waited for it.  (between: what
     # happens before that gets its turn)
     def g12(self, number, between=None):
-        gcmd = type("Gcmd", (), {
-            'get_int': lambda self, name, default: number})()
-        try:
-            self.cleaner.cmd_G12(gcmd)
-        except CommandError:
-            pass
+        self.batch(number, between)
+    # The lines that a host has sent ahead: klippy lets nothing else run
+    # before the last of them is done.  (The numbers of G12, or functions)
+    def batch(self, *lines):
+        for line in lines:
+            if line is None:
+                continue
+            if callable(line):
+                line()
+                continue
+            gcmd = type("Gcmd", (), {
+                'get_int': lambda self, name, default: line})()
+            try:
+                self.cleaner.cmd_G12(gcmd)
+            except CommandError:
+                pass
         self.running = False
-        if between is not None:
-            between()
+        self.turn()
+    def turn(self):
         while self.callbacks:
             self.callbacks.pop(0)(self.reactor.now)
     # The purge of a tool change
@@ -227,8 +238,6 @@ def test_not_safe():
             p.begin(kind)
         for what, change in (
                 ("the way out failed", None),
-                ("a tool change",
-                 lambda p: p.changer.last_change.update(id=8)),
                 ("a tool change that runs",
                  lambda p: setattr(p.changer, 'busy', True)),
                 ("back in the bin", lambda p: p.cleaner.run_sequence("x")),
@@ -245,9 +254,8 @@ def test_not_safe():
             got = p.purge(None if change is None else lambda: change(p))
             check(got == NOTHING and not p.asking(), "%s, %s: %s"
                   % (kind, what, got))
-            check(not p.module.acting, "%s: it still acts" % (what,))
         # A tool that fed nothing in this purge pauses the print itself, and
-        # the bin does at the next one
+        # the bin does at the next one, if the print went on without a pause
         class Stuck:
             acting = False
         p = Printer()
@@ -260,6 +268,21 @@ def test_not_safe():
         got = p.purge()
         check(got == ([SCRIPT], [], [], 1) and p.asking(),
               "%s, the purge after that: %s" % (kind, got))
+        # ... or as soon as the print goes on after that pause
+        p = Printer()
+        p.begin(kind)
+        stuck = p.objects['indx_stuck_filament'] = Stuck()
+        check(p.purge(lambda: setattr(stuck, 'acting', True)) == NOTHING,
+              "%s, a tool that feeds nothing" % (kind,))
+        p.pause()
+        stuck.acting = False
+        p.turn()
+        check(p.took() == NOTHING, "%s, paused for the tool" % (kind,))
+        p.resume()
+        p.turn()
+        got = p.took()
+        check(got == ([SCRIPT], [], [], 1) and p.asking(),
+              "%s, the tool feeds again: %s" % (kind, got))
         # (the soft abort of a file)
         p = Printer()
         p.begin(kind)
@@ -270,6 +293,144 @@ def test_not_safe():
         finally:
             indx_waste_bin.soft_cancel.is_aborting = real
     print("ok   no pause after anything else has happened")
+
+# (#485) A host that sends more than a line ahead: those lines run first, and
+# no look at the bin is lost for one of them.  It comes after them, or as soon
+# as it can: with the head out of the bin, in the same print
+def test_lines_ahead():
+    asked = ([SCRIPT], [], [], 1)
+    for kind in ("file", "host"):
+        def begin():
+            p = Printer()
+            p.begin(kind)
+            return p
+        def tool_change(p):
+            p.changer.last_change = {'id': p.changer.last_change['id'] + 1}
+        for what, lines in (
+                ("a move", [lambda: None]),
+                ("the next purge begins", [90, 91]),
+                ("a tool change", [lambda: tool_change(p)]),
+                ("a tool change and its purge",
+                 [lambda: tool_change(p), 90, 30, 91]),
+                ("two more purges", [90, 30, 91, 90, 30, 91])):
+            p = begin()
+            p.batch(90, 30, 91, *lines)
+            got = p.took()
+            check(got == asked and p.asking(), "%s, %s: %s"
+                  % (kind, what, got))
+            # (once for all of them)
+            p.resume()
+            p.turn()
+            got = p.took()
+            check(got == ([], [], [END_PROMPT], 0),
+                  "%s, %s, after it: %s" % (kind, what, got))
+        # In the bin again: its next way out, whichever command that is
+        for what, out in (
+                ("G12 S91", lambda: p.batch(91)), ("another way out",
+                 lambda: p.batch(lambda: p.cleaner.run_sequence(
+                     'exit_cleaner')))):
+            p = begin()
+            p.batch(90, 30, 91, 90)
+            check(p.took() == NOTHING, "%s, in the bin" % (kind,))
+            p.batch(30)
+            check(p.took() == NOTHING, "%s, still in the bin" % (kind,))
+            out()
+            got = p.took()
+            check(got == asked and p.asking(), "%s, %s: %s"
+                  % (kind, what, got))
+        # Paused by one of these lines: when the print goes on.  (With a purge
+        # of a filament change in that pause, which is none of the print)
+        p = begin()
+        p.batch(90, 30, 91, p.pause)
+        p.batch(90, 30, 91)
+        check(p.took() == NOTHING, "%s, paused by a line" % (kind,))
+        p.resume()
+        p.turn()
+        got = p.took()
+        check(got == asked and p.asking(), "%s, goes on: %s" % (kind, got))
+        # A bin with room is looked at, too, and the print goes on
+        p = begin()
+        p.full = False
+        p.batch(90, 30, 91, 90)
+        p.batch(30, 91)
+        got = p.took()
+        check(got == ([SCRIPT], [], [], 0) and p.look()[2] == "printing",
+              "%s, room in the bin: %s" % (kind, got))
+        # No look is left for the next print, or for the time between
+        for how in ("end", "another"):
+            p = begin()
+            p.batch(90, 30, 91, 90)
+            p.end()
+            if how == "another":
+                p.begin(kind)
+            p.batch(lambda: p.cleaner.run_sequence('exit_cleaner'))
+            check(p.took() == NOTHING and not p.asking(),
+                  "%s, the print is over, %s" % (kind, how))
+    print("ok   no look at the bin is lost for the lines sent ahead")
+
+# The same with the real mutex of g-code, for which the look waits, and with the
+# real reader of what a host sends (wait_end_test.py): what runs before the
+# pause, for lines that come together, for a host that waits for each "ok" and
+# for a file
+def test_with_the_real_mutex():
+    import wait_end_test
+    purge = ["G12 S90", "G12 S30", "G12 S91"]
+    def machine():
+        m, tc, peer = wait_end_test.host_machine()
+        cleaner = m.objects['indx_nozzle_cleaner'] = Cleaner(m.printer)
+        tc.is_in_bin, tc.busy = cleaner.is_inside_bin, False
+        indx_waste_bin.load_config(wait_end_test.FakeConfig(
+            m.printer, "indx_waste_bin", purged_gcode="PAUSE"))
+        pause = m.gcode.ready_gcode_handlers["PAUSE"]
+        for name, func in (("G12", cleaner.cmd_G12), ("PAUSE", pause)):
+            def run(gcmd, func=func):
+                m.moved.append(gcmd.get_commandline())
+                func(gcmd)
+                # (each sequence waits for its moves)
+                m.reactor.pause(m.reactor.monotonic() + .05)
+            m.gcode.register_command(name, None)
+            m.gcode.register_command(name, run)
+        return m, tc, peer
+    for what, reads, before in (
+            ("one read", [purge + ["G1 X1", "G1 X2"]], 5),
+            ("the next purge begins", [purge + ["G1 X1", "G12 S90"],
+                                       ["G12 S30"], ["G12 S91", "G1 X2"]], 8),
+            ("two purges", [purge + ["G1 X1"] + purge + ["G1 X2"]], 8),
+            ("two reads", [purge[:2], purge[2:] + ["G1 X1"]], 4)):
+        m, tc, peer = machine()
+        for i, lines in enumerate(reads):
+            peer.send(2. + i, *lines)
+        lines = [line for lines in reads for line in lines]
+        m.run(3. + len(reads))
+        check(m.moved == lines[:before] + ["PAUSE"] + lines[before:]
+              and tc.current_job()[1:] == ("host", "paused"),
+              "a host, %s: %s, %s" % (what, m.moved, tc.current_job()))
+    # Each line for the "ok" of the last one, at once
+    m, tc, peer = machine()
+    lines, answers = purge + ["G1 X1"], []
+    def answer(eventtime):
+        try:
+            answers.extend(peer.sock.recv(4096).decode().split("\n"))
+        except BlockingIOError:
+            pass
+        sent = answers.count("ok")
+        if sent < len(lines) and sent == len(answer.sent):
+            answer.sent.append(lines[sent])
+            peer.sock.sendall((lines[sent] + "\n").encode())
+        return eventtime + .001
+    answer.sent = []
+    m.reactor.register_timer(answer, 2.)
+    m.run(4.)
+    check(m.moved == purge + ["PAUSE", "G1 X1"], "a host that waits for each"
+          " ok: %s" % (m.moved,))
+    # A file
+    m, tc, peer = machine()
+    tc._end_host_print()
+    m.print_file(*(purge + ["G1 X1"]))
+    m.run(6.)
+    check(m.moved == purge + ["PAUSE"] and m.stats.state == "paused",
+          "a file: %s, %s" % (m.moved, m.stats.state))
+    print("ok   what runs before the pause")
 
 # An error of the macros is no error of the print
 def test_errors():
@@ -300,6 +461,8 @@ def main():
     test_pause()
     test_which_command()
     test_not_safe()
+    test_lines_ahead()
+    test_with_the_real_mutex()
     test_errors()
     print("PASSED")
 

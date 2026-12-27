@@ -119,7 +119,7 @@ coreone/test/indx/run_tests.sh --sim --emu --prusa ~/src/Prusa-Firmware-Buddy
 | `tool_offset_line_test.py` | The line the nozzles probe the bed on for their Z offsets, on a tilted bed |
 | `tool_offset_park_test.py` | Where `[indx_tool_offset]` leaves the head when a measurement is over |
 | `tool_offset_capture_test.py` | A sweep over the tool offset sensor of which no sample arrived: an error that the measurement knows, and makes the sweep again for |
-| `waste_bin_pause_test.py` | When a print is paused for a full waste bin (`klippy/extras/indx_waste_bin.py`): after the purge, out of the bin and before the next line, of a file and of a host; what may happen before that, and errors of the macros |
+| `waste_bin_pause_test.py` | When a print is paused for a full waste bin (`klippy/extras/indx_waste_bin.py`): after the purge, out of the bin and before the next line, of a file and of a host; what may happen before that; a host that sends more lines ahead, with the real reader of its lines: the pause comes after them, and none is lost; and errors of the macros |
 | `wastebin_macros_test.py` | The count of the waste bin (`wastebin.cfg`): what klippy counted is added to the saved fill; the pause of a print for a full bin, once, and its buttons |
 | `mainsail.cfg` | Mainsail's macros, unchanged, for the tests above (Alex Zellner, GPLv3: [mainsail-config](https://github.com/mainsail-crew/mainsail-config), commit `ff3869a`) |
 | `cortexm_emu.py` | A Cortex-M machine for the firmware as it is built for the boards (the `unicorn` CPU emulator runs the code): virtual time counted in CPU cycles, the interrupt controller, the system timer, and a list of "problems" — things the hardware would not forgive |
