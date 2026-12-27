@@ -244,7 +244,6 @@ def scanned_prompts():
         maintenance.scan(printer, match="spool", spool=long)
         yield "scanned: in another tool", printer
 
-# (of texts that are alternatives, {% if %} and {% else %}, each one)
 # The two of a full bin, with the numbers of an extended one and all buttons
 def waste_bin_prompts():
     path = os.path.join(macros_test.MACRO_DIR, "wastebin.cfg")
@@ -257,6 +256,7 @@ def waste_bin_prompts():
             printer.run(command + " FILL=150012 CAPACITY=150000")
             yield "wastebin.cfg, %s, pause %d" % (name, pause), printer
 
+# (of texts that are alternatives, {% if %} and {% else %}, each one)
 def static_prompts(path):
     prompt, others = None, []
     with open(path) as f:
