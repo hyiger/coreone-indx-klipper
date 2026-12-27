@@ -3910,16 +3910,20 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   (host-side, NO reflash; ⚠ SIMULATED ONLY).** A Cancel that came while a print read the end of its
   file, or closed it, shut Klipper down, and a Pause at that moment was held for a print that was over:
   it kept the next file from starting. Such a print is complete now and stays that, no pause is held,
-  and `PAUSE` and `CANCEL_PRINT` say that it is already over. The same for `SDCARD_RESET_FILE`, for the
-  pause of a filament sensor, of stuck filament and of a heat break fan that stopped, and for a pause
-  that comes when a line of the file has failed (#480). `CANCEL_PRINT JOB=7 ;a comment`, and a `JOB=`
-  with a second parameter or without its number, ran for any print. The number holds now however the
-  line is written, and one that is no number is an error. `EXCLUDE_OBJECT CURRENT=1 JOB=` ignored it,
-  the menu didn't know `SOFT_ABORT ;x` or Klipper `M112*22` while it waited, and `M865` took letters of
-  a comment for its parameters (#477). A `CANCEL_PRINT` macro that failed after the cancel in it left
-  the nozzle hot. The heaters go off now wherever it fails, also at a soft abort, and when an
-  `on_error_gcode` fails; only a print that the macro has begun keeps them (#479). More cases in
-  `sdcard_thread_test.py` and `heat_cancel_test.py`. — 2026-12-27
+  and `PAUSE` and `CANCEL_PRINT` say that it is already over, also where a client's macro waits for
+  something before it gets to them. The same for `SDCARD_RESET_FILE`, for the pause of a filament
+  sensor (with an INDX also just after the end), of stuck filament and of a heat break fan that stopped,
+  and for a pause after a failed line or after a cancel in the same macro. A file whose start is refused
+  because a pause begins while it is opened isn't selected any more (#480). `CANCEL_PRINT JOB=7 ;a
+  comment`, and a `JOB=` with a second parameter or without its number, ran for any print. The number
+  holds now however the line is written, and one that is no number is an error. `EXCLUDE_OBJECT
+  CURRENT=1 JOB=` ignored it, the menu didn't know `SOFT_ABORT ;x` or Klipper `M112*22` while it waited,
+  and `M865` took letters of a comment for its parameters (#477). A `CANCEL_PRINT` macro that failed
+  left the nozzle hot, and before its cancel also the print and its pause. Whoever sends it (a screen, a
+  terminal, a file, another macro, a soft abort, a critical chamber), the print and its pause end now and
+  the heaters go off, unless the macro has begun the next print; they also go off when an
+  `on_error_gcode` fails (#479). More cases in `sdcard_thread_test.py` and `heat_cancel_test.py`.
+  — 2026-12-27
 
 - **INDX: a refused command changes nothing, and what is kept for a print goes by the print that
   there is, of a file or of a host (host-side, NO reflash).** `M862.1` noted what it asked before
