@@ -822,6 +822,9 @@ class Tests(run_filament_sensor_test.Tests):
         for tool in (0, 1):
             api.gcode_ok("SET_FILAMENT TYPE=PLA TOOL=%d" % (tool,))
         api.gcode_ok("AUTOLOAD ENABLE=1")
+        # ([filaments] looks at the sensors every 2s: filament that was put
+        # in and pulled out between two looks was never there)
+        time.sleep(3.)
         self.check_clean()
     # A sensor that is turned off says nothing about the filament
     def test_sensor_off(self):
