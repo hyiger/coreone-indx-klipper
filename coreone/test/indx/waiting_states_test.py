@@ -458,7 +458,7 @@ class World:
         def pick_or_park(tool):
             def run(gcmd):
                 if self.state.change_fails and tc._is_print_line():
-                    tc._change_for(gcmd, tool)
+                    tc._change_for(gcmd, lambda: tool)
                 else:
                     self._note(gcmd)
             return run

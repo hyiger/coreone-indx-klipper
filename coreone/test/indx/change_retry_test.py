@@ -1170,6 +1170,16 @@ def test_other_lines(world, idle, undisturbed):
     tc, m, gc = world.changer, world.shop, world.gcode
     pr, handlers = world.machine.pr, gc.ready_gcode_handlers
     more = b"\nG1 X120\nG1 X130 Y90\n"
+    # A tool that doesn't exist, whichever command asks for it
+    for line, words in ((b"INDX_PICK_TOOL TOOL=9", "maximum of 7"),
+                        (b"INDX_PICK_TOOL TOOL=x", "unable to parse"),
+                        (b"INDX_PICK_TOOL", "missing TOOL")):
+        start_on_wire(world, wire, idle)
+        printed, world.sent = len(world.printed), []
+        wire.write(line + more)
+        check(len(world.printed) == printed, "%s: printed %s"
+              % (line, world.printed[printed:]))
+        check_stopped(world, wire, line, words, 3)
     # A RESUME that is refused, that fails, or after which the print is still
     # paused: the host hears so, and what it sent with it doesn't run in the
     # pause.  It can resume the print later

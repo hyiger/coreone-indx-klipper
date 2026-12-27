@@ -1835,7 +1835,7 @@ class IndxToolchanger:
                 'z_return': bool(gcmd.get_int('D', 1))}
     cmd_T_help = "Pick up a tool with the INDX head"
     def cmd_T(self, gcmd, tool):
-        if self._change_for(gcmd, tool, self._map_tool):
+        if self._change_for(gcmd, lambda: self._map_tool(tool)):
             self.note_print_tool()
             self._note_print_change()
     cmd_INDX_PICK_TOOL_help = (
@@ -1843,11 +1843,11 @@ class IndxToolchanger:
     def cmd_INDX_PICK_TOOL(self, gcmd):
         # Unlike T<n>, this is not for the tool of a g-code file: no tool
         # mapping
-        tool = gcmd.get_int('TOOL', minval=0, maxval=self.tool_count - 1)
-        self._change_for(gcmd, tool)
+        self._change_for(gcmd, lambda: gcmd.get_int(
+            'TOOL', minval=0, maxval=self.tool_count - 1))
     cmd_P0_help = "Park the tool that is in the INDX head"
     def cmd_P0(self, gcmd):
-        if self._change_for(gcmd, None):
+        if self._change_for(gcmd, lambda: None):
             self._note_print_change()
 
     # A tool change of a print that failed, after the tries that it makes by
@@ -1881,13 +1881,14 @@ class IndxToolchanger:
                 and not [line for line in gcode_io.get_waiting_lines()
                          if RUNS_IN_A_STOP.match(line) is None])
     # False: it failed, and the print waits.  (With an error a print of a
-    # host doesn't go on either, see note_failed_line)
-    def _change_for(self, gcmd, tool, map_tool=lambda tool: tool):
+    # host doesn't go on either, see note_failed_line, also if get_tool says
+    # that there is no such tool)
+    def _change_for(self, gcmd, get_tool):
         # (what is left of a change before this one that failed)
         self.step = None
         try:
             params = self._get_change_params(gcmd)
-            tool = map_tool(tool)
+            tool = get_tool()
             self._change_tool(tool, **params)
         except self.printer.command_error as e:
             self.line_start = None
