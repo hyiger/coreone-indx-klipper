@@ -4133,6 +4133,15 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   Tests: `stuck_filament_test.py` (with the record), `run_filament_sensor_test.py` `test_stuck`.
   ⚠ THE PAUSE IS SIMULATED ONLY. — 2026-12-25
 
+- **Several tools can be loaded in one go with a filament of its own for each (macros, NO reflash;
+  ⚠ SIMULATED ONLY).** `LOAD_ALL` and `CHANGE_ALL` gave all of their tools the same material, and noted no
+  spool. They now also take `FILAMENTS=<material,...>` and `SPOOLS=<spool_id,...>` with one entry for each
+  tool of `TOOLS`, in its order. An empty entry is a tool without one: it gets `FILAMENT`, else what its
+  spool is, else what it had (`CHANGE_ALL`) or PLA. A list of the wrong length, a material that can't be
+  loaded, a spool that is not in the inventory, is of another material or is there twice are refused
+  before anything is picked, unloaded or noted. A spool that leaves the inventory while the row waits is
+  left out, with a message, and its tool is loaded all the same. — 2026-12-26
+
 - **A load on the printer's own screen asks for the vendor and the color (host-side and macros, NO
   reflash).** After the material of an autoload offer the load began at once, and the tool had a
   material and no name, color or spool (seen on the first printer on 2026-12-25; Dockside asks for

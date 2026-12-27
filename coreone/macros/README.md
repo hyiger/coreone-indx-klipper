@@ -112,7 +112,7 @@ file waits, it does without that file: the table has the files whose macros are 
 |---|---|---|
 | `filament.cfg` | `LOAD_FILAMENT`, `UNLOAD_FILAMENT`, `CHANGE_FILAMENT` `[TOOL=<n>]`: the procedures of Prusa's firmware, in the waste bin. A flexible filament (TPU) is fed at half the speed and pulled out slowly, without the ram | yes; TPU simulated only |
 | | `M600 [TOOL=<n>]`: the filament change in a print, also after a runout and for a colour change from the slicer. With `TOOL` only if that tool is in the head. Before the first layer the nozzle is cleaned and cooled for the bed mesh again after it (simulated only) | yes; `TOOL` simulated only |
-| | `PURGE_FILAMENT`; `LOAD_ALL`, `UNLOAD_ALL`, `CHANGE_ALL` `[TOOLS=<n,n,...>]` | simulated only |
+| | `PURGE_FILAMENT`; `LOAD_ALL`, `UNLOAD_ALL`, `CHANGE_ALL` `[TOOLS=<n,n,...>]`. `LOAD_ALL` and `CHANGE_ALL` take one `FILAMENT=<material>` for all, or `FILAMENTS=<material,...>` and `SPOOLS=<spool_id,...>` with one entry for each tool | simulated only |
 | `cold_pull.cfg` | `COLD_PULL TOOL=<n>`: a guided cold pull | yes |
 | `autoload.cfg` | Filament that is pushed into an empty tool is offered to be loaded. With your filaments from Filament DB it asks for the vendor and the color after the material. `AUTOLOAD ENABLE=0` turns it off | yes, with vendor and color, and with a spool held to an NFC reader, from the printer's own screen too (2026-12-25) |
 | `wastebin.cfg` | `WASTEBIN`: how full the waste bin is, by count. `WASTEBIN BIN=EXTENDED` once on a printer with the extended bin (150000 pellets and not 3000, as in Prusa's firmware), `WASTEBIN EMPTIED=1` after it was emptied | yes |
