@@ -890,8 +890,9 @@ a command that is sent together with the start, or in the same script after it, 
 runs.
 
 A print from the virtual SD card (`SDCARD_PRINT_FILE`, or `M24` of a file selected with `M23`, also
-the one that a host hands over) does not start in two more cases, and the selected file, the pause
-and the procedure that waits stay as they were:
+the one that a host hands over) does not start in two more cases. The pause and the procedure that waits
+stay as they were, and so does the selected file, unless the pause only begins while
+`SDCARD_PRINT_FILE` opens its file: then no file is selected any more. The cases:
 
 - **Klipper holds a pause**, of a print of a host that is over, of an SD print that a macro unloaded
   (`SDCARD_RESET_FILE`), or of a `PAUSE` typed at idle: "Cannot start an SD print while Klipper

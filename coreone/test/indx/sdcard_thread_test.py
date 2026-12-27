@@ -10,7 +10,7 @@
 # card, [print_stats] and [aio_executor].  Only the disk is slow.
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import errno, io, logging, os, sys, tempfile, threading, time
+import errno, io, logging, os, sys, tempfile, threading, time, types
 
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.dirname(os.path.dirname(os.path.dirname(TEST_DIR)))
@@ -670,24 +670,58 @@ def test_failed_line_in_a_wait():
             m.run(run)
 
 # A pause that begins while the file of the next print is opened (a sensor
-# waits for no g-code): that print doesn't start, as with any other pause
-def test_pause_in_a_start():
-    m = PauseMachine(slow=0., hold_at="close")
-    m.write_file(3)
-    def script():
-        m.gcode.run_script("M23 a.gcode")
-        def pause():
-            m.wait(lambda: m.disk.held, "the close")
-            m.resume.send_pause_command()
-            m.disk.go_on.set()
-        m.disk.release = lambda: None
-        errors = m.do(m.typed("SDCARD_PRINT_FILE FILENAME=a.gcode"), pause)
-        check(len(errors) == 1 and "while Klipper is paused" in errors[0]
-              and not m.ran and m.stats.state == "standby",
-              "%s, %s" % (errors, m.state()))
-        m.gcode.run_script("CLEAR_PAUSE")
-        m.check_next("a pause in a start")
-    m.run(script)
+# waits for no g-code), or a soft abort: that print doesn't start, as with any
+# other pause.  And it is not selected: no M24 prints it later
+def test_stop_in_a_start():
+    def pause(m):
+        m.resume.send_pause_command()
+        return lambda: m.gcode.run_script("CLEAR_PAUSE")
+    def abort(m):
+        m.printer.objects['soft_cancel'] = soft = types.SimpleNamespace(
+            aborting=True)
+        return lambda: setattr(soft, 'aborting', False)
+    for stop, said in ((pause, "while Klipper is paused"),
+                       (abort, "still being stopped")):
+        m = PauseMachine(slow=0., hold_at="close")
+        m.write_file(3)
+        def script():
+            m.gcode.run_script("M23 a.gcode")
+            ends = []
+            def act():
+                m.wait(lambda: m.disk.held, "the close")
+                ends.append(stop(m))
+                m.disk.go_on.set()
+            m.disk.release = lambda: None
+            errors = m.do(m.typed("SDCARD_PRINT_FILE FILENAME=a.gcode"), act)
+            check(len(errors) == 1 and said in errors[0]
+                  and m.stats.state == "standby"
+                  and m.sd.current_file is None,
+                  "%s, %s" % (errors, m.state()))
+            ends[0]()
+            m.do(m.typed("M24"))
+            check(not m.ran and m.stats.job_count == 0,
+                  "M24 after %s: %s" % (said, m.state()))
+            m.check_next(said)
+        m.run(script)
+
+# A macro of the file that cancels its print and goes on to a pause: there is
+# no print left to pause, and nothing holds up the next one
+def test_pause_after_a_cancel():
+    for client in ({}, CLIENT, SLOW_CLIENT):
+        m = PauseMachine(client, slow=0.)
+        with open(m.path, "w") as f:
+            f.write("MARK N=0\nBOTH\nMARK N=1\n")
+        m.gcode.register_command("BOTH", lambda gcmd:
+            m.gcode.run_script_from_command("CANCEL_PRINT\nPAUSE\nMARK N=102"))
+        def script():
+            m.start()
+            m.wait(m.is_over, "the end of the print")
+            check(m.stats.state == "cancelled" and m.ends == ["cancelled"]
+                  and not m.resume.is_pause_held() and m.told(NOT_PAUSED)
+                  and not [n for n in (1, 101, 102) if n in m.ran],
+                  m.state())
+            m.check_next("a pause after a cancel")
+        m.run(script)
 
 # klippy shuts down while a print that a line of its own has canceled closes
 # its file

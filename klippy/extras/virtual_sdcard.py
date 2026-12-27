@@ -182,11 +182,12 @@ class VirtualSD:
         tool, in_bin = self.pause_place
         return (changer.get_resume_problem(*tool)
                 or changer.get_bin_problem(in_bin))
-    # Whether no print is left to pause: it is at its end, or a line of it
-    # failed (what that runs, on_error_gcode, may still wait for its turn)
+    # Whether no print is left to pause: it is at its end, a line of it has
+    # canceled it, or one failed (what that runs, on_error_gcode, may still
+    # wait for its turn)
     def is_job_over(self):
         if self.work_timer is not None:
-            return self.failing
+            return self.failing or self.current_file is None
         return self.current_file is None or self.print_stats.state != 'paused'
     # This waits for the print to stop, and it may come to its end instead:
     # look again after it (is_job_over), as at everything that reads, opens
@@ -358,9 +359,15 @@ class VirtualSD:
         self._check_can_start(gcmd)
         self._reset_file()
         self._load_file(gcmd, filename, check_subdirs=True)
-        # (a sensor that waits for no g-code may have paused meanwhile)
-        self._check_can_start(gcmd)
-        self.do_resume()
+        try:
+            # (a sensor that waits for no g-code may have paused meanwhile,
+            # or somebody asked for a soft abort)
+            self._check_can_start(gcmd)
+            self.do_resume()
+        except self.gcode.error:
+            # (or a later M24 would print it)
+            self._reset_file()
+            raise
     def cmd_M20(self, gcmd):
         # List SD card
         files = self.get_file_list()
