@@ -13,8 +13,9 @@
 # And a print that is set for later (PRINT_AFTER): what would keep it from
 # starting is refused when it is set, and a print that failed does not.  It
 # starts with the tools that were kept for it (#482) and with the very file
-# that it was set for (#483), or not at all.  And a name in other capitals
-# means a file only if there is one such file.
+# that it was set for (#483), or not at all, which is said before anything is
+# done for it.  And a name in other capitals means a file only if there is
+# one such file.
 # And a RESUME that has nothing to resume (#325), or that comes in a
 # filament change (#328), does nothing.  And the 1 mm of a pause is pulled
 # back and pushed forth slowly with a flexible filament (#361).  And a print
@@ -993,14 +994,14 @@ def test_delayed_print_file(m):
                     p.set(name)
                     if late:
                         run = start(m, p, asks)
-                        os.remove(os.path.join(sd_dir, path))
                     else:
-                        os.remove(os.path.join(sd_dir, path))
-                        run = start(m, p, asks)
+                        # (it does not even ask, below)
+                        m.stats.job_count += asks
+                        run = p.fire
+                    os.remove(os.path.join(sd_dir, path))
                     msg = refused(run)
                     check(msg is not None and name in msg and twin in msg
-                          and not m.gcode.ran and m.stats.state == 'standby'
-                          and "Starting the delayed print" in "".join(p.ran),
+                          and not m.gcode.ran and m.stats.state == 'standby',
                           "%s, its file is gone: '%s', ran %s"
                           % (what, msg, m.gcode.ran))
                     check(not p.status[p.MACRO].file and (
@@ -1048,6 +1049,92 @@ def test_delayed_print_file(m):
     else:
         p.fire()
         check(False, "a name with a backslash ran %s" % (m.gcode.ran,))
+
+# What keeps a delayed print from starting is known before anything is done
+# for it: nobody is asked to clear the plate, it is not said to start, and a
+# failed print stays loaded.  One message says that it was not started, and
+# why; its tools go, and what somebody has mapped stays
+def test_delayed_print_declined(m):
+    sd_dir = os.path.join(m.sd.sdcard_dirname, "declined")
+    path = os.path.join(sd_dir, "later.gcode")
+    def gone(m):
+        os.remove(path)
+    def only_similar(m):
+        os.rename(path, os.path.join(sd_dir, "LATER.gcode"))
+    def more_loads(m):
+        m.printer.objects["gcode_macro _FILAMENT_QUEUE"] = FakeStatus(
+            loads=["TOOL=1 FILAMENT=PLA"])
+    def being_stopped(m):
+        stop = m.printer.objects['soft_cancel'] = FakeStatus()
+        stop.aborting = True
+    logging.disable(logging.CRITICAL)
+    for begin, said in (
+            (gone, "can't open the file later.gcode. Check"),
+            (only_similar, "has LATER.gcode, but upper and lower case"),
+            (more_loads, "a load of several tools is waiting"),
+            (being_stopped, "still being stopped (Soft abort)")):
+        for mapping in (False, True):
+            for failed in (False, True):
+                for asks in ("no", "not yet", "asked", "asked, one since"):
+                    what = "%s, mapping %s, failed print %s, asks: %s" % (
+                        begin.__name__, mapping, failed, asks)
+                    write_file(sd_dir, "later.gcode", "G1 X20\n")
+                    write_file(sd_dir, "bad.gcode", "FAIL\n")
+                    write_file(sd_dir, "good.gcode", "G1 X2\n")
+                    m = Machine(sd_dir)
+                    m.printer.objects['print_stats'] = m.stats
+                    p = Later(m, host_changer(m))
+                    if mapping:
+                        p.add_mapping()
+                        p.run(MINE)
+                    other = "bad.gcode" if failed else "good.gcode"
+                    if asks == "no":
+                        m.start(other)
+                    p.set("later.gcode")
+                    if asks != "no":
+                        m.start(other)
+                    button = None
+                    if asks.startswith("asked"):
+                        p.fire()
+                        button = re.search(r"_PRINT_AFTER_CLEAR ID=\d+ JOBS="
+                                           r"\d+", "\n".join(p.ran)).group()
+                    if asks == "asked, one since":
+                        m.stats.job_count += 1
+                    if mapping:
+                        # (the mapping of a print ends with it)
+                        p.tc.current_job()
+                        p.run(OTHER)
+                    begin(m)
+                    before = sd_state(m), mapping and of_mapping(p)[:3]
+                    del m.gcode.ran[:]
+                    if button is None:
+                        msg = refused(p.fire)
+                    else:
+                        del p.ran[:]
+                        msg = refused(p.run, button)
+                        m.reactor.run()
+                    out = "\n".join(p.ran)
+                    check(msg is not None and said in msg and msg.startswith(
+                              "The delayed print of later.gcode wasn't"
+                              " started. "), "%s: '%s'" % (what, msg))
+                    check("prompt_begin" not in out and "clear?" not in out
+                          and "clear now" not in out and "Starting" not in out
+                          and "error" not in out and not m.gcode.ran,
+                          "%s: %s, ran %s"
+                          % (what, out, m.gcode.ran))
+                    after = sd_state(m), mapping and of_mapping(p)[:3]
+                    check(after == before, "%s: %s, was %s"
+                          % (what, after, before))
+                    st = p.status[p.MACRO]
+                    check(not st.file and not st.asking and (
+                              not mapping or of_mapping(p)[3:]
+                              == [False, None, None, None]),
+                          "%s: something of it is still there: %s"
+                          % (what, st))
+                    twin = os.path.join(sd_dir, "LATER.gcode")
+                    if os.path.exists(twin):
+                        os.remove(twin)
+    logging.disable(logging.NOTSET)
 
 # A macro in place of SDCARD_PRINT_FILE may wait before it starts the file,
 # and that may go away meanwhile: the name still means that file, up to the

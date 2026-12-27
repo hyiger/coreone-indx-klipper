@@ -462,10 +462,20 @@ class VirtualSD:
     # SDCARD_PRINT_FILE would be refused now, but for a failed print that is
     # still loaded, which that macro closes itself.  Only the very name of
     # the file will do, now and in the next load of it.
+    # With DUE=1 the time of that print has come: the tools that were kept
+    # for it go then, and the error says that it was not started.
     def cmd__SDCARD_CHECK_START(self, gcmd):
-        self._check_can_start(gcmd)
         filename = gcmd.get("FILENAME")
-        self._open_exact_file(gcmd, filename)[0].close()
+        try:
+            self._check_stop_done()
+            self._check_can_start(gcmd)
+            self._open_exact_file(gcmd, filename)[0].close()
+        except self.gcode.error as e:
+            if not gcmd.get_int("DUE", 0, minval=0, maxval=1):
+                raise
+            self.gcode.run_script_from_command("_PRINT_AFTER_UNMAP")
+            raise gcmd.error("The delayed print of %s wasn't started. %s"
+                             % (filename, e))
         self.checked_name = (filename[1:] if filename.startswith('/')
                              else filename)
     def cmd_M25(self, gcmd):

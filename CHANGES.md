@@ -4556,13 +4556,15 @@ copyright notices and per-file license headers are **retained unchanged**; the l
     what has another number alone. A delayed print whose tools are gone does not start and says so (#482).
   - If its file was deleted, another file whose name differs only in upper and lower case was printed
     under the old name. Now `PRINT_AFTER` takes the exact name only (and none with a backslash, which
-    would change it), looks for it again right before the start, and names a similar file. If a
-    macro in place of `SDCARD_PRINT_FILE` waits before it starts the file, that name still means that
-    file and no other (#483).
+    would change it), looks for it again when its time comes and right before the start, and names a
+    similar file. If a macro in place of `SDCARD_PRINT_FILE` waits before it starts the file, that name
+    still means that file and no other (#483).
+  - What keeps it from starting, a file that is gone say, is now known before anybody is asked to clear
+    the plate and before a failed print is closed. The error says that it was not started, and why.
   - `M23` and `SDCARD_PRINT_FILE` still take a name in other capitals, but only if one file matches: with
     several they are refused and list them. `File opened:` and `print_stats.filename` have the name of
     the file that was really opened (#483).
-  Tests: `sd_error_cancel_test.py` (`test_delayed_print_tools`, `test_delayed_print_file`, `test_checked_name`,
+  Tests: `sd_error_cancel_test.py` (`test_delayed_print_*`, `test_checked_name`,
   `test_name_in_capitals`), `print_bound_test.py` (`test_put_away_for_another`). — 2026-12-27
 
 - **One bad entry on the SD card does not stop Klipper, `.GCODE` prints, and a delayed print needs a

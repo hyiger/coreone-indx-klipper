@@ -884,7 +884,9 @@ lists them. `File opened:` and `print_stats.filename` give the name of the file 
 one that was sent. A delayed print (`PRINT_AFTER`) takes the exact name only, when it is set and when it
 starts, also if a macro in place of `SDCARD_PRINT_FILE` waits before it starts the file: the name that a
 delayed print was checked with means that very file until the next file is loaded. If a new version was
-uploaded under that name meanwhile, that is what it prints.
+uploaded under that name meanwhile, that is what it prints. If the file is gone when its time comes, the
+console says that the delayed print wasn't started, and why: nobody is asked to clear the plate for it,
+and a failed print that is still loaded stays loaded.
 
 A print from the virtual SD card (`SDCARD_PRINT_FILE`, or `M24` of a file selected with `M23`, also
 the one that a host hands over) does not start in two more cases, and the selected file, the pause
