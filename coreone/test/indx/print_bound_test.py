@@ -10,7 +10,8 @@
 #   it, is the next print's; and a print that starts without a mapping
 #   right after one that had one does not get that
 # - what is put away for a print that starts later is not for one before,
-#   nor for one after it if that print can not start
+#   nor for one after it if that print can not start, and what has another
+#   number is not touched
 # - a runout is one of the print that runs, or none
 # - and one of a tool that the print uses: not of the one that was left in
 #   the head before its first T<n>
@@ -294,6 +295,46 @@ def test_put_away():
     else:
         check(False, "what was dropped came back")
     m.unmapped("dropped")
+
+# Whoever says whose it is (ID) gets that, or nothing: what is put away for
+# something else stays, and so does what is mapped (#482)
+def test_put_away_for_another():
+    def state(m):
+        return m.state(), m.mapping.kept, m.mapping.kept_id
+    for kept in ({'ID': 77}, {}, None):
+        for params in ({}, {'FILENAME': "a file.gcode"}):
+            m = Machine()
+            m.gcode.start = m.stats.start
+            m.map()
+            if kept is not None:
+                m.tool_mapping(KEEP=1, **kept)
+            m.m863(M="", P=1, L=3)
+            m.m863(E=1)
+            before = state(m)
+            m.tool_mapping(DROP=1, ID=5)
+            check(state(m) == before, "%s: DROP took %s, was %s"
+                  % (kept, state(m), before))
+            try:
+                m.tool_mapping(RESTORE=1, ID=5, **params)
+            except Refused as e:
+                check(kept is None or "nothing was changed" in str(e),
+                      "%s: %s" % (kept, e))
+            else:
+                check(False, "%s: that of another one was put back" % (kept,))
+            check(state(m) == before and not m.gcode.ran,
+                  "%s, %s: RESTORE took %s, was %s, ran %s"
+                  % (kept, params, state(m), before, m.gcode.ran))
+    # The right number, and none at all
+    for params in ({'ID': 77}, {}):
+        m = Machine()
+        m.map()
+        m.tool_mapping(KEEP=1, ID=77)
+        m.tool_mapping(RESTORE=1, **params)
+        m.mapped("put back, %s" % (params,))
+        m.tool_mapping(KEEP=1, ID=77)
+        m.tool_mapping(DROP=1, **params)
+        check(m.mapping.kept is None and m.mapping.kept_id is None,
+              "not dropped, %s" % (params,))
 
 # A runout is one of the print that runs: not of the one before
 def test_runout():
@@ -583,7 +624,9 @@ def test_later_file():
         m = waits(mapped_since)
         m.gcode.start = m.stats.start
         m.tool_mapping(RESTORE=1, FILENAME="a file.gcode")
-        check(m.gcode.ran == ['SDCARD_PRINT_FILE FILENAME="a file.gcode"'],
+        # (the very file, #483: sd_error_cancel_test)
+        check(m.gcode.ran == ['_SDCARD_CHECK_START FILENAME="a file.gcode"\n'
+                              'SDCARD_PRINT_FILE FILENAME="a file.gcode"'],
               "ran %s" % (m.gcode.ran,))
         m.mapped("in the print that waited")
         m.poll()

@@ -468,10 +468,12 @@ def test_mapping():
     def machine():
         m = Machine()
         m.map = m.printer.status['indx_tool_mapping'] = Status(
-            enabled=True, joins=[], kept=False)
+            enabled=True, joins=[], kept=False, kept_id=None)
         def put(printer):
-            word = printer.ran[-1].split()[1]
-            m.map.update(kept=word == "KEEP=1", enabled=word == "RESTORE=1")
+            word, number = printer.ran[-1].split()[1:3]
+            kept = word == "KEEP=1"
+            m.map.update(kept=kept, enabled=word == "RESTORE=1",
+                         kept_id=int(number[3:]) if kept else None)
         m.printer.on['INDX_TOOL_MAPPING'] = put
         return m
     sent = lambda out: [line.split()[1] for line in out
@@ -484,8 +486,9 @@ def test_mapping():
           in out, "set: %s" % (out,))
     out = m.fire()
     # (one command does both: a file that can not be started takes the
-    # mapping along, print_bound_test)
-    both = 'INDX_TOOL_MAPPING RESTORE=1 FILENAME="%s"' % (FILE,)
+    # mapping along, print_bound_test.  With the number of the print: what
+    # is kept for something else is not its own, sd_error_cancel_test)
+    both = 'INDX_TOOL_MAPPING RESTORE=1 ID=1 FILENAME="%s"' % (FILE,)
     check(sent(out) == ["RESTORE=1"] and both in out and STARTED not in out,
           "started: %s" % (out,))
     # (nothing is mapped: nothing is said about it)
@@ -509,6 +512,7 @@ def test_mapping():
         m.run("PRINT_AFTER FILE=%s MINUTES=10" % (FILE,))
         out = drop(m)
         check(sent(out) == ["DROP=1"] and STARTED not in out
+              and "INDX_TOOL_MAPPING DROP=1 ID=1" in out
               and not m.map.kept, "%s: %s" % (drop.__name__, out))
     # The question about the plate keeps them
     m = machine()

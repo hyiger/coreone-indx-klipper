@@ -948,6 +948,16 @@ A file counts as printing from the moment that its start is accepted, before its
 a command that is sent together with the start, or in the same script after it, finds a print that
 runs.
 
+`M23` and `SDCARD_PRINT_FILE` also take a name that differs from the file's only in upper and lower
+case, as old hosts send it, if there is one such file. If there are several, the command is refused and
+lists them. `File opened:` and `print_stats.filename` give the name of the file that was opened, not the
+one that was sent. A delayed print (`PRINT_AFTER`) takes the exact name only, when it is set and when it
+starts, also if a macro in place of `SDCARD_PRINT_FILE` waits before it starts the file: the name that a
+delayed print was checked with means that very file until the next file is loaded. If a new version was
+uploaded under that name meanwhile, that is what it prints. If the file is gone when its time comes, the
+console says that the delayed print wasn't started, and why: nobody is asked to clear the plate for it,
+and a failed print that is still loaded stays loaded.
+
 A print from the virtual SD card (`SDCARD_PRINT_FILE`, or `M24` of a file selected with `M23`, also
 the one that a host hands over) does not start in two more cases. The pause and the procedure that waits
 stay as they were, and so does the selected file, unless the pause only begins while
@@ -2308,11 +2318,18 @@ stays.
   chain, each tool is held against what the file asked of the g-code tool it takes over.
 - `INDX_TOOL_MAPPING KEEP=1` puts the mapping and the joins away: there are none then.
   `RESTORE=1` puts them back, once, in the place of what there is, and `DROP=1` forgets them.
-  `RESTORE=1 FILENAME="<name>"` starts that file with them; if it can't be started, they are
-  forgotten, and the mapping that there was stays. For a
+  `RESTORE=1 FILENAME="<name>"` starts that file (the exact name) with them; if it can't be started,
+  they are forgotten, and the mapping that there was stays. One mapping can be put away at a time:
+  another `KEEP=1` takes its place. `ID=<n>` with `KEEP=1` gives it a number, and `RESTORE=1` and
+  `DROP=1` with an `ID` touch only the one with that number: otherwise `RESTORE=1` is an error, and
+  `DROP=1` does nothing. A `KEEP=1` without an `ID` leaves the number of what was put away before: it
+  gives that print other tools, as a screen does that sends `PRINT_AFTER`, the tools and `KEEP=1` in
+  one script. For a
   print that starts later (`PRINT_AFTER` of [coreone/macros](../macros/README.md)): it prints with
   the tools that were chosen for it, whatever somebody mapped while it waited, and a print that
-  starts before it does not. `printer.indx_tool_mapping.kept` says whether something is put away;
+  starts before it does not. If what was put away for it was dropped, or replaced under another
+  number, it doesn't start,
+  and the console says so. `printer.indx_tool_mapping.kept` says whether something is put away;
   `kept_tools` and `kept_joins` are the tools and the joins that this print will have, as
   `gcode_to_tool` and `joins`, and `kept_id` is the number of `KEEP=1 ID=<n>`: the `id` of
   `PRINT_AFTER`. All three are `None` when nothing is put away.
