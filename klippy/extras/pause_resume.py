@@ -174,7 +174,9 @@ class PauseResume:
         try:
             job, script = self.split_job(gcmd, script)
         except self.gcode.error as e:
-            self._refuse(str(e))
+            # (it is no error of the line that may run now)
+            with self.gcode.get_mutex():
+                self._refuse(str(e))
         if job is None:
             job = self._find_job()[0]
         request = (name, job)

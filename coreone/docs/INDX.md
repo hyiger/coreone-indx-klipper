@@ -807,7 +807,7 @@ the line, and the `ok` that it waits for; the lines around it run.
   off (`idle_timeout.cfg` of `coreone/macros`); `HOST_PRINT STATE=resume` then heats it to its
   temperature from before and waits before the host goes on. (The idle timeout notes that
   temperature with `HOST_PRINT STATE=pause TEMP=<target>`. A `PAUSE` or an `M600` at the printer in that
-  pause uses it too.) A `HOST_PRINT` with a `STATE` or a
+  pause takes it over: the print goes on at it, whatever the nozzle was set to since.) A `HOST_PRINT` with a `STATE` or a
   `TEMP` that is not valid is refused and changes nothing. For OctoPrint, put the lines in its
   GCODE scripts (Settings > GCODE Scripts):
 
@@ -878,10 +878,12 @@ well, and the heaters stay as they are. (Simulated only.)
 
 **What a host reads of an error.** A line with `!!` ends the print in OctoPrint (it cancels the print, or
 disconnects, as its settings say), whatever the error was about, and also while it pauses or resumes. So
-while a host prints, only an error of one of its own lines gets there as `!!`. One of somebody else, as of
-a button of a screen that is refused, and any error while the print is paused, as of a `RESUME` that is
-refused, is a message there (`//`). Screens and Moonraker get all of them as errors, and after a shutdown
-so does the host. (Simulated only.)
+only an error of one of its own lines gets there as `!!`. One of somebody else, as of a button of a screen
+that is refused, is a message there (`//`), and so is one of its own that leaves the print paused, as of a
+`RESUME` that is refused. A line of the print that runs in a pause of Klipper all the same, because the
+host went on by itself, is an error if it fails: it is missing in the print. Screens and Moonraker get all
+of them as errors. So does the host after a shutdown, and while the printer prints a file from its own
+storage, also one that OctoPrint has started there. (Simulated only.)
 
 **A host that sends lines ahead**, before the `ok` of the last one, is best told not to (in OctoPrint
 that is the setting for unacknowledged lines). A failed tool change can't be asked about then and stops

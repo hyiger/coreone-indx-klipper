@@ -62,6 +62,10 @@ RUNS_IN_A_STOP = re.compile(
     r'\s*(?:N[0-9]+)?\s*(?:M112|M105|M114|M115|SOFT_ABORT|SOFT_ABORT_RESET'
     r'|TURN_OFF_HEATERS|RESTART|FIRMWARE_RESTART'
     r'|HOST_PRINT\s.*STATE=[\'"]?END)(?![0-9A-Z_])', re.IGNORECASE)
+# What a host sends about a pause, and not as a part of its print
+ABOUT_A_PAUSE = re.compile(
+    r'\s*(?:N[0-9]+)?\s*(?:RESUME|HOST_PRINT|PAUSE|M600|CANCEL_PRINT)'
+    r'(?![0-9A-Z_])', re.IGNORECASE)
 # (to add to a refusal "while a print is running or paused")
 PAUSE_HINT = (
     " (there's no print, but the printer is still paused: run CANCEL_PRINT or"
@@ -216,6 +220,8 @@ class IndxToolchanger:
     # What there was before the line of the pseudo-terminal that runs, for
     # when it fails (note_failed_line).  None: its tool change has failed
     line_start = None
+    # Whether that line began in a pause (is_error_for_host)
+    line_in_pause = False
     # Whether the last one that ran left the nozzle in the waste bin
     line_in_bin = False
     def __init__(self, config):
@@ -989,6 +995,11 @@ class IndxToolchanger:
         idle_timeout = self.printer.lookup_object('idle_timeout', None)
         return (idle_timeout is not None
                 and idle_timeout.get_status(eventtime)['state'] == "Printing")
+    # Whether a host that has said that it prints has nothing to send now (it
+    # is slow): the printer is idle then, and the next line may come any time
+    def _is_host_waiting(self):
+        return (self.from_host is not None and self.from_host.marked
+                and self.current_job(False)[1:] == ("host", "printing"))
     # For other sections, as the filament sensors
     def is_printing(self):
         self._update_job()
@@ -1063,7 +1074,28 @@ class IndxToolchanger:
             and RUNS_IN_A_STOP.match(line) is None):
             return True
         self.line_start = self._get_line_start()
+        self.line_in_pause = (
+            (self.from_host is not None and self.from_host.paused)
+            or getattr(self.printer.lookup_object('pause_resume', None),
+                       'is_paused', False))
         return False
+    # Whether an error is one to the host as well: of this line of it, or None
+    # for one of somebody else (a button of a screen, a timer).  OctoPrint ends
+    # its print for it, whatever it was about: it cancels it, or disconnects,
+    # also while it pauses or resumes (it counts as paused once the line that
+    # it waits for has its "ok").  So the error of somebody else is a message
+    # to it, and so is one of its own that leaves the print paused, as of a
+    # RESUME that is refused.  A line of the print that ran in the pause all
+    # the same, as of a host that goes on by itself, is missing in the print.
+    # (A file that a host prints from the SD card ends with its error)
+    def is_error_for_host(self, line):
+        source, state = self.current_job(False)[1:]
+        if source == "file":
+            return True
+        if line is None:
+            return False
+        return (state != "paused"
+                or (self.line_in_pause and ABOUT_A_PAUSE.match(line) is None))
     # Those that waited have run: where they left the nozzle the next one
     # goes on from
     def note_lines_over(self):
@@ -1380,7 +1412,8 @@ class IndxToolchanger:
             if held[1] is not None:
                 self.notice = "The head lost the nozzle of T%d" % (held[1],)
             pause_resume = self.printer.lookup_object('pause_resume', None)
-            if (pause_resume is not None and self.is_printing()
+            if (pause_resume is not None
+                and (self.is_printing() or self._is_host_waiting())
                 and (state == "none"
                      or self.current_job(False)[0] == number)):
                 # (the pause notes the tool, which is the print's)

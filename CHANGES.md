@@ -4199,8 +4199,9 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   print go on from where the head was parked, and Klipper held its pause for the rest of it, so a runout
   paused nothing. It runs `RESUME` now, and `RESUME` at the printer lets a host go on that has paused the
   print as well. **Errors:** OctoPrint ends its print for every line with `!!`, so a refused `RESUME`, a
-  lost nozzle or a refused button on a screen canceled it. While a host prints, only an error of its own
-  lines gets there as `!!` now, and none while the print is paused: the others are messages (`//`).
+  lost nozzle or a refused button on a screen canceled it. Only an error of its own lines gets there as
+  `!!` now, and not one that leaves the print paused: the others are messages (`//`). A nozzle that is lost
+  while such a host has nothing to send pauses the print.
   **Temperature:** a `PAUSE` or `M600` after the idle timeout in a host's pause goes on at the print's
   temperature (`host_pause_temp`), and `RESUME` no longer turns off a nozzle that somebody heated after it
   was lost and the idle timeout had run. New `host_lines_test.py`; `change_retry_test.py`,
