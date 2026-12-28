@@ -4156,9 +4156,11 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   waited may have left something on the plate (Dockside #327). And `TOOL=<n>` with `TYPE=`, `CHANGES=` and
   `SENSOR=`: if another filament has been entered for the tool since, or is being loaded or changed by an
   `M600`, "Mark as empty" and the like no longer erase it (Dockside #330). For that,
-  `filaments.slots[<n>].changes` also counts a material that is entered again where no spool is named.
+  `filaments.slots[<n>].changes` also counts a material that is entered again where no spool is named. (So
+  the filament that an `M600` put in is no longer charged to the spool before it if the tool was emptied
+  after the print and nobody named a new one.)
   `_SCREEN_CHECK.covers` has `jobs` and `tool_record` for them. `print_check_test.py`,
-  `filament_spool_test.py`. — 2026-12-28
+  `filament_spool_test.py`, `print_change_test.py`. — 2026-12-28
 
 - **What a touchscreen sends for one print is refused if the print is another one by then (macros and
   host-side, NO reflash; ⚠ SIMULATED ONLY).** A tap may wait for its turn behind a long move, and the print

@@ -245,13 +245,12 @@ class Filaments:
         # spool[tool]: which filament it is (SPOOL_FIELDS), or None when nobody
         # said. Persisted, and forgotten whenever the tool's material is set.
         self.spool = [None] * self.tools
-        # changes[tool]: how often its material or its spool was set or
-        # forgotten, also to what it was, or its
-        # filament left the sensor - in a print as well, where nothing is
-        # forgotten then (an M600).  Not persisted: what counts is that it
-        # moved between two looks, as at the start and the end of a print
-        # (the record of used filament: a spool that changed in between is
-        # not charged).
+        # changes[tool]: how often its material was set or forgotten, also the
+        # same again, or its spool was, or its filament left the sensor - in
+        # a print as well, where nothing is forgotten then (an M600).  Not
+        # persisted: what counts is that it moved between two looks, as at the
+        # start and the end of a print (the record of used filament: a spool
+        # that changed in between is not charged).
         self.changes = [0] * self.tools
         # out[tool]: M600 has pulled its filament out, and the new one is not
         # fed yet. What is kept over a restart says "empty" then, while loaded
@@ -684,12 +683,17 @@ class Filaments:
             if self.loaded[tool] != NONE:
                 self.prev_material[tool] = self.loaded[tool]
         self.loaded[tool] = name
+        was_out = self.out[tool]
         self.out[tool] = self._gone[tool] = False
         if save:
             self._persist_str(self._var_tool(tool), name)
         # (a material that is set is a spool that was not named with it.  It is
-        # one change, also where none was named before)
-        if self.spool[tool] is None:
+        # one change, also where none was named before.  Not a tool that is
+        # empty as nothing came after what M600 pulled out: that one's spool
+        # may be forgotten already, as a screen asks for the next one, and is
+        # charged for the print if it is one change in all, see usage_of of
+        # filament_db_bridge.py)
+        if self.spool[tool] is None and not (was_out and name == NONE):
             self.changes[tool] += 1
         self._set_spool(tool, None, save)
         if self.swapped[tool] != swapped:

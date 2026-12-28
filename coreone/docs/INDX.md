@@ -2564,10 +2564,10 @@ Three more things can have changed while a script waits, and `_PRINT_CHECK` look
 - `TOOL=<n>` with `TYPE=<material>`, `CHANGES=<n>` and `SENSOR=0|1`: what is recorded for a tool
   (`filaments.loaded`, `filaments.slots[<n>].changes`), and what its filament sensor sees
   (`indx_filament_sensors.filament_detected`). For `SET_FILAMENT`, `CLEAR_FILAMENT` and an `UNLOAD_FILAMENT`
-  that somebody asks for by what a screen shows: they write over what is recorded. `changes` counts each time
-  that something was recorded for the tool, also the same again, and each time that its filament left the
-  sensor. It is also refused while a load of that tool waits for an answer, and while its filament is out for
-  an `M600`.
+  that somebody asks for by what a screen shows: they write over what is recorded. `changes` goes up
+  when a material is recorded for the tool, also the same one again, when its spool is another one, when it is
+  emptied, and when its filament leaves the sensor. It is also refused while a load of that tool waits for an
+  answer, and while its filament is out for an `M600`.
 
 ```
 _PRINT_CHECK JOB=none TOOL=1 TYPE="PLA" CHANGES=12 SENSOR=1
