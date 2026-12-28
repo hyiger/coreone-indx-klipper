@@ -10,11 +10,20 @@
 # This file may be distributed under the terms of the GNU GPLv3 license.
 
 import math
+from . import bed_mesh
 
-def calc_skew_factor(ac, bd, ad):
-    side = math.sqrt(2*ac*ac + 2*bd*bd - 4*ad*ad) / 2.
-    return math.tan(math.pi/2 - math.acos(
-        (ac*ac - side*side - ad*ad) / (2*side*ad)))
+def calc_skew_factor(gcmd, ac, bd, ad):
+    try:
+        side = math.sqrt(2*ac*ac + 2*bd*bd - 4*ad*ad) / 2.
+        factor = math.tan(math.pi/2 - math.acos(
+            (ac*ac - side*side - ad*ad) / (2*side*ad)))
+        if factor * 0. != 0.:
+            raise ValueError("not a finite number")
+    except (ValueError, ZeroDivisionError, OverflowError):
+        raise gcmd.error("skew_correction: %g, %g and %g can't be the two"
+                         " diagonals and the side of one object"
+                         % (ac, bd, ad))
+    return factor
 
 class PrinterSkew:
     def __init__(self, config):
@@ -91,7 +100,7 @@ class PrinterSkew:
         ac = gcmd.get_float("AC", above=0.)
         bd = gcmd.get_float("BD", above=0.)
         ad = gcmd.get_float("AD", above=0.)
-        factor = calc_skew_factor(ac, bd, ad)
+        factor = calc_skew_factor(gcmd, ac, bd, ad)
         gcmd.respond_info("Calculated Skew: %.6f radians, %.2f degrees"
                           % (factor, math.degrees(factor)))
     cmd_SET_SKEW_help = "Set skew based on lengths of measured object"
@@ -100,6 +109,7 @@ class PrinterSkew:
             self._update_skew(0., 0., 0.)
             return
         planes = ["XY", "XZ", "YZ"]
+        factors = {}
         for plane in planes:
             lengths = gcmd.get(plane, None)
             if lengths is not None:
@@ -112,8 +122,10 @@ class PrinterSkew:
                     raise gcmd.error(
                         "skew_correction: improperly formatted entry for "
                         "plane [%s]\n%s" % (plane, gcmd.get_commandline()))
-                factor = plane.lower() + '_factor'
-                setattr(self, factor, calc_skew_factor(*lengths))
+                factors[plane.lower() + '_factor'] = calc_skew_factor(
+                    gcmd, *lengths)
+        for factor, value in factors.items():
+            setattr(self, factor, value)
     cmd_SKEW_PROFILE_help = "Profile management for skew_correction"
     def cmd_SKEW_PROFILE(self, gcmd):
         if gcmd.get('LOAD', None) is not None:
@@ -128,6 +140,7 @@ class PrinterSkew:
             self._update_skew(prof['xy_skew'], prof['xz_skew'], prof['yz_skew'])
         elif gcmd.get('SAVE', None) is not None:
             name = gcmd.get('SAVE')
+            bed_mesh.check_profile_name(gcmd, name)
             configfile = self.printer.lookup_object('configfile')
             cfg_name = self.name + " " + name
             configfile.set(cfg_name, 'xy_skew', self.xy_factor)

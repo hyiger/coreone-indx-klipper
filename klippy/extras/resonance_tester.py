@@ -52,6 +52,8 @@ def _parse_axis(gcmd, raw_axis):
     except:
         raise gcmd.error(
                 "Unable to parse axis direction '%s'" % (raw_axis,))
+    if not 0. < dir_x*dir_x + dir_y*dir_y + dir_z*dir_z < float('inf'):
+        raise gcmd.error("Invalid axis direction '%s'" % (raw_axis,))
     return TestAxis(vib_dir=(dir_x, dir_y, dir_z))
 
 class VibrationPulseTestGenerator:
@@ -70,6 +72,9 @@ class VibrationPulseTestGenerator:
         self.freq_end = gcmd.get_float("FREQ_END", (self.max_freq_z if is_z
                                                     else self.max_freq),
                                        minval=self.freq_start, maxval=300.)
+        if self.freq_end < self.freq_start:
+            raise gcmd.error("FREQ_START must not be above FREQ_END (%.1f)"
+                             % (self.freq_end,))
         self.test_accel_per_hz = gcmd.get_float("ACCEL_PER_HZ",
                                                 (self.accel_per_hz_z if is_z
                                                  else self.accel_per_hz),

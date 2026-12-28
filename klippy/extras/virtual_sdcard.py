@@ -373,6 +373,8 @@ class VirtualSD:
         files = self.get_file_list()
         gcmd.respond_raw("Begin file list")
         for fname, fsize in files:
+            # (a name may be made of bytes that are no text)
+            fname = os.fsencode(fname).decode(errors='backslashreplace')
             gcmd.respond_raw("%s %d" % (fname, fsize))
         gcmd.respond_raw("End file list")
     def cmd_M21(self, gcmd):

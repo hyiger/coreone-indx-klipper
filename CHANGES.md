@@ -4664,6 +4664,24 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   Tests: `sd_error_cancel_test.py` (`test_delayed_print_*`, `test_set_by_a_screen`, `test_checked_name`,
   `test_name_in_capitals`), `print_bound_test.py` (`test_put_away_for_another`). — 2026-12-27
 
+- **A value that a command can't use is an error of that command, and stops Klipper no more (host-side, NO
+  reflash; ⚠ SIMULATED ONLY).** `SAVE_VARIABLE` with `VALUE=1e999` replaced the variables file by one that
+  Klipper could not load at its next start, so it didn't start (#499). A percent sign in a text (`"50%"`) and
+  a value such as `[1,` shut Klipper down (#501). The new file is now read back and compared before it takes
+  the place of the old one, a percent sign is saved as `%%` (which older versions read as well), and all else
+  is an error of the command that changes nothing. A look at every other command found the same causes in
+  stock Klipper, which are gone as well:
+  - Shut Klipper down: a value that can't be sent to a client (`{None: 1}`, `2+3j`), in `SAVE_VARIABLE` and
+    `SET_GCODE_VARIABLE`; a parameter of a display template; a `CENTER` or `POLYGON` that can't be read; a
+    mesh with `ADAPTIVE=1` and an object without an outline (it is a full mesh now); `MESH_MIN=nan,1`; a
+    resonance test with the axis `0,0` or without a frequency; a load cell that reads the same with a weight;
+    a percent sign in `TUNING_TOWER`; `TOOL=²`; a file name on the SD card that is no text, with `M20`.
+    Three lengths that are no triangle, in `SET_SKEW` and `CALC_MEASURED_SKEW`.
+  - Klipper didn't start any more: a mesh or skew profile with a `#` in its name, or a skew profile without
+    a name, after `SAVE_CONFIG`.
+
+  New `save_variables_test.py` and `bad_values_test.py`. — 2026-12-28
+
 - **One bad entry on the SD card does not stop Klipper, `.GCODE` prints, and a delayed print needs a
   name (host-side, NO reflash; not yet tried on the printer).** Three faults that a review found:
   - `SDCARD_PRINT_FILE` looks at every file below the SD folder first. A link to a deleted file, or

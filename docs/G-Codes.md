@@ -212,7 +212,7 @@ current mesh state to a profile matching the supplied name. Remove
 will delete the profile matching the supplied name from persistent
 memory. Note that after SAVE or REMOVE operations have been run the
 SAVE_CONFIG gcode must be run to make the changes to persistent memory
-permanent.
+permanent. A profile can't be saved under a name with a `#`.
 
 #### BED_MESH_OFFSET
 `BED_MESH_OFFSET [X=<value>] [Y=<value>] [ZFADE=<value]`: Applies X, Y,
@@ -1447,7 +1447,9 @@ disk so that it can be used across restarts. The VARIABLE must be lowercase.
 All stored variables are loaded into the
 `printer.save_variables.variables` dict at startup and
 can be used in gcode macros. The provided VALUE is parsed as a Python
-literal.
+literal. It is an error, and nothing is changed, if VALUE is no such
+literal or if the file could not be loaded again with it (as with
+`1e999`).
 
 ### [screws_tilt_adjust]
 
@@ -1532,7 +1534,8 @@ profile matching the supplied name. SAVE will save the current skew
 state to a profile matching the supplied name. Remove will delete the
 profile matching the supplied name from persistent memory. Note that
 after SAVE or REMOVE operations have been run the SAVE_CONFIG gcode
-must be run to make the changes to persistent memory permanent.
+must be run to make the changes to persistent memory permanent. A
+profile can't be saved under a name with a `#`.
 
 ### [smart_effector]
 

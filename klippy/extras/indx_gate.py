@@ -427,7 +427,8 @@ class IndxGate:
     # parameters are read once more by the command itself.)
     def _tool_param(self, gcmd):
         tool = self.gcode._get_extended_params(gcmd).get('TOOL', "").strip()
-        return int(tool) if tool.isdigit() else None
+        # (a raised 2 is a digit as well, and no number)
+        return int(tool) if tool.isdecimal() and len(tool) < 10 else None
     # The exceptions.  The first question of a cold pull asks for its tool
     # to be unloaded: nobody has a hand there yet.  (The calibration may ask
     # behind it, which lets a cold pull begin.)

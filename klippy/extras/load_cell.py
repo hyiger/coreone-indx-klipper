@@ -238,6 +238,10 @@ class LoadCellGuidedCalibrationHelper:
             return
         grams = gcmd.get_float("GRAMS", minval=50., maxval=25000.)
         cal_counts = self.load_cell.avg_counts()
+        if cal_counts == self._tare_counts:
+            raise self.printer.command_error(
+                "ERROR: Tare and Calibration readings are the same!\n"
+                "Check wiring and validate sensor with READ_LOAD_CELL command.")
         cal_percent = self.load_cell.counts_to_percent(cal_counts)
         c_per_g = self.counts_per_gram(grams, cal_counts)
         cap_kg = self.capacity_kg(c_per_g)
@@ -249,10 +253,6 @@ class LoadCellGuidedCalibrationHelper:
             raise self.printer.command_error(
                 "ERROR: Sensor is saturated with too much load!\n"
                 "Use less force to calibrate the load cell.")
-        if cal_counts == self._tare_counts:
-            raise self.printer.command_error(
-                "ERROR: Tare and Calibration readings are the same!\n"
-                "Check wiring and validate sensor with READ_LOAD_CELL command.")
         if (abs(cal_percent - self.tare_percent)) < 1.:
             raise self.printer.command_error(
                 "ERROR: Tare and Calibration readings are less than 1% "
