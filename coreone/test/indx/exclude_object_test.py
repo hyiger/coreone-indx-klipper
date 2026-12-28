@@ -732,6 +732,43 @@ def test_refused_jog():
                   "%s: the next object" % (what,))
     print("ok   a jog that is refused")
 
+# A line of a host that is refused (out of range) behind a canceled object: the
+# host goes on with the next one, and what the head has to make up for is still
+# to be made up for - the height, and the filament (#484)
+def test_refused_line():
+    for line in ("G1 X999 Y150 F21000", "G1 X170 Y150 Z999", "G1 Z999",
+                 "G1 X999 Y150 E.5"):
+        for at in (1, 2, 3):
+            printer = start("left", True)
+            printer.file(square("left", 40., 30., .6))
+            move = printer.toolhead.move
+            def limited(newpos, speed):
+                if newpos[0] > 262. or newpos[2] > 270.:
+                    raise printer.command_error("Move out of range")
+                move(newpos, speed)
+            printer.toolhead.move = limited
+            # The next object does not say again how high it is
+            lines = [l.replace(" Z1.2", "") for l
+                     in square("right", 170., 150., .6)
+                     if not l.startswith("G1 Z")]
+            printer.file(lines[:at])
+            what = "%s before %s" % (line, lines[at])
+            ahead = list(printer.gm.last_position)
+            for again in range(2):
+                try:
+                    printer.file([line])
+                except printer.command_error:
+                    pass
+                else:
+                    check(False, "%s was taken" % (what,))
+                check(near(printer.gm.last_position, ahead),
+                      "%s: the file is at %s, not at %s"
+                      % (what, printer.gm.last_position, ahead))
+            printer.file(lines[at:])
+            check(same(printed(printer.moves(), what), sides(.6, "right")),
+                  "%s: the next object" % (what,))
+    print("ok   a line of a host that is refused")
+
 # An object that is canceled in a pause: before it, with the filament pulled
 # back for the way to it, and inside of it.  (The first extrusions of the
 # file, not those of somebody in the pause, tell where the filament is.)
@@ -864,6 +901,31 @@ def test_firmware_retraction():
           and abs(printer.toolhead.pos[3] - full - 2.) < 1e-6,
           "a file with G10 and G11: %s" % (sorted(done),))
     print("ok   the retractions of the firmware")
+
+# A G10 that is refused (the nozzle is cold): its G91 is over with it, and the
+# next one pulls the filament back (#484)
+def test_refused_retraction():
+    printer = start(None, True)
+    move = printer.gm.move_with_transform
+    def cold(newpos, speed):
+        raise printer.command_error("Extrude below minimum temp")
+    for code in ("G10", "G11"):
+        printer.gm.move_with_transform = cold
+        try:
+            printer.file([code])
+        except printer.command_error:
+            pass
+        else:
+            check(False, "a cold %s was taken" % (code,))
+        printer.gm.move_with_transform = move
+        check(printer.gm.absolute_coord, "the g-code is relative after a %s"
+              " that was refused" % (code,))
+        printer.moves()
+        printer.file([code, "G1 X60 Y60 F6000"])
+        (_, old, new), (_, _, place) = printer.moves()
+        check((new[3] < old[3]) == (code == "G10") and place[:2] == [60., 60.],
+              "%s and a move after it: %s, %s" % (code, new, place))
+    print("ok   a firmware retraction that is refused")
 
 # All objects canceled: the printer goes nowhere, but a pause parks and the
 # end of the file ends it
@@ -1031,7 +1093,8 @@ TESTS = [test_tool_change, test_tool_change_inside, test_height, test_home,
          test_two_canceled,
          test_firmware_retraction, test_all_canceled, test_reset,
          test_cancel, test_host_print_over, test_on_error, test_handed_over,
-         test_jog, test_refused_jog, test_selected_file]
+         test_jog, test_refused_jog, test_refused_line,
+         test_refused_retraction, test_selected_file]
 
 if __name__ == "__main__":
     # (one by its name: test_pause)

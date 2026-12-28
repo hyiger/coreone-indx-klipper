@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# Two kinds of mistake that every review of the port found in one more
-# place, looked for in the source of its modules (klippy/extras):
+# Kinds of mistake that every review of the port found in one more place,
+# looked for in the source of its modules (klippy/extras) and macros:
 #
 # - a command that changes something before a check that can still refuse
 #   it (#378), or that moves the head or heats before it has read all of
@@ -10,12 +10,18 @@
 #   (idle_timeout), where the tool changer knows of the print of a host as
 #   well (#376); and the word of a host taken for a new print while a file
 #   prints (#379).
+# - a question of a macro that is on a screen before its number is saved: a
+#   write that fails would give the number to the next one as well (#478)
+# - a delayed g-code that decides something itself: it is evaluated before it
+#   waits for its turn, and another print may have begun by then (#486)
+# - a delayed g-code that starts itself again last: an error before that, as
+#   of a full disk, ends it until klippy starts anew
 #
 # A place that looks like one is in a list here, with the reason why it is
 # right (or that it is still to be changed).
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import ast, glob, os
+import ast, glob, os, re
 
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 EXTRAS = os.path.normpath(os.path.join(TEST_DIR, "..", "..", "..", "klippy",
@@ -384,8 +390,106 @@ def test_new_prints():
     check('indx_nozzles.py' in seen and len(seen) >= 3,
           "looked at %s" % (seen,))
 
+######################################################################
+# The numbers of the questions
+######################################################################
+
+MACROS = os.path.join(EXTRAS, "..", "..", "coreone", "macros")
+NEXT_NUMBER = re.compile(
+    r"set n = .*\b(\w+_asked)\|default\(0\)(\|int)? \+ 1 %}")
+# (what saves the number, in the macro itself or in one that it runs)
+SAVES = r"\s*(SAVE_VARIABLE VARIABLE=%s VALUE={n}|_CAL_OVER|_ST_OVER|" \
+    r"_CAL_BEGIN .*ASK={n})"
+USES = re.compile(r".*({n}|action:prompt_(?!end))")
+
+# [(section, whether the number is saved before it is used)]
+def questions(text):
+    for part in re.split(r"^(?=\[)", text, flags=re.M):
+        found = NEXT_NUMBER.search(part)
+        if found is None:
+            continue
+        lines = part[found.end():].split("\n")
+        first = [line for line in lines if USES.match(line)
+                 or re.match(SAVES % (found.group(1),), line)][0]
+        yield (part.split("\n")[0],
+               re.match(SAVES % (found.group(1),), first) is not None)
+
+def test_question_numbers():
+    line = "{% set n = printer.save_variables.variables.a_asked|default(0)" \
+        "|int + 1 %}\n"
+    save, show = "SAVE_VARIABLE VARIABLE=a_asked VALUE={n}\n", "X={n}\n"
+    check([right for name, right in questions(
+        "[a]\n" + line + save + show + "[b]\n" + line + show + save)]
+          == [True, False], "the search")
+    count = 0
+    for name in sorted(glob.glob(os.path.join(MACROS, "*.cfg"))):
+        with open(name) as f:
+            for section, right in questions(f.read()):
+                count += 1
+                check(right, "%s %s: save the number of the question before"
+                      " it is shown or kept" % (os.path.basename(name),
+                                                section))
+    check(count >= 30, "only %d questions were looked at" % (count,))
+
+######################################################################
+# Delayed g-code
+######################################################################
+
+# What one may read: which print it is for, and when it comes again
+KNOWN_READ = ("_PRINT_AFTER_START ID=", "UPDATE_DELAYED_GCODE ID=")
+
+def test_delayed_gcode():
+    count = 0
+    names = glob.glob(os.path.join(MACROS, "*.cfg"))
+    names += glob.glob(os.path.join(MACROS, "..", "config", "*.cfg"))
+    for name in sorted(names):
+        with open(name) as f:
+            parts = re.split(r"^(?=\[)", f.read(), flags=re.M)
+        for part in parts:
+            if not part.startswith("[delayed_gcode "):
+                continue
+            count += 1
+            for line in part.split("gcode:\n", 1)[1].split("\n"):
+                line = line.strip()
+                check("{" not in line or line.startswith(("#",) + KNOWN_READ),
+                      "%s %s: what it looks at may be over when it has its"
+                      " turn. Look in a macro that it runs: %s"
+                      % (os.path.basename(name), part.split("\n")[0], line))
+    check(count >= 10, "only %d were looked at" % (count,))
+
+# One that starts itself again, or whose macro does: before anything that can
+# fail, as a write to a full disk.  After it, that error ends it until klippy
+# starts anew.
+def test_watches():
+    scripts = {}
+    names = glob.glob(os.path.join(MACROS, "*.cfg"))
+    names += glob.glob(os.path.join(MACROS, "..", "config", "*.cfg"))
+    for name in names:
+        with open(name) as f:
+            for part in re.split(r"^(?=\[)", f.read(), flags=re.M):
+                m = re.match(r"\[(delayed_gcode|gcode_macro) (\S+)\]", part)
+                if m is not None and "gcode:\n" in part:
+                    text = re.sub(r"^ *#.*$", "", part, flags=re.M)
+                    text = re.sub(r"\{%.*?%\}", "", text, flags=re.S)
+                    scripts[m.groups()] = [
+                        line.strip() for line in text.split(
+                            "gcode:\n", 1)[1].split("\n") if line.strip()]
+    found = []
+    for (kind, name), lines in sorted(scripts.items()):
+        if kind != "delayed_gcode":
+            continue
+        again = "UPDATE_DELAYED_GCODE ID=%s " % (name,)
+        for script in [lines] + [scripts.get(("gcode_macro", line.split()[0]),
+                                             []) for line in lines]:
+            if [line for line in script if line.startswith(again)]:
+                found.append(name)
+                check(script[0].startswith(again), "%s: set its next time"
+                      " before this: %s" % (name, script[0]))
+    check(len(found) >= 4, "only these were looked at: %s" % (found,))
+
 if __name__ == "__main__":
-    for test in (test_order, test_questions, test_new_prints):
+    for test in (test_order, test_questions, test_new_prints,
+                 test_question_numbers, test_delayed_gcode, test_watches):
         test()
         print("ok   %s" % (test.__name__,))
     print("PASSED")

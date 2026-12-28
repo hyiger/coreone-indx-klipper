@@ -1414,6 +1414,24 @@ def test_fan_late():
     p, (said, ran, raw, beeps) = busy(lambda p: p.pause())
     check(not said and not ran and not beeps, "a pause came first: %s, %s"
           % (said, ran))
+    # The next print has begun by then: its fan has its own time to turn, and
+    # it is stopped once if it doesn't (#486)
+    for kind in ("file", "host"):
+        for turned in (False, True):
+            def follows(p):
+                p.end()
+                getattr(p, "print_" + kind)()
+                p.head.stopped = not turned
+            p, (said, ran, raw, beeps) = busy(follows)
+            check(not said and not ran and not beeps
+                  and p.look()[2] == "printing", "the print after it, of a"
+                  " %s: %s, %s" % (kind, said, ran))
+            when = p.play(60.)
+            said, ran, raw, beeps = p.took()
+            check((when is None and not ran) if turned else
+                  (4.9 <= when <= 6. and len(said) == len(ran) == beeps == 1
+                   and p.look()[2] == "paused"), "the fan of the print after"
+                  " it, of a %s: after %s s %s, %s" % (kind, when, said, ran))
     # A host's print of which nothing moves right then
     p = FanPrinter()
     p.print_host()

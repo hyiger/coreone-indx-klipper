@@ -567,6 +567,57 @@ def test_try_again(world, idle, undisturbed, changes=CHANGES):
         check(world.changer.counts['print_picks'] == 4 or source == "host",
               "%s: %s" % (what, world.changer.counts))
 
+# No question has the number of another one, whatever becomes of the count of
+# the macros (question_asked): the buttons of an earlier one do nothing, also
+# after a restart of klippy (#478)
+def test_old_buttons(world, idle, undisturbed):
+    objects, handlers = world.objects, world.gcode.ready_gcode_handlers
+    save, saved = handlers["SAVE_VARIABLE"], objects['save_variables']
+    change = indx_toolchanger.IndxToolchanger._change_tool
+    for source, (count, fails) in itertools.product(("file", "host"), (
+            ("lost at each start", 0), ("saved the second time", 1),
+            ("never saved", 99), ("damaged", 0), ("gone", 0))):
+        what = "%s, the count is %s" % (source, count)
+        shown, fails = [], [fails]
+        def failing_save(gcmd):
+            if fails[0]:
+                fails[0] -= 1
+                raise gcmd.error("Unable to save variable")
+            save(gcmd)
+        # (each play begins with a start of klippy, and with the count that
+        # it had at the first one)
+        for start in range(3):
+            play = Play(world, idle, source)
+            handlers["SAVE_VARIABLE"] = failing_save
+            if count == "damaged":
+                world.variables['question_asked'] = ("six", None, [6])[start]
+            elif count == "gone":
+                del objects['save_variables']
+            nth = itertools.count(1)
+            def failing_change(*args, **kwargs):
+                if kwargs.get('repeat') is None and next(nth) < 3:
+                    world.shop.fail_parks = 3
+                return change(world.changer, *args, **kwargs)
+            world.changer._change_tool = failing_change
+            play.go()
+            for i in (1, 2):
+                play.paused(get_title(i, "park"), what)
+                number = world.due()['number']
+                check(number not in shown, "%s: number %d again, after %s"
+                      % (what, number, shown))
+                for old, button in itertools.product(shown, (
+                        "INDX_RETRY_CHANGE CHANGE=%d",
+                        "_TOOL_CHANGE_CANCEL CHANGE=%d",
+                        "_TOOL_CHANGE_CANCEL SURE=1 CHANGE=%d")):
+                    world.refused(button % (old,), "earlier question")
+                shown.append(number)
+                world.beeps = 0
+                world.press("Try again")
+                play.go_on()
+            play.like(undisturbed, what)
+            handlers["SAVE_VARIABLE"] = save
+            objects['save_variables'] = saved
+
 # The same with changes that end at the dock (S1), do not lift the nozzle (L0)
 # or leave it up there (D0)
 def test_try_again_with_params(world, idle, undisturbed):
@@ -859,6 +910,10 @@ def test_other_prompts(world, idle, undisturbed):
         world.must("PRINT_AFTER CANCEL=1")
         check(not macro("PRINT_AFTER")['asking'], "still asks for the plate")
         play.paused(title, what + ", no delayed print")
+        # (the Close of the last message before it, of the last number that
+        # the macros have saved)
+        world.refused("_FILAMENT_STUCK_CLOSE WARNING=%d" % (
+            world.variables['question_asked'],), "earlier message")
         world.press("Try again")
         play.go_on()
         play.like(undisturbed, what + ", other prompts")
