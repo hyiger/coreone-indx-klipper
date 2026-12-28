@@ -3975,6 +3975,15 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   and without its own `M862.1`), a host's print then a file, two files, two prints of a host, the
   hand-off, and `M862.1` before a host's print is seen. — 2026-12-22
 
+- **A backup spool that is empty or has another material doesn't take over (host-side, NO reflash;
+  ⚠ SIMULATED ONLY).** A runout went on with the joined tool whatever was in it: an empty one was
+  picked, heated and purged for nothing, and another material was printed at the temperature of the first.
+  `INDX_SPOOL_JOIN` now declines a tool whose sensor sees no filament, and one that is loaded with another
+  material than the tool that ran out, before anything moves. The console says why (`Tool 2 can't take over
+  for tool 0: it has PETG, and tool 0 had PLA`), and `no_join_gcode` follows as for a nozzle that doesn't
+  fit: `M600` in the stock configuration. A sensor that isn't read and a material that isn't known decline
+  nothing. `TPU` and `FLEX` count as one material if their temperatures are the same.
+  `_SCREEN_CHECK.covers` lists it as `join_material`. — 2026-12-27
 - **Tool mapping and backup spools work as the printer is installed (configuration only, NO reflash;
   ⚠ SIMULATED ONLY).** `machine.cfg` had no `[indx_tool_mapping]`, so a new printer had no `M863` and
   `M864`, Dockside offered neither, and a runout was always a filament change. It now has the section, and

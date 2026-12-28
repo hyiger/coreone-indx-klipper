@@ -403,6 +403,22 @@ class Filaments:
         _, base = self._normalise(name)
         return base if base in PRESETS else None
 
+    def get_material(self, tool):
+        """What is loaded in a tool, None if that is not known."""
+        if not 0 <= tool < self.tools or self.loaded[tool] == NONE:
+            return None
+        return self.loaded[tool]
+
+    def is_same(self, a, b):
+        """Whether two materials are the same: one name, or two for one material (TPU
+        is FLEX) unless this printer has another nozzle or bed temperature for one."""
+        if a == b:
+            return True
+        if ALIASES.get(a, a) != ALIASES.get(b, b):
+            return False
+        pa, pb = self.params(a), self.params(b)
+        return (pa['nozzle'], pa['bed']) == (pb['nozzle'], pb['bed'])
+
     def known(self, name):
         _, base = self._normalise(name)
         return base is not None or self._own_name(name) is not None

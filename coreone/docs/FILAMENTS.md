@@ -164,7 +164,8 @@ on. If you set a backup for this tool, the printer switches to the backup and ke
 
 To set a backup, load the same filament into a tool that the file doesn't use. Open the file in
 Dockside, tap the tool that might run out, and under **If T0 runs out** choose the backup. It counts for
-that print only.
+that print only. If the backup is empty when it's needed, or loaded with a different material, the
+printer asks for new filament instead.
 
 ### "Tool 7's filament is stuck"
 

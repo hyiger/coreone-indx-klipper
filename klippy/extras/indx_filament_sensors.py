@@ -344,6 +344,13 @@ class IndxFilamentSensors:
             logging.exception("%s: pause after a failed runout script",
                               self.name)
         return True
+    # For a spool join: a sensor that is off or has no reading says nothing,
+    # nor does what they said when klippy started ("startup_only") or before
+    # the board stopped to answer
+    def is_empty(self, tool):
+        return (self.state == "ok" and tool < len(self.sensors)
+                and self.sensors[tool].enabled
+                and self.sensors[tool].state == "no_filament")
     def describe(self, sensor):
         text = {"has_filament": "filament detected",
                 "no_filament": "filament not detected",
