@@ -939,6 +939,57 @@ def test_delayed_print_tools(m):
           and not m.gcode.ran, "the file is gone: '%s', %s"
           % (msg, of_mapping(p)))
 
+# (#504) Its time has come, and a macro of somebody in place of
+# SDCARD_PRINT_FILE starts no print, with an error or with a message: its tools
+# are nobody's then, and what was mapped stays.  One that fails after the print
+# has begun changes nothing about that print's tools
+def test_delayed_print_not_begun(m):
+    sd_dir = m.sd.sdcard_dirname
+    write_file(sd_dir, "tools.gcode", "T0\nG1 X20\n")
+    write_file(sd_dir, "next.gcode", "T0\nG1 X30\n")
+    says = 'RESPOND TYPE=error MSG="Plate not ready"'
+    fails = '{action_raise_error("Plate not ready")}'
+    base = "BASE_SDCARD_PRINT_FILE {rawparams}"
+    for what, script, starts in (
+            ("only says so", says, False), ("nothing at all", "", False),
+            ("waits, and says so", "M190 S60\n" + says, False),
+            ("fails", fails, False),
+            ("starts", base, True), ("waits, and starts", "M190 S60\n" + base,
+                                     True),
+            ("says so after the start", base + "\n" + says, True),
+            ("fails after the start", base + "\nNOSUCH", True)):
+        m, p = later_with_tools(sd_dir)
+        p.run(OTHER)
+        now = of_mapping(p)[:3]
+        p.add_start_macro(script, lambda: None)
+        def nosuch(p):
+            raise m.gcode.error("Unknown command")
+        p.on["NOSUCH"] = nosuch
+        jobs = m.stats.job_count
+        logging.disable(logging.CRITICAL)
+        try:
+            p.fire()
+        except Exception as e:
+            check("fails" in what, "%s: %r" % (what, e))
+        logging.disable(logging.NOTSET)
+        m.reactor.run()
+        ran = ["T0", "G1 X20"] if starts else []
+        check(m.gcode.ran == ran and m.stats.job_count == jobs + starts
+              and m.picks == [(2, [(2, 3)])] * starts,
+              "a macro that %s: ran %s, picks %s" % (what, m.gcode.ran,
+                                                     m.picks))
+        if starts:
+            continue
+        check(of_mapping(p) == now + [False, None, None, None],
+              "a macro that %s: %s, was %s" % (what, of_mapping(p), now))
+        # The next print is somebody else's
+        del p.macros["SDCARD_PRINT_FILE"]
+        p.run('SDCARD_PRINT_FILE FILENAME="next.gcode"')
+        m.reactor.run()
+        check(m.gcode.ran == ["T0", "G1 X30"] and m.picks == [(1, [])],
+              "a macro that %s, the next print: ran %s, picks %s"
+              % (what, m.gcode.ran, m.picks))
+
 # A screen sets a print and its tools in one script, in which it can't know the
 # number yet: its KEEP=1 has none (Dockside, Start later)
 def test_set_by_a_screen(m):
@@ -4134,6 +4185,26 @@ def test_runout_in_m25(m):
             look()
         check(ran() == ["M600 TOOL=0\nM400"], "the runout after the M24 %s:"
               " %s" % (what, m.gcode.ran))
+
+# A line of the file has failed, and its on_error_gcode has not had its turn
+# yet: that print is over, and its runout stops nothing
+def test_runout_in_a_failing_file(m):
+    m, tc, p, dispatch = resume_machine(m.sd.sdcard_dirname)
+    s, look = runout_sensors(m, tc)
+    m.gcode.mutex.test = lambda: False
+    ran, seen = lambda: [l for l in m.gcode.ran if "M600" in l], []
+    on_error = m.sd.on_error_gcode.render
+    def render():
+        seen.append(tc.is_printing())
+        for i in range(3):
+            look()
+        seen.append(ran())
+        return on_error()
+    m.sd.on_error_gcode.render = render
+    m.start("bad.gcode")
+    check(seen == [False, []] and not ran()
+          and m.stats.state == "error",
+          "a runout as the file fails: %s, ran %s" % (seen, m.gcode.ran))
 
 # (#408) The runout of a print that runs in the old pause of another one
 # is found, and stops it: M600 is refused, and PAUSE pauses that print

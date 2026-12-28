@@ -294,15 +294,22 @@ class EStallDetect:
     def _run_action(self, msg):
         try:
             self.gcode.respond_info("// estall: " + msg)
-            self.gcode.run_script("M118 ESTALL: " + msg)
+            changer = self.printer.lookup_object('indx_toolchanger', None)
+            job = None if changer is None else changer.current_job()
+            script = "M118 ESTALL: " + msg
             extra = self.stall_template.render().strip()
             if extra:
-                self.gcode.run_script(extra)
+                script += "\n" + extra
             if self.on_stall == 'pause':
-                self.gcode.run_script("M117 Clog detected - PAUSED\nPAUSE")
+                script += "\nM117 Clog detected - PAUSED\nPAUSE"
             elif self.on_stall == 'm600':
-                self.gcode.run_script("M600")
+                script += "\nM600"
             # on_stall == 'log' -> alert only (Core One stock behaviour)
+            with self.gcode.get_mutex():
+                # (the print with the clog may have ended before the mutex was
+                # free, and the next one have begun)
+                if job is None or changer.is_same_job(job):
+                    self.gcode.run_script_in_mutex(script)
         except Exception:
             logging.exception("estall_detect: stall action failed")
 

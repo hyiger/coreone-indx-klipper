@@ -4666,6 +4666,18 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `test_host_print_sd_start`, `test_host_print_m24`, `test_host_hands_print_to_sd`,
   `test_host_hands_print_on_pty`, `test_no_changer_sd_start`. — 2026-12-22
 
+- **An alarm of a sensor pauses its own print, and a delayed print that isn't started takes its tools along
+  (host-side `indx_filament_sensors.py`, `indx_stuck_filament.py`, `indx_heatbreak_fan.py`,
+  `indx_tool_mapping.py`, `filament_switch_sensor.py`, `estall_detect.py`, `indx_waste_bin.py`, NO reflash;
+  ⚠ SIMULATED ONLY).** The `PAUSE` of a runout, of stuck filament or of the fan of the heat break first runs
+  what a host has sent by then. If the print ended with that and the next one began, that one was paused, and
+  the fan turned its nozzle off: it is left alone now (#502). So it is by a `[filament_switch_sensor]` whose
+  `runout_gcode` pauses by itself and by the watch for a clog; a spool join that is still at work when its
+  file ends leaves its mapping to nobody; and a runout does nothing more in a file with a line that has just
+  failed. A `SDCARD_PRINT_FILE` macro of your own that starts no print, and only says so in a message, left
+  the tool mapping and the spool joins of the delayed print for the next print: they are forgotten now, as
+  after an error (#504). `host_lines_test.py`, `sd_error_cancel_test.py`, `tool_mapping_test.py`. — 2026-12-28
+
 - **A delayed print starts with its own tools and its own file, or not at all (host-side and macros, NO
   reflash; ⚠ SIMULATED ONLY).** `PRINT_AFTER` starts a print with nobody there, and two things could
   change under it without a word:

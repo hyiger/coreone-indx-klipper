@@ -507,8 +507,11 @@ class IndxStuckFilament:
                     # (the print is being canceled: that has the next turn)
                     return
                 logging.exception("%s: %s_gcode", self.name, cause)
-            # A script that failed must not leave the print going on
-            if self.printer.is_shutdown() or not self._is_printing():
+            # A script that failed must not leave the print going on.  (Its
+            # PAUSE fails when the print is over, and a host may have begun
+            # the next one in it, #502)
+            if (self.printer.is_shutdown() or not self._is_printing()
+                or self.changer.current_job(False)[0] != job):
                 return
         if not self.printer.lookup_object('pause_resume').send_pause_command():
             # (the print came to its end before it could stop)

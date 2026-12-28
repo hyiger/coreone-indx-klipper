@@ -329,6 +329,13 @@ class PauseResume:
         self._forget_pause()
         if host_waits:
             self.gcode.respond_info("action:resumed")
+    # The same for who has sent the pause command, and whose turn comes when
+    # that print is over
+    def drop_late_pause(self):
+        if (self.pause_command_sent and not self.is_paused
+            and (self._is_sd_job_over(self.sd_file) if self.sd_paused
+                 else self.is_host_print_gone())):
+            self._take_back_pause()
     # Whether the print of a file that there was when this PAUSE or
     # CANCEL_PRINT began is over: it needs no g-code to come to its end, and
     # does so while a client's macro waits for something.  (A print of a host

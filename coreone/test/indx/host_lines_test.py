@@ -14,7 +14,8 @@ import functools, types
 
 import wait_end_test as base
 from wait_end_test import HEAT, check
-from extras import (filament_switch_sensor, indx_filament_sensors,
+from extras import (estall_detect, filament_switch_sensor,
+                    indx_filament_sensors,
                     indx_heatbreak_fan, indx_stuck_filament, indx_toolchanger,
                     indx_waste_bin)
 import gcode as klippy_gcode
@@ -174,13 +175,13 @@ def by_lost_nozzle(b):
     tc._set_tool = lambda tool: setattr(tc, 'tool', tool)
     return lambda: tc._handle_lost_tool(0.)
 # (klippy's own sensor tells the host at once, and then waits)
-def by_switch_sensor(b):
+def by_switch_sensor(b, script="", **values):
     b.m.objects['gcode_macro'].load_template = (
         lambda config, option, default='': types.SimpleNamespace(
-            render=lambda: ""))
+            render=lambda: script))
     s = filament_switch_sensor.RunoutHelper(base.FakeConfig(
         b.m.printer, "filament_switch_sensor x", pause_delay=.1,
-        event_delay=1.))
+        event_delay=1., runout_gcode=script, **values))
     return lambda: s._runout_event_handler(b.m.reactor.now)
 def by_waste_bin(b):
     indx_waste_bin.load_config(base.FakeConfig(
@@ -342,6 +343,158 @@ def test_next_print():
             taken_back += len(host.told) > 0
         check(taken_back, "%s: never as the print ended" % (source.__name__,))
     print("ok   the next print of a host whose last one ended in a pause")
+
+# The g-code that somebody has for such a pause, as the stock macros: PAUSE, and
+# then more.  The PAUSE lets the lines run that the host has sent, among them
+# the end of its print, and fails.  The next print is none of its business: it
+# goes on, with its nozzle hot (#502).  If the script fails in the same print,
+# that one is paused all the same
+def test_script_and_next_print():
+    def with_script(source, script, set_script):
+        def ask(b):
+            func = source(b)
+            template = types.SimpleNamespace(
+                create_template_context=lambda: {},
+                render=lambda context=None: script)
+            for cell in func.__closure__:
+                s = cell.cell_contents
+                if hasattr(s, 'changer'):
+                    set_script(s, template)
+            return func
+        return ask
+    sources = (
+        (by_runout, lambda s, t: setattr(s, 'runout_gcode', t)),
+        (by_stuck_filament, lambda s, t: s.scripts.update(stuck=t)),
+        (by_fan, lambda s, t: setattr(s, 'script', t)))
+    ends, starts = "HOST_PRINT STATE=end", "HOST_PRINT STATE=start"
+    for source, set_script in sources:
+        for script in (None, "PAUSE\nMARK", "PAUSE\nM400\nFAIL", "FAIL\nPAUSE",
+                       "MARK\nPAUSE"):
+            for lines in (["G1 X44", ends, starts, "G1 X45"],
+                          ["G1 X44", "CANCEL_PRINT", starts, "G1 X45"],
+                          ["G1 X44", ends], ["G1 X44", "G1 X45"]):
+                what = "%s, script %r, %s" % (source.__name__, script, lines)
+                ask = (source if script is None
+                       else with_script(source, script, set_script))
+                heats = []
+                def before(b):
+                    b.m.gcode.register_command("M104", None)
+                    b.m.gcode.register_command("M104", lambda gcmd: (
+                        heats.append((b.tc.current_job(False)[0],
+                                      gcmd.get_commandline()))))
+                    b.beeps = []
+                    b.m.printer.register_event_handler(
+                        "indx_beeper:needs_user", lambda: b.beeps.append(1))
+                b = run_with(lines, ask, before)
+                job, moves = b.tc.current_job(), [
+                    line for line in b.ran if line.startswith("G1")]
+                what += ": %s, moves %s, told %s, heaters %s, %d beeps" % (
+                    job, moves, b.host.told, heats, len(b.beeps))
+                if starts in lines:
+                    check(job == (2, "host", "printing") and moves == lines[
+                        :1] + lines[-1:] and not b.m.resume.is_paused
+                          and not b.m.resume.is_pause_held()
+                          and b.host.told[-1] in ("resumed", "cancel")
+                          and b.host.told.count("paused") == 1
+                          and not [h for h in heats if h[0] != 1]
+                          and not b.beeps, what)
+                elif ends in lines:
+                    check(job[2] == "none" and not b.m.resume.is_paused
+                          and not b.beeps, what)
+                else:
+                    check(job == (1, "host", "paused") and moves == lines
+                          and b.m.resume.is_paused
+                          and b.m.resume.is_pause_held()
+                          and b.host.told == ["paused"]
+                          and (source is not by_fan or script is not None
+                               and "FAIL" not in script or heats)
+                          and b.beeps == [1], what)
+    print("ok   the g-code of a sensor whose pause ends with the print")
+
+# What does this without a pause of its own: a switch sensor that leaves it to
+# its script, or the watch for a clog.  Nor does the waste bin tell anybody to
+# pause a print that is over
+def test_script_without_a_pause():
+    ends, starts = "HOST_PRINT STATE=end", "HOST_PRINT STATE=start"
+    def by_script_of_a_switch(b):
+        return by_switch_sensor(b, "PAUSE\nG1 X99", pause_on_runout=False)
+    def by_estall(b):
+        s = section(b, estall_detect.EStallDetect, on_stall="pause",
+                    stall_template=types.SimpleNamespace(render=lambda: ""))
+        for name in ("M117", "M118"):
+            b.m.gcode.register_command(name, None)
+            b.m.gcode.register_command(name, b.note(None, name))
+        return lambda: s._run_action("a clog")
+    def by_bin(b):
+        w = indx_waste_bin.load_config(base.FakeConfig(
+            b.m.printer, "indx_waste_bin", purged_gcode="PAUSE\nG1 X99"))
+        w.due_job = 1
+        return lambda: w._act(0.)
+    for source in (by_script_of_a_switch, by_estall, by_bin):
+        for lines in (["G1 X44", ends, starts, "G1 X45", "G1 X46"],
+                      ["G1 X44", ends], ["G1 X44", "G1 X45"]):
+            b = run_with(lines, source)
+            what = "%s, %s: ran %s, %s, told %s, said %s" % (
+                source.__name__, lines, b.ran, b.tc.current_job(),
+                b.host.told, b.host.messages)
+            # (what it says about the clog comes before those lines)
+            own = [line for line in b.ran if line in (
+                "PAUSE", "G1 X99", "(paused) G1 X99")]
+            if starts in lines:
+                check(b.tc.current_job() == (2, "host", "printing")
+                      and not b.m.resume.is_pause_held() and not own
+                      and [l for l in b.ran if l.startswith("G1")]
+                      == ["G1 X44", "G1 X45", "G1 X46"]
+                      and b.host.told in ([], ["paused", "resumed"])
+                      and not b.host.errors
+                      and not [s for s in b.host.messages if "bin" in s], what)
+            elif ends in lines:
+                check(b.tc.current_job()[2] == "none" and not own
+                      and not b.m.resume.is_pause_held()
+                      and not [s for s in b.host.messages if "bin" in s], what)
+            else:
+                check(b.tc.current_job() == (1, "host", "paused")
+                      and "PAUSE" in own and b.m.resume.is_paused, what)
+    print("ok   a script about a print that is over leaves the next one alone")
+
+# A sensor of klippy's own notes its pause, and half a second later its script
+# has its turn.  The file has failed by then: that pause is held for nobody,
+# and neither the next file nor the runout of a host's print finds it
+def test_runout_before_a_file_fails():
+    for on_error in (None, "TURN_OFF_HEATERS", "CANCEL_PRINT"):
+        for before in (1., .4, .1, .001, -.1):
+            m = base.Machine(True, on_error=on_error)
+            base.add_changer(m)
+            def fails(gcmd):
+                m.reactor.pause(m.reactor.now + 5.)
+                raise gcmd.error("Move out of range")
+            for name, func in (("M400", lambda gcmd: None), ("BAD", fails)):
+                m.gcode.register_command(name, None)
+                m.gcode.register_command(name, func)
+            sensor = filament_switch_sensor.RunoutHelper(base.FakeConfig(
+                m.printer, "filament_switch_sensor x", pause_delay=.5))
+            m.objects['idle_timeout'] = types.SimpleNamespace(
+                get_status=lambda eventtime: {'state': "Printing"})
+            m.at(2.1, lambda: sensor.note_filament_present(2.1, True))
+            m.print_file("MARK", "BAD", "MARK")
+            m.at(7.4 - before, lambda: sensor.note_filament_present(
+                m.reactor.now, False))
+            held, errors = [], []
+            m.at(10., lambda: held.append(m.resume.is_pause_held()))
+            def send(script):
+                try:
+                    m.gcode.run_script(script)
+                except klippy_gcode.CommandError as e:
+                    errors.append(str(e))
+            m.at(11., lambda: send("SDCARD_RESET_FILE"))
+            m.at(12., lambda: send("SDCARD_PRINT_FILE FILENAME=a.gcode"))
+            m.run(13.)
+            check(held == [False] and not errors
+                  and m.stats.state == "printing",
+                  "a runout %.3f s before the file fails, on_error_gcode %s:"
+                  " held %s, %s, %s" % (before, on_error, held, errors,
+                                        m.stats.state))
+    print("ok   a runout just before the file fails leaves no pause")
 
 # A wait for a temperature among those lines takes minutes.  The pause is due
 # until then: a screen shows it, and klippy says so, once
@@ -944,6 +1097,9 @@ def main():
     test_pause()
     test_lines()
     test_next_print()
+    test_script_and_next_print()
+    test_script_without_a_pause()
+    test_runout_before_a_file_fails()
     test_wait_ahead()
     test_host_resumes()
     test_host_goes_on_alone()

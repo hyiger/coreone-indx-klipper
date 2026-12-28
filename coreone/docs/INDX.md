@@ -2356,8 +2356,10 @@ stays.
   only.
 - `INDX_TOOL_MAPPING KEEP=1` puts the mapping and the joins away: there are none then.
   `RESTORE=1` puts them back, once, in the place of what there is, and `DROP=1` forgets them.
-  `RESTORE=1 FILENAME="<name>"` starts that file (the exact name) with them; if it can't be started,
-  they are forgotten, and the mapping that there was stays. One mapping can be put away at a time:
+  `RESTORE=1 FILENAME="<name>"` starts that file (the exact name) with them; if no print begins with
+  that, also when a `SDCARD_PRINT_FILE` macro of your own decides so without an error, they are
+  forgotten, and the mapping that there was stays. (So such a macro has to start the print itself: one
+  that leaves this to a timer starts it without them.) One mapping can be put away at a time:
   another `KEEP=1` takes its place. `ID=<n>` with `KEEP=1` gives it a number, and `RESTORE=1` and
   `DROP=1` with an `ID` touch only the one with that number: otherwise `RESTORE=1` is an error, and
   `DROP=1` does nothing. A `KEEP=1` without an `ID` leaves the number of what was put away before: it

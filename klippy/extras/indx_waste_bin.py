@@ -110,7 +110,7 @@ class IndxWasteBin:
             return False
         number, source, state = self.changer.current_job(False)
         paused = number == job and state == "paused"
-        if failed:
+        if failed and number == job and state != "none":
             self.gcode.respond_info(STEP_FAILED if paused else FAILED)
         if paused:
             self.message_job = job
