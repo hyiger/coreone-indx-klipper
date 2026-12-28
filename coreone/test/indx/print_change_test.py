@@ -818,6 +818,77 @@ def test_temperature():
               "%s: the print goes on with: %s" % (what, ran))
     print("ok   the temperature of a change")
 
+# What a print has fed is charged to the spool that a tool had, by how often
+# that changed (usage_of of filament_db_bridge.py): so also for a print that
+# ends at the prompt of M600, and never what the next spool may have fed.
+# Whether or not a screen is open, which asks for the new spool at the prompt
+def test_charged():
+    sys.path.insert(0, os.path.join(REPO_DIR, "coreone", "host"))
+    import filament_db_bridge
+    items = [{"id": "f", "name": "PETG", "density": 1.27, "spools": [
+        {"id": "spool-a"}, {"id": "spool-b"}]}]
+    tmp = tempfile.mkdtemp()
+    def cancel(printer, machine, gcode):
+        check(printer.press("_AFTER_CANCEL") is None, "the cancel")
+        machine.state = "cancelled"
+    def is_over(printer, machine, gcode):
+        machine.state = "complete"
+    def clear(printer, machine, gcode):
+        gcode.run("CLEAR_FILAMENT TOOL=0")
+    def same_again(printer, machine, gcode):
+        gcode.run("SET_FILAMENT TOOL=0 TYPE=PETG")
+    def unload(printer, machine, gcode):
+        check(printer.press("M600") is None, "the unload")
+    def asked(printer, machine, gcode):
+        gcode.run("SET_FILAMENT_SPOOL TOOL=0")
+    def load(printer, machine, gcode):
+        check(printer.press(printer.buttons()["_PRINT_CHANGE_LOAD"]) is None,
+              "the load")
+    def named(printer, machine, gcode):
+        gcode.run("SET_FILAMENT_SPOOL TOOL=0 SPOOL_ID=spool-b")
+    def go_on(printer, machine, gcode):
+        check(printer.press(printer.buttons()["_PRINT_CHANGE_RESUME"])
+              is None, "the resume")
+    for steps, is_charged in (
+            ((is_over,), True), ((is_over, clear), True),
+            ((unload, cancel), True), ((unload, asked, cancel), True),
+            ((unload, asked, asked, cancel), True),
+            ((unload, cancel, same_again), False),
+            ((unload, asked, cancel, same_again), False),
+            ((unload, asked, named, cancel), False),
+            ((unload, load, go_on, is_over), False),
+            ((unload, asked, load, go_on, is_over), False),
+            ((unload, load, named, go_on, is_over), False),
+            ((unload, load, cancel), False),
+            ((unload, asked, load, cancel), False),
+            ((unload, load, go_on, is_over, clear), False),
+            ((unload, asked, load, go_on, is_over, clear), False),
+            ((unload, load, named, go_on, is_over, clear), False),
+            ((unload, load, go_on, unload, cancel), False),
+            ((unload, load, go_on, unload, asked, cancel), False),
+            ((same_again, is_over), False),
+            ((same_again, is_over, clear), False)):
+        machine = Machine(state="printing", idle="Printing")
+        printer, fil, gcode = with_record(
+            machine, os.path.join(tmp, "variables.cfg"))
+        gcode.run("SET_FILAMENT TOOL=0 TYPE=PETG SPOOL_ID=spool-a")
+        def reading(fed):
+            return {"id": 1, "extruded": [fed],
+                    "slots": fil.get_status(0.)['slots']}
+        before = reading(0.)
+        for step in steps:
+            step(printer, machine, gcode)
+            machine.current_job(False)
+        usage, skipped = filament_db_bridge.usage_of(
+            before, reading(5000.), items)
+        what = ", ".join([step.__name__ for step in steps])
+        check([(u["tool"], u["spoolId"]) for u in usage]
+              == [(0, "spool-a")] * is_charged and bool(skipped)
+              != is_charged, "%s: charged %s, %s, %s" % (
+                  what, usage, skipped, fil.get_status(0.)['slots'][0]))
+    shutil.rmtree(tmp)
+    print("ok   what a print has fed is charged to its spool")
+
 # The printer with the real [filaments], whose variables are kept in a file
 def with_record(machine, varfile):
     printer = Printer(machine)

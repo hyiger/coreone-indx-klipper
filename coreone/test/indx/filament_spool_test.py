@@ -172,6 +172,35 @@ def test_changes(varfile):
     gcode.run('SET_FILAMENT_SPOOL TOOL=3 SPOOL_ID=spool-a')
     check(changes(3) == n + 2 and slot(f, 3)['spool_id'] == 'spool-a',
           "a spool forgotten and named again: %d changes" % (changes(3) - n,))
+    # What is recorded for a tool counts each time, also the same again and
+    # without a spool (Dockside #330).  Just once, with a spool or without: the
+    # record of used filament goes by that (test_charged of
+    # print_change_test.py)
+    for spool in ('', ' SPOOL_ID=spool-a'):
+        for line, out in (
+                ('SET_FILAMENT TOOL=3 TYPE=PLA', False),
+                ('SET_FILAMENT TOOL=3 TYPE=PETG', False),
+                ('CLEAR_FILAMENT TOOL=3', False),
+                ('CLEAR_FILAMENT TOOL=3', True),
+                ('_NOTE_FILAMENT_OUT TOOL=3 OUT=0', True)):
+            gcode.run('SET_FILAMENT TOOL=3 TYPE=PLA' + spool)
+            f.out[3] = out
+            n, others = changes(3), [changes(t) for t in (2, 4)]
+            gcode.run(line)
+            # (what M600 has pulled out is not forgotten twice)
+            is_counted = spool or not out or 'CLEAR' not in line
+            check(changes(3) == n + bool(is_counted)
+                  and [changes(t) for t in (2, 4)] == others,
+                  "%s after a material%s: %d changes"
+                  % (line, spool, changes(3) - n))
+    # (nothing is recorded by these)
+    for line in ('SET_FILAMENT_SPOOL TOOL=3', '_NOTE_FILAMENT_OUT TOOL=3 OUT=0',
+                 'QUERY_FILAMENT TOOL=3'):
+        gcode.run('SET_FILAMENT TOOL=3 TYPE=PLA')
+        n = changes(3)
+        gcode.run(line)
+        check(changes(3) == n, "%s: %d changes" % (line, changes(3) - n))
+    gcode.run('SET_FILAMENT TOOL=3 TYPE=PLA SPOOL_ID=spool-a')
     # The filament out of the sensor, in a print: counted, not forgotten
     class Sensor:
         present = True

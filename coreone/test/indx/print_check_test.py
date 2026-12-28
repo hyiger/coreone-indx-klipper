@@ -6,7 +6,7 @@
 # script goes on only in the state that it names, and what is behind a line
 # that is refused is not run.  A cancel that waits for its turn is in here
 # too, and a heat break fan that stands still.  And which pause of a print it
-# is, however that was paused and went on.
+# is, however that was paused and went on, and what is recorded for a tool.
 #
 # Copyright (C) 2026  coreone-firmware contributors
 #
@@ -24,6 +24,7 @@ OVER = "That print is already over, so nothing was done"
 OTHER = "Another print has started since, so nothing was done"
 BEGUN = "A print has started since, so nothing was done"
 CANCELED = "The print is being canceled, so nothing was done"
+RUN_SINCE = "Another print has run since, so nothing was done"
 PAUSED_AGAIN = ("The print went on and was paused again since, so nothing was"
                 " done")
 NO_PRINT = "No print is running or paused, so nothing was done"
@@ -123,6 +124,13 @@ def test_every_state(world, idle):
                  else says_state(there, now))
         asks("JOB=%d STATE=''" % (job,), OVER if not there
              else says_state(there, now))
+        # How many prints there were
+        jobs = world.machine.stats.job_count + world.changer.host_prints
+        for other in (jobs - 1, jobs + 1, "%d.0" % (jobs,), "''", "x",
+                      "0%d" % (jobs,)):
+            asks("JOBS=%s" % (other,), RUN_SINCE)
+        asks("JOBS=%d" % (jobs,), None)
+        asks("JOB=none JOBS=%d" % (jobs + 1,), BEGUN if there else RUN_SINCE)
         # Which pause it is
         pause = world.changer.get_status(0.)['pause']
         for other in (pause, pause - 1, pause + 1, "%d.0" % (pause,), "''",
@@ -245,6 +253,75 @@ def test_pauses(world, idle):
           "what was found: %s" % (found,))
     print("ok   the number of a pause: %s" % (sorted(found.items()),))
 
+# What is recorded for a tool, as somebody has seen it
+def test_tool_record(world, idle):
+    tried = 0
+    def ask_for(params, loaded, changes, sees, load, out=()):
+        world.restore(idle)
+        fil = world.status['filaments']
+        fil.loaded[2] = loaded
+        fil['out'] = [i in out for i in range(8)]
+        fil['slots'] = [numbers.Status(changes=changes * (i == 2) + i)
+                        for i in range(8)]
+        world.status['indx_filament_sensors'].filament_detected[2] = sees
+        macro = world.objects["gcode_macro LOAD_FILAMENT"]
+        macro.variables = dict(macro.variables, **load)
+        return ask(world, params)
+    at_rest = {'tool': 2, 'waiting': False, 'check': False}
+    for loaded, sees in itertools.product(
+            ("PLA", "---", "PC Blend"), (False, True)):
+        now = "empty" if loaded == "---" else loaded
+        other = ("What is recorded for tool 2 has changed since (it's %s now),"
+                 " so nothing was done" % (now,))
+        for type_, changes, sensor in itertools.product(
+                (None, loaded, "PETG", "pla", ""),
+                (None, "7", "6", "7.0", ""), (None, "0", "1")):
+            line, want = "JOB=none TOOL=2", None
+            for name, value in (("TYPE", type_), ("CHANGES", changes),
+                                ("SENSOR", sensor)):
+                if value is not None:
+                    line += ' %s="%s"' % (name, value)
+            if type_ not in (None, loaded) or changes not in (None, "7"):
+                want = other
+            elif sensor == "0" and sees:
+                want = "The sensor of tool 2 sees filament, so nothing was done"
+            elif sensor == "1" and not sees:
+                want = ("The sensor of tool 2 doesn't see filament any more,"
+                        " so nothing was done")
+            got = ask_for(line, loaded, 5, sees, at_rest)
+            check(got == want, "%s, with %s, %s: '%s' and not '%s'"
+                  % (line, loaded, sees, got, want))
+            tried += 1
+    # A load of that tool that waits for an answer
+    for load, want in (
+            ({'waiting': True}, "Tool 2 is being loaded, so nothing was done"),
+            ({'check': True}, "Tool 2 is being loaded, so nothing was done"),
+            ({'waiting': True, 'tool': 3}, None), ({'tool': -1}, None)):
+        got = ask_for("TOOL=2", "PLA", 0, True, dict(at_rest, **load))
+        check(got == want, "%s: '%s' and not '%s'" % (load, got, want))
+    # M600 has pulled its filament out, and what it had is still recorded
+    for out, want in (
+            ((2,), "The filament of tool 2 is being changed, so nothing was"
+                   " done"), ((3,), None), ((), None)):
+        got = ask_for("TOOL=2 TYPE=PLA CHANGES=7 SENSOR=1", "PLA", 5, True,
+                      at_rest, out)
+        check(got == want, "out %s: '%s' and not '%s'" % (out, got, want))
+    # No such tool, or none said
+    for line in ("TOOL=8", "TOOL=-1", "TOOL=''", "TOOL=x", "TOOL=2.0",
+                 "TOOL=nan", "TYPE=PLA", "CHANGES=7", "SENSOR=1"):
+        got = ask_for(line, "PLA", 5, True, at_rest)
+        check(got == "_PRINT_CHECK needs a tool number from 0 to 7 (TOOL=<n>)."
+              " Nothing was done.", "%s: '%s'" % (line, got))
+    for sensor in ("2", "''", "yes", "-1", "1.0"):
+        got = ask_for("TOOL=2 SENSOR=" + sensor, "PLA", 5, True, at_rest)
+        check(got == "_PRINT_CHECK: SENSOR has to be 0 or 1. Nothing was"
+              " done.", "SENSOR=%s: '%s'" % (sensor, got))
+    # (the print first)
+    world.restore(idle)
+    world.send("SDCARD_PRINT_FILE FILENAME=good.gcode", run=False)
+    check(ask(world, "JOB=none TOOL=9") == BEGUN, "a print first")
+    print("ok   what is recorded for a tool: %d" % (tried,))
+
 def main():
     logging.disable(logging.CRITICAL)
     with tempfile.TemporaryDirectory() as sd_dir:
@@ -257,6 +334,7 @@ def main():
         test_cancel(world, idle)
         test_fan(world, idle)
         test_pauses(world, idle)
+        test_tool_record(world, idle)
     print("PASSED")
 
 if __name__ == '__main__':
