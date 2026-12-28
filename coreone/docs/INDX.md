@@ -2320,6 +2320,12 @@ stays.
   it would be. When one check declines the join and the other only warns, the join is declined
   and both reasons are reported; the warning then does not say that the tool takes over. In a
   chain, each tool is held against what the file asked of the g-code tool it takes over.
+  And the same goes for a joined tool with the wrong filament or none: its sensor sees no filament,
+  or it is loaded with another material than the tool that ran out (`it has PETG, and tool 0 had PLA`).
+  A sensor that is off or isn't read at the moment, and a tool whose material isn't known, decline
+  nothing. `TPU` and `FLEX` are the same material, unless this printer has another nozzle or bed
+  temperature for one of them (`M865`, `[filaments]`). Vendor and color are not looked at. Simulated
+  only.
 - `INDX_TOOL_MAPPING KEEP=1` puts the mapping and the joins away: there are none then.
   `RESTORE=1` puts them back, once, in the place of what there is, and `DROP=1` forgets them.
   `RESTORE=1 FILENAME="<name>"` starts that file (the exact name) with them; if it can't be started,
@@ -2380,8 +2386,8 @@ while it is for the next one.
 - A joined tool needs the nozzle that the file was sliced for: with `[indx_nozzles]` and
   `check: error`, a 0.25 mm nozzle does not take over from a 0.4 mm one, and the runout is left
   to `no_join_gcode` or a pause. Without `M862.1` in the print (or before it: what an earlier
-  print asked does not count), nothing is known of what it needs and any joined tool takes
-  over.
+  print asked does not count), nothing is known of what it needs and the nozzle of a joined tool
+  isn't looked at.
 
 ## Filament sensors
 
@@ -2464,8 +2470,8 @@ A printer that doesn't know one of these parameters ignores it without a word. S
 to one that lists them in `printer["gcode_macro _SCREEN_CHECK"].covers`: `job` (`JOB` of `CANCEL_PRINT`,
 `PAUSE`, `RESUME`, `M600` and `EXCLUDE_OBJECT`), `change` (`CHANGE` of `M600`), `last_object` (with
 `JOB`, `EXCLUDE_OBJECT` refuses the last object), `change_ask` (`ASK=1` of `INDX_RETRY_CHANGE`),
-`print_check` (`_PRINT_CHECK`), `live_z_from` (`FROM` of `SCREEN_LIVE_Z`) and `feed_max_back` (`MAX_BACK`
-of `SCREEN_FEED`).
+`print_check` (`_PRINT_CHECK`), `live_z_from` (`FROM` of `SCREEN_LIVE_Z`), `feed_max_back` (`MAX_BACK` of
+`SCREEN_FEED`) and `join_material` (a spool join looks at the filament of the next tool).
 
 Speed, flow, fans, temperatures and `M24` have no `JOB`: files and hosts send them too. A screen sends them
 as a script of two lines, and the first one looks at the print in the moment in which the second one is
@@ -2523,8 +2529,8 @@ With the stock configuration (`machine.cfg`), in a print:
 
 - A tool with a joined spool (`M864 J A0 B1`, tool 0 runs out): the print goes on with tool 1.
 - A tool without one: `M600`, the guided filament change.
-- A join that is declined, because the nozzle of the other tool is not what the file needs: the
-  reason, then `M600`.
+- A join that is declined, because the nozzle of the other tool is not what the file needs, or because
+  that tool is empty or has another material: the reason, then `M600`.
 - A join that fails (the dock of the new tool is not known, a nozzle that isn't parked or picked up, an
   error on the way): the print is paused (`PAUSE`), with "The next step failed (see the log), so the print
   is paused". The head goes back over the print first, so that `RESUME` continues where the print stopped.

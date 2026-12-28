@@ -40,7 +40,8 @@ They need the INDX sections of [INDX.md](../docs/INDX.md) - `[indx_toolchanger]`
 - **To leave files out**, include the ones you want instead of `indx.cfg`, as in
   [Only some of the files](#only-some-of-the-files).
 - **A filament that runs out** starts the filament change, `M600`, unless a second spool is joined to
-  that tool (`M864`, or Dockside before the print): then the print goes on with that one. Both are set
+  that tool (`M864`, or Dockside before the print) and has filament of the same material: then the print
+  goes on with that one. Both are set
   in `machine.cfg` of `coreone/config`. "A spool join on a runout" in
   [INDX.md](../docs/INDX.md#a-spool-join-on-a-runout) shows how to change it.
 - **A filament that is stuck** (a tangled spool, or a nozzle that is partly clogged) pauses the

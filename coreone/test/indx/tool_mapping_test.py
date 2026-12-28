@@ -3,11 +3,12 @@
 # (klippy/extras/indx_tool_mapping.py)
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import logging, os, sys
+import logging, os, sys, types
 
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
 sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
+from extras import filaments, indx_filament_sensors
 from extras import indx_tool_mapping as tm
 
 def check(cond, what):
@@ -1043,6 +1044,154 @@ def test_join_stale_offsets():
     check(test.join() is True and test.state() == joined,
           "a stale tool for a file that asked nothing: %s" % (test.state(),))
 
+# The filament of the next tool: what its sensor sees, and its material held
+# against that of the tool that ran out.  Declined as a nozzle that does not
+# fit is, before anything moves, and with the reason
+class FakeSensors:
+    state = "ok"
+    def __init__(self):
+        self.gcode = types.SimpleNamespace(
+            register_mux_command=lambda *args, **kwargs: None)
+        self.sensors = [indx_filament_sensors.ToolSensor(self, i)
+                        for i in range(8)]
+        for sensor in self.sensors:
+            sensor.note_raw(indx_filament_sensors.RAW_HAS_FILAMENT, False)
+    is_empty = indx_filament_sensors.IndxFilamentSensors.is_empty
+
+def with_filament(loaded=(), raw=None, fail=None, **settings):
+    test = JoinTest(fail)
+    material = object.__new__(filaments.Filaments)
+    material.tools, material.old_names = 8, {}
+    material.overrides = {name: values for name, values in settings.items()}
+    material.loaded = [filaments.NONE] * 8
+    material.loaded[:len(loaded)] = loaded
+    sensors = FakeSensors()
+    if raw is not None:
+        for i in range(indx_filament_sensors.DEBOUNCE):
+            sensors.sensors[1].note_raw(raw, False)
+    test.mapping.printer.objects.update({
+        'filaments': material, 'indx_filament_sensors': sensors})
+    return test, sensors
+
+def test_join_filament():
+    raws = indx_filament_sensors
+    none, other = "its sensor sees no filament", "it has %s, and tool 0 had %s"
+    def declined(what, test, why):
+        test.mapping.cmd_INDX_SPOOL_JOIN = types.MethodType(
+            tm.IndxToolMapping.cmd_INDX_SPOOL_JOIN, test.mapping)
+        want = "Tool 1 can't take over for tool 0: " + why
+        for script in ("", "M600"):
+            test.mapping.no_join_gcode = FakeTemplate(script)
+            gcmd = nozzles_test.FakeGcmd("INDX_SPOOL_JOIN")
+            said = gcmd.messages
+            try:
+                test.mapping.cmd_INDX_SPOOL_JOIN(gcmd)
+            except nozzles_test.CommandError as e:
+                said = [str(e)]
+            check(said == [want], "%s, '%s': said %s" % (what, script, said))
+            check(test.ran == [script] * bool(script)
+                  and test.state() == test.before
+                  and test.mapping.join_count == 0
+                  and test.mapping.changer.tool == 0,
+                  "%s, '%s': ran %s" % (what, script, test.ran))
+    def taken(what, test):
+        test.mapping.cmd_INDX_SPOOL_JOIN(
+            nozzles_test.FakeGcmd("INDX_SPOOL_JOIN"))
+        check(test.mapping.changer.tool == 1 and test.mapping.join_count == 1,
+              "%s: ran %s" % (what, test.ran))
+    # What the sensor of the next tool says
+    declined("no filament", with_filament(
+        ("PLA", "PLA"), raws.RAW_NO_FILAMENT)[0], none)
+    declined("no filament, and nothing is known of it", with_filament(
+        (), raws.RAW_NO_FILAMENT)[0], none)
+    test, sensors = with_filament(("PLA", "PLA"), raws.RAW_NO_FILAMENT)
+    sensors.sensors[1].enabled = False
+    taken("a sensor that is off", test)
+    # (what it said before it was not read any more)
+    for state in ("startup", "startup_only", "no_answer"):
+        test, sensors = with_filament(("PLA", "PLA"), raws.RAW_NO_FILAMENT)
+        sensors.state = state
+        taken("sensors that are not read (%s)" % (state,), test)
+    # (a printer that knows of fewer tools than it has docks)
+    test, sensors = with_filament(("PLA", "PETG"), raws.RAW_NO_FILAMENT)
+    del sensors.sensors[1:]
+    test.mapping.printer.objects['filaments'].tools = 1
+    taken("a tool without a sensor or a material", test)
+    for raw in set(raws.stock_extension.FILAMENT_SENSOR_STATES) - {
+            raws.RAW_NO_FILAMENT, raws.RAW_HAS_FILAMENT}:
+        # (also one that saw none the last time that it was read)
+        test, sensors = with_filament(("PLA", "PLA"), raws.RAW_NO_FILAMENT)
+        sensors.sensors[1].note_raw(raw, False)
+        taken("a sensor without a reading (%s)"
+              % (sensors.sensors[1].state,), test)
+    test, sensors = with_filament(("PLA", "PLA"), raws.RAW_NO_FILAMENT)
+    sensors.sensors[1].note_raw(raws.RAW_NO_FILAMENT, None)
+    taken("a sensor that is not calibrated", test)
+    # Its material
+    for ran_out, following in (("PLA", "PETG"), ("PLA", "PLA-CF"),
+                               ("TPU", "PETG"), ("PC", "PCTG"),
+                               ("MINE", "PLA")):
+        declined("%s for %s" % (following, ran_out), with_filament(
+            (ran_out, following))[0], other % (following, ran_out))
+    for loaded in (("PLA", "PLA"), ("MINE", "MINE"), ("PLA", "---"),
+                   ("---", "PETG"), ("---", "---"), ("TPU", "FLEX"),
+                   ("FLEX", "TPE"), ("TPU", "TPE"), ("NYLON", "PA")):
+        taken("%s for %s" % (loaded[1], loaded[0]), with_filament(loaded)[0])
+    # (another name, and this printer has another temperature for it)
+    for field in ("nozzle", "bed"):
+        test = with_filament(("FLEX", "TPU"), TPU={field: 111})[0]
+        declined("TPU with a %s of its own" % (field,), test,
+                 other % ("TPU", "FLEX"))
+    taken("TPU with a fan of its own",
+          with_filament(("FLEX", "TPU"), TPU={'mvs': 1.})[0])
+    # A chain 0 -> 1 -> 2: held against the tool that ran out, and not
+    # against the one that the file names
+    for third, why in (("PETG", None), ("PLA", "it has PLA, and tool 1 had"
+                                               " PETG")):
+        test = with_filament(("---", "PETG", third))[0]
+        check(test.mapping.joins.add_join(1, 2), "the second join")
+        taken("the first of two", test)
+        ran = list(test.ran)
+        check(test.join() is (why is None) and test.mapping.declined_for == why
+              and (why is None or test.ran == ran), "the second of two: %s"
+              % (test.mapping.declined_for,))
+    # A nozzle that is only warned of: it does not take over, and nothing
+    # says that it does
+    for options, params in (({}, {'DIAMETER': .4}),
+                            ({'check': "warn"}, {'DIAMETER': .25})):
+        for loaded, raw in ((("PLA", "PETG"), None),
+                            (("PLA", "PLA"), raws.RAW_NO_FILAMENT),
+                            (("PLA", "PLA"), None)):
+            test = join_with_nozzles(options)
+            test.run("SET_NOZZLE", TOOL=1, **params)
+            test.run("M862.1", T=0, P=0.4)
+            test.mapping.printer.objects.update({
+                name: o for name, o in with_filament(loaded, raw)[
+                    0].mapping.printer.objects.items()
+                if name in ("filaments", "indx_filament_sensors")})
+            joins = test.join()
+            check(joins == (loaded[0] == loaded[1] and raw is None)
+                  and "Warning: Tool 1" in said(test)
+                  and ("anyway" in said(test)) == joins
+                  and "can't take over" not in said(test), "%s, %s: %s, %s"
+                  % (options, loaded, joins, said(test)))
+    # A nozzle that does not fit is what is said, and the reason before is
+    # not that of a join that comes later
+    test = with_filament(("PLA", "PETG"))[0]
+    printer, nozzles, changer = nozzles_test.make(None)
+    nozzles.check_join = lambda *args: False
+    test.mapping.printer.objects['indx_nozzles'] = nozzles
+    check(test.join() is False and test.mapping.declined_for is None,
+          "a nozzle: %s" % (test.mapping.declined_for,))
+    nozzles.check_join = lambda *args: True
+    check(test.join() is False and test.mapping.declined_for, "its filament")
+    test.mapping.joins.reset()
+    check(test.join() is False and test.mapping.declined is None
+          and test.mapping.declined_for is None, "no join at all")
+    # A printer without these sections
+    test = JoinTest()
+    check(test.join() is True, "without sensors and [filaments]")
+
 if __name__ == "__main__":
     test_mapper()
     print("ok   tool mapping")
@@ -1071,3 +1220,5 @@ if __name__ == "__main__":
     print("ok   a spool join holds the new tool against the file's nozzles")
     test_join_stale_offsets()
     print("ok   a spool join holds the new tool against stale offsets")
+    test_join_filament()
+    print("ok   a spool join looks at the filament of the new tool")

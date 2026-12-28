@@ -147,8 +147,9 @@ class IndxToolMapping:
         self.no_join_gcode = gcode_macro.load_template(
             config, 'no_join_gcode', '')
         self.join_count = 0
-        # The tool that the last join was declined for (its nozzle)
-        self.declined = None
+        # The tool that the last join was declined for, and why (None: its
+        # nozzle, and check_join has said what about it)
+        self.declined = self.declined_for = None
         # The mapping and the joins that a print which starts later was
         # set with (PRINT_AFTER): mapping on, its table, the joins
         self.kept = self.kept_id = None
@@ -345,11 +346,25 @@ class IndxToolMapping:
                 gcode_move.last_position[:3] = position[:3]
         except self.printer.command_error:
             logging.exception("%s: not back at the print", self.name)
+    # What is in the new tool, as far as the printer knows: None, or why it
+    # can't go on for the one that ran out.  (That one, and not the tool that
+    # the file names: after a join before this one these are two.)
+    def _find_wrong_filament(self, old_tool, new_tool):
+        sensors = self.printer.lookup_object('indx_filament_sensors', None)
+        if sensors is not None and sensors.is_empty(new_tool):
+            return "its sensor sees no filament"
+        filaments = self.printer.lookup_object('filaments', None)
+        if filaments is None:
+            return None
+        old, new = [filaments.get_material(t) for t in (old_tool, new_tool)]
+        if old is None or new is None or filaments.is_same(old, new):
+            return None
+        return "it has %s, and tool %d had %s" % (new, old_tool, old)
     # Go on with the tool that is joined to the one in the head.  Returns
-    # False if there is none, or if its nozzle is not the one that the
-    # file needs.
+    # False if there is none, if its nozzle is not the one that the file
+    # needs, or if it is empty or has another material.
     def do_join(self):
-        self.declined = None
+        self.declined = self.declined_for = None
         changer = self.changer
         toolhead = self.printer.lookup_object('toolhead')
         changer._check_usable()
@@ -382,12 +397,19 @@ class IndxToolMapping:
         # of its tool (M862.1, [indx_nozzles]), before anything moves or
         # is heated: a join that is declined leaves the runout to
         # no_join_gcode, or to a pause
+        # (and so does its filament)
+        why = self._find_wrong_filament(old_tool, new_tool)
         nozzles = self.printer.lookup_object('indx_nozzles', None)
-        if (nozzles is not None
-            and not nozzles.check_join(gcode_tool, old_tool, new_tool)):
+        if nozzles is not None and not nozzles.check_join(
+                gcode_tool, old_tool, new_tool, why is not None):
             logging.info("%s: spool join from %d to %d declined: nozzle",
                          self.name, old_tool, new_tool)
             self.declined = new_tool
+            return False
+        if why is not None:
+            logging.info("%s: spool join from %d to %d declined: %s",
+                         self.name, old_tool, new_tool, why)
+            self.declined, self.declined_for = new_tool, why
             return False
         logging.info("%s: spool join from %d to %d", self.name, old_tool,
                      new_tool)
@@ -507,9 +529,10 @@ class IndxToolMapping:
             return
         tool = self.changer.tool
         if self.declined is not None:
-            # (do_join said why)
             msg = ("Tool %d can't take over for tool %d"
                    % (self.declined, tool))
+            if self.declined_for is not None:
+                msg += ": " + self.declined_for
         else:
             msg = "No spool is joined to tool %d" % (tool,)
         script = self.no_join_gcode.render(

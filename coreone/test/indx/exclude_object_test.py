@@ -861,14 +861,14 @@ def test_sent_by_a_screen():
 # does not know a parameter ignores it.  JOB and CHANGE of M600 are tried in
 # print_change_test.py, JOB of a cancel and a pause in heat_cancel_test.py.
 # The others: change_retry_test.py, print_check_test.py, live_z_test.py,
-# screen_feed_test.py
+# screen_feed_test.py, tool_mapping_test.py
 def test_listed_for_screens():
     path = os.path.join(REPO_DIR, "coreone", "macros", "screen.cfg")
     with open(path) as f:
         found = re.findall(r"^variable_covers: (.*)$", f.read(), re.M)
     check(found and ast.literal_eval(found[0]) == [
         "job", "change", "last_object", "change_ask", "print_check",
-        "live_z_from", "feed_max_back"],
+        "live_z_from", "feed_max_back", "join_material"],
           "the list for screens: %s" % (found,))
     sent = object.__new__(pause_resume.PauseResume)
     sent.gcode = start(None).gcode

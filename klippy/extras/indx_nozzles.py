@@ -377,8 +377,9 @@ class IndxNozzles:
     # of that tool holds for it as well, with the same checks: its
     # nozzle (check) and offsets measured with that nozzle
     # (stale_offsets, #263).  False: it may not, nothing has been done
-    # yet.
-    def check_join(self, gcode_tool, old_tool, tool):
+    # yet.  no_join: something else declines this join, so no warning may
+    # say that the tool takes over.
+    def check_join(self, gcode_tool, old_tool, tool, no_join=False):
         required = self.required.get(gcode_tool)
         if required is None or not 0 <= tool < len(self.nozzles):
             return True
@@ -404,7 +405,7 @@ class IndxNozzles:
             if action == 'error':
                 self.gcode.respond_info("%s It can't take over for tool"
                                         " %d.%s" % (msg, old_tool, hint))
-            elif declined:
+            elif declined or no_join:
                 self.gcode.respond_info("Warning: %s%s" % (msg, hint))
             else:
                 self.gcode.respond_info("Warning: %s It's taking over for tool"
