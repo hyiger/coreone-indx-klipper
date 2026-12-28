@@ -56,6 +56,9 @@ class Gcmd:
     def get_int(self, name, default=None, minval=None, maxval=None):
         value = self.params.get(name, default)
         return value if value is None else int(value)
+    def get_float(self, name, default=None):
+        value = self.params.get(name, default)
+        return value if value is None else float(value)
     def get(self, name, default=None):
         return self.params.get(name, default)
     def respond_info(self, msg):
@@ -629,6 +632,20 @@ def test_later_file():
                               'SDCARD_PRINT_FILE FILENAME="a file.gcode"'],
               "ran %s" % (m.gcode.ran,))
         m.mapped("in the print that waited")
+        # (and that version of it)
+        del m.gcode.ran[:]
+        m.stats.state = "complete"
+        m.poll()
+        m = waits(mapped_since)
+        m.gcode.start = m.stats.start
+        m.tool_mapping(RESTORE=1, FILENAME="a.gcode", SIZE="12",
+                       MODIFIED="1700000000.1234567", SEEN="1700000001")
+        check(m.gcode.ran == ['_SDCARD_CHECK_START FILENAME="a.gcode"\n'
+                              'SDCARD_PRINT_FILE FILENAME="a.gcode" SIZE=12'
+                              ' MODIFIED=1700000000.1234567'
+                              ' SEEN=1700000001.0 DUE=1'],
+              "a version of it: ran %s" % (m.gcode.ran,))
+        m.mapped("in the print that waited, of a version")
         m.poll()
         m.mapped("in the print that waited, seen")
         m.stats.state = "complete"

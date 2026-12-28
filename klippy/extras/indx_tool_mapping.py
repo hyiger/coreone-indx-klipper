@@ -562,6 +562,8 @@ class IndxToolMapping:
     # one script can't know the number in there.
     # FILENAME=<name> with RESTORE starts that file, too: if it can't be
     # started, what was kept goes with it, and what there was stays (#439).
+    # SIZE, MODIFIED and SEEN say which version of the file is meant
+    # (virtual_sdcard.py).
     cmd_INDX_TOOL_MAPPING_help = (
         "Set the tool mapping and the spool joins aside for a print that"
         " starts later (KEEP=1), put them back (RESTORE=1), or forget them"
@@ -588,11 +590,15 @@ class IndxToolMapping:
                     " ID=%d, so nothing was changed. Check the ID."
                     % (number,))
             filename = gcmd.get('FILENAME', None)
+            seen = [(name, value) for name, value in (
+                ('SIZE', gcmd.get_int('SIZE', None, minval=0)),
+                ('MODIFIED', gcmd.get_float('MODIFIED', None)),
+                ('SEEN', gcmd.get_float('SEEN', None))) if value is not None]
             before, kept = self._get_all(), self.kept
             self.kept = self.kept_id = None
             self._set_all(kept)
             if filename is not None:
-                self._start_file(filename, before)
+                self._start_file(filename, seen, before)
         else:
             raise gcmd.error("INDX_TOOL_MAPPING needs KEEP=1, RESTORE=1 or"
                              " DROP=1")
@@ -604,14 +610,18 @@ class IndxToolMapping:
         self.mapper.enabled = enabled
         self.mapper.gcode_to_tool = list(table)
         self.joins.joins = list(joins)
-    def _start_file(self, filename, before):
+    def _start_file(self, filename, seen, before):
         number = self.changer.current_job()[0]
+        if seen:
+            seen = seen + [('DUE', 1)]
         try:
             # (the very file, or none: SDCARD_PRINT_FILE also takes one
             # whose name differs in upper and lower case, #483)
             self.gcode.run_script_from_command(
                 '_SDCARD_CHECK_START FILENAME="%s"\n'
-                'SDCARD_PRINT_FILE FILENAME="%s"' % (filename, filename))
+                'SDCARD_PRINT_FILE FILENAME="%s"%s' % (
+                    filename, filename,
+                    "".join([" %s=%r" % item for item in seen])))
         finally:
             # (a macro of that name may fail after the print has begun: the
             # tools are that print's.  Or it starts none, and says so in a

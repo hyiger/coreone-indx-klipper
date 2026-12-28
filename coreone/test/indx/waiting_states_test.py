@@ -390,6 +390,7 @@ class World:
             self.register_event_handler("virtual_sdcard:" + event,
                                         m.pr._handle_print_gone)
         self.register_event_handler("klippy:ready", m.pr.handle_ready)
+        self.register_event_handler("klippy:ready", m.sd._handle_ready)
         for o, names in ((m.pr, "PAUSE RESUME CLEAR_PAUSE CANCEL_PRINT"),
                          (m.sd, "M23 M24 M25 M26 M27 SDCARD_RESET_FILE"
                           " SDCARD_PRINT_FILE _SDCARD_CHECK_RESUME"

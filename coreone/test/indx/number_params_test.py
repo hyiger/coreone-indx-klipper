@@ -118,6 +118,8 @@ def waits(seconds):
         printer, "UPDATE_DELAYED_GCODE", "DURATION") / seconds
 def bin_size(printer):
     return printer.variables['wastebin_capacity']
+def looks_for(name):
+    return lambda printer: last(printer, "_SDCARD_CHECK_START", name)
 
 # Those that need not be whole: what is taken, what is out of range, and
 # what becomes of the first
@@ -148,6 +150,13 @@ FLOATS = {
     ("SCREEN_FEED", "MAX_BACK"): (("50", "5", "5.5", "1e1"),
                                   ("4.9", "-5", "-1"), None),
     ("_PRINT_CHECK", "FAN"): (("0",), ("1", "-1", "0.5", "2"), None),
+    ("PRINT_AFTER", "SIZE"): (
+        ("0", "1", "12345678901"), ("-1", "1.5", "1.0", "1e3", "01"),
+        looks_for("SIZE")),
+    ("PRINT_AFTER", "MODIFIED"): (("0", "1766900000.1234567", "1e9"),
+                                  ("-1",), looks_for("MODIFIED")),
+    ("PRINT_AFTER", "SEEN"): (("0", "1766900000.123", "1e9"), ("-0.5",),
+                              looks_for("SEEN")),
     ("PRINT_AFTER", "HOURS"): (("24", "0.001", "1.5"),
                                ("24.1", "-0.1", "0"), waits(3600.)),
     ("PRINT_AFTER", "MINUTES"): (("1440", "0.02", "5"),
@@ -318,6 +327,8 @@ TYPED = [
     ("PRINT_AFTER FILE=a.gcode HOURS=0 MINUTES=1 SECONDS=0 CANCEL=0",
      nothing),
     ("PRINT_AFTER FILE=a.gcode MINUTES=1 AFTER=0", nothing),
+    ("PRINT_AFTER FILE=a.gcode MINUTES=1 SIZE=12 MODIFIED=1766900000.5"
+     " SEEN=1766900001.123", nothing),
     ("SCREEN_PICK TOOL=2", nothing), ("SCREEN_FEED TOOL=1 LENGTH=5", nothing),
     ("SCREEN_FEED TOOL=1 LENGTH=-5 MAX_BACK=50", nothing),
     ("SCREEN_MOVE X=1", nothing), ("SCREEN_MOVE Y=1", nothing),
