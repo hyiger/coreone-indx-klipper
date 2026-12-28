@@ -1437,7 +1437,9 @@ that is recorded as empty: heat it first, for example with
 `SET_INDX_TOOL_TEMPERATURE TOOL=4 TARGET=215`. Filament that is 55 mm or more back from the nozzle, in one
 pull or in several, is as far back as after `UNLOAD_FILAMENT`. The printer then records the tool as empty
 and says so. A screen can read both limits, `max_push` and `max_pull`, from
-`printer["gcode_macro SCREEN_FEED"]`.
+`printer["gcode_macro SCREEN_FEED"]`. With `MAX_BACK=<mm>` a pull is refused if the filament of a loaded
+tool would be further back than that after it. That is for a button that is tapped and is not meant to
+unload the tool: another screen may have pulled at the filament since.
 
 **Which filament a tool has**, beyond its material, as Prusa's filament slots keep it: its vendor,
 its name and its colour, and the filament and spool of the owner's inventory (Filament DB) it is.
@@ -2461,7 +2463,28 @@ only.
 A printer that doesn't know one of these parameters ignores it without a word. So a screen sends them only
 to one that lists them in `printer["gcode_macro _SCREEN_CHECK"].covers`: `job` (`JOB` of `CANCEL_PRINT`,
 `PAUSE`, `RESUME`, `M600` and `EXCLUDE_OBJECT`), `change` (`CHANGE` of `M600`), `last_object` (with
-`JOB`, `EXCLUDE_OBJECT` refuses the last object) and `change_ask` (`ASK=1` of `INDX_RETRY_CHANGE`).
+`JOB`, `EXCLUDE_OBJECT` refuses the last object), `change_ask` (`ASK=1` of `INDX_RETRY_CHANGE`),
+`print_check` (`_PRINT_CHECK`), `live_z_from` (`FROM` of `SCREEN_LIVE_Z`) and `feed_max_back` (`MAX_BACK`
+of `SCREEN_FEED`).
+
+Speed, flow, fans, temperatures and `M24` have no `JOB`: files and hosts send them too. A screen sends them
+as a script of two lines, and the first one looks at the print in the moment in which the second one is
+about to run:
+
+```
+_PRINT_CHECK JOB=<j> STATE=PRINTING,M25
+M220 S110
+```
+
+(`RESUME` brings back the speed and the flow from before a `PAUSE`, so `PAUSE` isn't named for them.)
+
+`JOB=<j>` is for that print only, and not while it is being canceled; `JOB=none` is for no print at all.
+`STATE` names how the print may stand, one or more of `PRINTING`, `PAUSE` (`PAUSE` or `M600` stopped it, and
+`RESUME` continues it) and `M25` (`M25` stopped its file, and `M24` continues it). A print that its host has
+paused counts as `PRINTING`: nothing in the printer holds it. `FAN=0` refuses the script while the heat
+break fan is known to stand still. If something doesn't fit, the error says what, and the rest of the script
+isn't run. `CANCEL_PRINT`, `PAUSE` and `RESUME` have their own `JOB` and must stay scripts of one line, as
+they are noted before their turn comes. Simulated only.
 
 `M600` changes the filament at the temperature that the print has the nozzle at. If that is more than
 15 °C below the nozzle temperature of the tool's filament in `[filaments]`, it takes the latter, and
@@ -4028,7 +4051,8 @@ bin, a print that a host streams, or the part that is still on the bed in a paus
 `Offset Z` and `SCREEN_LIVE_Z` of a touchscreen are for the print that runs: the Z offset is back at 0
 when the print is over, as it is before each print in Prusa's firmware, and so are speed and flow at
 100 %. An offset that is set in a pause is gone after `RESUME`. What is to be kept (`SHEET_SAVE_Z` of
-`[sheets]`, `Z_OFFSET_APPLY_PROBE`) has to be saved while the print runs.
+`[sheets]`, `Z_OFFSET_APPLY_PROBE`) has to be saved while the print runs. With `FROM=<mm>`, the height that
+a screen shows, `SCREEN_LIVE_Z` is refused if another screen has changed it since.
 
 None of these moves the head, feeds filament, saves the configuration or restarts Klipper while a
 print runs or is paused. `Setup` is still there after a shutdown, for `Restart FW`. The moves, the

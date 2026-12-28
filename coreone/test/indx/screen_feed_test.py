@@ -28,6 +28,7 @@ def make(back=0., loaded=True):
     update()
     filaments = printer.status['filaments']
     filaments['material_unknown'] = not loaded
+    filaments['loaded'][TOOL] = "PLA" if loaded else "---"
     def move(p):
         length = float(re.search(r" E(\S+)", p.ran[-1]).group(1))
         retract.prepare_move(length)
@@ -122,6 +123,61 @@ def test_empty():
     check(get_back(printer) is None, "an empty tool, 65 mm back")
     print("ok   an empty tool stays empty")
 
+# MAX_BACK: a pull that is not to unload the tool, which another screen may
+# have pulled at since
+def test_max_back():
+    def pull(printer, length, limit):
+        printer.ran = []
+        try:
+            printer.run('SCREEN_FEED TOOL=%d LENGTH=%s MAX_BACK="%s"'
+                        % (TOOL, length, limit))
+        except runner.Refused as e:
+            check(not printer.ran, "refused after %s" % (printer.ran,))
+            return str(e)
+        return None
+    says = ("SCREEN_FEED: this would pull the filament %s back from the"
+            " nozzle, and more than %s mm can unload the tool. Nothing was"
+            " moved.")
+    for back, length, limit, far in (
+            (0., -10, "50", None), (40., -10, "50", None),
+            (40., -10.01, "50", "50.0 mm"), (40., -10.1, "50", "50.1 mm"),
+            (0., -60, "50", "60.0 mm"), (0., -60, "60", None),
+            (8.8, -10, "18.8", None), (8.8, -10, "18.7", "18.8 mm"),
+            # (0.1 + 0.2 is a little more than 0.3)
+            (.1, -.2, "0.3", None), (.1, -.202, "0.3", "0.3 mm"),
+            (55., -1, "0", "56.0 mm"), (12.5, -1, "1e1", "13.5 mm")):
+        printer = make(back)
+        want = far and says % (far, "%g" % (float(limit),))
+        got = pull(printer, length, limit)
+        check(got == want, "%s mm from %s, %s at the most: %s"
+              % (length, back, limit, got))
+        # (60 mm are an unload, if they are allowed)
+        check(is_empty(printer) == (far is None and back - length >= 55.)
+              and (is_empty(printer) or abs(
+                  get_back(printer) - back + (0. if far else length)) < .001),
+              "%s: %s back" % (got, get_back(printer)))
+    # Where the distance is not known, by what it was pulled since; and a
+    # second pull that came while the first one ran
+    printer = make(None)
+    for i in range(5):
+        check(pull(printer, -10, "50") is None, "pull %d" % (i,))
+    check(pull(printer, -10, "50") == says % ("60.0 mm", "50")
+          and not is_empty(printer), "the pull that would unload it")
+    # No number: neither what is known, nor what is asked for
+    retract = printer.status['indx_auto_retract']
+    for value in (None, float("nan"), float("inf")):
+        retract['back_at_least'] = [value] * 8
+        check(pull(printer, -1, "50") == says % ("an unknown length", "50"),
+              "%s mm back" % (value,))
+    for value in ("", "nan", "inf", "-1", "all"):
+        got = pull(make(), -10, value)
+        check(got is not None and "MAX_BACK needs a length" in got,
+              "MAX_BACK=%s: %s" % (value, got))
+    # Not looked at: an empty tool, and a push
+    check(pull(make(58., loaded=False), -10, "50") is None, "an empty tool")
+    check(pull(make(58.), 5, "50") is None, "a push")
+    print("ok   MAX_BACK: a pull that would unload the tool is refused")
+
 def test_forth():
     # What goes forth again was not unloaded, and a push is no pull
     printer = make()
@@ -141,6 +197,7 @@ def main():
     test_speed()
     test_unloaded()
     test_empty()
+    test_max_back()
     test_forth()
     print("PASSED")
 

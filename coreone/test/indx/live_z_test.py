@@ -5,6 +5,7 @@
 # what is new and no more, and a command that comes twice does nothing.  One
 # whose move is refused changes nothing (#484), also of any other
 # SET_GCODE_OFFSET.  (That the next print starts at 0: new_print_test.py.)
+# FROM: the height that the step was made from has to be the one there is.
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import re
@@ -73,6 +74,37 @@ def test_limits():
     refused(printer, "SCREEN_LIVE_Z Z=-0.25", "from -0.20 to 0.30")
     refused(printer, "SCREEN_LIVE_Z Z=0.35", "from -0.20 to 0.30")
     check(send(printer, "SCREEN_LIVE_Z Z=0.3"), "at the limit")
+
+def test_from():
+    printer = make()
+    origin = printer.status['gcode_move']['homing_origin']
+    def at(z):
+        printer.status['gcode_move']['homing_origin'] = type(origin)(
+            list(origin)[:2] + [z] + list(origin)[3:])
+    for height, good, bad in (
+            (0., ("0", "0.001", "-0.001", "-0.0"), ("0.0015", "-0.0015")),
+            (.4, ("0.4", ".4", "0.401", "0.399", "4e-1"),
+             ("0.402", "0.398", "0", "-0.4")),
+            (-.075, ("-0.075", "-0.0755"), ("-0.077", "0.075", "0"))):
+        at(height)
+        says = "It's %.3f mm now, so nothing was changed" % (height,)
+        for value in good:
+            got = send(printer, "SCREEN_LIVE_Z Z=0.1 JOB=3 FROM=" + value)
+            check(got == ["SET_GCODE_OFFSET Z=0.1 MOVE=1 MOVE_SPEED=5"],
+                  "FROM=%s at %s: %s" % (value, height, got))
+        for value in bad + ("nan", "inf", "-inf", "", "up", "0,4"):
+            refused(printer, 'SCREEN_LIVE_Z Z=0.1 JOB=3 FROM="%s"'
+                    % (value,), says)
+        # (as it was without it)
+        check(send(printer, "SCREEN_LIVE_Z Z=0.1 JOB=3"), "without FROM")
+    # (no "-0.000")
+    at(-0.0002)
+    refused(printer, "SCREEN_LIVE_Z Z=0.1 JOB=3 FROM=1", "It's 0.000 mm now")
+    # After all else that it looks at
+    refused(printer, "SCREEN_LIVE_Z Z=9 JOB=3 FROM=1", "from -0.50 to 1.00")
+    refused(printer, "SCREEN_LIVE_Z Z=0.1 JOB=2 FROM=1", "That print is over")
+    refused(make("paused"), "SCREEN_LIVE_Z Z=0.1 JOB=3 FROM=1",
+            "while the print is paused")
 
 # With klippy's own gcode_move: where the nozzle goes
 def test_moves():
@@ -220,7 +252,7 @@ def test_refused_move():
               % (status, places(printer)))
 
 if __name__ == "__main__":
-    for test in (test_which_print, test_limits, test_moves,
+    for test in (test_which_print, test_limits, test_from, test_moves,
                  test_refused_move):
         test()
         print("ok   %s" % (test.__name__,))
