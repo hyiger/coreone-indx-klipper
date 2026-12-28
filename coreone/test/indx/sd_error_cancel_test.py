@@ -1205,7 +1205,14 @@ def test_resume_cold(m):
     start_m25(m)
     p.run("M104 S0")
     p.run("PAUSE")
-    p.idle()
+    # (the timeout says what is to be done: nothing if the print had no tool)
+    for tool, says in ((-1, "still on. RESUME continues the print."),
+                       (0, "still on. Heat the nozzle to the print's temp")):
+        m.pr.print_tool = (tool, None)
+        p.idle()
+        said = "\n".join(p.ran)
+        check(says in said and "RESUME will heat" not in said,
+              "the timeout with tool %d: %s" % (tool, p.ran))
     del p.ran[:]
     msg = None
     try:
