@@ -775,7 +775,9 @@ Klipper the print is over, as every print is.
 for a `P0`), `dock` and `kind` (`park` or `pick`: the half that failed, and its tool), `motors_off`, and
 `number`, which each question counts up (0 until it is asked; the first one after a start of Klipper is
 any large number, so none comes twice, and a full disk doesn't matter). `INDX_RETRY_CHANGE
-CHANGE=<number>` is the button **Try again**; it does nothing for an earlier number.
+CHANGE=<number>` is the button **Try again**; it does nothing for an earlier number. With `ASK=1` it only
+asks again: X and Y are switched off, where the head has to be pushed by hand, and nothing moves. That is
+for a screen whose user finds the head locked.
 
 A line that a host sends and that is not UTF-8 text is not run. The host gets an error that shows
 the line, and the `ok` that it waits for; the lines around it run.
@@ -2458,8 +2460,8 @@ only.
 
 A printer that doesn't know one of these parameters ignores it without a word. So a screen sends them only
 to one that lists them in `printer["gcode_macro _SCREEN_CHECK"].covers`: `job` (`JOB` of `CANCEL_PRINT`,
-`PAUSE`, `RESUME`, `M600` and `EXCLUDE_OBJECT`), `change` (`CHANGE` of `M600`) and `last_object` (with
-`JOB`, `EXCLUDE_OBJECT` refuses the last object).
+`PAUSE`, `RESUME`, `M600` and `EXCLUDE_OBJECT`), `change` (`CHANGE` of `M600`), `last_object` (with
+`JOB`, `EXCLUDE_OBJECT` refuses the last object) and `change_ask` (`ASK=1` of `INDX_RETRY_CHANGE`).
 
 `M600` changes the filament at the temperature that the print has the nozzle at. If that is more than
 15 °C below the nozzle temperature of the tool's filament in `[filaments]`, it takes the latter, and

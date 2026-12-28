@@ -859,14 +859,15 @@ def test_sent_by_a_screen():
 # the lift after them is straight up from the last one that was printed
 # What a screen may send is listed (covers of screen.cfg), as a printer that
 # does not know a parameter ignores it.  JOB and CHANGE of M600 are tried in
-# print_change_test.py, JOB of a cancel and a pause in heat_cancel_test.py
+# print_change_test.py, JOB of a cancel and a pause in heat_cancel_test.py.
+# ASK in change_retry_test.py
 def test_listed_for_screens():
     path = os.path.join(REPO_DIR, "coreone", "macros", "screen.cfg")
     with open(path) as f:
         found = re.findall(r"^variable_covers: (.*)$", f.read(), re.M)
     check(found and ast.literal_eval(found[0]) == [
-        "job", "change", "last_object"], "the list for screens: %s"
-          % (found,))
+        "job", "change", "last_object", "change_ask"],
+          "the list for screens: %s" % (found,))
     sent = object.__new__(pause_resume.PauseResume)
     sent.gcode = start(None).gcode
     for name in ("CANCEL_PRINT", "PAUSE", "RESUME"):
@@ -1098,7 +1099,7 @@ def test_handed_over():
 TESTS = [test_tool_change, test_tool_change_inside, test_height, test_home,
          test_two_extruders,
          test_pause, test_canceled_in_a_pause, test_sent_by_a_screen,
-         test_two_canceled,
+         test_listed_for_screens, test_two_canceled,
          test_firmware_retraction, test_all_canceled, test_reset,
          test_cancel, test_host_print_over, test_on_error, test_handed_over,
          test_jog, test_refused_jog, test_refused_line,

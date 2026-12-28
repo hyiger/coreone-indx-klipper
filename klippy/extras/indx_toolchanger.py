@@ -1992,13 +1992,18 @@ class IndxToolchanger:
                 except self.printer.command_error:
                     logging.exception("%s: the dock wasn't noted", self.name)
                     self.head_in_dock = due['dock']
-            self._set_xy_motors(False)
-            self.toolhead.wait_moves()
-            self.toolhead.get_kinematics().clear_homing_state("xy")
+            self._release_xy()
         else:
             due['motors_off'] = False
-        due['number'] = self._next_question()
+        self._ask_again()
+    def _ask_again(self):
+        self.change_due['number'] = self._next_question()
         self.gcode.run_script_from_command("_TOOL_CHANGE_ASK")
+    # A hand can push the head, and nobody knows then where it is
+    def _release_xy(self):
+        self._set_xy_motors(False)
+        self.toolhead.wait_moves()
+        self.toolhead.get_kinematics().clear_homing_state("xy")
     # The number of a question, in its buttons: a button that a screen kept is
     # of no later one, also after a restart.  (Those of the macros are counted
     # in a file, question_asked, and a macro whose write fails asks nothing.
@@ -2119,6 +2124,16 @@ class IndxToolchanger:
                              " earlier question. Use the current prompt")
         if self.get_change_due() is None:
             raise gcmd.error("Nothing was done: %s" % (self._get_due_text(),))
+        if gcmd.get_int('ASK', 0, minval=0, maxval=1):
+            # Only the question once more, for a screen that sees X or Y on
+            # while a hand has to pull the head out: nothing moves, also when
+            # they are off by now (without ASK that would be the answer that
+            # the head is out)
+            if due['motors_off']:
+                self._tell_if_xy_on(gcmd)
+                self._release_xy()
+            self._ask_again()
+            return
         pause_resume = self.printer.lookup_object('pause_resume')
         if not pause_resume.is_paused:
             raise gcmd.error("The pause of this print was cleared, so the print"
@@ -2129,10 +2144,8 @@ class IndxToolchanger:
                              " continue. Run CANCEL_PRINT to end it")
         due['dock_taken'] = False
         if due['motors_off']:
-            if self._xy_motors_on():
+            if self._tell_if_xy_on(gcmd):
                 # (then nobody has pushed the head)
-                gcmd.respond_info("The X and Y motors were on, so the head"
-                                  " couldn't be pushed. They're off now.")
                 self._ask_change()
                 return
             if self.head_in_dock is not None:
@@ -2170,6 +2183,12 @@ class IndxToolchanger:
             self.note_print_tool()
         pause_resume.note_place()
         pause_resume.cmd_RESUME(gcmd)
+    def _tell_if_xy_on(self, gcmd):
+        if not self._xy_motors_on():
+            return False
+        gcmd.respond_info("The X and Y motors were on, so the head couldn't be"
+                          " pushed. They're off now.")
+        return True
     # The tool change that the print there is now waits for, or None
     def get_change_due(self):
         due = self.change_due

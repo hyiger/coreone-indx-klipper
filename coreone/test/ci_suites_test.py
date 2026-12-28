@@ -6,10 +6,11 @@
 # "sim" matrix (one "suites:" line each).  A suite that is in no job is a
 # suite that CI stops running without anyone seeing it; one that is in two
 # jobs costs a runner for nothing.  And run_tests.sh names every test of its
-# folder: one that it leaves out runs only when somebody thinks of it.
+# folder: one that it leaves out runs only when somebody thinks of it.  And
+# each test function of such a file is named again in it, by what runs it.
 #
 # This file may be distributed under the terms of the GNU GPLv3 license
-import os, re, sys
+import ast, os, re, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.normpath(os.path.join(HERE, "..", ".."))
@@ -48,6 +49,27 @@ def left_out(text, tests):
     return ["run_tests.sh does not run %s" % (name,)
             for name in sorted(set(tests) - set(runs))]
 
+# The functions of a test that nothing in it runs: test_... is written there,
+# or in a class of it, and nowhere used (a comment that names it is no use).
+# One that is written twice is here as well: the first of them is lost
+def never_run(text):
+    tree = ast.parse(text)
+    names = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
+    used = names | {node.attr for node in ast.walk(tree)
+                    if isinstance(node, ast.Attribute)}
+    found = []
+    for part in [tree] + [node for node in tree.body
+                          if isinstance(node, ast.ClassDef)]:
+        tests = [node.name for node in part.body
+                 if isinstance(node, ast.FunctionDef)
+                 and node.name.startswith("test_")]
+        # (unittest and globals() find all that have such a name)
+        by_name = ("globals" in names if part is tree
+                   else "unittest" in names)
+        found += [name for i, name in enumerate(tests)
+                  if name in tests[:i] or not by_name and name not in used]
+    return found
+
 def main():
     with open(os.path.join(HERE, "indx", "run_tests.sh")) as f:
         text = f.read()
@@ -64,9 +86,20 @@ def main():
     assert left_out('"$PYTHON" "$TEST_DIR/a_test.py"\n# b_test.py\n',
                     ["a_test.py", "b_test.py"]) == [
         "run_tests.sh does not run b_test.py"]
+    assert never_run("def test_a(): pass\n# test_b\ndef test_b(): pass\n"
+                     "def test_c(): pass\nfor t in [test_a]: t()\n"
+                     "print('test_c')\n") == ["test_b", "test_c"]
+    assert never_run("class A:\n  def test_a(self): pass\n"
+                     "  def test_b(self): pass\n  def test_b(self): pass\n"
+                     "  def test_c(self): return [self.test_b]\n") == [
+        "test_a", "test_b", "test_c"]
     assert len(tests) >= 60, tests
     assert len(suites) >= 10 and len(jobs) >= 2, (suites, jobs)
     found = problems(suites, jobs) + left_out(text, tests)
+    for name in sorted(tests):
+        with open(os.path.join(HERE, "indx", name), encoding="utf-8") as f:
+            found += ["%s has %s, and does not run it" % (name, test)
+                      for test in never_run(f.read())]
     for p in found:
         print("FAIL " + p)
     if found:

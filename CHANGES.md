@@ -1212,6 +1212,16 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `indx_nozzle_cleaner.py` and `indx_tool_offset.py` end with an error when the heater is turned off
   under them. Tested on the simulated machine: a nozzle lost during the `M109` of a printed file
   (the print is paused) and while the cleaner heats it. — 2026-12-07
+- **A screen can have the question of a failed tool change asked again, with X and Y switched off
+  (host-side, NO reflash; ⚠ SIMULATED ONLY).** `INDX_RETRY_CHANGE CHANGE=<n> ASK=1`: where the head has to
+  be pushed out of a dock by hand, X and Y are switched off (also if something had switched them on in the
+  meantime), and the question comes again with a new number. Nothing moves and nothing is heated. Without
+  `ASK` the command did the same while the motors were on, but if they had gone off by the time it ran, it
+  meant that the head is out, and X and Y were homed, maybe with a hand at the head. `_SCREEN_CHECK.covers`
+  lists it as `change_ask`. Tested in `change_retry_test.py`: every change of a print, of a file and of a
+  host, that fails with the head in a dock. The test of `covers` was never called, nor was the simulated
+  cancel of a print that heats (`test_cancel_heating`); both run now, and `ci_suites_test.py` fails for a
+  test function that nothing calls. — 2026-12-27
 - **INDX: a tool change that fails in a print asks what to do, ⚠ NOT RUN ON HARDWARE (host-side, NO
   reflash).** A `T<n>` or `P0` of a print that failed, also after the tries that the printer makes by
   itself, canceled the print. Now the print is paused: the bed goes down, X and Y are homed, the head

@@ -838,6 +838,7 @@ class Tests(filament.Tests):
     def get_cancel_tests(self):
         # (the pause last: tool 0 has filament that is followed after it)
         return [self.test_startup, self.test_cancel, self.test_cancel_in_bin,
+                self.test_cancel_heating,
                 self.test_cancel_closed, self.test_cancel_renamed,
                 self.test_pause_renamed, self.test_pause_offset,
                 self.test_pause_without_tool,
