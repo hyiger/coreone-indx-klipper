@@ -868,7 +868,8 @@ def test_listed_for_screens():
         found = re.findall(r"^variable_covers: (.*)$", f.read(), re.M)
     check(found and ast.literal_eval(found[0]) == [
         "job", "change", "last_object", "change_ask", "print_check",
-        "live_z_from", "feed_max_back", "join_material", "pause", "file"],
+        "live_z_from", "feed_max_back", "join_material", "jobs", "pause",
+        "file", "tool_record"],
           "the list for screens: %s" % (found,))
     sent = object.__new__(pause_resume.PauseResume)
     sent.gcode = start(None).gcode

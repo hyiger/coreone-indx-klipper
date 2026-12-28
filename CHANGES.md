@@ -4150,6 +4150,16 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   head that the motors held. The saved variable `calibrate_aside` is gone. New: `head_in_dock_test.py`.
   — 2026-12-24
 
+- **What a touchscreen sends goes by the plate and by the tool that somebody saw (host-side and macros, NO
+  reflash; ⚠ SIMULATED ONLY).** Two more things that `_PRINT_CHECK` looks at before the rest of a script runs.
+  `JOBS=<n>`, the number of prints since klippy started: a print that was started and canceled while a start
+  waited may have left something on the plate (Dockside #327). And `TOOL=<n>` with `TYPE=`, `CHANGES=` and
+  `SENSOR=`: if another filament has been entered for the tool since, or is being loaded or changed by an
+  `M600`, "Mark as empty" and the like no longer erase it (Dockside #330). For that,
+  `filaments.slots[<n>].changes` also counts a material that is entered again where no spool is named.
+  `_SCREEN_CHECK.covers` has `jobs` and `tool_record` for them. `print_check_test.py`,
+  `filament_spool_test.py`. — 2026-12-28
+
 - **What a touchscreen sends for one print is refused if the print is another one by then (macros and
   host-side, NO reflash; ⚠ SIMULATED ONLY).** A tap may wait for its turn behind a long move, and the print
   that it was for may be over, paused or canceled when it runs. New `_PRINT_CHECK JOB=<n>|none

@@ -82,7 +82,7 @@ FLAGS = {("_CAL_SENSORS_RUN", "FILAMENT")}
 # The numbers of what is asked or offered: a button of anything else than
 # what is up now does nothing, and what is no number is no such button
 COUNTS = {"ASK", "LOAD", "CHANGE", "PULL", "OFFER", "RELEASE", "WARNING",
-          "ID", "JOBS", "AFTER", "SCAN", "JOB", "PAUSE"}
+          "ID", "JOBS", "AFTER", "SCAN", "JOB", "PAUSE", "CHANGES"}
 # (nothing at all is what a macro passes on if it was not given this)
 MAY_BE_EMPTY = {"ASK", ("_CAL_DOCK_MEASURE", "DOCK"),
                 ("_CAL_DOCK_SKIP", "DOCK"), ("_ST_HEAT_RUN", "TOOL")}
@@ -151,6 +151,8 @@ FLOATS = {
     ("SCREEN_FEED", "MAX_BACK"): (("50", "5", "5.5", "1e1"),
                                   ("4.9", "-5", "-1"), None),
     ("_PRINT_CHECK", "FAN"): (("0",), ("1", "-1", "0.5", "2"), None),
+    # (it sees nothing in that tool)
+    ("_PRINT_CHECK", "SENSOR"): (("0",), ("1", "-1", "0.5", "2", "00"), None),
     ("PRINT_AFTER", "SIZE"): (
         ("0", "1", "12345678901"), ("-1", "1.5", "1.0", "1e3", "01"),
         looks_for("SIZE")),
@@ -278,6 +280,11 @@ def paused(printer):
     printing(printer)
     printer.status['print_stats']['state'] = "paused"
     printer.status['indx_toolchanger'].update(job_state="paused", pause=4)
+def recorded(printer):
+    printer.status['filaments'].loaded[2] = "PETG"
+    printer.status['filaments']['slots'] = [
+        Status(material="PLA", changes=i) for i in range(8)]
+    printer.status['filaments']['out'] = [False] * 8
 def unknown_nozzle(printer):
     held_nozzle(printer)
     printer.status['indx_toolchanger']['tool'] = None
@@ -340,7 +347,9 @@ TYPED = [
     ("SCREEN_MOVE Z=1", nothing), ("SCREEN_LIVE_Z Z=0.05 JOB=3", printing),
     ("SCREEN_LIVE_Z Z=0.05 FROM=0", printing),
     ("_PRINT_CHECK JOB=3 FAN=0", printing),
+    ("_PRINT_CHECK JOB=none JOBS=0", nothing),
     ("_PRINT_CHECK JOB=3 PAUSE=4", paused),
+    ("_PRINT_CHECK JOB=none TOOL=2 TYPE=PETG CHANGES=2 SENSOR=0", recorded),
     ("_RELEASE_NOZZLE_RUN DOCK=1", held_nozzle)]
 # The prompts, whose buttons are pressed one after the other: each of them
 # has its own numbers

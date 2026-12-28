@@ -2530,9 +2530,10 @@ to one that lists them in `printer["gcode_macro _SCREEN_CHECK"].covers`: `job` (
 `PAUSE`, `RESUME`, `M600` and `EXCLUDE_OBJECT`), `change` (`CHANGE` of `M600`), `last_object` (with
 `JOB`, `EXCLUDE_OBJECT` refuses the last object), `change_ask` (`ASK=1` of `INDX_RETRY_CHANGE`),
 `print_check` (`_PRINT_CHECK`), `live_z_from` (`FROM` of `SCREEN_LIVE_Z`), `feed_max_back` (`MAX_BACK` of
-`SCREEN_FEED`), `join_material` (a spool join looks at the filament of the next tool), `pause` (`PAUSE` of
-`RESUME` and of `_PRINT_CHECK`) and `file` (`SIZE`, `MODIFIED` and `SEEN` of `SDCARD_PRINT_FILE` and
-`PRINT_AFTER`).
+`SCREEN_FEED`), `join_material` (a spool join looks at the filament of the next tool), `jobs` (`JOBS` of
+`_PRINT_CHECK`), `pause` (`PAUSE` of `RESUME` and of `_PRINT_CHECK`), `file` (`SIZE`, `MODIFIED` and `SEEN` of
+`SDCARD_PRINT_FILE` and `PRINT_AFTER`) and `tool_record` (`TOOL`, `TYPE`, `CHANGES` and `SENSOR` of
+`_PRINT_CHECK`).
 
 Speed, flow, fans, temperatures and `M24` have no `JOB`: files and hosts send them too. A screen sends them
 as a script of two lines, and the first one looks at the print in the moment in which the second one is
@@ -2553,8 +2554,25 @@ break fan is known to stand still. If something doesn't fit, the error says what
 isn't run. `CANCEL_PRINT`, `PAUSE` and `RESUME` have their own `JOB` and must stay scripts of one line, as
 they are noted before their turn comes. Simulated only.
 
-`PAUSE=<n>` is for that pause of the print only (`indx_toolchanger.pause`), and not for a later one. It is for
-what is sent in a pause, as `M24`, and is refused as well if the print is not paused.
+Three more things can have changed while a script waits, and `_PRINT_CHECK` looks at those that it is given:
+
+- `JOBS=<n>`: how many prints there were, `print_stats.job_count` and `indx_toolchanger.host_prints` together.
+  For a start: another print that has begun and was canceled in between may have left something on the plate
+  that somebody has seen clear.
+- `PAUSE=<n>`: the pause that the print is in (`indx_toolchanger.pause`), and not a later one. For what is
+  sent in a pause, as `M24`. It is refused as well if the print is not paused.
+- `TOOL=<n>` with `TYPE=<material>`, `CHANGES=<n>` and `SENSOR=0|1`: what is recorded for a tool
+  (`filaments.loaded`, `filaments.slots[<n>].changes`), and what its filament sensor sees
+  (`indx_filament_sensors.filament_detected`). For `SET_FILAMENT`, `CLEAR_FILAMENT` and an `UNLOAD_FILAMENT`
+  that somebody asks for by what a screen shows: they write over what is recorded. `changes` counts each time
+  that something was recorded for the tool, also the same again, and each time that its filament left the
+  sensor. It is also refused while a load of that tool waits for an answer, and while its filament is out for
+  an `M600`.
+
+```
+_PRINT_CHECK JOB=none TOOL=1 TYPE="PLA" CHANGES=12 SENSOR=1
+CLEAR_FILAMENT TOOL=1
+```
 
 `M600` changes the filament at the temperature that the print has the nozzle at. If that is more than
 15 °C below the nozzle temperature of the tool's filament in `[filaments]`, it takes the latter, and

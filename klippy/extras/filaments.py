@@ -245,7 +245,8 @@ class Filaments:
         # spool[tool]: which filament it is (SPOOL_FIELDS), or None when nobody
         # said. Persisted, and forgotten whenever the tool's material is set.
         self.spool = [None] * self.tools
-        # changes[tool]: how often its spool was set or forgotten, or its
+        # changes[tool]: how often its material or its spool was set or
+        # forgotten, also to what it was, or its
         # filament left the sensor - in a print as well, where nothing is
         # forgotten then (an M600).  Not persisted: what counts is that it
         # moved between two looks, as at the start and the end of a print
@@ -686,7 +687,10 @@ class Filaments:
         self.out[tool] = self._gone[tool] = False
         if save:
             self._persist_str(self._var_tool(tool), name)
-        # (a material that is set is a spool that was not named with it)
+        # (a material that is set is a spool that was not named with it.  It is
+        # one change, also where none was named before)
+        if self.spool[tool] is None:
+            self.changes[tool] += 1
         self._set_spool(tool, None, save)
         if self.swapped[tool] != swapped:
             self.swapped[tool] = swapped
