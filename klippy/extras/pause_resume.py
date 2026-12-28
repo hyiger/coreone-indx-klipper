@@ -3,23 +3,25 @@
 # Copyright (C) 2019  Eric Callahan <arksine.code@gmail.com>
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import re
+import shlex
 from . import indx_gate
 
-# What a screen sends to end, to pause or to resume a print.  (JOB: the
-# number of the print that it means, indx_toolchanger.job)
-SENT_R = re.compile(r'\s*(CANCEL_PRINT|PAUSE|RESUME)(?:\s+JOB=(\d+))?\s*$',
-                    re.IGNORECASE)
+# What a screen sends to end, to pause or to resume a print, and what that
+# did to it
 DONE = {'CANCEL_PRINT': "canceled", 'PAUSE': "paused", 'RESUME': "resumed"}
 # How long a host may take for its next line, once it reads an "ok" (seconds)
 LAST_LINE_TIME = .100
 
 class PauseResume:
     # What screens have sent and what waits for its turn: (command, number
-    # of the print).  And whether a cancel of these runs, and the pause that
-    # waits was told of
+    # of the print), and whether the pause that waits was told of
     requests = ()
-    canceling = pause_told = False
+    pause_told = False
+    # The print that there was when the PAUSE or the CANCEL_PRINT that runs
+    # began (_find_job).  And whether a cancel runs, and its base command has
+    # done its work
+    begun_in = (None, None)
+    canceling = canceled = False
     def __init__(self, config):
         self.printer = config.get_printer()
         self.gcode = self.printer.lookup_object('gcode')
@@ -42,10 +44,10 @@ class PauseResume:
         # (a macro has cleared the pause of a print that is still there:
         # it ends once that print is gone)
         self.clear_asked = False
-        for event in ("virtual_sdcard:reset_file",
-                      "virtual_sdcard:cancel_file"):
-            self.printer.register_event_handler(event,
-                                                self._handle_print_gone)
+        self.printer.register_event_handler("virtual_sdcard:reset_file",
+                                            self._handle_print_gone)
+        self.printer.register_event_handler("virtual_sdcard:cancel_file",
+                                            self._handle_sd_cancel)
         self.printer.register_event_handler("klippy:connect",
                                             self.handle_connect)
         self.printer.register_event_handler("indx_toolchanger:host_print",
@@ -69,13 +71,19 @@ class PauseResume:
                                    self._handle_resume_request)
     def handle_connect(self):
         self.v_sd = self.printer.lookup_object('virtual_sdcard', None)
+    # A client may have a macro in place of each of these commands
+    # (Mainsail's, say), which does more before and after the one here.  In
+    # front of it, or of the one here, comes a step that everybody goes
+    # through who sends the command: a screen, a file, a host or a macro
     def handle_ready(self):
-        # A client's macro in place of RESUME (Mainsail's, say) heats the
-        # nozzle and feeds filament before it gets to the one here: what
-        # that would refuse is refused before the macro begins
-        self.prev_resume = self.gcode.register_command("RESUME", None)
-        if self.prev_resume is not None:
-            self.gcode.register_command("RESUME", self.cmd_RESUME_checked)
+        self.prev = {}
+        for name, func in (("PAUSE", self.cmd_PAUSE_checked),
+                           ("RESUME", self.cmd_RESUME_checked),
+                           ("CANCEL_PRINT", self.cmd_CANCEL_PRINT_checked)):
+            prev = self.gcode.register_command(name, None)
+            if prev is not None:
+                self.prev[name] = prev
+                self.gcode.register_command(name, func)
     # The print of a host that runs or is paused now, or None.  (look: the
     # tool changer looks for one first, which asks for the status here)
     def _find_host_print(self, look=True):
@@ -94,6 +102,12 @@ class PauseResume:
         if (self.clear_asked
             and indx_gate.get_clear_problem(self.printer, False) is None):
             self._forget_pause()
+    # A print that is canceled leaves no pause, whoever cancels it: a stop
+    # (soft_cancel.py, chamber_protection.py) does so itself where a macro in
+    # place of CANCEL_PRINT did not
+    def _handle_sd_cancel(self):
+        if self.sd_paused:
+            self._forget_pause()
     def _handle_cancel_request(self, web_request):
         self.run_sent("CANCEL_PRINT")
     def _handle_pause_request(self, web_request):
@@ -110,20 +124,53 @@ class PauseResume:
         if stats is None or stats.state not in ("printing", "paused"):
             return None, None
         return stats.job_count, "file"
+    # The cancel, the pause or the resume that a script is, or None.  (In a
+    # longer script they are what they were)
+    def _find_sent(self, script):
+        gcmd = self.gcode.get_single_command(script)
+        if gcmd is None or gcmd.get_command() not in DONE:
+            return None
+        return gcmd
     def is_sent(self, script):
-        return SENT_R.match(script) is not None
+        return self._find_sent(script) is not None
+    # JOB is the number of the print that is meant (indx_toolchanger.job), and
+    # none of the command's own parameters: that number, or None, and the
+    # script without it.  One that is no number is an error, as without it
+    # the command would be for any print (#477)
+    def split_job(self, gcmd, script):
+        name = gcmd.get_command()
+        params = self.gcode._get_extended_params(gcmd).get_command_parameters()
+        if 'JOB' not in params:
+            return None, script
+        try:
+            job = int(params.pop('JOB'))
+        except ValueError:
+            job = -1
+        if job < 0:
+            raise self.gcode.error("%s: JOB has to be a whole number. No print"
+                                   " was %s." % (name, DONE[name]))
+        return job, " ".join([name] + ["%s=%s" % (key, shlex.quote(value))
+                                       for key, value in params.items()])
+    # (a menu and a touch screen only log an error)
+    def _refuse(self, msg):
+        self.gcode._respond_error(msg)
+        raise self.gcode.error(msg)
     # A script as a screen sends it.  A cancel, a pause or a resume is
     # noted for the print that there is now, before it waits for its turn:
     # it is for no other print, and a wait for a temperature ends for a
     # cancel (soft_cancel.py)
     def run_sent(self, script):
-        m = SENT_R.match(script)
-        if m is None:
+        gcmd = self._find_sent(script)
+        if gcmd is None:
             self.gcode.run_script(script)
             return
-        name, job = m.group(1).upper(), self._find_job()[0]
-        if m.group(2) is not None:
-            job = int(m.group(2))
+        name = gcmd.get_command()
+        try:
+            job, script = self.split_job(gcmd, script)
+        except self.gcode.error as e:
+            self._refuse(str(e))
+        if job is None:
+            job = self._find_job()[0]
         request = (name, job)
         self.requests = list(self.requests) + [request]
         if name == "PAUSE":
@@ -133,7 +180,7 @@ class PauseResume:
             # again and again)
             self.requests.remove(request)
             if self._is_due(name, job):
-                self._run_request(name, job)
+                self.gcode.run_script_in_mutex(script)
     def _is_due(self, name, job):
         now, source = self._find_job()
         # (no print when it was sent, and one of a host now: that one was
@@ -143,32 +190,13 @@ class PauseResume:
                 self.gcode.respond_info("That print is already over, so it"
                                         " wasn't %s" % (DONE[name],))
                 return False
-            msg = ("Another print has started since, so it wasn't %s. Try"
-                   " again if you mean this one" % (DONE[name],))
-            # (a menu and a touch screen only log an error)
-            self.gcode._respond_error(msg)
-            raise self.gcode.error(msg)
+            self._refuse("Another print has started since, so it wasn't %s."
+                         " Try again if you mean this one" % (DONE[name],))
         if name != "CANCEL_PRINT" and self.is_cancel_asked():
             self.gcode.respond_info("The print is being canceled, so it"
                                     " wasn't %s" % (DONE[name],))
             return False
         return True
-    def _run_request(self, name, job):
-        self.canceling = name == "CANCEL_PRINT"
-        try:
-            self.gcode.run_script_in_mutex(name)
-        except self.gcode.error:
-            # A wait may have been cut short for the cancel: the print must
-            # not go on without that temperature
-            if (self.canceling and job is not None
-                and self._find_job()[0] == job
-                and not self.printer.is_shutdown()):
-                self.cmd_CANCEL_PRINT(self.gcode.create_gcode_command(
-                    "CANCEL_PRINT", "CANCEL_PRINT", {}))
-                self.printer.lookup_object('heaters').turn_off_all_heaters()
-            raise
-        finally:
-            self.canceling = False
     def _is_asked(self, name):
         if not self.requests:
             return False
@@ -243,18 +271,30 @@ class PauseResume:
     # place that RESUME goes back to is kept until it ends
     def is_pause_held(self):
         return self.is_paused or self.pause_command_sent
+    # (another file: that of the next print)
+    def _is_sd_job_over(self, sd_file):
+        return (self.v_sd.current_file is not sd_file
+                or self.v_sd.is_job_over())
     def send_pause_command(self):
         # This sends the appropriate pause command from an event.  Note
         # the difference between pause_command_sent and is_paused, the
         # module isn't officially paused until the PAUSE gcode executes.
+        # Returns whether there is a pause now: a print that came to its
+        # end, or failed, before it could stop has none (#480)
         self._drop_old_pause()
-        if not self.pause_command_sent:
+        if self.pause_command_sent:
+            if self.sd_paused and self._is_sd_job_over(self.sd_file):
+                self._forget_pause()
+                return False
+        else:
             self.host_print = None
             if self.is_sd_active():
                 # Printing from virtual sd, run pause command
-                self.sd_paused = True
-                self.sd_file = self.v_sd.current_file
+                sd_file = self.v_sd.current_file
                 self.v_sd.do_pause()
+                if self._is_sd_job_over(sd_file):
+                    return False
+                self.sd_paused, self.sd_file = True, sd_file
             elif self.v_sd is not None and self.v_sd.is_job_paused():
                 # A print from the virtual sd that M25 has paused: this
                 # pause is the print's, M24 waits for its RESUME, and
@@ -267,13 +307,32 @@ class PauseResume:
                 self.gcode.respond_info("action:paused")
             self.pause_command_sent = True
             self.clear_asked = False
+        return True
+    # Whether the print of a file that there was when this PAUSE or
+    # CANCEL_PRINT began is over: it needs no g-code to come to its end, and
+    # does so while a client's macro waits for something.  (A print of a host
+    # needs g-code for that, and the macro has it)
+    def _is_begun_over(self):
+        return self.begun_in[1] == "file" and self._find_job() != self.begun_in
+    def cmd_PAUSE_checked(self, gcmd):
+        outer, self.begun_in = self.begun_in, self._find_job()
+        try:
+            self.prev["PAUSE"](gcmd)
+        finally:
+            self.begun_in = outer
     cmd_PAUSE_help = ("Pauses the current print")
     def cmd_PAUSE(self, gcmd):
         self._drop_old_pause()
         if self.is_paused:
             gcmd.respond_info("Print already paused")
             return
-        self.send_pause_command()
+        if self._is_begun_over() or not self.send_pause_command():
+            msg = "That print is already over, so it wasn't paused"
+            if self.gcode.script_depth:
+                # (a step of a macro, which would go on to park the head)
+                raise gcmd.error(msg)
+            gcmd.respond_info(msg)
+            return
         self.note_place()
         self.is_paused = True
         self.pause_count += 1
@@ -361,7 +420,7 @@ class PauseResume:
         if (self.print_tool[0] == -1 and self.printer.lookup_object(
                 'gcode_macro _RESUME_EMPTY_HEAD', None) is not None):
             self.gcode.run_script_from_command("_RESUME_EMPTY_HEAD")
-        self.prev_resume(gcmd)
+        self.prev["RESUME"](gcmd)
     cmd_RESUME_help = ("Resumes the print from a pause")
     def cmd_RESUME(self, gcmd):
         if not self._check_resume(gcmd):
@@ -407,10 +466,47 @@ class PauseResume:
             and not getattr(gcode_io, 'is_dispatching', False)):
             reactor = self.printer.get_reactor()
             reactor.pause(reactor.monotonic() + LAST_LINE_TIME)
+    # A client's macro may fail, before the cancel in it or after that.  What
+    # it leaves out is done here: nobody else turns the heaters off (#479),
+    # and a print whose wait was cut short for the cancel must not go on
+    # without that temperature
+    def cmd_CANCEL_PRINT_checked(self, gcmd):
+        if self.canceling:
+            # (a step of the cancel that runs)
+            self.prev["CANCEL_PRINT"](gcmd)
+            return
+        outer, self.begun_in = self.begun_in, self._find_job()
+        self.canceling, self.canceled = True, False
+        try:
+            self.prev["CANCEL_PRINT"](gcmd)
+        except self.gcode.error:
+            if not self.printer.is_shutdown():
+                self._finish_cancel(gcmd)
+            raise
+        finally:
+            self.canceling, self.begun_in = False, outer
+    def _finish_cancel(self, gcmd):
+        job = self._find_job()
+        if job[1] == "file" and job != self.begun_in:
+            # (the macro has begun the next print)
+            return
+        heaters = self.printer.lookup_object('heaters', None)
+        if heaters is not None:
+            heaters.turn_off_all_heaters()
+        # (also without a print: one of a host that is not known, a file that
+        # is still loaded or a pause that is held after its print)
+        if not self.canceled:
+            self.cmd_CANCEL_PRINT(gcmd)
     cmd_CANCEL_PRINT_help = ("Cancel the current print")
     def cmd_CANCEL_PRINT(self, gcmd):
-        if self.is_sd_active() or self.sd_paused:
+        on_file = self.is_sd_active() or self.sd_paused
+        if on_file:
             self.v_sd.do_cancel()
+        if on_file or self._is_begun_over():
+            # (no print of a host: that is told nothing)
+            if self.v_sd.print_stats.state == "complete":
+                gcmd.respond_info("That print is already over, so it wasn't"
+                                  " canceled")
         else:
             self._read_last_line()
             gcmd.respond_info("action:cancel")
@@ -420,6 +516,7 @@ class PauseResume:
             # (or that M25 paused) is still loaded
             self.v_sd.cancel_stopped_job()
         self._forget_pause()
+        self.canceled = True
 
 def load_config(config):
     return PauseResume(config)

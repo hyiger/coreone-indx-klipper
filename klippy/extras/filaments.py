@@ -1185,13 +1185,14 @@ class Filaments:
         Supported: S<name> select, I<ix> select what tool ix has loaded, L<ix> set
         tool ix's loaded material, R reset to defaults, and the parameter letters
         T/P/B/H/C/D/E/F/A/G. Prusa quotes names (S"PETG"); Klipper's parser has no
-        quoting, so the raw command line is parsed here and both forms are accepted.
+        quoting, so the raw parameters are parsed here (up to a comment) and both
+        forms are accepted.
 
         Not supported: U<ix> (user filament slots) and X (ad-hoc pending type) --
         those index Prusa's fixed-size EEPROM slot arrays. Here a material is just a
         name, so `M865 S<name> T<temp>` covers what they were for.
         """
-        line = gcmd.get_commandline()
+        line = gcmd.get_raw_command_parameters().split(';', 1)[0]
         def opt(letter):
             m = re.search(r'(?:^|\s)%s"?([^"\s]*)"?' % (letter,), line, re.I)
             return m.group(1) if m else None
