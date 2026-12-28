@@ -779,8 +779,8 @@ CHANGE=<number>` is the button **Try again**; it does nothing for an earlier num
 asks again: X and Y are switched off, where the head has to be pushed by hand, and nothing moves. That is
 for a screen whose user finds the head locked.
 
-A line that a host sends and that is not UTF-8 text is not run. The host gets an error that shows
-the line, and the `ok` that it waits for; the lines around it run.
+A line that a host sends and whose command is not UTF-8 text is not run. The host gets an error that
+shows the line, and the `ok` that it waits for; the lines around it run. A comment may be anything.
 
 **A print of a host** is seen in one of two ways:
 
@@ -864,19 +864,39 @@ and the first of them ("Not run, as the print is being stopped").
 
 <a id="a-line-of-a-host-that-fails"></a>**A line of a host's print that fails.** A file stops at an
 error; a host may go on with its next line. After most errors it can: the head is where it was. But
-Klipper stops the print if a tool change failed in that line and nobody is asked about it, or if the line
-has moved the head and left it somewhere else (at a dock, in the waste bin, down at the bed), or X and Y
-are not homed any more: a home, a purge, a probe, a spool join, or a macro with one of these. The host
-gets the error and then `action:cancel`, the print is over (`HOST_PRINT STATE=end` changes nothing any
-more), and the lines that it had sent by then are left out as above. The heaters go off, and the head
-stays where it is. What the host sends after that does run. So does its own `CANCEL_PRINT`, if it had sent
-one by then, with all that comes after it. A move (`G0` to `G3`) that is refused stops nothing, nor does
-an error in a print that is paused or that the host has canceled, or without a print.
+Klipper stops the print if the next lines would go somewhere else:
 
-A host whose print is to go on or to start, and doesn't, is told so in the same way: after a `RESUME`
-that is refused or fails while its print stays paused (`action:paused`), and after a `HOST_PRINT` that is
-refused while somebody may have a hand at the tools. The lines that it had sent behind it are left out as
-well, and the heaters stay as they are. (Simulated only.)
+- A tool change failed in that line and nobody is asked about it.
+- The line has moved the head and left it somewhere else (at a dock, in the waste bin, down at the bed), or
+  X and Y are not homed any more: a home, a purge, a probe, a spool join, a macro with one of these, or a
+  move of which a part was made before the rest was refused (an arc, `G2` or `G3`, that leads out of the
+  work area on its way).
+- The line has left another mode or another zero (`G90`/`G91`, `M82`/`M83`, `G92`, an offset), as a macro
+  does that fails before it sets them back.
+- Somebody may have a hand at the tools, as while a filament load waits for an answer.
+
+The host gets the error and then `action:cancel`, the print is over (`HOST_PRINT STATE=end` changes
+nothing any more), and the lines that it had sent by then are left out as above, but for those that turn a
+heater off (`M104 S0`, `M140 S0`). The heaters go off, and the head stays where it is. What the host sends
+after that does run. So does its own `CANCEL_PRINT`, if it had sent one by then, with all that comes after
+it. A move that is refused before the head has moved stops nothing, nor does a relative one (`G91`) of
+which the bed mesh has let a part through: it may be a jog that goes too far, in a pause that the host has
+told nobody of. (In a print with `G91` the moves after it are off by that one.)
+Nor does an error in a print that the host has canceled, or without a print.
+
+A host whose print is to go on or to start, and doesn't, is told so in the same way: after a line that is
+refused or fails, for whatever reason, while a print is paused (`action:paused`), or while there is no
+print and somebody may have a hand at the tools (`action:cancel`). That is a `RESUME`, a macro's own name
+for it (`RESUME_BASE`), a `HOST_PRINT` with a parameter that can't be read, or an `INDX_RETRY_CHANGE`
+after which the tool change still waits. Only a refused move changes nothing there: a host may move the
+head in a pause.
+
+The lines that it had sent behind it are left out as well, up to a `CANCEL_PRINT`, and the heaters stay as
+they are. If the line that failed was about something else (a `G28`, say), its next `RESUME` or
+`HOST_PRINT` runs as well, and if the print goes on with that, the host is told so (`action:resumed`).
+While Klipper still holds the pause of a print that is over, only a line that is about a pause or a print
+counts: any other is one of the next print, which goes on. The same if the print was resumed in the host
+alone and has had 20 moves since: an error that changes nothing doesn't pause it again. (Simulated only.)
 
 **What a host reads of an error.** A line with `!!` ends the print in OctoPrint (it cancels the print, or
 disconnects, as its settings say), whatever the error was about, and also while it pauses or resumes. So
@@ -896,7 +916,8 @@ order: what it writes runs on in the pause.
 <a id="a-pause-of-a-host-print"></a>**A pause that isn't a line of the host** - from a screen or a
 console, for a runout, stuck filament, the fan of the heat break, a lost nozzle, or a full waste bin -
 finds the next line of the host on its way, and with some hosts a few more. Klipper tells the host first
-(`action:paused`), reads until nothing has come for 0.1 s, and runs those lines. Then `PAUSE` runs, and
+(`action:paused`), reads until nothing has come for 0.1 s, and runs those lines. If only the start of a
+line has come, the pause waits for its end, 3 s at most. Then `PAUSE` runs, and
 notes the place where the print really is. So none of them runs from the place where the pause parked the
 head, and `RESUME` goes on with the next one. If one of them waits for a temperature, the pause comes after
 that and says so ("The print will pause after this step"). If the print ends with those lines, or one of
@@ -905,7 +926,14 @@ and a host that has another print to send is told to go on (`action:resumed`). I
 is a tool change, the print goes on with that tool, and an `M600` that was sent by a screen changes no
 filament and says so. A file, and a `PAUSE` with no print, wait for nothing. Nor does a pause that finds
 the head in a dock or, but for a print that purges with its own lines, in the waste bin: from there a line
-of the print would lead through a wall, so those lines run in the pause. (Simulated only.)
+of the print would lead through a wall, so those lines run in the pause. A line whose end comes only when
+the print is already paused has missed its place, and would run from where the head is parked: Klipper
+refuses it, and the print, which can't go on without it, is stopped (`action:cancel`, heaters off). A
+comment, or a line that is about the pause itself, is none of these. The pause can't know of a whole line
+that its host sends later than those 0.1 s, with a very slow connection: that one runs in the pause.
+(Simulated only.)
+
+An `M112` works at once whenever it comes, also while another command runs and up to 1000 lines wait.
 
 **Cancel, Pause and Resume of a screen while the printer heats.** A wait for a temperature (`M109`,
 `M190`, `M191`, `TEMPERATURE_WAIT`, `SOAK_WAIT`, the waits in a tool change, a purge or a filament

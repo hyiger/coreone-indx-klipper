@@ -221,6 +221,7 @@ echo "=== a tool change of a print that failed is tried again, unit test"
 
 echo "=== a pause and a stop of a print that a host sends, unit test"
 "$PYTHON" "$TEST_DIR/host_lines_test.py"
+"$PYTHON" "$TEST_DIR/host_moves_test.py"
 
 echo "=== a canceled object, and what the printer does by itself, unit test"
 "$PYTHON" "$TEST_DIR/exclude_object_test.py"

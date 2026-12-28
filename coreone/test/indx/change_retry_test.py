@@ -1174,8 +1174,10 @@ def test_lines_behind_a_failed_line(world, idle, undisturbed):
         "JOIN": join, "CLEAN": lambda gcmd: fail([240., 90.]),
         "MEASURE": lambda gcmd: fail([None, None, 1.]), "CANCELED":
         cancel_waits, "NOTHING": lambda gcmd: fail(),
-        # (a move of which the mesh has made a part, as any that is refused)
-        "G2": lambda gcmd: fail([90., 90.]), "SHUT": shut_down,
+        # (a move of which the mesh has made a part, or an arc: #498.  And one
+        # that is refused before it moves anything)
+        "G2": lambda gcmd: fail([90., 90.]), "G3": lambda gcmd: fail(),
+        "SHUT": shut_down,
         # (there and back again)
         "LOOK": lambda gcmd: fail([90., 90.], list(m.pos)),
         "SCRIPT": lambda gcmd: gc.run_script_from_command("CLEAN")}
@@ -1183,6 +1185,7 @@ def test_lines_behind_a_failed_line(world, idle, undisturbed):
     more = b"\nG1 X120\nG1 X130 Y90\n"
     for line, words in (("JOIN", "Couldn't park tool 0"), ("CLEAN", "failed"),
                         ("MEASURE", "failed"), ("SCRIPT", "failed"),
+                        ("N5 G2 X90 Y90 I5 J5", "failed"),
                         ("G28", "No stall")):
         play = start_on_wire(world, wire, idle)
         printed, world.sent = len(world.printed), []
@@ -1207,7 +1210,7 @@ def test_lines_behind_a_failed_line(world, idle, undisturbed):
               "%s: printed %s, %s, the host was told %s" % (
                   what, world.printed[before:], tc.current_job(), said))
     for line in (b"NOTHING", b"LOOK", b"\xff\xfe", b"HOST_PRINT STATE=x",
-                 b"N5 G2 X90 Y90 I5 J5"):
+                 b"N5 G3 X90 Y90 I5 J5"):
         start_on_wire(world, wire, idle)
         goes_on(line, line, (1, "host", "printing"))
     for line in (b"T3", b"CLEAN", b"T3 S=x"):
@@ -1290,6 +1293,190 @@ def test_lines_behind_a_failed_line(world, idle, undisturbed):
               % (state, world.printed[-2:], said))
     for name in commands:
         del gc.ready_gcode_handlers[name]
+    wire.close()
+
+# (#500) A line that was to begin the print, or to let it go on, is refused,
+# for whatever is wrong with it: the moves that the host has sent behind it
+# don't run in the pause, nor while somebody may have a hand at a tool.  The
+# host is told once, each line has its answer, and what it sends then runs
+def test_refused_begin(world, idle, undisturbed):
+    wire = Wire(world)
+    tc, m, gc = world.changer, world.shop, world.gcode
+    pr = world.machine.pr
+    more = b"\nG1 X120\nG1 X130 Y90\n"
+    begins = (b"RESUME", b"RESUME X", b"RESUME_BASE", b"N7 resume_base",
+              b"RESUME_BASE X", b"HOST_PRINT STATE=resume",
+              b"HOST_PRINT STATE=resume TEMP=-1", b"HOST_PRINT STATE=resume X",
+              b"HOST_PRINT STATE=resume TEMP=hot", b"HOST_PRINT STATE=go",
+              b"HOST_PRINT", b"\xff\xfe")
+    starts = (b"HOST_PRINT STATE=start", b"HOST_PRINT STATE=start TEMP=-1",
+              b"HOST_PRINT STATE=start X", b"HOST_PRINT STATE=start TEMP=x")
+    def refused(what, line, told):
+        printed, place = len(world.printed), world.where()
+        wire.read()
+        wire.write(line + more)
+        said = wire.read()
+        check(len(world.printed) == printed and world.where() == place
+              and [s for s in said if "action:" in s] == ["// action:" + told]
+              and said.count("ok") == 3, "%s, %s: printed %s, from %s to %s,"
+              " the host was told %s" % (what, line, world.printed[printed:],
+                                         place, world.where(), said))
+    for line in begins + starts:
+        ends = line in starts
+        # A tool change has failed, and waits for a hand
+        start_on_wire(world, wire, idle)
+        fail_at(world, 1, fail_parks=3)
+        wire.write(b"T3\n")
+        if ends:
+            wire.write(b"HOST_PRINT STATE=end\n")
+        due = world.due()
+        check(due is not None, "%s: nothing waits" % (line,))
+        refused("a tool change waits", line, "cancel" if ends else "paused")
+        check(world.due() == due, "%s: %s waits, was %s"
+              % (line, world.due(), due))
+        if ends:
+            continue
+        # The print is paused, and nothing waits: only what is wrong with the
+        # line
+        start_on_wire(world, wire, idle)
+        wire.write(b"PAUSE\n")
+        if line in (b"RESUME", b"RESUME_BASE", b"N7 resume_base",
+                    b"HOST_PRINT STATE=resume"):
+            tc.tool = 3
+        refused("a pause", line, "paused")
+        tc.tool = 0
+        check(pr.is_paused and tc.current_job() == (1, "host", "paused"),
+              "%s: %s" % (line, tc.current_job()))
+        # A host moves the head in a pause as it likes: also behind a move that
+        # is refused
+        printed = len(world.printed)
+        wire.write(b"G3 X90 Y90 I5 J5" + more)
+        check([p.line for p in world.printed[printed:]]
+              == ["G1 X120", "G1 X130 Y90"], "moves in a pause: %s, %s"
+              % (world.printed[printed:], wire.read()))
+        wire.read()
+        # It goes on with the next one that is right
+        printed = len(world.printed)
+        wire.write(b"HOST_PRINT STATE=resume" + more)
+        said = wire.read()
+        check([p.line for p in world.printed[printed:]]
+              == ["G1 X120", "G1 X130 Y90"]
+              and tc.current_job() == (1, "host", "printing"),
+              "%s, resumed later: %s, %s, told %s" % (
+                  line, world.printed[printed:], tc.current_job(), said))
+    # No print, and nothing that waits: a line that fails holds up nothing
+    for line in starts[1:] + (b"RESUME X", b"NOSUCH"):
+        wire.fresh(idle)
+        printed = len(world.printed)
+        wire.write(line + more)
+        said = wire.read()
+        check(len(world.printed) == printed + 2
+              and not [s for s in said if "action:" in s],
+              "no print, %s: %s, the host was told %s"
+              % (line, world.printed[printed:], said))
+    wire.close()
+
+# The same for a line that repeats the change and fails again, or only asks
+# again; for a pause whose print is over, for a file that is paused, and for a
+# print that a host has not announced.  In none of them the head may move while
+# somebody has a hand at a tool
+def test_refused_in_other_pauses(world, idle, undisturbed):
+    wire = Wire(world)
+    tc, m, pr = world.changer, world.shop, world.machine.pr
+    more = b"\nG1 X120\nG1 X130 Y90\n"
+    # (where: what must be as it was)
+    def stays(what, line, told, where=world.where):
+        printed, place = len(world.printed), where()
+        wire.read()
+        wire.write(line + more)
+        said = wire.read()
+        check(len(world.printed) == printed and where() == place
+              and [s for s in said if "action:" in s
+                   and "prompt" not in s] == ["// action:" + told]
+              and said.count("ok") == 3, "%s, %s: printed %s, from %s to %s,"
+              " the host was told %s" % (what, line, world.printed[printed:],
+                                         place, where(), said))
+    for again in ("fails", "asks", "old button", "works"):
+        start_on_wire(world, wire, idle)
+        fail_at(world, 1, fail_parks=3)
+        wire.write(b"T3\n")
+        number = world.due()['number']
+        line = b"INDX_RETRY_CHANGE CHANGE=%d" % (number,)
+        printed = len(world.printed)
+        # (that is the answer to the question)
+        world.state.answers = again in ("fails", "works")
+        if again == "works":
+            wire.write(line + more)
+            check([p.line for p in world.printed[printed:]]
+                  == ["G1 X120", "G1 X130 Y90"] and world.due() is None
+                  and tc.current_job() == (1, "host", "printing"),
+                  "repeated by the host: %s, %s" % (world.printed[printed:],
+                                                    wire.read()))
+            continue
+        if again == "fails":
+            m.fail_parks = 3
+        elif again == "asks":
+            line += b" ASK=1"
+        else:
+            line = b"INDX_RETRY_CHANGE CHANGE=%d" % (number + 5,)
+        # (the change that is repeated comes back to the same place)
+        stays("repeated by the host, " + again, line, "paused",
+              lambda: list(m.pos))
+        check(world.due()['number'] == number + (again != "old button")
+              and pr.is_paused, "%s: %s" % (again, world.due()))
+    world.state.answers = False
+    # The print of the pause is over
+    for line in (b"RESUME", b"RESUME X", b"RESUME_BASE", b"HOST_PRINT",
+                 b"HOST_PRINT STATE=start TEMP=-1"):
+        start_on_wire(world, wire, idle)
+        wire.write(b"PAUSE\n", b"HOST_PRINT STATE=end\n")
+        check(tc.current_job()[2] == "none" and pr.is_paused,
+              "a print that is over: %s" % (tc.current_job(),))
+        if line in (b"RESUME", b"RESUME_BASE"):
+            tc.tool = 3
+        stays("a print that is over", line, "cancel")
+        tc.tool = 0
+    # Another line that fails then is one of the next print, which its host has
+    # not announced: that begins all the same
+    start_on_wire(world, wire, idle)
+    wire.write(b"PAUSE\n", b"HOST_PRINT STATE=end\n")
+    printed = len(world.printed)
+    wire.read()
+    wire.write(b"SET_GCODE_VARIABLE MACRO=PAUSE VARIABLE=nosuch"
+               b" VALUE=1" + more)
+    said = wire.read()
+    check(tc.current_job()[2] == "none" and pr.is_paused
+          and [p.line for p in world.printed[printed:]]
+          == ["G1 X120", "G1 X130 Y90"]
+          and not [s for s in said if "action:" in s and "prompt" not in s]
+          and [s for s in said if s.startswith("!!")],
+          "a start with an error, after a pause that is left: printed %s, the"
+          " host was told %s" % (world.printed[printed:], said))
+    # A file is paused, with a tool change that waits
+    wire.fresh(idle)
+    play = Play(world, idle, "file")
+    fail_at(world, 1, fail_parks=3)
+    play.go()
+    due = world.due()
+    check(due is not None and tc.current_job() == (1, "file", "paused"),
+          "a file: %s, %s" % (due, tc.current_job()))
+    for line in (b"RESUME X", b"T3", b"RESUME_BASE X",
+                 b"INDX_RETRY_CHANGE CHANGE=%d ASK=1" % (due['number'],)):
+        stays("a file is paused", line, "paused", lambda: list(m.pos))
+    # A print that its host has not announced, seen by its moves while a load
+    # waits for an answer: no line that fails is passed over
+    for line in (b"T3", b"G28", b"RESUME X", b"HOST_PRINT STATE=start TEMP=-1"):
+        wire.fresh(idle)
+        error, sent = world.send("LOAD_FILAMENT TOOL=0 MATERIAL=PLA")
+        check(error is None and tc.get_hands_on() is not None,
+              "a load: %s, %s" % (error, tc.get_hands_on()))
+        # (these run: nothing asks what a move is for)
+        world.state.answers = True
+        wire.write(b"".join([b"G1 X%d Y80\n" % (90 + i,) for i in range(20)]))
+        world.state.answers = False
+        check(tc.current_job()[1:] == ("host", "printing"),
+              "not announced: %s" % (tc.current_job(),))
+        stays("not announced, in a load", line, "cancel")
     wire.close()
 
 # What else a line of a host may be that leaves its print where it can't go on

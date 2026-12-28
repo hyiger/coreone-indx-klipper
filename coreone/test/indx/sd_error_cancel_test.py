@@ -2240,7 +2240,7 @@ class FakeGcodeIO:
         return list(self.waiting_lines)
     moves_read = moves_run = 0
     is_dispatching = in_command = False
-    def cancel_lines(self, until_cancel=False):
+    def cancel_lines(self, until=()):
         self.waiting_lines = ()
     def run_sent_lines(self):
         pass
@@ -2423,6 +2423,8 @@ class PtyDispatch:
         return self.mutex
     def register_output_handler(self, callback):
         pass
+    def get_command_name(self, line):
+        return (line.split() + [""])[0].upper()
     def _process_commands(self, lines, need_ack=True):
         m = self.m
         for line in lines:
