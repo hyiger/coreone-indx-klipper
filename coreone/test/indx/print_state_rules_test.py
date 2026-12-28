@@ -307,6 +307,8 @@ PARTLY = ('print_stats', 'virtual_sdcard', 'idle_timeout')
 ASKS = ('current_job', 'print_or_pause', 'is_printing', 'host_job')
 KNOWN_QUESTIONS = {
     ('indx_toolchanger.py', '_find_job'): "this is the print job",
+    ('indx_toolchanger.py', '_count_pauses'):
+        "print_stats counts the pauses of files, the print job those of hosts",
     ('indx_toolchanger.py', '_note_host_print'):
         "how the print of a host is found: is the printer busy?",
     ('indx_toolchanger.py', '_is_printing'):

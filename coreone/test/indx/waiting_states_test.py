@@ -295,6 +295,8 @@ def is_button(line, button):
         if name in numbers.COUNTS | {"JOB", "PAUSE"}]))
 
 class World:
+    # Whether a screen asks for the status after each line
+    is_watched = True
     command_error = config_error = gcode.CommandError
     def __init__(self, sd_dir):
         self.state, self.sent = State(), []
@@ -616,7 +618,8 @@ class World:
                   "%s: %s" % (line, error))
         gcode_io.is_dispatching = False
         # (a screen asks for the status all the time)
-        self.changer.get_status(0.)
+        if self.is_watched:
+            self.changer.get_status(0.)
         until, answered = len(self.sent), state.answers
         if error is None:
             if name == "HOST_PRINT" and "START" in line.upper():
@@ -881,6 +884,9 @@ def host_prints(world):
     for line in ["HOST_PRINT STATE=start"] + START.split("\n") + ["G1 X1"]:
         if line:
             world.send(line, "host")
+def host_pauses(world):
+    host_prints(world)
+    world.send("HOST_PRINT STATE=pause", "host")
 # ... after one that klippy had paused before its nozzle was heated
 def host_prints_again(world):
     for line in ("HOST_PRINT STATE=start", "G28", "PAUSE",
@@ -904,7 +910,7 @@ def host_change_fails(world):
 def get_starts(world):
     # (a print that runs: there it is only said, here it is one)
     own = {numbers.offer: offer, numbers.scanned: scanned,
-           numbers.printing: host_prints}
+           numbers.printing: host_prints, numbers.paused: host_pauses}
     starts = [(own.get(before, before), line)
               for line, before in numbers.TYPED + numbers.PROMPTS
               # (there it is without its print: change_fails, below)

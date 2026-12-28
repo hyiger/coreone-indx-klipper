@@ -115,6 +115,10 @@ class PrintJob:
         self.number = 0
         self.source = None
         self.state = "none"
+        # How often a print of a host was paused, by the host or by klippy.
+        # (print_stats counts the pauses of a file itself: one that ends and
+        # another one that begins between two looks are two)
+        self.host_pauses = 0
         # What the print is to its source: ("file", the job_count of
         # print_stats) or ("host", the number of that print of the
         # host); None while there is none.  And how many prints of a
@@ -131,6 +135,8 @@ class PrintJob:
         source = self.source
         if state == "none":
             self.source = None
+        elif state == "paused" and source == "host":
+            self.host_pauses += 1
         self.send_event(JOB_EVENT, self.number, source, state, prev)
     def _start(self, source, state):
         self.number += 1
@@ -984,6 +990,26 @@ class IndxToolchanger:
         self._look(fresh)
         job = self.print_job
         return job.number, job.source, job.state
+    # How many pauses of prints there were since klippy started, whatever
+    # paused them (PAUSE, M25, M600, a sensor, a host), and a file that stops
+    # for its cancel.  A print that is paused already is not paused again.
+    def _count_pauses(self):
+        count = self.print_job.host_pauses
+        print_stats = self.printer.lookup_object('print_stats', None)
+        if print_stats is not None:
+            status = print_stats.get_status(self.reactor.monotonic())
+            count += status.get('pause_count', 0)
+        return count
+    # The number of the pause that the print is in now, or None: it tells
+    # that one from the next one of the same print.  (is_due: a file is in one
+    # that is counted in a moment)
+    def current_pause(self, is_due=False):
+        self._look(False)
+        if is_due:
+            return self._count_pauses() + 1
+        if self.print_job.state != "paused":
+            return None
+        return self._count_pauses()
     # Whether what somebody saw in a print (job: what current_job() gave then)
     # still is about the one that there is, for who had to wait since: the
     # mutex of g-code may take that long.  Without a print it was: whether
@@ -1481,6 +1507,8 @@ class IndxToolchanger:
             if (state == 'resume' and pause_resume is not None
                 and not pause_resume.resume_for_host(host.number)):
                 return
+            # (a pause of klippy that is over by now was another one)
+            self._update_job()
             host.paused = state == 'pause'
             # (a line that it had sent before this one has failed, and it was
             # told that its print stays paused.  A RESUME that has ended the
@@ -3019,6 +3047,9 @@ class IndxToolchanger:
                 'job': job.number,
                 'job_source': job.source,
                 'job_state': job.state,
+                # ... and how many pauses there were since klippy started: the
+                # number of the one that it is in while it is "paused"
+                'pause': self._count_pauses(),
                 # A print that runs or is paused: of a file, and also of a
                 # host that streams it to the pseudo-terminal, which
                 # print_stats does not see (#201).  And a pause with no

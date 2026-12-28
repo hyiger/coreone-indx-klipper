@@ -4650,6 +4650,15 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   and the soft abort key on the job number. Macros still read the old fields.
   `print_job_test.py` (new) has the edge cases with the exact events. — 2026-12-22
 
+- **A resume is only for the pause that somebody saw (host-side and macros, NO reflash; ⚠ SIMULATED
+  ONLY).** If a print went on and was paused again while the resume of another screen waited for its turn,
+  that resume ended the newer pause (Dockside #323). Each pause has a number now, whatever paused the print:
+  `printer.indx_toolchanger.pause`, and `print_stats.pause_count` for files. `RESUME JOB=<n> PAUSE=<m>` and
+  `_PRINT_CHECK PAUSE=<m>` (in front of `M24` and of what picks or parks a tool in a pause) are refused in
+  any other one. A `RESUME` that names none is for the pause that there was when it came, if there was one.
+  `_SCREEN_CHECK.covers` has `pause` for it. `print_check_test.py`, `heat_cancel_test.py`,
+  `print_job_test.py`. — 2026-12-28
+
 - **No SD print on top of a host's print (host-side, NO reflash).** A print that a host streams to
   the pseudo-terminal (OctoPrint) leaves the SD worker and `print_stats` idle, so
   `SDCARD_PRINT_FILE`, and `M24` of a file selected with `M23`, started a second job during it, also

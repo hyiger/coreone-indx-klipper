@@ -5,7 +5,8 @@
 # in what becomes of each of them when something else happens meanwhile: a
 # script goes on only in the state that it names, and what is behind a line
 # that is refused is not run.  A cancel that waits for its turn is in here
-# too, and a heat break fan that stands still.
+# too, and a heat break fan that stands still.  And which pause of a print it
+# is, however that was paused and went on.
 #
 # Copyright (C) 2026  coreone-firmware contributors
 #
@@ -23,6 +24,9 @@ OVER = "That print is already over, so nothing was done"
 OTHER = "Another print has started since, so nothing was done"
 BEGUN = "A print has started since, so nothing was done"
 CANCELED = "The print is being canceled, so nothing was done"
+PAUSED_AGAIN = ("The print went on and was paused again since, so nothing was"
+                " done")
+NO_PRINT = "No print is running or paused, so nothing was done"
 
 # Sends the check with a command behind it.  Returns why it was refused
 def ask(world, params):
@@ -119,6 +123,17 @@ def test_every_state(world, idle):
                  else says_state(there, now))
         asks("JOB=%d STATE=''" % (job,), OVER if not there
              else says_state(there, now))
+        # Which pause it is
+        pause = world.changer.get_status(0.)['pause']
+        for other in (pause, pause - 1, pause + 1, "%d.0" % (pause,), "''",
+                      "x", "0%d" % (pause,)):
+            want = PAUSED_AGAIN if other != pause else None
+            if there != "paused":
+                want = says_state(there, now) if there else NO_PRINT
+            asks("PAUSE=%s" % (other,), want)
+            asks("JOB=%d PAUSE=%s" % (job, other), want if there else OVER)
+            asks("STATE=PAUSE PAUSE=%s" % (other,), want if now == "PAUSE"
+                 else says_state(there, now) if there else NO_PRINT)
     want = {(None, "none"), ("printing", "PRINTING"), ("paused", "PAUSE"),
             ("paused", "M25"), ("paused", "PRINTING")}
     check(set(found) == want, "the states that were found: %s" % (found,))
@@ -178,6 +193,58 @@ def test_fan(world, idle):
         world.status['indx_heatbreak_fan'] = before
     print("ok   a heat break fan that stands still")
 
+# The number of a pause: another one for each, by whatever a print was paused
+# and by whatever it went on, and none more while it is paused already.  It
+# is counted however seldom somebody looks: here only at the end
+PAUSES = (("PAUSE", "console"), ("PAUSE", "host"), ("M25", "console"),
+          ("M600", "console"), ("HOST_PRINT STATE=pause", "host"),
+          ("PAUSE_BASE", "macro"))
+RESUMES = (("RESUME", "console"), ("RESUME", "host"), ("M24", "console"),
+           ("HOST_PRINT STATE=resume", "host"), ("RESUME_BASE", "macro"))
+
+def test_pauses(world, idle):
+    found, seen, look = collections.Counter(), set(), world.changer.get_status
+    for way, saved in list(get_states(world, idle)):
+        world.restore(saved)
+        there, now = find_state(world)
+        key = (there, now, world.changer.print_job.source,
+               world.machine.pr.is_paused, world.state.asked is None,
+               world.status['indx_nozzle_cleaner']['in_cleaner'])
+        if there is None or key in seen:
+            continue
+        seen.add(key)
+        for lines in itertools.product(((None, None),) + RESUMES, PAUSES,
+                                       ((None, None),) + PAUSES):
+            lines = [line for line in lines if line[0] is not None]
+            # What happens, with a look after each line ...
+            world.restore(saved)
+            job, state = look(0.)['job'], there
+            first = want = look(0.)['pause']
+            for line, how in lines:
+                world.send(line, how, run=False)
+                st = look(0.)
+                if st['job'] != job:
+                    break
+                want += st['job_state'] == "paused" and state != "paused"
+                state = st['job_state']
+                check(st['pause'] == want, "%s, %s: pause %d after '%s', not"
+                      " %d" % (way, lines, st['pause'], line, want))
+            else:
+                # ... and without one
+                world.restore(saved)
+                world.is_watched = False
+                for line, how in lines:
+                    world.send(line, how, run=False)
+                world.is_watched = True
+                st = look(0.)
+                check(st['pause'] == want and st['job_state'] == state,
+                      "%s, %s: nobody looked, pause %d, not %d"
+                      % (way, lines, st['pause'], want))
+                found[want - first] += 1
+    check(set(found) == {0, 1} and min(found.values()) > 20,
+          "what was found: %s" % (found,))
+    print("ok   the number of a pause: %s" % (sorted(found.items()),))
+
 def main():
     logging.disable(logging.CRITICAL)
     with tempfile.TemporaryDirectory() as sd_dir:
@@ -189,6 +256,7 @@ def main():
         test_every_state(world, idle)
         test_cancel(world, idle)
         test_fan(world, idle)
+        test_pauses(world, idle)
     print("PASSED")
 
 if __name__ == '__main__':

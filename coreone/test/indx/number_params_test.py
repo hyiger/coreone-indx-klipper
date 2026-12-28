@@ -82,7 +82,7 @@ FLAGS = {("_CAL_SENSORS_RUN", "FILAMENT")}
 # The numbers of what is asked or offered: a button of anything else than
 # what is up now does nothing, and what is no number is no such button
 COUNTS = {"ASK", "LOAD", "CHANGE", "PULL", "OFFER", "RELEASE", "WARNING",
-          "ID", "JOBS", "AFTER", "SCAN", "JOB"}
+          "ID", "JOBS", "AFTER", "SCAN", "JOB", "PAUSE"}
 # (nothing at all is what a macro passes on if it was not given this)
 MAY_BE_EMPTY = {"ASK", ("_CAL_DOCK_MEASURE", "DOCK"),
                 ("_CAL_DOCK_SKIP", "DOCK"), ("_ST_HEAT_RUN", "TOOL")}
@@ -94,6 +94,7 @@ ROWS = {"TOOLS"}
 # (whether the tool goes back into its dock)
 FLAGS |= {(name, "DOCK") for name in (
     "UNLOAD_FILAMENT", "LOAD_FILAMENT", "PURGE_FILAMENT")}
+FLAGS.add(("WASTEBIN", "PAUSE"))
 
 # What becomes of a number that is taken, by what the printer was sent
 def last(printer, command, letter):
@@ -273,6 +274,10 @@ def printing(printer):
     printer.status['print_stats']['state'] = "printing"
     printer.status['indx_toolchanger'].update(job=3, job_state="printing",
                                               job_source="file")
+def paused(printer):
+    printing(printer)
+    printer.status['print_stats']['state'] = "paused"
+    printer.status['indx_toolchanger'].update(job_state="paused", pause=4)
 def unknown_nozzle(printer):
     held_nozzle(printer)
     printer.status['indx_toolchanger']['tool'] = None
@@ -335,6 +340,7 @@ TYPED = [
     ("SCREEN_MOVE Z=1", nothing), ("SCREEN_LIVE_Z Z=0.05 JOB=3", printing),
     ("SCREEN_LIVE_Z Z=0.05 FROM=0", printing),
     ("_PRINT_CHECK JOB=3 FAN=0", printing),
+    ("_PRINT_CHECK JOB=3 PAUSE=4", paused),
     ("_RELEASE_NOZZLE_RUN DOCK=1", held_nozzle)]
 # The prompts, whose buttons are pressed one after the other: each of them
 # has its own numbers

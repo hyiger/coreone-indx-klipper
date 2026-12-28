@@ -14,7 +14,8 @@
 # - a host that hands its print to the virtual SD card (OctoPrint's Print
 #   from SD)
 # - a pause of the host, a PAUSE of klippy in a host's print, the idle
-#   timeout in a host's pause, and the resume; a pause of a file
+#   timeout in a host's pause, and the resume; a pause of a file; and how
+#   many of them there were
 # - a cancel, the motors turned off, and a restart of klippy in a print
 # - a HOST_PRINT that is refused, which changes nothing
 #
@@ -23,7 +24,7 @@ import os, sys
 
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(TEST_DIR, "..", "..", "..", "klippy"))
-from extras import indx_toolchanger
+from extras import indx_toolchanger, print_stats
 
 JOB = indx_toolchanger.JOB_EVENT
 
@@ -48,9 +49,10 @@ class IdleTimeout:
 
 class PrintStats:
     state = "standby"
-    job_count = 0
+    job_count = pause_count = 0
     def get_status(self, eventtime):
-        return {'state': self.state, 'job_count': self.job_count}
+        return {'state': self.state, 'job_count': self.job_count,
+                'pause_count': self.pause_count}
     # (as print_stats.note_start of a new print)
     def start(self):
         self.state = "printing"
@@ -427,6 +429,70 @@ def test_host_pauses():
     expect(m, [(2, "host", "printing", "none"),
                (2, "host", "paused", "printing"),
                (2, "host", "none", "paused")], "a pause, then a cancel")
+
+# How many pauses there were, of files and of hosts together: the number of
+# the pause that a print is in.  A pause in a pause is none of its own
+def test_pause_count():
+    m = Machine()
+    stats, pause_resume = m.objects['print_stats'], m.objects['pause_resume']
+    # (that of the pause first: it looks for itself)
+    count = lambda: (m.changer.current_pause(), m.status()['pause'])[::-1]
+    check(count() == (0, None), "before any: %s" % (count(),))
+    # (with no print it is none)
+    pause_resume.is_paused = True
+    check(count() == (0, None), "a pause without a print: %s" % (count(),))
+    pause_resume.is_paused = False
+    m.host_print('start')
+    m.host_streams()
+    check(count() == (0, None), "a host prints: %s" % (count(),))
+    m.host_print('pause')
+    check(count() == (1, 1), "the host's pause: %s" % (count(),))
+    m.host_print('pause')
+    pause_resume.is_paused = True
+    check(count() == (1, 1), "klippy's in that: %s" % (count(),))
+    m.host_print('resume')
+    check(count() == (1, 1), "still klippy's: %s" % (count(),))
+    m.changer.note_host_resumed()
+    pause_resume.is_paused = False
+    check(count() == (1, None), "it goes on: %s" % (count(),))
+    pause_resume.is_paused = True
+    check(count() == (2, 2), "klippy's: %s" % (count(),))
+    # (nobody looks while it goes on: the host pauses it at once)
+    m.changer.note_host_resumed()
+    pause_resume.is_paused = False
+    m.host_print('pause')
+    check(count() == (3, 3), "the host's, at once: %s" % (count(),))
+    # The next print has begun paused
+    m.host_print('end')
+    pause_resume.is_paused = False
+    check(count() == (3, None), "over: %s" % (count(),))
+    # (print_stats counts those of a file, also what nobody has looked at)
+    stats.start()
+    stats.pause_count = 3
+    check(count() == (6, None), "a file: %s" % (count(),))
+    stats.state, stats.pause_count = "paused", 4
+    check(count() == (7, 7), "a file's pause: %s" % (count(),))
+    pause_resume.is_paused = True
+    check(count() == (7, 7), "PAUSE after M25: %s" % (count(),))
+
+# ... and print_stats itself: each time that a file stops, however short it
+# ran, and not again while it is stopped.  Not over with a reset
+def test_file_pauses():
+    stats = print_stats.PrintStats.__new__(print_stats.PrintStats)
+    stats.reactor, stats.job_count = Reactor(), 0
+    stats.gcode_move = type("GcodeMove", (), {
+        'get_status': lambda self, eventtime=None: {
+            'position': type("Pos", (), {'e': 0.})(), 'extrude_factor': 1.}
+        })()
+    stats.reset()
+    seen = []
+    for do in ("start pause pause start pause start complete reset start pause"
+               " cancel reset start error pause").split():
+        getattr(stats, do if do == "reset" else "note_" + do)(
+            *(["x"] if do == "error" else []))
+        seen.append(stats.get_status(0.)['pause_count'])
+    check(seen == [0, 1, 1, 1, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3],
+          "print_stats: %s" % (seen,))
 
 # A pause of klippy with no print is no job (#262)
 def test_bare_pause():
