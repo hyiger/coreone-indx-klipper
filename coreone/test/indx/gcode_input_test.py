@@ -359,10 +359,11 @@ def test_many_lines():
 # the line is spelled and whatever is behind it
 def test_command_names():
     host = Host()
-    names = ["", " ", ";", "; G1", "G1", "g1x5y6", " G1 X5 ; G2", "N7", "N7*41",
-             "N7 G1 X5*12", "n 7 m105", "N7 ; there", "G01 X1", "G 1 X1",
-             "M112", "M112 5", "M112(stop)", "M1120", "M112.1", "*", "T0", "T 0", "X",
-             "1", "-", "_A", "HOST_PRINT STATE=end", "host_print", "N5 RESUME",
+    names = ["", " ", ";", "; G1", "G1", "g1x5y6", " G1 X5 ; G2", "N7",
+             "N7*41", "N7 G1 X5*12", "n 7 m105", "N7 ; there", "G01 X1",
+             "G 1 X1", "M112", "M112 5", "M112(stop)", "M1120", "M112.1", "*",
+             "T0", "T 0", "X", "1", "-", "_A", "HOST_PRINT STATE=end",
+             "host_print", "N5 RESUME",
              "RESUME_BASE", "SET_PIN PIN=x VALUE=1", "M117 G1", "G1 X1 N5",
              "\u00b2", "G\u00b2", "M104S0T1", "G1;X", "NN", "N", "N N7 G1"]
     try:
@@ -377,8 +378,8 @@ def test_command_names():
 def test_m112():
     for line, stops in ((b"M112", 1), (b"M112(stop)", 1), (b"M112,", 1),
                         (b"m112\xff", 1), (b"N5 M112*36", 1),
-                        (b"M112 ; now", 1), (b"M1120", 0), (b"M112.1", 0), (b"; M112", 0),
-                        (b"M117 M112", 0)):
+                        (b"M112 ; now", 1), (b"M1120", 0), (b"M112.1", 0),
+                        (b"; M112", 0), (b"M117 M112", 0)):
         host = Host()
         host.on_run["G1 X1"] = lambda: host.send(line + b"\n")
         try:

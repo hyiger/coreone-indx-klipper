@@ -984,9 +984,25 @@ lists them. `File opened:` and `print_stats.filename` give the name of the file 
 one that was sent. A delayed print (`PRINT_AFTER`) takes the exact name only, when it is set and when it
 starts, also if a macro in place of `SDCARD_PRINT_FILE` waits before it starts the file: the name that a
 delayed print was checked with means that very file until the next file is loaded. If a new version was
-uploaded under that name meanwhile, that is what it prints. If the file is gone when its time comes, the
-console says that the delayed print wasn't started, and why: nobody is asked to clear the plate for it,
-and a failed print that is still loaded stays loaded.
+uploaded under that name meanwhile, that is what it prints, unless it was set with the version that somebody
+has looked at (see below). If the file is gone when its time comes, the console says that the delayed print
+wasn't started, and why: nobody is asked to clear the plate for it, and a failed print that is still loaded
+stays loaded.
+
+**Only the version of the file that somebody has seen.** A file can be replaced between the moment in which
+somebody looks at it (its tools, its temperatures) and the start. `SDCARD_PRINT_FILE` and `PRINT_AFTER` take
+up to three values that say which version is meant, and each one that is there is looked at:
+`SIZE=<bytes>` and `MODIFIED=<time>` as Moonraker lists them (to 1 ms), and `SEEN=<time>`, the clock of the
+printer right before the file was looked at. `SEEN` finds a file that was replaced by one of the same size
+and with the same time: the system notes when a file was written, and nobody can set that. All times are in
+seconds since 1970. It is the file that was opened to be printed that is looked at. If it is another one,
+nothing is printed and no file is selected ("The file x.gcode has changed since it was checked, so it wasn't
+printed. Check it again."). A macro in place of `SDCARD_PRINT_FILE` need not pass them on, and may take its
+time, or use `M23` and `M24`: they are for the file with that name while the macro runs, and the file is
+looked at when it is selected and when it starts. `PRINT_AFTER` looks at them when it is set, where a refusal
+leaves another print that waits as it was, and again when the time has come and right before the start ("The
+delayed print of x.gcode wasn't started: the file has changed since it was scheduled. Check it, then start or
+schedule it again."). Simulated only.
 
 A print from the virtual SD card (`SDCARD_PRINT_FILE`, or `M24` of a file selected with `M23`, also
 the one that a host hands over) does not start in two more cases. The pause and the procedure that waits
@@ -2501,7 +2517,8 @@ to one that lists them in `printer["gcode_macro _SCREEN_CHECK"].covers`: `job` (
 `PAUSE`, `RESUME`, `M600` and `EXCLUDE_OBJECT`), `change` (`CHANGE` of `M600`), `last_object` (with
 `JOB`, `EXCLUDE_OBJECT` refuses the last object), `change_ask` (`ASK=1` of `INDX_RETRY_CHANGE`),
 `print_check` (`_PRINT_CHECK`), `live_z_from` (`FROM` of `SCREEN_LIVE_Z`), `feed_max_back` (`MAX_BACK` of
-`SCREEN_FEED`) and `join_material` (a spool join looks at the filament of the next tool).
+`SCREEN_FEED`), `join_material` (a spool join looks at the filament of the next tool) and `file` (`SIZE`,
+`MODIFIED` and `SEEN` of `SDCARD_PRINT_FILE` and `PRINT_AFTER`).
 
 Speed, flow, fans, temperatures and `M24` have no `JOB`: files and hosts send them too. A screen sends them
 as a script of two lines, and the first one looks at the print in the moment in which the second one is

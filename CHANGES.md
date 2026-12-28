@@ -4678,6 +4678,17 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   the tool mapping and the spool joins of the delayed print for the next print: they are forgotten now, as
   after an error (#504). `host_lines_test.py`, `sd_error_cancel_test.py`, `tool_mapping_test.py`. — 2026-12-28
 
+- **A print starts only with the version of the file that somebody has seen (host-side and macros, NO
+  reflash; ⚠ SIMULATED ONLY).** A file could be replaced after somebody had looked at it on a screen, and
+  the new version was printed, with other tools or temperatures perhaps (Dockside #328). `SDCARD_PRINT_FILE`
+  and `PRINT_AFTER` take `SIZE=<bytes>`, `MODIFIED=<time>` and `SEEN=<time>` now, each of them only if it is
+  sent. Another version is refused and nothing is printed. It is the opened file that is looked at, so none
+  can come in between, and `SEEN` (against `st_ctime`) finds one of the same size and with the same time.
+  A step in front of `SDCARD_PRINT_FILE` keeps the values while a macro in its place waits, or loads the
+  file with `M23`. `PRINT_AFTER` keeps them as well and looks when it is set, when its time has come, and
+  right before the start. `_SCREEN_CHECK.covers` has `file` for it. New: `file_version_test.py`.
+  — 2026-12-28
+
 - **A delayed print starts with its own tools and its own file, or not at all (host-side and macros, NO
   reflash; ⚠ SIMULATED ONLY).** `PRINT_AFTER` starts a print with nobody there, and two things could
   change under it without a word:

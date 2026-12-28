@@ -89,7 +89,10 @@ class FakeGcmd:
     def get(self, name, default=None):
         return self.params.get(name, default)
     def get_float(self, name, default=None, minval=None, **kw):
-        value = float(self.params.get(name, default))
+        value = self.params.get(name, default)
+        if value is None:
+            return None
+        value = float(value)
         if minval is not None and value < minval:
             raise ValueError("%s below %s" % (name, minval))
         return value
