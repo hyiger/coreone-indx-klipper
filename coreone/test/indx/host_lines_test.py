@@ -439,7 +439,124 @@ def test_host_resumes():
           and tc.current_job() == (1, "host", "paused")
           and b.said("Another tool is in the head"), "refused: %s, told %s, %s"
           % (b.ran, host.told, tc.current_job()))
+    # A line of the script that its host has for that fails before (a sensor
+    # that this printer doesn't have, say), and the host is told that the print
+    # stays paused.  It doesn't: the host is told that as well, once
+    for by, script, told in (
+            ("host", ["FAIL2", resume], ["paused", "resumed"]),
+            ("host", ["FAIL2", "FAIL2", resume], ["paused", "resumed"]),
+            ("host", [resume], []),
+            # (while klippy still holds the pause of the print before)
+            ("host, after a pause", ["FAIL2", resume], ["paused", "resumed"]),
+            ("screen", ["FAIL2", resume], ["paused", "paused", "resumed"])):
+        for ahead in (1, 4):
+            b = Bench(0.)
+            m, tc = b.m, b.tc
+            def fail(gcmd):
+                raise gcmd.error("No such sensor")
+            m.gcode.register_command("FAIL2", fail)
+            number = 1
+            if by == "host, after a pause":
+                m.resume.is_paused = m.resume.pause_command_sent = True
+                m.resume.host_print, number = 1, 2
+                tc._end_host_print()
+                tc._start_host_print(True)
+            host = Host(m, b.peer, ["SLOW SECONDS=1", "G1 X1"], ahead)
+            if by == "screen":
+                m.at(2.5, by_screen(b))
+            else:
+                m.at(3.5, lambda: b.peer.sock.sendall(
+                    b"HOST_PRINT STATE=pause\n"))
+            # (it sends all of its script, whatever it is told by then)
+            def presses_resume():
+                b.peer.sock.sendall(("\n".join(script) + "\n").encode())
+                host.lines[host.out:] = ["G1 X50", "G1 X51"]
+            m.at(6., presses_resume)
+            m.run(8.)
+            moves = [l.split(") ")[-1] for l in b.ran if "G1 " in l]
+            check(tc.current_job() == (number, "host", "printing")
+                  and m.resume.is_paused == (number > 1) and host.told == told
+                  and moves == ["G1 X1", "G1 X50", "G1 X51"],
+                  "paused by the %s, resumed with %s, %d ahead: %s, ran %s,"
+                  " told %s" % (by, script, ahead, tc.current_job(), b.ran,
+                                host.told))
     print("ok   a print that is resumed in its host")
+
+# A host without the scripts for klippy that is resumed in the host alone, or
+# that begins its next print while klippy still holds an old pause: it prints
+# on, and a line that changes nothing is no reason to pause it again.  With a
+# few moves (a jog) it may be a pause still, and so it is if that line has moved
+# the head or is about the pause
+def test_host_goes_on_alone():
+    def quiet(gcmd):
+        raise gcmd.error("No such sensor")
+    many = ["G1 X%d" % i for i in range(30)]
+    for fails, moves, goes_on in (
+            ("FAIL2", many, True), ("FAIL2", many[:5], False),
+            ("FAIL", many, False), ("RESUME_BASE", many, False)):
+        for ahead in (1, 4):
+            for before in (True, False):
+                b = Bench(0.)
+                m, tc = b.m, b.tc
+                m.gcode.register_command("FAIL2", quiet)
+                m.gcode.register_command("RESUME_BASE", quiet)
+                host = Host(m, b.peer, ["SLOW SECONDS=1"], ahead)
+                m.at(2.5, by_screen(b))
+                def resumed_there():
+                    if before:
+                        # (the print of that pause is over, and the next one
+                        # is not announced)
+                        tc._end_host_print()
+                        tc._start_host_print(False)
+                        m.resume.host_print = tc.host_prints
+                        tc._update_job()
+                    host.lines[host.out:] = moves + [fails, "T1", "G1 X90"]
+                    host.runs = True
+                m.at(4., resumed_there)
+                m.run(9.)
+                ran = [l.split(") ")[-1] for l in b.ran]
+                what = "%s after %d moves, %d ahead, next print %s" % (
+                    fails, len(moves), ahead, before)
+                check(ran[-2:] == ["T1", "G1 X90"] and host.told == ["paused"]
+                      if goes_on else "T1" not in ran
+                      and host.told == ["paused", "paused"],
+                      "%s: ran %s, told %s, %s" % (
+                          what, ran[-3:], host.told, tc.current_job()))
+    print("ok   a host that prints on in a pause of klippy")
+
+# A print that is paused before it had a run of moves (it heats, homes) is not
+# known yet, without a HOST_PRINT.  A line about the pause that is refused, as
+# of somebody who types it in the terminal of the host, is no end of it
+def test_pause_before_the_moves():
+    for line in ("RESUME", "PAUSE", "M600", "HOST_PRINT STATE=pause TEMP=-1"):
+        for ahead in (1, 4):
+            b = Bench(0.)
+            m, tc = b.m, b.tc
+            tc._end_host_print()
+            def refused(gcmd):
+                raise gcmd.error("It is refused")
+            m.gcode.register_command("M600", refused)
+            host = Host(m, b.peer, ["SLOW SECONDS=1"], ahead)
+            m.at(2.5, lambda: b.screen("PAUSE"))
+            def types():
+                m.gcode.ready_gcode_handlers["PAUSE"] = refused
+                tc.get_resume_problem = lambda *tool: "It is refused"
+                host.send(line)
+            m.at(5., types)
+            before = []
+            def look():
+                before.append((tc.current_job()[2], m.resume.is_paused))
+                tc.get_resume_problem = lambda *tool: None
+                host.lines[host.out:] = ["G1 X50", "G1 X51"]
+                b.screen("RESUME")
+            m.at(6., look)
+            m.run(8.)
+            check(before == [("none", True)] and "cancel" not in host.told
+                  and host.told[-1] == "resumed" and not m.resume.is_paused
+                  and b.ran[-2:] == ["G1 X50", "G1 X51"],
+                  "%s in a pause before the moves, %d ahead: %s, told %s, ran"
+                  " %s" % (line, ahead, before, host.told, b.ran))
+    print("ok   a line about a pause before the first moves")
 
 # What a host reads of an error.  It ends its print for each one that says "!!"
 def test_errors():
@@ -829,6 +946,8 @@ def main():
     test_next_print()
     test_wait_ahead()
     test_host_resumes()
+    test_host_goes_on_alone()
+    test_pause_before_the_moves()
     test_errors()
     test_around()
     test_stop()

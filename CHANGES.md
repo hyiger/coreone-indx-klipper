@@ -4238,6 +4238,30 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   was lost and the idle timeout had run. New `host_lines_test.py`; `change_retry_test.py`,
   `waste_bin_pause_test.py`, `wait_end_test.py`, `sd_error_cancel_test.py`. — 2026-12-27
 
+- **The print of a host stops where it can't go on, and an emergency stop is seen at once (host-side
+  `gcode.py`, `gcode_move.py`, `indx_toolchanger.py`, `virtual_sdcard.py`, NO reflash; ⚠ SIMULATED ONLY).**
+  Faults with hosts that send their print line by line (OctoPrint):
+  - A pause of a screen that came when only the start of a line had arrived parked the head, and the rest
+    of that line then ran from the park position, and in a relative print the next ones were off by it. The
+    pause now waits for the end of such a line (3 s at most), and one that ends only in the pause is refused
+    and stops the print (#497).
+  - An arc (`G2`, `G3`) or a move split by the mesh that was refused when a part of it was made counted as a
+    line that changed nothing, and the next lines went on from the wrong place. The print stops now, as after
+    any other line that leaves the head somewhere else (#498). The same for a line that fails and leaves
+    another mode or zero (`G91`, `M83`, `G92`, an offset). A jog (`G91`) that leads too far stops nothing.
+  - While the question of a failed tool change was open, the moves behind a `RESUME_BASE`, a `RESUME X` or a
+    `HOST_PRINT` with a `TEMP` that can't be read did run. Now nothing runs behind a line that fails in a
+    pause, also of a file, or while somebody may have a hand at the tools, nor behind an `INDX_RETRY_CHANGE`
+    that didn't help (#500). If the print goes on all the same, as with a harmless error in the script that
+    the host has for that, the host is told so.
+  - An `M112` was only seen at once if it was spelled in one of a few ways and fewer than 20 lines waited. It
+    now goes by the name that the line has when it runs, and up to 1000 lines are read while others wait
+    (#503).
+  - Of the lines behind one that has stopped the print, `M104 S0` and `M140 S0` run. And a line runs also
+    if its comment is not UTF-8 text.
+
+  New `host_moves_test.py`; `gcode_input_test.py`, `change_retry_test.py`, `host_lines_test.py`. — 2026-12-28
+
 - **INDX: one check of which command may run now (host-side, NO reflash; ⚠ SIMULATED ONLY).** Each macro
   and module looked for itself whether a print runs or somebody has a hand at a tool, and each new one
   had to know of all the others: most faults that the reviews of this month found were a command, a

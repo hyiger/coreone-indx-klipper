@@ -3,7 +3,7 @@
 # Copyright (C) 2018-2024  Kevin O'Connor <kevin@koconnor.net>
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import os, re, sys, logging, io
+import os, sys, logging, io
 from . import soft_cancel
 
 VALID_GCODE_EXTS = ['gcode', 'g', 'gco']
@@ -20,7 +20,7 @@ DEFAULT_ERROR_GCODE = """
 """
 
 # A line that sets the temperature of the bed or of the chamber and waits
-WAIT_LINE_R = re.compile(r'\s*(?:N\d+\s*)?M19[01](?!\d)', re.IGNORECASE)
+WAIT_LINES = ('M190', 'M191')
 
 class VirtualSD:
     # The line of the file that runs, and whether the print has failed and
@@ -559,7 +559,7 @@ class VirtualSD:
     # again.  (Not a macro that somebody has in its place)
     def is_wait_line(self):
         return (self.cmd_from_sd and not self.gcode.script_depth
-                and WAIT_LINE_R.match(self.line) is not None)
+                and self.gcode.get_command_name(self.line) in WAIT_LINES)
     def is_on_error_running(self):
         return self.on_error_running
     # Background work timer

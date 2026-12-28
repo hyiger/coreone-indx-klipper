@@ -8,6 +8,9 @@ import logging
 class GCodeMove:
     # (whether no filament is to move now, see indx_toolchanger.py)
     hold_filament_callback = None
+    # How often a G92 or a SET_GCODE_OFFSET has set a zero (M221 and
+    # RESTORE_GCODE_STATE move the one of E so that its number stays the same)
+    zero_count = 0
     def __init__(self, config):
         self.printer = printer = config.get_printer()
         self.is_printer_ready = False
@@ -221,6 +224,7 @@ class GCodeMove:
                 self.base_position[i] = self.last_position[i] - offset
         if offsets == [None, None, None, None]:
             self.base_position[:4] = self.last_position[:4]
+        self.zero_count += 1
     def cmd_M114(self, gcmd):
         # Get Current Position
         p = self._get_gcode_position()
@@ -262,6 +266,7 @@ class GCodeMove:
         for pos, delta in enumerate(move_delta):
             self.base_position[pos] += delta
         self.homing_position = homing_position
+        self.zero_count += 1
     cmd_SAVE_GCODE_STATE_help = "Save G-Code coordinate state"
     def cmd_SAVE_GCODE_STATE(self, gcmd):
         state_name = gcmd.get('NAME', 'default')

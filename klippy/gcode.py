@@ -207,23 +207,31 @@ class GCodeDispatch:
         self._respond_state("Ready")
     # Parse input into commands
     args_r = re.compile('([A-Z_]+|[A-Z*])')
-    def _parse_line(self, line, need_ack=False):
+    def _split_line(self, line, maxsplit=0):
         # Ignore comments and leading/trailing spaces
-        line = origline = line.strip()
+        line = line.strip()
         cpos = line.find(';')
         if cpos >= 0:
             line = line[:cpos]
         # Break line into parts and determine command
-        parts = self.args_r.split(line.upper())
+        parts = self.args_r.split(line.upper(), maxsplit)
         if ''.join(parts[:2]) == 'N':
             # Skip line number at start of command
             cmd = ''.join(parts[3:5]).strip()
         else:
             cmd = ''.join(parts[:3]).strip()
+        return cmd, parts
+    def _parse_line(self, line, need_ack=False):
+        cmd, parts = self._split_line(line)
         # Build gcode "params" dictionary
         params = { parts[i]: parts[i+1].strip()
                    for i in range(1, len(parts), 2) }
-        return GCodeCommand(self, cmd, origline, params, need_ack)
+        return GCodeCommand(self, cmd, line.strip(), params, need_ack)
+    # The name of the command that a line is, spelled as its handler is
+    # registered: for who has to know it before it has its turn.  (Three parts
+    # are enough for that: a whole file may be asked about)
+    def get_command_name(self, line):
+        return self._split_line(line, 3)[0]
     # The one command that a script consists of, next to comments, or None:
     # for who has to know what it is before it has its turn
     def get_single_command(self, script):
@@ -424,18 +432,23 @@ class GCodeDispatch:
                 cmdhelp.append("%-10s: %s" % (cmd, self.gcode_help[cmd]))
         gcmd.respond_info("\n".join(cmdhelp), log=False)
 
-# A line of the input that is not UTF-8 (with "\xNN" for a byte that is
-# no text)
+# A line of the input whose command is not UTF-8 (with "\xNN" for a byte that
+# is no text)
 class InvalidLine(str):
     pass
 
-# How many lines may wait before no more are read
+# How many lines of a host may wait for their turn, and how many more are read
+# meanwhile: those are only looked at for an M112.  (More than a host that
+# waits for answers sends ahead.  All of them run, also if the script that wrote
+# them has ended meanwhile)
 MAX_LINES = 20
+MAX_LINES_HELD = 1000
 # ... and before a pause.  A host with more lines on their way than that waits
 # for no answer: it writes a whole file, and would never be paused
 MAX_LINES_AHEAD = 100
 # How long a host may take for its next line, once it reads an "ok", and how
-# long to read at most until that long nothing came (seconds)
+# long to read at most until that long nothing came, or for the end of a line
+# (seconds)
 LAST_LINE_TIME = .100
 READ_TIME = 3.
 
@@ -457,7 +470,10 @@ class GCodeIO:
             self.fd_handle = self.reactor.register_fd(self.fd,
                                                       self._process_data)
         self.partial_input = b""
+        self.read_time = 0.
         self.pending_commands = []
+        # Lines that were read while as many waited as may
+        self.held_lines = []
         self.bytes_read = 0
         self.moves_read = 0
         # The moves that ran, and whether a line of this input runs now
@@ -471,10 +487,12 @@ class GCodeIO:
         self.max_lines = MAX_LINES
         # The lines that were read and that had their turn, and how many had
         # been read when the print of the host was last cancelled (with one
-        # of which only the start was).  Whether a CANCEL_PRINT of the host
-        # among those ends that
+        # of which only the start was).  The commands of the host that end that,
+        # if they are among those lines
         self.lines_read = self.lines_run = self.lines_cancelled = 0
-        self.until_cancel = False
+        self.stop_ends = ()
+        # The number of a line whose end hadn't come when a pause began
+        self.late_line = None
         self.input_log = collections.deque([], 50)
         # Register event handlers
         printer.register_event_handler("klippy:ready", self._handle_ready)
@@ -493,28 +511,36 @@ class GCodeIO:
             self.cancel_lines()
     # None of the lines that a host has sent by now runs any more, nor does one
     # once its end comes of which only the start was read (#476).  (What was
-    # sent before the host could know of it: before it is told.)  until_cancel:
-    # but for the host's own CANCEL_PRINT, and what it has sent after that
-    def cancel_lines(self, until_cancel=False):
+    # sent before the host could know of it: before it is told.)  until: but for
+    # these commands of the host, and what it has sent after the first of them
+    def cancel_lines(self, until=()):
         self.read_sent(float('inf'))
         self.lines_cancelled = self.lines_read + bool(self.partial_input)
-        self.until_cancel = until_cancel
+        self.stop_ends = until
     # Read what a host has sent and what is on its way: its next line goes out
     # for the "ok" of the last one.  (With the mutex of g-code, so that none
-    # of it runs)
-    def read_sent(self, max_lines):
+    # of it runs)  whole: and the end of a line that has begun.  (Not of one
+    # that a host has left long ago)
+    def read_sent(self, max_lines, whole=False):
         self.max_lines = max_lines
+        self._take_lines()
         self._start_reading()
         now, count = self.reactor.monotonic(), None
         end = now + READ_TIME
-        while count != self.bytes_read and now < end:
+        while (now < end and len(self.pending_commands) < max_lines
+               and (count != self.bytes_read
+                    or (whole and self.partial_input
+                        and now < self.read_time + READ_TIME))):
             count = self.bytes_read
             now = self.reactor.pause(now + LAST_LINE_TIME)
         self.max_lines = MAX_LINES
-    # For a command that is none of these lines, and that is to come after
-    # those that a host has sent by now
+    # For a pause that is none of these lines, and that is to come after those
+    # that a host has sent by now
     def run_sent_lines(self):
-        self.read_sent(MAX_LINES_AHEAD)
+        self.read_sent(MAX_LINES_AHEAD, whole=True)
+        self.late_line = None
+        if self.partial_input and not self.held_lines:
+            self.late_line = self.lines_read + 1
         self.in_command = True
         try:
             self._run_lines()
@@ -544,19 +570,26 @@ class GCodeIO:
         while not all(self.printer.send_event('gcode:debuginput_exit')):
             self.reactor.pause(self.reactor.monotonic() + 0.010)
         self.gcode.request_restart('exit')
-    # (a comment or a checksum may follow without a space)
-    m112_r = re.compile(r'^(?:[nN][0-9]+)?\s*[mM]112(?![0-9.])')
-    move_r = re.compile(r'^\s*(?:[nN][0-9]+)?\s*[gG]0*[0-3](?![0-9.])')
-    cancel_r = re.compile(r'^\s*(?:N[0-9]+)?\s*CANCEL_PRINT(?![0-9A-Z_])',
-                          re.IGNORECASE)
-    # (whole lines are decoded, as a read may end within a character)
+    move_r = re.compile(r'^G0*[0-3]$')
+    def _is_move(self, line):
+        return self.move_r.match(self.gcode.get_command_name(line)) is not None
+    # (whatever is behind the number that doesn't make it another one)
+    m112_r = re.compile(r'^M112(?![0-9.])')
+    def _is_m112(self, line):
+        return ('112' in line and self.m112_r.match(
+            self.gcode.get_command_name(line)) is not None)
+    # (whole lines are decoded, as a read may end within a character.  What a
+    # comment is made of doesn't matter: a line that is left out may be the T3
+    # or the G90 of a print)
     def _decode_line(self, line):
+        text = line.decode(errors='backslashreplace')
         try:
-            return str(line.decode())
+            line.partition(b';')[0].decode()
         except UnicodeDecodeError:
-            return InvalidLine(line.decode(errors='backslashreplace'))
+            return InvalidLine(text)
+        return text
     def _process_data(self, eventtime):
-        # Read input, separate by newline, and add to pending_commands
+        # Read input, separate by newline, and run it
         try:
             data = os.read(self.fd, 4096)
         except os.error:
@@ -565,13 +598,16 @@ class GCodeIO:
         self.input_log.append(
             (eventtime, str(data.decode(errors='surrogateescape'))))
         self.bytes_read += len(data)
+        self.read_time = eventtime
         lines = data.split(b'\n')
         lines[0] = self.partial_input + lines[0]
         self.partial_input = lines.pop()
         lines = [self._decode_line(line) for line in lines]
-        self.moves_read += len([l for l in lines if self.move_r.match(l)])
-        self.lines_read += len(lines)
-        self.pending_commands.extend(lines)
+        # (also those that are held back: a host that announces nothing is
+        # known by them, and somebody may pause its print before they run)
+        self.moves_read += len([l for l in lines if self._is_move(l)])
+        self.held_lines.extend(lines)
+        self._take_lines()
         self.pipe_is_active = True
         # Special handling for debug file input EOF
         if not data and self.is_fileinput:
@@ -583,10 +619,10 @@ class GCodeIO:
         # Check for M112 out-of-order (a file for debugging is read ahead)
         if not self.is_fileinput or len(self.pending_commands) < MAX_LINES:
             for line in lines:
-                if self.m112_r.match(line) is not None:
+                if self._is_m112(line):
                     self.gcode.cmd_M112(None)
         if self.is_processing_data:
-            if len(self.pending_commands) >= self.max_lines:
+            if self._is_full():
                 # Stop reading input
                 self.reactor.unregister_fd(self.fd_handle)
                 self.fd_handle = None
@@ -597,8 +633,23 @@ class GCodeIO:
             # (they may have run by the time that the mutex is free)
             with self.gcode_mutex:
                 self._run_lines()
+            self._take_lines()
+            if not self.is_fileinput and not self._is_full():
+                self._start_reading()
         self.is_processing_data = False
         self._start_reading()
+    # (a file for debugging is read as its lines run)
+    def _is_full(self):
+        if self.is_fileinput:
+            return len(self.pending_commands) >= MAX_LINES
+        return len(self.held_lines) >= MAX_LINES_HELD
+    # As many lines of those that were read as may wait for their turn
+    def _take_lines(self):
+        count = min(len(self.held_lines),
+                    max(0, self.max_lines - len(self.pending_commands)))
+        lines, self.held_lines[:count] = self.held_lines[:count], []
+        self.lines_read += count
+        self.pending_commands.extend(lines)
     # Run the lines that wait now (with the mutex of g-code), each as a
     # command that was sent, wherever this is called from
     def _run_lines(self):
@@ -607,6 +658,7 @@ class GCodeIO:
         self.dispatching, self.pending_commands = self.pending_commands, []
         self.is_dispatching = True
         depth, self.gcode.script_depth = self.gcode.script_depth, 0
+        changer = self.printer.lookup_object('indx_toolchanger', None)
         skipped = []
         try:
             for i, line in enumerate(self.dispatching):
@@ -624,14 +676,19 @@ class GCodeIO:
                         line, "The line '%s' is not UTF-8, so it was not run"
                         % (line.strip(),))
                     continue
-                if self.move_r.match(line):
+                if self.lines_run == self.late_line and changer.is_line_late(
+                        line):
+                    self.gcode.refuse_line(
+                        line, "The print was paused before the end of the line"
+                        " '%s' had come, so it can't go on" % (line.strip(),))
+                    continue
+                if self._is_move(line):
                     self.moves_run += 1
                 self.gcode._process_commands([line])
         finally:
             self.gcode.script_depth = depth
             self.is_dispatching = False
             self.dispatching = []
-            changer = self.printer.lookup_object('indx_toolchanger', None)
             if changer is not None:
                 changer.note_lines_over()
         if skipped:
@@ -641,26 +698,30 @@ class GCodeIO:
     # of one
     def get_waiting_lines(self):
         lines = (self.dispatching[self.dispatch_pos + 1:]
-                 + self.pending_commands
+                 + self.pending_commands + self.held_lines
                  + [self.partial_input.decode(errors='backslashreplace')])
-        return [line for line in lines if line.split(';')[0].strip()]
+        # (a line number and its checksum alone are none)
+        return [line for line in lines
+                if self.gcode.get_command_name(line).partition('*')[0]]
     # (the rest of what a host sent of a print that is being stopped)
     def _is_line_stopped(self, line):
-        if self.until_cancel and self.cancel_r.match(line):
+        if (self.lines_cancelled
+            and self.gcode.get_command_name(line) in self.stop_ends):
             self.lines_cancelled = 0
         changer = self.printer.lookup_object('indx_toolchanger', None)
         return changer is not None and changer.is_line_stopped(
             line, self.lines_run <= self.lines_cancelled)
     # A line of this input ended with an error, and its answer is still to
-    # come: whether the print of the host goes on.  (A move that is refused
-    # leaves the head where it was)
+    # come: whether the print of the host goes on.  (Not if that line itself
+    # has stopped what was sent behind it)
     def _handle_command_error(self):
         changer = self.printer.lookup_object('indx_toolchanger', None)
         if (changer is None or not self.is_dispatching
             or self.gcode.script_depth
-            or self.move_r.match(self.dispatching[self.dispatch_pos])):
+            or self.lines_run <= self.lines_cancelled):
             return
-        changer.note_failed_line()
+        changer.note_failed_line(self.dispatching[self.dispatch_pos],
+                                 self.lines_run == self.late_line)
     # Whether an error is one to a host as well, which ends its print for it
     # (indx_toolchanger.py)
     def _is_error_for_host(self):
@@ -674,7 +735,7 @@ class GCodeIO:
             msg = "//" + msg[2:]
         if self.pipe_is_active:
             try:
-                os.write(self.fd, (msg+"\n").encode())
+                os.write(self.fd, (msg+"\n").encode(errors='backslashreplace'))
             except os.error:
                 logging.exception("Write g-code response")
                 self.pipe_is_active = False

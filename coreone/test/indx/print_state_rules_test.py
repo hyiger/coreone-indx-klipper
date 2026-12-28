@@ -57,7 +57,7 @@ KNOWN_ORDER = {
         "the calibration by hand is over, also when nothing is stored",
     ('indx_toolchanger.py', 'cmd_INDX_DOCK_ASIDE'):
         "the motors go off, so that the head can be pushed, and it says so",
-    ('indx_toolchanger.py', 'cmd_INDX_RETRY_CHANGE'):
+    ('indx_toolchanger.py', '_retry_change'):
         "all that refuses it comes before: what fails then is the change",
     ('indx_toolchanger.py', '_change_for'):
         "what the last change left over is over, whatever comes of this one",

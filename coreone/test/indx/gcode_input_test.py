@@ -4,7 +4,7 @@
 #
 # A read may end within a character of a comment (the degree sign is two
 # bytes): no line is lost by that, and each gets its answer, which a host
-# waits for before it sends the next one.  A line that is no text at all is
+# waits for before it sends the next one.  A line whose command is no text is
 # an error of its own, and the lines around it run.  The counters of the
 # moves (the tool changer tells a host's print by them) and what else the
 # input does - M112 out of order, no more input while many lines wait, a
@@ -178,11 +178,29 @@ def test_read_limit():
               "a character at byte %d: %d lines ran, %d answers, moves"
               " %d, %d" % (at, len(res[0]), len(res[1]), res[2], res[3]))
 
-# A line that is no text: an error and an answer of that line, whatever
+# A comment may be no text (a degree sign of another encoding, say): the line
+# is none the worse for it, and runs
+def test_comment():
+    lines = [b"G1 X5 ; 20\xb0C", b"M104 S200 ;\xff", b"; \xfcber", b"G1 X6"]
+    want = ["G1 X5 ; 20\\xb0C", "M104 S200 ;\\xff", "G1 X6"]
+    text = b"\n".join(lines) + b"\n"
+    for i in range(len(text)):
+        host = Host()
+        try:
+            host.send(*[b for b in (text[:i], text[i:]) if b])
+            res = host.result()
+            events = host.printer.events
+        finally:
+            host.close()
+        check(res == (want, ["ok"] * 4, 2, 2) and not events,
+              "a comment that is no text, split at %d: %s, %s"
+              % (i, res, events))
+
+# A command that is no text: an error and an answer of that line, whatever
 # reads it came in, and the others run
 def test_invalid():
-    for bad, shown in ((b"G1 X5 ; 20\xb0C", "G1 X5 ; 20\\xb0C"),
-                       (b"M104 S200 ;\xff", "M104 S200 ;\\xff"),
+    for bad, shown in ((b"G1 X5\xb0 ; there", "G1 X5\\xb0 ; there"),
+                       (b"M104 S\xff", "M104 S\\xff"),
                        (b"\xc2", "\\xc2"),
                        ("\u00b0 ".encode() + b"\xc2\r", "\u00b0 \\xc2")):
         text = (b"G1 X1 ;" + DEGREE + b"\n" + bad + b"\nG1 X2\nM105\n")
@@ -251,45 +269,124 @@ def test_waiting_lines():
           % (host.io.get_waiting_lines(),))
 
 # What comes in while a command runs (one that waits for a temperature
-# lets the input be read): an M112 stops the printer at once, and many
-# lines that wait stop the reading until they ran
+# lets the input be read): an M112 stops the printer at once, however it is
+# spelled and however many lines wait (#503)
 def test_busy():
     for m112 in (b"M112\n", b"N7 m112 ; hot " + DEGREE + b"\n",
-                 b"M112 ;\xb0\n", b"M112;hot\n", b"N7 M112*45\n"):
-        for i in range(1, len(m112)):
-            host = Host()
-            stops = []
-            def wait():
-                host.send(m112[:i], m112[i:])
-                stops.append(len(host.printer.shutdowns))
-            host.on_run["G1 X1"] = wait
-            try:
-                host.send(b"G1 X1\nG1 X2\n")
-            finally:
-                host.close()
-            check(stops == [1], "%s while a command runs, split at %d: %s"
-                  % (m112, i, stops))
+                 b"M112 ;\xb0\n", b"M112;hot\n", b"N7 M112*45\n",
+                 b"  N25 M112\n", b"\t M112 \n", b"N 7 M112\n", b"N7M112\r\n",
+                 b" n-1  m112*3\n", b"M112 S1\n"):
+        # (what the dispatcher makes of that line)
+        host = Host()
+        host.send(m112)
+        check(host.printer.shutdowns, "%s is no M112" % (m112,))
+        host.close()
+        for waiting in (0, 18, 19, 20, 21, 200):
+            for i in range(1, len(m112)) if not waiting else (1, len(m112)):
+                host = Host()
+                stops = []
+                def wait():
+                    for n in range(waiting):
+                        host.send(b"M104 S%d\n" % (n,))
+                    stops.append(len(host.printer.shutdowns))
+                    host.send(*[b for b in (m112[:i], m112[i:]) if b])
+                    stops.append(len(host.printer.shutdowns))
+                host.on_run["G1 X1"] = wait
+                try:
+                    host.send(b"G1 X1\nG1 X2\n")
+                finally:
+                    host.close()
+                check(stops == [0, 1], "%s while a command runs and %d lines"
+                      " wait, split at %d: %s" % (m112, waiting, i, stops))
+    # What is none
     host = Host()
-    def wait():
-        host.send(b"G1 X5 ;" + DEGREE + b"\n" + b"M104 S0\n" * 18)
-        check(host.printer.reading, "19 lines that wait")
-        host.send(b"M112 ;\xb0\nM117 ")
-        # (there is no look at the lines for an M112 any more)
-        check(not host.printer.reading and not host.printer.shutdowns,
-              "20 lines that wait")
-    host.on_run["G1 X1"] = wait
+    host.on_run["G1 X1"] = lambda: host.send(
+        b"M117 M112\n; M112\nM1120\nM112.1\nG1 X112\nM104 S112\nN112 G1 X3\n"
+        b"M11", b"\n")
+    host.send(b"G1 X1\n")
+    check(not host.printer.shutdowns, "no M112: %s" % (host.printer.shutdowns,))
+    host.close()
+
+# Lines beyond those that may wait are read, and are nothing else than that
+# before it is their turn: none is lost, none runs twice or out of order.  With
+# very many the reading stops until enough of them ran
+def test_many_lines():
+    limit = klippy_gcode.MAX_LINES_HELD
+    for count, held, whole in ((19, limit, False), (20, limit, False),
+                               (21, limit, False), (300, limit, False),
+                               (300, limit, True), (300, 50, False),
+                               (300, 50, True)):
+        what = "%d lines, %d may be held, in one read: %s" % (count, held,
+                                                              whole)
+        klippy_gcode.MAX_LINES_HELD = held
+        lines = ["G1 X%d" % (i,) for i in range(count)]
+        host = Host()
+        left, seen = [(line + "\n").encode() for line in lines], []
+        if whole:
+            left = [b"".join(left)]
+        # (klippy reads only while it wants to)
+        def send():
+            while left and host.printer.reading:
+                host.send(left.pop(0))
+        def wait():
+            send()
+            seen.append((host.io.moves_read, len(host.io.pending_commands),
+                         host.printer.reading, not left,
+                         len(host.io.get_waiting_lines())))
+        host.on_run["M104 S1"] = wait
+        host.on_run.update({line: send for line in lines})
+        try:
+            host.send(b"M104 S1\n")
+            ran, answers, moves_read, moves_run = host.result()
+            reading = host.printer.reading
+        finally:
+            host.close()
+            klippy_gcode.MAX_LINES_HELD = limit
+        check(ran == ["M104 S1"] + lines and answers == ["ok"] * (count + 1)
+              and moves_read == moves_run == count and reading,
+              "%s: ran %d (%s...), %d answers, moves %d, %d, reading: %s"
+              % (what, len(ran), ran[:30], len(answers), moves_read,
+                 moves_run, reading))
+        waits = min(count, klippy_gcode.MAX_LINES)
+        full = count - waits >= held
+        # (the moves count once they are read: a host that announces no print
+        # is known by them)
+        known = count if whole or not full else waits + held
+        check(seen == [(known, waits, not full, whole or not full, known)],
+              "%s: while the first line runs: %s" % (what, seen))
+
+# The name of a command is the one that its handler is looked up with, however
+# the line is spelled and whatever is behind it
+def test_command_names():
+    host = Host()
+    names = ["", " ", ";", "; G1", "G1", "g1x5y6", " G1 X5 ; G2", "N7", "N7*41",
+             "N7 G1 X5*12", "n 7 m105", "N7 ; there", "G01 X1", "G 1 X1",
+             "M112", "M112 5", "M112(stop)", "M1120", "M112.1", "*", "T0", "T 0", "X",
+             "1", "-", "_A", "HOST_PRINT STATE=end", "host_print", "N5 RESUME",
+             "RESUME_BASE", "SET_PIN PIN=x VALUE=1", "M117 G1", "G1 X1 N5",
+             "\u00b2", "G\u00b2", "M104S0T1", "G1;X", "NN", "N", "N N7 G1"]
     try:
-        host.send(b"G1 X1\n")
-        check(host.printer.reading, "the input after the lines ran")
-        ran, answers, moves_read, moves_run = host.result()
-        check(ran == ["G1 X1", "G1 X5 ;\u00b0"] + ["M104 S0"] * 18
-              and moves_read == moves_run == 2
-              and len([a for a in answers if a == "ok"]) == 21,
-              "what waited: ran %s, answers %s" % (ran, answers))
-        host.send(b"done\n")
-        check(host.result()[0] == ["M117 done"], "the line after it")
+        for name in names:
+            res = host.gcode.get_command_name(name)
+            command = host.gcode._parse_line(name).get_command()
+            check(res == command, "'%s': %r, not %r" % (name, res, command))
     finally:
         host.close()
+
+# An M112 is one whatever is behind it, unless that is part of its number
+def test_m112():
+    for line, stops in ((b"M112", 1), (b"M112(stop)", 1), (b"M112,", 1),
+                        (b"m112\xff", 1), (b"N5 M112*36", 1),
+                        (b"M112 ; now", 1), (b"M1120", 0), (b"M112.1", 0), (b"; M112", 0),
+                        (b"M117 M112", 0)):
+        host = Host()
+        host.on_run["G1 X1"] = lambda: host.send(line + b"\n")
+        try:
+            host.send(b"G1 X1\n")
+            check((len(host.printer.shutdowns) > 0) == stops,
+                  "%s: %s" % (line, host.printer.shutdowns))
+        finally:
+            host.close()
 
 # A file that klippy reads by itself (its regression tests): it ends with
 # its last line, and an error in it stops klippy
@@ -313,7 +410,8 @@ def test_file_input():
     res = run_file(b"G1 X1 ;" + DEGREE + b"\n;" + DEGREE * 6 + b"\nG1 X2\n")
     check(res == (["G1 X1 ;\u00b0", "G1 X2"], ['exit']),
           "a file: %s" % (res,))
-    res = run_file(b"G1 X1\nG1 X2 ;\xb0\nG1 X3\n")
+    res = run_file(b"G1 X1 ;\xb0\nG1 X2\xb0\nG1 X3\n")
+    res = ([line.split(" ;")[0] for line in res[0]], res[1])
     check(res == (["G1 X1", "G1 X3"], ['error_exit', 'exit']),
           "a file that is no text: %s" % (res,))
 

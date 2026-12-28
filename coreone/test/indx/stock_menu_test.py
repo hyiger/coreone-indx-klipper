@@ -39,6 +39,7 @@ class VirtualSD(StatusObject):
 
 # (how a Pause or a Cancel gets its turn: heat_cancel_test.py)
 class PauseResume(StatusObject):
+    is_paused = False
     def is_sent(self, script):
         return False
 
