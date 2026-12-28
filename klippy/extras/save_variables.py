@@ -5,6 +5,7 @@
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import os, logging, ast, configparser, shutil
+import webhooks
 
 class SaveVariables:
     def __init__(self, config):
@@ -20,19 +21,33 @@ class SaveVariables:
         gcode = self.printer.lookup_object('gcode')
         gcode.register_command('SAVE_VARIABLE', self.cmd_SAVE_VARIABLE,
                                desc=self.cmd_SAVE_VARIABLE_help)
-    def loadVariables(self):
+    def _read_file(self, filename):
         allvars = {}
         varfile = configparser.ConfigParser()
+        varfile.read(filename)
+        if varfile.has_section('Variables'):
+            for name, val in varfile.items('Variables'):
+                allvars[name] = ast.literal_eval(val)
+        return allvars
+    def loadVariables(self):
         try:
-            varfile.read(self.filename)
-            if varfile.has_section('Variables'):
-                for name, val in varfile.items('Variables'):
-                    allvars[name] = ast.literal_eval(val)
+            self.allVariables = self._read_file(self.filename)
         except:
             msg = "Unable to parse existing variable file"
             logging.exception(msg)
             raise self.printer.command_error(msg)
-        self.allVariables = allvars
+    # Whether the next start of klippy finds in a new file what was to be
+    # saved, and can send it to a client (an error there is a shutdown): a name
+    # or a value may be one that such a file or a message can't hold
+    def _is_readable(self, filename, newvars, varname):
+        try:
+            allvars = self._read_file(filename)
+            # (of the others a client has been told by now)
+            webhooks.json_dumps(allvars[varname])
+            return allvars == newvars
+        except Exception:
+            logging.exception("The new variable file can't be read")
+            return False
     cmd_SAVE_VARIABLE_help = "Save arbitrary variables to disk"
     def cmd_SAVE_VARIABLE(self, gcmd):
         varname = gcmd.get('VARIABLE')
@@ -41,28 +56,34 @@ class SaveVariables:
         value = gcmd.get('VALUE')
         try:
             value = ast.literal_eval(value)
-        except ValueError as e:
+        except Exception as e:
+            # (which one depends on what is wrong with it)
             raise gcmd.error("Unable to parse '%s' as a literal" % (value,))
         newvars = dict(self.allVariables)
         newvars[varname] = value
-        # Write file (a new one, put in its place once it is whole: what is
-        # saved must survive a full disk.  If there is a link to a file that is
-        # kept elsewhere, that one)
-        varfile = configparser.ConfigParser()
-        varfile.add_section('Variables')
-        for name, val in sorted(newvars.items()):
-            varfile.set('Variables', name, repr(val))
+        # Write file (a new one, put in its place once it is whole and can be
+        # read: what is saved must survive a full disk, and a value like 1e999.
+        # If there is a link to a file that is kept elsewhere, that one)
         filename = os.path.realpath(self.filename)
         temp_name = filename + ".tmp"
+        msg = "Unable to save variable"
         try:
             # (as ever: made if it is gone, and an error if it is read-only)
             open(filename, "a").close()
+            varfile = configparser.ConfigParser()
+            varfile.add_section('Variables')
+            for name, val in sorted(newvars.items()):
+                # (in there "%%" is a percent sign)
+                varfile.set('Variables', name, repr(val).replace('%', '%%'))
             with open(temp_name, "w") as f:
                 varfile.write(f)
+            if not self._is_readable(temp_name, newvars, varname):
+                msg = ("Unable to save %s = %r: it could not be used again"
+                       % (varname, value))
+                raise ValueError(msg)
             shutil.copymode(filename, temp_name)
             os.rename(temp_name, filename)
         except:
-            msg = "Unable to save variable"
             logging.exception(msg)
             try:
                 os.unlink(temp_name)

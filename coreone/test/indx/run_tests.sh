@@ -144,6 +144,10 @@ echo "=== auto retract heat wait unit test"
 "$PYTHON" "$TEST_DIR/auto_retract_gcode_test.py"
 "$PYTHON" "$TEST_DIR/extruded_count_test.py"
 "$PYTHON" "$TEST_DIR/sd_error_cancel_test.py"
+echo "=== saved variables can be loaded again, unit test"
+"$PYTHON" "$TEST_DIR/save_variables_test.py"
+"$PYTHON" "$TEST_DIR/bad_values_test.py"
+
 echo "=== the g-code of a host in reads that end anywhere, unit test"
 "$PYTHON" "$TEST_DIR/gcode_input_test.py"
 

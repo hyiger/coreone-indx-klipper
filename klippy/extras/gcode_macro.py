@@ -5,6 +5,7 @@
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import traceback, logging, ast, copy, json
 import jinja2
+import webhooks
 
 
 ######################################################################
@@ -195,7 +196,9 @@ class GCodeMacro:
         try:
             literal = ast.literal_eval(value)
             json.dumps(literal, separators=(',', ':'))
-        except (SyntaxError, TypeError, ValueError) as e:
+            # (what a client can't be sent is a shutdown when it is)
+            webhooks.json_dumps(literal)
+        except Exception as e:
             raise gcmd.error("Unable to parse '%s' as a literal: %s in '%s'" %
                              (value, e, gcmd.get_commandline()))
         v = dict(self.variables)

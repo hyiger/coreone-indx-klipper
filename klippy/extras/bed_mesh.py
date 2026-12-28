@@ -74,10 +74,22 @@ def parse_gcmd_pair(gcmd, name, minval=None, maxval=None):
                              % (name, maxval))
     return pair
 
+# The name of a profile is part of the name of its section in the config file:
+# klippy could not start with a section that has none, or with a "#", where a
+# comment begins
+def check_profile_name(gcmd, name):
+    if not name.strip():
+        raise gcmd.error("The name of a profile can't be empty")
+    if '#' in name:
+        raise gcmd.error("The name of a profile can't have a '#': '%s'"
+                         % (name,))
+
 # retrieve comma separated coordinate from a g-code command
 def parse_gcmd_coord(gcmd, name):
     try:
         v1, v2 = [float(v.strip()) for v in gcmd.get(name).split(',')]
+        if v1 * 0. != 0. or v2 * 0. != 0.:
+            raise ValueError("not a finite number")
     except:
         raise gcmd.error("Unable to parse parameter '%s'" % (name,))
     return v1, v2
@@ -502,9 +514,18 @@ class BedMeshCalibrate:
         list_of_ys = []
         gcmd.respond_info("Found %s objects" % (len(objects)))
         for obj in objects:
-            for point in obj["polygon"]:
-                list_of_xs.append(point[0])
-                list_of_ys.append(point[1])
+            try:
+                points = [(float(p[0]), float(p[1])) for p in obj["polygon"]]
+            except (KeyError, IndexError, TypeError, ValueError,
+                    OverflowError):
+                points = []
+            if not points or sum([x + y for x, y in points]) * 0. != 0.:
+                # (a mesh of the other objects would leave this one out)
+                gcmd.respond_info("Object '%s' has no outline. Using full"
+                                  " mesh..." % (obj["name"],))
+                return False
+            list_of_xs += [x for x, y in points]
+            list_of_ys += [y for x, y in points]
 
         # Define bounds of adaptive mesh area
         mesh_min = [min(list_of_xs), min(list_of_ys)]
@@ -679,6 +700,7 @@ class BedMeshCalibrate:
         self._profile_name = gcmd.get('PROFILE', "default")
         if not self._profile_name.strip():
             raise gcmd.error("Value for parameter 'PROFILE' must be specified")
+        check_profile_name(gcmd, self._profile_name)
         self.bedmesh.set_mesh(None)
         try:
             self.update_config(gcmd)
@@ -1791,6 +1813,8 @@ class ProfileManager:
                         "Profile 'default' is reserved, please choose"
                         " another profile name.")
                 else:
+                    if key == 'SAVE':
+                        check_profile_name(gcmd, name)
                     options[key](name)
                 return
         gcmd.respond_info("Invalid syntax '%s'" % (gcmd.get_commandline(),))

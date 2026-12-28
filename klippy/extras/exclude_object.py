@@ -437,11 +437,15 @@ class ExcludeObject:
             obj = {"name": name.upper()}
             obj.update(parameters)
 
-            if center != None:
-                obj['center'] = json.loads('[%s]' % center)
+            try:
+                if center != None:
+                    obj['center'] = json.loads('[%s]' % center)
 
-            if polygon != None:
-                obj['polygon'] = json.loads(polygon)
+                if polygon != None:
+                    obj['polygon'] = json.loads(polygon)
+            except (ValueError, RecursionError):
+                raise gcmd.error("Unable to parse the CENTER or the POLYGON of"
+                                 " object '%s'" % (name,))
 
             self._add_object_definition(obj)
 

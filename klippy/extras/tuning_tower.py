@@ -40,9 +40,10 @@ class TuningTower:
             raise gcmd.error("Must specify both STEP_DELTA and STEP_HEIGHT")
         # Enable test mode
         if self.gcode.is_traditional_gcode(command):
-            self.command_fmt = "%s %s%%.9f" % (command, parameter)
+            script = "%s %s" % (command, parameter)
         else:
-            self.command_fmt = "%s %s=%%.9f" % (command, parameter)
+            script = "%s %s=" % (command, parameter)
+        self.command_fmt = script.replace('%', '%%') + "%.9f"
         nt = self.gcode_move.set_move_transform(self, force=True)
         self.normal_transform = nt
         self.last_z = -99999999.9
