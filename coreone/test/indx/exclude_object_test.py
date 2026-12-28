@@ -868,15 +868,19 @@ def test_listed_for_screens():
         found = re.findall(r"^variable_covers: (.*)$", f.read(), re.M)
     check(found and ast.literal_eval(found[0]) == [
         "job", "change", "last_object", "change_ask", "print_check",
-        "live_z_from", "feed_max_back", "join_material", "file"],
+        "live_z_from", "feed_max_back", "join_material", "pause", "file"],
           "the list for screens: %s" % (found,))
     sent = object.__new__(pause_resume.PauseResume)
     sent.gcode = start(None).gcode
     for name in ("CANCEL_PRINT", "PAUSE", "RESUME"):
         line = "%s JOB=12" % (name,)
         gcmd = sent.gcode.get_single_command(line)
-        check(sent.is_sent(line) and sent.split_job(gcmd, line) == (12, name),
+        check(sent.is_sent(line)
+              and sent.split_job(gcmd, line) == (12, None, name),
               "%s with JOB" % (name,))
+    line = "RESUME JOB=12 PAUSE=3"
+    check(sent.split_job(sent.gcode.get_single_command(line), line)
+          == (12, 3, "RESUME"), "RESUME with PAUSE")
 
 def test_two_canceled():
     printer = start("left")

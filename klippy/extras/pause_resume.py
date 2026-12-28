@@ -130,6 +130,21 @@ class PauseResume:
         if stats is None or stats.state not in ("printing", "paused"):
             return None, None
         return stats.job_count, "file"
+    # The number of the pause that this print is in, or None
+    def _find_pause(self):
+        stats = self.printer.lookup_object('print_stats', None)
+        # (a line of the file has paused it and still runs: print_stats counts
+        # that pause as the line ends)
+        is_due = (stats is not None and stats.state == "printing"
+                  and self.is_paused and self.sd_paused)
+        changer = self.printer.lookup_object('indx_toolchanger', None)
+        if changer is not None:
+            return changer.current_pause(is_due)
+        if is_due:
+            return stats.pause_count + 1
+        if stats is None or stats.state != "paused":
+            return None
+        return stats.pause_count
     # The cancel, the pause or the resume that a script is, or None.  (In a
     # longer script they are what they were)
     def _find_sent(self, script):
@@ -140,23 +155,29 @@ class PauseResume:
     def is_sent(self, script):
         return self._find_sent(script) is not None
     # JOB is the number of the print that is meant (indx_toolchanger.job), and
-    # none of the command's own parameters: that number, or None, and the
-    # script without it.  One that is no number is an error, as without it
-    # the command would be for any print (#477)
+    # PAUSE of a RESUME that of its pause (indx_toolchanger.pause).  They are
+    # none of the command's own parameters: those numbers, None for one that
+    # there is not, and the script without them.  One that is no number is an
+    # error, as without it the command would be for any print (#477)
     def split_job(self, gcmd, script):
         name = gcmd.get_command()
         params = self.gcode._get_extended_params(gcmd).get_command_parameters()
-        if 'JOB' not in params:
-            return None, script
-        try:
-            job = int(params.pop('JOB'))
-        except ValueError:
-            job = -1
-        if job < 0:
-            raise self.gcode.error("%s: JOB has to be a whole number. No print"
-                                   " was %s." % (name, DONE[name]))
-        return job, " ".join([name] + ["%s=%s" % (key, shlex.quote(value))
-                                       for key, value in params.items()])
+        found = {}
+        for key in ('JOB', 'PAUSE')[:1 + (name == "RESUME")]:
+            if key not in params:
+                continue
+            try:
+                found[key] = int(params.pop(key))
+            except ValueError:
+                found[key] = -1
+            if found[key] < 0:
+                raise self.gcode.error("%s: %s has to be a whole number. No"
+                                       " print was %s."
+                                       % (name, key, DONE[name]))
+        if found:
+            script = " ".join([name] + ["%s=%s" % (key, shlex.quote(value))
+                                        for key, value in params.items()])
+        return found.get('JOB'), found.get('PAUSE'), script
     # (a menu and a touch screen only log an error)
     def _refuse(self, msg):
         self.gcode._respond_error(msg)
@@ -172,13 +193,19 @@ class PauseResume:
             return
         name = gcmd.get_command()
         try:
-            job, script = self.split_job(gcmd, script)
+            job, pause, script = self.split_job(gcmd, script)
         except self.gcode.error as e:
             # (it is no error of the line that may run now)
             with self.gcode.get_mutex():
                 self._refuse(str(e))
         if job is None:
             job = self._find_job()[0]
+        if (pause is None and name == "RESUME"
+            and not self._is_asked("PAUSE")):
+            # (a pause that a screen has sent before it, and that still
+            # waits, is meant as well.  None if there is no pause yet: a line
+            # that runs now may begin one, and it is for that then)
+            pause = self._find_pause()
         request = (name, job)
         self.requests = list(self.requests) + [request]
         if name == "PAUSE":
@@ -187,9 +214,9 @@ class PauseResume:
             # (first of all: a request that stays would end the same wait
             # again and again)
             self.requests.remove(request)
-            if self._is_due(name, job):
+            if self._is_due(name, job, pause):
                 self.gcode.run_script_in_mutex(script)
-    def _is_due(self, name, job):
+    def _is_due(self, name, job, pause):
         now, source = self._find_job()
         # (no print when it was sent, and one of a host now: that one was
         # only seen since)
@@ -204,6 +231,16 @@ class PauseResume:
             self.gcode.respond_info("The print is being canceled, so it"
                                     " wasn't %s" % (DONE[name],))
             return False
+        # Somebody else has let the print go on and paused it again: that
+        # pause is theirs.  (One that no longer is in any pause: RESUME says
+        # so.  A pause without a print has no number, so it is not the one)
+        if pause is not None:
+            pause_now = self._find_pause()
+            if pause_now != pause and (pause_now is not None
+                                       or self.is_paused):
+                self._refuse("The print went on and was paused again since, so"
+                             " it wasn't %s. Try again if you mean this pause"
+                             % (DONE[name],))
         return True
     def _is_asked(self, name):
         if not self.requests:

@@ -11,7 +11,7 @@
 # on the machine of wait_end_test.py.
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import ast, logging, os, types
+import ast, itertools, logging, os, types
 
 import wait_end_test as base
 from wait_end_test import HEAT, WAIT, ROOM, check
@@ -24,6 +24,8 @@ from extras.display import menu
 ALREADY_OVER = "That print is already over, so it wasn't "
 OTHER_PRINT = "Another print has started since, so it wasn't "
 IS_CANCELED = "The print is being canceled, so it wasn't "
+PAUSED_AGAIN = ("The print went on and was paused again since, so it wasn't"
+                " resumed. Try again if you mean this pause")
 WILL_PAUSE = "The print will pause after this step"
 
 # What a screen asks for
@@ -354,6 +356,214 @@ def test_job_as_written():
                   and m.stats.state == "complete"
                   and m.ran == ["SLOW", "MARK"],
                   "%s %s: %s, %s" % (name, job, asked, m.state()))
+
+# A RESUME of a screen is for the pause that somebody saw: the number of it is
+# in the command (PAUSE=), or it is the one that there was when it came.  If
+# the print went on and was paused again since, by whatever, it is refused
+def test_pause_number():
+    def last_pause(m):
+        return (m.tc._count_pauses() if m.tc is not None
+                else m.stats.get_status(0.)['pause_count'])
+    for changer in (False, True):
+        # Paused twice: which of them it may be
+        for line, right in (
+                ("RESUME", True), ("RESUME JOB=1", True),
+                ("RESUME JOB=1 PAUSE=2", True), ("RESUME PAUSE=2", True),
+                ("resume pause=2 job=1 ;x", True),
+                ("RESUME PAUSE=2 VELOCITY=50", True),
+                ("RESUME JOB=1 PAUSE=1", False), ("RESUME PAUSE=1", False),
+                ("RESUME PAUSE=3", False), ("RESUME PAUSE=0 X=5", False)):
+            m = Machine(False, changer)
+            m.add_macro("RESUME", "%s")
+            m.print_file("SLOW", "SLOW", "MARK")
+            m.script(4., "PAUSE")
+            m.at(8.5, lambda: check(last_pause(m) == 1, "the first pause: %d"
+                                    % (last_pause(m),)))
+            first = m.script(9., "RESUME JOB=1 PAUSE=1")
+            m.script(11., "PAUSE")
+            m.at(18., lambda: check(last_pause(m) == 2 and m.stats.state
+                                    == "paused", "the second one: %d, %s"
+                                    % (last_pause(m), m.state())))
+            asked = m.script(20., line)
+            m.run(30.)
+            what = "changer %s, %s: %s, %s, %s" % (
+                changer, line, first, asked, m.state())
+            check(first['error'] is None, what)
+            if right:
+                # (the macro of a client does not get them)
+                check(asked['error'] is None and m.stats.state == "complete"
+                      and m.ran[-1] == "MARK" and not {"PAUSE", "JOB"}
+                      & set(m.macro_params[-1]), what)
+            else:
+                check(asked['error'] == PAUSED_AGAIN and m.stats.state
+                      == "paused" and m.resume.is_paused
+                      and len(m.macro_params) == 1, what)
+        # It waits for its turn behind the RESUME and the PAUSE of somebody
+        # else: also one that says nothing of its pause.  (With the PAUSE as
+        # a line of the file, whose end is still to come)
+        for line, step in itertools.product(
+                ("RESUME", "RESUME JOB=1 PAUSE=1"),
+                ("SLOW\nRESUME\nSLOW SECONDS=1\nPAUSE", "SLOW\nRESUME",
+                 "SLOW")):
+            m = Machine(False, changer)
+            m.print_file("SLOW", "PAUSE", "MARK")
+            m.script(4., "PAUSE")
+            m.send(step, 9.)
+            asked = m.script(9.1, line)
+            m.run(40.)
+            what = "changer %s, %s after %r: %s, %s" % (
+                changer, line, step, asked, m.state())
+            if step == "SLOW":
+                # (nothing of the kind)
+                check(asked['error'] is None and last_pause(m) == 2, what)
+            elif step == "SLOW\nRESUME":
+                check(asked['error'] in (None, PAUSED_AGAIN)
+                      and m.stats.state == "paused" and last_pause(m) == 2
+                      and "MARK" not in m.ran, what)
+            else:
+                check(asked['error'] == PAUSED_AGAIN and m.stats.state
+                      == "paused" and "MARK" not in m.ran, what)
+        # The file pauses itself, with a macro that takes a while: that pause
+        # has its number from the start on
+        for line, step in itertools.product(
+                ("RESUME", "RESUME JOB=1", "RESUME PAUSE=1"),
+                ("SLOW SECONDS=1", "SLOW SECONDS=1\nPAUSE",
+                 "RESUME", "RESUME\nSLOW SECONDS=1\nPAUSE")):
+            m = Machine(False, changer)
+            m.add_macro("PAUSE", "%s\nSLOW SECONDS=5")
+            m.print_file("SLOW SECONDS=2", "PAUSE", "SLOW", "MARK")
+            m.at(5.9, lambda: check(m.resume.is_paused and m.stats.state
+                                    == "printing", "it pauses itself: %s"
+                                    % (m.state(),)))
+            if step == "RESUME":
+                # (as a command of its own, and then the pause of a script)
+                m.script(6.1, "RESUME")
+                m.send("SLOW SECONDS=1\nPAUSE", 6.2)
+            else:
+                m.send(step, 6.1)
+            asked = m.script(6.3, line)
+            m.run(60.)
+            what = "changer %s, %s after the file's PAUSE and %r: %s, %s" % (
+                changer, line, step, asked, m.state())
+            if "RESUME" not in step:
+                check(asked['error'] is None and m.stats.state == "complete",
+                      what)
+            else:
+                check(asked['error'] == PAUSED_AGAIN and m.stats.state
+                      == "paused" and last_pause(m) == 2
+                      and "MARK" not in m.ran, what)
+        # Nothing is paused when it comes, and a line of the file that runs
+        # then pauses the print: only a number tells the two pauses apart
+        for line, goes_on in (("RESUME", True), ("RESUME JOB=1", True),
+                              ("RESUME JOB=1 PAUSE=1", False)):
+            m = Machine(False, changer)
+            m.gcode.register_command(
+                "LAYER", lambda g, m=m: m.nest("SLOW SECONDS=4\nPAUSE"))
+            m.print_file("SLOW SECONDS=2", "LAYER", "MARK")
+            m.script(3., "PAUSE")
+            m.script(7., "RESUME")
+            m.at(8.9, lambda: check(not m.resume.is_paused and m.stats.state
+                                    == "printing", "it went on: %s"
+                                    % (m.state(),)))
+            asked = m.script(9., line)
+            m.run(40.)
+            check(asked['error'] == (None if goes_on else PAUSED_AGAIN)
+                  and m.stats.state == ("complete" if goes_on else "paused"),
+                  "changer %s, %s before a pause of the file: %s, %s"
+                  % (changer, line, asked, m.state()))
+        # Somebody changes their mind, twice: the last word counts.  (The
+        # macro of the first RESUME heats while the others come)
+        for line, goes_on in (("RESUME", True), ("RESUME JOB=1", True),
+                              ("RESUME JOB=1 PAUSE=1", False)):
+            m = Machine(False, changer)
+            m.add_macro("RESUME", "SLOW\n%s")
+            m.print_file("SLOW", "SLOW", "MARK")
+            m.script(4., "PAUSE")
+            m.script(9., "RESUME")
+            m.script(10., "PAUSE")
+            asked = m.script(11., line)
+            m.run(60.)
+            check(asked['error'] == (None if goes_on else PAUSED_AGAIN)
+                  and m.stats.state == ("complete" if goes_on else "paused"),
+                  "changer %s, RESUME, PAUSE, %s: %s, %s"
+                  % (changer, line, asked, m.state()))
+        # A cancel that waits behind it is told as ever
+        m = Machine(False, changer)
+        m.print_file("SLOW", "MARK")
+        m.script(4., "PAUSE")
+        m.send("SLOW", 9.)
+        asked = m.script(9.1, "RESUME JOB=1 PAUSE=1")
+        m.script(9.2, "CANCEL_PRINT")
+        m.run(30.)
+        check(asked['error'] is None and m.has_said(IS_CANCELED + "resumed")
+              and m.stats.state == "cancelled" and "MARK" not in m.ran,
+              "changer %s, and a cancel: %s, %s" % (changer, asked, m.state()))
+        # Klipper's pause without a print has no number: it is none that
+        # somebody can mean with one
+        for line, goes_on in (("RESUME", True), ("RESUME PAUSE=1", False),
+                              ("RESUME PAUSE=0", False)):
+            m = Machine(False, changer)
+            m.script(2., "PAUSE")
+            asked = m.script(5., line)
+            m.run(9.)
+            check(asked['error'] == (None if goes_on else PAUSED_AGAIN)
+                  and m.resume.is_paused == (not goes_on),
+                  "changer %s, no print, %s: %s, %s"
+                  % (changer, line, asked, m.resume.is_paused))
+        # Not paused (any more): as ever
+        for when in (4., 12.):
+            m = Machine(False, changer)
+            m.print_file("SLOW", "MARK")
+            asked = m.script(when, "RESUME PAUSE=1")
+            m.run(20.)
+            check(asked['error'] is None and not m.has_said("went on")
+                  and m.has_said("not paused"), "changer %s, %s: %s, %s"
+                  % (changer, when, asked, m.state()))
+    # A print that a host streams
+    for line, goes_on in (("RESUME JOB=1 PAUSE=2", True), ("RESUME", True),
+                          ("RESUME JOB=1 PAUSE=1", False)):
+        m, tc, peer = base.host_machine()
+        webhooks.GCodeHelper(m.printer)
+        endpoints, errors = m.objects['webhooks'].endpoints, []
+        def send(script):
+            try:
+                endpoints["gcode/script"](WebRequest(script=script))
+            except m.gcode.error as e:
+                errors.append(str(e))
+        peer.send(2.4, "HOST_PRINT STATE=start", "G1 X80")
+        for when, script in ((4., "PAUSE"), (6., "RESUME"), (8., "PAUSE"),
+                             (10., line)):
+            m.at(when, lambda script=script: send(script))
+        m.at(9., lambda: check(tc.current_pause() == 2, "a host's print, the"
+                               " second pause: %s" % (tc.current_pause(),)))
+        m.at(11., lambda: check(
+            errors == ([] if goes_on else [PAUSED_AGAIN])
+            and m.resume.is_paused == (not goes_on),
+            "a host's print, %s: %s, %s" % (line, errors, m.state())))
+        m.run(12.)
+    # No number: an error, and nothing is resumed
+    for i, value in enumerate(("PAUSE=", "PAUSE=x", "PAUSE=-1", "PAUSE=1.0",
+                               "PAUSE=nan", "PAUSE", 'PAUSE="1',
+                               "PAUSE= 1")):
+        m = Machine(False, bool(i % 2))
+        m.print_file("SLOW", "MARK")
+        m.script(4., "PAUSE")
+        asked = m.script(9., "RESUME JOB=1 " + value)
+        m.run(20.)
+        check(asked['error'] and m.has_said("!! ") and m.stats.state
+              == "paused" and "MARK" not in m.ran,
+              "RESUME %s: %s, %s" % (value, asked, m.state()))
+        if value in ("PAUSE=x", "PAUSE=-1"):
+            check(asked['error'] == "RESUME: PAUSE has to be a whole number."
+                  " No print was resumed.", "RESUME %s: %s" % (value, asked))
+    # That is of RESUME alone: the others have it as any parameter
+    m = Machine(False, True)
+    m.add_macro("PAUSE", "%s")
+    m.print_file("SLOW", "MARK")
+    asked = m.script(4., "PAUSE JOB=1 PAUSE=x")
+    m.run(20.)
+    check(m.macro_params == [{'PAUSE': "x"}] and m.stats.state == "paused",
+          "PAUSE PAUSE=x: %s, %s" % (m.macro_params, m.state()))
 
 # A second cancel: that of the first one goes on, also with a wait of its
 # macro, and the second has nothing left to do

@@ -5,6 +5,9 @@
 # This file may be distributed under the terms of the GNU GPLv3 license.
 
 class PrintStats:
+    # How often a print was paused since klippy started, by whatever (also as
+    # it stops for a cancel).  Kept as job_count is
+    pause_count = 0
     def __init__(self, config):
         printer = config.get_printer()
         self.gcode_move = printer.load_object(config, 'gcode_move')
@@ -53,8 +56,9 @@ class PrintStats:
             self.last_pause_time = curtime
             # update filament usage
             self._update_filament_usage(curtime)
-        if self.state != "error":
+        if self.state not in ("error", "paused"):
             self.state = "paused"
+            self.pause_count += 1
     def note_complete(self):
         self._note_finish("complete")
     def note_error(self, message):
@@ -122,6 +126,7 @@ class PrintStats:
             'state': self.state,
             'message': self.error_message,
             'job_count': self.job_count,
+            'pause_count': self.pause_count,
             'info': {'total_layer': self.info_total_layer,
                      'current_layer': self.info_current_layer}
         }

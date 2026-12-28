@@ -959,6 +959,14 @@ change) keeps g-code to itself, and the command of a screen would only run after
   read only when the command is the whole script, but for comments, and the macro of that name doesn't
   get it. Other parameters (`RESUME JOB=<n> VELOCITY=50`) reach the command. A `JOB` that is no whole
   number is an error, and nothing is done.
+- A **resume** is also for the pause that there was when it was sent. If somebody else lets the print go on
+  and it is paused again before the resume gets its turn, that pause stays ("The print went on and was
+  paused again since, so it wasn't resumed. Try again if you mean this pause", an error). A screen can name
+  the pause that it shows, in the same way as the print: `RESUME JOB=<n> PAUSE=<m>`, with the number in
+  `printer.indx_toolchanger.pause` (without the tool changer: `print_stats.pause_count`). Without `PAUSE` it
+  is also for a pause that a screen has sent before it, as a command of its own, and that still waits for
+  its turn. One without `PAUSE` that comes while the print isn't paused is for whatever pause there is when
+  it gets its turn: only a number rules that out.
 
 This is for what Moonraker, a screen of the printer (menu, touch) or another client of the API sends as
 the one command of a script. What follows is for every `CANCEL_PRINT` and `PAUSE`, also one in a macro, in
@@ -1440,6 +1448,11 @@ how it does:
   state, state before). Chamber cooling, filtration and protection, and `M600` of the macros,
   tell one print from the next by this number. The event `indx_toolchanger:change` says that a tool
   change begins (`True`, with nothing moving) and that it is over (`False`, also after an error).
+- `pause` — a number that goes up by one with each pause of a print, whatever paused it: `PAUSE`, `M25`,
+  `M600`, a sensor, or a host. While `job_state` is `paused` it is the number of that pause, and it tells
+  one from the next of the same print. A print that is paused already isn't paused again. It is for
+  comparing, not for counting: a file that is cancelled while it runs also takes a number, for example.
+  `print_stats.pause_count` is the part of the files.
 
 With a `[filaments]` section, the filament of the printer is the one of the tool in the head:
 `printer.filaments.active_tool` follows the tool changer (-1 for an empty head or an unknown
@@ -2517,8 +2530,9 @@ to one that lists them in `printer["gcode_macro _SCREEN_CHECK"].covers`: `job` (
 `PAUSE`, `RESUME`, `M600` and `EXCLUDE_OBJECT`), `change` (`CHANGE` of `M600`), `last_object` (with
 `JOB`, `EXCLUDE_OBJECT` refuses the last object), `change_ask` (`ASK=1` of `INDX_RETRY_CHANGE`),
 `print_check` (`_PRINT_CHECK`), `live_z_from` (`FROM` of `SCREEN_LIVE_Z`), `feed_max_back` (`MAX_BACK` of
-`SCREEN_FEED`), `join_material` (a spool join looks at the filament of the next tool) and `file` (`SIZE`,
-`MODIFIED` and `SEEN` of `SDCARD_PRINT_FILE` and `PRINT_AFTER`).
+`SCREEN_FEED`), `join_material` (a spool join looks at the filament of the next tool), `pause` (`PAUSE` of
+`RESUME` and of `_PRINT_CHECK`) and `file` (`SIZE`, `MODIFIED` and `SEEN` of `SDCARD_PRINT_FILE` and
+`PRINT_AFTER`).
 
 Speed, flow, fans, temperatures and `M24` have no `JOB`: files and hosts send them too. A screen sends them
 as a script of two lines, and the first one looks at the print in the moment in which the second one is
@@ -2538,6 +2552,9 @@ paused counts as `PRINTING`: nothing in the printer holds it. `FAN=0` refuses th
 break fan is known to stand still. If something doesn't fit, the error says what, and the rest of the script
 isn't run. `CANCEL_PRINT`, `PAUSE` and `RESUME` have their own `JOB` and must stay scripts of one line, as
 they are noted before their turn comes. Simulated only.
+
+`PAUSE=<n>` is for that pause of the print only (`indx_toolchanger.pause`), and not for a later one. It is for
+what is sent in a pause, as `M24`, and is refused as well if the print is not paused.
 
 `M600` changes the filament at the temperature that the print has the nozzle at. If that is more than
 15 °C below the nozzle temperature of the tool's filament in `[filaments]`, it takes the latter, and
