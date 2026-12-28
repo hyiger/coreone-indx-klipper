@@ -4141,6 +4141,18 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   head that the motors held. The saved variable `calibrate_aside` is gone. New: `head_in_dock_test.py`.
   — 2026-12-24
 
+- **What a touchscreen sends for one print is refused if the print is another one by then (macros and
+  host-side, NO reflash; ⚠ SIMULATED ONLY).** A tap may wait for its turn behind a long move, and the print
+  that it was for may be over, paused or canceled when it runs. New `_PRINT_CHECK JOB=<n>|none
+  [STATE=PRINTING,PAUSE,M25] [FAN=0]` in `screen.cfg`: the first line of a script whose other line has no
+  `JOB` of its own (speed, flow, fans, temperatures, `M24`). If the print or its state isn't the one that is
+  named, the script ends there. It also refuses a print whose cancel waits (`cancel_job` of
+  `printer.pause_resume` is that of the running print if cancels for two prints wait), and with `FAN=0` a heat break
+  fan that is known to stand still. `SCREEN_LIVE_Z` has `FROM=<mm>`, the height that the screen showed, and
+  `SCREEN_FEED` has `MAX_BACK=<mm>`, how far a pull may leave the filament of a loaded tool back from the
+  nozzle: both are for two screens that are used at the same time. `_SCREEN_CHECK.covers` lists them as
+  `print_check`, `live_z_from` and `feed_max_back`. `print_check_test.py` (new) tries the check in every
+  state that `waiting_states_test.py` finds. — 2026-12-27
 - **The nozzle height of a running print can be set from a touchscreen, and the Z offset is back at 0 for
   the next print (macros and host-side, NO reflash; ⚠ SIMULATED ONLY).** New `SCREEN_LIVE_Z Z=<mm>
   [JOB=<n>]` in `screen.cfg`, for the "Live Z" of Dockside: "Live adjust Z" of Prusa's menu. `Z` is the

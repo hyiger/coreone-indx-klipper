@@ -76,7 +76,7 @@ def get_params(name):
 # (nor are the materials and the spools of a row: test_rows_of_loads of
 # maintenance_buttons_test.py)
 TEXTS = {"FILAMENT", "TYPE", "FILE", "STEP", "BIN", "PART", "AXES", "SPOOL",
-         "FILAMENTS", "SPOOLS", "DO"}
+         "FILAMENTS", "SPOOLS", "DO", "STATE"}
 # ... but one that has the name of a text
 FLAGS = {("_CAL_SENSORS_RUN", "FILAMENT")}
 # The numbers of what is asked or offered: a button of anything else than
@@ -86,6 +86,8 @@ COUNTS = {"ASK", "LOAD", "CHANGE", "PULL", "OFFER", "RELEASE", "WARNING",
 # (nothing at all is what a macro passes on if it was not given this)
 MAY_BE_EMPTY = {"ASK", ("_CAL_DOCK_MEASURE", "DOCK"),
                 ("_CAL_DOCK_SKIP", "DOCK"), ("_ST_HEAT_RUN", "TOOL")}
+# (they only look: nothing is sent, but what is wrong has to be refused)
+LOOKS = {"_PRINT_CHECK"}
 # One of the 8 tools or docks, and several of them
 TOOLS = {"TOOL", "DOCK"}
 ROWS = {"TOOLS"}
@@ -140,6 +142,12 @@ FLOATS = {
         ("-0.5", "1", "0", "0.025", "-1e-2", "-0.001"),
         ("-0.501", "1.001", "-5", "9999"),
         lambda printer: last(printer, "SET_GCODE_OFFSET", "Z")),
+    # (the height that there is, and the most that a pull of 5 mm may leave)
+    ("SCREEN_LIVE_Z", "FROM"): (("0", "0.001", "-1e-3"), ("0.1", "-0.1"),
+                                None),
+    ("SCREEN_FEED", "MAX_BACK"): (("50", "5", "5.5", "1e1"),
+                                  ("4.9", "-5", "-1"), None),
+    ("_PRINT_CHECK", "FAN"): (("0",), ("1", "-1", "0.5", "2"), None),
     ("PRINT_AFTER", "HOURS"): (("24", "0.001", "1.5"),
                                ("24.1", "-0.1", "0"), waits(3600.)),
     ("PRINT_AFTER", "MINUTES"): (("1440", "0.02", "5"),
@@ -311,8 +319,11 @@ TYPED = [
      nothing),
     ("PRINT_AFTER FILE=a.gcode MINUTES=1 AFTER=0", nothing),
     ("SCREEN_PICK TOOL=2", nothing), ("SCREEN_FEED TOOL=1 LENGTH=5", nothing),
+    ("SCREEN_FEED TOOL=1 LENGTH=-5 MAX_BACK=50", nothing),
     ("SCREEN_MOVE X=1", nothing), ("SCREEN_MOVE Y=1", nothing),
     ("SCREEN_MOVE Z=1", nothing), ("SCREEN_LIVE_Z Z=0.05 JOB=3", printing),
+    ("SCREEN_LIVE_Z Z=0.05 FROM=0", printing),
+    ("_PRINT_CHECK JOB=3 FAN=0", printing),
     ("_RELEASE_NOZZLE_RUN DOCK=1", held_nozzle)]
 # The prompts, whose buttons are pressed one after the other: each of them
 # has its own numbers
@@ -491,7 +502,8 @@ def test_macros():
                 what, printer = with_value(value), go(*way)
                 try:
                     error, ran = send(printer, what)
-                    check(error is None and (ran or name in COUNTS),
+                    check(error is None and (ran or name in COUNTS
+                                             or macro in LOOKS),
                           "%s: refused: %s" % (what, error))
                     read(printer.ran)
                     if meant is not None:
@@ -505,6 +517,8 @@ def test_macros():
                 refused += 1
                 what = with_value(value)
                 error, ran = send(printer, what)
+                if macro in LOOKS and error is None:
+                    wrong.append("%s: not refused" % (what,))
                 if not ran:
                     continue
                 # (a count of prints that is not the one of now: the

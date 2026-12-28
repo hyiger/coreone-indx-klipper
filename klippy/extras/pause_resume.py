@@ -226,11 +226,15 @@ class PauseResume:
             self.pause_told = True
             self.gcode.respond_info("The print will pause after this step")
         return False
+    # (for the status.  Of several the one for the print that there is now:
+    # its number alone, as current_job() asks for this status itself)
     def _find_request(self, name):
-        for sent, job in self.requests:
-            if sent == name:
-                return job
-        return None
+        jobs = [job for sent, job in self.requests if sent == name]
+        if len(jobs) > 1:
+            changer = self.printer.lookup_object('indx_toolchanger', None)
+            if changer is not None and changer.print_job.number in jobs:
+                return changer.print_job.number
+        return jobs[0] if jobs else None
     def get_status(self, eventtime):
         # print_gone: klipper still holds the pause of a print that is
         # over.  What it kept (a temperature, the place) is not the next

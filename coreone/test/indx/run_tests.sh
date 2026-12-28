@@ -191,6 +191,7 @@ echo "=== the buzzer unit test"
 echo "=== what a touchscreen sets and moves by hand, unit test"
 "$PYTHON" "$TEST_DIR/live_z_test.py"
 "$PYTHON" "$TEST_DIR/screen_feed_test.py"
+"$PYTHON" "$TEST_DIR/print_check_test.py"
 
 echo "=== soft abort of a wait unit test"
 "$PYTHON" "$TEST_DIR/abort_wait_test.py"
