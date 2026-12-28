@@ -3430,6 +3430,35 @@ def test_next_print_in_an_old_pause(m):
                   and not p.status['indx_toolchanger']['host_pause_temp'],
                   "%s: goes on at %s, %s" % (what, p.status['extruder'],
                                              tc.current_job()))
+    # What a pause has left for a RESUME that never came, as the host has
+    # canceled the print, is not that of the next one: a nozzle that is off at
+    # its pause, and is heated by hand, stays as it was set
+    for begins in ("pause", "resume"):
+        m, tc, p, dispatch = resume_machine(sd_dir)
+        p.status['filaments'] = harness.Status(known=False, nozzle=0.)
+        host_print(m, tc, "start")
+        p.status['extruder']['target'] = 205.
+        if begins == "pause":
+            host_print(m, tc, "pause")
+            tc.cmd_HOST_PRINT(m.gcmd(STATE="pause", TEMP=205.))
+            p.status['extruder']['target'] = 0.
+        p.status['indx_toolchanger'].update(
+            host_paused=tc.from_host.paused,
+            host_pause_temp=tc.from_host.pause_temp)
+        p.run("PAUSE")
+        p.idle()
+        check(p.status["gcode_macro RESUME"].idle_state, "the idle timeout")
+        host_print(m, tc, "end")
+        host_print(m, tc, "start")
+        p.status['indx_toolchanger'].update(host_paused=False,
+                                            host_pause_temp=0.)
+        p.status['extruder']['target'] = 0.
+        p.run("PAUSE")
+        p.run("M109 S203")
+        p.run("RESUME")
+        check(p.status['extruder'].target == 203. and not status(m)['is_paused'],
+              "RESUME in the print after one that was canceled in its host: %s,"
+              " ran %s" % (p.status['extruder'], p.ran))
     # A PAUSE at idle is the pause of the print that is only seen later
     m, tc, p, dispatch = resume_machine(sd_dir)
     host_print(m, tc, "pause")
