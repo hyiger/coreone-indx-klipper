@@ -214,6 +214,9 @@ echo "=== M600 in a host's print, and old buttons of its prompts unit test"
 echo "=== a tool change of a print that failed is tried again, unit test"
 "$PYTHON" "$TEST_DIR/change_retry_test.py"
 
+echo "=== a pause and a stop of a print that a host sends, unit test"
+"$PYTHON" "$TEST_DIR/host_lines_test.py"
+
 echo "=== a canceled object, and what the printer does by itself, unit test"
 "$PYTHON" "$TEST_DIR/exclude_object_test.py"
 

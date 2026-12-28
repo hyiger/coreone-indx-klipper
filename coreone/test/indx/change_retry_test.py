@@ -14,7 +14,7 @@
 # hand at a dock.
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import collections, itertools, logging, os, sys, tempfile
+import collections, itertools, logging, os, socket, sys, tempfile
 
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(TEST_DIR, "..", "..", "..", "klippy"))
@@ -888,6 +888,493 @@ def test_lines_ahead(world, idle, undisturbed):
               "%s sent ahead: %s, %s" % (ahead, error, world.due()))
         if not asks:
             check("Couldn't park tool 0" in error, error)
+
+# The pseudo-terminal of the host, with the real reader of klippy
+class Wire:
+    def __init__(self, world):
+        self.world = world
+        self.peer, self.own = socket.socketpair()
+        for sock in (self.peer, self.own):
+            sock.setblocking(False)
+        world.get_start_args = lambda: {'gcode_fd': self.own.fileno()}
+        world.reactor.register_fd = lambda fd, callback: callback
+        world.reactor.unregister_fd = lambda handle: None
+        self.fake, self.cancels = world.objects['gcode_io'], 0
+        self.io = world.objects['gcode_io'] = gcode.GCodeIO(world)
+        world.register_event_handler("pause_resume:cancel_host_print",
+                                     self._note_cancel)
+        self.late, self.soon, self.pause = b"", [], world.reactor.pause
+    # Lines that are still on their way when klippy waits for them (soon, each
+    # in a read of its own)
+    def _pause(self, waketime):
+        if self.soon:
+            self.peer.sendall(self.soon.pop(0))
+            self.io._process_data(0.)
+        return self.pause(waketime)
+    # A fresh printer, that is busy (as one is that moves).  Before
+    # a tool change is on its way to a dock more comes in (late)
+    def fresh(self, idle):
+        self.world.fresh(idle)
+        self.world.reactor.pause = self._pause
+        self.world.status['idle_timeout']['state'] = "Printing"
+        self.io.moves_read = self.io.moves_run = self.cancels = 0
+        self.read()
+        front = self.world.changer._goto_dock_front
+        def goto_dock_front(dock):
+            late, self.late = self.late, b""
+            if late:
+                self.write(late)
+            front(dock)
+        self.world.changer._goto_dock_front = goto_dock_front
+    def _note_cancel(self):
+        self.cancels += 1
+    def close(self):
+        world = self.world
+        world.objects['gcode_io'] = self.fake
+        world.reactor.pause = self.pause
+        for handler in (self._note_cancel, self.io._handle_cancel):
+            world.handlers["pause_resume:cancel_host_print"].remove(handler)
+        world.handlers["gcode:command_error"].clear()
+        del world.get_start_args
+        world.gcode.output_callbacks.remove(self.io._respond_raw)
+        self.peer.close()
+        self.own.close()
+    # What the host sends is read at once.  Returns what it was told
+    def write(self, *blocks):
+        for block in blocks:
+            self.peer.sendall(block)
+            self.io._process_data(0.)
+        check(not self.world.shop.faults, "%s" % (self.world.shop.faults,))
+        self.world.changer.get_status(0.)
+    def read(self):
+        try:
+            return self.peer.recv(1 << 20).decode().split("\n")[:-1]
+        except BlockingIOError:
+            return []
+
+# The print of a host up to its first tool change
+def start_on_wire(world, wire, idle):
+    play = Play(world, idle, "host")
+    wire.fresh(idle)
+    wire.write(b"HOST_PRINT STATE=start\n"
+               + "\n".join(play.lines[:4]).encode() + b"\n")
+    wire.read()
+    return play
+
+# The print was stopped: the host heard the error, then once that it is to
+# cancel, and then an answer to each of its lines.  None of them ran but those
+# that do in every stop, and the next print is a clean one
+def check_stopped(world, wire, what, words, count, ran=()):
+    said, m, tc = wire.read(), world.shop, world.changer
+    check(said.count("ok") == count
+          and said.count("// action:cancel") == 1 and wire.cancels == 1
+          and [s for s in said if s.startswith("!!") and words in s]
+          and max([i for i, s in enumerate(said) if s.startswith("!!")])
+          < said.index("// action:cancel") < said.index("ok"),
+          "%s: the host was told %s, %d cancels" % (what, said, wire.cancels))
+    check(tc.current_job()[2] == "none" and world.due() is None
+          and not world.machine.pr.is_paused and world.state.asked is None,
+          "%s: %s, %s" % (what, tc.current_job(), world.state.asked))
+    names = [s.name for s in world.sent if s.name in ("M105", "M104")]
+    check(names == list(ran), "%s: ran %s" % (what, names))
+    # What the host sends for the cancel, and its next print
+    world.sent = []
+    wire.write(b"M104 S0\nHOST_PRINT STATE=end\n")
+    m.__dict__.update(fail_parks=0, fail_picks=0, locks_left=None)
+    before, job = len(world.printed), tc.current_job()[0]
+    wire.write(b"HOST_PRINT STATE=start\nG28\nG90\nG1 X90 Y70\n",
+               b"G1 X91\nG1 X92\n")
+    check([s.name for s in world.sent if s.name == "M104"] == ["M104"]
+          and tc.current_job() == (job + 1, "host", "printing")
+          and [p.line for p in world.printed[before:]]
+          == ["G1 X90 Y70", "G1 X91", "G1 X92"],
+          "%s, the next print: %s, printed %s"
+          % (what, tc.current_job(), world.printed[before:]))
+    said = wire.read()
+    check(said.count("ok") == 8 and wire.cancels == 1
+          and not [s for s in said if "action:cancel" in s or "!!" in s],
+          "%s, the next print: the host was told %s" % (what, said))
+
+# (#481) A tool change of a host's print that fails and that nobody can be
+# asked about - as the host has sent more lines, or as it was a step of a
+# macro, or without the macros of the question - stops that print: none of the
+# lines that were read by then runs, from a dock and with the wrong tool
+def test_lines_behind_a_failed_change(world, idle, undisturbed):
+    wire = Wire(world)
+    tc, m = world.changer, world.shop
+    handlers = world.gcode.ready_gcode_handlers
+    handlers["SCRIPT"] = lambda gcmd: (
+        world.gcode.run_script_from_command("T3"))
+    ask = world.objects["gcode_macro _TOOL_CHANGE_ASK"]
+    moves = b"G1 X120\nG1 X130 Y90\n"
+    for kind, fails, words in (
+            ("park", FAILS["park"], "Couldn't park tool 0"),
+            ("pick", FAILS["pick"], "Couldn't pick up tool 3"),
+            ("stuck", {'locks_left': 0}, "The motor of the lock"),
+            # (refused before anything has moved: the wrong tool all the same)
+            ("refused", None, "Dock 3 isn't calibrated")):
+        for name, blocks, late, end, count, ran in (
+                ("one read", [b"T3\n" + moves], b"", b"", 3, ()),
+                ("a second read", [b"T3\n"], moves, b"", 3, ()),
+                ("both", [b"T3\nG1 X120\n"], b"G1 X130 Y90\nM104 S210\n",
+                 b"", 4, ()),
+                ("the next reads", [b"T3\n"], b"", b"", 3, ()),
+                ("a line that was started", [b"T3\nG1 X1"], b"2", b"0\n", 2,
+                 ()),
+                ("only the start of one", [b"T3\nG1 X12"], b"", b"0\n", 2,
+                 ()),
+                ("what runs in a stop", [b"T3\nM105\n" + moves + b"M1"],
+                 b"05\n", b"", 5, ("M105", "M105")),
+                ("a macro", [b"SCRIPT\n"], b"", b"", 1, ()),
+                ("a macro, and lines", [b"SCRIPT\n" + moves], b"", b"", 3,
+                 ()),
+                ("no question", [b"T3\n"], b"", b"", 1, ())):
+            what = "%s, %s" % (kind, name)
+            if kind == "refused" and (late or name == "a second read"):
+                continue
+            # (what fails in a dock takes a while: they have come by then)
+            if kind != "refused" and name == "the next reads":
+                continue
+            play = start_on_wire(world, wire, idle)
+            printed, docks = len(world.printed), list(tc.docks)
+            if name == "no question":
+                del world.objects["gcode_macro _TOOL_CHANGE_ASK"]
+            if fails is None:
+                tc.docks[3] = None
+            else:
+                fail_at(world, 1, **fails)
+            wire.late, world.sent = late, []
+            if name == "the next reads":
+                wire.soon = [b"G1 X120\n", b"G1 X130 Y90\n"]
+            wire.write(*blocks)
+            check(not wire.soon, "%s: not read" % (what,))
+            place = list(m.pos)
+            if end:
+                wire.write(end)
+            world.objects["gcode_macro _TOOL_CHANGE_ASK"] = ask
+            tc.docks[:] = docks
+            check(len(world.printed) == printed and m.pos == place,
+                  "%s: printed %s, from %s to %s" % (
+                      what, world.printed[printed:], place, m.pos))
+            if kind == "stuck":
+                # (a hand takes the head out)
+                m.pos[:3] = [140., 90., 50.]
+                world.gcode_move.reset_last_position()
+                tc._note_in_dock(None)
+                m.in_head = 0
+                tc._set_tool(0)
+                world.state.hands = None
+            check_stopped(world, wire, what, words, count, ran)
+    del handlers["SCRIPT"]
+    wire.close()
+
+# The same for every other line that fails and leaves the head somewhere else,
+# or X and Y not homed.  One that has done nothing stops no print, nor does
+# one of nobody's print.  A stop that is under way goes its own way
+def test_lines_behind_a_failed_line(world, idle, undisturbed):
+    wire = Wire(world)
+    tc, m, gc = world.changer, world.shop, world.gcode
+    def fail(*moves):
+        for pos in moves:
+            m.manual_move(pos, 100.)
+        raise gc.error("It failed")
+    # (a spool join changes the tool by itself, and goes back to the print)
+    def join(gcmd):
+        pos = list(m.pos)
+        try:
+            tc._change_tool(3)
+        except gc.error:
+            m.manual_move([None, 80.], 100.)
+            m.manual_move(pos, 100.)
+            raise
+    def cancel_waits(gcmd):
+        world.machine.pr.requests = [("CANCEL_PRINT", tc.current_job()[0])]
+        fail([90., 90.])
+    def shut_down(gcmd):
+        world.is_shutdown = lambda: True
+        fail([90., 90.])
+    commands = {
+        "JOIN": join, "CLEAN": lambda gcmd: fail([240., 90.]),
+        "MEASURE": lambda gcmd: fail([None, None, 1.]), "CANCELED":
+        cancel_waits, "NOTHING": lambda gcmd: fail(),
+        # (a move of which the mesh has made a part, as any that is refused)
+        "G2": lambda gcmd: fail([90., 90.]), "SHUT": shut_down,
+        # (there and back again)
+        "LOOK": lambda gcmd: fail([90., 90.], list(m.pos)),
+        "SCRIPT": lambda gcmd: gc.run_script_from_command("CLEAN")}
+    gc.ready_gcode_handlers.update(commands)
+    more = b"\nG1 X120\nG1 X130 Y90\n"
+    for line, words in (("JOIN", "Couldn't park tool 0"), ("CLEAN", "failed"),
+                        ("MEASURE", "failed"), ("SCRIPT", "failed"),
+                        ("G28", "No stall")):
+        play = start_on_wire(world, wire, idle)
+        printed, world.sent = len(world.printed), []
+        fail_at(world, 1, fail_parks=3)
+        m.homes_left = 0 if line == "G28" else None
+        wire.write(line.encode() + more)
+        check(len(world.printed) == printed, "%s: printed %s"
+              % (line, world.printed[printed:]))
+        if line == "G28":
+            m.homed = "xyz"
+        check_stopped(world, wire, line, words, 3)
+    # What goes on
+    def goes_on(what, line, job, errors=1):
+        before = len(world.printed)
+        wire.write(line + more)
+        said = wire.read()
+        check([p.line for p in world.printed[before:]]
+              == ["G1 X120", "G1 X130 Y90"] and tc.current_job() == job
+              and wire.cancels == 0 and said.count("ok") == 3
+              and "// action:cancel" not in said
+              and len([s for s in said if s.startswith("!!")]) == errors,
+              "%s: printed %s, %s, the host was told %s" % (
+                  what, world.printed[before:], tc.current_job(), said))
+    for line in (b"NOTHING", b"LOOK", b"\xff\xfe", b"HOST_PRINT STATE=x",
+                 b"N5 G2 X90 Y90 I5 J5"):
+        start_on_wire(world, wire, idle)
+        goes_on(line, line, (1, "host", "printing"))
+    for line in (b"T3", b"CLEAN", b"T3 S=x"):
+        wire.fresh(idle)
+        fail_at(world, 1, fail_parks=3)
+        goes_on("no print, %s" % (line,), line, tc.current_job())
+    # A cancel of a screen has the next turn: it tells the host itself
+    start_on_wire(world, wire, idle)
+    before = len(world.printed)
+    wire.write(b"CANCELED" + more)
+    check(len(world.printed) == before and wire.cancels == 0
+          and "// action:cancel" not in wire.read(),
+          "a cancel waits: printed %s, %d cancels"
+          % (world.printed[before:], wire.cancels))
+    world.machine.pr.requests = []
+    # A host that cancels its print itself (without macros, and before it says
+    # that it is over): what it sends then is for that, and runs to its end
+    start_on_wire(world, wire, idle)
+    world.sent = []
+    wire.write(b"CANCEL_PRINT_BASE\nCLEAN\nM104 S0\n")
+    said = wire.read()
+    check("M104" in [s.name for s in world.sent] and wire.cancels == 1
+          and said.count("// action:cancel") == 1 and said.count("ok") == 3,
+          "canceled by the host: ran %s, the host was told %s"
+          % ([s.name for s in world.sent], said))
+    # Klippy has stopped, and said so
+    start_on_wire(world, wire, idle)
+    wire.write(b"SHUT\n")
+    del world.is_shutdown
+    check(wire.cancels == 0, "a shutdown: %d cancels" % (wire.cancels,))
+    # A change that is refused before it begins, with one that failed before
+    # it (in a print that is over): nothing of that one is asked
+    start_on_wire(world, wire, idle)
+    fail_at(world, 1, fail_parks=3)
+    wire.write(b"JOIN\n", b"HOST_PRINT STATE=start\n", b"T3 S=x\n")
+    check(world.due() is None and wire.cancels == 2, "a change that can't be"
+          " read: %s, %d cancels" % (world.due(), wire.cancels))
+    # A file has no lines here: it stops with the error
+    wire.fresh(idle)
+    play = Play(world, idle, "file")
+    ask = world.objects.pop("gcode_macro _TOOL_CHANGE_ASK")
+    fail_at(world, 1, fail_parks=3)
+    play.go()
+    world.objects["gcode_macro _TOOL_CHANGE_ASK"] = ask
+    check(world.machine.stats.state == "error" and wire.cancels == 0
+          and "// action:cancel" not in wire.read(), "a file: %s, %d cancels"
+          % (world.machine.stats.state, wire.cancels))
+    # A print that its host has not announced, seen by its moves: also when
+    # nobody has looked since they came
+    for line, asks in ((b"T3\n", True), (b"T3" + more, False),
+                       (b"SCRIPT" + more, False)):
+        wire.fresh(idle)
+        moves = b"".join([b"G1 X%d Y80\n" % (90 + i,) for i in range(20)])
+        fail_at(world, 1, fail_parks=3)
+        os.write(wire.peer.fileno(), moves)
+        wire.io._process_data(0.)
+        before = len(world.printed)
+        wire.write(line)
+        check((world.due() is not None) == asks
+              and wire.cancels == (not asks)
+              and len(world.printed) == before, "a print that is not"
+              " announced, %s: %s, %d cancels, printed %s" % (
+                  line, world.due(), wire.cancels, world.printed[before:]))
+    # A print that is not to go on, or not to start, while something waits for
+    # a hand: nor do the lines run that the host has sent with that
+    start_on_wire(world, wire, idle)
+    fail_at(world, 1, fail_parks=3)
+    wire.write(b"T3\n")
+    for state, told in (("resume", "paused"), ("start", "cancel")):
+        if state == "start":
+            wire.write(b"HOST_PRINT STATE=end\n")
+        check(world.due() is not None, "%s: nothing waits" % (state,))
+        wire.read()
+        before = world.where()
+        wire.write(b"HOST_PRINT STATE=" + state.encode() + more)
+        said = wire.read()
+        check(world.where() == before and said.count("ok") == 3
+              and [s for s in said if "action:" in s] == ["// action:" + told],
+              "a %s that is refused: %s, the host was told %s"
+              % (state, world.printed[-2:], said))
+    for name in commands:
+        del gc.ready_gcode_handlers[name]
+    wire.close()
+
+# What else a line of a host may be that leaves its print where it can't go on
+def test_other_lines(world, idle, undisturbed):
+    wire = Wire(world)
+    tc, m, gc = world.changer, world.shop, world.gcode
+    pr, handlers = world.machine.pr, gc.ready_gcode_handlers
+    more = b"\nG1 X120\nG1 X130 Y90\n"
+    # A tool that doesn't exist, whichever command asks for it
+    for line, words in ((b"INDX_PICK_TOOL TOOL=9", "maximum of 7"),
+                        (b"INDX_PICK_TOOL TOOL=x", "unable to parse"),
+                        (b"INDX_PICK_TOOL", "missing TOOL")):
+        start_on_wire(world, wire, idle)
+        printed, world.sent = len(world.printed), []
+        wire.write(line + more)
+        check(len(world.printed) == printed, "%s: printed %s"
+              % (line, world.printed[printed:]))
+        check_stopped(world, wire, line, words, 3)
+    # A RESUME that is refused, that fails, or after which the print is still
+    # paused: the host hears so, and what it sent with it doesn't run in the
+    # pause.  It can resume the print later
+    def fail(gcmd):
+        raise gc.error("It failed")
+    resume = pr.prev["RESUME"]
+    for what, prev, tool in (("another tool", resume, 3),
+                             ("a macro that fails", fail, 0),
+                             ("a macro that only says so",
+                              lambda gcmd: gcmd.respond_info("no"), 0)):
+        for line in (b"RESUME", b"NEST"):
+            start_on_wire(world, wire, idle)
+            handlers["NEST"] = lambda gcmd: gc.run_script_from_command("RESUME")
+            wire.write(b"PAUSE\n")
+            wire.read()
+            printed, place = len(world.printed), list(m.pos)
+            pr.prev["RESUME"], tc.tool = prev, tool
+            wire.soon = [b"G1 X131\n"]
+            wire.write(line + more)
+            pr.prev["RESUME"], tc.tool = resume, 0
+            said = wire.read()
+            check(world.printed[printed:] == [] and m.pos == place
+                  and tc.current_job() == (1, "host", "paused")
+                  and [s for s in said if "action:" in s]
+                  == ["// action:paused"] and said.count("ok") == 4
+                  and world.status['extruder']['target'],
+                  "%s, %s: printed %s, %s, the host was told %s" % (
+                      line, what, world.printed[printed:], tc.current_job(),
+                      said))
+            wire.write(b"RESUME" + more)
+            check([p.line for p in world.printed[printed:]]
+                  == ["G1 X120", "G1 X130 Y90"]
+                  and tc.current_job() == (1, "host", "printing"),
+                  "%s, %s, resumed later: %s, %s" % (
+                      line, what, world.printed[printed:], wire.read()))
+    # (one too many stops nothing, nor does one of a console)
+    start_on_wire(world, wire, idle)
+    printed = len(world.printed)
+    wire.write(b"RESUME" + more)
+    check(len(world.printed) == printed + 2, "a RESUME without a pause")
+    wire.write(b"PAUSE\n")
+    wire.read()
+    tc.tool = 3
+    error, sent = world.send("RESUME")
+    tc.tool = 0
+    check(error and "action:" not in "".join(wire.read()),
+          "a RESUME of a console: %s" % (error,))
+    # The same for one with HOST_PRINT whose nozzle doesn't heat up again
+    start_on_wire(world, wire, idle)
+    wire.write(b"HOST_PRINT STATE=pause\n")
+    m109, tc.from_host.pause_temp = handlers["M109"], 210.
+    handlers["M109"] = fail
+    printed, ignored = len(world.printed), wire.read()
+    wire.write(b"HOST_PRINT STATE=resume" + more)
+    handlers["M109"], said = m109, wire.read()
+    check(len(world.printed) == printed
+          and tc.current_job() == (1, "host", "paused")
+          and [s for s in said if "action:" in s] == ["// action:paused"],
+          "STATE=resume that can't heat: printed %s, %s, the host was told %s"
+          % (world.printed[printed:], tc.current_job(), said))
+    # A tool change that fails among the lines that a pause waits for: that
+    # is no time for a question, and there is no print to pause
+    start_on_wire(world, wire, idle)
+    fail_at(world, 1, fail_parks=3)
+    printed, world.sent = len(world.printed), []
+    wire.soon = [b"G1 X115\nT3\nG1 X120\n"]
+    error, sent = world.send("PAUSE")
+    said = wire.read()
+    check([p.line for p in world.printed[printed:]] == ["G1 X115"]
+          and tc.current_job()[2] == "none" and world.due() is None
+          and world.state.asked is None and not pr.is_pause_held()
+          and [s for s in said if "action:" in s]
+          == ["// action:paused", "// action:cancel"]
+          and [s for s in said if "already over" in s]
+          and not world.status['extruder']['target'],
+          "a change that fails before a pause: %s, %s, %s, %s" % (
+              world.printed[printed:], tc.current_job(), world.due(), said))
+    del handlers["NEST"]
+    wire.close()
+
+# A nozzle that is lost while a line of the host runs which then fails, or
+# while its print is canceled: that print is over, and there is none to pause.
+# The next one is none of that business
+def test_lost_nozzle(world, idle, undisturbed):
+    wire = Wire(world)
+    tc, m, gc = world.changer, world.shop, world.gcode
+    pr, handlers = world.machine.pr, gc.ready_gcode_handlers
+    def clean(gcmd):
+        m.manual_move([240., 90.], 100.)
+        raise gc.error("The heater was turned off")
+    handlers["CLEAN"] = clean
+    moves = b"".join([b"G1 X%d Y80\n" % (90 + i,) for i in range(25)])
+    announced = b"HOST_PRINT STATE=start\nG1 X90 Y80\n"
+    get_mutex = gc.get_mutex
+    tc.head.set_heater_inhibit = lambda reason: None
+    # What runs before the mutex is free for the lost nozzle
+    def lose(before):
+        class Mutex:
+            def __enter__(self):
+                gc.get_mutex = get_mutex
+                before()
+            def __exit__(self, *args):
+                pass
+        gc.get_mutex = Mutex
+        tc._handle_lost_tool(0.)
+        gc.get_mutex = get_mutex
+        check(tc.tool is None and tc.notice, "the nozzle isn't missed")
+        tc._set_tool(0)
+        tc.notice = None
+    for what, lines, job, told in (
+            ("a line that fails", [b"CLEAN\nG1 X120\n"], (1, None, "none"),
+             ["cancel"]),
+            ("a cancel", [b"CANCEL_PRINT_BASE\n"], (1, None, "none"),
+             ["cancel"]),
+            ("another print", [b"HOST_PRINT STATE=end\n", announced],
+             (2, "host", "printing"), []),
+            ("another print, not announced",
+             [b"HOST_PRINT STATE=end\n", moves], (2, "host", "printing"), []),
+            # (the print goes on: it is paused, with the tool that it had)
+            ("a line", [b"G1 X120\n"], (1, "host", "paused"), ["paused"])):
+        start_on_wire(world, wire, idle)
+        lose(lambda: wire.write(*lines))
+        said = [s[10:] for s in wire.read() if s.startswith("// action:")]
+        check(tc.current_job() == job and said == told
+              and pr.is_pause_held() == (job[2] == "paused")
+              and not tc.pause_without_print(), "%s: %s, held %s, the host was"
+              " told %s" % (what, tc.current_job(), pr.is_pause_held(), said))
+        if pr.is_paused:
+            check(pr.print_tool[0] == 0, "%s: paused with %s"
+                  % (what, pr.print_tool))
+            continue
+        # The next print, or the one that runs, can be paused
+        if job[2] == "none":
+            wire.write(moves)
+        error, sent = world.send("PAUSE")
+        check(error is None and tc.current_job() == (2, "host", "paused"),
+              "%s, the next print: %s, %s" % (what, error, tc.current_job()))
+    # Seen before its host's print is known, and that it is one by then
+    wire.fresh(idle)
+    lose(lambda: wire.write(moves))
+    check(tc.current_job() == (1, "host", "paused"),
+          "in its first moves: %s" % (tc.current_job(),))
+    del handlers["CLEAN"]
+    wire.close()
 
 # What closes its own prompt, or asks something, leaves this question alone
 def test_other_prompts(world, idle, undisturbed):

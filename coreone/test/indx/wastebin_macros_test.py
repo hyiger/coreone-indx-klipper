@@ -255,6 +255,18 @@ def test_pause():
     check(steps == ["PAUSE", "M400"]
           and p.printer.status["gcode_macro RESUME"].idle_state is False,
           "a cold nozzle: %s" % (steps,))
+    # (as it is when the print is paused: the lines that a host had sent by
+    # then come before that, and one of them may switch it on or off)
+    for target in (0., 215.):
+        p = Print(target=215. - target)
+        def pause(printer):
+            p.pause()
+            printer.status['extruder']['target'] = target
+        p.printer.on['PAUSE'] = pause
+        steps, buttons = p.purged()
+        check(steps == (PAUSED if target else ["PAUSE", "M400"])
+              and p.printer.status["gcode_macro RESUME"].idle_state
+              is bool(target), "%.0f C at the pause: %s" % (target, steps))
     # Who has said which bin it is isn't asked
     p = Print(wastebin_capacity=3000.)
     check(sorted(p.purged()[1]) == ["Emptied", "Go on anyway"],

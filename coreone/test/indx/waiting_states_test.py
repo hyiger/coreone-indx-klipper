@@ -380,9 +380,12 @@ class World:
             return f, size
         sd_open_file, m.sd._open_file = m.sd._open_file, open_file
         self.objects['heaters'] = type("Heaters", (), {
-            'heaters': {'extruder': tc.heater}})()
+            'heaters': {'extruder': tc.heater}, 'turn_off_all_heaters':
+            lambda s: self.status['extruder'].update(target=0.)})()
         self.register_event_handler("indx_toolchanger:host_print",
                                     m.pr.handle_host_print)
+        self.register_event_handler("pause_resume:cancel_host_print",
+                                    tc._close_host_print)
         for event in ("reset_file", "cancel_file"):
             self.register_event_handler("virtual_sdcard:" + event,
                                         m.pr._handle_print_gone)
@@ -455,7 +458,7 @@ class World:
         def pick_or_park(tool):
             def run(gcmd):
                 if self.state.change_fails and tc._is_print_line():
-                    tc._change_for(gcmd, tool)
+                    tc._change_for(gcmd, lambda: tool)
                 else:
                     self._note(gcmd)
             return run

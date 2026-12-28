@@ -59,6 +59,8 @@ KNOWN_ORDER = {
         "the motors go off, so that the head can be pushed, and it says so",
     ('indx_toolchanger.py', 'cmd_INDX_RETRY_CHANGE'):
         "all that refuses it comes before: what fails then is the change",
+    ('indx_toolchanger.py', '_change_for'):
+        "what the last change left over is over, whatever comes of this one",
     ('indx_toolchanger.py', '_park_unknown'):
         "it says which half of the tool change it was, if it fails",
     ('indx_tool_offset.py', '_set_dump'):

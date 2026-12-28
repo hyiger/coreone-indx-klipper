@@ -89,6 +89,11 @@ class FakeToolhead:
         return 0.
     def register_lookahead_callback(self, callback):
         pass
+    # (nothing in here moves the head)
+    def get_position(self):
+        return [0., 0., 0., 0.]
+    def get_status(self, eventtime):
+        return {'homed_axes': "xyz"}
 
 class FakeGcodeMove:
     class position:
@@ -457,9 +462,9 @@ def test_lost_nozzle():
             name, change_due = "changer", None
             def get_held_tool(self):
                 return self.held
-            def _check_stream(self):
-                return False
-            def _is_printing(self, host):
+            def current_job(self, fresh=True):
+                return 1, "file", "printing"
+            def is_printing(self):
                 return True
             def _set_tool(self, tool):
                 self.held = (False, None)
@@ -526,20 +531,28 @@ class Peer:
         self.own.setblocking(False)
         start_args = {'gcode_fd': self.own.fileno()}
         m.printer.get_start_args = lambda: start_args
+        # (a socket that is polled by the time of the test, while klippy wants
+        # to read it)
+        self.callback = None
+        m.reactor.register_fd = self.register_fd
+        m.reactor.unregister_fd = lambda handle: self.register_fd(None, None)
         self.io = klippy_gcode.GCodeIO(m.printer)
         self.io._handle_ready()
         m.printer.get_start_args = lambda: {}
-        # (a socket that is polled by the time of the test)
-        m.reactor.unregister_fd(self.io.fd_handle)
         m.reactor.register_timer(self.poll, m.reactor.NOW)
+    def register_fd(self, fd, callback):
+        self.callback = callback
+        return self
     def poll(self, eventtime):
+        if self.callback is None:
+            return eventtime + .001
         try:
             self.own.recv(1, socket.MSG_PEEK)
         except BlockingIOError:
-            return eventtime + .01
+            return eventtime + .001
         # (also while a line of an earlier read runs)
-        self.m.reactor.register_callback(self.io._process_data)
-        return eventtime + .01
+        self.m.reactor.register_callback(self.callback)
+        return eventtime + .001
     def send(self, when, *lines):
         data = "".join([line + "\n" for line in lines]).encode()
         self.m.at(when, lambda: self.sock.sendall(data))
@@ -548,6 +561,10 @@ def add_changer(m):
     tc = object.__new__(indx_toolchanger.IndxToolchanger)
     tc.printer, tc.reactor, tc.gcode = m.printer, m.reactor, m.gcode
     tc.calibrating, tc.tool = None, None
+    tc.toolhead = m.objects['toolhead']
+    tc.name, tc.head_in_dock, tc.lost_tool = "indx_toolchanger", None, None
+    tc.busy, tc.last_change = False, {'id': 0, 'completed': False}
+    tc.counts = {'failed_changes': 0}
     tc._init_stream()
     # (what is read of the head, for a pause and its end)
     tc.get_print_tool = lambda: (None, None)
@@ -555,18 +572,21 @@ def add_changer(m):
     tc.is_in_bin = lambda: False
     tc._xy_homed = lambda eventtime: True
     m.objects.update(indx_toolchanger=tc, idle_timeout=FakeIdleTimeout())
+    m.printer.register_event_handler("pause_resume:cancel_host_print",
+                                     tc._close_host_print)
     return tc
 # ... and one that prints what a host sends
 def host_machine():
     m = Machine(True)
+    # (klippy has its reader before any section)
+    peer = Peer(m)
+    m.objects['gcode_io'] = peer.io
     tc = add_changer(m)
     m.moved = []
     for name in ("G1", "M105"):
         m.gcode.register_command(name, None)
         m.gcode.register_command(
             name, lambda gcmd: m.moved.append(gcmd.get_commandline()))
-    peer = Peer(m)
-    m.objects['gcode_io'] = peer.io
     tc._start_host_print(True)
     return m, tc, peer
 
@@ -651,6 +671,70 @@ def test_last_line_of_a_host():
               and not left and not sent
               and (own_cancel or not m.nozzle.target_temp),
               "a host with %s: moved %s, %s" % (what, m.moved, m.state()))
+
+# (#476) A line of which only the start was read when its print was canceled is
+# one of those that the host had sent by then: it does not run once its end
+# comes, wherever it was cut, and is answered once.  The next line is a new
+# one.  Canceled by a screen, by a soft abort, and by a chamber that is too hot
+def test_started_line_of_a_host():
+    screen = lambda m, when: m.at(
+        when, lambda: m.resume.run_sent("CANCEL_PRINT JOB=1"))
+    def run(what, stop, before, start, end, moved, oks, twice=False):
+        m, tc, peer = host_machine()
+        def send(when, data):
+            m.at(when, lambda: peer.sock.sendall(data))
+        send(2.1, before + start[:len(start) // 2])
+        send(2.13, start[len(start) // 2:])
+        stop(m, 2.2)
+        if twice:
+            # (that print is over by then)
+            m.at(3.4, lambda: m.resume.run_sent("CANCEL_PRINT"))
+        # (cool again, so that nothing else turns the heater off)
+        m.at(3.6, lambda: setattr(m.chamber, 'temp', 25.))
+        send(4., end)
+        m.at(4.5, lambda: check(
+            m.moved == moved and not m.nozzle.target_temp,
+            "%s, the end of the line: moved %s, %s"
+            % (what, m.moved, m.state())))
+        send(5., b"G1 X1\n" + HEAT.encode() + b"\n")
+        m.run(6.)
+        said = "\n".join(m.said).split("\n")
+        check(m.moved == moved + ["G1 X1"] and m.nozzle.target_temp == 215.
+              and tc.current_job()[2] == "none"
+              and said.count("ok") == oks + 2
+              and len([s for s in said if "action:cancel" in s]) == 1 + twice,
+              "%s, the lines after it: moved %s, %s, %d ok" % (
+                  what, m.moved, m.state(), said.count("ok")))
+    stops = (("a screen", screen),
+             ("SOFT_ABORT", lambda m, when: m.abort(when)),
+             ("the chamber", lambda m, when: m.heat_chamber(when)))
+    for name, stop in stops:
+        for line in (HEAT, "N7 G1 X80 Y65 F3000 ; 20 \u00b0C"):
+            line = line.encode()
+            for i in range(1, len(line) + 1):
+                run("%s, %s, cut at %d" % (name, line, i), stop, b"",
+                    line[:i], line[i:] + b"\n", [], 1)
+        # After a line that is complete, and before one more
+        run(name + ", after a line", stop, b"M105\n", b"G1 X8", b"0\nM105\n",
+            ["M105", "M105"], 3)
+        # Nothing of a command was read yet, and never is
+        for start in (b"  ", b"; a comm", b"\r"):
+            run("%s, %s" % (name, start), stop, b"", start, b" G1 X80\n",
+                [], 1)
+        # What runs in a stop runs all the same
+        run(name + ", M105", stop, b"", b"M10", b"5\n", ["M105"], 1)
+        run(name + ", canceled twice", stop, b"", b"G1 X8", b"0\n", [], 1,
+            twice=True)
+        # (nothing was started: the next line is a new one)
+        run(name + ", no start", stop, b"M105\n", b"", b"G1 X80\n",
+            ["M105", "G1 X80"], 2)
+    # A host that cancels its print itself goes on with its lines
+    m, tc, peer = host_machine()
+    m.at(2.1, lambda: peer.sock.sendall(b"CANCEL_PRINT\nG1 X8"))
+    m.at(2.3, lambda: peer.sock.sendall(b"0\n"))
+    m.run(3.)
+    check(m.ran == ["CANCEL_PRINT"] and m.moved == ["G1 X80"],
+          "canceled by the host: moved %s, %s" % (m.moved, m.state()))
 
 class FakeIdleTimeout:
     def get_status(self, eventtime):

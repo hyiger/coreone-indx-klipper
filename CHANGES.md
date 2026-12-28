@@ -4178,6 +4178,35 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   Tests: the new `stock_menu_test.py`, and `command_gate_test.py`, `new_print_test.py`,
   `print_change_test.py`, `tool_commands_test.py` and `sd_error_cancel_test.py`. — 2026-12-25
 
+- **What a host has sent ahead no longer runs after its print was stopped or in a pause that isn't its own,
+  and no longer loses the pause for a full waste bin (host-side `gcode.py`, `pause_resume.py`,
+  `indx_toolchanger.py`, `indx_waste_bin.py`, and macros, NO reflash; ⚠ SIMULATED ONLY).** The next line of
+  a host is on its way as soon as it reads an `ok`, and some send more ahead. **Stop:** a line of which
+  only the start had arrived when the print was canceled still ran once its end came, and could turn a
+  heater on again, and so did what Klipper had not read yet of a file that a script writes: all of it is
+  now read before the host is told, answered with `ok` and left out (#476). When a tool change failed and
+  nobody could be asked about it, the host's next lines ran from the dock, with the wrong tool. Klipper now
+  stops that print: the heaters go off, the host gets `action:cancel`, and of what it had sent only its own
+  `CANCEL_PRINT` runs, with what comes after it. The same goes for every line that fails and leaves the head
+  somewhere else or not homed. After a `RESUME` or a `HOST_PRINT` that is refused the lines behind it are
+  left out, too. `CANCEL_PRINT` ends the print of a host by itself, also without the macros (#481).
+  **Pause:** when a screen, a runout, stuck filament, the fan, a lost nozzle or the waste bin paused the
+  print, the host's next line still ran, from where the head was parked, and was missing in the print.
+  `PAUSE` now tells the host, runs what it had sent by then, and only then notes the place. The look at the
+  waste bin was dropped if a tool had changed or the next purge had begun by then: it now stays due until
+  the nozzle is out of the bin and the same print is printing, also after another pause (#485). **Resume:**
+  Resume pressed in OctoPrint (`HOST_PRINT STATE=resume`) after a pause that the printer had made let the
+  print go on from where the head was parked, and Klipper held its pause for the rest of it, so a runout
+  paused nothing. It runs `RESUME` now, and `RESUME` at the printer lets a host go on that has paused the
+  print as well. **Errors:** OctoPrint ends its print for every line with `!!`, so a refused `RESUME`, a
+  lost nozzle or a refused button on a screen canceled it. Only an error of its own lines gets there as
+  `!!` now, and not one that leaves the print paused: the others are messages (`//`). A nozzle that is lost
+  while such a host has nothing to send pauses the print.
+  **Temperature:** a `PAUSE` or `M600` after the idle timeout in a host's pause goes on at the print's
+  temperature (`host_pause_temp`), and `RESUME` no longer turns off a nozzle that somebody heated after it
+  was lost and the idle timeout had run. New `host_lines_test.py`; `change_retry_test.py`,
+  `waste_bin_pause_test.py`, `wait_end_test.py`, `sd_error_cancel_test.py`. — 2026-12-27
+
 - **INDX: one check of which command may run now (host-side, NO reflash; ⚠ SIMULATED ONLY).** Each macro
   and module looked for itself whether a print runs or somebody has a hand at a tool, and each new one
   had to know of all the others: most faults that the reviews of this month found were a command, a

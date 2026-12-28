@@ -2425,6 +2425,25 @@ def test_close_of_a_message():
             printer.run(close if typed else button)
             check([line for line in printer.ran if "prompt" in line] == ends,
                   "%s: %s" % (button, printer.ran))
+        # What the lines of a host change that run before the pause: whether
+        # the nozzle is on, and the number of the last question
+        for target in (0., 215.):
+            printer = make()
+            printer.status['toolhead']['extruder'] = "extruder"
+            printer.status['extruder']['target'] = 215. - target
+            printer.status["gcode_macro RESUME"] = runner.Status()
+            def pause(p):
+                printer.status['extruder']['target'] = target
+                printer.variables['question_asked'] = 41
+            printer.on['PAUSE'] = pause
+            printer.run(command)
+            check(buttons(printer)["Close"] == close + " WARNING=42"
+                  and printer.variables['question_asked'] == 42,
+                  "%s, after a question: %s" % (command, printer.ran))
+            if "FAN" in command:
+                check(("M104 S0" in printer.ran) == (target > 0.),
+                      "%s, %.0f C at the pause: %s"
+                      % (command, target, printer.ran))
         # A later message, or a question
         printer, button = message()
         printer.run(command)

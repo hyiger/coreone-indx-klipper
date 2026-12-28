@@ -393,8 +393,8 @@ class SoftCancel:
                 self.gcode.run_script_in_mutex("CANCEL_PRINT")
             else:
                 if host_print:
-                    self.gcode.respond_info("action:cancel")
                     self.printer.send_event("pause_resume:cancel_host_print")
+                    self.gcode.respond_info("action:cancel")
                 self.gcode.run_script_in_mutex("TURN_OFF_HEATERS")
         except Exception:
             # Without [pause_resume], which sees to that itself: a macro may

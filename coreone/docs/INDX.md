@@ -768,7 +768,8 @@ Limits: a tool change **inside a macro** still ends the print with the error, si
 could not be done later; so does every one without `tool_change.cfg`. So does one of a host that has
 already sent more of its print before the tool change was over (OctoPrint waits for the `ok` of each line,
 unless its setting for the lines it may send ahead is raised): those lines would run while the question
-waits. After a restart of Klipper the print is over, as every print is.
+waits. The print of a host ends as [described below](#a-line-of-a-host-that-fails). After a restart of
+Klipper the print is over, as every print is.
 
 `printer.indx_toolchanger.change_due` is what waits, or none: `tool` (the one that the print wants, none
 for a `P0`), `dock` and `kind` (`park` or `pick`: the half that failed, and its tool), `motors_off`, and
@@ -798,13 +799,15 @@ the line, and the `ok` that it waits for; the lines around it run.
   timeout turns them off.
 - **By what the host says**, which is better: `HOST_PRINT STATE=start|pause|resume|end`. After
   `start` the print is known from its first line on, before any move, and it is over only on
-  `end`, a `CANCEL_PRINT`, or when the X and Y motors are turned off. A `pause` is still a print
+  `end`, a `CANCEL_PRINT`, when the X and Y motors are turned off, or when a line of it
+  [fails and leaves the head somewhere else](#a-line-of-a-host-that-fails). A `pause` is still a print
   (its chamber settings stay, maintenance commands are refused), but not one that runs: a filament
   sensor or a lost nozzle doesn't pause it again. When nothing happens for the idle timeout
   (10 minutes) in such a pause, the bed and the motors stay on and only the nozzle is switched
   off (`idle_timeout.cfg` of `coreone/macros`); `HOST_PRINT STATE=resume` then heats it to its
   temperature from before and waits before the host goes on. (The idle timeout notes that
-  temperature with `HOST_PRINT STATE=pause TEMP=<target>`.) A `HOST_PRINT` with a `STATE` or a
+  temperature with `HOST_PRINT STATE=pause TEMP=<target>`. A `PAUSE` or an `M600` at the printer in that
+  pause takes it over: the print goes on at it, whatever the nozzle was set to since.) A `HOST_PRINT` with a `STATE` or a
   `TEMP` that is not valid is refused and changes nothing. For OctoPrint, put the lines in its
   GCODE scripts (Settings > GCODE Scripts):
 
@@ -818,6 +821,14 @@ the line, and the `ok` that it waits for; the lines around it run.
 
   Keep what these scripts already have (the cancel script turns the heaters and the motors off) and
   add the line to it.
+
+  With these lines a pause that the printer made in that print (**Pause** on a screen, a runout, stuck
+  filament, a full waste bin) can be ended at either end. **Resume** in OctoPrint sends
+  `HOST_PRINT STATE=resume`, which runs `RESUME` then: it checks what it always checks and takes the head
+  back. If it is refused, the print stays paused at both ends, and OctoPrint's terminal has the reason.
+  `RESUME` at the printer tells OctoPrint to go on (`action:resumed`), also if the print was paused there
+  as well. A pause that was only made in OctoPrint is ended there: `RESUME` at the printer has nothing to
+  resume then. (Simulated only.)
 
   `STATE=start` is refused while somebody may have a hand at the tools, as the start of a file is
   (see below), and `STATE=resume` while the filament change of the print is not done. The error says
@@ -841,11 +852,58 @@ an `M24` while the host's print is paused (`HOST_PRINT STATE=pause` without a `r
 refused.
 
 When such a print is stopped (`SOFT_ABORT`, a chamber that is too hot) or canceled at the printer, the
-lines that the host had sent by then still wait in Klipper. They are answered with `ok` and not run,
-until the print is over and the host is told (`action:cancel`): no heater comes on again, and the head
-stays where the cancel left it. `klippy.log` lists them ("Not run, as the print is being stopped").
+lines that the host had sent by then still wait in Klipper, or are on their way. Klipper reads until
+nothing has come for 0.1 s (3 s at most), and only then tells the host (`action:cancel`). What it has
+read is answered with `ok` and not run: no heater comes on again, and the head stays where the cancel
+left it. A line of which only the start had arrived is one of them. `klippy.log` has how many there were
+and the first of them ("Not run, as the print is being stopped").
 `M105`, `M112`, `M114`, `M115`, `SOFT_ABORT`, `TURN_OFF_HEATERS`, `RESTART`, `FIRMWARE_RESTART` and
 `HOST_PRINT STATE=end` do run. (Simulated only.)
+
+<a id="a-line-of-a-host-that-fails"></a>**A line of a host's print that fails.** A file stops at an
+error; a host may go on with its next line. After most errors it can: the head is where it was. But
+Klipper stops the print if a tool change failed in that line and nobody is asked about it, or if the line
+has moved the head and left it somewhere else (at a dock, in the waste bin, down at the bed), or X and Y
+are not homed any more: a home, a purge, a probe, a spool join, or a macro with one of these. The host
+gets the error and then `action:cancel`, the print is over (`HOST_PRINT STATE=end` changes nothing any
+more), and the lines that it had sent by then are left out as above. The heaters go off, and the head
+stays where it is. What the host sends after that does run. So does its own `CANCEL_PRINT`, if it had sent
+one by then, with all that comes after it. A move (`G0` to `G3`) that is refused stops nothing, nor does
+an error in a print that is paused or that the host has canceled, or without a print.
+
+A host whose print is to go on or to start, and doesn't, is told so in the same way: after a `RESUME`
+that is refused or fails while its print stays paused (`action:paused`), and after a `HOST_PRINT` that is
+refused while somebody may have a hand at the tools. The lines that it had sent behind it are left out as
+well, and the heaters stay as they are. (Simulated only.)
+
+**What a host reads of an error.** A line with `!!` ends the print in OctoPrint (it cancels the print, or
+disconnects, as its settings say), whatever the error was about, and also while it pauses or resumes. So
+only an error of one of its own lines gets there as `!!`. One of somebody else, as of a button of a screen
+that is refused, is a message there (`//`), and so is one of its own that leaves the print paused, as of a
+`RESUME` that is refused. A line of the print that runs in a pause of Klipper all the same, because the
+host went on by itself, is an error if it fails: it is missing in the print. Screens and Moonraker get all
+of them as errors. So does the host after a shutdown, and while the printer prints a file from its own
+storage, also one that OctoPrint has started there. (Simulated only.)
+
+**A host that sends lines ahead**, before the `ok` of the last one, is best told not to (in OctoPrint
+that is the setting for unacknowledged lines). A failed tool change can't be asked about then and stops
+the print, and every [pause](#a-pause-of-a-host-print) comes after those lines. A script that writes a
+whole file to the pseudo-terminal and doesn't wait for any answer can be canceled, but not paused in
+order: what it writes runs on in the pause.
+
+<a id="a-pause-of-a-host-print"></a>**A pause that isn't a line of the host** - from a screen or a
+console, for a runout, stuck filament, the fan of the heat break, a lost nozzle, or a full waste bin -
+finds the next line of the host on its way, and with some hosts a few more. Klipper tells the host first
+(`action:paused`), reads until nothing has come for 0.1 s, and runs those lines. Then `PAUSE` runs, and
+notes the place where the print really is. So none of them runs from the place where the pause parked the
+head, and `RESUME` goes on with the next one. If one of them waits for a temperature, the pause comes after
+that and says so ("The print will pause after this step"). If the print ends with those lines, or one of
+them fails and stops it, there is nothing to pause ("That print is already over, so it wasn't paused"),
+and a host that has another print to send is told to go on (`action:resumed`). If one of them
+is a tool change, the print goes on with that tool, and an `M600` that was sent by a screen changes no
+filament and says so. A file, and a `PAUSE` with no print, wait for nothing. Nor does a pause that finds
+the head in a dock or, but for a print that purges with its own lines, in the waste bin: from there a line
+of the print would lead through a wall, so those lines run in the pause. (Simulated only.)
 
 **Cancel, Pause and Resume of a screen while the printer heats.** A wait for a temperature (`M109`,
 `M190`, `M191`, `TEMPERATURE_WAIT`, `SOAK_WAIT`, the waits in a tool change, a purge or a filament
@@ -944,7 +1002,7 @@ cases as well:
 A paused print can get another tool on purpose, and `RESUME` goes on with that one: `INDX_SPOOL_JOIN`
 in the pause, a tool mapping that gives its g-code tool another tool (`M863`, from the host that prints
 or from a macro), and a `T<n>` or `P0` of the print itself, from the rest of a macro that paused it or
-from a line that the host had sent before it knew of the pause. (What somebody types in the terminal of a
+from a line that the host had sent behind its own `PAUSE`. (What somebody types in the terminal of a
 host that does not send `HOST_PRINT STATE=pause` is not told from such a line.) A macro that parks the
 tool in every pause has to pick it again before `RESUME`, not in it.
 
@@ -1147,8 +1205,8 @@ or a self-test waits for an answer: the console says so, and that the vent stays
 closes it). Another print is a print of a file that runs or is paused, or one that began, or a pause
 that came, since the cancel (`_AFTER_CANCEL` notes `print_stats.job_count` plus `host_prints`, and
 `pause_resume.pause_count`): the print that was cancelled still runs out its last moves in that
-second. A cancelled print of a host is over for the tool changer at once (`_AFTER_CANCEL` sends
-`HOST_PRINT STATE=end`).
+second. A cancelled print of a host is over for the tool changer at once: `CANCEL_PRINT` ends it,
+before the host says `HOST_PRINT STATE=end`.
 
 **Temperatures** belong to tools. `M104`/`M109` with `T<n>` set the target of tool *n*; without `T`
 they mean the tool in the head. Only that one is heated — a parked nozzle is cold, and the target
@@ -1305,6 +1363,7 @@ how it does:
   end it, as a text for a refusal; `None` when nothing waits. No print starts then (see above).
 - `host_print` — a print of a host runs or is paused.
 - `host_paused` — that print is paused, as its host said with `HOST_PRINT STATE=pause`.
+  `host_pause_temp` is what the idle timeout switched the nozzle off from in that pause, or 0.
 - `host_prints` — how many prints of such a host there were since Klipper started, each counted
   once, also one that was over before anybody looked. `print_stats.job_count` counts those of
   files. A print that starts later (`PRINT_AFTER` of [coreone/macros](../macros/README.md))
@@ -3248,8 +3307,10 @@ only.
 - **When:** the purge of a tool change is over, the nozzle is out of the bin (`G12 S91`), and the next
   line of the print has not run. This holds for a file and for a host's print. A print with one tool
   is only looked at after the purge at its start.
-  If the tool fed nothing in that purge (`[indx_stuck_filament]`), the print is paused for that, and for
-  the bin after the next purge.
+  With a host the pause comes [after the lines that it had sent by then](#a-pause-of-a-host-print), and
+  none of them runs in it. If the nozzle is in the bin again when the bin is to be looked at, the pause
+  comes after its next way out. If the print is paused then, or because the tool fed nothing in that purge
+  (`[indx_stuck_filament]`), it comes when the print goes on.
 - **What happens:** `PAUSE` parks the head, the nozzle heater goes off, the beeper sounds three times,
   and a question comes up. **Emptied** sets the count to 0 and goes on. **Go on anyway** goes on
   without that. **Extended bin** is there until somebody has said which bin the printer has. The

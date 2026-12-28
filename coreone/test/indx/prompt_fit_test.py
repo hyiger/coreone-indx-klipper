@@ -267,6 +267,10 @@ def waste_bin_prompts():
             printer = runner.Printer(configs=(runner.CONFIG, path),
                                      variables={'wastebin_pause': pause})
             printer.status['pause_resume']['is_paused'] = True
+            # (the nozzle of a print that is paused goes off)
+            printer.status['toolhead']['extruder'] = "extruder"
+            printer.status['extruder'] = runner.Status(target=215.)
+            printer.status["gcode_macro RESUME"] = runner.Status()
             printer.run(command + " FILL=150012 CAPACITY=150000")
             yield "wastebin.cfg, %s, pause %d" % (name, pause), printer
 
