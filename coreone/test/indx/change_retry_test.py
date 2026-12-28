@@ -752,6 +752,82 @@ def test_head_is_out(world, idle, undisturbed):
         play.go_on()
         play.like(undisturbed, what + ", out by hand")
 
+# ASK=1 only asks again: X and Y go off, also when they are off by the time
+# that its turn comes, and nothing moves, turns the lock or is heated (what
+# the motors do while they are off is the hand's business).  The answer after
+# it is as good as one without it.
+def test_ask_again(world, idle, undisturbed):
+    m, tc = world.shop, world.changer
+    ask = "INDX_RETRY_CHANGE CHANGE=%d ASK=1"
+    set_motors, said = m.set_motors_enable, []
+    world.gcode.register_output_handler(said.append)
+    def asks(what, on):
+        before = (list(m.pos), m.in_head, dict(m.in_docks), m.lock_open,
+                  world.status['extruder']['target'], list(tc.targets),
+                  tc.tool, tc.head_in_dock, len(world.printed))
+        done, was_busy = len(m.log), []
+        def look(names, enable):
+            was_busy.append(tc.busy)
+            set_motors(names, enable)
+        m.set_motors_enable = look
+        number, was_on = world.due()['number'], m.motors_on
+        del said[:]
+        world.must(ask % (number,))
+        m.set_motors_enable = set_motors
+        # (a screen tells its user by this line)
+        check(("The X and Y motors were on" in " ".join(said))
+              == (on and was_on), "%s: said %s" % (what, said))
+        check((list(m.pos), m.in_head, dict(m.in_docks), m.lock_open,
+               world.status['extruder']['target'], list(tc.targets), tc.tool,
+               tc.head_in_dock, len(world.printed)) == before,
+              "%s: asked again, and it was %s" % (what, before))
+        check(m.log[done:] == [("motors", False)] * on and not any(was_busy)
+              and not tc.busy, "%s: %s, busy %s"
+              % (what, m.log[done:], was_busy))
+        check(world.due()['number'] == number + 1 and world.machine.pr.is_paused
+              and number + 1 in [int(line.split("CHANGE=")[1].split()[0])
+                                 for line in world.state.asked[
+                                     'buttons'].values()],
+              "%s: %s, %s" % (what, world.due(), world.state.asked))
+        for line in (ask, "INDX_RETRY_CHANGE CHANGE=%d"):
+            world.refused(line % (number,), "earlier question")
+    for source, nth, kind, what in each_change():
+        play = Play(world, idle, source)
+        turns = 4 if kind == "pick" and TOOLS[nth - 1] is not None else 0
+        fail_at(world, nth, locks_left=turns)
+        play.go()
+        title = get_title(nth, kind)
+        play.paused(title, what, motors_off=True)
+        for value in ("2", "-1", "yes"):
+            world.refused((ask % (world.due()['number'],))[:-1] + value, "ASK")
+        # (somebody has switched them on, and homed or not; then they are off
+        # already)
+        for on, homed in ((True, "z"), (True, "xyz"), (False, "z")):
+            m.motors_on, m.homed = on, homed
+            asks("%s, on: %s, homed %s" % (what, on, homed), True)
+            play.paused(title, what + ", asked again", motors_off=True)
+        # A dock that is not known any more stays that
+        world.must("INDX_DOCK_ASIDE DOCK=%d" % (tc.head_in_dock,))
+        m.motors_on = True
+        asks(what + ", no dock", True)
+        check(tc.head_in_dock is None and m.homed == "z" and not m.motors_on
+              and "Head is out" in world.state.asked['buttons'],
+              "%s: no dock, %s, homed %s" % (what, tc.head_in_dock, m.homed))
+        m.push_head()
+        world.press("Head is out")
+        play.go_on()
+        play.like(undisturbed, what + ", asked again")
+        # Where the head is known, only the question comes again
+        play = Play(world, idle, source)
+        fail_at(world, nth, **FAILS[kind])
+        play.go()
+        asks(what + ", Try again", False)
+        play.paused(title, what + ", Try again, asked again")
+        world.press("Try again")
+        play.go_on()
+        play.like(undisturbed, what + ", Try again, asked again")
+        world.refused(ask % (1,), "No tool change is waiting")
+
 # Where the head and the bed are when somebody presses Try again is all the
 # same: a jog may have left them anywhere
 def test_jogs(world, idle, undisturbed):
@@ -852,8 +928,9 @@ def test_host_ends(world, idle, undisturbed):
         play.go()
         number = world.due()['number']
         world.must("HOST_PRINT STATE=end", "host")
-        for line in ("INDX_RETRY_CHANGE CHANGE=%d" % (number,), "T1", "G28",
-                     "HOST_PRINT STATE=start"):
+        for line in ("INDX_RETRY_CHANGE CHANGE=%d" % (number,),
+                     "INDX_RETRY_CHANGE CHANGE=%d ASK=1" % (number,), "T1",
+                     "G28", "HOST_PRINT STATE=start"):
             world.refused(line, "tool change of a finished print")
         ran = world.must("IDLE_TIMEOUT")
         check("TURN_OFF_HEATERS" in ran and "M84" in ran,
