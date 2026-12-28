@@ -46,16 +46,17 @@ class RunoutHelper:
         # Pausing from inside an event requires that the pause portion
         # of pause_resume execute immediately.
         pause_prefix = ""
+        changer = self.printer.lookup_object('indx_toolchanger', None)
+        job = None if changer is None else changer.current_job()
         if self.runout_pause:
             # (the printer still moves for a moment when a print has ended:
             # the INDX tool changer knows that there is none to pause.  With a
             # look at what a host has just begun to stream)
-            changer = self.printer.lookup_object('indx_toolchanger', None)
-            if changer is None or changer.current_job()[2] != "none":
+            if job is None or job[2] != "none":
                 self.printer.lookup_object('pause_resume').send_pause_command()
             pause_prefix = "PAUSE\n"
             self.printer.get_reactor().pause(eventtime + self.pause_delay)
-        self._exec_gcode(pause_prefix, self.runout_gcode, True)
+        self._exec_gcode(pause_prefix, self.runout_gcode, True, job)
     def _insert_event_handler(self, eventtime):
         self._exec_gcode("", self.insert_gcode)
     # Whether a print of the INDX tool changer runs or is paused: what is
@@ -71,11 +72,17 @@ class RunoutHelper:
         pause_resume = self.printer.lookup_object('pause_resume')
         return (pause_resume.is_pause_held()
                 and pause_resume.send_pause_command())
-    def _exec_gcode(self, prefix, template, is_runout=False):
+    # job: the print of the INDX tool changer that this is about.  (A host may
+    # have ended it and begun the next one before the mutex was free)
+    def _exec_gcode(self, prefix, template, is_runout=False, job=None):
         try:
             script = prefix + template.render() + "\nM400"
             with self.gcode.get_mutex():
-                if prefix and not self._is_still_paused():
+                if job is not None and not self.printer.lookup_object(
+                        'indx_toolchanger').is_same_job(job):
+                    self.printer.lookup_object('pause_resume').drop_late_pause()
+                    script = "M400"
+                elif prefix and not self._is_still_paused():
                     # (there is nothing to pause any more)
                     script = "M400"
                 if is_runout and self._is_indx_print():

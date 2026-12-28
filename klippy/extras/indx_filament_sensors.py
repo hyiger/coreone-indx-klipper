@@ -330,9 +330,10 @@ class IndxFilamentSensors:
             logging.exception("%s: runout script", self.name)
         # A join (or a script) that failed must not leave the print going
         # on without filament.  (One that is over by now, or before it could
-        # stop, has nothing to pause)
+        # stop, has nothing to pause.  Its PAUSE fails for that, and a host
+        # may have begun its next print in it, #502)
         if (script == "PAUSE" or not self.runout_pause
-            or self.printer.is_shutdown()
+            or self.printer.is_shutdown() or self._job_number() != job
             or self._print_state() not in ("printing", "paused")
             or not pause_resume.send_pause_command()):
             return True

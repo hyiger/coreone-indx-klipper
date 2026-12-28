@@ -984,13 +984,24 @@ class IndxToolchanger:
         self._look(fresh)
         job = self.print_job
         return job.number, job.source, job.state
+    # Whether what somebody saw in a print (job: what current_job() gave then)
+    # still is about the one that there is, for who had to wait since: the
+    # mutex of g-code may take that long.  Without a print it was: whether
+    # there is still none
+    def is_same_job(self, job):
+        number, source, state = self.current_job()
+        return number == job[0] and (state == "none") == (job[2] == "none")
     # Whether there is a print to pause: a file that the printer prints,
     # or one of such a host that is not paused - then as a filament
     # sensor of klippy tells it, by a printer that is moving.  A file
     # that is paused is the print, also for a host that handed it over
-    # (#404).
+    # (#404).  A file with a line that has failed is none any more, also while
+    # its on_error_gcode still waits for its turn.
     def _is_printing(self):
         eventtime = self.reactor.monotonic()
+        sdcard = self.printer.lookup_object('virtual_sdcard', None)
+        if getattr(sdcard, 'failing', False):
+            return False
         print_stats = self.printer.lookup_object('print_stats', None)
         if print_stats is not None:
             state = print_stats.get_status(eventtime)['state']
@@ -1537,7 +1548,8 @@ class IndxToolchanger:
                     logging.exception("%s: pause", self.name)
                 finally:
                     self.lost_tool = None
-                self.printer.send_event("indx_beeper:needs_user")
+                if pause_resume.is_paused:
+                    self.printer.send_event("indx_beeper:needs_user")
 
     # Temperatures - each tool has its own target, but only the nozzle
     # in the head is heated

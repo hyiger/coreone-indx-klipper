@@ -180,6 +180,7 @@ class Changer:
         return None if tool < 0 else tool
     def current_job(self, fresh=True):
         return self.bench.job
+    is_same_job = indx_toolchanger.IndxToolchanger.is_same_job
     def print_or_pause(self, fresh=True, bare_pause=True):
         return (self.bench.job[2] != "none"
                 or (bare_pause and self.bench.pause.is_paused))

@@ -8,7 +8,7 @@ import logging, os, sys, types
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
 sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
-from extras import filaments, indx_filament_sensors
+from extras import filaments, indx_filament_sensors, indx_toolchanger
 from extras import indx_tool_mapping as tm
 
 def check(cond, what):
@@ -101,6 +101,7 @@ class NoPrint:
     from_host = None
     def current_job(self, fresh=True):
         return 0, None, "none"
+    is_same_job = indx_toolchanger.IndxToolchanger.is_same_job
 
 class FakeCommand:
     error = Refused
@@ -445,6 +446,34 @@ def test_join_failures():
     test.join()
     check(test.mapping.map_tool(0) == 0 and test.mapping.map_tool(1) == 1,
           "the tools after a failed unload")
+
+# The print of a file comes to its end while the tools are exchanged, as it
+# needs no g-code for that: the new tool stays in the head, and neither the
+# next print nor one that begins right then gets the mapping of the join
+def test_join_after_its_print():
+    for after, joined in (((1, "file", "printing"), True),
+                          ((1, "file", "paused"), True),
+                          ((1, None, "none"), False),
+                          ((2, "file", "printing"), False)):
+        for enabled in (False, True):
+            test = JoinTest(enabled=enabled)
+            changer = test.mapping.changer
+            jobs = {'now': (1, "file", "printing")}
+            changer.current_job = lambda fresh=True: jobs['now']
+            change = changer._change_tool
+            def change_tool(*args, **kwargs):
+                change(*args, **kwargs)
+                jobs['now'] = after
+            changer._change_tool = change_tool
+            check(test.join() is not False and changer.tool == 1,
+                  "a join, then %s: tool %s" % (after, changer.tool))
+            what = "a join, then %s (mapping on: %s): %s, was %s" % (
+                after, enabled, test.state(), test.before)
+            if joined:
+                check(test.state()[0] and test.mapping.map_tool(
+                    3 if enabled else 0) == 1, what)
+            else:
+                check(test.state()[:2] == test.before[:2], what)
 
 def test_join_exchanged():
     # Done: T0 prints with tool 1, at the target of tool 0
@@ -1203,6 +1232,7 @@ if __name__ == "__main__":
     print("ok   no spool join while somebody has a hand at the tool")
     test_join_failures()
     print("ok   a spool join that fails before the new tool is in the head")
+    test_join_after_its_print()
     test_join_exchanged()
     print("ok   a spool join, and one that fails after the exchange")
     test_join_purge()

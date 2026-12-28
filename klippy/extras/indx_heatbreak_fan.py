@@ -185,6 +185,11 @@ class IndxHeatbreakFan:
         self.gcode.respond_info(
             "The nozzle heater was turned off because the heat break fan"
             " isn't turning")
+    # A pause first runs what a host has sent by then.  The print may end with
+    # that, and the next one begin: neither its pause nor its nozzle is meant
+    # (#502)
+    def _is_same_print(self, job):
+        return self.changer.current_job(False)[0] == job
     # Returns whether it paused a print.  job: the one that it was seen in
     def _handle_stall(self, job):
         # This had to wait for the command that was running, however long
@@ -196,7 +201,7 @@ class IndxHeatbreakFan:
             if self._is_to_switch_off(self.reactor.monotonic()):
                 self._switch_off()
             return False
-        if self.changer.current_job(False)[0] != job:
+        if not self._is_same_print(job):
             # (the fan of the print that began since has its own time to turn)
             return False
         self.told = True
@@ -214,11 +219,14 @@ class IndxHeatbreakFan:
         # A script that failed must not leave the print going on, nor the
         # nozzle hot when it had paused the print by then
         pause_resume = self.printer.lookup_object('pause_resume')
-        if self.changer.is_printing() and pause_resume.send_pause_command():
+        if (self._is_same_print(job) and self.changer.is_printing()
+            and pause_resume.send_pause_command()):
             try:
                 self.gcode.run_script_from_command("PAUSE")
             except Exception:
                 logging.exception("%s: PAUSE", self.name)
+        if not self._is_same_print(job):
+            return False
         if not pause_resume.is_pause_held():
             # (the print came to its end before it could stop, or has just
             # failed: there is nothing to resume)

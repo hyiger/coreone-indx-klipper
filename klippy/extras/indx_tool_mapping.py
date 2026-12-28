@@ -366,6 +366,7 @@ class IndxToolMapping:
     def do_join(self):
         self.declined = self.declined_for = None
         changer = self.changer
+        job = changer.current_job()
         toolhead = self.printer.lookup_object('toolhead')
         changer._check_usable()
         old_tool = changer.tool
@@ -471,10 +472,13 @@ class IndxToolMapping:
             # the head.  Otherwise the old tool is still there, or in its
             # dock, or nobody knows (the next tool change looks): the
             # mapping and the targets are what they were.
+            # (A file comes to its end without g-code, also meanwhile: the
+            # mapping of that print is gone, and the next one has its own)
             if (exchanged or (changer.verified
                               and changer.tool == new_tool)):
-                self.mapper.gcode_to_tool = joined.gcode_to_tool
-                self.mapper.set_enable(True)
+                if changer.is_same_job(job):
+                    self.mapper.gcode_to_tool = joined.gcode_to_tool
+                    self.mapper.set_enable(True)
                 # (a paused print goes on with the new tool)
                 pause_resume = self.printer.lookup_object('pause_resume', None)
                 if pause_resume is not None and exchanged:
@@ -608,12 +612,12 @@ class IndxToolMapping:
             self.gcode.run_script_from_command(
                 '_SDCARD_CHECK_START FILENAME="%s"\n'
                 'SDCARD_PRINT_FILE FILENAME="%s"' % (filename, filename))
-        except Exception:
+        finally:
             # (a macro of that name may fail after the print has begun: the
-            # tools are that print's)
+            # tools are that print's.  Or it starts none, and says so in a
+            # message: then they are nobody's, #504)
             if self.changer.current_job()[0] == number:
                 self._set_all(before)
-            raise
     def get_status(self, eventtime):
         # What is kept, as that print will have it (a mapping that is
         # switched off changes no tool)
