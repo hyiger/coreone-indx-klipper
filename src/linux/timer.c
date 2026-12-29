@@ -128,7 +128,8 @@ timer_kick(void)
 #define TIMER_MIN_TRY_TICKS timer_from_us(2)
 // A desktop VM can suspend all vCPUs together for more than 100 ms.
 // Only the virtual GPIO simulator can replay those scheduled pin edges.
-// Bound this by the single-MCU trigger sync timeout in klippy/mcu.py.
+// This is a dispatcher limit only. Homing and probing queue just 100 ms
+// of moves and have separate sensor and communication deadlines.
 #ifdef COREONE_SIMULATOR
 #define TIMER_BACKLOG_US 250000
 #else

@@ -163,7 +163,7 @@ class Machine:
                         chamber=round(self.ext.temperature, 2), vent=m.vent,
                         sensors=self.ext.filament_sensors, printed_mm=m.printed.copy(),
                         events=m.events[-10:], warnings=m.violations[-5:],
-                        clock_lag_ms=round(m.clock_lag() * 1000., 3),
+                        max_fifo_gap_ms=round(self.head.max_fifo_gap * 1000., 3),
                         dropped_samples=self.head.samples_dropped)
 
     def run(self, children):

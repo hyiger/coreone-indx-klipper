@@ -173,6 +173,10 @@ class HardwareTest(unittest.TestCase):
 
     def test_loadcell_backlog_is_bounded(self):
         head = self.head
+        head.max_fifo_gap = .078
+        status = self.sim.command("status")
+        self.assertEqual(status["max_fifo_gap_ms"], 78.)
+        self.assertNotIn("clock_lag_ms", status)
         head.loadcell_next_us = 0.
         head._update_loadcell(250000.)
         self.assertEqual(len(head.loadcell_queue), 92)
