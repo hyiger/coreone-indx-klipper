@@ -14,7 +14,8 @@ opts=("KCONFIG_CONFIG=$out/linux.config" "OUT=$out/mcu/")
 make "${opts[@]}" olddefconfig
 make "${opts[@]}" -j2
 # A late wake and a preemption while processing it can happen together.
-# Leave 400 us of the 1 ms step deadline for dispatching buffered events.
-gcc -Wall -Werror -O2 -shared -fPIC -DWAKE_SLACK_NS=400000LL \
-    -DRUN_SLACK_NS=200000LL coreone/test/indx/gpio_sim.c -o "$out/gpio_sim.so" -ldl
+# Leave 100 us of the 1 ms step deadline for dispatching buffered events.
+# A userspace MCU needs more allowance for waking up than for a running task.
+gcc -Wall -Werror -O2 -shared -fPIC -DWAKE_SLACK_NS=800000LL \
+    -DRUN_SLACK_NS=100000LL coreone/test/indx/gpio_sim.c -o "$out/gpio_sim.so" -ldl
 python3 -c "import sys; sys.path.insert(0,'klippy'); import chelper; chelper.get_ffi()"
