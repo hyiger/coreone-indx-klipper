@@ -194,6 +194,16 @@ sim_init(void)
     }
 }
 
+// A restarted Linux MCU reconnects to the extension before it opens
+// its first GPIO. Signal the virtual power cycle at exec time, before
+// the board starts talking on the bus. Keep the test suites lazy.
+static void __attribute__((constructor))
+sim_power_on(void)
+{
+    if (getenv("INDX_SIM_POWER_ON"))
+        sim_init();
+}
+
 // Move the head by a step of motor A, of motor B or of both, if the
 // frame lets it
 static int
