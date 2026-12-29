@@ -196,7 +196,7 @@ class GCodeMacro:
         try:
             literal = ast.literal_eval(value)
             json.dumps(literal, separators=(',', ':'))
-            # (what a client can't be sent is a shutdown when it is)
+            # (the status is sent to clients)
             webhooks.json_dumps(literal)
         except Exception as e:
             raise gcmd.error("Unable to parse '%s' as a literal: %s in '%s'" %

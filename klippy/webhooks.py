@@ -28,13 +28,31 @@ except ImportError:
                 return {json_loads_byteify(k, True): json_loads_byteify(v, True)
                         for k, v in data.items()}
             return data
+    # (half a character is an error, as with msgspec: no client could read it)
     def json_dumps(obj):
-        return json.dumps(obj, separators=(',', ':')).encode()
+        return json.dumps(obj, separators=(',', ':'),
+                          ensure_ascii=False).encode('utf-8')
     def json_loads(data):
         return json.loads(data, object_hook=json_loads_byteify)
 else:
     json_dumps = msgspec.json.encode
     json_loads = msgspec.json.decode
+
+# What can be sent of a value that the encoder does not take: a text without its
+# invalid characters, and None for what is no value of JSON
+def clean_value(value, depth=20):
+    if isinstance(value, str):
+        return value.encode('utf-8', 'backslashreplace').decode('utf-8')
+    if isinstance(value, dict) and depth:
+        return {clean_value(str(k)): clean_value(v, depth - 1)
+                for k, v in value.items()}
+    if isinstance(value, (list, tuple, set)) and depth:
+        return [clean_value(v, depth - 1) for v in value]
+    try:
+        json_dumps(value)
+    except Exception:
+        return None
+    return value
 
 REQUEST_LOG_SIZE = 20
 
@@ -197,6 +215,7 @@ class ClientConnection:
         self.partial_data = self.send_buffer = b""
         self.is_blocking = False
         self.blocking_count = 0
+        self.encoding_error = None
         self.set_client_info("?", "New connection")
         self.request_log = collections.deque([], REQUEST_LOG_SIZE)
 
@@ -282,12 +301,13 @@ class ClientConnection:
     def send(self, data):
         try:
             jmsg = json_dumps(data)
-            self.send_buffer += jmsg + b"\x03"
-        except (TypeError, ValueError) as e:
-            msg = ("json encoding error: %s" % (str(e),))
-            logging.exception(msg)
-            self.printer.invoke_shutdown(msg)
-            return
+        except Exception as e:
+            # One bad value in a status is no reason to stop a print
+            if str(e) != self.encoding_error:
+                self.encoding_error = str(e)
+                logging.exception("webhooks: json encoding error")
+            jmsg = json_dumps(clean_value(data))
+        self.send_buffer += jmsg + b"\x03"
         if not self.is_blocking:
             self._do_send()
 

@@ -408,16 +408,12 @@ class IndxGcode:
         bed_mesh = self.printer.lookup_object('bed_mesh', None)
         if self.print_area is not None and bed_mesh is not None:
             # No further than the mesh of the configuration goes
-            mesh_min = bed_mesh.bmc.orig_config['mesh_min']
-            mesh_max = bed_mesh.bmc.orig_config['mesh_max']
-            x0, y0, x1, y1 = self.print_area
-            low = (max(mesh_min[0], min(x0, mesh_max[0])),
-                   max(mesh_min[1], min(y0, mesh_max[1])))
-            high = (min(mesh_max[0], max(x1, mesh_min[0])),
-                    min(mesh_max[1], max(y1, mesh_min[1])))
-            if high[0] - low[0] > 1. and high[1] - low[1] > 1.:
-                script += (" MESH_MIN=%.2f,%.2f MESH_MAX=%.2f,%.2f"
-                           % (low + high))
+            bmc = bed_mesh.bmc
+            low, high = bmc.fit_area(
+                self.print_area[:2], self.print_area[2:],
+                (bmc.orig_config['x_count'], bmc.orig_config['y_count']))
+            script += (" MESH_MIN=%.2f,%.2f MESH_MAX=%.2f,%.2f"
+                       % tuple(low + high))
         self._run(script)
     def cmd_pause(self, gcmd):
         if self.printer.lookup_object('pause_resume', None) is None:

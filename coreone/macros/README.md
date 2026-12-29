@@ -148,4 +148,4 @@ changes take a hot nozzle into the waste bin. Calibrate the docks and find the c
   `_M600`).
 
 They are tested in the simulated machine: `coreone/test/indx/run_tests.sh --suites
-macro_filament,macros` (see [the tests](../test/indx/README.md)).
+macro_filament,macros,macro_cancel` (see [the tests](../test/indx/README.md)).

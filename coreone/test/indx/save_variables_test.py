@@ -15,7 +15,7 @@ import errno, os, tempfile
 
 import wait_end_test as base
 from wait_end_test import check
-import configfile
+import configfile, webhooks
 from extras import save_variables, sheets
 
 FIRST = {'question_asked': 12, 'spools': {'0': 'PLA', '1': None}}
@@ -59,13 +59,23 @@ def saved_with_first(path):
 def quote(text):
     return '"%s"' % (text.replace("\\", "\\\\").replace('"', '\\"'),)
 
+# Whether a client can be sent that (msgspec sends bytes, and no None as a key;
+# without it that is the other way around)
+def is_sent(value):
+    try:
+        webhooks.json_dumps(value)
+    except TypeError:
+        return False
+    return True
+
 def test_saved(path):
     for value in ("50%", "%", "%%", "%(name)s", "%(question_asked)s", "100 %d",
                   "a = b", "a: b", "[Variables]", "  spaces  ", "", "it's",
                   'a "quote"', "back\\slash", "two\nlines", "\n\n[x]\ny = 1",
                   "tab\t", "\r", "\u00e4\u00f6 \u2603", "\x00", 5,
                   -1, 1.5, -0., 1e300, True, None, [1, [2, "50%"]], (1,), (),
-                  {'a': {'b': "%"}}, {1: 2}, b"%\xff", "x" * 20000):
+                  {'a': {'b': "%"}}, {1: 2}, "x" * 20000) + (
+                      (b"%\xff",) if is_sent(b"") else ()):
         s = saved_with_first(path)
         # (one line of g-code: a line break only as Python writes it)
         error = s.run("SAVE_VARIABLE VARIABLE=label VALUE=%s"
@@ -89,8 +99,10 @@ def test_refused(path):
         "'" + "[" * 300 + "]" * 300 + "'", "'" + "-" * 5000 + "1'",
         "\"'\\x'\"", "1_", "'\x00'",
         # (a file can hold these, and no message to a client can)
-        "2+3j", '"{(1, 2): 3}"', '"{None: 1}"', '"[1, 2j]"',
+        "2+3j", '"{(1, 2): 3}"', '"[1, 2j]"',
         "\"'\\\\ud800'\"", "\"'\\\\ud83d\\\\ude00'\"")]
+    refused += ["VARIABLE=label VALUE=%s" % (quote(repr(v)),)
+                for v in ({None: 1}, b"%\xff") if not is_sent(v)]
     # Names that such a file can't hold
     refused += ["VARIABLE=%s VALUE=1" % (n,) for n in (
         "Label", "'a=b'", "'a:b'", "'#a'", "';a'", "'[a]'", "' a'", "'a '",

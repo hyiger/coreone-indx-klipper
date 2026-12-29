@@ -41,8 +41,8 @@ class SaveVariables:
             logging.exception(msg)
             raise self.printer.command_error(msg)
     # Whether the next start of klippy finds in a new file what was to be
-    # saved, and can send it to a client (an error there is a shutdown): a name
-    # or a value may be one that such a file or a message can't hold
+    # saved, and can send it to a client: a name or a value may be one that such
+    # a file or a message can't hold
     def _is_readable(self, filename, newvars, values):
         try:
             allvars = self._read_file(filename)

@@ -7,6 +7,7 @@
 
 import logging
 import json
+import webhooks
 
 class ExcludeObject:
     def __init__(self, config):
@@ -459,6 +460,12 @@ class ExcludeObject:
             except (ValueError, RecursionError):
                 raise gcmd.error("Unable to parse the CENTER or the POLYGON of"
                                  " object '%s'" % (name,))
+            try:
+                # (the status is sent to clients)
+                webhooks.json_dumps(obj)
+            except Exception:
+                raise gcmd.error("Invalid text in the definition of object"
+                                 " '%s'" % (name,))
 
             self._add_object_definition(obj)
 

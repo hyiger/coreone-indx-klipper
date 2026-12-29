@@ -128,8 +128,9 @@ jobs:
         refused klipper-h503-puppy.bin
 
   # The suites of the simulated machine take about 215 minutes one after
-  # the other.  Seven jobs side by side, each at most about 40 minutes on a
-  # free runner (the times of a run on 2026-12-20 in brackets).  The
+  # the other.  Eight jobs side by side, each at most about 40 minutes on a
+  # free runner, and the unit tests before them (the times of a run on
+  # 2026-12-20 in brackets, of macros and macro_cancel on 2026-12-29).  The
   # longest suites cannot be split further without splitting the suites
   # themselves.  Every suite of run_tests.sh is in exactly one job:
   # ci_suites_test.py checks that.
@@ -147,9 +148,12 @@ jobs:
         # (homing 31, head 3)
         - name: homing, head
           suites: head,homing
-        # (31)
+        # (22)
         - name: macros
           suites: macros
+        # (39)
+        - name: macros for a cancelled print
+          suites: macro_cancel
         # (macro_filament 30)
         - name: macros for filament
           suites: macro_filament
