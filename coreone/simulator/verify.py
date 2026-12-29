@@ -105,4 +105,12 @@ if __name__ == "__main__":
     check_idle()
     check_clock()
     if args.demo:
+        # M400 can return before idle_timeout has seen an empty planner.
+        # The upload still performs the complete idle check.
+        for _ in range(20):
+            with urlopen(URL + "objects/query?idle_timeout=state", timeout=4) as f:
+                motion = json.load(f)["result"]["status"]["idle_timeout"]["state"]
+            if motion != "Printing":
+                break
+            time.sleep(.1)
         demo(control)

@@ -7,7 +7,7 @@ import runpy
 import tempfile
 import unittest
 from unittest import mock
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 
 import client
 import run
@@ -268,6 +268,8 @@ class HardwareTest(unittest.TestCase):
 
 def idle():
     return dict(print_stats=dict(state="standby"),
+                webhooks=dict(state="ready"), idle_timeout=dict(state="Ready"),
+                **{"gcode_macro PRINT_AFTER": {"file": ""}},
                 indx_toolchanger=dict(print_active=False, host_print=False),
                 pause_resume=dict(is_paused=False), virtual_sdcard=dict(is_active=False))
 
@@ -279,6 +281,8 @@ class ControlTest(unittest.TestCase):
                                  ("print_stats", "state", "paused"),
                                  ("indx_toolchanger", "print_active", True),
                                  ("indx_toolchanger", "host_print", True),
+                                 ("idle_timeout", "state", "Printing"),
+                                 ("gcode_macro PRINT_AFTER", "file", "tile.gcode"),
                                  ("pause_resume", "is_paused", True),
                                  ("virtual_sdcard", "is_active", True)):
             objects = idle()
@@ -287,6 +291,32 @@ class ControlTest(unittest.TestCase):
                 for offline in (True, False):
                     with self.assertRaises(SystemExit):
                         client.check_outgoing("example", offline)
+                    with self.assertRaises(SystemExit):
+                        client.switch(None, "install", offline)
+
+    def test_partial_status_and_shutdown(self):
+        objects = {"webhooks": {"state": "error"}, "print_stats": {},
+                   "pause_resume": None, "indx_toolchanger": None}
+        with mock.patch.object(client, "request", return_value={"status": objects}):
+            client.check_outgoing(client.ADDRESS, False)
+            with self.assertRaises(SystemExit):
+                client.require_idle(objects)
+            objects["webhooks"]["state"] = "ready"
+            with self.assertRaises(SystemExit):
+                client.check_outgoing("other", False)
+            client.check_outgoing("other", True)
+            objects["print_stats"]["state"] = "paused"
+            with self.assertRaises(SystemExit):
+                client.check_outgoing("other", True)
+            objects["webhooks"]["state"] = "shutdown"
+            client.check_outgoing(client.ADDRESS, False)
+            with self.assertRaises(SystemExit):
+                client.check_outgoing("other", True)
+        with mock.patch.object(client, "request", side_effect=HTTPError(
+                "example", 502, "gateway", {}, None)):
+            client.check_outgoing("example", True)
+            with self.assertRaises(SystemExit):
+                client.check_outgoing("example", False)
 
     def test_offline_requires_explicit_choice(self):
         with mock.patch.object(client, "request", side_effect=URLError("offline")):
@@ -302,6 +332,10 @@ class ControlTest(unittest.TestCase):
             config = Path(folder) / "dockside.conf"
             original = "[dockside]\nprinter: 127.0.0.1:7125\nturn: 270\ncontrol: no\n"
             config.write_text(original)
+            restored = io.StringIO()
+            with mock.patch("sys.stdout", restored):
+                client.switch(config, "restore", False)
+            self.assertEqual(restored.getvalue().strip(), "already-restored")
             output = io.StringIO()
             with mock.patch.object(client, "request", return_value={"status": idle()}) as query:
                 with mock.patch("sys.stdout", output):
@@ -332,6 +366,10 @@ class ControlTest(unittest.TestCase):
             self.assertEqual(result["job"] is None, state != "ready")
             with mock.patch.dict(status_fn.__globals__, {"request": mock.Mock(
                     return_value=info)}):
+                if state in ("shutdown", "error"):
+                    status_fn(Path("/custom"), {}, "can-stop")
+                    with self.assertRaises(SystemExit):
+                        status_fn(Path("/custom"), {}, "idle")
                 with self.assertRaises(SystemExit):
                     status_fn(Path("/other"), {}, "ready")
                 if state != "ready":

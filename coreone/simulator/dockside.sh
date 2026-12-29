@@ -34,7 +34,13 @@ case "$action" in
     restore)
         [[ -z $data ]] || usage
         [[ -f $backup ]] || die "No original settings at $backup"
-        python3 "$here/client.py" "$conf" restore "$offline"
+        result=$(python3 "$here/client.py" "$conf" restore "$offline")
+        if [[ $result == already-restored ]]; then
+            saved=$(sudo mktemp "$backup.saved.XXXXXXXX")
+            sudo mv "$backup" "$saved"
+            echo "Dockside already points elsewhere. Left $conf unchanged and saved the old backup at $saved."
+            exit 0
+        fi
         sudo mv "$backup" "$conf"
         ;;
 esac
