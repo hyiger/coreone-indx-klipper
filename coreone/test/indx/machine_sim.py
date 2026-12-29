@@ -40,7 +40,8 @@ BLOCK_COUNT = CLOCK_TRACE + 3 * CLOCK_TRACE_SIZE
 BLOCKS = BLOCK_COUNT + 1
 MAX_BLOCKS = 4
 STALL_STUCK = BLOCKS + 4 * MAX_BLOCKS
-STATE_SIZE = (STALL_STUCK + 1) * 4
+MCU_STARTS = STALL_STUCK + 1
+STATE_SIZE = (MCU_STARTS + 1) * 4
 # What was known at a look at the clock (as in gpio_sim.c)
 CLOCK_TRACE_KINDS = {1: "after its timer was due", 2: "before its timer",
                      3: "no timer set, no sleep", 4: "no timer set, slept"}

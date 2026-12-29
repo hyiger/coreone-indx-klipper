@@ -177,6 +177,36 @@ class HardwareTest(unittest.TestCase):
         self.sim.update()
         self.assertEqual(self.sim.ext.fan_rpm, [0, 0, 3060])
 
+    def test_manual_placement(self):
+        with self.assertRaises(ValueError):
+            self.sim.command("dock -1")
+        with mock.patch.object(self.m, "motors_enabled", return_value=True):
+            with self.assertRaises(ValueError):
+                self.sim.command("dock 0")
+        with mock.patch.object(self.m, "motors_enabled", return_value=False):
+            xy = self.sim.command("dock 0")["xy"]
+            for got, want in zip(xy, self.m.dock_seat(0)):
+                self.assertAlmostEqual(got, want, places=2)
+            self.assertEqual(self.sim.command("center")["xy"], (125., 105.))
+
+    def test_firmware_restart(self):
+        with mock.patch("hardware.time.monotonic", return_value=20.) as clock:
+            self.m.insert_nozzle(0)
+            self.head.temp, self.head.target = 210., 220.
+            clock.return_value = 21.
+            self.head.reset()
+            self.assertTrue(205. < self.head.temp < 210.)
+            self.assertEqual(self.head.target, 0)
+        self.sim.ext.halted = True
+        self.sim.ext.bridge.append("stale")
+        self.sim.update()
+        self.assertTrue(self.sim.ext.halted)
+        self.m.mem[run.machine_sim.MCU_STARTS] += 1
+        self.sim.update()
+        self.assertFalse(self.sim.ext.halted)
+        self.assertEqual(self.sim.ext.bridge, [])
+        self.assertEqual(self.m.head_nozzle, 0)
+
     def test_cold_pick_and_passive_cooling(self):
         with mock.patch("hardware.time.monotonic", return_value=100.) as clock:
             self.m.insert_nozzle(0)
