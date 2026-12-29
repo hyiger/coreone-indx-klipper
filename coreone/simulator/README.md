@@ -178,7 +178,8 @@ chamber and cooling assumptions are approximations. Compare with a timed
 print on your own printer before relying on finish-time estimates.
 
 The Linux MCU and Klippy share a monotonic clock. The simulator allows
-about 50 ms for head responses and buffered load-cell samples. The virtual
+50 ms for a head response and one FIFO of buffered load-cell samples
+(32 samples at 366 Hz, about 87 ms) for probe monitoring. The virtual
 Linux MCU replays pin edges in scheduled order after a delay. Its timer
 dispatcher allows 250 ms of backlog to accommodate VM scheduling pauses.
 Physical boards still time pulses from the actual pin transition. A heavily
