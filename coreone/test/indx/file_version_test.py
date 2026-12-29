@@ -246,10 +246,10 @@ def test_values(sd_dir):
     print("ok   the values")
 
 # A world with one more macro
-def with_macro(sd_dir, script):
+def with_macro(sd_dir, script, *args):
     MACROS["another"] = script
     try:
-        return World(sd_dir, "another")
+        return World(sd_dir, "another", *args)
     finally:
         del MACROS["another"]
 
@@ -270,6 +270,45 @@ def test_other_file(sd_dir):
         check(ran == want if want else error == CHANGED % ("a.gcode",),
               "%s: '%s', ran %s" % (script, error, ran))
     print("ok   a macro with another file")
+
+# A delayed print, whose macro prints or loads another file first: it is still
+# the file of that very name, and none that has it in other capitals (#515)
+def test_other_file_in_a_delayed_print(sd_dir):
+    select = "M23 {params.FILENAME}\nM24"
+    for first, versions, goes, mapping in itertools.product(
+            ("", "M23 warm.gcode\n", "M23 warm.gcode\nSDCARD_RESET_FILE\n",
+             "M23 {params.FILENAME}\nM23 warm.gcode\n"),
+            (False, True), (False, True), (False, True)):
+        what = "%s, %s, goes %s, mapping %s" % (
+            repr(first), "versions" if versions else "none", goes, mapping)
+        w = with_macro(sd_dir, first + "M190 S60\n" + select, mapping)
+        w.write("warm.gcode", "G1 X5\n")
+        st = w.write("a.gcode")
+        w.write("A.GCODE", "G1 X80\n")
+        at = max([seen_after(os.stat(w.path + name))
+                  for name in ("a.gcode", "A.GCODE")])
+        check(w.ask("PRINT_AFTER FILE=a.gcode HOURS=2" + versions
+                    * params(st, at))[0] is None, "%s: not set" % (what,))
+        w.meanwhile = lambda: goes and os.unlink(w.path + "a.gcode")
+        error, ran, m = w.ask("TIMER _PRINT_AFTER")
+        kept = mapping and w.mapping.get_status(0.)['kept']
+        variables = w.objects["gcode_macro PRINT_AFTER"].variables
+        check(not kept and not variables['file'] and not variables['asking'],
+              "%s: something is left: %s" % (what, variables))
+        if goes:
+            check(error and "a.gcode" in error and "A.GCODE" in error
+                  and not ran and not m.sd.is_active(), "%s: '%s', ran %s"
+                  % (what, error, ran))
+            # (a start of its own takes a name as an old host sends it)
+            w.meanwhile = lambda: None
+            error, ran, m = w.ask("SDCARD_PRINT_FILE FILENAME=a.gcode")
+            check(error is None and ran == ["G1 X80"], "%s, a start after it:"
+                  " '%s', ran %s" % (what, error, ran))
+        else:
+            check(error is None and ran == ["G1 X20"], "%s: '%s', ran %s"
+                  % (what, error, ran))
+        os.unlink(w.path + "A.GCODE")
+    print("ok   a delayed print with another file first")
 
 # M24 in such a macro, without an M23 right before it
 def test_no_select(sd_dir):
@@ -484,7 +523,8 @@ def test_delayed(sd_dir):
 
 def main():
     logging.disable(logging.CRITICAL)
-    for test in (test_start, test_values, test_other_file, test_no_select,
+    for test in (test_start, test_values, test_other_file,
+                 test_other_file_in_a_delayed_print, test_no_select,
                  test_open_file, test_delayed):
         with tempfile.TemporaryDirectory() as sd_dir:
             test(sd_dir)

@@ -27,7 +27,7 @@ IDLE_CONFIG = os.path.join(harness.macros_test.MACRO_DIR,
                            "idle_timeout.cfg")
 PA = "gcode_macro PRINT_AFTER"
 FILE = "later.gcode"
-STARTED = 'SDCARD_PRINT_FILE FILENAME="%s"' % (FILE,)
+STARTED = 'SDCARD_PRINT_FILE FILENAME="%s" DUE=1' % (FILE,)
 ASK = "action:prompt_begin Is the plate clear?"
 BUSY = "wasn't started because a print is running"
 
@@ -380,7 +380,7 @@ def test_empty_name():
         m = Machine()
         m.run('PRINT_AFTER FILE="%s" MINUTES=5' % (name,))
         out = m.fire()
-        check('SDCARD_PRINT_FILE FILENAME="%s"' % (name,) in out,
+        check('SDCARD_PRINT_FILE FILENAME="%s" DUE=1' % (name,) in out,
               "'%s': %s" % (name, out))
 
 # The times that are taken: fractions too, and what is not given is 0
@@ -980,7 +980,7 @@ def test_answer_before_a_restart():
                 continue
             check(False, "%s was taken for %s: %s"
                   % (button, name, m2.printer.ran))
-        start = 'SDCARD_PRINT_FILE FILENAME="%s"' % (name,)
+        start = 'SDCARD_PRINT_FILE FILENAME="%s" DUE=1' % (name,)
         out = m2.run(clear2)
         check(out.count(start) == 1, "%s: %s" % (clear2, out))
         # (once)

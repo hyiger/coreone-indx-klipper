@@ -672,11 +672,16 @@ class Later(harness.Printer):
                 self.mapping, "cmd_" + name)(self._params())
         self.mapping = None
     # A macro in place of SDCARD_PRINT_FILE: the g-code of it, and what
-    # happens while its M190 waits
+    # happens while its M190 waits.  (The virtual sdcard has its step in front
+    # of it: _handle_ready)
     def add_start_macro(self, script, meanwhile):
-        self.macros["SDCARD_PRINT_FILE"] = script
+        self.macros["OWN_SDCARD_PRINT_FILE"] = script
         self.on["BASE_SDCARD_PRINT_FILE"] = self.on["SDCARD_PRINT_FILE"]
         self.on["M190"] = lambda p: meanwhile()
+        self.m.sd.prev_print_file = lambda gcmd: self.run(
+            "OWN_SDCARD_PRINT_FILE " + gcmd.get_raw_command_parameters())
+        self.on["SDCARD_PRINT_FILE"] = (
+            lambda p: self.m.sd.cmd_seen_SDCARD_PRINT_FILE(self._params()))
     # The parameters of the last command: A=1, or as M863 has them (A1)
     def _params(self):
         params = {}
@@ -986,7 +991,7 @@ def test_delayed_print_not_begun(m):
         check(of_mapping(p) == now + [False, None, None, None],
               "a macro that %s: %s, was %s" % (what, of_mapping(p), now))
         # The next print is somebody else's
-        del p.macros["SDCARD_PRINT_FILE"]
+        p.on["SDCARD_PRINT_FILE"] = p.on["BASE_SDCARD_PRINT_FILE"]
         p.run('SDCARD_PRINT_FILE FILENAME="next.gcode"')
         m.reactor.run()
         check(m.gcode.ran == ["T0", "G1 X30"] and m.picks == [(1, [])],
@@ -1240,8 +1245,8 @@ def test_delayed_print_declined(m):
     logging.disable(logging.NOTSET)
 
 # A macro in place of SDCARD_PRINT_FILE may wait before it starts the file,
-# and that may go away meanwhile: the name still means that file, up to the
-# next one that is loaded
+# and that may go away meanwhile: the name still means that file, as long as
+# the start of the delayed print runs, whatever is loaded before it (#515)
 def test_checked_name(m):
     sd_dir = os.path.join(m.sd.sdcard_dirname, "checked")
     def machine(mapping=False):
@@ -1261,6 +1266,12 @@ def test_checked_name(m):
     for name, script in (
             ("later.gcode", "M190 S60\nBASE_SDCARD_PRINT_FILE {rawparams}"),
             ("/later.gcode", "M190 S60\nM23 {params.FILENAME}\nM24"),
+            ("later.gcode", "M23 other.gcode\nM190 S60\n"
+             "M23 {params.FILENAME}\nM24"),
+            ("later.gcode", "M190 S60\nM23 other.gcode\n"
+             "M23 {params.FILENAME|upper}\nM24"),
+            ("sub/later.gcode", "M23 other.gcode\nM190 S60\nM23 other.gcode\n"
+             "BASE_SDCARD_PRINT_FILE {rawparams}"),
             ("sub/later.gcode",
              "M190 S60\nBASE_SDCARD_PRINT_FILE {rawparams}")):
         path = os.path.join(sd_dir, name.lstrip("/"))
@@ -1295,32 +1306,21 @@ def test_checked_name(m):
                     check(not mapping or of_mapping(p)
                           == before + [False, None, None, None],
                           "%s: %s" % (what, mapping and of_mapping(p)))
-    # It is one load that takes no other file, by whichever command, and only
-    # for that name: after it, or after one of another file, a name in other
-    # capitals is taken as always
+    # That is for this start alone: a name in other capitals is taken as always
+    # while the delayed print waits, and after it, also after a refused one
     def send(p, command):
         msg = refused(p.run, command)
         p.m.reactor.run()
         return msg
     for command in ('SDCARD_PRINT_FILE FILENAME="later.gcode"',
                     "M23 later.gcode"):
-        for then in ("nothing", "loaded", "other name", "refused"):
+        for then in ("nothing", "fired"):
             what = "%s, %s" % (command, then)
             m, p = machine()
             p.set("later.gcode")
-            if then == "loaded":
-                check(send(p, "M23 other.gcode") is None, what)
             os.remove(os.path.join(sd_dir, "later.gcode"))
-            if then == "other name":
-                check(send(p, "M23 LATER.gcode") is None
-                      and m.stats.filename == "LATER.GCODE", what)
-            if then == "refused":
-                # (what can not be loaded over a paused print is no load)
-                m.stats.state = 'paused'
-                check(send(p, "M23 other.gcode") is not None, what)
-                m.stats.state = 'standby'
-            if then in ("nothing", "refused"):
-                msg = send(p, command)
+            if then == "fired":
+                msg = refused(p.fire)
                 check(msg is not None and "later.gcode. The" in msg
                       and "has LATER.GCODE" in msg
                       and m.sd.current_file is None and not m.gcode.ran,

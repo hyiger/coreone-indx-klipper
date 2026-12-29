@@ -629,7 +629,8 @@ def test_later_file():
         m.tool_mapping(RESTORE=1, FILENAME="a file.gcode")
         # (the very file, #483: sd_error_cancel_test)
         check(m.gcode.ran == ['_SDCARD_CHECK_START FILENAME="a file.gcode"\n'
-                              'SDCARD_PRINT_FILE FILENAME="a file.gcode"'],
+                              'SDCARD_PRINT_FILE FILENAME="a file.gcode"'
+                              ' DUE=1'],
               "ran %s" % (m.gcode.ran,))
         m.mapped("in the print that waited")
         # (and that version of it)

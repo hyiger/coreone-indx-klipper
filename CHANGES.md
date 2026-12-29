@@ -4699,6 +4699,26 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   the tool mapping and the spool joins of the delayed print for the next print: they are forgotten now, as
   after an error (#504). `host_lines_test.py`, `sd_error_cancel_test.py`, `tool_mapping_test.py`. — 2026-12-28
 
+- **The end of a print file, and what it leaves behind (host-side and macros, NO reflash; ⚠ SIMULATED
+  ONLY).**
+  - An error of the SD card as a file was closed shut Klipper down, also after its last line (#513). It is
+    noted in the log now. A file that was read and run to its end is complete all the same.
+  - A pause ran up to 100 lines that a host had sent ahead before it parked the head, and any more after
+    that: they printed where the head was parked (#517). It is all that were read now, up to 1000.
+  - A delayed print whose macro in place of `SDCARD_PRINT_FILE` loaded another file first could print a file
+    with a similar name (#515). The start itself says that it is one of a delayed print now
+    (`SDCARD_PRINT_FILE DUE=1`), and its exact name holds as long as that runs.
+  - `EXCLUDE_OBJECT CURRENT=1 JOB=<n>` skipped the last object of a print, which `NAME` refuses (#520).
+  - What a file leaves is gone with its end: its objects and the skipped ones, a pressure advance
+    calibration that it asked for and didn't get to (`M574`), the area that `G29` probes (`M555`). A print
+    of a host that followed and didn't say so had them, and left out its objects of the same names.
+  - `RESUME FAN=0` of a screen is refused if the heat break fan stands still by the time that it runs
+    (Dockside #344). `_SCREEN_CHECK.covers` has `resume_fan` for it. And `_PRINT_CHECK TOOL=<n> NOZZLE=<mm>`
+    refuses what a screen sends for a tool that has another nozzle by then (`tool_nozzle`).
+
+  Tests: `sdcard_thread_test.py`, `host_lines_test.py`, `file_version_test.py`, `exclude_object_test.py`,
+  `new_print_test.py`, `heat_cancel_test.py`, `print_check_test.py` and others. — 2026-12-28
+
 - **A print starts only with the version of the file that somebody has seen (host-side and macros, NO
   reflash; ⚠ SIMULATED ONLY).** A file could be replaced after somebody had looked at it on a screen, and
   the new version was printed, with other tools or temperatures perhaps (Dockside #328). `SDCARD_PRINT_FILE`

@@ -105,11 +105,16 @@ class SlowFile(io.FileIO):
             raise OSError(errno.EIO, "Input/output error")
         return io.FileIO.readinto(self, buf)
     def close(self):
-        if not self.closed:
+        was_open = not self.closed
+        if was_open:
             self.disk.hold("close")
         io.FileIO.close(self)
+        if was_open and self.disk.close_fails:
+            self.disk.failed_closes += 1
+            raise OSError(errno.EIO, "close failed")
 
 class Disk:
+    close_fails, failed_closes = False, 0
     def __init__(self, slow=SLOW, bad=None, hold_at=None, watch=False):
         self.slow, self.bad, self.watch = slow, bad, watch
         # What else klippy did (Machine.tick), and the reads that held it up
@@ -266,6 +271,57 @@ def test_no_file():
 
 # A pause while a read is on its way: it holds, and the print goes on with
 # the line that is due
+# An error when a file is closed (#513): all of it was read by then.  A print
+# that has run to its end is complete, and klippy goes on
+def test_close_fails():
+    for text in ("MARK N=0\n", "MARK N=0", "", "MARK N=0\nMARK N=1"):
+        m = Machine(slow=.002)
+        with open(m.path, "w") as f:
+            f.write(text)
+        lines = list(range(text.count("MARK")))
+        def script():
+            m.disk.close_fails = True
+            for count in (1, 2):
+                m.start()
+                m.wait(m.is_over, "the end of the print")
+                check(m.stats.state == "complete" and m.sd.current_file is None
+                      and m.ran == lines * count and m.disk.failed_closes
+                      == count and not m.printer.shutdowns,
+                      "%r, print %d: %s, ran %s, %d closes failed" % (
+                          text, count, m.stats.state, m.ran,
+                          m.disk.failed_closes))
+                check(len([s for s in m.said if "Done printing" in s]) == count,
+                      "%r, print %d: said %s" % (text, count, m.said))
+        m.run(script)
+    # ... and one that is stopped, or a file that is only taken away again
+    m = Machine(slow=.002)
+    def script():
+        m.disk.close_fails = True
+        m.start()
+        m.wait(lambda: m.ran, "the first line")
+        m.sd.do_cancel()
+        m.wait(m.is_over, "the end of the canceled print")
+        check(m.stats.state == "cancelled" and m.sd.current_file is None
+              and m.disk.failed_closes == 1, "canceled: %s, %d" % (
+                  m.stats.state, m.disk.failed_closes))
+        for line, count in (("M23 a.gcode", 1), ("SDCARD_RESET_FILE", 2),
+                            ("M23 a.gcode", 2), ("M23 a.gcode", 3),
+                            ("_SDCARD_CHECK_START FILENAME=a.gcode", 4)):
+            m.gcode.run_script(line)
+            check(m.disk.failed_closes == count
+                  and (m.sd.current_file is None) == ("RESET" in line),
+                  "%s: %d closes failed, %s" % (line, m.disk.failed_closes,
+                                                m.sd.current_file))
+        del m.ran[:]
+        m.write_file(3)
+        m.start()
+        m.wait(m.is_over, "the end of the next print")
+        check(m.stats.state == "complete" and m.ran == [0, 1, 2]
+              and not m.printer.shutdowns, "the next print: %s, %s"
+              % (m.stats.state, m.ran))
+    m.run(script)
+    print("ok   a file that can't be closed")
+
 def test_pause_in_a_read():
     m = Machine()
     def script():

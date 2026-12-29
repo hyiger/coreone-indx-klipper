@@ -174,10 +174,15 @@ class PauseResume:
                 raise self.gcode.error("%s: %s has to be a whole number. No"
                                        " print was %s."
                                        % (name, key, DONE[name]))
+        if name == "RESUME" and 'FAN' in params:
+            found['FAN'] = 0
+            if params.pop('FAN').strip() != "0":
+                raise self.gcode.error("RESUME: FAN has to be 0. No print was"
+                                       " resumed.")
         if found:
             script = " ".join([name] + ["%s=%s" % (key, shlex.quote(value))
                                         for key, value in params.items()])
-        return found.get('JOB'), found.get('PAUSE'), script
+        return (found.get('JOB'), found.get('PAUSE'), 'FAN' in found, script)
     # (a menu and a touch screen only log an error)
     def _refuse(self, msg):
         self.gcode._respond_error(msg)
@@ -193,7 +198,7 @@ class PauseResume:
             return
         name = gcmd.get_command()
         try:
-            job, pause, script = self.split_job(gcmd, script)
+            job, pause, needs_fan, script = self.split_job(gcmd, script)
         except self.gcode.error as e:
             # (it is no error of the line that may run now)
             with self.gcode.get_mutex():
@@ -215,6 +220,8 @@ class PauseResume:
             # again and again)
             self.requests.remove(request)
             if self._is_due(name, job, pause):
+                if needs_fan:
+                    self._check_fan()
                 self.gcode.run_script_in_mutex(script)
     def _is_due(self, name, job, pause):
         now, source = self._find_job()
@@ -242,6 +249,14 @@ class PauseResume:
                              " it wasn't %s. Try again if you mean this pause"
                              % (DONE[name],))
         return True
+    # What a screen sends that showed a fan that turns (FAN=0, as that of
+    # _PRINT_CHECK): it may have stopped while this waited for its turn, and to
+    # resume heats the nozzle first of all
+    def _check_fan(self):
+        fan = self.printer.lookup_object('indx_heatbreak_fan', None)
+        if fan is not None and fan.stalled:
+            self._refuse("The heat break fan isn't turning, so the print wasn't"
+                         " resumed. Check the fan first")
     def _is_asked(self, name):
         if not self.requests:
             return False

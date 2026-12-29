@@ -25,6 +25,8 @@ class ExcludeObject:
                                             self._handle_start_file)
         self.printer.register_event_handler("indx_toolchanger:host_print",
                                             self._handle_host_print)
+        self.printer.register_event_handler("indx_toolchanger:job",
+                                            self._handle_job)
         self.printer.register_event_handler("homing:home_rails_end",
                                             self._handle_homed)
         self.printer.register_event_handler("homing:home_via_probe_end",
@@ -126,6 +128,15 @@ class ExcludeObject:
     def _handle_host_print(self, state, marked=False):
         if (marked or state == "end") and not self._is_file_job():
             self._reset_file()
+
+    # The print of a file is over, also at its normal end: a host that prints
+    # after it, and doesn't say so, has objects of its own.  (This may come in
+    # the middle of a move, as a status is asked for: the transform stays.)
+    def _handle_job(self, number, source, state, prev_state):
+        if source == "file" and state == "none":
+            self.objects = []
+            self.excluded_objects = []
+            self.current_object = None
 
     # A homed axis is where it was homed, whatever the g-code had for it
     def _handle_homed(self, homing_state, rails):
@@ -396,8 +407,10 @@ class ExcludeObject:
         name = gcmd.get('NAME', '').upper()
         if gcmd.get('JOB', None) is not None:
             self._check_job(gcmd)
-            if name and not reset:
-                self._check_object(gcmd, name)
+            # (whichever way it is named)
+            meant = name or (current and self.current_object)
+            if meant and not reset:
+                self._check_object(gcmd, meant)
 
         if reset:
             if name:

@@ -443,9 +443,10 @@ class InvalidLine(str):
 # them has ended meanwhile)
 MAX_LINES = 20
 MAX_LINES_HELD = 1000
-# ... and before a pause.  A host with more lines on their way than that waits
-# for no answer: it writes a whole file, and would never be paused
-MAX_LINES_AHEAD = 100
+# ... and before a pause: as many as were read, or a line of the print would run
+# where the head is parked (#517).  (A host with more of them on their way waits
+# for no answer: it writes a whole file, and would never be paused)
+MAX_LINES_AHEAD = MAX_LINES_HELD
 # How long a host may take for its next line, once it reads an "ok", and how
 # long to read at most until that long nothing came, or for the end of a line
 # (seconds)

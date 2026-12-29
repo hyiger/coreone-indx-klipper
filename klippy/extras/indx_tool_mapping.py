@@ -612,8 +612,7 @@ class IndxToolMapping:
         self.joins.joins = list(joins)
     def _start_file(self, filename, seen, before):
         number = self.changer.current_job()[0]
-        if seen:
-            seen = seen + [('DUE', 1)]
+        seen = seen + [('DUE', 1)]
         try:
             # (the very file, or none: SDCARD_PRINT_FILE also takes one
             # whose name differs in upper and lower case, #483)

@@ -357,6 +357,44 @@ def test_job_as_written():
                   and m.ran == ["SLOW", "MARK"],
                   "%s %s: %s, %s" % (name, job, asked, m.state()))
 
+# A RESUME with FAN=0 heats no nozzle whose heat break fan stopped while it
+# waited for its turn: the print stays paused
+def test_resume_with_the_fan():
+    class Fan:
+        stalled = False
+    stands = ("!! The heat break fan isn't turning, so the print wasn't"
+              " resumed. Check the fan first")
+    for changer, line, stops, right in itertools.product(
+            (False, True), ("RESUME JOB=1 PAUSE=1 FAN=0", "RESUME FAN=0",
+                            "resume fan=0 velocity=5 job=1", "RESUME JOB=1",
+                            "RESUME FAN=1", "RESUME JOB=1 FAN="),
+            (None, 8., 9.5), (False, True)):
+        m, fan = Machine(False, changer), Fan()
+        what = "changer %s, %s, stops %s, has a fan %s" % (
+            changer, line, stops, right)
+        if right:
+            m.objects['indx_heatbreak_fan'] = fan
+        m.add_macro("RESUME", "%s")
+        m.print_file("SLOW", "MARK")
+        m.script(4., "PAUSE")
+        if stops is not None:
+            m.at(stops, lambda: setattr(fan, "stalled", True))
+        # (the resume comes while a command runs, until 10.)
+        m.script(8.5, "SLOW")
+        asked = m.script(9., line)
+        m.run(30.)
+        what += ": %s, %s" % (asked, m.state())
+        if "FAN=" in line.upper() and "FAN=0" not in line.upper():
+            check(asked['error'] and "FAN has to be 0" in asked['error']
+                  and m.stats.state == "paused" and not m.macro_params, what)
+        elif "FAN" in line.upper() and stops is not None and right:
+            check(m.has_said(stands) and asked['error'] == stands[3:]
+                  and m.stats.state == "paused" and not m.macro_params, what)
+        else:
+            check(asked['error'] is None and m.stats.state == "complete"
+                  and not {"PAUSE", "JOB", "FAN"} & set(m.macro_params[-1]),
+                  what)
+
 # A RESUME of a screen is for the pause that somebody saw: the number of it is
 # in the command (PAUSE=), or it is the one that there was when it came.  If
 # the print went on and was paused again since, by whatever, it is refused
