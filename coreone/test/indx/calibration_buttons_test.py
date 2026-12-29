@@ -278,6 +278,30 @@ def test_not_saved():
               == (None if only else "bed"), "the next start: %s, %s"
               % (later.ran, printer.variables))
 
+# Its watch waits from the beginning of a step until the script of that is
+# over, which is after SAVE_CONFIG: what was saved is no error of the step, and
+# the next start of Klipper goes on
+def test_saved():
+    def saves(printer):
+        printer.status['configfile']['save_config_pending'] = False
+    for only in (False, True):
+        for command, step in (("_CAL_HOME_MEASURE", "home"),
+                              ("_CAL_SKIP", "bed")):
+            printer, error, kept = press(command, pending=True, step=step,
+                                         only=only, on={'SAVE_CONFIG': saves})
+            check(error is None and "SAVE_CONFIG" in printer.ran, "%s: %s, %s"
+                  % (command, error, printer.ran))
+            before, printer.ran = dict(printer.variables), []
+            printer.run("_CAL_WATCHED")
+            check(not printer.ran and printer.variables == before,
+                  "%s, then its watch: %s" % (command, printer.ran))
+            later = Printer(variables=printer.variables, step="none")
+            later.run("_CAL_RESUMED")
+            check(later.status[CAL].step == (
+                "none" if only else {'home': "docks", 'bed': "offsets"}[step])
+                  and later.effects(), "%s, the next start: %s"
+                  % (command, later.ran))
+
 # The print of a host is over
 def idle(printer):
     printer.status['indx_toolchanger']['print_active'] = False
