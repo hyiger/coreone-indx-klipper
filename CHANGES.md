@@ -4792,7 +4792,9 @@ copyright notices and per-file license headers are **retained unchanged**; the l
     tool is saved later. (Feeding the new filament needs room on the disk again: `M600` shows the question
     once more.) So are the hours of the filter, and filament that was pulled out by hand.
   - The tool offset calibration left the head in front of the sensor.
-  - The guided calibration took a step as done although `SAVE_CONFIG` had failed.
+  - The guided calibration took a step as done although `SAVE_CONFIG` had failed. (What tells the two apart:
+    `configfile.save_config_pending` is false once the settings are in `printer.cfg`, and not only after the
+    restart that follows.)
 
   And a `printer.cfg` or the name of a `.bbf` file that is no UTF-8 stopped Klipper. Tests:
   `save_variables_test.py`, `filament_spool_test.py`, `nozzles_test.py`, `head_in_dock_test.py`,
