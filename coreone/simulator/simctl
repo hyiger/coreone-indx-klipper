@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""Operate the Core One simulator on this Pi.
+
+ready                 Check Moonraker, Klipper and the simulation directory
+idle                  Also check that no host or SD job is active or paused
+status                Show simulated hardware and current job
+print FILE            Upload a sliced file to Moonraker and start it
+demo                  Print the included two-tool PrusaSlicer example
+insert N | remove N   Change filament presence at tool N (0 to 7)
+door open|closed      Set the door switch
+fan stalled|ok        Stop or restore the heatbreak fan
+chamber C|auto        Override or release the chamber temperature
+fail-pick             Obstruct the next three pickup attempts
+clear-bed             Take the previous print off the bed
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+from client import ACTIVITY, URL, request, require_idle, upload
+
+
+def hardware(data, command):
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
+        s.bind("\0indx-sim-%d" % os.getpid())
+        s.settimeout(3)
+        s.sendto(command.encode(), str(data / "comms/control"))
+        reply = json.loads(s.recv(65536))
+        if "error" in reply:
+            raise SystemExit(reply["error"])
+        return reply
+
+
+def printer_status(data, status, cmd):
+    status.update(state="unavailable", state_message="", job=None)
+    try:
+        info = request("/printer/info")
+        if info["config_file"] != str(data / "config/printer.cfg"):
+            raise SystemExit("Moonraker is connected to a different printer")
+        status.update(state=info["state"], state_message=info.get("state_message", ""))
+        if status["state"] != "ready":
+            if cmd != "status":
+                raise SystemExit(status["state_message"] or status["state"])
+        elif cmd != "ready":
+            objects = request(ACTIVITY)["status"]
+            if cmd != "status":
+                require_idle(objects)
+            status["job"] = objects["print_stats"]
+            status["changer"] = objects.get("indx_toolchanger")
+    except (OSError, KeyError, ValueError, TypeError, AttributeError) as error:
+        if cmd != "status":
+            raise SystemExit("Cannot verify printer state (%s)" % error)
+        status.update(state="unavailable", state_message=str(error), job=None)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--data", type=Path, default=Path.home() / "coreone-sim-data")
+    parser.add_argument("command", nargs="+")
+    args = parser.parse_args()
+    data = args.data.resolve()
+    if not (data / ".indx-simulator").is_file():
+        raise SystemExit("No simulator at %s" % data)
+    cmd, *params = args.command
+    if cmd not in ("print", "demo", "ready", "idle", "status"):
+        print(json.dumps(hardware(data, " ".join(args.command)), indent=2))
+        return
+    status = hardware(data, "status")
+    printer_status(data, status, cmd)
+    if cmd in ("ready", "idle"):
+        print("Core One INDX simulator %s at %s" % (cmd, URL))
+        return
+    if cmd == "status":
+        print(json.dumps(status, indent=2))
+        return
+    if cmd == "demo" and not params:
+        path = Path(__file__).resolve().parents[1] / "test/indx/print_two_tools.gcode"
+    elif cmd == "print" and len(params) == 1:
+        path = Path(params[0])
+    else:
+        parser.error("Use demo or print FILE")
+    upload(path)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise SystemExit(str(error))
