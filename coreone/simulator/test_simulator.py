@@ -1,9 +1,12 @@
 # Run with python3 coreone/simulator/test_simulator.py. GPLv3.
 import configparser
+import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
+import run
 import printer
 
 
@@ -107,6 +110,84 @@ class ConfigurationTest(unittest.TestCase):
         printer.initialize(self.data, False)
         self.assertEqual(self.read("variables.cfg")["Variables"]["fil_tool3"], "'PETG'")
         self.assertNotIn("dock0_position", self.read("printer.cfg")["indx_toolchanger"])
+
+
+class HardwareTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(dir="/tmp")
+        self.addCleanup(temp.cleanup)
+        data = Path(temp.name)
+        printer.initialize(data, False)
+        (data / "config/indx_auto_retract.state").write_text(json.dumps(
+            dict(retracted=[None, 8.], auto=[False, True])))
+        self.sim = run.Machine(data, str(data / "gpio"), .68)
+        self.addCleanup(self.sim.close)
+        self.m = self.sim.machine
+        self.head = self.sim.head
+
+    def test_chamber_response_and_tachs(self):
+        self.assertEqual(self.sim.command("chamber 61")["chamber"], 61.)
+        self.assertEqual(self.sim.command("chamber auto")["chamber"], 25.)
+        self.sim.ext.config = [0, 255, 0]
+        self.sim.update()
+        self.assertEqual(self.sim.ext.fan_rpm, [5100, 5100, 0])
+        self.sim.ext.config = [0, 0, 255]
+        self.sim.update()
+        self.assertEqual(self.sim.ext.fan_rpm, [0, 0, 3060])
+
+    def test_cold_pick_and_passive_cooling(self):
+        with mock.patch("hardware.time.monotonic", return_value=100.) as clock:
+            self.m.insert_nozzle(0)
+            self.head.temp = 215.
+            self.m.insert_nozzle(None)
+            self.m.insert_nozzle(1)
+            self.assertEqual(self.head.temp, 25.)
+            self.head.temp = 150.
+            clock.return_value = 110.
+            self.m.insert_nozzle(0)
+            self.assertTrue(175 < self.head.temp < 185)
+            self.m.insert_nozzle(None)
+            clock.return_value = 610.
+            self.m.insert_nozzle(1)
+            self.assertAlmostEqual(self.head.temp, 25., places=1)
+
+    def test_reload_and_tip_flow(self):
+        self.assertEqual(self.sim.command("insert 1")["retracted"][1], 8.)
+        self.m.insert_nozzle(1)
+        self.head.temp = 215.
+        z = self.m.bed_floor(*self.m.position()) + .2
+        self.m.mem[run.machine_sim.STEPS_Z] = round(z * run.machine_sim.Z_STEPS)
+        self.m._update_filament(8.)
+        self.assertEqual(self.head.flow_mm, 0.)
+        self.assertFalse(self.m.printed)
+        self.m._update_filament(1.)
+        self.assertEqual(self.m.printed[1], 1.)
+        self.assertEqual(self.head.flow_mm, 1.)
+        self.m._update_filament(-2.)
+        self.m._update_filament(2.)
+        self.m.tight_need = 1.
+        self.m._update_filament(1.)
+        self.assertEqual(self.head.flow_mm, 1.)
+        self.sim.command("remove 1")
+        self.m._update_filament(2.)
+        self.assertEqual(self.head.flow_mm, 1.)
+
+    def test_power_under_load(self):
+        h = self.head
+        self.m.insert_nozzle(0)
+        h.mode = "app"
+        h.target = 215.
+        h.temp = 214.7
+        def power(rate):
+            before = h.energy_uj
+            for i in range(500):
+                self.m._update_filament(rate * .01)
+                h._update_thermal(h.last_thermal_time + .01)
+            return (h.energy_uj - before) / 5e6
+        idle, purge, recovery = power(0), power(8), power(0)
+        self.assertGreater(purge, idle * 1.8)
+        self.assertAlmostEqual(idle, recovery, delta=1.)
+        self.assertEqual(h.feedrate, 0)
 
 
 if __name__ == "__main__":

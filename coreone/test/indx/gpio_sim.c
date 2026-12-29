@@ -531,7 +531,11 @@ ioctl(int fd, unsigned long request, ...)
 #define NSECS 1000000000LL
 // How late a wake up may be, and how long the process may go without
 // looking at the clock, before the time is taken for lost
+// The long-running simulator also runs on hosts with coarse wakeups.
+// Keep the test suite's stricter setting unless the build opts in.
+#ifndef WAKE_SLACK_NS
 #define WAKE_SLACK_NS 100000LL
+#endif
 #define RUN_SLACK_NS 500000LL
 // Lost time is made up for afterwards, by a clock that is fast by one
 // part in this many.  (Soon enough for the host not to take the clock
