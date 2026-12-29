@@ -62,6 +62,15 @@ class ConfigurationTest(unittest.TestCase):
         self.assertIn("include " + printer.SENSOR, cfg)
         self.assertNotIn("tool_offset_sensor", cfg)
 
+    def test_setup_provisions_firmware_once(self):
+        printer.initialize(self.data, False)
+        firmware = self.data / printer.FIRMWARE
+        self.assertEqual(firmware.read_bytes(),
+                         printer.extension_sim.ExtensionSim().sensor_firmware)
+        firmware.write_bytes(b"already extracted")
+        printer.initialize(self.data, False)
+        self.assertEqual(firmware.read_bytes(), b"already extracted")
+
     def test_update_legacy_config(self):
         printer.initialize(self.data, False)
         cfg = self.config / "printer.cfg"

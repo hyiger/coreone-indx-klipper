@@ -10,6 +10,7 @@ import tempfile
 CORE = Path(__file__).resolve().parents[1]
 TESTS = CORE / "test" / "indx"
 sys.path.insert(0, str(TESTS))
+import extension_sim
 import machine_sim
 import run_print_test
 
@@ -204,6 +205,13 @@ def initialize(data, fresh, stack=None):
             raise SystemExit("This simulator is already running")
     for name in ("comms", "config", "gcodes", "logs", "indx"):
         (data / name).mkdir(exist_ok=True)
+    # Provision the fixture before writing any include that enables it.
+    # An extraction through INDX_SETUP_SENSOR_FIRMWARE survives a restart.
+    firmware = data / FIRMWARE
+    if not firmware.exists():
+        with tempfile.NamedTemporaryFile(dir=firmware.parent, delete=False) as tmp:
+            tmp.write(extension_sim.ExtensionSim().sensor_firmware)
+        os.replace(tmp.name, firmware)
     write_config(data / "config" / SENSOR, sensor_config(data))
     cfg = data / "config/printer.cfg"
     if cfg.exists():
