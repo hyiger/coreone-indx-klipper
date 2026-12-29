@@ -12,7 +12,7 @@ if (( $# )); then shift; fi
 case "$action" in
     help|-h|--help)
         echo "usage: $0 start [--fresh] | use [--offline] | restore [--offline]"
-        echo "       $0 verify [--demo] | print FILE | demo | status | serial | logs | stop"
+        echo "       $0 verify [--demo] | print FILE | demo | status | serial | forward | logs | stop"
         echo "       $0 <simctl command>   (for example, chamber 60 or clear-bed)"
         exit ;;
     use) exec "$here/dockside.sh" use --docker "$@" ;;
@@ -77,6 +77,9 @@ PY
         docker_cmd stop "$name" ;;
     logs) docker_cmd logs --tail 60 "$name" ;;
     serial) exec python3 "$here/bridge.py" "${engine[@]}" ;;
+    forward)
+        docker_cmd exec "$name" simctl ready
+        exec python3 "$here/bridge.py" --forward "${engine[@]}" ;;
     verify) docker_cmd exec "$name" verify.py "$@" ;;
     print)
         [[ $# == 1 && -f $1 ]] || die "usage: $0 print FILE"

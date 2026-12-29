@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Expose the container's G-code PTY to one serial client on the Pi."""
+"""Connect a host serial client or a local Docker Desktop Moonraker client."""
 import fcntl
 import os
 from pathlib import Path
 import pty
 import select
+import socket
+import socketserver
 import subprocess
 import sys
 import tty
@@ -29,6 +31,23 @@ def inside():
     with open(path, "r+b", buffering=0) as port:
         tty.setraw(port)
         relay(port.fileno(), 0, 1)
+
+
+def forward(engine):
+    # Docker Desktop can isolate the VM's loopback from the Mac. Use one
+    # Docker stream per HTTP or WebSocket connection, with no published port.
+    class Handler(socketserver.BaseRequestHandler):
+        def handle(self):
+            subprocess.run([*engine, "exec", "-i", "coreone-sim", "python3",
+                            "coreone/simulator/bridge.py", "--moonraker"],
+                           stdin=self.request, stdout=self.request)
+
+    class Server(socketserver.ThreadingTCPServer):
+        allow_reuse_address = True
+
+    with Server(("127.0.0.1", 17125), Handler) as server:
+        print("Moonraker on http://127.0.0.1:17125 (Ctrl-C to stop)", flush=True)
+        server.serve_forever()
 
 
 def outside(engine):
@@ -64,9 +83,16 @@ if __name__ == "__main__":
     try:
         if sys.argv[1:] == ["--inside"]:
             inside()
+        elif sys.argv[1:] == ["--moonraker"]:
+            with socket.create_connection(("127.0.0.1", 17125)) as sock:
+                relay(sock.fileno(), 0, 1)
+        elif sys.argv[1:2] == ["--forward"]:
+            forward(sys.argv[2:])
         else:
             outside(sys.argv[1:])
     except KeyboardInterrupt:
+        pass
+    except (BrokenPipeError, ConnectionResetError):
         pass
     except BlockingIOError:
         raise SystemExit("Serial bridge already running")

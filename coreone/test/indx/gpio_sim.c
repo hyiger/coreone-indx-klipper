@@ -536,7 +536,9 @@ ioctl(int fd, unsigned long request, ...)
 #ifndef WAKE_SLACK_NS
 #define WAKE_SLACK_NS 100000LL
 #endif
+#ifndef RUN_SLACK_NS
 #define RUN_SLACK_NS 500000LL
+#endif
 // Lost time is made up for afterwards, by a clock that is fast by one
 // part in this many.  (Soon enough for the host not to take the clock
 // for a slow one: it follows a clock that stays behind, and is then

@@ -30,6 +30,17 @@ you stopped it. Verification sends M115 on the virtual serial port, then
 times a five-second dwell and planner drain through Moonraker. A result
 near 5.3 seconds is normal. Verification and uploads require an idle printer.
 
+### Apple silicon
+
+Use Docker Desktop with Linux containers, Python 3 and the same ARM64 kit.
+Run the quick start in Terminal with `shasum -a 256 -c SHA256SUMS` for the
+checksum step. If `curl -fsS http://127.0.0.1:17125/printer/info` cannot
+reach the simulator from macOS, run `./pi.sh forward` in a separate Terminal
+window and leave it open. This forwards HTTP and WebSocket connections over
+Docker on the Mac's loopback address. It needs no Docker Desktop settings
+change. Stop it with Ctrl-C. Use the browser link below with a local Dockside
+server. The kiosk switch and restore commands apply only on a Pi.
+
 ### Connect Dockside
 
 When the original printer is idle, run the following as the kiosk user.
