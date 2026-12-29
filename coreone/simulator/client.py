@@ -75,4 +75,13 @@ def switch(config, action, offline):
 
 
 if __name__ == "__main__":
-    switch(sys.argv[1], sys.argv[2], sys.argv[3] == "yes")
+    if sys.argv[1] == "print":
+        # Confirm the host reaches the same service as docker exec.
+        info = request("/printer/info")
+        if (info["config_file"] != "/home/sim/coreone-sim-data/config/printer.cfg"
+                or info["state"] != "ready"):
+            raise SystemExit("The simulator is not ready on this Pi")
+        require_idle(request(ACTIVITY)["status"])
+        upload(Path(sys.argv[2]))
+    else:
+        switch(sys.argv[1], sys.argv[2], sys.argv[3] == "yes")
