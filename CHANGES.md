@@ -4750,6 +4750,36 @@ copyright notices and per-file license headers are **retained unchanged**; the l
 
   New `save_variables_test.py` and `bad_values_test.py`. — 2026-12-28
 
+- **What a command saves is saved whole, or the command changes nothing (host-side, NO reflash; ⚠ SIMULATED
+  ONLY).** On a full disk `SET_FILAMENT` failed and the printer went on with the new spool all the same. The
+  same command again then did nothing, as nothing seemed to change, and after a restart the old spool was
+  back, or the new material with the old spool (#519). Every command that saves something writes it first now,
+  in one go (`save()` of `save_variables.py`), and only then changes what is shown: `filaments.py`,
+  `sheets.py`, `indx_nozzles.py`, `indx_beeper.py`, `chamber_filtration.py`. A look at every other file that
+  the printer writes found more of this kind:
+  - A file that is there and can't be read counted as a first start, and the next save wrote over it:
+    `variables.cfg` (#514), and the files that say which tool is in the head and how far its filament is
+    pulled back. It is an error of the start now, or of the command.
+  - `SAVE_VARIABLE` and `INDX_SETUP_PART` wrote over a file of the owner beside theirs if it had the name of
+    their temporary file, and left half a file there on a full disk (#516). The temporary file has a name of
+    its own and is removed. So with the firmware file of the tool offset sensor and the backup of
+    `printer.cfg`; and a connection string of Filament DB that couldn't be written isn't left in a second
+    file.
+  - A tool change that couldn't write its beginning forgot which tool is in the head, though nothing had
+    moved. One that couldn't write its end left the new tool without heat. One that had failed didn't ask
+    what to do.
+  - A filament change stopped after it had pulled the filament out. It goes on to its question, and the empty
+    tool is saved later. (Feeding the new filament needs room on the disk again: `M600` shows the question
+    once more.) So are the hours of the filter, and filament that was pulled out by hand.
+  - The tool offset calibration left the head in front of the sensor.
+  - The guided calibration took a step as done although `SAVE_CONFIG` had failed. (What tells the two apart:
+    `configfile.save_config_pending` is false once the settings are in `printer.cfg`, and not only after the
+    restart that follows.)
+
+  And a `printer.cfg` or the name of a `.bbf` file that is no UTF-8 stopped Klipper. Tests:
+  `save_variables_test.py`, `filament_spool_test.py`, `nozzles_test.py`, `head_in_dock_test.py`,
+  `change_retry_test.py`, `setup_parts_test.py`, `calibration_buttons_test.py`, and others. — 2026-12-28
+
 - **One bad entry on the SD card does not stop Klipper, `.GCODE` prints, and a delayed print needs a
   name (host-side, NO reflash; not yet tried on the printer).** Three faults that a review found:
   - `SDCARD_PRINT_FILE` looks at every file below the SD folder first. A link to a deleted file, or

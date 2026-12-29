@@ -92,8 +92,10 @@ class IndxAutoRetract:
         # unknown, and the furthest it has been forth since)
         self.unknown_net = [0.] * self.tool_count
         self.unknown_peak = [0.] * self.tool_count
-        # Tools whose distance changed since it was written
+        # Tools whose distance changed since it was written, and whether the
+        # last write failed: what is in the file is older then
         self.dirty = set()
+        self.is_unsaved = False
         # How often the sequence ran with the nozzle in the waste bin:
         # what it pushes forth is in the bin then (for its count)
         self.bin_rams = 0
@@ -134,9 +136,13 @@ class IndxAutoRetract:
                     dist = max(0., float(dist))
                 self.retracted[tool] = dist
                 self.auto[tool] = bool(dist and auto[tool])
-        except IOError:
+        except FileNotFoundError:
             # First start
             pass
+        except OSError as e:
+            # (no first start: the next write would be over what is in there)
+            raise self.printer.config_error("Unable to read %s: %s"
+                                            % (self.state_file, str(e)))
         except (ValueError, KeyError, TypeError, IndexError):
             logging.exception("%s: unable to read %s", self.name,
                               self.state_file)
@@ -154,11 +160,13 @@ class IndxAutoRetract:
                 f.flush()
                 os.fsync(f.fileno())
             os.rename(tmpname, self.state_file)
+            self.is_unsaved = False
         except (IOError, OSError):
+            self.is_unsaved = True
             logging.exception("%s: unable to write %s", self.name,
                               self.state_file)
     def save(self):
-        if self.dirty:
+        if self.dirty or self.is_unsaved:
             self.dirty.clear()
             self._write_state()
     def _handle_idle(self, print_time):

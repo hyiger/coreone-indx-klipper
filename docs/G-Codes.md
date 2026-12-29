@@ -1448,8 +1448,8 @@ All stored variables are loaded into the
 `printer.save_variables.variables` dict at startup and
 can be used in gcode macros. The provided VALUE is parsed as a Python
 literal. It is an error, and nothing is changed, if VALUE is no such
-literal or if the file could not be loaded again with it (as with
-`1e999`).
+literal, if the file could not be loaded again with it (as with
+`1e999`), or if the file can't be read or written.
 
 ### [screws_tilt_adjust]
 

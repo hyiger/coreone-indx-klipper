@@ -248,6 +248,60 @@ def test_leave_out():
         check(printer.ran[-1] == "SAVE_CONFIG", "after a host's print: %s"
               % (printer.ran,))
 
+# A printer.cfg that can't be written: Klipper goes on, with a step that is
+# not done.  It is asked about as any other error, and no later start of
+# Klipper goes on with the step after it
+def test_not_saved():
+    def refuse(printer):
+        raise Refused("Unable to write printer.cfg")
+    for only in (False, True):
+        printer, error, kept = press("_CAL_SKIP", pending=True, step="bed",
+                                     only=only, on={'SAVE_CONFIG': refuse})
+        cal = printer.status[CAL]
+        check("Unable to write" in (error or "") and cal.running
+              and [l for l in printer.ran if l.startswith(
+                  "UPDATE_DELAYED_GCODE ID=_CAL_WATCH")][-1:]
+              == ["UPDATE_DELAYED_GCODE ID=_CAL_WATCH DURATION=5"],
+              "not saved: %s, %s" % (error, printer.ran))
+        printer.ran = []
+        printer.run("_CAL_WATCHED")
+        printer.said = printer.ran
+        title, buttons = question(printer)
+        check("didn't work" in str(title) and "Try again" in buttons
+              and "TURN_OFF_HEATERS" in printer.ran, "asked: %s, %s"
+              % (title, printer.ran))
+        # The next start, some time later
+        later = Printer(variables=printer.variables, step="none")
+        later.run("_CAL_RESUMED")
+        check(not later.effects() and later.status[CAL].step == "none"
+              and printer.variables.get('calibrate_next')
+              == (None if only else "bed"), "the next start: %s, %s"
+              % (later.ran, printer.variables))
+
+# Its watch waits from the beginning of a step until the script of that is
+# over, which is after SAVE_CONFIG: what was saved is no error of the step, and
+# the next start of Klipper goes on
+def test_saved():
+    def saves(printer):
+        printer.status['configfile']['save_config_pending'] = False
+    for only in (False, True):
+        for command, step in (("_CAL_HOME_MEASURE", "home"),
+                              ("_CAL_SKIP", "bed")):
+            printer, error, kept = press(command, pending=True, step=step,
+                                         only=only, on={'SAVE_CONFIG': saves})
+            check(error is None and "SAVE_CONFIG" in printer.ran, "%s: %s, %s"
+                  % (command, error, printer.ran))
+            before, printer.ran = dict(printer.variables), []
+            printer.run("_CAL_WATCHED")
+            check(not printer.ran and printer.variables == before,
+                  "%s, then its watch: %s" % (command, printer.ran))
+            later = Printer(variables=printer.variables, step="none")
+            later.run("_CAL_RESUMED")
+            check(later.status[CAL].step == (
+                "none" if only else {'home': "docks", 'bed': "offsets"}[step])
+                  and later.effects(), "%s, the next start: %s"
+                  % (command, later.ran))
+
 # The print of a host is over
 def idle(printer):
     printer.status['indx_toolchanger']['print_active'] = False

@@ -7,6 +7,7 @@ import ast, asyncio, copy, http.client, http.server, inspect, json, logging, os
 import shutil, subprocess, sys, tempfile, threading, time
 import urllib.error, urllib.parse
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                 "..", "host"))
@@ -2266,11 +2267,27 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("did not start", r["error"]["message"])
         self.assertFalse(os.path.exists(self.switch))
         self.assertEqual((await self.ask("status"))["state"], "off")
+        # A string that can't be written: the one of before holds, and the new one
+        # is in no other file.  (Nor in one that an older version has left, which
+        # may be for others to read)
+        for name in ("replace", "fdopen"):
+            with open(conn + ".new", "w") as f:
+                f.write("mongodb://example/older")
+            with mock.patch.object(fb.os, name, side_effect=OSError(28, "full")):
+                r = await self.mr.call_agent("connect", {
+                    "connection_string": "mongodb://example/new"})
+            self.assertIn("error", r)
+            self.assertNotIn("example/new", json.dumps(r))
+            self.assertEqual(open(conn).read(), "MONGODB_URI=mongodb://example/db\n")
+            self.assertFalse(os.path.exists(conn + ".new"), name)
+        with open(conn + ".new", "w") as f:
+            f.write("mongodb://example/older")
         # Forget deletes the string even when the stop is refused
         self.mr.refuse = {"stop"}
         r = await self.mr.call_agent("forget")
         self.assertIn("the connection string is deleted, but", r["error"]["message"])
         self.assertFalse(os.path.exists(conn))
+        self.assertFalse(os.path.exists(conn + ".new"))
 
     async def test_off_while_it_starts(self):
         await self.ask("connect", {"connection_string": "mongodb://example/db"})

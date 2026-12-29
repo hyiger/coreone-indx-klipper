@@ -3,15 +3,20 @@
 # loaded at the next start, a value that can't be is refused with an error,
 # and the file is as it was then (#499, #501).
 #
+# Nothing that was saved is lost when the file can't be read for once (#514),
+# and no other file beside it is touched (#516).  SAVE_CONFIG has something to
+# save until that is in printer.cfg, and not after it.
+#
 # With klippy's own g-code and files, on the machine of wait_end_test.py, which
 # stops the test when a command shuts klippy down.
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import os, tempfile
+import errno, os, tempfile
 
 import wait_end_test as base
 from wait_end_test import check
-from extras import save_variables
+import configfile
+from extras import save_variables, sheets
 
 FIRST = {'question_asked': 12, 'spools': {'0': 'PLA', '1': None}}
 
@@ -135,6 +140,158 @@ def test_older_file(path):
     except base.ConfigError as e:
         check("variable file" in str(e), "a damaged file: %s" % (e,))
     check(s.read() == b"[Variables]\nlabel = inf\n", "it was written to")
+
+# A file that is there and can't be read for once is no empty one: klippy says
+# so, at its start, and what is saved in it stays (#514)
+def test_not_read(path):
+    s = saved_with_first(path)
+    before, exists = s.read(), os.path.exists
+    def refuse(name, *args, **kwargs):
+        raise OSError(errno.EIO, "transient read error")
+    save_variables.open = refuse
+    try:
+        s.start()
+        check(False, "a file that can't be read is taken for an empty one: %s"
+              % (s.get(),))
+    except base.ConfigError as e:
+        check("variable file" in str(e), "not read: %s" % (e,))
+    finally:
+        del save_variables.open
+    check(s.read() == before and s.start() == FIRST, "read again: %s"
+          % (s.get(),))
+    # Nor does one that can't even be looked at get emptied
+    os.path.exists = lambda name: False
+    try:
+        check(s.start() == FIRST and s.read() == before,
+              "a file that is not seen: %s" % (s.get(),))
+    finally:
+        os.path.exists = exists
+    # What was just saved is there, also if the file can't be read after it
+    def refuse_it(name, *args, **kwargs):
+        if name == path and args[:1] != ("a",):
+            raise OSError(errno.EIO, "transient read error")
+        return open(name, *args, **kwargs)
+    save_variables.open = refuse_it
+    try:
+        for i in range(2):
+            error = s.run("SAVE_VARIABLE VARIABLE=other%d VALUE=1" % (i,))
+            check(error is None, "saved, and not read since: %s" % (error,))
+    finally:
+        del save_variables.open
+    wanted = dict(FIRST, other0=1, other1=1)
+    check(s.get() == wanted and s.start() == wanted, "after that: %s"
+          % (s.get(),))
+    # The first start, without a file
+    os.unlink(path)
+    check(s.start() == {} and s.read() == b"", "the first start")
+
+# Whatever else is in that folder is somebody else's (#516)
+def test_neighbors(path):
+    names = [path + end for end in (".tmp", ".tmp0", "~", ".new", ".bak")]
+    for name in names:
+        with open(name, "w") as f:
+            f.write("unrelated edit in progress")
+    try:
+        for line, is_saved in (("VARIABLE=other VALUE=1", True),
+                               ("VARIABLE=other VALUE=1e999", False)):
+            s = saved_with_first(path)
+            check((s.run("SAVE_VARIABLE " + line) is None) == is_saved,
+                  "%s: %s" % (line, s.get()))
+            texts = []
+            for name in names:
+                with open(name) as f:
+                    texts.append(f.read())
+            check(set(texts) == {"unrelated edit in progress"}
+                  and len(os.listdir(os.path.dirname(path))) == len(names) + 1,
+                  "%s: the files beside it: %s, %s" % (
+                      line, texts, os.listdir(os.path.dirname(path))))
+    finally:
+        for name in names:
+            os.unlink(name)
+
+# A sheet that can't be saved is not the one that a screen shows then: the next
+# start would have another one (#519)
+def test_save_config(path):
+    path = path.replace("variables", "printer")
+    with open(path, "w") as f:
+        f.write("[printer]\nkinematics: none\n")
+    restarts = []
+    class Gcode:
+        register_command = lambda *args, **kwargs: None
+        request_restart = lambda self, result: restarts.append(result)
+    class Printer:
+        config_error = command_error = base.klippy_gcode.CommandError
+        lookup_object = lambda self, name: Gcode()
+        get_start_args = lambda self: {'config_file': path}
+    class Gcmd:
+        error = base.klippy_gcode.CommandError
+    saver = configfile.ConfigAutoSave(Printer())
+    saver.load_main_config()
+    pending = lambda: (saver.get_status(0.)['save_config_pending'],
+                       saver.get_status(0.)['save_config_pending_items'])
+    saver.set("extruder", "pressure_advance", "0.05")
+    waits = (True, {'extruder': {'pressure_advance': "0.05"}})
+    check(pending() == waits, "before: %s" % (pending(),))
+    rename = os.rename
+    def refuse(*args):
+        raise OSError(errno.ENOSPC, "No space left on device")
+    os.rename = refuse
+    try:
+        saver.cmd_SAVE_CONFIG(Gcmd())
+        check(False, "a full disk was no error")
+    except base.klippy_gcode.CommandError as e:
+        check("Unable to write" in str(e), str(e))
+    finally:
+        os.rename = rename
+    check(pending() == waits and not restarts, "not saved: %s, %s"
+          % (pending(), restarts))
+    saver.cmd_SAVE_CONFIG(Gcmd())
+    check(pending() == (False, {}) and restarts == ['restart']
+          and "#*# pressure_advance = 0.05" in open(path).read(),
+          "saved: %s, %s" % (pending(), restarts))
+
+def test_sheets(path):
+    s = saved_with_first(path)
+    m, applied = s.m, []
+    m.gcode.register_command("SET_GCODE_OFFSET", None)
+    m.gcode.register_command("SET_GCODE_OFFSET", lambda gcmd: applied.append(
+        gcmd.get_float('Z')))
+    class Move:
+        z = -.05
+        def get_status(self, eventtime):
+            return {'homing_origin': [0., 0., self.z, 0.]}
+    m.objects['gcode_move'] = Move()
+    def start():
+        for name in ("SET_SHEET", "SHEET_SAVE_Z", "APPLY_SHEET", "LIST_SHEETS"):
+            m.gcode.register_command(name, None)
+        s.start()
+        m.objects['save_variables'] = s.vars
+        module = sheets.load_config(base.FakeConfig(
+            m.printer, "sheets", sheets="smooth textured"))
+        module._connect()
+        return module
+    module, rename = start(), os.rename
+    def refuse(*args):
+        raise OSError(errno.ENOSPC, "No space left on device")
+    for line in ("SET_SHEET NAME=textured", "SHEET_SAVE_Z"):
+        before = module.get_status(0.)
+        os.rename = refuse
+        try:
+            for i in range(2):
+                check(s.run(line) == "Unable to save variable"
+                      and module.get_status(0.) == before and not applied,
+                      "%s, not saved: %s" % (line, module.get_status(0.)))
+        finally:
+            os.rename = rename
+        check(start().get_status(0.) == before, "%s, after a restart" % (line,))
+        module = start()
+        check(s.run(line) is None and module.get_status(0.) != before
+              and start().get_status(0.) == module.get_status(0.),
+              "%s, saved: %s" % (line, module.get_status(0.)))
+        module = start()
+        del applied[:]
+    check(module.get_status(0.)['offsets'] == {'smooth': 0., 'textured': -.05},
+          "the sheets: %s" % (module.get_status(0.),))
 
 if __name__ == '__main__':
     base.logging.disable(base.logging.CRITICAL)

@@ -51,11 +51,19 @@ class FakeGcmd:
     def respond_info(self, msg, log=True):
         self.messages.append(msg)
 
+# As [save_variables] keeps them: what is read again after a restart
 class FakeSaveVariables:
     def __init__(self):
         self.allVariables = {}
+        self.full, self.saves = False, 0
+    def save(self, values):
+        self.saves += 1
+        if self.full:
+            raise CommandError("Unable to save variable")
+        self.allVariables.update({
+            name: ast.literal_eval(repr(value))
+            for name, value in values.items()})
 
-# (SAVE_VARIABLE is all that is run as a script)
 class FakeGcode:
     def __init__(self, printer):
         self.printer = printer
@@ -65,14 +73,6 @@ class FakeGcode:
         self.commands[cmd] = func
     def respond_info(self, msg, log=True):
         self.messages.append(msg)
-    def run_script_from_command(self, script):
-        words = script.split()
-        check(words[0] == "SAVE_VARIABLE" and len(words) == 3,
-              "a script that is not one SAVE_VARIABLE: '%s'" % (script,))
-        params = dict([w.split("=", 1) for w in words[1:]])
-        save = self.printer.objects['save_variables']
-        save.allVariables[params['VARIABLE']] = ast.literal_eval(
-            params['VALUE'])
 
 class FakeConfigfile:
     def __init__(self):
@@ -368,6 +368,66 @@ def test_sensor_moved():
     check(near(kept['nozzle_tool2'][5], (0.2 - 0.06, 0.2 + 0.04, 0.3)),
           "kept of a tool that was moved along: %s" % (kept['nozzle_tool2'],))
 
+# A full disk: every way to change what is kept of a tool says so, and what the
+# printer has then is what the next start finds; the same again keeps it (#519)
+def test_not_saved():
+    def everything(nozzles, changer):
+        return ([(n.diameter, n.high_flow, n.hardened)
+                 for n in nozzles.nozzles], nozzles.told, nozzles.changed_xy,
+                nozzles.changed_z,
+                [m and tuple([round(v, 4) for v in m])
+                 for m in nozzles.measured],
+                # (it only counts for a nozzle that was changed)
+                [changed and sorted(axes) for axes, changed
+                 in zip(nozzles.vouched, nozzles.changed_xy)],
+                nozzles.stale_tools())
+    calibrated = "indx_tool_offset:calibrated"
+    for what, change in (
+            ("SET_NOZZLE", lambda p: run(p, "SET_NOZZLE", TOOL=1,
+                                         DIAMETER=0.6)),
+            ("a calibration", lambda p: p.send_event(
+                calibrated, [1, 3, 9], True, True, (0.06, -0.04))),
+            ("X and Y of one tool", lambda p: p.send_event(
+                calibrated, [1], True, False, (0., 0.))),
+            ("X by hand", lambda p: p.send_event(
+                "indx_toolchanger:offset_set", 1, "X")),
+            ("all by hand", lambda p: p.send_event(
+                "indx_toolchanger:offset_set", 1))):
+        printer, nozzles, changer = make()
+        for tool in range(4):
+            changer.offsets[tool] = (0.1 * tool, 0.2, 0.3)
+        printer.send_event(calibrated, [0, 1, 2, 3])
+        run(printer, "SET_NOZZLE", TOOL=1, DIAMETER=0.8, HARDENED=1)
+        changer.offsets[1] = (0.7, 0.8, 0.9)
+        save = printer.objects['save_variables']
+        before = repr(everything(nozzles, changer))
+        kept, saves = repr(save.allVariables), save.saves
+        save.full = True
+        try:
+            change(printer)
+            error = None
+        except CommandError as e:
+            error = e
+        check("Unable to save" in str(error), "%s: %s" % (what, error))
+        check(repr(everything(nozzles, changer)) == before
+              and repr(save.allVariables) == kept,
+              "%s, a full disk: %s and not %s"
+              % (what, everything(nozzles, changer), before))
+        save.full = False
+        change(printer)
+        check(save.saves == saves + 2, "%s was saved %d times"
+              % (what, save.saves - saves - 1))
+        check(repr(everything(nozzles, changer)) != before, "%s: nothing"
+              % (what,))
+        after, started, other = make(kept=save.allVariables)
+        other.offsets = list(changer.offsets)
+        nozzles.told = started.told
+        check(repr(everything(started, other))
+              == repr(everything(nozzles, changer)),
+              "%s, after a restart: %s and not %s"
+              % (what, everything(started, other),
+                 everything(nozzles, changer)))
+
 def test_file_check():
     printer, nozzles, changer = make()
     run(printer, "SET_NOZZLE", TOOL=1, DIAMETER=0.4, HIGH_FLOW=1,
@@ -549,11 +609,8 @@ def test_not_a_number():
           and not status(nozzles)['told'][0], "a NaN changed tool 0")
     fails(printer, "M862.1", "the file needs 0.80 mm", T=0, P=0.8)
     # A save that fails
-    gcode = printer.objects['gcode']
-    def broken(script):
-        raise CommandError("the disk is full")
-    gcode.run_script_from_command = broken
-    fails(printer, "SET_NOZZLE", "the disk is full", TOOL=0, DIAMETER=0.6)
+    printer.objects['save_variables'].full = True
+    fails(printer, "SET_NOZZLE", "Unable to save", TOOL=0, DIAMETER=0.6)
     now = status(nozzles)
     check(now['nozzles'][0]['diameter'] == 0.4 and not now['told'][0]
           and not now['stale_offsets'][0],
@@ -879,7 +936,8 @@ def test_refused_requirement():
 
 if __name__ == "__main__":
     for test in (test_defaults, test_set_nozzle, test_stale,
-                 test_sensor_moved, test_file_check, test_reference,
+                 test_sensor_moved, test_not_saved, test_file_check,
+                 test_reference,
                  test_stale_tools, test_not_a_number, test_host_prints,
                  test_file_then_host, test_host_then_file,
                  test_file_then_file, test_host_then_host, test_handoff,

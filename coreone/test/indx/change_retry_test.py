@@ -917,6 +917,34 @@ def test_cancel(world, idle, undisturbed):
               % (what, world.due(), world.state.asked,
                  world.changer.current_job()))
 
+# A change that failed while the disk is full: the print is paused and asked
+# about as ever, and goes on once there is room
+def test_full_disk(world, idle, undisturbed):
+    changer = indx_toolchanger.IndxToolchanger
+    for source, nth, kind, what in each_change():
+        play, tc = Play(world, idle, source), world.changer
+        began, tried = [], []
+        # (the motor of the lock, in the dock: as in test_head_is_out)
+        turns = 4 if kind == "pick" and TOOLS[nth - 1] is not None else 0
+        fail_at(world, nth, locks_left=turns)
+        def write(*args, **kwargs):
+            # (from the fault on: the beginning of that change is written)
+            if world.shop.locks_left is not None:
+                began.append(args)
+            elif began:
+                tried.append(args)
+                raise world.gcode.error("Unable to write the state file")
+        tc._write_state = write
+        play.go()
+        play.paused(get_title(nth, kind), what + ", a full disk",
+                    motors_off=True)
+        check(tried, what + ": nothing was to be written")
+        tc._write_state = lambda *args, **kwargs: None
+        world.shop.push_head()
+        world.press("Head is out")
+        play.go_on()
+        play.like(undisturbed, what + ", a full disk")
+
 # The host ends its print: the question waits until its pause is cleared, and
 # keeps nothing warm
 def test_host_ends(world, idle, undisturbed):

@@ -255,6 +255,16 @@ def test_switch():
             check(False, "%s was taken" % (params,))
         except CommandError:
             pass
+    # What can't be saved is not shown as if it was (#519)
+    p = Printer(saved={})
+    def refuse(script):
+        raise CommandError("Unable to save variable")
+    p.run_script_from_command = refuse
+    try:
+        p.beeper(ENABLE=0)
+        check(False, "ENABLE=0 was not saved, and nobody is told")
+    except CommandError:
+        check(p.module.get_status(0.)['enabled'], "off, and not saved")
     print("ok   ENABLE is kept, TEST and NOW")
 
 QUESTION = ("begin Load tool 1", "text Did it come out?",

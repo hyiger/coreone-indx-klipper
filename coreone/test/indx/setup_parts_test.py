@@ -4,7 +4,8 @@
 # offset sensor out of a .bbf.  Against a printer that is made up here.
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import hashlib, io, os, re, struct, sys, tarfile, tempfile, time
+import hashlib, io, json, os, re, struct, sys, tarfile, tempfile, time
+from unittest import mock
 
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
@@ -357,6 +358,79 @@ def test_backups():
             ["printer.cfg"] + [name for name, text in wanted]),
               "other files: %s" % (os.listdir(m.config_dir),))
 
+# A file beside printer.cfg is somebody else's, whatever its name is (#516).  And
+# a write that fails leaves nothing behind but the copy of printer.cfg
+def test_neighbors():
+    with tempfile.TemporaryDirectory() as tmp:
+        m = Machine(tmp)
+        names = ["printer.cfg" + end for end in (".setup", ".tmp", "~")]
+        for name in names:
+            with open(os.path.join(m.config_dir, name), "w") as f:
+                f.write("mine")
+        path = os.path.join(m.config_dir, "printer.cfg")
+        os.chmod(path, 0o640)
+        m.run('INDX_SETUP_PART', PART="filtration", ENABLE=1)
+        replace, before = os.replace, m.text()
+        def refuse(*args):
+            raise OSError(28, "No space left on device")
+        os.replace = refuse
+        try:
+            check("can't be written" in m.fails(
+                'INDX_SETUP_PART', PART="filtration", ENABLE=0), "no error")
+        finally:
+            os.replace = replace
+        check(m.text() == before and setup.read_parts(before)['filtration']
+              == 'on' and os.stat(path).st_mode & 0o777 == 0o640,
+              "printer.cfg after that: %s" % (m.text(),))
+        for name in names:
+            with open(os.path.join(m.config_dir, name)) as f:
+                check(f.read() == "mine", "%s was written over" % (name,))
+        others = [n for n in os.listdir(m.config_dir)
+                  if n not in names + ["printer.cfg"]]
+        check(len(others) == 2 and all([re.match(
+            r"printer-\d+_\d+(_\d+)?\.cfg$", n) for n in others]),
+              "other files: %s" % (others,))
+
+def refused(module, name):
+    return mock.patch.object(module, name, side_effect=OSError(
+        28, "No space left on device"))
+
+# A copy of printer.cfg that ended early is no copy: it is gone
+def test_no_backup():
+    with tempfile.TemporaryDirectory() as tmp:
+        m = Machine(tmp)
+        before = m.text()
+        with refused(setup.shutil, 'copy2'):
+            check("can't be written" in m.fails(
+                'INDX_SETUP_PART', PART="filtration", ENABLE=1), "no error")
+        check(os.listdir(m.config_dir) == ["printer.cfg"]
+              and m.text() == before, "left behind: %s"
+              % (os.listdir(m.config_dir),))
+
+# Bytes that are no UTF-8, in printer.cfg or in a name: neither ends klippy,
+# and the status can be sent
+def test_no_text():
+    with tempfile.TemporaryDirectory() as tmp:
+        m = Machine(tmp)
+        with open(m.cfg, "ab") as f:
+            f.write(b"# M\xfcller\n")
+        m.printer.handlers["klippy:ready"]()
+        check(set(m.status()['parts'].values()) == {"no line"}
+              and "can't be read" in m.fails(
+                  'INDX_SETUP_PART', PART="filtration", ENABLE=1),
+              "printer.cfg: %s" % (m.status(),))
+    with tempfile.TemporaryDirectory() as tmp:
+        m = Machine(tmp)
+        # (not every file system takes such a name)
+        name = os.fsdecode(b"M\xfcller.bbf")
+        m.setup._find_bbf = lambda: [os.path.join(m.config_dir, name)]
+        said = m.run('INDX_SETUP_SENSOR_FIRMWARE')
+        json.dumps(m.status(), ensure_ascii=False).encode()
+        said.encode()
+        check(m.status()['prusa_files'] == ["M\\xfcller.bbf"]
+              and "M\\xfcller.bbf can't be read" in said, "%s, %s"
+              % (m.status(), said))
+
 # A print of a host, for which print_stats says "standby": the real tool
 # changer knows of it, and of its pause (#302)
 def test_host_print():
@@ -469,6 +543,21 @@ def test_firmware():
                   and hashlib.sha256(b"sensor 9.1").hexdigest() in said
                   and m.status()['sensor_firmware'] == "there",
                   "the right one: %s" % (said,))
+        # A file that can't be written leaves nothing behind
+        os.remove(m.firmware)
+        directory = os.path.dirname(m.firmware)
+        with open(m.firmware + ".setup", "w") as f:
+            f.write("mine")
+        with refused(os, 'replace'):
+            check("can't be written" in m.fails('INDX_SETUP_SENSOR_FIRMWARE'),
+                  "a full disk")
+        check(os.listdir(directory) == [os.path.basename(m.firmware)
+                                        + ".setup"],
+              "left behind: %s" % (os.listdir(directory),))
+        m.run('INDX_SETUP_SENSOR_FIRMWARE')
+        with open(m.firmware + ".setup") as f:
+            check(f.read() == "mine" and os.path.exists(m.firmware),
+                  "a file beside it")
         # Head and board must both be of it
         os.remove(m.firmware)
         m.extension.firmware_fingerprint = fingerprint(

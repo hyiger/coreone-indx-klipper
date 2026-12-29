@@ -398,6 +398,8 @@ class ConfigAutoSave:
             msg = "Unable to write config file during SAVE_CONFIG"
             logging.exception(msg)
             raise gcmd.error(msg)
+        self.save_config_pending = False
+        self.status_save_pending = {}
         # Request a restart
         gcode = self.printer.lookup_object('gcode')
         gcode.request_restart('restart')

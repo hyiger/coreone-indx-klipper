@@ -16,6 +16,7 @@
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import json, logging, os, sys, tempfile
+from unittest import mock
 
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
@@ -253,7 +254,93 @@ def test_state_file(state_file):
         state = bench.changer._read_state()
         check((state.get('tool'), state.get('head_in_dock')) == want,
               "%s: %s" % (text, state))
+    # A file that is there and can't be read is no first start: what is in it
+    # would be written over.  (No file at all is one.)
+    with open(state_file, "w") as f:
+        f.write('{"tool": 3}')
+    for error, first in ((PermissionError(13, "denied"), False),
+                         (OSError(5, "Input/output error"), False),
+                         (FileNotFoundError(2, "no such file"), True)):
+        def fails(*args):
+            raise error
+        with mock.patch.object(indx_toolchanger, "open", fails, create=True):
+            try:
+                state = bench.changer._read_state()
+            except bench.printer.config_error as e:
+                state = str(e)
+        check(state == {'tool': None} if first
+              else "Unable to read" in state, "%s: %s" % (error, state))
     os.unlink(state_file)
+
+# A disk that is full when a tool change notes what it does
+def test_not_noted(state_file):
+    def full(tool, changing=False, dock=None):
+        raise gcode.CommandError("Unable to write the state file")
+    # At its beginning: nothing has moved, and the tool is still known
+    for tool, params in ((3, {}), (3, {'TO': "5"}), (None, {'TO': "5"})):
+        bench = Changing(state_file, tool)
+        tc = bench.changer
+        tc._write_state(tool)
+        before, works = dict(tc.stored), tc._write_state
+        with mock.patch.object(indx_toolchanger.os, "rename", side_effect=
+                               OSError(28, "No space left on device")):
+            error = bench.home("CHANGE", **params)
+        check("Unable to write" in str(error) and tc.stored == before
+              and not tc.is_unsaved, "%s, unsaved: %s, %s"
+              % (error, tc.is_unsaved, tc.stored))
+        del bench.moves[1:]
+        tc._write_state = full
+        error = bench.home("CHANGE", **params)
+        check("Unable to write" in str(error) and not bench.moves[1:]
+              and not bench.locked, "%s, moved: %s" % (error, bench.moves))
+        check(tc.verified and tc.tool == tool and tc.stored == before
+              and tc.head_in_dock is None,
+              "tool %s: %s %s %s" % (tool, tc.verified, tc.tool, tc.stored))
+        tc._write_state = works
+        bench.ok("CHANGE", **params)
+        to = int(params['TO']) if params else None
+        check(tc.tool == to and tc.stored['tool'] == to,
+              "after the disk had room: %s, %s" % (tc.tool, tc.stored))
+    # At its end: the new tool is in the head, and used as that
+    bench = Changing(state_file)
+    tc = bench.changer
+    rename, heats = os.rename, []
+    def renames(path, to):
+        if '"changing": false' in open(path).read():
+            raise OSError(28, "No space left on device")
+        rename(path, to)
+    tc._set_heater, tc.targets = heats.append, [200. + t for t in range(8)]
+    with mock.patch.object(indx_toolchanger.os, "rename", renames):
+        error = bench.home("CHANGE", TO="5")
+    check("Unable to write" in str(error) and tc.tool == 5 and tc.verified
+          and tc.finish_lock == 1.2 and heats[-1:] == [205.],
+          "%s: tool %s, %s, heater %s" % (error, tc.tool, tc.finish_lock,
+                                          heats))
+    # The same again moves nothing, and is in the file then (#519)
+    check(tc._read_state()['tool'] is None, "written: %s"
+          % (tc._read_state(),))
+    moved = len(bench.moves)
+    bench.ok("CHANGE", TO="5")
+    check(len(bench.moves) == moved and tc._read_state() == {
+        'tool': 5, 'changing': False, 'head_in_dock': None},
+          "T5 again: %s" % (tc._read_state(),))
+    # Klippy starts on a full disk.  The file is right, and T5 of the print that
+    # follows has nothing to do
+    bench = Changing(state_file, 5)
+    tc = bench.changer
+    tc._write_state(5)
+    with mock.patch.object(indx_toolchanger.os, "rename", side_effect=
+                           OSError(28, "No space left on device")):
+        tc._startup_check(0.)
+        moved = len(bench.moves)
+        bench.ok("CHANGE", TO="5")
+        check(len(bench.moves) == moved and tc.tool == 5, "moved")
+        # A nozzle that somebody has put in: its lock is still to be tightened
+        tc.finish_lock = 0.
+        error = bench.home("INDX_SET_TOOL", TOOL="5")
+        check("Unable to write" in str(error) and tc.tool == 5
+              and tc.finish_lock == 1.2, "INDX_SET_TOOL: %s, %s" % (
+                  error, tc.finish_lock))
 
 # What somebody sends (indx_gate.py): only the calibration, whose question
 # it is, and what ends it
@@ -346,7 +433,8 @@ class Changing(Bench):
                 self.writes.append(json.load(f))
         tc._write_state = noted
         self.commands.update({
-            'CHANGE': lambda gcmd: tc._change_tool(gcmd.get_int('TO', None))})
+            'CHANGE': lambda gcmd: tc._change_tool(gcmd.get_int('TO', None)),
+            'INDX_SET_TOOL': tc.cmd_INDX_SET_TOOL})
     def move(self, pos, speed):
         self.toolhead.pos[:len(pos)] = [
             old if new is None else new
@@ -556,7 +644,8 @@ def main():
     logging.disable(logging.CRITICAL)
     for test in (test_out_of_docks, test_abort, test_restart, test_accept,
                  test_accept_fails,
-                 test_state_file, test_commands, test_change_cut_short,
+                 test_state_file, test_not_noted, test_commands,
+                 test_change_cut_short,
                  test_change_fails, test_velocity_limit, test_change_event):
         with tempfile.TemporaryDirectory() as path:
             test(os.path.join(path, "indx_toolchanger.state"))

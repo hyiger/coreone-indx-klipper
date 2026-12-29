@@ -22,7 +22,7 @@
 # takes it out of a .bbf of Prusa's that was uploaded to the printer - of
 # the one whose firmware the head or the extension board runs, which they
 # show by a fingerprint when klippy starts them.
-import hashlib, importlib.util, logging, os, re, shutil, time
+import hashlib, importlib.util, logging, os, re, shutil, tempfile, time
 
 PARTS = {'tool_offset_sensor': "tool_offset_sensor.cfg",
          'filtration': "filtration.cfg",
@@ -209,8 +209,31 @@ class IndxSetup:
         try:
             with open(self.config_file, "r") as f:
                 return f.read()
-        except (IOError, OSError, TypeError):
+        except (IOError, OSError, TypeError, ValueError):
+            # (ValueError: it is no UTF-8)
             return None
+    # Another content for a file: all of it, or none and an error.  (Beside it,
+    # under a name that no other file has, until it is whole)
+    def _replace_file(self, path, data):
+        path = os.path.realpath(path)
+        fd, temp = tempfile.mkstemp(".tmp", os.path.basename(path) + ".",
+                                    os.path.dirname(path))
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+            # (one that is made has the mode of those that open() makes)
+            mode = 0o644
+            if os.path.exists(path):
+                mode = os.stat(path).st_mode & 0o7777
+            os.chmod(temp, mode)
+            os.replace(temp, path)
+        except BaseException:
+            os.unlink(temp)
+            raise
+    # (the name of a file may be no text that can be sent)
+    def _get_name(self, path):
+        return os.fsencode(os.path.basename(path)).decode(
+            errors='backslashreplace')
     def _refresh(self):
         text = self._read_config()
         found = read_parts(text) if text is not None else {}
@@ -223,7 +246,7 @@ class IndxSetup:
              for part, name in PART_OBJECTS.items()])
         self.sensor_firmware_state = (
             "there" if os.path.isfile(self.sensor_firmware) else "missing")
-        self.prusa_files = [os.path.basename(n) for n in self._find_bbf()]
+        self.prusa_files = [self._get_name(n) for n in self._find_bbf()]
     # Keep the file that is there under a name with the time, as SAVE_CONFIG
     # does it, and never under one that a file has: the changes of one
     # second each have a number then (#306)
@@ -238,7 +261,12 @@ class IndxSetup:
             except FileExistsError:
                 count += 1
                 backup = "%s_%d%s" % (base, count, ext)
-        shutil.copy2(self.config_file, backup)
+        try:
+            shutil.copy2(self.config_file, backup)
+        except OSError:
+            # (half of it is no backup)
+            os.unlink(backup)
+            raise
         return backup
     cmd_INDX_SETUP_PART_help = (
         "Turn a part that not every printer has on or off in printer.cfg")
@@ -275,12 +303,9 @@ class IndxSetup:
                 'save_config_pending'):
             raise gcmd.error("A calibration hasn't been saved yet. Run"
                              " SAVE_CONFIG first (it restarts Klipper)")
-        temp = self.config_file + ".setup"
         try:
             backup = self._backup_config()
-            with open(temp, "w") as f:
-                f.write(changed)
-            os.replace(temp, self.config_file)
+            self._replace_file(self.config_file, changed.encode())
         except (IOError, OSError) as e:
             raise gcmd.error("printer.cfg can't be written: %s"
                              % (str(e),))
@@ -336,7 +361,7 @@ class IndxSetup:
         chosen = None
         problems = []
         for name in names:
-            short = os.path.basename(name)
+            short = self._get_name(name)
             try:
                 if os.path.getsize(name) > BBF_SIZE_MAX:
                     raise ValueError("too large for a firmware file")
@@ -374,10 +399,7 @@ class IndxSetup:
         short, firmware, how = chosen
         try:
             os.makedirs(os.path.dirname(self.sensor_firmware), exist_ok=True)
-            temp = self.sensor_firmware + ".setup"
-            with open(temp, "wb") as f:
-                f.write(firmware)
-            os.replace(temp, self.sensor_firmware)
+            self._replace_file(self.sensor_firmware, firmware)
         except (IOError, OSError) as e:
             raise gcmd.error("The firmware file can't be written: %s"
                              % (str(e),))
