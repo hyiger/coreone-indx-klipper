@@ -248,6 +248,36 @@ def test_leave_out():
         check(printer.ran[-1] == "SAVE_CONFIG", "after a host's print: %s"
               % (printer.ran,))
 
+# A printer.cfg that can't be written: Klipper goes on, with a step that is
+# not done.  It is asked about as any other error, and no later start of
+# Klipper goes on with the step after it
+def test_not_saved():
+    def refuse(printer):
+        raise Refused("Unable to write printer.cfg")
+    for only in (False, True):
+        printer, error, kept = press("_CAL_SKIP", pending=True, step="bed",
+                                     only=only, on={'SAVE_CONFIG': refuse})
+        cal = printer.status[CAL]
+        check("Unable to write" in (error or "") and cal.running
+              and [l for l in printer.ran if l.startswith(
+                  "UPDATE_DELAYED_GCODE ID=_CAL_WATCH")][-1:]
+              == ["UPDATE_DELAYED_GCODE ID=_CAL_WATCH DURATION=5"],
+              "not saved: %s, %s" % (error, printer.ran))
+        printer.ran = []
+        printer.run("_CAL_WATCHED")
+        printer.said = printer.ran
+        title, buttons = question(printer)
+        check("didn't work" in str(title) and "Try again" in buttons
+              and "TURN_OFF_HEATERS" in printer.ran, "asked: %s, %s"
+              % (title, printer.ran))
+        # The next start, some time later
+        later = Printer(variables=printer.variables, step="none")
+        later.run("_CAL_RESUMED")
+        check(not later.effects() and later.status[CAL].step == "none"
+              and printer.variables.get('calibrate_next')
+              == (None if only else "bed"), "the next start: %s, %s"
+              % (later.ran, printer.variables))
+
 # The print of a host is over
 def idle(printer):
     printer.status['indx_toolchanger']['print_active'] = False

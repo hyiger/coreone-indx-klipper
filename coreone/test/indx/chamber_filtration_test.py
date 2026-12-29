@@ -788,6 +788,37 @@ def test_filter():
     check(m.rule.used == 0. and m.saved() == 0.
           and m.rule.get_status(0.)['filter_state'] == "ok",
           "a new filter: %s" % (m.rule.get_status(0.),))
+    # What can't be saved is not shown: the hours are still those of before
+    m = Machine(used=3600.)
+    def refuse(script):
+        raise ValueError("Unable to save variable")
+    m.gcode.run_script_from_command = refuse
+    try:
+        m.command('CHAMBER_FILTER_CHANGED')
+        check(False, "a new filter that can't be saved")
+    except ValueError:
+        pass
+    check(m.rule.used == m.saved() == 3600., "a new filter that isn't saved:"
+          " %s, %s" % (m.rule.used, m.saved()))
+    # Hours that can't be saved are saved later, and not tried again at once
+    m = Machine(used=3600.)
+    save, tried = m.gcode.run_script, []
+    def full(script):
+        tried.append(m.printer.reactor.now)
+        raise ValueError("Unable to save variable")
+    m.gcode.run_script = full
+    m.filaments.tool = 1
+    m.nozzle(260.)
+    m.start_print()
+    m.run(chamber_filtration.SAVE_INTERVAL + 150)
+    waits = [b - a for a, b in zip(tried, tried[1:])]
+    check(len(tried) == 3 and min(waits) >= 60. and m.saved() == 3600.,
+          "a full disk, tried at %s" % (tried,))
+    m.gcode.run_script = save
+    m.run(60)
+    check(m.saved() > 3600. + chamber_filtration.SAVE_INTERVAL
+          and m.rule.unsaved < 60., "after the disk had room: %s, %s"
+          % (m.saved(), m.rule.unsaved))
     # A setting that was written by hand is no reason not to start
     check(Machine(used="much").rule.used == 0., "hours that are no number")
 

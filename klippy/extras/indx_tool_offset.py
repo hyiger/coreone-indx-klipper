@@ -806,14 +806,22 @@ class IndxToolOffset:
             'reference': reference}
         # For what keeps track of which offsets are up to date
         # (indx_nozzles.py): the tools whose offsets were measured, in
-        # which axes, and what the others were moved by
-        self.printer.send_event(
-            "indx_tool_offset:calibrated",
-            [t for t in tools if t != reference], measure_xy,
-            bool(measure_z and len(tools) >= 2), shift)
+        # which axes, and what the others were moved by.  (If that can't be
+        # kept, the head is parked and the offsets are told all the same)
+        failed = None
+        try:
+            self.printer.send_event(
+                "indx_tool_offset:calibrated",
+                [t for t in tools if t != reference], measure_xy,
+                bool(measure_z and len(tools) >= 2), shift)
+        except self.printer.command_error as e:
+            failed = e
         if state['closing'] is not None:
             self.last_result['closing'] = list(state['closing'])
-        changer._change_tool(original_tool, xy_return=False)
+        try:
+            changer._change_tool(original_tool, xy_return=False)
+        except self.printer.command_error as e:
+            failed = failed or e
         self._park_head()
         lines = ["Tool offsets:"]
         for tool in tools:
@@ -822,6 +830,8 @@ class IndxToolOffset:
         lines.append("The SAVE_CONFIG command will update the printer config"
                      " file and restart the printer.")
         self.gcode.respond_info("\n".join(lines))
+        if failed is not None:
+            raise failed
     def _raise_z(self):
         pos = self.toolhead.get_position()
         max_z = self._axis_limits()[1][2]

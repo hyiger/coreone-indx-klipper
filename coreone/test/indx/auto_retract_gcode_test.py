@@ -4,7 +4,8 @@
 # (klippy/extras/indx_auto_retract.py)
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import os, sys
+import os, sys, tempfile
+from unittest import mock
 
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
@@ -79,7 +80,8 @@ def make(cleaner=None):
     obj.gcode = FakeGcode()
     obj.changer = FakeChanger()
     obj.tool_count = 8
-    obj.state_file = None
+    obj.name, obj.state_file = "indx_auto_retract", None
+    obj.is_unsaved = False
     obj.retracted = [0.] + [None] * 7
     obj.auto = [False] * 8
     obj.by_gcode = [0.] * 8
@@ -244,6 +246,41 @@ def test_bin_rams():
     obj.retract_from_nozzle()
     check(obj.bin_rams == 0, "no cleaner")
 
+# A distance that could not be written is written later, also when nothing
+# has changed since; a file that can't be read is no first start
+def test_state_file():
+    class ConfigError(Exception):
+        pass
+    def fails(error):
+        def opens(*args):
+            raise error
+        return mock.patch.object(ar, "open", opens, create=True)
+    with tempfile.TemporaryDirectory() as path:
+        obj = make()
+        obj.printer.config_error = ConfigError
+        obj.state_file = os.path.join(path, "indx_auto_retract.state")
+        obj._read_state()
+        with fails(OSError(28, "No space left on device")):
+            obj._set(3, 5., True)
+        check(not os.path.exists(obj.state_file), "written to a full disk")
+        obj.save()
+        def read():
+            other = make()
+            other.printer.config_error = ConfigError
+            other.state_file = obj.state_file
+            other._read_state()
+            return other.retracted[3]
+        check(read() == 5., "after the disk had room: %s" % (read(),))
+        for error in (PermissionError(13, "denied"), OSError(5, "I/O error")):
+            with fails(error):
+                try:
+                    found = read()
+                except ConfigError as e:
+                    found = str(e)
+            check("Unable to read" in str(found), "%s: %s" % (error, found))
+        os.unlink(obj.state_file)
+        check(read() is None, "a first start: %s" % (read(),))
+
 if __name__ == "__main__":
     test_pause_after_a_purge()
     print("ok   a pause before the first extrusion after a purge")
@@ -251,4 +288,6 @@ if __name__ == "__main__":
     print("ok   a lock that is tightened is not a retraction of g-code")
     test_bin_rams()
     print("ok   the rams that end in the waste bin")
+    test_state_file()
+    print("ok   a full disk, and a file that can't be read")
     print("PASSED")

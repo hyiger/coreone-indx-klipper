@@ -59,6 +59,8 @@ TEMP_MARGIN = 5.
 MAX_AFTER_PRINT = 90. * 60.
 # The hours of the filter are written this often while it runs
 SAVE_INTERVAL = 600.
+# ... and how long after a save that failed the next one is tried (s)
+SAVE_RETRY_TIME = 60.
 VARIABLE = "chamber_filter_seconds"
 # For a filament that nothing is known of (the defaults of [filaments])
 DEFAULT_PARAMS = {'preheat': 170., 'nozzle': 215., 'filtration': False}
@@ -147,7 +149,7 @@ class ChamberFiltration:
         self.was_printing = None
         self.job_count = 0
         # The filter: how long it has run, and what of that is not saved
-        self.used = self.unsaved = 0.
+        self.used = self.unsaved = self.save_time = 0.
         self.last_check = None
         self.printer.register_event_handler("klippy:connect",
                                             self._handle_connect)
@@ -280,21 +282,25 @@ class ChamberFiltration:
             passed = max(0., min(eventtime - last, 60.))
             self.used += passed
             self.unsaved += passed
-        if self.unsaved >= SAVE_INTERVAL or (self.unsaved >= 1.
-                                             and not running):
+        if (eventtime >= self.save_time
+            and (self.unsaved >= SAVE_INTERVAL
+                 or (self.unsaved >= 1. and not running))):
             self._save()
     def _save(self):
-        self.unsaved = 0.
+        unsaved, self.unsaved = self.unsaved, 0.
         if self.save_variables is None:
             return
         # (g-code may be busy for long: as a command of its own)
-        self.reactor.register_callback(self._save_event)
-    def _save_event(self, eventtime):
+        self.reactor.register_callback(lambda e: self._save_event(unsaved))
+    def _save_event(self, unsaved):
         try:
             self.gcode.run_script("SAVE_VARIABLE VARIABLE=%s VALUE=%.0f"
                                   % (VARIABLE, self.used))
         except Exception:
             logging.exception("%s: saving the hours of the filter", self.name)
+            # (they are still to be saved: not at once, as a disk stays full)
+            self.unsaved += unsaved
+            self.save_time = self.reactor.monotonic() + SAVE_RETRY_TIME
     def _filter_state(self):
         if not self.filter_life:
             return "not counted"
@@ -346,10 +352,10 @@ class ChamberFiltration:
         "Reset the filter hours after a filter change")
     def cmd_CHAMBER_FILTER_CHANGED(self, gcmd):
         hours = self.used / 3600.
-        self.used = self.unsaved = 0.
         if self.save_variables is not None:
             self.gcode.run_script_from_command(
                 "SAVE_VARIABLE VARIABLE=%s VALUE=0" % (VARIABLE,))
+        self.used = self.unsaved = 0.
         gcmd.respond_info("The filter hours start at zero again (the old"
                           " filter ran for %.1f hours)"
                           % (hours,))

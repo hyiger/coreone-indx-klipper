@@ -9,7 +9,7 @@
 # a write of the saved variables that fails.
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import logging, os, shlex, sys, tempfile
+import copy, logging, os, shlex, sys, tempfile
 
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
@@ -128,6 +128,7 @@ def start(varfile, tools=8, sections={}, extruder=290., bed=120.):
     f.changes = [0] * tools
     f.sensors = [None] * tools
     f.out, f._gone = [False] * tools, [False] * tools
+    f._out_unsaved = set()
     for name, func in (('SET_FILAMENT', f.cmd_SET_FILAMENT),
                        ('SET_FILAMENT_SPOOL', f.cmd_SET_FILAMENT_SPOOL),
                        ('CLEAR_FILAMENT', f.cmd_CLEAR_FILAMENT),
@@ -745,6 +746,8 @@ def test_failed_write(varfile):
                 return self
             def __exit__(self, *args):
                 self.close()
+            def __iter__(self):
+                return iter(self.f)
         sv_module.open = FullDisk
         logging.disable(logging.CRITICAL)
         try:
@@ -767,6 +770,141 @@ def test_failed_write(varfile):
     gcode.run('SAVE_VARIABLE VARIABLE=question_asked VALUE=43')
     check(saved(start(varfile)[0]) == dict(before[0], question_asked=43)
           and files() == before[1], "a write without the file: %s" % (files(),))
+
+# What a command records of a tool or of a material is saved in one go: if that
+# fails nothing is another one, neither here nor after a restart, and the same
+# command once more does it (#519)
+def test_failed_records(varfile):
+    prepared = ('SET_FILAMENT TOOL=2 TYPE=PLA SPOOL_ID=old COLOR=112233',
+                'SET_FILAMENT TOOL=5 TYPE=PETG', 'M865 S"PLA" T211 B61',
+                'M865 S"OWN" T231')
+    rename = os.rename
+    def refuse(*args):
+        raise OSError(28, "No space left on device")
+    def look(f):
+        return (f.get_status(0)['slots'], list(f.swapped), list(f.prev_material),
+                {n: f.params(n) for n in ("PLA", "OWN", "PETG")}, f.overrides)
+    # (what klippy doesn't keep: the changes, and the material before)
+    def kept(state):
+        return ([{k: v for k, v in s.items() if k != 'changes'}
+                 for s in state[0]], state[1], state[3])
+    for line in ('SET_FILAMENT_SPOOL TOOL=2 SPOOL_ID=new',
+                 'SET_FILAMENT_SPOOL TOOL=2', 'SET_FILAMENT TOOL=2 TYPE=PETG',
+                 'SET_FILAMENT TOOL=2 TYPE=PLA',
+                 'SET_FILAMENT TOOL=2 TYPE=PETG SPOOL_ID=new',
+                 'SET_FILAMENT TOOL=2 TYPE=---', 'CLEAR_FILAMENT TOOL=2',
+                 'FILAMENT_CHECK TOOL=3 MATERIAL=PETG', 'M865 S"PLA" T215 B65',
+                 'M865 S"PLA" R', 'M865 S"PLA" R T217', 'M865 S"OWN" R',
+                 'M865 L2 S"PETG"'):
+        if os.path.exists(varfile):
+            os.unlink(varfile)
+        f, gcode = start(varfile)
+        for first in prepared:
+            gcode.run(first)
+        before = copy.deepcopy(look(f))
+        with open(varfile) as saved:
+            text = saved.read()
+        logging.disable(logging.CRITICAL)
+        os.rename = refuse
+        try:
+            for i in range(2):
+                msg = fails(gcode, line)
+                check(msg == "Unable to save variable" and look(f) == before,
+                      "%s can't be saved: %s, %s" % (line, msg, look(f)))
+        finally:
+            os.rename = rename
+            logging.disable(logging.NOTSET)
+        with open(varfile) as saved:
+            check(saved.read() == text, "%s: the file is another one" % (line,))
+        check(kept(look(start(varfile)[0])) == kept(before),
+              "%s, not saved, after a restart" % (line,))
+        # The same line again, now that it can be saved
+        gcode.run(line)
+        after = look(f)
+        check(kept(after) != kept(before) or line == prepared[0],
+              "%s once more does nothing" % (line,))
+        check(kept(look(start(varfile)[0])) == kept(after),
+              "%s once more, after a restart: %s, not %s" % (
+                  line, kept(look(start(varfile)[0])), kept(after)))
+
+# Filament that leaves its sensor is noticed by a timer, and an error there
+# shuts klippy down: it is told, and saved as soon as that is possible
+def test_removal_not_saved(varfile):
+    f, gcode = start(varfile)
+    said, sensor = [], PresenceSensor()
+    gcode.respond_info = said.append
+    f.printer.get_reactor = lambda: None
+    f._printing = lambda: False
+    f._loading = lambda tool: False
+    f.clear_on_removal = True
+    f._sensor_objs, f._present = [None] * 8, [None] * 8
+    f._sensor_objs[3] = sensor
+    gcode.run('SET_FILAMENT TOOL=3 TYPE=PETG SPOOL_ID=spool-b')
+    rename = os.rename
+    def refuse(*args):
+        raise OSError(28, "No space left on device")
+    f._poll(0.)
+    sensor.present = False
+    logging.disable(logging.CRITICAL)
+    os.rename = refuse
+    try:
+        for i in range(1, 100):
+            f._poll(i * 2.)
+    finally:
+        os.rename = rename
+        logging.disable(logging.NOTSET)
+    check(len(said) == 2 and "can't save" in said[0]
+          and "forgot 'PETG'" in said[1]
+          and slot(f, 3)['material'] == fm.NONE and f.swapped[3]
+          and slot(start(varfile)[0], 3)['spool_id'] == 'spool-b',
+          "a removal that can't be saved: %s, %s" % (said, slot(f, 3)))
+    # The next filament is in before the disk has room: nobody knows what it is
+    sensor.present = True
+    for i in range(100, 140):
+        f._poll(i * 2.)
+    again = start(varfile)[0]
+    check(len(said) == 2 and not f._out_unsaved
+          and slot(f, 3)['material'] == fm.NONE and f.swapped[3]
+          and slot(again, 3) == slot(f, 3) and again.swapped[3],
+          "it is saved later: %s, %s" % (said[2:], slot(again, 3)))
+
+# What M600 has pulled out: a full disk doesn't stop the change, and the tool is
+# saved as empty later, whether the print is over by then or not - but not one
+# that has the new filament
+def test_out_not_saved(varfile):
+    rename = os.rename
+    def refuse(*args):
+        raise OSError(28, "No space left on device")
+    for then in ("nothing", "over", "loaded", "another"):
+        if os.path.exists(varfile):
+            os.unlink(varfile)
+        f, gcode = start(varfile)
+        f._printing, f.clear_on_removal = lambda: True, False
+        gcode.run('SET_FILAMENT TOOL=2 TYPE=PLA SPOOL_ID=old')
+        logging.disable(logging.CRITICAL)
+        os.rename = refuse
+        try:
+            gcode.run('_NOTE_FILAMENT_OUT TOOL=2 OUT=1')
+            f._poll(2.)
+            if then == "over":
+                f._handle_job(1, "file", "none", "printing")
+        finally:
+            os.rename = rename
+            logging.disable(logging.NOTSET)
+        check(f.out[2] == (then != "over") and slot(start(varfile)[0], 2)[
+            'spool_id'] == 'old', "%s: %s" % (then, slot(f, 2)))
+        if then == "loaded":
+            gcode.run('_NOTE_FILAMENT_OUT TOOL=2 OUT=0')
+        elif then == "another":
+            gcode.run('SET_FILAMENT TOOL=2 TYPE=PETG SPOOL_ID=new')
+        for i in range(2, 40):
+            f._poll(i * 2.)
+        check(not f._out_unsaved, "%s: not saved" % (then,))
+        found = slot(start(varfile)[0], 2)
+        wanted = {"loaded": ('PLA', None), "another": ('PETG', 'new')}.get(
+            then, (fm.NONE, None))
+        check((found['material'], found['spool_id']) == wanted,
+              "%s, after a restart: %s" % (then, found))
 
 # The file may be a link to one that is kept elsewhere, in a backup or a git
 # checkout: each write goes there, and the link stays.  So does what its owner
@@ -921,6 +1059,9 @@ def main():
     test_refused(os.path.join(tmp, "refused.cfg"))
     test_materials(os.path.join(tmp, "materials.cfg"))
     test_failed_write(os.path.join(tmp, "write.cfg"))
+    test_failed_records(os.path.join(tmp, "records.cfg"))
+    test_removal_not_saved(os.path.join(tmp, "not_saved.cfg"))
+    test_out_not_saved(os.path.join(tmp, "out_not_saved.cfg"))
     test_linked_file()
     print("PASSED")
 

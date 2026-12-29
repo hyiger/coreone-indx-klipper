@@ -205,6 +205,52 @@ def test_after_error():
     except CommandError:
         pass
 
+# What was measured can't be kept (a full disk): the tool of before is picked
+# up, the head is parked and the offsets are told, and then the error
+def test_not_kept():
+    done, error = [], CommandError("Unable to save variable")
+    class Changer:
+        tool, offsets = 4, [(0., 0., 0.)] * 8
+        _check_usable = _ensure_xy_homed = _get_dock = (
+            lambda self, tool=None: None)
+        def _homed_axes(self):
+            return "xyz"
+        def _change_tool(self, tool, xy_return):
+            done.append(tool)
+            if is_full:
+                raise CommandError("Unable to write the state file")
+    class Printer(FakePrinter):
+        def lookup_object(self, name, default=None):
+            return default
+        def get_start_args(self):
+            return {'debugoutput': "x"}
+        def send_event(self, event, *args):
+            done.append(event)
+            if error is not None:
+                raise error
+    obj = to.IndxToolOffset.__new__(to.IndxToolOffset)
+    obj.__dict__.update(
+        printer=Printer(), changer=Changer(), gcode=FakeGcode(),
+        running=False, sensor=object(), pass_retries=0,
+        sensor_position=(1., 2.), _run_pass=lambda state: {},
+        _check_pass=lambda *args: None, _apply=lambda *args: (0., 0.),
+        _park_head=lambda: done.append("parked"))
+    # (is_full: nor can the tool change be written that takes the first tool)
+    for wanted, is_full in ((error, False), (error, True), (None, True),
+                            (None, False)):
+        error, found = wanted, None
+        del done[:], obj.gcode.messages[:]
+        try:
+            obj._calibrate([0, 1], True, 0., 1)
+        except CommandError as e:
+            found = e
+        check((found is wanted or wanted is None and is_full
+               and "state file" in str(found))
+              and "SAVE_CONFIG" in obj.gcode.messages[-1]
+              and done == ["indx_tool_offset:calibrated", 4, "parked"]
+              and not obj.running, "%s: %s, %s, %s"
+              % (wanted, found, done, obj.gcode.messages))
+
 def main():
     for name, func in sorted(globals().items()):
         if name.startswith("test_"):

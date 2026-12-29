@@ -200,10 +200,10 @@ class IndxBeeper:
             self._ask()
             return
         if enable is not None:
-            self.enabled = bool(enable)
             if self.save_variables is not None:
                 self.gcode.run_script_from_command(
                     "SAVE_VARIABLE VARIABLE=%s VALUE=%d" % (SAVED_AS, enable))
+            self.enabled = bool(enable)
         if test:
             self._beep('needs_user', always=True)
             if enable is None:

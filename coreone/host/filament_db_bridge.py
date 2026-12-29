@@ -544,6 +544,22 @@ def _remove(path):
         pass
 
 
+def _write_secret(path, data):
+    """For nobody else to read, and whole or not at all: nothing of it is left
+    in another file."""
+    new = path + ".new"
+    # (one that is there may be for others to read)
+    _remove(new)
+    try:
+        fd = os.open(new, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        os.replace(new, path)
+    except BaseException:
+        _remove(new)
+        raise
+
+
 class BridgeError(Exception):
     pass
 
@@ -692,6 +708,7 @@ class Bridge:
             async with self.switching:
                 # (the string first: whatever happens to the switch, it is gone)
                 _remove(self.connection + ".old")
+                _remove(self.connection + ".new")
                 try:
                     os.remove(self.connection)
                 except FileNotFoundError:
@@ -779,11 +796,7 @@ class Bridge:
             # (what was sent is not said back: it can hold a password)
             raise BridgeError("that is no connection string of MongoDB: it starts "
                               "with mongodb+srv:// or mongodb:// and has no spaces")
-        new = self.connection + ".new"
-        fd = os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as f:
-            f.write(f"MONGODB_URI={text}\n")
-        os.replace(new, self.connection)
+        _write_secret(self.connection, f"MONGODB_URI={text}\n".encode())
         logging.info("Filament DB: a new connection string")
         # (a restart that is refused, or whose answer does not come in time,
         # changes nothing here: the string in the file is the one, and what
@@ -1554,10 +1567,7 @@ class Bridge:
             key = b""
         if len(key) < 32:
             key = os.urandom(32)
-            fd = os.open(path + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(fd, "wb") as f:
-                f.write(key)
-            os.replace(path + ".new", path)
+            _write_secret(path, key)
         db = hmac.new(key, text, hashlib.sha256).hexdigest()[:16]
         self._db_id_of = (stamp, db)
         return db

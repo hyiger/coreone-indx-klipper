@@ -516,6 +516,8 @@ class IndxToolchanger:
             except self.printer.command_error as e:
                 logging.info("%s: unable to check the head: %s",
                              self.name, str(e))
+                # (the next start makes the same of that file)
+                self.is_unsaved = False
 
     # The tool offset - a move transform, so that the offset of the
     # g-code (SET_GCODE_OFFSET) is left to the user
@@ -600,9 +602,13 @@ class IndxToolchanger:
                 raise ValueError("no such dock")
             return {'tool': tool, 'changing': bool(data.get('changing')),
                     'head_in_dock': in_dock}
-        except IOError:
+        except FileNotFoundError:
             # First start
             return {'tool': None}
+        except OSError as e:
+            # (no first start: the next write would be over what is in there)
+            raise self.printer.config_error("Unable to read %s: %s"
+                                            % (self.state_file, str(e)))
         except (ValueError, AttributeError):
             logging.exception("%s: unable to read %s", self.name,
                               self.state_file)
@@ -612,6 +618,8 @@ class IndxToolchanger:
     # head_in_dock if it is stopped before the next write: at the end of
     # a pick or a park, with the head in front of the dock.  From there a
     # home finds its way, see safe_start of corexy_home_refine.py.)
+    # is_unsaved: the last write failed, and the file is of before
+    is_unsaved = False
     def _write_state(self, tool, changing=False, dock=None):
         if self.auto_retract is not None:
             # (how far the filament of each tool is pulled back)
@@ -632,9 +640,21 @@ class IndxToolchanger:
                 f.flush()
                 os.fsync(f.fileno())
             os.rename(tmpname, self.state_file)
+            self.is_unsaved = False
         except (IOError, OSError) as e:
+            self.is_unsaved = True
             raise self.printer.command_error(
                 "Unable to write %s: %s" % (self.state_file, str(e)))
+    # A pick or a park begins.  If that can't be written nothing has moved,
+    # and what is in the head is still known
+    def _note_change(self, dock_id):
+        before = self.stored, self.is_unsaved
+        try:
+            self._write_state(None, changing=True, dock=dock_id)
+        except self.printer.command_error:
+            self.stored, self.is_unsaved = before
+            raise
+        self.verified = False
     def _set_tool(self, tool, head_open=False, dock=None):
         self.tool = tool
         self.verified = True
@@ -1853,8 +1873,7 @@ class IndxToolchanger:
     # Tool changes
     def _park(self, tool, in_dock=False):
         dock = self._get_dock(tool)
-        self.verified = False
-        self._write_state(None, changing=True, dock=tool)
+        self._note_change(tool)
         self._set_heater(0.)
         for attempt in range(1 + self.park_retries):
             if attempt:
@@ -1876,8 +1895,7 @@ class IndxToolchanger:
         self._set_tool(None, head_open=True)
     def _pickup(self, tool):
         dock = self._get_dock(tool)
-        self.verified = False
-        self._write_state(None, changing=True, dock=tool)
+        self._note_change(tool)
         for attempt in range(1 + self.pickup_retries):
             if attempt:
                 self.gcode.respond_info(
@@ -1897,9 +1915,12 @@ class IndxToolchanger:
             raise self.printer.command_error(
                 "Couldn't pick up tool %d. There is no nozzle in the INDX"
                 " head. Check that dock %d holds a nozzle." % (tool, tool))
-        self._set_tool(tool)
-        self.finish_lock = self.finish_lock_distance
-        self._set_heater(self.targets[tool])
+        try:
+            self._set_tool(tool)
+        finally:
+            # (it is in the head, also if that can't be written)
+            self.finish_lock = self.finish_lock_distance
+            self._set_heater(self.targets[tool])
     # (repeat: a change of the print that failed is done again, change_due.
     # It ends where the first one would have, wherever the head is now.)
     def _change_tool(self, new_tool, xy_return=True, lift=True,
@@ -1908,6 +1929,8 @@ class IndxToolchanger:
         self._check_usable()
         old_tool = self.tool
         if new_tool == old_tool and repeat is None:
+            if self.is_unsaved:
+                self._write_state(old_tool)
             return
         # Do not start what can not be finished
         for tool in (old_tool, new_tool):
@@ -2130,7 +2153,11 @@ class IndxToolchanger:
             due['kind'], due['dock'] = self.step
             self.step = None
         if not self.verified:
-            self._set_tool(due['dock'] if due['kind'] == "park" else None)
+            try:
+                self._set_tool(due['dock'] if due['kind'] == "park" else None)
+            except self.printer.command_error:
+                # (a full disk is asked about as well)
+                logging.exception("%s: the tool wasn't noted", self.name)
     def _ask_change(self):
         due = self.change_due
         self._settle_change(due)
@@ -2556,9 +2583,11 @@ class IndxToolchanger:
             raise gcmd.error("There is a nozzle in the INDX head")
         if not present and tool is not None:
             raise gcmd.error("There is no nozzle in the INDX head")
-        self._set_tool(tool)
-        if tool is not None:
-            self.finish_lock = self.finish_lock_distance
+        try:
+            self._set_tool(tool)
+        finally:
+            if tool is not None:
+                self.finish_lock = self.finish_lock_distance
     # A move that ends where the motors stall.  They feel that at the
     # speed of a home, and not far below it: whatever velocity limit is
     # set, the move is as fast as it is to be.

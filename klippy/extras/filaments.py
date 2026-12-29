@@ -146,6 +146,8 @@ M865_FIELDS = {
     'C': 'chamber_target', 'D': 'chamber_min', 'E': 'chamber_max',
     'F': 'filtration', 'A': 'abrasive', 'G': 'is_flexible',
 }
+# How long a removal that could not be saved waits for the next try (s)
+SAVE_RETRY_TIME = 60.
 # The highest temperature that M865 takes (C), if no heater takes less
 M865_MAX_TEMP = 500
 # What M865 has set is kept by save_variables under OVR_VAR, the name as it
@@ -258,6 +260,8 @@ class Filaments:
         # so does a screen that asks for a spool of the same material. If the
         # print is over first, the tool is empty.
         self.out = [False] * self.tools
+        # (tools of which that could not be saved)
+        self._out_unsaved = set()
         # Per-material parameter overrides (M865 / [filaments NAME] sections).
         self.overrides = {}
         # What was saved under OLD_OVR_VAR: the name with '-' for all that is no
@@ -457,14 +461,12 @@ class Filaments:
         return '%s%s_%s' % (OLD_OVR_VAR,
                             re.sub(r'[^A-Za-z0-9]', '_', name).lower(), field)
 
-    def _persist(self, var, literal):
-        self.gcode.run_script_from_command(
-            "SAVE_VARIABLE VARIABLE=%s VALUE=%s" % (var, literal))
-
-    def _persist_str(self, var, value):
-        # The gcode parser strips one layer of quotes, so wrap as VALUE="'name'"
-        # -> literal_eval still receives a quoted string. Same trick as sheets.py.
-        self._persist(var, "\"'%s'\"" % (value,))
+    def _save(self, values):
+        """Save these variables: all of them, or none and an error. What is shown
+        is changed after that, and is what the next start finds (#519)."""
+        sv = self.printer.lookup_object('save_variables', None)
+        if sv is not None:
+            sv.save(values)
 
     def _handle_connect(self):
         sv = self.printer.lookup_object('save_variables', None)
@@ -572,6 +574,8 @@ class Filaments:
             self.gcode.respond_info(msg)
 
     # --- presence tracking ---------------------------------------------------------
+    _save_time = 0.             # a removal that could not be saved waits until then
+
     def _poll(self, eventtime):
         """Prusa reverts a tool's stored type to none when its sensor says the filament
         left (filament_sensors_handler.cpp:286). Same idea, with two guards:
@@ -589,7 +593,15 @@ class Filaments:
 
         Insert does NOT auto-set a material -- the printer cannot see colour or type, so
         it waits to be told (SET_FILAMENT / the LCD menu / PRINT_START's MATERIAL=).
+
+        What is out, by this or by M600, and could not be saved, is saved later.
         """
+        if self._out_unsaved and eventtime >= self._save_time:
+            try:
+                for tool in list(self._out_unsaved):
+                    self._save_out(tool)
+            except self.printer.command_error:
+                self._save_time = eventtime + SAVE_RETRY_TIME
         if self.clear_on_removal:
             for i, obj in enumerate(self._sensor_objs):
                 if obj is None:
@@ -611,7 +623,17 @@ class Filaments:
                     gone = self.loaded[i]
                     # swapped=True: whatever goes in next is UNIDENTIFIED, and the
                     # printer must not later guess it from a gcode file.
-                    self._set(i, NONE, swapped=True)
+                    try:
+                        self._set(i, NONE, swapped=True)
+                    except self.printer.command_error as e:
+                        # (an error of a timer would shut klippy down. It is out
+                        # all the same, also if the next one is in soon)
+                        self._set(i, NONE, swapped=True, save=False)
+                        self._out_unsaved.add(i)
+                        self._save_time = eventtime + SAVE_RETRY_TIME
+                        self.gcode.respond_info(
+                            "The printer can't save that tool %d is empty: %s. "
+                            "It will try again in a minute." % (i, e))
                     self.gcode.respond_info(
                         "Filament was removed from tool %d or ran out, so the "
                         "printer forgot '%s'. LOAD_FILAMENT sets the new "
@@ -674,7 +696,12 @@ class Filaments:
         except Exception:
             return False
 
-    def _set(self, tool, name, swapped=False, save=True):
+    def _set(self, tool, name, swapped=False, save=True, spool=None):
+        sp = clean_spool(spool) if spool else None
+        if save:
+            self._save({self._var_tool(tool): name, self._var_spool(tool): sp,
+                        self._var_swapped(tool): int(swapped)})
+            self._out_unsaved.discard(tool)
         if self.loaded[tool] != name:
             self.mvs[tool] = None      # a slicer MVS belongs to the material it came with
             # Remember the outgoing material, but ONLY when it was a real one -- a removal
@@ -685,20 +712,18 @@ class Filaments:
         self.loaded[tool] = name
         was_out = self.out[tool]
         self.out[tool] = self._gone[tool] = False
-        if save:
-            self._persist_str(self._var_tool(tool), name)
+        self.swapped[tool] = swapped
         # (a material that is set is a spool that was not named with it.  It is
         # one change, also where none was named before.  Not a tool that is
         # empty as nothing came after what M600 pulled out: that one's spool
         # may be forgotten already, as a screen asks for the next one, and is
         # charged for the print if it is one change in all, see usage_of of
         # filament_db_bridge.py)
-        if self.spool[tool] is None and not (was_out and name == NONE):
+        if self.spool[tool] is not None or not (was_out and name == NONE):
             self.changes[tool] += 1
-        self._set_spool(tool, None, save)
-        if self.swapped[tool] != swapped:
-            self.swapped[tool] = swapped
-            self._persist(self._var_swapped(tool), '1' if swapped else '0')
+        self.spool[tool] = sp
+        if sp is not None:
+            self.changes[tool] += 1
 
     # --- which filament ------------------------------------------------------------
     def _spool_from(self, gcmd):
@@ -715,19 +740,13 @@ class Filaments:
                              "digits, - and _)" % (", ".join(bad),))
         return given
 
-    def _set_spool(self, tool, raw, save=True):
+    def _set_spool(self, tool, raw):
         sp = clean_spool(raw) if raw else None
         if sp == self.spool[tool]:
             return
+        self._save({self._var_spool(tool): sp})
         self.spool[tool] = sp
         self.changes[tool] += 1
-        if not save:
-            return
-        if sp is None:
-            self._persist(self._var_spool(tool), 'None')
-        else:
-            # (the cleaned strings hold no quotes: repr gives one layer of '')
-            self._persist(self._var_spool(tool), '"%r"' % (sp,))
 
     def _spool_text(self, tool):
         sp = self.spool[tool]
@@ -964,9 +983,7 @@ class Filaments:
             self._set(tool, NONE)
             gcmd.respond_info("Tool %d: material cleared" % (tool,))
             return
-        self._set(tool, name)
-        if spool is not None:
-            self._set_spool(tool, spool)
+        self._set(tool, name, spool=spool)
         p = self.params(name)
         if base is None and name not in self.overrides:
             gcmd.respond_info(
@@ -1068,8 +1085,19 @@ class Filaments:
                 self._set(tool, NONE)
                 return
             self.out[tool] = True
-            self._persist_str(self._var_tool(tool), NONE)
-            self._persist(self._var_spool(tool), 'None')
+            self._out_unsaved.add(tool)
+            try:
+                self._save_out(tool)
+            except self.printer.command_error as e:
+                # (the change goes on: it is out, and _poll saves it later)
+                gcmd.respond_info(
+                    "The printer can't save that tool %d is empty: %s. It will "
+                    "try again in a minute." % (tool, e))
+
+    def _save_out(self, tool):
+        self._save({self._var_tool(tool): NONE, self._var_spool(tool): None,
+                    self._var_swapped(tool): int(self.swapped[tool])})
+        self._out_unsaved.discard(tool)
 
     def cmd_QUERY_FILAMENT(self, gcmd):
         tool = self._resolve_tool(gcmd, allow_none=True)
@@ -1270,13 +1298,9 @@ class Filaments:
                                          M865_MAX_TEMP)))
             touched = True
         if touched or reset:
-            if ovr:
-                self.overrides[name] = ovr
-            else:
-                self.overrides.pop(name, None)
-            for field, val in ovr.items():
-                self._persist(self._var_ovr(name, field),
-                              str(int(val)) if field in BOOLEAN else str(val))
+            values = {self._var_ovr(name, field):
+                      int(val) if field in BOOLEAN else val
+                      for field, val in ovr.items()}
             # R drops fields, so any previously persisted one that survives into no
             # override must be tombstoned -- otherwise it comes straight back on the
             # next klippy start and `M865 R` silently does nothing across a restart.
@@ -1285,17 +1309,24 @@ class Filaments:
             sv = self.printer.lookup_object('save_variables', None)
             saved = {} if sv is None else sv.allVariables
             # (the name that those of an older version were restored under)
-            old = self.old_names.pop(re.sub(r'[^A-Z0-9]', '-', name), None)
-            restored = self.overrides.get(old, {}) if old != name else {}
+            old_name = re.sub(r'[^A-Z0-9]', '-', name)
+            old = self.old_names.get(old_name)
+            restored = dict(self.overrides.get(old, {})) if old != name else {}
             for field in FIELDS:
                 if (field not in ovr
                         and saved.get(self._var_ovr(name, field)) is not None):
-                    self._persist(self._var_ovr(name, field), 'None')
+                    values[self._var_ovr(name, field)] = None
                 if saved.get(self._old_var_ovr(name, field)) is not None:
-                    self._persist(self._old_var_ovr(name, field), 'None')
+                    values[self._old_var_ovr(name, field)] = None
                     restored.pop(field, None)
-            if old != name and old in self.overrides and not restored:
-                del self.overrides[old]
+            self._save(values)
+            self.old_names.pop(old_name, None)
+            changed = {old: restored, name: ovr}
+            for key, params in changed.items():
+                if params:
+                    self.overrides[key] = params
+                else:
+                    self.overrides.pop(key, None)
 
         if lslot is not None:
             self._set(tool, name)

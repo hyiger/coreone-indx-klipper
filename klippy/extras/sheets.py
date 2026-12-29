@@ -86,9 +86,11 @@ class Sheets:
         if name not in self.names:
             raise gcmd.error("Unknown sheet '%s'. Available: %s"
                              % (name, ", ".join(self.names)))
+        # (what can't be saved is not selected: the next start would have
+        # the other one)
+        self._persist_str('sheet_active', name)
         self.active = name
-        self._apply(self.offsets[name])           # apply offset first (user-visible)
-        self._persist_str('sheet_active', name)   # then persist the selection
+        self._apply(self.offsets[name])
         gcmd.respond_info("Sheet '%s' active (Z offset %.4f)"
                           % (name, self.offsets[name]))
 
@@ -98,8 +100,8 @@ class Sheets:
     def cmd_SHEET_SAVE_Z(self, gcmd):
         gm = self.printer.lookup_object('gcode_move')
         z = gm.get_status(self.printer.get_reactor().monotonic())['homing_origin'][2]
-        self.offsets[self.active] = z
         self._persist(self._var(self.active), "%.4f" % (z,))
+        self.offsets[self.active] = z
         gcmd.respond_info("Saved Z offset %.4f to sheet '%s'" % (z, self.active))
 
     def cmd_LIST_SHEETS(self, gcmd):
