@@ -4762,9 +4762,10 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   - `EXCLUDE_OBJECT_DEFINE` took a text that no client can be sent (`"\ud800"`), and the next status shut
     Klipper down (#521). It is an error of the command now. And as this was the third value of that kind,
     after those of #499 and #501, no value can do that any more: a client gets a message without the part
-    that can't be sent, and the log has what it was.
+    that can't be sent, and the log has what it was. On a host without the Python module `msgspec` such a
+    text was sent in a form that Moonraker can't read; it is treated the same there now.
 
-  Tests: `bad_values_test.py`. — 2026-12-28
+  Tests: `bad_values_test.py`. — 2026-12-29
 
 - **A value that a command can't use is an error of that command, and stops Klipper no more (host-side, NO
   reflash; ⚠ SIMULATED ONLY).** `SAVE_VARIABLE` with `VALUE=1e999` replaced the variables file by one that

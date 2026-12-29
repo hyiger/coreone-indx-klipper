@@ -28,8 +28,10 @@ except ImportError:
                 return {json_loads_byteify(k, True): json_loads_byteify(v, True)
                         for k, v in data.items()}
             return data
+    # (half a character is an error, as with msgspec: no client could read it)
     def json_dumps(obj):
-        return json.dumps(obj, separators=(',', ':')).encode()
+        return json.dumps(obj, separators=(',', ':'),
+                          ensure_ascii=False).encode('utf-8')
     def json_loads(data):
         return json.loads(data, object_hook=json_loads_byteify)
 else:

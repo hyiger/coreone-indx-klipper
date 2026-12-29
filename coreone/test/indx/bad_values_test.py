@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 # A value that a command can't use is an error of that command, and nothing
 # else: no other error of Python, which would stop klippy, no value in the
-# status that can't be sent to a client, which stops it as well, and none that
-# is saved and can't be loaded at the next start (#499, #501).
+# status that can't be sent to a client, and none that is saved and can't be
+# loaded at the next start (#499, #501).
 #
 # With klippy's own g-code and the real modules, on the machine of
 # wait_end_test.py, which stops the test when a command shuts klippy down.
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import os, types
+import importlib.util, os, sys, types
 
 import wait_end_test as base
 from wait_end_test import check
@@ -118,6 +118,34 @@ def test_objects():
               "%s: '%s', %s" % (ascii(params), error, objects.get_status()))
         webhooks.json_dumps(objects.get_status())
         objects.objects = list(first['objects'])
+
+# Klippy runs without the module msgspec as well.  A text is sent the same way
+# then, and is refused if no client could read it
+def test_without_msgspec():
+    kept = sys.modules.get('msgspec')
+    sys.modules['msgspec'] = None
+    try:
+        spec = importlib.util.spec_from_file_location("webhooks_json",
+                                                      webhooks.__file__)
+        plain = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(plain)
+    finally:
+        del sys.modules['msgspec']
+        if kept is not None:
+            sys.modules['msgspec'] = kept
+    check(not hasattr(plain, 'msgspec'), "that is the other one")
+    def encode(module, value):
+        try:
+            return module.json_dumps(value)
+        except Exception:
+            return None
+    half = ("\ud800", "a\udfffb", {"\ud800": 1}, [1, {'a': "\udcff"}])
+    for value in half + ("a", "\u00e9 \U0001f338", "\x03\"\\\n", 2+3j, object(),
+                         {(1, 2): 3}, {1: 2, 1.5: "x"}, (1, [None, True]),
+                         2 ** 40, -1.5, {}, ""):
+        first, second = encode(webhooks, value), encode(plain, value)
+        check(first == second and (first is None or value not in half),
+              "%s: %s, and %s without msgspec" % (ascii(value), first, second))
 
 # A value of a status that can't be sent, whatever module has it, does not stop
 # the printer: the client gets the rest, and the next message as well
