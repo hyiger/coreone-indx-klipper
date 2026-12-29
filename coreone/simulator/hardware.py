@@ -31,11 +31,23 @@ class LiveHead(head_sim.HeadSim):
     loadcell_capacity = math.ceil(250000 / head_sim.LOADCELL_PERIOD_US)
 
     def __init__(self, port):
+        self.selected = None
         super().__init__(port)
         self.nozzle = False
-        self.selected = None
         self.parked = {}
-        self.flow_mm = 0.
+
+    def _cool(self, temp, elapsed):
+        # Passive cooling with neither fan nor heater, as in HeadSim.
+        return self.ambient + (temp - self.ambient) * math.exp(
+            -elapsed / (1.68 * 30.))
+
+    def _power_on(self):
+        if self.selected is not None:
+            temp, since = self.temp, self.last_thermal_time
+        super()._power_on()
+        if self.selected is not None:
+            self.temp = self._cool(temp, self.last_thermal_time - since)
+        self.feedrate = self.flow_mm = 0.
         self.flow_start = self.last_thermal_time
 
     def select(self, tool):
@@ -48,10 +60,7 @@ class LiveHead(head_sim.HeadSim):
                 self.parked[self.selected] = self.temp, now
             self.selected = tool
             temp, since = self.parked.pop(tool, (self.ambient, now))
-            # Passive cooling uses the same thermal mass and resistance as
-            # HeadSim, with neither fan nor heater in the dock.
-            self.temp = self.ambient + (temp - self.ambient) * math.exp(
-                -(now - since) / (1.68 * 30.))
+            self.temp = self._cool(temp, now - since)
             self.nozzle = tool is not None
             self.compensation = self.target_compensation = 0.
             self.last_reading = None

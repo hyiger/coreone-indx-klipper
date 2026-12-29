@@ -10,12 +10,17 @@ die() { echo "$*" >&2; exit 1; }
 [[ $EUID != 0 ]] || die 'Run as your normal login user. This script uses sudo when needed.'
 [[ $(uname -s) = Linux && $(getconf LONG_BIT) = 64 ]] || die 'Use 64-bit Linux.'
 [[ "$root$HOME" =~ ^[a-zA-Z0-9._/-]+$ ]] || die 'Use simple paths without spaces.'
-case "$*" in
-    "") ;;
-    --prepare-only) ;;  # Dependencies already installed, no systemd
-    *) die "usage: $0 [--prepare-only]" ;;
-esac
-if [[ $# = 0 ]]; then
+prepare=no
+offline=no
+for arg in "$@"; do
+    case "$arg" in
+        --prepare-only) prepare=yes ;;  # Dependencies already installed, no systemd
+        --offline) offline=yes ;;
+        *) die "usage: $0 [--prepare-only] [--offline]" ;;
+    esac
+done
+python3 "$here/client.py" /etc/dockside.conf install "$offline"
+if [[ $prepare == no ]]; then
     if systemctl is-active --quiet "$unit"; then
         die "Stop the simulator before updating it with sudo systemctl stop $unit"
     fi
@@ -55,7 +60,7 @@ UMask=0077
 [Install]
 WantedBy=multi-user.target
 UNIT
-if [[ $# = 1 ]]; then
+if [[ $prepare == yes ]]; then
     echo "Prepared $base/$unit"
     exit
 fi

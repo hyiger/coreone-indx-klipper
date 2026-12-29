@@ -10,7 +10,8 @@ from urllib.request import urlopen
 ADDRESS = "127.0.0.1:17125"
 URL = "http://" + ADDRESS
 ACTIVITY = ("/printer/objects/query?print_stats&indx_toolchanger=print_active,host_print"
-            "&pause_resume=is_paused&virtual_sdcard=is_active")
+            "&pause_resume=is_paused&virtual_sdcard=is_active&webhooks=state"
+            "&idle_timeout=state&gcode_macro%20PRINT_AFTER=file")
 
 
 def request(path, url=URL):
@@ -18,16 +19,37 @@ def request(path, url=URL):
         return json.load(f)["result"]
 
 
-def require_idle(status):
-    state = status["print_stats"]["state"]
-    changer = status["indx_toolchanger"]
-    flags = [changer["print_active"], changer["host_print"],
-             status["pause_resume"]["is_paused"], status["virtual_sdcard"]["is_active"]]
+def require_idle(status, offline=False, restoring=False):
+    if not isinstance(status, dict) or not status:
+        raise SystemExit("Missing printer status")
+
+    def field(name, key):
+        obj = status.get(name)
+        return obj.get(key) if isinstance(obj, dict) else None
+
+    # A stopped simulator cannot resume its stale paused job. This exception
+    # is only for returning the kiosk, never for uploading or testing.
+    firmware = field("webhooks", "state")
+    if restoring and firmware in ("error", "shutdown"):
+        return
+    state = field("print_stats", "state")
+    flags = [field("indx_toolchanger", "print_active"),
+             field("indx_toolchanger", "host_print"),
+             field("pause_resume", "is_paused"), field("virtual_sdcard", "is_active")]
+    motion = field("idle_timeout", "state")
+    scheduled = field("gcode_macro PRINT_AFTER", "file")
     if state in ("printing", "paused") or any(flags):
         raise SystemExit("A job is running or paused. Finish or cancel it first.")
-    if (state not in ("standby", "complete", "cancelled", "error")
-            or any(flag is not False for flag in flags)):
-        raise SystemExit("Cannot confirm that the printer is idle")
+    if scheduled:
+        raise SystemExit("A print is waiting. Run PRINT_AFTER CANCEL=1 first.")
+    if motion == "Printing":
+        raise SystemExit("The printer is busy. Wait for commands to finish.")
+    if not offline and (state not in ("standby", "complete", "cancelled", "error")
+                        or any(flag is not False for flag in flags)
+                        or motion not in ("Idle", "Ready") or scheduled != ""
+                        or firmware != "ready"):
+        raise SystemExit("Cannot confirm that the printer is idle. Use --offline "
+                         "only after independently confirming it is idle.")
 
 
 def upload(path):
@@ -44,9 +66,10 @@ def upload(path):
 
 def check_outgoing(address, offline):
     try:
-        require_idle(request(ACTIVITY, "http://" + address)["status"])
+        require_idle(request(ACTIVITY, "http://" + address)["status"],
+                     offline=offline, restoring=address == ADDRESS)
     except HTTPError as error:
-        if not offline or error.code != 503:
+        if not offline or error.code not in (502, 503, 504):
             raise SystemExit("Cannot check %s (%s)" % (address, error))
     except (URLError, TimeoutError, ConnectionError) as error:
         if not offline:
@@ -58,6 +81,9 @@ def check_outgoing(address, offline):
 
 def switch(config, action, offline):
     import configparser
+    if action == "install":
+        check_outgoing("127.0.0.1:7125", offline)
+        return
     cfg = configparser.ConfigParser(interpolation=None)
     with open(config) as f:
         cfg.read_file(f)
@@ -65,7 +91,8 @@ def switch(config, action, offline):
     if action == "use" and address == ADDRESS:
         raise SystemExit("Dockside already points at the simulator")
     if action == "restore" and address != ADDRESS:
-        raise SystemExit("Dockside no longer points at the simulator. Check the backup.")
+        print("already-restored")
+        return
     check_outgoing(address, offline)
     if action == "use":
         if not cfg.has_section("dockside"):
