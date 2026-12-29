@@ -35,6 +35,7 @@ class Machine:
         self.head.config_log = collections.deque(maxlen=64)
         self.ext.sensor_request_times = collections.deque(maxlen=64)
         self.machine = m = LiveMachine(gpio, self.head, [(0., 0.)] * 8)
+        self.mcu_starts = m.mem[machine_sim.MCU_STARTS]
         m.bed_shape, m.bed_edges = bed_shape, machine_sim.BED_SHEET
         m.fixed_phase = True
         m.set_drivers_restart(True)
@@ -83,6 +84,14 @@ class Machine:
         os.pwrite(self.bed_file.fileno(), b"%08d\n" % (self.bed * 1000), 0)
 
     def update(self):
+        starts = self.machine.mem[machine_sim.MCU_STARTS]
+        if starts != self.mcu_starts:
+            # Reset just the extension electronics, including a latched
+            # sensor overflow. Keep the bed, filament and head in place.
+            with self.ext.lock:
+                self.ext.power_on()
+                self.ext.halted = False
+            self.mcu_starts = starts
         now = time.monotonic()
         dt, self.last = now - self.last, now
         # Use the PWM pin of the Linux MCU, not a UI temperature target.
@@ -108,6 +117,22 @@ class Machine:
         m = self.machine
         if len(args) == 2 and args[0] in ("insert", "remove"):
             self.filament(int(args[1]), args[0] == "insert")
+        elif line == "center":
+            m.push_head(125., 105.)
+        elif len(args) == 2 and args[0] == "dock":
+            dock = int(args[1])
+            if dock not in range(len(m.docks)):
+                raise ValueError("Use a dock from 0 to 7")
+            with m.lock:
+                if m.motors_enabled():
+                    raise ValueError("the motors hold the head")
+                # Match the coarse virtual motor phases used by the
+                # calibration fixture in run_macro_calibration_test.py.
+                dx, dy = m.dock_seat(dock)
+                sx, sy = m.nearest_in_step(dx, dy)
+                x, y = m.docks[dock]
+                m.move_dock(dock, x + sx - dx, y + sy - dy)
+                m.push_head_into_dock(dock)
         elif line == "clear-bed":
             with m.lock:
                 m.print_top.clear()
@@ -128,7 +153,7 @@ class Machine:
                 self.chamber_override = val
                 self.ext.temperature = self.chamber if val is None else val
         elif line != "status":
-            raise ValueError("Use status, insert N, remove N, door open|closed, "
+            raise ValueError("Use status, insert N, remove N, dock N, center, door open|closed, "
                              "chamber C|auto, fan stalled|ok, fail-pick or clear-bed")
         with m.lock:
             return dict(xy=m.position(), z=m.z_position(), tool=m.head_nozzle,

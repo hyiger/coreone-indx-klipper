@@ -142,6 +142,8 @@ struct sim_state {
     // Not zero: the stall lines are high whatever the motors do (stall
     // outputs that are not set up)
     int32_t stall_stuck;
+    // The Linux MCU execs a fresh process image on FIRMWARE_RESTART.
+    int32_t mcu_starts;
 };
 
 static struct sim_state *state;
@@ -182,6 +184,7 @@ sim_init(void)
         return;
     }
     state = p;
+    state->mcu_starts++;
     if (state->drivers_restart) {
         // The steps that the micro-controller counts start at zero
         int32_t cycle = (state->cycle_steps > 0 ? state->cycle_steps

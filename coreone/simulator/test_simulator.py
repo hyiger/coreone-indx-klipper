@@ -23,6 +23,8 @@ class ConfigurationTest(unittest.TestCase):
 
     def read(self, filename):
         cfg = configparser.RawConfigParser(strict=False, allow_no_value=True)
+        if filename == "printer.cfg":
+            cfg.read(self.config / printer.MACHINE)
         with (self.config / filename).open() as f:
             cfg.read_file(f)
         return cfg
@@ -44,6 +46,10 @@ class ConfigurationTest(unittest.TestCase):
         self.assertEqual(cfg["printer"].getfloat("max_accel"), 7000.)
         self.assertEqual(cfg["heater_bed"]["control"], "pid")
         self.assertEqual(cfg["bed_mesh"].getfloat("speed"), 50.)
+        self.assertEqual(cfg["resonance_tester"].getfloat("accel_per_hz"), 12.)
+        for option in ("probing_temp", "max_safe_temp", "z_probe_start", "z_probe_end"):
+            self.assertNotIn(option, cfg["indx_tool_offset"])
+        self.assertNotIn("clean_before_measuring", cfg["indx_nozzle_cleaner"])
         self.assertNotIn("display", cfg)
         self.assertNotIn("calibrate_in_print", cfg["indx_pressure_advance"])
         for i in range(8):
@@ -81,14 +87,18 @@ class ConfigurationTest(unittest.TestCase):
     def test_update_legacy_config(self):
         printer.initialize(self.data, False)
         cfg = self.config / "printer.cfg"
-        text = cfg.read_text().replace(str(printer.CORE), "/old/coreone")
+        text = cfg.read_text().replace("[include " + printer.MACHINE + "]",
+                                       (self.config / printer.MACHINE).read_text())
+        text = text.replace(str(printer.CORE), "/old/coreone")
+        text = text.replace("dock0_position:", "#dock0_position:")
         text = text.replace("[include " + printer.SENSOR + "]",
                             "[tool_offset_sensor]\nmcu: mcu")
         text = text.replace("[include /old/coreone/config/filtration.cfg]",
                             "#[include /old/coreone/config/filtration.cfg]")
         text = "\n".join(line for line in text.splitlines() if not line.startswith(
             ("prusa_firmware_directories:", "tool_offset_sensor_firmware:")))
-        calibration = "\n#*# [bed_mesh default]\n#*# version = 1\n"
+        calibration = ("\n#*# [indx_toolchanger]\n#*# dock0_position = 3, -28\n"
+                       "#*# [bed_mesh default]\n#*# version = 1\n")
         cfg.write_text(text + calibration)
         upload = self.data / "gcodes/job.gcode"
         upload.write_text("G28\n")
@@ -96,12 +106,44 @@ class ConfigurationTest(unittest.TestCase):
         updated = cfg.read_text()
         self.assertNotIn("/old/coreone", updated)
         self.assertIn("#[include %s/config/filtration.cfg]" % printer.CORE, updated)
-        self.assertIn("[include " + printer.SENSOR + "]", updated)
+        self.assertIn("[include " + printer.SENSOR + "]", updated.splitlines())
+        self.assertNotIn("max_velocity:", updated)
+        self.assertIn("polarity:", updated)
         self.assertIn(str(self.data / printer.FIRMWARE), updated)
         self.assertTrue(updated.endswith(calibration))
         printer.initialize(self.data, False)
         self.assertEqual(cfg.read_text(), updated)
         self.assertEqual(upload.read_text(), "G28\n")
+
+    def test_upgrade_and_move(self):
+        printer.initialize(self.data, False)
+        cfg = self.config / "printer.cfg"
+        cfg.write_text(cfg.read_text() + "\n#*# [bed_mesh default]\n#*# version = 1\n")
+        model = self.data / "machine.cfg"
+        model.write_text(printer.MODEL.read_text().replace("max_velocity: 350",
+                                                          "max_velocity: 300"))
+        moved = self.data / "moved"
+        moved.mkdir()
+        for entry in self.data.iterdir():
+            if entry != moved:
+                entry.rename(moved / entry.name)
+        self.config = moved / "config"
+        old = printer.MODEL
+        self.addCleanup(setattr, printer, "MODEL", old)
+        printer.MODEL = moved / model.name
+        printer.initialize(moved, True)
+        cfg = self.read("printer.cfg")
+        self.assertEqual(cfg["printer"].getfloat("max_velocity"), 300.)
+        self.assertIn("include " + printer.SENSOR, cfg)
+        for section, option, path in (("mcu", "serial", "comms/mcu"),
+                                      ("virtual_sdcard", "path", "gcodes"),
+                                      ("save_variables", "filename", "config/variables.cfg"),
+                                      ("indx_toolchanger", "state_file", "comms/tool.state"),
+                                      ("heater_bed", "sensor_path", "comms/bed")):
+            self.assertEqual(cfg[section][option], str(moved / path))
+        self.assertEqual(self.read("moonraker.conf")["server"]["klippy_uds_address"],
+                         str(moved / "comms/klippy.sock"))
+        self.assertIn("#*# version = 1", (self.config / "printer.cfg").read_text())
 
     def test_first_setup_and_restart(self):
         printer.initialize(self.data, True)
@@ -138,6 +180,36 @@ class HardwareTest(unittest.TestCase):
         self.sim.ext.config = [0, 0, 255]
         self.sim.update()
         self.assertEqual(self.sim.ext.fan_rpm, [0, 0, 3060])
+
+    def test_manual_placement(self):
+        with self.assertRaises(ValueError):
+            self.sim.command("dock -1")
+        with mock.patch.object(self.m, "motors_enabled", return_value=True):
+            with self.assertRaises(ValueError):
+                self.sim.command("dock 0")
+        with mock.patch.object(self.m, "motors_enabled", return_value=False):
+            xy = self.sim.command("dock 0")["xy"]
+            for got, want in zip(xy, self.m.dock_seat(0)):
+                self.assertAlmostEqual(got, want, places=2)
+            self.assertEqual(self.sim.command("center")["xy"], (125., 105.))
+
+    def test_firmware_restart(self):
+        with mock.patch("hardware.time.monotonic", return_value=20.) as clock:
+            self.m.insert_nozzle(0)
+            self.head.temp, self.head.target = 210., 220.
+            clock.return_value = 21.
+            self.head.reset()
+            self.assertTrue(205. < self.head.temp < 210.)
+            self.assertEqual(self.head.target, 0)
+        self.sim.ext.halted = True
+        self.sim.ext.bridge.append("stale")
+        self.sim.update()
+        self.assertTrue(self.sim.ext.halted)
+        self.m.mem[run.machine_sim.MCU_STARTS] += 1
+        self.sim.update()
+        self.assertFalse(self.sim.ext.halted)
+        self.assertEqual(self.sim.ext.bridge, [])
+        self.assertEqual(self.m.head_nozzle, 0)
 
     def test_cold_pick_and_passive_cooling(self):
         with mock.patch("hardware.time.monotonic", return_value=100.) as clock:
