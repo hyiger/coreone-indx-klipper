@@ -13,8 +13,8 @@ CONFIG
 opts=("KCONFIG_CONFIG=$out/linux.config" "OUT=$out/mcu/" "CC=gcc -DCOREONE_SIMULATOR")
 make "${opts[@]}" olddefconfig
 make "${opts[@]}" -j2
-# A userspace MCU needs more allowance for waking up than for a running
-# task. Count longer gaps as lost time and catch up to the wall clock.
-gcc -Wall -Werror -O2 -shared -fPIC -DWAKE_SLACK_NS=800000LL \
-    -DRUN_SLACK_NS=100000LL coreone/test/indx/gpio_sim.c -o "$out/gpio_sim.so" -ldl
+# Use the host clock for the long-running simulator. The CI model has a
+# separate test clock for a Linux MCU built with physical step timing.
+gcc -Wall -Werror -O2 -shared -fPIC -DCOREONE_SIMULATOR \
+    coreone/test/indx/gpio_sim.c -o "$out/gpio_sim.so" -ldl
 python3 -c "import sys; sys.path.insert(0,'klippy'); import chelper; chelper.get_ffi()"

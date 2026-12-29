@@ -177,13 +177,13 @@ at an initial 0.68 °C/s with a four-second thermistor lag. The heater,
 chamber and cooling assumptions are approximations. Compare with a timed
 print on your own printer before relying on finish-time estimates.
 
-The Linux MCU catches up after late scheduler wakeups. The simulator allows
+The Linux MCU and Klippy share a monotonic clock. The simulator allows
 about 50 ms for head responses and buffered load-cell samples. The virtual
 Linux MCU replays pin edges in scheduled order after a delay. Physical
 boards still time pulses from the actual pin transition. A heavily
 loaded Pi or suspended VM can still miss deadlines and stop a print. Avoid
 large Docker builds and system updates while measuring a job. Check
-`clock_lag_ms`, `dropped_samples` and the logs. Coarse XY homing is used
+`dropped_samples` and the logs. Coarse XY homing is used
 until precise homing is calibrated. There is no physical LCD, TMC driver,
 camera, NFC reader or actual printing surface. This simulator cannot validate
 physical calibration, collision clearance or print quality.
