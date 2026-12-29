@@ -5,7 +5,7 @@ import sys
 
 
 if __name__ == "__main__":
-    sys.path[0] = str(Path(__file__).resolve().parents[2] / "klippy")
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "klippy"))
     import klippy
     from extras import trigger_analog
 
@@ -13,6 +13,6 @@ if __name__ == "__main__":
     # Allow one FIFO of outstanding samples before declaring the sensor
     # missing. Preserve the sample rate, range checks and trigger force.
     sys.path.append(str(Path(__file__).resolve().parents[1] / "test/indx"))
-    from head_sim import LOADCELL_QUEUE
-    trigger_analog.MCU_trigger_analog.MONITOR_MAX = LOADCELL_QUEUE
+    from hardware import LiveHead
+    trigger_analog.MCU_trigger_analog.MONITOR_MAX = LiveHead.loadcell_capacity
     klippy.main()

@@ -129,6 +129,16 @@ class HardwareTest(unittest.TestCase):
         self.m = self.sim.machine
         self.head = self.sim.head
 
+    def test_loadcell_backlog_is_bounded(self):
+        head = self.head
+        head.loadcell_next_us = 0.
+        head._update_loadcell(250000.)
+        self.assertEqual(len(head.loadcell_queue), 92)
+        self.assertEqual(head.samples_dropped, 0)
+        head._update_loadcell(253000.)
+        self.assertEqual(len(head.loadcell_queue), 92)
+        self.assertEqual(head.samples_dropped, 1)
+
     def test_chamber_response_and_tachs(self):
         self.assertEqual(self.sim.command("chamber 61")["chamber"], 61.)
         self.assertEqual(self.sim.command("chamber auto")["chamber"], 25.)

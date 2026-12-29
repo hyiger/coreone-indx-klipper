@@ -27,6 +27,9 @@ def saved_distances(data):
 
 
 class LiveHead(head_sim.HeadSim):
+    # Retain one virtual MCU backlog window of readings during VM pauses.
+    loadcell_capacity = math.ceil(250000 / head_sim.LOADCELL_PERIOD_US)
+
     def __init__(self, port):
         super().__init__(port)
         self.nozzle = False

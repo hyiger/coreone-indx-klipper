@@ -56,6 +56,8 @@ def add_crc(frame):
     return bytes(frame) + bytes([crc & 0xff, crc >> 8])
 
 class HeadSim:
+    loadcell_capacity = LOADCELL_QUEUE
+
     def __init__(self, link_path, clock_offset_us=0, clock_drift=200e-6):
         self.lock = threading.RLock()
         self.master_fd, slave_fd = pty.openpty()
@@ -240,7 +242,7 @@ class HeadSim:
             if self.loadcell_stalled:
                 continue
             self.samples_made += 1
-            if len(self.loadcell_queue) >= LOADCELL_QUEUE:
+            if len(self.loadcell_queue) >= self.loadcell_capacity:
                 self.samples_dropped += 1
                 continue
             force = self._force_counts
