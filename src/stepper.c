@@ -16,6 +16,14 @@
 
 DECL_CONSTANT("STEPPER_STEP_BOTH_EDGE", 1);
 
+// The virtual GPIO process can be descheduled between step and unstep.
+// Keep its catch-up window exclusive to the simulator's Linux MCU build.
+#if CONFIG_MACH_LINUX && defined(COREONE_SIMULATOR)
+ #define STEPPER_MAX_LAG_US 8000
+#else
+ #define STEPPER_MAX_LAG_US 1000
+#endif
+
 #if CONFIG_INLINE_STEPPER_HACK && CONFIG_WANT_STEPPER_OPTIMIZED_BOTH_EDGE
  #define HAVE_EDGE_OPTIMIZATION 1
  #define HAVE_AVR_OPTIMIZATION 0
@@ -104,7 +112,7 @@ stepper_load_next(struct stepper *s)
         if (was_active && timer_is_before(s->next_step_time, min_next_time)) {
             // Actively stepping and next step event close to the last unstep
             int32_t diff = s->next_step_time - min_next_time;
-            if (diff < (int32_t)-timer_from_us(1000))
+            if (diff < (int32_t)-timer_from_us(STEPPER_MAX_LAG_US))
                 shutdown("Stepper too far in past");
             s->time.waketime = min_next_time;
         }

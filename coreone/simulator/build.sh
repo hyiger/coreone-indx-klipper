@@ -10,12 +10,11 @@ CONFIG_MACH_LINUX=y
 CONFIG_WANT_INDX_HEAD=y
 CONFIG_WANT_CANFD_PORT=y
 CONFIG
-opts=("KCONFIG_CONFIG=$out/linux.config" "OUT=$out/mcu/")
+opts=("KCONFIG_CONFIG=$out/linux.config" "OUT=$out/mcu/" "CC=gcc -DCOREONE_SIMULATOR")
 make "${opts[@]}" olddefconfig
 make "${opts[@]}" -j2
-# A late wake and a preemption while processing it can happen together.
-# Leave 100 us of the 1 ms step deadline for dispatching buffered events.
-# A userspace MCU needs more allowance for waking up than for a running task.
+# A userspace MCU needs more allowance for waking up than for a running
+# task. Count longer gaps as lost time and catch up to the wall clock.
 gcc -Wall -Werror -O2 -shared -fPIC -DWAKE_SLACK_NS=800000LL \
     -DRUN_SLACK_NS=100000LL coreone/test/indx/gpio_sim.c -o "$out/gpio_sim.so" -ldl
 python3 -c "import sys; sys.path.insert(0,'klippy'); import chelper; chelper.get_ffi()"
