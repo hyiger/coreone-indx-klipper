@@ -233,7 +233,7 @@ def launch(args, stack):
     for device in (sim.head, sim.machine):
         device.start()
     build = args.build.resolve()
-    env = dict(os.environ, GPIO_SIM_STATE=gpio.name,
+    env = dict(os.environ, GPIO_SIM_STATE=gpio.name, INDX_SIM_POWER_ON="1",
                LD_PRELOAD=str(build / "gpio_sim.so"), PUPPYBUS_DEVICE=str(comms / "puppybus"))
     children = []
     def start(argv, **kw):
