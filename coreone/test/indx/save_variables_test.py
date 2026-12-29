@@ -4,7 +4,8 @@
 # and the file is as it was then (#499, #501).
 #
 # Nothing that was saved is lost when the file can't be read for once (#514),
-# and no other file beside it is touched (#516).
+# and no other file beside it is touched (#516).  SAVE_CONFIG has something to
+# save until that is in printer.cfg, and not after it.
 #
 # With klippy's own g-code and files, on the machine of wait_end_test.py, which
 # stops the test when a command shuts klippy down.
@@ -14,6 +15,7 @@ import errno, os, tempfile
 
 import wait_end_test as base
 from wait_end_test import check
+import configfile
 from extras import save_variables, sheets
 
 FIRST = {'question_asked': 12, 'spools': {'0': 'PLA', '1': None}}
@@ -139,8 +141,8 @@ def test_older_file(path):
         check("variable file" in str(e), "a damaged file: %s" % (e,))
     check(s.read() == b"[Variables]\nlabel = inf\n", "it was written to")
 
-# A file that is there and can't be read for once is no empty one: klippy says so
-# at its start, and what is saved in it stays (#514)
+# A file that is there and can't be read for once is no empty one: klippy says
+# so, at its start, and what is saved in it stays (#514)
 def test_not_read(path):
     s = saved_with_first(path)
     before, exists = s.read(), os.path.exists
@@ -209,6 +211,45 @@ def test_neighbors(path):
 
 # A sheet that can't be saved is not the one that a screen shows then: the next
 # start would have another one (#519)
+def test_save_config(path):
+    path = path.replace("variables", "printer")
+    with open(path, "w") as f:
+        f.write("[printer]\nkinematics: none\n")
+    restarts = []
+    class Gcode:
+        register_command = lambda *args, **kwargs: None
+        request_restart = lambda self, result: restarts.append(result)
+    class Printer:
+        config_error = command_error = base.klippy_gcode.CommandError
+        lookup_object = lambda self, name: Gcode()
+        get_start_args = lambda self: {'config_file': path}
+    class Gcmd:
+        error = base.klippy_gcode.CommandError
+    saver = configfile.ConfigAutoSave(Printer())
+    saver.load_main_config()
+    pending = lambda: (saver.get_status(0.)['save_config_pending'],
+                       saver.get_status(0.)['save_config_pending_items'])
+    saver.set("extruder", "pressure_advance", "0.05")
+    waits = (True, {'extruder': {'pressure_advance': "0.05"}})
+    check(pending() == waits, "before: %s" % (pending(),))
+    rename = os.rename
+    def refuse(*args):
+        raise OSError(errno.ENOSPC, "No space left on device")
+    os.rename = refuse
+    try:
+        saver.cmd_SAVE_CONFIG(Gcmd())
+        check(False, "a full disk was no error")
+    except base.klippy_gcode.CommandError as e:
+        check("Unable to write" in str(e), str(e))
+    finally:
+        os.rename = rename
+    check(pending() == waits and not restarts, "not saved: %s, %s"
+          % (pending(), restarts))
+    saver.cmd_SAVE_CONFIG(Gcmd())
+    check(pending() == (False, {}) and restarts == ['restart']
+          and "#*# pressure_advance = 0.05" in open(path).read(),
+          "saved: %s, %s" % (pending(), restarts))
+
 def test_sheets(path):
     s = saved_with_first(path)
     m, applied = s.m, []
