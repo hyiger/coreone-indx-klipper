@@ -179,8 +179,8 @@ print on your own printer before relying on finish-time estimates.
 
 The Linux MCU catches up after late scheduler wakeups. The simulator allows
 about 50 ms for head responses and buffered load-cell samples. The virtual
-Linux MCU allows up to 8 ms of step backlog after a scheduling delay.
-The physical firmware keeps its 1 ms limit. A heavily
+Linux MCU replays pin edges in scheduled order after a delay. Physical
+boards still time pulses from the actual pin transition. A heavily
 loaded Pi or suspended VM can still miss deadlines and stop a print. Avoid
 large Docker builds and system updates while measuring a job. Check
 `clock_lag_ms`, `dropped_samples` and the logs. Coarse XY homing is used

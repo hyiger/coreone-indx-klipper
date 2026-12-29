@@ -16,14 +16,6 @@
 
 DECL_CONSTANT("STEPPER_STEP_BOTH_EDGE", 1);
 
-// The virtual GPIO process can be descheduled between step and unstep.
-// Keep its catch-up window exclusive to the simulator's Linux MCU build.
-#if CONFIG_MACH_LINUX && defined(COREONE_SIMULATOR)
- #define STEPPER_MAX_LAG_US 8000
-#else
- #define STEPPER_MAX_LAG_US 1000
-#endif
-
 #if CONFIG_INLINE_STEPPER_HACK && CONFIG_WANT_STEPPER_OPTIMIZED_BOTH_EDGE
  #define HAVE_EDGE_OPTIMIZATION 1
  #define HAVE_AVR_OPTIMIZATION 0
@@ -65,6 +57,19 @@ enum {
     SF_LAST_DIR=1<<0, SF_NEXT_DIR=1<<1, SF_INVERT_STEP=1<<2, SF_NEED_RESET=1<<3,
     SF_SINGLE_SCHED=1<<4, SF_OPTIMIZED_PATH=1<<5, SF_HAVE_ADD=1<<6
 };
+
+// A physical pin needs its pulse width from the instant it was toggled.
+// A simulated pin has no electrical settling time. Replay its scheduled
+// edges in order, even when Linux dispatches a batch after a late wake.
+static inline uint32_t
+stepper_pin_time(uint32_t scheduled)
+{
+#if CONFIG_MACH_LINUX && defined(COREONE_SIMULATOR)
+    return scheduled;
+#else
+    return timer_read_time();
+#endif
+}
 
 // Setup a stepper for the next move in its queue
 static uint_fast8_t
@@ -112,7 +117,7 @@ stepper_load_next(struct stepper *s)
         if (was_active && timer_is_before(s->next_step_time, min_next_time)) {
             // Actively stepping and next step event close to the last unstep
             int32_t diff = s->next_step_time - min_next_time;
-            if (diff < (int32_t)-timer_from_us(STEPPER_MAX_LAG_US))
+            if (diff < (int32_t)-timer_from_us(1000))
                 shutdown("Stepper too far in past");
             s->time.waketime = min_next_time;
         }
@@ -122,7 +127,7 @@ stepper_load_next(struct stepper *s)
                 while (timer_is_before(timer_read_time(), min_next_time))
                     ;
             gpio_out_toggle_noirq(s->dir_pin);
-            uint32_t curtime = timer_read_time();
+            uint32_t curtime = stepper_pin_time(min_next_time);
             min_next_time = curtime + s->step_pulse_ticks;
             if (timer_is_before(s->time.waketime, min_next_time))
                 s->time.waketime = min_next_time;
@@ -189,7 +194,7 @@ stepper_event_full(struct timer *t)
 {
     struct stepper *s = container_of(t, struct stepper, time);
     gpio_out_toggle_noirq(s->step_pin);
-    uint32_t curtime = timer_read_time();
+    uint32_t curtime = stepper_pin_time(s->time.waketime);
     uint32_t min_next_time = curtime + s->step_pulse_ticks;
     uint32_t count = s->count - 1;
     if (likely(count & 1 && !(s->flags & SF_SINGLE_SCHED)))
