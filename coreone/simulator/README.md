@@ -179,8 +179,9 @@ print on your own printer before relying on finish-time estimates.
 
 The Linux MCU and Klippy share a monotonic clock. The simulator allows
 about 50 ms for head responses and buffered load-cell samples. The virtual
-Linux MCU replays pin edges in scheduled order after a delay. Physical
-boards still time pulses from the actual pin transition. A heavily
+Linux MCU replays pin edges in scheduled order after a delay. Its timer
+dispatcher allows 250 ms of backlog to accommodate VM scheduling pauses.
+Physical boards still time pulses from the actual pin transition. A heavily
 loaded Pi or suspended VM can still miss deadlines and stop a print. Avoid
 large Docker builds and system updates while measuring a job. Check
 `dropped_samples` and the logs. Coarse XY homing is used

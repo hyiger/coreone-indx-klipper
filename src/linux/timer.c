@@ -126,6 +126,14 @@ timer_kick(void)
 #define TIMER_REPEAT_COUNT 20
 
 #define TIMER_MIN_TRY_TICKS timer_from_us(2)
+// A desktop VM can suspend all vCPUs together for more than 100 ms.
+// Only the virtual GPIO simulator can replay those scheduled pin edges.
+// Bound this by the single-MCU trigger sync timeout in klippy/mcu.py.
+#ifdef COREONE_SIMULATOR
+#define TIMER_BACKLOG_US 250000
+#else
+#define TIMER_BACKLOG_US 100000
+#endif
 
 // Invoke timers
 static void
@@ -150,7 +158,7 @@ timer_dispatch(void)
 
         if (unlikely(!repeat_count)) {
             // Check if there are too many repeat timers
-            if (diff < (int32_t)(-timer_from_us(100000)))
+            if (diff < (int32_t)(-timer_from_us(TIMER_BACKLOG_US)))
                 try_shutdown("Rescheduled timer in the past");
             if (sched_check_set_tasks_busy())
                 return;
