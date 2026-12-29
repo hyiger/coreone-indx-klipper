@@ -250,7 +250,7 @@ class VirtualSD:
         self.print_stats.note_cancel()
         self.printer.send_event("virtual_sdcard:cancel_file")
         # (last, as others run meanwhile)
-        f.close()
+        self._close_file(f)
         return True
     def cancel_stopped_job(self):
         # CANCEL_PRINT for a job that neither runs nor was paused by PAUSE:
@@ -275,7 +275,7 @@ class VirtualSD:
         self.print_stats.reset()
         self.printer.send_event("virtual_sdcard:reset_file")
         if f is not None:
-            f.close()
+            self._close_file(f)
     cmd_SDCARD_RESET_FILE_help = "Clears a loaded SD File. Stops the print "\
         "if necessary"
     def cmd_SDCARD_RESET_FILE(self, gcmd):
@@ -451,6 +451,13 @@ class VirtualSD:
             logging.exception("virtual_sdcard file open")
             raise gcmd.error("Unable to open file")
         return f, fsize
+    # An error of that is only noted: what was read of the file is right all the
+    # same, and a print that has run to its end is complete (#513)
+    def _close_file(self, f):
+        try:
+            f.close()
+        except Exception:
+            logging.exception("virtual_sdcard file close")
     # The file that somebody has looked at, and wants printed as it was then:
     # its SIZE and the time that it was MODIFIED, as the list of files has
     # them, and when it was SEEN, by the clock of this computer.  None for
@@ -496,13 +503,14 @@ class VirtualSD:
             return self._tell_due_changed(filename)
         return ("The file %s has changed since it was checked, so it wasn't"
                 " printed. Check it again." % (filename,))
-    # The name that _SDCARD_CHECK_START took: in the next load it means the
-    # file that has it, and none whose name is similar
-    checked_name = None
     def _load_file(self, gcmd, filename, check_subdirs=False):
-        checked_name, self.checked_name = self.checked_name, None
-        if filename == checked_name:
-            # (a macro in place of SDCARD_PRINT_FILE may have waited since)
+        name, seen, is_due = self.seen_file
+        if is_due and filename.lower() == name.lower():
+            # A print that was set for later: its name means the file that has
+            # it, and none whose name is similar, as long as its start runs.
+            # (A macro in place of SDCARD_PRINT_FILE may have waited, or loaded
+            # another file, since that was looked for)
+            filename = name
             f, fsize = self._open_exact_file(gcmd, filename, check_subdirs)
         else:
             # Old hosts send names in capitals: that is the one file that
@@ -521,7 +529,7 @@ class VirtualSD:
             f, fsize = self._open_file(gcmd, filename)
         changed = self._tell_changed(f, filename)
         if changed is not None:
-            f.close()
+            self._close_file(f)
             raise gcmd.error(changed)
         gcmd.respond_raw("File opened:%s Size:%d" % (filename, fsize))
         gcmd.respond_raw("File selected")
@@ -570,7 +578,7 @@ class VirtualSD:
     # For a macro that prints a file later (print_delay.cfg): an error if
     # SDCARD_PRINT_FILE would be refused now, but for a failed print that is
     # still loaded, which that macro closes itself.  Only the very name of
-    # the file will do, now and in the next load of it.
+    # the file will do, also in its start (SDCARD_PRINT_FILE DUE=1).
     # With DUE=1 the time of that print has come: the tools that were kept
     # for it go then, and the error says that it was not started.
     # SIZE, MODIFIED and SEEN are those of _get_seen: nor will a newer version
@@ -590,7 +598,7 @@ class VirtualSD:
             raise gcmd.error("The delayed print of %s wasn't started. %s"
                              % (filename, e))
         is_other = self._is_other_file(f, seen)
-        f.close()
+        self._close_file(f)
         if is_other and is_due:
             self.gcode.run_script_from_command("_PRINT_AFTER_UNMAP")
             raise gcmd.error(self._tell_due_changed(filename))
@@ -598,7 +606,6 @@ class VirtualSD:
             raise gcmd.error(
                 "PRINT_AFTER: the file %s has changed since it was checked, so"
                 " nothing was changed. Check it again." % (filename,))
-        self.checked_name = self._strip_name(filename)
     def cmd_M25(self, gcmd):
         # Pause SD print
         self.do_pause()
@@ -713,7 +720,7 @@ class VirtualSD:
                     continue
                 if not data:
                     # End of file
-                    self.current_file.close()
+                    self._close_file(self.current_file)
                     self.current_file = None
                     logging.info("Finished SD card print")
                     self.gcode.respond_raw("Done printing file")

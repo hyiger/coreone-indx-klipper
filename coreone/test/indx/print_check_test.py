@@ -256,8 +256,10 @@ def test_pauses(world, idle):
 # What is recorded for a tool, as somebody has seen it
 def test_tool_record(world, idle):
     tried = 0
-    def ask_for(params, loaded, changes, sees, load, out=()):
+    def ask_for(params, loaded, changes, sees, load, out=(), nozzles=None):
         world.restore(idle)
+        if nozzles is not None:
+            world.status['indx_nozzles'] = numbers.Status(nozzles=nozzles)
         fil = world.status['filaments']
         fil.loaded[2] = loaded
         fil['out'] = [i in out for i in range(8)]
@@ -306,9 +308,23 @@ def test_tool_record(world, idle):
         got = ask_for("TOOL=2 TYPE=PLA CHANGES=7 SENSOR=1", "PLA", 5, True,
                       at_rest, out)
         check(got == want, "out %s: '%s' and not '%s'" % (out, got, want))
+    # The nozzle that it has: SET_NOZZLE changes nothing of the filament
+    for has, asked, same in (
+            (.4, "0.4", True), (.4, "0.40", True), (.4, ".4", True),
+            (.25, "0.25", True), (.6, "0.4", False), (.4, "0.6", False),
+            (.4, "0.41", False), (.4, "nan", False), (.4, "x", False),
+            (.4, "''", False)):
+        nozzles = [{'diameter': .4}] * 8
+        nozzles[2] = {'diameter': has}
+        got = ask_for("TOOL=2 TYPE=PLA CHANGES=7 SENSOR=1 NOZZLE=" + asked,
+                      "PLA", 5, True, at_rest, nozzles=nozzles)
+        check(got == (None if same else "Tool 2 has another nozzle now (%s mm),"
+                      " so nothing was done" % (has,)),
+              "NOZZLE=%s with %s: '%s'" % (asked, has, got))
     # No such tool, or none said
     for line in ("TOOL=8", "TOOL=-1", "TOOL=''", "TOOL=x", "TOOL=2.0",
-                 "TOOL=nan", "TYPE=PLA", "CHANGES=7", "SENSOR=1"):
+                 "TOOL=nan", "TYPE=PLA", "CHANGES=7", "SENSOR=1",
+                 "NOZZLE=0.4"):
         got = ask_for(line, "PLA", 5, True, at_rest)
         check(got == "_PRINT_CHECK needs a tool number from 0 to 7 (TOOL=<n>)."
               " Nothing was done.", "%s: '%s'" % (line, got))

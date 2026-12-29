@@ -844,6 +844,23 @@ def test_sent_by_a_screen():
         printer.send(skip % (name, number))
     check(skipped() == ["LEFT", "MIDDLE"], "skipped: %s" % (skipped(),))
     refused(skip % ("right", number), "is the last object")
+    # (it is the last one whichever way it is named, #520)
+    for current in ("RIGHT", None, "LEFT"):
+        printer.excluded.current_object = current
+        line = "EXCLUDE_OBJECT CURRENT=1 JOB=%d" % (number,)
+        if current == "RIGHT":
+            refused(line, "is the last object")
+        elif current is None:
+            refused(line, "no current object")
+        else:
+            printer.send(line)
+        check(skipped() == ["LEFT", "MIDDLE"], "%s, in %s: %s" % (
+            line, current, skipped()))
+    printer.excluded.current_object = "RIGHT"
+    printer.send("EXCLUDE_OBJECT CURRENT=1")
+    check(len(skipped()) == 3, "CURRENT without JOB: %s" % (skipped(),))
+    printer.send("EXCLUDE_OBJECT RESET=1 NAME=right")
+    printer.excluded.current_object = None
     printer.send("EXCLUDE_OBJECT NAME=right")
     check(len(skipped()) == 3, "without JOB: %s" % (skipped(),))
     printer.send("EXCLUDE_OBJECT RESET=1 NAME=right")
@@ -869,7 +886,7 @@ def test_listed_for_screens():
     check(found and ast.literal_eval(found[0]) == [
         "job", "change", "last_object", "change_ask", "print_check",
         "live_z_from", "feed_max_back", "join_material", "jobs", "pause",
-        "file", "tool_record"],
+        "file", "tool_record", "tool_nozzle", "resume_fan"],
           "the list for screens: %s" % (found,))
     sent = object.__new__(pause_resume.PauseResume)
     sent.gcode = start(None).gcode
@@ -877,11 +894,14 @@ def test_listed_for_screens():
         line = "%s JOB=12" % (name,)
         gcmd = sent.gcode.get_single_command(line)
         check(sent.is_sent(line)
-              and sent.split_job(gcmd, line) == (12, None, name),
+              and sent.split_job(gcmd, line) == (12, None, False, name),
               "%s with JOB" % (name,))
     line = "RESUME JOB=12 PAUSE=3"
     check(sent.split_job(sent.gcode.get_single_command(line), line)
-          == (12, 3, "RESUME"), "RESUME with PAUSE")
+          == (12, 3, False, "RESUME"), "RESUME with PAUSE")
+    line = "RESUME JOB=12 PAUSE=3 FAN=0"
+    check(sent.split_job(sent.gcode.get_single_command(line), line)
+          == (12, 3, True, "RESUME"), "RESUME with FAN")
 
 def test_two_canceled():
     printer = start("left")
@@ -1032,6 +1052,35 @@ def test_host_print_over():
               "the next print of a host (%s, marked: %s)" % (state, marked))
     print("ok   a print of a host after another")
 
+# So are those of a file at its normal end, also if that comes inside of a
+# canceled object: a host that prints then may say nothing (no HOST_PRINT), and
+# has parts of the same names.  Not in a pause of the file
+def test_file_print_over():
+    for end in (True, False):
+        for state, over in (("none", True), ("paused", False)):
+            printer = start("left")
+            printer.file(square("left", 40., 30., .4, end=end))
+            check(not printed(printer.moves(), "the last lines"), "canceled")
+            printer.send_event("indx_toolchanger:job", 1, "file", state,
+                               "printing")
+            check(printer.status()['excluded_objects']
+                  == ([] if over else ["LEFT"]) and printer.status()[
+                      'current_object'] == (
+                          "LEFT" if not (end or over) else None),
+                  "%s: %s" % (state, printer.status()))
+            if over:
+                printer.sd.work_timer = None
+                printer.objects['print_stats'].note_complete()
+                printer.host.is_dispatching = True
+                printer.changer.host = "running"
+            else:
+                printer.file(["EXCLUDE_OBJECT_END NAME=left"] * (not end))
+            printer.file(layer(.6))
+            check(same(printed(printer.moves(), "the next lines"),
+                       sides(.6, *NAMES[:3 if over else 2])),
+                  "after a file (%s, its end: %s)" % (state, end))
+    print("ok   a print of a host after one of a file")
+
 # (#444) A file is selected while a host prints, or before: it is not what
 # prints, and the canceled objects are those of the print of the host.  They
 # are forgotten with that print, and once the file does print
@@ -1108,7 +1157,8 @@ TESTS = [test_tool_change, test_tool_change_inside, test_height, test_home,
          test_pause, test_canceled_in_a_pause, test_sent_by_a_screen,
          test_listed_for_screens, test_two_canceled,
          test_firmware_retraction, test_all_canceled, test_reset,
-         test_cancel, test_host_print_over, test_on_error, test_handed_over,
+         test_cancel, test_host_print_over, test_file_print_over,
+         test_on_error, test_handed_over,
          test_jog, test_refused_jog, test_refused_line,
          test_refused_retraction, test_selected_file]
 

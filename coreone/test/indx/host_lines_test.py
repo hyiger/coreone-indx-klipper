@@ -235,6 +235,33 @@ def test_pause():
                           % (what, where))
     print("ok   no line of a host runs in a pause that isn't its own")
 
+# However many lines a host sends ahead: as long as it waits for an answer to
+# them at some time, none that it had sent is left for the pause (#517)
+def test_many_ahead():
+    for source in (by_screen, by_runout, by_switch_sensor):
+        for ahead in (99, 100, 101, 128, 500, 998):
+            b = Bench(0.)
+            lines = ["SLOW SECONDS=1"] + ["G1 X%d" % (i,) for i in range(2000)]
+            host = b.host = Host(b.m, b.peer, [], ahead, .001)
+            # (all but the last one of them are on their way when the first one
+            # runs: not at once, as a socket takes only so many)
+            def first(i):
+                b.peer.sock.sendall((lines[i] + "\n").encode())
+            for i in range(ahead):
+                b.m.at(2. + i * .0002, lambda i=i: first(i))
+            host.lines, host.out = lines, ahead
+            b.m.at(2.5, source(b))
+            b.m.run(8.)
+            where = b.ran.index("PAUSE")
+            check(b.ran == lines[1:where + 1] + ["PAUSE"]
+                  and where + 1 == b.host.out == b.host.answered
+                  and where + 1 >= ahead and b.host.told == ["paused"]
+                  and b.tc.current_job() == (1, "host", "paused"),
+                  "%s, %d lines ahead: a pause after %d, %d sent, then %s"
+                  % (source.__name__, ahead, where, b.host.out,
+                     b.ran[where + 1:][:3]))
+    print("ok   however many lines a host sends ahead")
+
 ######################################################################
 # What those lines may be
 ######################################################################
@@ -1095,6 +1122,7 @@ def test_own_cancel():
 
 def main():
     test_pause()
+    test_many_ahead()
     test_lines()
     test_next_print()
     test_script_and_next_print()

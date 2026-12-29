@@ -93,6 +93,7 @@ class Machine(print_job_test.Machine):
         self.objects['gcode_move'] = move
         self.gcode.gcode = self.objects['gcode']
         self.gcode._watch_prints()
+        self.gcode.print_area = None
     # The printer and the reactor of the modules
     NEVER = 9999999999999999.
     def monotonic(self):
@@ -206,6 +207,29 @@ def test_next_print():
                 m.nozzle.target = 215.
                 m.host_is_seen()
             check(not m.is_kept(what), what)
+
+# What a file asked for and did not get to is gone with its end, however that
+# comes: a purge by hand makes no calibration then, and a host that says nothing
+# of its print doesn't probe the area of the file (M555).  What was measured is
+# shown on
+def test_file_over():
+    for state in ("paused", "complete", "cancelled", "error"):
+        m = Machine()
+        m.loads()
+        m.file_starts()
+        m.leaves()
+        m.gcode.cmd_M555(m.objects['gcode'].create_gcode_command(
+            "M555", "", {'X': "10", 'Y': "20", 'W': "30", 'H': "40"}))
+        m.poll()
+        m.file_state(state)
+        m.poll()
+        over = state != "paused"
+        check((not any(m.pa.requests)) == over
+              and m.pa.results[TOOL] == 0.03 and m.pa.failures[2] == "failed"
+              and m.gcode.print_area == (None if over
+                                         else (10., 20., 40., 60.)),
+              "%s: %s, %s, %s" % (state, m.pa.requests, m.pa.results,
+                                  m.gcode.print_area))
 
 # What is no new print: the word of a host while a file prints or is
 # paused, a file that is loaded while a host prints, a pause, and a host's
@@ -499,7 +523,7 @@ def test_z_offset():
     is_at(m, 0., "a sheet without an offset")
 
 if __name__ == "__main__":
-    for test in (test_next_print, test_same_print, test_handoff,
+    for test in (test_next_print, test_file_over, test_same_print, test_handoff,
                  test_dock_fan, test_factors, test_z_offset):
         test()
         print("ok   %s" % (test.__name__,))

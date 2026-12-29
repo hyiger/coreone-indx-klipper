@@ -88,6 +88,13 @@ def main():
     pa.run_requested()
     check(pa.results[1] == 0.04 and pa.failures[1] is None,
           "a pattern that is allowed: %s" % (pa.results,))
+    # The purge of a calibration by hand comes by here as well: what a print has
+    # asked for this tool is still to be made
+    pa = make(allowed)
+    asked, pa.running = pa.requests[1], True
+    pa.run_requested()
+    check(pa.requests[1] is asked and pa.results[1] == 0.03,
+          "a request during a calibration by hand: %s" % (pa.requests,))
     print("PASSED")
 
 if __name__ == "__main__":

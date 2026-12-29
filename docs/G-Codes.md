@@ -422,8 +422,9 @@ cleared. Additionally including `NAME` will only reset the named object. This
 When the `JOB` parameter is given, nothing is done in any other print than
 the one of that number (`job` of the
 [indx_toolchanger](Status_Reference.md#indx_toolchanger) status, if there is
-one), whatever the other parameters are. With `NAME`, it is also done only for
-an object that the print has, and not for the last one that is left. A screen
+one), whatever the other parameters are. With `NAME` or `CURRENT`, it is also
+done only for an object that the print has, and not for the last one that is
+left. A screen
 should send it: its command may have to wait for its turn.
 
 #### `EXCLUDE_OBJECT_DEFINE`

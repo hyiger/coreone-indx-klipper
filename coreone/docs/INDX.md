@@ -909,9 +909,10 @@ storage, also one that OctoPrint has started there. (Simulated only.)
 
 **A host that sends lines ahead**, before the `ok` of the last one, is best told not to (in OctoPrint
 that is the setting for unacknowledged lines). A failed tool change can't be asked about then and stops
-the print, and every [pause](#a-pause-of-a-host-print) comes after those lines. A script that writes a
-whole file to the pseudo-terminal and doesn't wait for any answer can be canceled, but not paused in
-order: what it writes runs on in the pause.
+the print, and every [pause](#a-pause-of-a-host-print) comes after those lines. Those behind a `PAUSE` or
+`M600` line of its own run in that pause. A script that writes a whole file to the pseudo-terminal and
+doesn't wait for any answer can be canceled, but not paused in order: what it writes runs on in the pause.
+So does what a host sends that has more than 1000 lines on their way.
 
 <a id="a-pause-of-a-host-print"></a>**A pause that isn't a line of the host** - from a screen or a
 console, for a runout, stuck filament, the fan of the heat break, a lost nozzle, or a full waste bin -
@@ -966,7 +967,9 @@ change) keeps g-code to itself, and the command of a screen would only run after
   `printer.indx_toolchanger.pause` (without the tool changer: `print_stats.pause_count`). Without `PAUSE` it
   is also for a pause that a screen has sent before it, as a command of its own, and that still waits for
   its turn. One without `PAUSE` that comes while the print isn't paused is for whatever pause there is when
-  it gets its turn: only a number rules that out.
+  it gets its turn: only a number rules that out. With `FAN=0` it is refused if the heat break fan is known
+  to stand still when it gets its turn, before it heats the nozzle ("The heat break fan isn't turning, so the
+  print wasn't resumed. Check the fan first").
 
 This is for what Moonraker, a screen of the printer (menu, touch) or another client of the API sends as
 the one command of a script. What follows is for every `CANCEL_PRINT` and `PAUSE`, also one in a macro, in
@@ -2532,8 +2535,8 @@ to one that lists them in `printer["gcode_macro _SCREEN_CHECK"].covers`: `job` (
 `print_check` (`_PRINT_CHECK`), `live_z_from` (`FROM` of `SCREEN_LIVE_Z`), `feed_max_back` (`MAX_BACK` of
 `SCREEN_FEED`), `join_material` (a spool join looks at the filament of the next tool), `jobs` (`JOBS` of
 `_PRINT_CHECK`), `pause` (`PAUSE` of `RESUME` and of `_PRINT_CHECK`), `file` (`SIZE`, `MODIFIED` and `SEEN` of
-`SDCARD_PRINT_FILE` and `PRINT_AFTER`) and `tool_record` (`TOOL`, `TYPE`, `CHANGES` and `SENSOR` of
-`_PRINT_CHECK`).
+`SDCARD_PRINT_FILE` and `PRINT_AFTER`), `tool_record` (`TOOL`, `TYPE`, `CHANGES` and `SENSOR` of
+`_PRINT_CHECK`), `tool_nozzle` (`NOZZLE` of `_PRINT_CHECK`) and `resume_fan` (`FAN=0` of `RESUME`).
 
 Speed, flow, fans, temperatures and `M24` have no `JOB`: files and hosts send them too. A screen sends them
 as a script of two lines, and the first one looks at the print in the moment in which the second one is
@@ -2567,7 +2570,8 @@ Three more things can have changed while a script waits, and `_PRINT_CHECK` look
   that somebody asks for by what a screen shows: they write over what is recorded. `changes` goes up
   when a material is recorded for the tool, also the same one again, when its spool is another one, when it is
   emptied, and when its filament leaves the sensor. It is also refused while a load of that tool waits for an
-  answer, and while its filament is out for an `M600`.
+  answer, and while its filament is out for an `M600`. `NOZZLE=<mm>` is the diameter of its nozzle
+  (`indx_nozzles.nozzles[<n>].diameter`): a new nozzle is no other filament and leaves `changes` as it is.
 
 ```
 _PRINT_CHECK JOB=none TOOL=1 TYPE="PLA" CHANGES=12 SENSOR=1
@@ -3632,7 +3636,7 @@ includes it and the macros.
 | `M190 R<temperature>` | Set the bed and wait until it is there, also from above (`S`: Klipper's own). Both end when the bed is turned off meanwhile |
 | `M106 P6 S<0–255>`, `M107 P6` | The fan of the docks, if the configuration has it (below). Not the print fan, which Klipper's own `M106` would take it for |
 | `M106 P<n>`, `M107 P<n>` | Another fan that is not the print fan (the chamber, the filtration): nothing |
-| `M555 X Y W H` | Remembers the part of the bed that is printed on |
+| `M555 X Y W H` | Remembers the part of the bed that is printed on, for this print |
 | `G29 P1` | `BED_MESH_CALIBRATE`, on that part if it was given (no further than the mesh of the configuration). Other `G29` are steps of the firmware's leveling: nothing |
 | `M600` | Stock: the guided filament change of the macros (`filament.cfg`): the print is paused, the nozzle goes to the waste bin, prompts ask for the new filament. Without the macros: `PAUSE` |
 | `M601` | `PAUSE` |
@@ -4390,7 +4394,8 @@ disagree", "out of range", ...) and is no error: a print goes on with the pressu
 its slicer. That goes for a pattern that the extruder is not allowed to make as well
 (`max_extrude_cross_section`); `INDX_PA_CALIBRATE` and `M574 I` end with an error then, which
 says what to set. The results are forgotten when a file is loaded for a print, when a host says
-`HOST_PRINT STATE=start`, and at the end of a print that a host streams.
+`HOST_PRINT STATE=start`, and at the end of a print that a host streams. What a file asked for with `M574`
+and didn't get to, as it was canceled, is forgotten with its end.
 
 ### Where it differs from the firmware
 

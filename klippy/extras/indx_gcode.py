@@ -129,7 +129,9 @@ class IndxGcode:
     def _handle_job(self, number, source, state, prev_state):
         if source == "file" and state == "none":
             self._reset_adjustments()
+    # (and the area that G29 probes, M555)
     def _reset_adjustments(self):
+        self.print_area = None
         self._reset_factors()
         self._reset_z_offset()
     # (nothing moves: only what the height is called.  A printer with

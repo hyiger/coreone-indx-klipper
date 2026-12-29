@@ -187,6 +187,8 @@ class IndxPressureAdvance:
                                        self._handle_reset_file)
         printer.register_event_handler("indx_toolchanger:host_print",
                                        self._handle_host_print)
+        printer.register_event_handler("indx_toolchanger:job",
+                                       self._handle_job)
         self.gcode.register_command("M574", self.cmd_M574,
                                     desc=self.cmd_M574_help)
         self.gcode.register_command("M573", self.cmd_M573,
@@ -226,6 +228,11 @@ class IndxPressureAdvance:
         if ((marked or state == "end")
             and self.changer.current_job(fresh=False)[1] != "file"):
             self.reset()
+    # A file is over: what it asked for and did not get to is not for a purge
+    # by hand after it.  (The values are shown until the next one.)
+    def _handle_job(self, number, source, state, prev_state):
+        if source == "file" and state == "none":
+            self.requests = [None] * len(self.requests)
     # Forget all the requests and calibrated values
     def reset(self):
         count = len(self.requests)
@@ -556,8 +563,11 @@ class IndxPressureAdvance:
         tool = self.changer.tool
         if tool is None or not 0 <= tool < len(self.requests):
             return
+        if self.running:
+            # (the purge of a calibration by hand)
+            return
         request, self.requests[tool] = self.requests[tool], None
-        if request is None or not self.enabled or self.running:
+        if request is None or not self.enabled:
             return
         # A failure is not worth stopping a print for: it goes on with
         # the pressure advance of the slicer

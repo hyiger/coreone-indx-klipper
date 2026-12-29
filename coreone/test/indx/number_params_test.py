@@ -153,6 +153,9 @@ FLOATS = {
     ("_PRINT_CHECK", "FAN"): (("0",), ("1", "-1", "0.5", "2"), None),
     # (it sees nothing in that tool)
     ("_PRINT_CHECK", "SENSOR"): (("0",), ("1", "-1", "0.5", "2", "00"), None),
+    # (the nozzle that the machine has there)
+    ("_PRINT_CHECK", "NOZZLE"): (("0.4", "0.40", "4e-1"),
+                                 ("0.6", "0", "-0.4", "4"), None),
     ("PRINT_AFTER", "SIZE"): (
         ("0", "1", "12345678901"), ("-1", "1.5", "1.0", "1e3", "01"),
         looks_for("SIZE")),
@@ -349,7 +352,8 @@ TYPED = [
     ("_PRINT_CHECK JOB=3 FAN=0", printing),
     ("_PRINT_CHECK JOB=none JOBS=0", nothing),
     ("_PRINT_CHECK JOB=3 PAUSE=4", paused),
-    ("_PRINT_CHECK JOB=none TOOL=2 TYPE=PETG CHANGES=2 SENSOR=0", recorded),
+    ("_PRINT_CHECK JOB=none TOOL=2 TYPE=PETG CHANGES=2 SENSOR=0"
+     " NOZZLE=0.4", recorded),
     ("_RELEASE_NOZZLE_RUN DOCK=1", held_nozzle)]
 # The prompts, whose buttons are pressed one after the other: each of them
 # has its own numbers
