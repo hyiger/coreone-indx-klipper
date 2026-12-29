@@ -4752,6 +4752,20 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   Tests: `sd_error_cancel_test.py` (`test_delayed_print_*`, `test_set_by_a_screen`, `test_checked_name`,
   `test_name_in_capitals`), `print_bound_test.py` (`test_put_away_for_another`). — 2026-12-27
 
+- **A mesh for a narrow part, and a status that can always be sent (host-side, NO reflash; ⚠ SIMULATED
+  ONLY).**
+  - `BED_MESH_CALIBRATE ADAPTIVE=1` ended with "min/max points too close together" for a part that is
+    narrower than about 2 mm, or of which only that much is in the area of the mesh (#518). Klipper worked
+    out how wide the mesh has to be and then didn't use it. The mesh is that wide now, around the part, or
+    moved inwards at an edge, and the bounds that are printed are those that are used. `G29 P1` after an
+    `M555` had the same fault, up to 6 mm.
+  - `EXCLUDE_OBJECT_DEFINE` took a text that no client can be sent (`"\ud800"`), and the next status shut
+    Klipper down (#521). It is an error of the command now. And as this was the third value of that kind,
+    after those of #499 and #501, no value can do that any more: a client gets a message without the part
+    that can't be sent, and the log has what it was.
+
+  Tests: `bad_values_test.py`. — 2026-12-28
+
 - **A value that a command can't use is an error of that command, and stops Klipper no more (host-side, NO
   reflash; ⚠ SIMULATED ONLY).** `SAVE_VARIABLE` with `VALUE=1e999` replaced the variables file by one that
   Klipper could not load at its next start, so it didn't start (#499). A percent sign in a text (`"50%"`) and

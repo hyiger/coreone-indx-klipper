@@ -12,8 +12,9 @@ import os, types
 
 import wait_end_test as base
 from wait_end_test import check
-from extras import (bed_mesh, exclude_object, gcode_macro, indx_gate, load_cell,
-                    output_pin, resonance_tester, skew_correction, tuning_tower)
+from extras import (bed_mesh, exclude_object, gcode_macro, indx_gate, indx_gcode,
+                    load_cell, output_pin, resonance_tester, skew_correction,
+                    tuning_tower)
 import webhooks
 
 class Config(base.FakeConfig):
@@ -103,7 +104,51 @@ def test_objects():
         {'name': "CUBE", 'center': [5, 6],
          'polygon': [[1, 2], [9, 2], [9, 10]]}],
           "a good one: '%s', %s" % (error, objects.get_status()))
-    webhooks.json_dumps(objects.get_status())
+    # What Python reads and no client can be sent (#521), and what the object is
+    # told to have besides.  The objects stay as they were
+    first = objects.get_status()
+    for params, taken in (
+            ("""POLYGON='[["\\ud800",5]]'""", False),
+            ("""CENTER='"\\ud800",5'""", False),
+            ("""POLYGON='[{"\\udfff":1}]'""", False), ("COLOR=\ud800", False),
+            ("COLOR=\u00e9", True)):
+        error = run(m, "EXCLUDE_OBJECT_DEFINE NAME=part " + params)
+        check((error is None) == taken
+              and (taken or objects.get_status() == first),
+              "%s: '%s', %s" % (ascii(params), error, objects.get_status()))
+        webhooks.json_dumps(objects.get_status())
+        objects.objects = list(first['objects'])
+
+# A value of a status that can't be sent, whatever module has it, does not stop
+# the printer: the client gets the rest, and the next message as well
+def test_status_for_a_client():
+    m = machine()
+    stopped, sent = [], []
+    client = object.__new__(webhooks.ClientConnection)
+    client.printer = types.SimpleNamespace(invoke_shutdown=stopped.append)
+    client.send_buffer, client.encoding_error = b"", None
+    client.is_blocking = True
+    loop = []
+    loop.append(loop)
+    class Odd:
+        def __str__(self):
+            raise ValueError("no text")
+    for bad, shown in (
+            ("a\ud800b", "a\\ud800b"), (2+3j, None), (Odd(), None),
+            ({None: 1, (1, 2): "\udfff"}, {'None': 1, '(1, 2)': "\\udfff"}),
+            (["x", object(), 2.5], ["x", None, 2.5]), (loop, Ellipsis)):
+        client.send_buffer = b""
+        client.send({'status': {'good': {'a': [1, None, "\u00e9"]},
+                                'bad': {'value': bad}}, 'eventtime': 1.5})
+        client.send({'next': True})
+        first, second, end = client.send_buffer.split(b"\x03")
+        status = webhooks.json_loads(first)
+        check(not stopped and end == b"" and status['eventtime'] == 1.5
+              and status['status']['good'] == {'a': [1, None, "\u00e9"]}
+              and (shown is Ellipsis
+                   or status['status']['bad'] == {'value': shown})
+              and webhooks.json_loads(second) == {'next': True},
+              "%.60s: sent %.200s, shutdown: %s" % (ascii(bad), first, stopped))
 
 # The mesh of the place where the print is: of an object without an outline
 # nobody knows where that is
@@ -141,6 +186,100 @@ def test_adaptive_mesh():
         if not adapted:
             check([s for s in m.said if "'B' has no outline" in s],
                   "%.40s: said %s" % (shape, m.said))
+
+# A narrow object, one at the edge of the mesh and one that is past it: the
+# probes have at least 1mm between them, are where the mesh of the configuration
+# is, and have the object between them as far as that goes (#518).  With M555 and
+# G29 as well, whose mesh has all the probes
+def make_calibrate(m, radius=None):
+    calibrate = object.__new__(bed_mesh.BedMeshCalibrate)
+    calibrate.printer, calibrate.adaptive_margin = m.printer, 0.
+    calibrate.radius, calibrate.origin = radius, (0., 0.)
+    low, high = (10., 10.), (240., 195.)
+    if radius is not None:
+        low, high = (-radius, -radius), (radius, radius)
+    calibrate.orig_config = {'mesh_min': low, 'mesh_max': high, 'x_count': 7,
+                             'y_count': 7, 'algo': 'bicubic', 'radius': radius,
+                             'origin': (0., 0.)}
+    calibrate.mesh_config = {'x_count': 7, 'y_count': 7}
+    calibrate.mesh_min, calibrate.mesh_max = low, high
+    calibrate.probe_mgr = pm = object.__new__(bed_mesh.ProbeManager)
+    pm.orig_config, pm.zero_ref_pos = calibrate.orig_config, None
+    pm.substitutes, pm.cfg_overshoot, pm.faulty_regions = {}, 0., []
+    pm.get_std_path = list
+    pm.probe_helper = types.SimpleNamespace(
+        update_probe_points=lambda points, count: None)
+    return calibrate
+def generate(calibrate):
+    c = calibrate
+    c.probe_mgr.generate_points(c.mesh_config, c.mesh_min, c.mesh_max,
+                                c.radius, c.origin)
+    return c.probe_mgr.base_points
+def test_narrow_mesh():
+    m = machine()
+    m.objects['exclude_object'] = objects = make_objects(m)
+    seen = []
+    m.gcode.register_command("ADAPT", lambda gcmd: seen.append(
+        calibrate.set_adaptive_mesh(gcmd)))
+    ig = object.__new__(indx_gcode.IndxGcode)
+    ig.printer, ig._run = m.printer, seen.append
+    m.gcode.register_command("M555", ig.cmd_M555)
+    m.gcode.register_command("G29", ig.cmd_G29)
+    def spread(points, axis, what):
+        at = sorted(set([round(p[axis], 4) for p in points]))
+        check(min([b - a for a, b in zip(at, at[1:])]) >= .9999, "%s: %s"
+              % (what, at))
+        return at[0], at[-1]
+    for x0, x1, y0, y1 in (
+            (100., 101., 60., 90.), (239., 243., 60., 90.),
+            (100., 110., 60., 90.), (238., 242., 60., 90.),
+            (100., 100., 60., 60.), (5., 10.5, 5., 10.5), (0., 5., 0., 5.),
+            (245., 250., 200., 210.), (10., 240., 100., 100.2),
+            (100., 100.4, 10., 195.), (10., 240., 10., 195.),
+            (-10., 260., 194., 230.)):
+        what = "X%s-%s Y%s-%s" % (x0, x1, y0, y1)
+        area = ((x0, x1, 10., 240.), (y0, y1, 10., 195.))
+        def fits(points, what):
+            for axis, (low, high, first, last) in enumerate(area):
+                start, end = spread(points, axis, what)
+                low, high = [max(first, min(last, v)) for v in (low, high)]
+                # (a row is left out of hundredths, see generate_points)
+                check(first - 1e-6 <= start <= low + 1e-6
+                      and high - .07 <= end <= last + 1e-6, "%s: %s to %s on"
+                      " axis %d" % (what, start, end, axis))
+        objects.objects = []
+        calibrate = make_calibrate(m)
+        m.said.clear()
+        error = run(m, "EXCLUDE_OBJECT_DEFINE NAME=bar POLYGON=[[%s,%s],"
+                    "[%s,%s],[%s,%s]]" % (x0, y0, x1, y0, x1, y1))
+        error = error or run(m, "ADAPT ADAPTIVE=1")
+        check(error is None and seen.pop() is True, "%s: '%s'" % (what, error))
+        fits(generate(calibrate), what)
+        check([s for s in m.said if "Adapted mesh bounds: (%s,%s)" % (
+            calibrate.mesh_min, calibrate.mesh_max) in s], "%s: said %s"
+              % (what, m.said))
+        if x1 > x0 and y1 > y0:
+            calibrate = make_calibrate(m)
+            m.objects['bed_mesh'] = types.SimpleNamespace(bmc=calibrate)
+            check(run(m, "M555 X%s Y%s W%s H%s" % (x0, y0, x1 - x0, y1 - y0))
+                  is None and run(m, "G29 P1") is None, "G29, " + what)
+            params = dict([p.split("=") for p in seen.pop().split()[1:]])
+            calibrate.mesh_min, calibrate.mesh_max = [
+                tuple([float(v) for v in params[p].split(",")])
+                for p in ("MESH_MIN", "MESH_MAX")]
+            fits(generate(calibrate), "G29, " + what)
+    # On a round bed
+    for x, y in ((0., 0.), (50., -20.), (99., 0.), (120., 120.)):
+        objects.objects = []
+        calibrate = make_calibrate(m, radius=100.)
+        run(m, "EXCLUDE_OBJECT_DEFINE NAME=bar POLYGON=[[%s,%s],[%s,%s]]"
+            % (x, y, x + 1., y + .5))
+        check(run(m, "ADAPT ADAPTIVE=1") is None and seen.pop(), "round")
+        points = generate(calibrate)
+        for axis in (0, 1):
+            spread(points, axis, "round, %s" % ((x, y),))
+        check(max([(px * px + py * py) ** .5 for px, py in points]) < 100.01,
+              "round, %s: %s" % ((x, y), points))
 
 def test_mesh_parameters():
     m = machine()

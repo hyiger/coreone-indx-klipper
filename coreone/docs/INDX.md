@@ -3637,7 +3637,7 @@ includes it and the macros.
 | `M106 P6 S<0–255>`, `M107 P6` | The fan of the docks, if the configuration has it (below). Not the print fan, which Klipper's own `M106` would take it for |
 | `M106 P<n>`, `M107 P<n>` | Another fan that is not the print fan (the chamber, the filtration): nothing |
 | `M555 X Y W H` | Remembers the part of the bed that is printed on, for this print |
-| `G29 P1` | `BED_MESH_CALIBRATE`, on that part if it was given (no further than the mesh of the configuration). Other `G29` are steps of the firmware's leveling: nothing |
+| `G29 P1` | `BED_MESH_CALIBRATE`, on that part if it was given (no further than the mesh of the configuration, and at least 1 mm wide for each probe). Other `G29` are steps of the firmware's leveling: nothing |
 | `M600` | Stock: the guided filament change of the macros (`filament.cfg`): the print is paused, the nozzle goes to the waste bin, prompts ask for the new filament. Without the macros: `PAUSE` |
 | `M601` | `PAUSE` |
 | `M201 X<a> Y<a>` | A limit of the acceleration (the lower of the two) |

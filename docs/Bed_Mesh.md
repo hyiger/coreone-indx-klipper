@@ -352,8 +352,10 @@ print objects.
 The adapted mesh area will be computed from the area defined by the boundaries of all
 the defined print objects so it covers every object, including any margins defined in
 the configuration. After the area is computed, the number of probe points will be
-scaled down based on the ratio of the default mesh area and the adapted mesh area. To
-illustrate this consider the following example:
+scaled down based on the ratio of the default mesh area and the adapted mesh area. An
+area that is too narrow for them is made wider, within the default mesh area, so that
+the probe points are at least 1mm apart. To illustrate this consider the following
+example:
 
 For a 150mmx150mm bed with `mesh_min` set to `25,25` and `mesh_max` set to `125,125`,
 the default mesh area is a 100mmx100mm square. An adapted mesh area of `50,50`

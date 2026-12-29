@@ -496,6 +496,21 @@ class BedMeshCalibrate:
                     "interpolation. Configured Probe Count: %d, %d" %
                     (self.mesh_config['x_count'], self.mesh_config['y_count']))
                 params['algo'] = 'lagrange'
+    # The area from low to high (X, Y), as far as the mesh of the configuration
+    # goes, and wide enough for that many probes: generate_points wants 1mm
+    # between two of them.  A narrow one is in the middle, or as far to the side
+    # as it can be.
+    def fit_area(self, low, high, counts=(0, 0)):
+        area = []
+        for start, end, first, last, count in zip(
+                low, high, self.orig_config["mesh_min"],
+                self.orig_config["mesh_max"], counts):
+            start, end = [max(first, min(last, v)) for v in (start, end)]
+            if end - start < count:
+                start = max(first, min(last - count, (start + end - count) / 2.))
+                end = min(last, start + count)
+            area.append((start, end))
+        return [list(corner) for corner in zip(*area)]
     def set_adaptive_mesh(self, gcmd):
         if not gcmd.get_int('ADAPTIVE', 0):
             return False
@@ -530,18 +545,9 @@ class BedMeshCalibrate:
         # Define bounds of adaptive mesh area
         mesh_min = [min(list_of_xs), min(list_of_ys)]
         mesh_max = [max(list_of_xs), max(list_of_ys)]
-        adjusted_mesh_min = [x - margin for x in mesh_min]
-        adjusted_mesh_max = [x + margin for x in mesh_max]
-
         # Force margin to respect original mesh bounds
-        adjusted_mesh_min[0] = max(adjusted_mesh_min[0],
-                                   self.orig_config["mesh_min"][0])
-        adjusted_mesh_min[1] = max(adjusted_mesh_min[1],
-                                   self.orig_config["mesh_min"][1])
-        adjusted_mesh_max[0] = min(adjusted_mesh_max[0],
-                                   self.orig_config["mesh_max"][0])
-        adjusted_mesh_max[1] = min(adjusted_mesh_max[1],
-                                   self.orig_config["mesh_max"][1])
+        adjusted_mesh_min, adjusted_mesh_max = self.fit_area(
+            [x - margin for x in mesh_min], [x + margin for x in mesh_max])
 
         adjusted_mesh_size = (adjusted_mesh_max[0] - adjusted_mesh_min[0],
                               adjusted_mesh_max[1] - adjusted_mesh_min[1])
@@ -560,8 +566,6 @@ class BedMeshCalibrate:
         gcmd.respond_info("Original probe count: (%s,%s)" %
                           (self.mesh_config["x_count"],
                            self.mesh_config["y_count"]))
-        gcmd.respond_info("Adapted mesh bounds: (%s,%s)" %
-                          (adjusted_mesh_min, adjusted_mesh_max))
         gcmd.respond_info("Ratio: (%s, %s)" % ratio)
 
         new_x_probe_count = int(
@@ -584,8 +588,13 @@ class BedMeshCalibrate:
 
         # If the adapted mesh size is too small, adjust it to something
         # useful.
-        adjusted_mesh_size = (max(adjusted_mesh_size[0], new_x_probe_count),
-                              max(adjusted_mesh_size[1], new_y_probe_count))
+        adjusted_mesh_min, adjusted_mesh_max = self.fit_area(
+            adjusted_mesh_min, adjusted_mesh_max,
+            (new_x_probe_count, new_y_probe_count))
+        adjusted_mesh_size = (adjusted_mesh_max[0] - adjusted_mesh_min[0],
+                              adjusted_mesh_max[1] - adjusted_mesh_min[1])
+        gcmd.respond_info("Adapted mesh bounds: (%s,%s)" %
+                          (adjusted_mesh_min, adjusted_mesh_max))
 
         if self.radius is not None:
             adapted_radius = math.sqrt((adjusted_mesh_size[0] ** 2) +
