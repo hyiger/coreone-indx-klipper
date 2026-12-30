@@ -246,6 +246,12 @@ indx_head_send_request(struct indx_head *ih, uint32_t now)
             memcpy(buf, ih->final, len);
             response_ticks = ih->final_ticks;
         }
+#if CONFIG_MACH_LINUX && defined(COREONE_SIMULATOR)
+        // An answer that comes late after a pause of the VM must not be
+        // taken for that of the next request: wait as for the head
+        if (response_ticks < ih->response_ticks)
+            response_ticks = ih->response_ticks;
+#endif
         ih->resp_addr = buf[0];
         ih->func = buf[1];
         ih->resp_max = AUX_RESP_MAX;
@@ -360,6 +366,10 @@ indx_head_handle_fifo(struct indx_head *ih, uint8_t oid, const uint8_t *rx
         }
         if (msg.type != INDX_MSG_LOADCELL)
             continue;
+#if CONFIG_MACH_LINUX && defined(COREONE_SIMULATOR)
+        // The head of the simulator has no clock of its own
+        trigger_analog_note_time(ih->ta, timer_from_host_us(msg.v0));
+#endif
         trigger_analog_update(ih->ta, msg.v1);
         if (ih->flags & IF_STREAM && ih->report)
             indx_head_add_sample(ih, oid, msg.v0, msg.v1);

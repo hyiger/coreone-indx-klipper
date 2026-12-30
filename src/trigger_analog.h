@@ -9,6 +9,9 @@
 struct trigger_analog *trigger_analog_oid_lookup(uint8_t oid);
 void trigger_analog_note_error(struct trigger_analog *ta, uint8_t sensor_code);
 void trigger_analog_update(struct trigger_analog *ta, int32_t sample);
+#if CONFIG_MACH_LINUX && defined(COREONE_SIMULATOR)
+void trigger_analog_note_time(struct trigger_analog *ta, uint32_t time);
+#endif
 
 #else
 // Dummy versions of code to avoid compile errors when not using trigger_analog

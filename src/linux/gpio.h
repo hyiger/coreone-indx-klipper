@@ -11,6 +11,9 @@ void gpio_out_reset(struct gpio_out g, uint8_t val);
 void gpio_out_toggle_noirq(struct gpio_out g);
 void gpio_out_toggle(struct gpio_out g);
 void gpio_out_write(struct gpio_out g, uint8_t val);
+#ifdef COREONE_SIMULATOR
+extern uint32_t gpio_edge_time;
+#endif
 
 struct gpio_in {
     struct gpio_line* line;

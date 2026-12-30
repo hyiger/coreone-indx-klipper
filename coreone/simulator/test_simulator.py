@@ -1,10 +1,14 @@
 # Run with python3 coreone/simulator/test_simulator.py. GPLv3.
+import array
 import configparser
+import ctypes
 import io
 import json
+import math
 from pathlib import Path
 import runpy
 import tempfile
+import time
 import unittest
 from unittest import mock
 from urllib.error import HTTPError, URLError
@@ -184,6 +188,162 @@ class HardwareTest(unittest.TestCase):
         head._update_loadcell(253000.)
         self.assertEqual(len(head.loadcell_queue), 92)
         self.assertEqual(head.samples_dropped, 1)
+
+    def log_steps(self, *steps):
+        # As the virtual MCU does (gpio_sim.c): when a step was due, and
+        # where Z and the extruder were before it
+        ms, mem = run.machine_sim, self.m.mem
+        for due, z, e in [(s + (0,))[:3] for s in steps]:
+            count = mem[ms.STEP_COUNT]
+            at = ms.STEP_LOG + 6 * (count % ms.STEP_LOG_SIZE)
+            mem[at] = int(due)
+            mem[at + 1] = round(due % 1. * 1e6)
+            mem[at + 2:at + 6] = memoryview(array.array(
+                "i", (mem[ms.POS_A], mem[ms.POS_B], z, e)))
+            mem[ms.STEP_COUNT] = count + 1
+
+    def test_motor_positions_by_schedule(self):
+        ms, m = run.machine_sim, self.m
+        m.mem[ms.STEPS_Z] = 47
+        # Nothing was logged: they always were where they are
+        self.assertEqual(m.motor_steps(5.)[2], 47)
+        self.log_steps((10., 50), (10.01, 49), (10.02, 48))
+        for when, z in ((9.9, 50), (10.005, 49), (10.01, 48),
+                        (10.015, 48), (10.02, 47), (4000., 47)):
+            self.assertEqual(m.motor_steps(when)[2], z, when)
+        # A head that is moved by hand after the last step
+        m.push_head(100., 90.)
+        self.assertEqual(m.position(11.), m.position())
+        self.assertNotEqual(m.position(10.005), m.position())
+        # The log goes around. What is older than all of it gets the
+        # oldest place there is.
+        size = ms.STEP_LOG_SIZE
+        self.log_steps(*((20. + i * .001, -i) for i in range(size + 100)))
+        self.assertEqual(m.motor_steps(20.5)[2], -501)
+        self.assertEqual(m.motor_steps(1.)[2], -101)
+
+    def test_late_reading_has_the_force_of_its_time(self):
+        ms, m, head = run.machine_sim, self.m, self.head
+        m.insert_nozzle(0)
+        m.set_nozzle_pressure(None)
+        floor = m.bed_floor(*m.position())
+        touch = math.floor(floor * ms.Z_STEPS)
+        now = time.monotonic()
+        # The bed came up by a step every 10 ms and passed the nozzle
+        # 100 ms ago. The MCU has only just made these steps.
+        self.log_steps(*((now - .2 + i * .01, touch + 10 - i)
+                         for i in range(20)))
+        m.mem[ms.STEPS_Z] = touch - 10
+        m.mem[ms.STEPS_UNTIL_US] = ctypes.c_int32(
+            int((now + 1.) * 1e6) & 0xffffffff).value
+        head.loadcell_queue.clear()
+        head.loadcell_next_us = head.clock_us(now - .2)
+        head._update_loadcell(head.clock_us(now))
+        self.assertGreater(len(head.loadcell_queue), 70)
+        for stamp, force in head.loadcell_queue:
+            # The stamp is the time of the host, in microseconds
+            age = ((int(now * 1e6) - stamp) & 0xffffffff) * 1e-6
+            if age > .112:
+                self.assertLess(abs(force), 200, age)
+            elif age < .098:
+                self.assertGreater(force, 1000, age)
+
+    def test_readings_wait_for_the_steps(self):
+        ms, m, head = run.machine_sim, self.m, self.head
+        def until(when):
+            m.mem[ms.STEPS_UNTIL_US] = ctypes.c_int32(
+                int(when * 1e6) & 0xffffffff).value
+        # No MCU has run yet
+        self.assertEqual(m.clock_lag(), 0.)
+        now = time.monotonic()
+        head.loadcell_queue.clear()
+        head.loadcell_next_us = head.clock_us(now - .1)
+        until(now - .05)
+        self.assertGreaterEqual(m.clock_lag(), .05)
+        head._update_loadcell(head.clock_us(now))
+        made = len(head.loadcell_queue)
+        self.assertTrue(17 <= made <= 19, made)
+        # The steps are made, the MCU waits for a later one
+        until(now + .1)
+        self.assertEqual(m.clock_lag(), 0.)
+        head._update_loadcell(head.clock_us(now))
+        self.assertTrue(35 <= len(head.loadcell_queue) <= 38)
+        self.assertEqual(head.samples_dropped, 0)
+
+    def test_pressure_by_schedule(self):
+        ms, m = run.machine_sim, self.m
+        m.insert_nozzle(0)
+        self.head.temp = 215.
+        self.sim.command("insert 0")
+        m.filaments[0].retracted = 0.
+        def until(when):
+            m.mem[ms.STEPS_UNTIL_US] = ctypes.c_int32(
+                int(when * 1e6) & 0xffffffff).value
+        now = time.monotonic()
+        # 10 mm/s for .2 s, by the schedule. The machine looks every 2 ms.
+        # Then once more, but it looks only once, after a pause.
+        forces = []
+        for start, looks in ((now + 10., 100), (now + 20., 1)):
+            m.pressure, m.pressure_time = 0., None
+            m.mem[ms.STEPS_E] = 0
+            with mock.patch("hardware.time.monotonic") as clock:
+                clock.return_value = start
+                until(start + 1.)
+                m._update_pressure(0., True)
+                self.log_steps(*((start + i * .001, 0, i)
+                                 for i in range(200)))
+                m.mem[ms.STEPS_E] = 200
+                for i in range(looks):
+                    clock.return_value = start + .2 * (i + 1) / looks
+                    m._update_pressure(0., True)
+                self.assertAlmostEqual(m.known_until(), start + .2)
+            forces.append([m.pressure_force(start + t)
+                           for t in (.02, .05, .1, .19)])
+        self.assertLess(forces[0][3], forces[0][0])
+        for a, b in zip(*forces):
+            self.assertAlmostEqual(a, b, delta=abs(forces[0][3]) * .02)
+        # Readings wait for the pressure, and nothing is counted while the
+        # MCU has not made its steps
+        with mock.patch("hardware.time.monotonic", return_value=start + .3):
+            until(start + .2)
+            before = m.pressure
+            m._update_pressure(5., True)
+            self.assertEqual(m.pressure, before)
+            self.assertAlmostEqual(m.known_until(), start + .2, places=4)
+            # The steps are made, their pressure is not known yet
+            until(start + .25)
+            self.assertAlmostEqual(m.known_until(), start + .2, places=4)
+            # The load cell feels it too
+            force = m.pressure_force(start + .1)
+            self.assertLess(force, -1000.)
+            self.assertEqual(self.head.force_at_func(start + .1),
+                             m.nozzle_force(start + .1) + force)
+
+    def test_readings_go_on_beside_the_docks(self):
+        # G28 feels its way there after a stop in a dock
+        m = self.m
+        m.insert_nozzle(0)
+        m._update()
+        self.assertIsNotNone(m.pressure_time)
+        m.push_head(20., m.docks[0][1] + 10.)
+        for i in range(3):
+            m._update()
+            self.assertEqual(m.last_depth, "crash")
+            self.assertLess(time.monotonic() - m.known_until(), .01)
+            time.sleep(.02)
+
+    def test_offset_sensor_by_schedule(self):
+        ms, m = run.machine_sim, self.m
+        m.insert_nozzle(0)
+        m.push_head(*ms.SENSOR_POSITION)
+        near = round((m.bed_floor(*ms.SENSOR_POSITION) + .2) * ms.Z_STEPS)
+        self.log_steps((10., near))
+        m.mem[ms.STEPS_Z] = near + 1000
+        self.assertEqual(self.sim.ext.sensor_clock_lag, m.clock_lag)
+        for when, seen in ((9.99, True), (10.01, False)):
+            self.sim.ext.sensor_sample_time = when
+            pull = self.sim.ext.sensor_signal(50., .01) - ms.COIL_BASE
+            self.assertEqual(pull > 10. * ms.COIL_NOISE, seen)
 
     def test_chamber_response_and_tachs(self):
         self.assertEqual(self.sim.command("chamber 61")["chamber"], 61.)

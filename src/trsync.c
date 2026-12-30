@@ -141,6 +141,11 @@ command_trsync_set_timeout(uint32_t *args)
     if (flags & TSF_CAN_TRIGGER) {
         sched_del_timer(&ts->expire_time);
         ts->expire_time.waketime = args[1];
+#ifdef COREONE_SIMULATOR
+        // With the last steps of a move sent, the host holds this back
+        // until 100ms before its clock. Bear a pause of the VM then.
+        ts->expire_time.waketime += timer_from_us(150000);
+#endif
         sched_add_timer(&ts->expire_time);
     }
     irq_enable();

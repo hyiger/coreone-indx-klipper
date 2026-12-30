@@ -41,7 +41,11 @@ BLOCKS = BLOCK_COUNT + 1
 MAX_BLOCKS = 4
 STALL_STUCK = BLOCKS + 4 * MAX_BLOCKS
 MCU_STARTS = STALL_STUCK + 1
-STATE_SIZE = (MCU_STARTS + 1) * 4
+STEPS_UNTIL_US = MCU_STARTS + 1
+STEP_COUNT = STEPS_UNTIL_US + 1
+STEP_LOG = STEP_COUNT + 1
+STEP_LOG_SIZE = 8192
+STATE_SIZE = (STEP_LOG + 6 * STEP_LOG_SIZE) * 4
 # What was known at a look at the clock (as in gpio_sim.c)
 CLOCK_TRACE_KINDS = {1: "after its timer was due", 2: "before its timer",
                      3: "no timer set, no sleep", 4: "no timer set, slept"}
@@ -394,27 +398,54 @@ class MachineSim:
         mem = self.mem
         mem[OFF_A] = mem[POS_A] - mem[STEPS_A]
         mem[OFF_B] = mem[POS_B] - mem[STEPS_B]
-    def position(self):
-        a, b = self.mem[POS_A], self.mem[POS_B]
+    # Where the motors A, B, Z and E are (steps), or were at a time that is
+    # given (time.monotonic()).  Only the live simulator has the steps
+    # that this takes (gpio_sim.c: log_step); it goes by when each step
+    # was due, not by when a micro-controller that was kept waiting made
+    # it.
+    def motor_steps(self, when=None):
+        mem = self.mem
+        # (first the place, then the steps: one that is made meanwhile
+        # is in the log by then)
+        steps = mem[POS_A], mem[POS_B], mem[STEPS_Z], mem[STEPS_E]
+        if when is None:
+            return steps
+        # The first step that was due later, and where they were before
+        last = mem[STEP_COUNT] & 0xffffffff
+        low, high = max(0, last - STEP_LOG_SIZE + 1), last
+        while low < high:
+            mid = (low + high) // 2
+            at = STEP_LOG + 6 * (mid % STEP_LOG_SIZE)
+            if mem[at] + mem[at + 1] * 1e-6 > when:
+                high = mid
+            else:
+                low = mid + 1
+        if low < last:
+            at = STEP_LOG + 6 * (low % STEP_LOG_SIZE)
+            steps = tuple(mem[at + 2:at + 6])
+        return steps
+    def position(self, when=None):
+        a, b = self.motor_steps(when)[:2]
         return (a + b) / (2. * XY_STEPS), (a - b) / (2. * XY_STEPS)
-    def z_position(self):
-        return self.mem[STEPS_Z] / Z_STEPS
+    def z_position(self, when=None):
+        return self.motor_steps(when)[2] / Z_STEPS
     # The nozzle in the head: (x, y, height above what is below it), or
     # None if there is none. The height is negative for a nozzle that
-    # is pushed into the bed (the frame gives way).
-    def nozzle_position(self):
+    # is pushed into the bed (the frame gives way).  (when: motor_steps)
+    def nozzle_position(self, when=None):
         nozzle = self.head_nozzle
         if nozzle is None:
             return None
         ox, oy, oz = self.nozzle_offsets[nozzle]
-        x, y = self.position()
+        x, y = self.position(when)
         x += ox
         y += oy
         floor = self.bed_floor(x, y)
         if floor is None:
             # (nothing down there)
             return x, y, 1000.
-        return x, y, self.z_position() + oz - floor - self.blob_height()
+        return (x, y, self.z_position(when) + oz - floor
+                - self.blob_height())
     # Filament: a nozzle gets some, of a kind that flows above one
     # temperature and is soft above another
     def set_filament(self, nozzle, melt_temp=170., soft_temp=120.):
@@ -454,8 +485,9 @@ class MachineSim:
             self.pressure = 0.
             self.pressure_time = None
             self.pressure_history = []
-    def _update_pressure(self, delta_e, pushing):
-        now = time.monotonic()
+    def _update_pressure(self, delta_e, pushing, now=None):
+        if now is None:
+            now = time.monotonic()
         last, self.pressure_time = self.pressure_time, now
         tau = self.pressure_tau
         if tau is None or last is None or now <= last:
@@ -611,16 +643,17 @@ class MachineSim:
         nozzle = self.nozzle_position()
         if nozzle is not None and nozzle[2] < 0.:
             filament.blob = 0.
-    # What the load cell of the head sees (for head_sim.force_func)
-    def nozzle_force(self):
-        nozzle = self.nozzle_position()
+    # What the load cell of the head sees (for head_sim.force_func), or
+    # saw at a time (motor_steps)
+    def nozzle_force(self, when=None):
+        nozzle = self.nozzle_position(when)
         self._note_sample(nozzle)
         if nozzle is None:
             # An empty head feels nothing - and a bed that comes up to
             # where a nozzle would be does not stop for it
-            x, y = self.position()
+            x, y = self.position(when)
             floor = self.bed_floor(x, y)
-            if (floor is not None and self.z_position() < floor
+            if (floor is not None and self.z_position(when) < floor
                 and not self.empty_hit):
                 self.empty_hit = True
                 self._violation("the bed was moved up into a head without"
@@ -707,13 +740,15 @@ class MachineSim:
             and before[1] is not None and when > before[0]):
             back = min(1., late / (when - before[0]))
             nozzle = [n + (b - n) * back for n, b in zip(nozzle, before[1])]
+        return value + self._coil_pull(nozzle)
+    # ... of a nozzle at a place (None: there is none)
+    def _coil_pull(self, nozzle):
         if nozzle is None:
-            return value
+            return 0.
         x, y, height = nozzle
         d2 = ((x - SENSOR_POSITION[0])**2 + (y - SENSOR_POSITION[1])**2)
-        return value + (COIL_AMPLITUDE
-                        * math.exp(-.5 * d2 / COIL_WIDTH**2)
-                        * math.exp(-max(0., height) / COIL_HEIGHT))
+        return (COIL_AMPLITUDE * math.exp(-.5 * d2 / COIL_WIDTH**2)
+                * math.exp(-max(0., height) / COIL_HEIGHT))
     def e_position(self):
         return self.mem[STEPS_E] / E_STEPS
     def lost_steps(self):

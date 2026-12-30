@@ -15,10 +15,28 @@ copyright notices and per-file license headers are **retained unchanged**; the l
 
 - The simulator build of the Linux MCU uses scheduled GPIO edge times in
   `src/stepper.c` and a bounded timer backlog in `src/linux/timer.c`.
-  Its `src/trigger_analog.c` rejects contacts observed during recovery
-  from a delivery gap. The simulator launcher sets the analog monitor
-  limit in `klippy/extras/trigger_analog.py` at runtime for its virtual FIFO.
-  These changes leave the ordinary Linux MCU and physical board builds
+  The simulator launcher sets the analog monitor limit in
+  `klippy/extras/trigger_analog.py` at runtime for its virtual FIFO.
+- **A pause of the virtual machine no longer cancels a simulated print.** On a
+  Mac three of five demo prints ended with `Trigger analog error: MONITOR`
+  while they probed the bed: after a pause of more than 11 ms the simulated
+  readings had the force of the present position and the contact had the time
+  of its delivery, so such contacts were rejected. Now `src/linux/gpio.c`
+  tells the simulated pins when each step was due, `gpio_sim.c` keeps the last
+  steps with that time, and a late reading gets the force of its own moment.
+  `src/indx_head.c` and `src/trigger_analog.c` time a contact by its reading.
+  The pressure in the nozzle and the sensor for tool offsets go by the same
+  steps: pauses also spoiled the measurement of pressure advance. The launcher
+  lets the head answer after 250 ms (`MAX_RESPONSE_TIMEOUT` in
+  `klippy/extras/indx_head.py`, still 50 ms on a printer), and `src/indx_head.c`
+  waits as long for the extension board, whose late answer was taken for that
+  of the head. `src/trsync.c` bears a pause at the end of a homing move that
+  meets nothing, which could end a `G28` with `Communication timeout during
+  homing`. A pause while homing or probing now gives the same height as none,
+  up to the 100 ms of motion that Klipper queues then
+  (`coreone/simulator/probe_stall_test.py` demands that, with pauses of 30 to
+  70 ms).
+- These changes leave the ordinary Linux MCU and physical board builds
   unchanged. No board needs a reflash.
 
 ## Platform / HAL
