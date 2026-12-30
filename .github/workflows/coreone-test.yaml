@@ -13,6 +13,27 @@ on:
   pull_request:
 
 jobs:
+  simulator:
+    name: ARM64 simulator build, startup and probe timing
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+    - uses: actions/checkout@v5
+    - name: Build and exercise the live Linux MCU and Klippy
+      run: |
+        docker build --build-arg REVISION="$GITHUB_SHA" -t coreone-sim:ci \
+          -f coreone/simulator/Dockerfile .
+        docker run --rm --entrypoint python3 coreone-sim:ci coreone/simulator/test_simulator.py
+        docker run -d --init --cap-drop ALL --security-opt no-new-privileges \
+          --name sim-test coreone-sim:ci
+        trap 'docker logs --tail 60 sim-test; docker rm -fv sim-test' EXIT
+        for attempt in {1..60}; do
+          if docker exec sim-test simctl idle 2>/dev/null; then break; fi
+          sleep 1
+        done
+        docker exec sim-test simctl ready
+        docker exec sim-test python3 coreone/simulator/probe_stall_test.py
+
   unit:
     name: unit tests and phase-stepping gates
     runs-on: ubuntu-22.04

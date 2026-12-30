@@ -10,11 +10,11 @@ CONFIG_MACH_LINUX=y
 CONFIG_WANT_INDX_HEAD=y
 CONFIG_WANT_CANFD_PORT=y
 CONFIG
-opts=("KCONFIG_CONFIG=$out/linux.config" "OUT=$out/mcu/")
+opts=("KCONFIG_CONFIG=$out/linux.config" "OUT=$out/mcu/" "CC=gcc -DCOREONE_SIMULATOR")
 make "${opts[@]}" olddefconfig
 make "${opts[@]}" -j2
-# Let the scheduler catch up within Klipper's 1 ms step deadline. Treating
-# every wakeup over 100 us as lost time can slow the simulated clock.
-gcc -Wall -Werror -O2 -shared -fPIC -DWAKE_SLACK_NS=800000LL coreone/test/indx/gpio_sim.c \
-    -o "$out/gpio_sim.so" -ldl
+# Use the host clock for the long-running simulator. The CI model has a
+# separate test clock for a Linux MCU built with physical step timing.
+gcc -Wall -Werror -O2 -shared -fPIC -DCOREONE_SIMULATOR \
+    coreone/test/indx/gpio_sim.c -o "$out/gpio_sim.so" -ldl
 python3 -c "import sys; sys.path.insert(0,'klippy'); import chelper; chelper.get_ffi()"

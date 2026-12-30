@@ -6,6 +6,7 @@
 // This file may be distributed under the terms of the GNU GPLv3 license.
 
 #include <stdlib.h> // abs
+#include "autoconf.h" // CONFIG_MACH_LINUX
 #include "basecmd.h" // oid_alloc
 #include "board/io.h" // writeb
 #include "board/misc.h" // timer_read_time
@@ -32,6 +33,9 @@ struct trigger_analog {
     uint8_t monitor_max, monitor_count;
     struct timer time;
     uint32_t monitor_ticks;
+#if CONFIG_MACH_LINUX && defined(COREONE_SIMULATOR)
+    uint32_t last_delivery, invalid_until;
+#endif
 };
 
 // Homing flags
@@ -147,6 +151,23 @@ trigger_analog_update(struct trigger_analog *ta, int32_t sample)
         return;
     flags &= ~TA_AWAIT_HOMING;
 
+#if CONFIG_MACH_LINUX && defined(COREONE_SIMULATOR)
+    // After a VM stall the virtual head samples the new position for
+    // the whole backlog. The delivery time of a contact in that burst
+    // is not its trigger time. Reject contacts during the burst and
+    // filter settling time. Compare real elapsed ticks here, before
+    // resetting the monitor, even if timers are still catching up.
+    uint32_t gap = time - ta->last_delivery;
+    if (gap > 4 * ta->monitor_ticks) {
+        // Six samples per FIFO read, polled every 2 ms at 366 Hz.
+        // Allow a quarter of the gap to drain it, plus two new samples.
+        uint32_t until = time + gap / 4 + 2 * ta->monitor_ticks;
+        if (timer_is_before(ta->invalid_until, until))
+            ta->invalid_until = until;
+    }
+    ta->last_delivery = time;
+#endif
+
     // Reset the sensor timeout checking
     monitor_note_activity(ta);
 
@@ -167,6 +188,13 @@ trigger_analog_update(struct trigger_analog *ta, int32_t sample)
     // Check if this is a "trigger"
     ret = check_trigger(ta, time, filtered_value);
     if (ret) {
+#if CONFIG_MACH_LINUX && defined(COREONE_SIMULATOR)
+        if (timer_is_before(time, ta->invalid_until)
+            || timer_read_time() - time > 4 * ta->monitor_ticks) {
+            cancel_homing(ta, TE_MONITOR);
+            return;
+        }
+#endif
         trsync_do_trigger(ta->ts, ta->trigger_reason);
         flags = 0;
         ta->homing_clock = time;
@@ -231,6 +259,9 @@ command_trigger_analog_home(uint32_t *args)
     ta->trigger_reason = args[2];
     ta->error_reason = args[3];
     ta->time.waketime = ta->homing_clock = args[4];
+#if CONFIG_MACH_LINUX && defined(COREONE_SIMULATOR)
+    ta->last_delivery = ta->invalid_until = ta->homing_clock;
+#endif
     ta->monitor_max = args[6];
     ta->monitor_count = 0;
     ta->time.func = monitor_event;

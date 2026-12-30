@@ -294,7 +294,24 @@ settle(void)
 // The steps of a motor over which its load is compared
 #define STALL_WINDOW 4
 #define DEFAULT_STALL_LOAD 2
+#ifdef COREONE_SIMULATOR
+// The long-running simulator replays late GPIO pulses in scheduled order.
+// Keep it on the same monotonic clock as Klippy, including across VM stalls.
+static int64_t
+motor_time(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec * 1000000000LL + ts.tv_nsec;
+}
+#else
 static int64_t last_read_ns;
+static int64_t
+motor_time(void)
+{
+    return last_read_ns ? last_read_ns : 1;
+}
+#endif
 static int64_t step_ns[2];
 // How far behind each motor was after its last steps (in the direction
 // it goes), and how many more steps a new stall is noted late (if the
@@ -305,7 +322,7 @@ static uint32_t stall_rnd = 12345;
 static int
 motor_turns(int motor)
 {
-    return step_ns[motor] && last_read_ns - step_ns[motor] <= STALL_HOLD_NS;
+    return step_ns[motor] && motor_time() - step_ns[motor] <= STALL_HOLD_NS;
 }
 
 // When an axis homes a printer looks at the stall of one motor only,
@@ -360,7 +377,7 @@ motor_step(int motor, int32_t dir)
         load_dir[motor] = dir;
         stall_wait[motor] = -1;
     }
-    step_ns[motor] = last_read_ns ? last_read_ns : 1;
+    step_ns[motor] = motor_time();
     if (motor)
         s->steps_b += dir;
     else
@@ -541,14 +558,11 @@ ioctl(int fd, unsigned long request, ...)
  * A clock that does not count the time the process was kept waiting
  ****************************************************************/
 
+#ifndef COREONE_SIMULATOR
 #define NSECS 1000000000LL
 // How late a wake up may be, and how long the process may go without
 // looking at the clock, before the time is taken for lost
-// The long-running simulator also runs on hosts with coarse wakeups.
-// Keep the test suite's stricter setting unless the build opts in.
-#ifndef WAKE_SLACK_NS
 #define WAKE_SLACK_NS 100000LL
-#endif
 #define RUN_SLACK_NS 500000LL
 // Lost time is made up for afterwards, by a clock that is fast by one
 // part in this many.  (Soon enough for the host not to take the clock
@@ -695,3 +709,4 @@ ppoll(struct pollfd *fds, nfds_t nfds, const struct timespec *timeout
     did_sleep = 1;
     return real_ppoll(fds, nfds, timeout, sigmask);
 }
+#endif

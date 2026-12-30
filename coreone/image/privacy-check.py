@@ -70,7 +70,8 @@ UPSTREAM = ("docs/", "config/", "scripts/", "lib/", "src/", "test/")
 # The home directory of somebody (pi: the account of the image, anna: the
 # one that check.sh renames it to)
 HOME_OF = re.compile(r"/(Users|home)/([A-Za-z0-9_.-]+)")
-EXAMPLE_HOMES = ("pi", "anna")
+# The simulator image creates the fixed, unprivileged user "sim".
+EXAMPLE_HOMES = ("pi", "anna", "sim")
 # (the example of coreone/telemetry)
 EXAMPLE_ADDRESSES = ("192.168.1.10",)
 # (the test of this script: made-up ones of all kinds)

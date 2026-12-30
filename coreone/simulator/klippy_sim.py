@@ -5,12 +5,14 @@ import sys
 
 
 if __name__ == "__main__":
-    sys.path[0] = str(Path(__file__).resolve().parents[2] / "klippy")
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "klippy"))
     import klippy
     from extras import trigger_analog
 
-    # A Linux process can deliver multiple buffered 366 Hz load cell samples
-    # together after a scheduling delay. Match the virtual head's 50 ms
-    # response budget. Keep the sample rate and force thresholds unchanged.
-    trigger_analog.MCU_trigger_analog.MONITOR_MAX = 18
+    # A VM can deliver samples in bursts after descheduling both processes.
+    # Allow one FIFO of outstanding samples before declaring the sensor
+    # missing. Preserve the sample rate, range checks and trigger force.
+    sys.path.append(str(Path(__file__).resolve().parents[1] / "test/indx"))
+    from hardware import LiveHead
+    trigger_analog.MCU_trigger_analog.MONITOR_MAX = LiveHead.loadcell_capacity
     klippy.main()

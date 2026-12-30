@@ -58,6 +58,19 @@ enum {
     SF_SINGLE_SCHED=1<<4, SF_OPTIMIZED_PATH=1<<5, SF_HAVE_ADD=1<<6
 };
 
+// A physical pin needs its pulse width from the instant it was toggled.
+// A simulated pin has no electrical settling time. Replay its scheduled
+// edges in order, even when Linux dispatches a batch after a late wake.
+static inline uint32_t
+stepper_pin_time(uint32_t scheduled)
+{
+#if CONFIG_MACH_LINUX && defined(COREONE_SIMULATOR)
+    return scheduled;
+#else
+    return timer_read_time();
+#endif
+}
+
 // Setup a stepper for the next move in its queue
 static uint_fast8_t
 stepper_load_next(struct stepper *s)
@@ -114,7 +127,7 @@ stepper_load_next(struct stepper *s)
                 while (timer_is_before(timer_read_time(), min_next_time))
                     ;
             gpio_out_toggle_noirq(s->dir_pin);
-            uint32_t curtime = timer_read_time();
+            uint32_t curtime = stepper_pin_time(min_next_time);
             min_next_time = curtime + s->step_pulse_ticks;
             if (timer_is_before(s->time.waketime, min_next_time))
                 s->time.waketime = min_next_time;
@@ -181,7 +194,7 @@ stepper_event_full(struct timer *t)
 {
     struct stepper *s = container_of(t, struct stepper, time);
     gpio_out_toggle_noirq(s->step_pin);
-    uint32_t curtime = timer_read_time();
+    uint32_t curtime = stepper_pin_time(s->time.waketime);
     uint32_t min_next_time = curtime + s->step_pulse_ticks;
     uint32_t count = s->count - 1;
     if (likely(count & 1 && !(s->flags & SF_SINGLE_SCHED)))

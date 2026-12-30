@@ -11,6 +11,16 @@ authoritative, dated record; the summary below is the human-readable index. Upst
 copyright notices and per-file license headers are **retained unchanged**; the license
 ([COPYING](COPYING), GPLv3) is unchanged.
 
+## Core One INDX simulator — 2026-12-29
+
+- The simulator build of the Linux MCU uses scheduled GPIO edge times in
+  `src/stepper.c` and a bounded timer backlog in `src/linux/timer.c`.
+  Its `src/trigger_analog.c` rejects contacts observed during recovery
+  from a delivery gap. The simulator launcher sets the analog monitor
+  limit in `klippy/extras/trigger_analog.py` at runtime for its virtual FIFO.
+  These changes leave the ordinary Linux MCU and physical board builds
+  unchanged. No board needs a reflash.
+
 ## Platform / HAL
 - STM32F427 (xBuddy) + STM32H503 (xBuddy-extension) board support; vendored STM32H5 HAL/CMSIS. — 2026-06
 - APB2 full-speed (84 MHz) clock tree, for Prusa hardware parity. — 2026-06-27
