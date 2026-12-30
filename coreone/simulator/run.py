@@ -7,6 +7,7 @@ import contextlib
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import socket
 import subprocess
@@ -20,7 +21,7 @@ import extension_sim
 import machine_sim
 from hardware import LiveHead, LiveMachine, saved_distances
 from run_bed_test import bed_shape
-from printer import initialize
+from printer import DEMO, initialize, web_config, write_config
 
 DEFAULT = Path.home() / "coreone-sim-data"
 AMBIENT = 25.
@@ -216,12 +217,31 @@ def stop(proc):
             proc.wait()
 
 
+def web_server(args, data):
+    """The command of the one address: start page, Dockside and Moonraker."""
+    dockside = args.dockside.resolve()
+    if not (dockside / "app/index.html").is_file():
+        raise SystemExit("No Dockside in %s. Name its folder with --dockside." % dockside)
+    nginx = shutil.which("nginx", path=os.environ.get("PATH", "") + ":/usr/sbin")
+    if nginx is None:
+        raise SystemExit("--web needs the nginx web server")
+    folder = data / "comms/web"
+    folder.mkdir(exist_ok=True)
+    write_config(folder / "nginx.conf", web_config(data, dockside))
+    # Something to print from Dockside's Files without a slicer
+    gcodes = data / "gcodes"
+    if not any(gcodes.iterdir()):
+        shutil.copyfile(DEMO, gcodes / "demo-two-tools.gcode")
+    return [nginx, "-e", "stderr", "-c", folder / "nginx.conf"]
+
+
 def launch(args, stack):
     data = args.data.resolve()
     comms = data / "comms"
     if len(os.fsencode(comms / "klippy.sock")) > 107:
         raise SystemExit("Choose a shorter --data path for the API socket")
     initialize(data, args.fresh, stack)
+    web = web_server(args, data) if args.web else None
     for name in ("mcu", "gcode", "klippy.sock", "control", "tool.state",
                  "puppybus", "canfd", "moonraker.sock"):
         path = comms / name
@@ -251,6 +271,8 @@ def launch(args, stack):
            "-I", comms / "gcode", "-a", comms / "klippy.sock",
            "-l", data / "logs/klippy.log"])
     start([args.moon_python, "-m", "moonraker", "-d", data])
+    if web:
+        start(web)
     print("INDX simulator starting in", data, flush=True)
     sim.run(children)
 
@@ -262,6 +284,11 @@ def main():
     parser.add_argument("--moon-python", required=True)
     parser.add_argument("--bed-rate", type=float, default=.68)
     parser.add_argument("--fresh", action="store_true")
+    parser.add_argument("--web", action="store_true",
+                        help="serve the start page, Dockside and Moonraker on port 8080, "
+                             "for a published port of the container")
+    parser.add_argument("--dockside", type=Path, default=Path("/opt/dockside"),
+                        help="the folder with Dockside's app, for --web")
     args = parser.parse_args()
     if not .1 <= args.bed_rate <= 2.:
         parser.error("Bed rate must be 0.1 to 2 degrees C per second")

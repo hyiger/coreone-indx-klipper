@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Core One INDX simulator</title>
+<style>
+  :root { color-scheme: light dark; --edge: #8884; --accent: #2a7de1; }
+  body { font: 17px/1.5 system-ui, sans-serif; max-width: 40rem; margin: 0 auto; padding: 2rem 1.25rem 4rem; }
+  h1 { font-size: 1.7rem; margin: 0 0 .25rem; }
+  h2 { font-size: 1.15rem; margin: 2.25rem 0 .5rem; }
+  p, ol { margin: .5rem 0; }
+  li { margin: .35rem 0; }
+  code { font: .9em ui-monospace, monospace; padding: .1em .35em; border: 1px solid var(--edge); border-radius: .3em; }
+  .state { display: inline-block; margin: 1rem 0; padding: .35rem .8rem; border: 1px solid var(--edge); border-radius: 2rem; }
+  .state::before { content: ""; display: inline-block; width: .65em; height: .65em; margin-right: .5em; border-radius: 50%; background: #999; }
+  .state.ready::before { background: #2aa84a; }
+  .state.fault::before { background: #d63b3b; }
+  .button { display: inline-block; padding: .7rem 1.4rem; border-radius: .6rem; background: var(--accent); color: #fff; font-weight: 600; text-decoration: none; }
+  .small { font-size: .85rem; opacity: .75; }
+</style>
+</head>
+<body>
+<h1>Core One INDX simulator</h1>
+<p>A simulated Core One with eight tools, running on this computer. Nothing on this page can move
+or heat a real printer.</p>
+
+<p id="state" class="state">Checking the simulated printer</p>
+
+<p><a class="button" href="/dockside/">Open Dockside</a></p>
+<p>Dockside is the printer's touchscreen. Everything in it, including <b>STOP</b>, acts only on the
+simulated printer. Tools 0 and 1 hold PLA; the other six are empty.</p>
+
+<h2>A first print, without a slicer</h2>
+<p>In Dockside, open <b>Files</b> and print <b>demo-two-tools</b>. It has three layers and uses
+tools 0 and 1. Allow about eight minutes: the simulator heats, homes and probes at the speed of
+a real printer.</p>
+
+<h2>Send prints from PrusaSlicer</h2>
+<ol>
+  <li>At the top right, click the gear next to the printer's name and choose <b>Add physical printer</b>.</li>
+  <li>Give it a name, for example <b>INDX simulator</b>.</li>
+  <li>Set <b>Host Type</b> to <b>Klipper (via Moonraker)</b>.</li>
+  <li>In <b>Hostname, IP or URL</b>, enter <code id="host">localhost:17125</code>. Click <b>Test</b>, then <b>OK</b>.</li>
+  <li>Slice your model. Then click the small button next to <b>Export G-code</b> (its tip reads
+      <b>Send to printer</b>) and choose <b>Upload and Print</b>.</li>
+</ol>
+<p>The model has to be sliced with the Klipper profile for the Core One INDX. The
+<a href="https://github.com/hyiger/coreone-indx-klipper/blob/main/coreone/slicer/README.md">slicer guide</a>
+shows how to set it up. Slice for PLA on tools 0 and 1, unless you loaded other tools.</p>
+
+<h2>Stop it, start it again</h2>
+<p>In Docker Desktop, open <b>Containers</b> and use the stop and start buttons next to
+<b>coreone-sim</b>. Your uploaded files and settings are kept. The
+<a href="https://github.com/hyiger/coreone-indx-klipper/blob/main/coreone/simulator/README.md">simulator's guide</a>
+has the rest: loading more tools, opening the door, updating and removing it.</p>
+
+<p class="small" id="versions"></p>
+
+<script>
+// The address this page was opened at is the one PrusaSlicer needs.
+document.getElementById('host').textContent = location.host;
+const state = document.getElementById('state');
+const show = (text, kind) => { state.textContent = text; state.className = 'state ' + kind; };
+let klipper = '', dockside = '';
+const versions = () => {
+  document.getElementById('versions').textContent =
+    [klipper && 'Klipper ' + klipper, dockside && 'Dockside ' + dockside].filter(Boolean).join(' · ');
+};
+async function check() {
+  try {
+    const answer = await fetch('/printer/info', { cache: 'no-store' });
+    const info = (await answer.json()).result;
+    klipper = info.software_version || '';
+    if (info.state === 'ready') show('The simulated printer is ready', 'ready');
+    else if (info.state === 'startup') show('The simulated printer is starting', '');
+    else show('The simulated printer reports a fault. Open Dockside to see it.', 'fault');
+  } catch (error) {
+    show('The simulated printer is starting', '');
+  }
+  versions();
+}
+fetch('/dockside/version', { cache: 'no-store' })
+  .then(answer => answer.ok ? answer.text() : '')
+  .then(text => { dockside = text.trim().slice(0, 7); versions(); })
+  .catch(() => {});
+check();
+setInterval(check, 3000);
+</script>
+</body>
+</html>

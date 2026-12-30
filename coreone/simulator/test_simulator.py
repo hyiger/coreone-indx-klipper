@@ -1,4 +1,5 @@
 # Run with python3 coreone/simulator/test_simulator.py. GPLv3.
+import argparse
 import array
 import configparser
 import ctypes
@@ -160,6 +161,52 @@ class ConfigurationTest(unittest.TestCase):
         printer.initialize(self.data, False)
         self.assertEqual(self.read("variables.cfg")["Variables"]["fil_tool3"], "'PETG'")
         self.assertNotIn("dock0_position", self.read("printer.cfg")["indx_toolchanger"])
+
+    def test_one_address(self):
+        text = printer.web_config(self.data, Path("/opt/dockside"))
+        self.assertNotIn("@", text)
+        self.assertEqual(text.count("listen 8080"), 2)
+        self.assertIn("proxy_pass http://127.0.0.1:17125;", text)
+        self.assertIn("alias /opt/dockside/app/;", text)
+        self.assertIn("root %s;" % printer.WEB, text)
+        self.assertIn("pid %s;" % (self.data / "comms/web/nginx.pid"), text)
+        # Moonraker has to see its own loopback, and a redirect must not
+        # name the container's port, which the computer maps to another.
+        for line in ('proxy_set_header X-Forwarded-For "";', 'proxy_set_header X-Real-IP "";',
+                     "absolute_redirect off;", "server_name localhost 127.0.0.1 [::1];",
+                     "return 403;"):
+            self.assertIn(line, text)
+        self.assertTrue((printer.WEB / "index.html").is_file())
+        with self.assertRaises(SystemExit):
+            printer.web_config(self.data / "my files", Path("/opt/dockside"))
+        # The address Moonraker itself listens at stays on the loopback.
+        printer.initialize(self.data, False)
+        self.assertEqual(self.read("moonraker.conf")["server"]["host"], "127.0.0.1")
+
+    def test_web_server(self):
+        printer.initialize(self.data, False)
+        dockside = self.data / "dockside"
+        args = argparse.Namespace(dockside=dockside)
+        with self.assertRaises(SystemExit):
+            run.web_server(args, self.data)
+        (dockside / "app").mkdir(parents=True)
+        (dockside / "app/index.html").write_text("page")
+        with mock.patch.object(run.shutil, "which", return_value=None):
+            with self.assertRaises(SystemExit):
+                run.web_server(args, self.data)
+        self.assertFalse((self.data / "comms/web").exists())
+        with mock.patch.object(run.shutil, "which", return_value="/usr/sbin/nginx"):
+            command = run.web_server(args, self.data)
+        conf = self.data / "comms/web/nginx.conf"
+        self.assertEqual(command, ["/usr/sbin/nginx", "-e", "stderr", "-c", conf])
+        self.assertIn("alias %s/app/;" % dockside.resolve(), conf.read_text())
+        demo = self.data / "gcodes/demo-two-tools.gcode"
+        self.assertEqual(demo.read_bytes(), printer.DEMO.read_bytes())
+        # A list of files that has something in it is left as it is.
+        demo.rename(demo.with_name("part.gcode"))
+        with mock.patch.object(run.shutil, "which", return_value="/usr/sbin/nginx"):
+            run.web_server(args, self.data)
+        self.assertEqual([f.name for f in (self.data / "gcodes").iterdir()], ["part.gcode"])
 
 
 class HardwareTest(unittest.TestCase):
