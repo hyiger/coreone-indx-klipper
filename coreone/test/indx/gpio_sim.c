@@ -142,6 +142,8 @@ struct sim_state {
     // Not zero: the stall lines are high whatever the motors do (stall
     // outputs that are not set up)
     int32_t stall_stuck;
+    // The Linux MCU execs a fresh process image on FIRMWARE_RESTART.
+    int32_t mcu_starts;
 };
 
 static struct sim_state *state;
@@ -182,6 +184,7 @@ sim_init(void)
         return;
     }
     state = p;
+    state->mcu_starts++;
     if (state->drivers_restart) {
         // The steps that the micro-controller counts start at zero
         int32_t cycle = (state->cycle_steps > 0 ? state->cycle_steps
@@ -189,6 +192,16 @@ sim_init(void)
         state->off_a = nearest_cycle(state->pos_a, cycle) - state->steps_a;
         state->off_b = nearest_cycle(state->pos_b, cycle) - state->steps_b;
     }
+}
+
+// A restarted Linux MCU reconnects to the extension before it opens
+// its first GPIO. Signal the virtual power cycle at exec time, before
+// the board starts talking on the bus. Keep the test suites lazy.
+static void __attribute__((constructor))
+sim_power_on(void)
+{
+    if (getenv("INDX_SIM_POWER_ON"))
+        sim_init();
 }
 
 // Move the head by a step of motor A, of motor B or of both, if the
@@ -531,7 +544,11 @@ ioctl(int fd, unsigned long request, ...)
 #define NSECS 1000000000LL
 // How late a wake up may be, and how long the process may go without
 // looking at the clock, before the time is taken for lost
+// The long-running simulator also runs on hosts with coarse wakeups.
+// Keep the test suite's stricter setting unless the build opts in.
+#ifndef WAKE_SLACK_NS
 #define WAKE_SLACK_NS 100000LL
+#endif
 #define RUN_SLACK_NS 500000LL
 // Lost time is made up for afterwards, by a clock that is fast by one
 // part in this many.  (Soon enough for the host not to take the clock
