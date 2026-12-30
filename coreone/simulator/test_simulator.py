@@ -7,6 +7,7 @@ import io
 import json
 import math
 from pathlib import Path
+import re
 import runpy
 import tempfile
 import time
@@ -164,7 +165,10 @@ class ConfigurationTest(unittest.TestCase):
 
     def test_one_address(self):
         text = printer.web_config(self.data, Path("/opt/dockside"))
-        self.assertNotIn("@", text)
+        # (the address that PrusaSlicer's file is fetched at is put in by
+        # the web server itself)
+        self.assertEqual(re.findall(r"@[A-Z]*@", text), ["@HOST@"])
+        self.assertIn("alias %s;" % (self.data / "comms/web" / printer.SLICER_FILE), text)
         self.assertEqual(text.count("listen 8080"), 2)
         self.assertIn("proxy_pass http://127.0.0.1:17125;", text)
         self.assertIn("alias /opt/dockside/app/;", text)
@@ -200,6 +204,18 @@ class ConfigurationTest(unittest.TestCase):
         conf = self.data / "comms/web/nginx.conf"
         self.assertEqual(command, ["/usr/sbin/nginx", "-e", "stderr", "-c", conf])
         self.assertIn("alias %s/app/;" % dockside.resolve(), conf.read_text())
+        # PrusaSlicer's file: the profile of coreone/slicer, whole, and the
+        # simulator as the printer that it sends to
+        bundle = (self.data / "comms/web" / printer.SLICER_FILE).read_text()
+        profile = "Prusa CORE One INDX 8T HF0.4 nozzle (Klipper)"
+        source = printer.SLICER.read_text()
+        self.assertTrue(bundle.startswith(source.partition("\n[presets]")[0]))
+        for line in ("[printer:%s]" % profile, "[physical_printer:INDX simulator]",
+                     "host_type = moonraker", "print_host = @HOST@",
+                     'preset_names = "%s"' % profile, "printer = " + profile,
+                     "physical_printer = INDX simulator"):
+            self.assertEqual(bundle.count(line + "\n"), 1, line)
+        self.assertEqual(bundle.count("[presets]"), 1)
         demo = self.data / "gcodes/demo-two-tools.gcode"
         self.assertEqual(demo.read_bytes(), printer.DEMO.read_bytes())
         # A list of files that has something in it is left as it is.

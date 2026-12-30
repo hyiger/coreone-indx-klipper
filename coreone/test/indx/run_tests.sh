@@ -278,6 +278,8 @@ echo "=== mesh of the slicer's start g-code"
 "$PYTHON" "$TEST_DIR/start_mesh_test.py"
 echo "=== slicer profile unit test"
 "$PYTHON" "$TEST_DIR/make_profile_test.py"
+echo "=== ready-made slicer file unit test"
+"$PYTHON" "$TEST_DIR/make_bundle_test.py"
 
 echo "=== aux answer unit test"
 "$PYTHON" "$TEST_DIR/aux_answer_test.py"

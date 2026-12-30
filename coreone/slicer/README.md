@@ -13,8 +13,44 @@ PrusaSlicer.
 | File | What it is |
 |---|---|
 | `klipper_start.gcode`, `klipper_toolchange.gcode`, `klipper_end.gcode`, `klipper_before_layer.gcode`, `klipper_layer.gcode` | The g-code of the printer profile, in PrusaSlicer's own macro language |
+| `coreone-indx-klipper.ini` | The ready-made printer profile, for PrusaSlicer to import |
+| `make_bundle.py` | Makes that file out of Prusa's file of profiles |
 | `make_profile.py` | Makes a configuration for Klipper out of one for Prusa's firmware |
 | `make_multicolor_3mf.py` | Makes a model that is printed with several tools, to try tool changes with |
+
+## The ready-made file
+
+`coreone-indx-klipper.ini` is Prusa's printer profile **Prusa CORE One INDX 8T HF0.4 nozzle** with
+all the changes of this page made. You don't need a command window for it.
+
+1. PrusaSlicer needs Prusa's own profiles for the printer. If the CORE One INDX isn't in your list of
+   printers yet, add it with **Configuration** > **Configuration Wizard**.
+2. Open [coreone-indx-klipper.ini](coreone-indx-klipper.ini) and click the button that downloads the
+   raw file (an arrow, at the top right of the text).
+3. In PrusaSlicer, choose **File** > **Import** > **Import Config Bundle** and open that file.
+
+PrusaSlicer now has the printer **Prusa CORE One INDX 8T HF0.4 nozzle (Klipper)** and has selected
+it. Keep using Prusa's print and filament profiles.
+
+> Tried with PrusaSlicer 2.9.8 from the command line (2026-12-30): with this profile in its
+> configuration folder, PrusaSlicer comes to the same 381 settings as with the configuration that
+> `make_profile.py` makes, and a plate that was sliced with it printed in the simulator.
+> **The import itself, in PrusaSlicer's window, hasn't been tried yet.**
+
+The file is a copy of Prusa's settings, from version 2.5.19 of their profiles: PrusaSlicer does
+not let a profile of yours take the rest from Prusa's. When Prusa changes the printer's profile,
+this copy stays as it was until somebody makes it again:
+
+```
+python3 make_bundle.py "<PrusaSlicer's configuration folder>/vendor/PrusaResearch.ini" coreone-indx-klipper.ini
+```
+
+(**Help** > **Show Configuration Folder** opens that folder.) A third argument makes the file for
+another of Prusa's profiles, for example `"Prusa CORE One INDX 4T HF0.4 nozzle"`. Prusa's profiles
+come with PrusaSlicer, under the GNU AGPL v3.
+
+The [simulator](../simulator/README.md) offers the same file with itself added as the printer to
+send to.
 
 ## By hand, in PrusaSlicer
 

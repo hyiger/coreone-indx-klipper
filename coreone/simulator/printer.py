@@ -19,6 +19,11 @@ PORT = 17125
 WEB_PORT = 8080
 WEB = Path(__file__).resolve().parent / "web"
 DEMO = TESTS / "print_two_tools.gcode"
+# The PrusaSlicer file of coreone/slicer, and what the start page calls it
+# with the simulator added as its printer
+SLICER = CORE / "slicer" / "coreone-indx-klipper.ini"
+SLICER_FILE = "coreone-indx-simulator.ini"
+SLICER_PRINTER = "INDX simulator"
 COMMON = CORE / "config" / "machine-common.cfg"
 MODEL = CORE / "config" / "machine.cfg"
 MACHINE = "simulator-machine.cfg"
@@ -226,12 +231,43 @@ def web_config(data, dockside):
     """The web server of run.py --web: start page, Dockside and Moonraker."""
     text = Path(__file__).with_name("web.conf").read_text()
     values = {"RUN": data / "comms/web", "PAGE": WEB, "DOCKSIDE": dockside,
-              "PORT": WEB_PORT, "MOONRAKER": PORT}
+              "PORT": WEB_PORT, "MOONRAKER": PORT, "SLICER": SLICER_FILE}
     for key, value in values.items():
         if re.search(r"""[\s"'$;{}\\]""", str(value)):
             raise SystemExit("--web needs paths without spaces or quotes: %s" % value)
         text = text.replace("@%s@" % key, str(value))
     return text
+
+
+def slicer_bundle():
+    """PrusaSlicer's file for the port, with the simulator to send prints to.
+
+    The web server puts the address the file is fetched at in place of
+    @HOST@: the container does not know the port that the computer publishes.
+    """
+    text = SLICER.read_text(encoding="utf-8")
+    profile = re.search(r"(?m)^\[printer:(.+)\]$", text)[1]
+    settings = text.partition("\n[presets]")[0].rstrip("\n")
+    return settings + """
+
+[physical_printer:%(name)s]
+host_type = moonraker
+preset_name = %(profile)s
+preset_names = "%(profile)s"
+print_host = @HOST@
+printer_technology = FFF
+printhost_apikey =
+printhost_authorization_type = key
+printhost_cafile =
+printhost_password =
+printhost_port =
+printhost_ssl_ignore_revoke = 0
+printhost_user =
+
+[presets]
+printer = %(profile)s
+physical_printer = %(name)s
+""" % dict(name=SLICER_PRINTER, profile=profile)
 
 
 def write_config(path, text):

@@ -29,18 +29,22 @@ printer. Tools 0 and 1 hold PLA. The other six are empty.
 
 ### Send prints from PrusaSlicer
 
-1. At the top right, click the gear next to the printer's name and choose
-   **Add physical printer**.
-2. Give it a name, for example **INDX simulator**.
-3. Set **Host Type** to **Klipper (via Moonraker)**.
-4. In **Hostname, IP or URL**, enter `localhost:17125`. Click **Test**, then
-   **OK**.
-5. Slice your model. Then click the small button next to **Export G-code**
+1. On the simulator's page, click **Download the settings file**.
+2. In PrusaSlicer, choose **File** > **Import** > **Import Config Bundle** and
+   open that file. It adds the printer **Prusa CORE One INDX 8T HF0.4 nozzle
+   (Klipper)** and the connection **INDX simulator**, and selects both.
+3. Slice your model. Then click the small button next to **Export G-code**
    (its tip reads **Send to printer**) and choose **Upload and Print**.
 
-The model has to be sliced with the Klipper profile for the Core One INDX.
-The [slicer guide](../slicer/README.md) shows how to set it up. Slice for PLA
+PrusaSlicer needs Prusa's own profiles for the **CORE One INDX** with eight
+tools and the 0.4 mm high-flow nozzle. If the printer isn't in your list yet,
+add it first with **Configuration** > **Configuration Wizard**. Slice for PLA
 on tools 0 and 1, unless you loaded other tools.
+
+The file is the [ready-made profile](../slicer/README.md#the-ready-made-file)
+of this port with the simulator added as the printer to send to. To connect
+by hand instead, add a physical printer with the host type **Klipper (via
+Moonraker)** and the host `localhost:17125`.
 
 ### Stop, start again, update, remove
 
@@ -260,7 +264,8 @@ docker run -d --init --name coreone-sim --label org.coreone.simulator=1 \
 | `http://localhost:17125/` | The start page, with the steps for PrusaSlicer |
 | `http://localhost:17125/dockside/` | Dockside with controls |
 | `http://localhost:17125/dockside/look` | Dockside, to look only |
-| Everything else | Moonraker. In PrusaSlicer, add a physical printer with the host type **Klipper (via Moonraker)** and the host `localhost:17125`. |
+| `http://localhost:17125/coreone-indx-simulator.ini` | PrusaSlicer's file: the profile of `coreone/slicer` and this address as the printer to send to |
+| Everything else | Moonraker. In PrusaSlicer, the host type is **Klipper (via Moonraker)** and the host `localhost:17125`. |
 
 `./pi.sh status`, `./pi.sh print FILE`, `./pi.sh stop` and the hardware
 controls below work with this container too. A file list that is empty gets
