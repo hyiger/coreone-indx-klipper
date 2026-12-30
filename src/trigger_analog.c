@@ -157,8 +157,14 @@ trigger_analog_update(struct trigger_analog *ta, int32_t sample)
     // is not its trigger time. Reject contacts during the burst and
     // filter settling time. Compare real elapsed ticks here, before
     // resetting the monitor, even if timers are still catching up.
-    if (time - ta->last_delivery > 4 * ta->monitor_ticks)
-        ta->invalid_until = time + 12 * ta->monitor_ticks;
+    uint32_t gap = time - ta->last_delivery;
+    if (gap > 4 * ta->monitor_ticks) {
+        // Six samples per FIFO read, polled every 2 ms at 366 Hz.
+        // Allow a quarter of the gap to drain it, plus two new samples.
+        uint32_t until = time + gap / 4 + 2 * ta->monitor_ticks;
+        if (timer_is_before(ta->invalid_until, until))
+            ta->invalid_until = until;
+    }
     ta->last_delivery = time;
 #endif
 

@@ -10,10 +10,32 @@ port 7125. Keep the simulator on its own port and data volume.
 
 Use 64-bit Raspberry Pi OS (`uname -m` should show `aarch64`), Docker Engine
 running locally, Python 3, curl and your normal login account with sudo.
-Install those before leaving for your trip. The kit includes the ARM64 image.
-It can start offline. The launcher uses sudo for Docker if required.
+Keep the real printer idle during installation, builds and tests. The
+launcher uses sudo for Docker if required.
 
-Copy `coreone-sim-pi-1.0.0.tar` to the Pi, then run these commands on the Pi.
+### From a checkout
+
+Start here if you have no offline kit. Check out the revision containing
+the simulator. During review, use the top branch `codex/sim-arm64`.
+
+```sh
+git clone https://github.com/hyiger/coreone-indx-klipper.git
+cd coreone-indx-klipper
+test -f coreone/simulator/pi.sh || git switch codex/sim-arm64
+docker build --platform linux/arm64 --build-arg REVISION="$(git rev-parse HEAD)" \
+  -t coreone-indx-sim:1.0.0-arm64 -f coreone/simulator/Dockerfile .
+cd coreone/simulator
+./pi.sh start
+./pi.sh verify
+```
+
+The launcher uses the locally built image. The remaining commands assume
+you are in the directory containing `pi.sh`.
+
+### From an offline kit
+
+If you already have `coreone-sim-pi-1.0.0.tar`, copy it to the Pi and run
+these commands instead. The kit includes the ARM64 image.
 
 ```sh
 tar xf coreone-sim-pi-1.0.0.tar
@@ -32,8 +54,8 @@ near 5.3 seconds is normal. Verification and uploads require an idle printer.
 
 ### Apple silicon
 
-Use Docker Desktop with Linux containers, Python 3 and the same ARM64 kit.
-Run the quick start in Terminal with `shasum -a 256 -c SHA256SUMS` for the
+Use Docker Desktop with Linux containers and Python 3. Both quick starts
+work in Terminal. For a kit use `shasum -a 256 -c SHA256SUMS` for the
 checksum step. If `curl -fsS http://127.0.0.1:17125/printer/info` cannot
 reach the simulator from macOS, run `./pi.sh forward` in a separate Terminal
 window and leave it open. This forwards HTTP and WebSocket connections over
@@ -53,8 +75,11 @@ When the original printer is idle, run the following as the kiosk user.
 **If the original printer is disconnected** and you know it is idle, use
 `./pi.sh use --offline` in place of `./pi.sh use`. The switch checks the
 simulator identity and readiness and checks for SD, host-streamed and paused
-jobs on the outgoing printer. An active job blocks the switch even with
-`--offline`. The flag permits an unreachable service or an HTTP 503 response.
+jobs on the outgoing printer. A running command or a pending `PRINT_AFTER`
+also blocks the switch. Wait for motion to finish and use `PRINT_AFTER CANCEL=1`
+to remove a scheduled job. These guards apply even with `--offline`.
+That flag accepts an unreachable service, a gateway failure (502, 503, 504)
+or missing activity fields on an older printer. Check it is idle yourself first.
 The helper saves the original `/etc/dockside.conf.before-coreone-sim`, keeps
 the rotation, enables controls and restarts `dockside.service`. While switched,
 **STOP controls only the simulator**. Keep the backup until you switch back.
@@ -125,6 +150,7 @@ for Klippy.
 | `./pi.sh status` | Position, temperatures, flow, retraction, events, warnings and job state. A null job indicates unavailable job information. |
 | `./pi.sh remove 0`, `./pi.sh insert 0` | Remove or insert filament at a sensor, T0 through T7 |
 | `./pi.sh door open`, `./pi.sh door closed` | Operate the door switch |
+| `./pi.sh dock 0`, `./pi.sh center` | Position the head manually with the motors off. Choose dock 0 through 7. |
 | `./pi.sh chamber 62`, `./pi.sh chamber auto` | Override the chamber temperature in °C or resume the model |
 | `./pi.sh fan stalled`, `./pi.sh fan ok` | Stall or restore the heatbreak fan |
 | `./pi.sh fail-pick` | Obstruct the next three pickup attempts |
@@ -152,6 +178,30 @@ sending commands. Skip restore if you only used a browser.
 
 If the simulator is already unreachable and you know the job is over, use
 `./pi.sh restore --offline`. Stopping the container keeps its volume.
+After an emergency stop or a Klipper configuration error, `restore` and
+`stop` can proceed even if the simulator still shows an old paused job.
+If the current kiosk already points elsewhere, `restore` leaves it alone
+and prints the new location of the unused backup.
+
+### Updating an existing simulator
+
+1. Restore the kiosk if switched. Stop the idle simulator with the **old**
+   launcher and remove the stopped container with `docker rm coreone-sim`.
+   Keep the named volumes. If an older launcher cannot stop a failed
+   simulator, confirm Klipper is in shutdown or error and run
+   `docker stop coreone-sim`.
+2. Rebuild from the updated checkout, or unpack and verify the new kit in
+   another directory and run `docker load -i coreone-indx-sim-1.0.0-arm64.tar.gz`
+   there. Use the filename shipped in that kit.
+3. Run the new `./pi.sh start` with the original profile flag, then
+   `./pi.sh verify`. The launcher refuses mismatched images and stale containers.
+
+At each start the simulator rewrites `config/simulator-machine.cfg` from
+the checkout and updates profile paths. Keep local changes in `printer.cfg`.
+The first upgrade from a single-file profile saves a copy alongside it as
+`printer.cfg.before-machine-split`. Compare any custom machine settings
+with that backup. Setup selections and the Klipper SAVE_CONFIG block stay
+in the main file.
 
 ### First-time setup testing
 
@@ -160,6 +210,14 @@ A new setup volume starts without calibrated docks or loaded filament and
 with the tool-offset sensor waiting for setup. The stock extension board
 provides discovery and sensor samples. The included sensor firmware is
 synthetic test data. Keep it away from physical devices.
+
+In the simulator console send `INDX_DOCK_CALIBRATE DOCK=0`. When prompted
+to move the head by hand, run `./pi.sh dock 0` in a terminal. In the console
+send `INDX_DOCK_ACCEPT` and wait for the coordinates. Repeat for the other
+docks you want to use, then send `SAVE_CONFIG`. After Klipper reconnects,
+try `G28`. For a prompt to move the head clear, use `./pi.sh center` while
+the motors are off. For a native installation use `./simctl` with the same
+data directory instead of `./pi.sh`.
 
 Only one instance can use port 17125. To change profiles, first restore the
 kiosk if necessary, run `./pi.sh stop`, then `docker rm coreone-sim`. This
@@ -178,14 +236,17 @@ chamber and cooling assumptions are approximations. Compare with a timed
 print on your own printer before relying on finish-time estimates.
 
 The Linux MCU and Klippy share a monotonic clock. The simulator allows
-50 ms for a head response and one FIFO of buffered load-cell samples
-(92 samples at 366 Hz, about 250 ms) for probe monitoring. The virtual
-Linux MCU replays pin edges in scheduled order after a delay. Its timer
-dispatcher allows 250 ms of backlog to accommodate VM scheduling pauses.
+50 ms for a head response and buffers 92 load-cell readings at 366 Hz.
+The virtual Linux MCU can replay scheduled pin edges, with a 250 ms limit
+on timer backlog. Homing and probing only queue 100 ms of motion. During
+a probe, a gap longer than four sample periods (about 11 ms) makes nearby
+contacts unreliable. The simulator rejects those contacts with a monitor
+error. Clear the fault and retry the measurement without other heavy work.
 Physical boards still time pulses from the actual pin transition. A heavily
 loaded Pi or suspended VM can still miss deadlines and stop a print. Avoid
 large Docker builds and system updates while measuring a job. Check
-`dropped_samples` and the logs. Coarse XY homing is used
+`dropped_samples`, the largest observed interval between head FIFO reads
+(`max_fifo_gap_ms` since startup), and the logs. Coarse XY homing is used
 until precise homing is calibrated. There is no physical LCD, TMC driver,
 camera, NFC reader or actual printing surface. This simulator cannot validate
 physical calibration, collision clearance or print quality.
@@ -203,7 +264,10 @@ docker run --rm --entrypoint python3 coreone-indx-sim:1.0.0-arm64 \
 ```
 
 For a native install on a separate checkout, stop the Docker instance first.
-Run `./install.sh` from `coreone/simulator` as your normal Pi user. It installs
+Keep the physical printer idle. Run `./install.sh` from `coreone/simulator`
+as your normal Pi user. The installer checks the local printer at port 7125
+before installing or building. Use `--offline` only after confirming that
+an unreachable or incompatible printer is idle. The installer adds
 dependencies, builds a Linux MCU and the Klippy helper, and enables
 `coreone-sim.service`. No firmware flash is needed. Use `./verify.py`,
 `./dockside.sh use`, `./simctl demo`, `./simctl print FILE`, `./simctl status`

@@ -40,17 +40,41 @@ case "$action" in
         elif (( $# )); then
             die "usage: $0 start [--fresh]"
         fi
+        file="$here/coreone-indx-sim-1.0.0-arm64.tar.gz"
+        if ! id=$(docker_cmd image inspect -f '{{.Id}}' "$image" 2>/dev/null); then
+            [[ -f $file ]] || die "Build $image or place $file beside pi.sh."
+            docker_cmd load -i "$file"
+            id=$(docker_cmd image inspect -f '{{.Id}}' "$image")
+        fi
+        if [[ -f $file ]]; then
+            # Docker's classic store uses the config digest. Its containerd
+            # store can use the OCI index or manifest digest for the same tag.
+            python3 - "$file" "$id" "$image" <<'PY'
+import json, pathlib, sys, tarfile
+archive, current, tag = sys.argv[1:]
+ids = set()
+with tarfile.open(archive) as tar:
+    for item in json.load(tar.extractfile("manifest.json")):
+        if tag in (item.get("RepoTags") or []):
+            ids.add("sha256:" + pathlib.Path(item["Config"]).stem)
+    if ids and "index.json" in tar.getnames():
+        for item in json.load(tar.extractfile("index.json"))["manifests"]:
+            if item.get("annotations", {}).get("org.opencontainers.image.ref.name") == tag.split(":")[-1]:
+                ids.add(item["digest"])
+if current not in ids:
+    raise SystemExit("The local image differs from the kit. To use the kit, run "
+                     "docker load -i " + archive + ". For a local build, run pi.sh "
+                     "from the source checkout without the archive.")
+PY
+        fi
         if [[ $exists == yes ]]; then
             current=$(docker_cmd inspect -f '{{range .Mounts}}{{.Name}}{{end}}' "$name")
             [[ $current == "$volume" ]] ||
                 die "Container uses $current. See README.md to change profiles."
+            [[ $(docker_cmd inspect -f '{{.Image}}' "$name") == "$id" ]] ||
+                die "Container uses an older image. Restore Dockside, run $0 stop, docker rm $name, then start again. The named volume is retained."
             docker_cmd start "$name" >/dev/null
         else
-            if ! docker_cmd image inspect "$image" >/dev/null 2>&1; then
-                file="$here/coreone-indx-sim-1.0.0-arm64.tar.gz"
-                [[ -f $file ]] || die "Place $file beside pi.sh or load the image first."
-                docker_cmd load -i "$file"
-            fi
             python3 - <<'PY'
 import socket
 with socket.socket() as sock:
@@ -73,7 +97,9 @@ PY
         done
         die "Startup failed. Check $0 status and $0 logs." ;;
     stop)
-        docker_cmd exec "$name" simctl idle
+        if [[ $(docker_cmd inspect -f '{{.State.Running}}' "$name") == true ]]; then
+            docker_cmd exec "$name" simctl can-stop
+        fi
         docker_cmd stop "$name" ;;
     logs) docker_cmd logs --tail 60 "$name" ;;
     serial) exec python3 "$here/bridge.py" "${engine[@]}" ;;
