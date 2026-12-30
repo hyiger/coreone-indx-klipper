@@ -308,7 +308,10 @@ class HardwareTest(unittest.TestCase):
             until(start + .2)
             before = m.pressure
             m._update_pressure(5., True)
-            self.assertEqual(m.pressure, before)
+            # (but for the rounding of the clock: the time of the steps is
+            # the clock less the lag, which can end a few microseconds
+            # after the time of the last look)
+            self.assertAlmostEqual(m.pressure, before, delta=before * 1e-4)
             self.assertAlmostEqual(m.known_until(), start + .2, places=4)
             # The steps are made, their pressure is not known yet
             until(start + .25)
