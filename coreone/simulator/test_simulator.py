@@ -1,11 +1,15 @@
 # Run with python3 coreone/simulator/test_simulator.py. GPLv3.
 import configparser
+import io
 import json
 from pathlib import Path
+import runpy
 import tempfile
 import unittest
 from unittest import mock
+from urllib.error import HTTPError, URLError
 
+import client
 import run
 import printer
 
@@ -260,6 +264,117 @@ class HardwareTest(unittest.TestCase):
         self.assertGreater(purge, idle * 1.8)
         self.assertAlmostEqual(idle, recovery, delta=1.)
         self.assertEqual(h.feedrate, 0)
+
+
+def idle():
+    return dict(print_stats=dict(state="standby"),
+                webhooks=dict(state="ready"), idle_timeout=dict(state="Ready"),
+                **{"gcode_macro PRINT_AFTER": {"file": ""}},
+                indx_toolchanger=dict(print_active=False, host_print=False),
+                pause_resume=dict(is_paused=False), virtual_sdcard=dict(is_active=False))
+
+
+class ControlTest(unittest.TestCase):
+    def test_idle_guard(self):
+        client.require_idle(idle())
+        for key, name, value in (("print_stats", "state", "printing"),
+                                 ("print_stats", "state", "paused"),
+                                 ("indx_toolchanger", "print_active", True),
+                                 ("indx_toolchanger", "host_print", True),
+                                 ("idle_timeout", "state", "Printing"),
+                                 ("gcode_macro PRINT_AFTER", "file", "tile.gcode"),
+                                 ("pause_resume", "is_paused", True),
+                                 ("virtual_sdcard", "is_active", True)):
+            objects = idle()
+            objects[key][name] = value
+            with mock.patch.object(client, "request", return_value={"status": objects}):
+                for offline in (True, False):
+                    with self.assertRaises(SystemExit):
+                        client.check_outgoing("example", offline)
+                    with self.assertRaises(SystemExit):
+                        client.switch(None, "install", offline)
+
+    def test_partial_status_and_shutdown(self):
+        objects = {"webhooks": {"state": "error"}, "print_stats": {},
+                   "pause_resume": None, "indx_toolchanger": None}
+        with mock.patch.object(client, "request", return_value={"status": objects}):
+            client.check_outgoing(client.ADDRESS, False)
+            with self.assertRaises(SystemExit):
+                client.require_idle(objects)
+            objects["webhooks"]["state"] = "ready"
+            with self.assertRaises(SystemExit):
+                client.check_outgoing("other", False)
+            client.check_outgoing("other", True)
+            objects["print_stats"]["state"] = "paused"
+            with self.assertRaises(SystemExit):
+                client.check_outgoing("other", True)
+            objects["webhooks"]["state"] = "shutdown"
+            client.check_outgoing(client.ADDRESS, False)
+            with self.assertRaises(SystemExit):
+                client.check_outgoing("other", True)
+        with mock.patch.object(client, "request", side_effect=HTTPError(
+                "example", 502, "gateway", {}, None)):
+            client.check_outgoing("example", True)
+            with self.assertRaises(SystemExit):
+                client.check_outgoing("example", False)
+
+    def test_offline_requires_explicit_choice(self):
+        with mock.patch.object(client, "request", side_effect=URLError("offline")):
+            with self.assertRaises(SystemExit):
+                client.check_outgoing("example", False)
+            client.check_outgoing("example", True)
+        with mock.patch.object(client, "request", return_value={"status": {}}):
+            with self.assertRaises(SystemExit):
+                client.check_outgoing("example", True)
+
+    def test_kiosk_settings(self):
+        with tempfile.TemporaryDirectory() as folder:
+            config = Path(folder) / "dockside.conf"
+            original = "[dockside]\nprinter: 127.0.0.1:7125\nturn: 270\ncontrol: no\n"
+            config.write_text(original)
+            restored = io.StringIO()
+            with mock.patch("sys.stdout", restored):
+                client.switch(config, "restore", False)
+            self.assertEqual(restored.getvalue().strip(), "already-restored")
+            output = io.StringIO()
+            with mock.patch.object(client, "request", return_value={"status": idle()}) as query:
+                with mock.patch("sys.stdout", output):
+                    client.switch(config, "use", False)
+                query.assert_called_once_with(client.ACTIVITY, "http://127.0.0.1:7125")
+                self.assertEqual(config.read_text(), original)
+                self.assertIn("turn = 270", output.getvalue())
+                self.assertIn("control = yes", output.getvalue())
+                self.assertIn(client.ADDRESS, output.getvalue())
+                config.write_text(output.getvalue())
+                client.switch(config, "restore", False)
+                query.assert_called_with(client.ACTIVITY, client.URL)
+
+    def test_diagnostics_and_identity(self):
+        ctl = runpy.run_path(str(Path(__file__).with_name("simctl")))
+        status_fn = ctl["printer_status"]
+        for state in ("shutdown", "error", "unavailable", "ready"):
+            info = dict(config_file="/custom/config/printer.cfg", state=state,
+                        state_message="reason")
+            result = dict(nozzle=37.)
+            responses = [OSError("offline")] if state == "unavailable" else [
+                info, {"status": idle()}]
+            with mock.patch.dict(status_fn.__globals__, {"request": mock.Mock(
+                    side_effect=responses)}):
+                status_fn(Path("/custom"), result, "status")
+            self.assertEqual(result["nozzle"], 37.)
+            self.assertEqual(result["state"], state)
+            self.assertEqual(result["job"] is None, state != "ready")
+            with mock.patch.dict(status_fn.__globals__, {"request": mock.Mock(
+                    return_value=info)}):
+                if state in ("shutdown", "error"):
+                    status_fn(Path("/custom"), {}, "can-stop")
+                    with self.assertRaises(SystemExit):
+                        status_fn(Path("/custom"), {}, "idle")
+                with self.assertRaises(SystemExit):
+                    status_fn(Path("/other"), {}, "ready")
+                if state != "ready":
+                    with self.assertRaises(SystemExit):
+                        status_fn(Path("/custom"), {}, "demo")
 
 
 if __name__ == "__main__":
