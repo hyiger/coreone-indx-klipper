@@ -8,8 +8,7 @@ Nothing here can move or heat a real printer.
 
 ## Try it on your computer
 
-You need a Mac with an Apple chip (M1 or later).
-[Other computers](#other-computers) are below.
+These steps are for a Mac. [Other computers](#other-computers) are below.
 
 1. Install [Docker Desktop](https://www.docker.com/products/docker-desktop/)
    and open it once. It runs the simulator. You don't need an account for it.
@@ -76,12 +75,26 @@ These lines go into Terminal while the simulator runs.
 
 ### Other computers
 
-- **Raspberry Pi with 64-bit Raspberry Pi OS, or another 64-bit ARM computer
-  with Linux:** the same line works once Docker is installed. For a Pi that
-  runs Dockside on its touchscreen, use [the Pi's guide](#beside-dockside-on-a-raspberry-pi)
-  below.
-- **Windows and Intel Macs:** the ready-made simulator is built for ARM chips
-  only so far.
+The ready-made simulator comes for ARM chips (a Mac with an Apple chip, a
+Raspberry Pi) and for Intel and AMD chips. Docker picks the right one.
+
+- **Intel Mac:** the same steps. The Intel build passes the same timing test
+  as the ARM build on GitHub's computers. It has not been tried on an Intel
+  Mac yet.
+- **Linux, also a Raspberry Pi with 64-bit Raspberry Pi OS:** the same line
+  works once Docker is installed. For a Pi that runs Dockside on its
+  touchscreen, use [the Pi's guide](#beside-dockside-on-a-raspberry-pi) below.
+- **Windows:** not tried yet. Install Docker Desktop, open **PowerShell**,
+  and paste this one line. After about half a minute, open
+  <http://localhost:17125/>.
+
+  ```
+  docker run -d --init --name coreone-sim --label org.coreone.simulator=1 -p 127.0.0.1:17125:8080 --cap-drop ALL --security-opt no-new-privileges --mount type=volume,src=coreone-sim-data,dst=/home/sim/coreone-sim-data ghcr.io/hyiger/coreone-indx-sim --web
+  ```
+
+  To update, run `docker rm -f coreone-sim`, then
+  `docker pull ghcr.io/hyiger/coreone-indx-sim`, then the line again.
+  Uploaded files and settings are kept.
 
 ### What it can't tell you
 
