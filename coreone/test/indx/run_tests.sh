@@ -135,6 +135,7 @@ echo "=== self-test unit tests"
 "$PYTHON" "$TEST_DIR/selftest_macros_test.py"
 "$PYTHON" "$TEST_DIR/setup_macros_test.py"
 "$PYTHON" "$TEST_DIR/setup_parts_test.py"
+"$PYTHON" "$REPO_DIR/coreone/simulator/test_simulator.py"
 
 echo "=== checker model unit test"
 "$PYTHON" "$TEST_DIR/checker_model_test.py"
