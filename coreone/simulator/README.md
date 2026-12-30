@@ -1,4 +1,96 @@
-# Core One INDX simulator for the Dockside Pi
+# Core One INDX simulator
+
+Try this Klipper port without a printer, and without flashing anything. The
+simulator runs the port's real Klipper code, its INDX macros and Moonraker
+against a simulated Core One with eight tools. You get Dockside, the printer's
+touchscreen, in your browser, and you can send prints to it from PrusaSlicer.
+Nothing here can move or heat a real printer.
+
+## Try it on your computer
+
+You need a Mac with an Apple chip (M1 or later).
+[Other computers](#other-computers) are below.
+
+1. Install [Docker Desktop](https://www.docker.com/products/docker-desktop/)
+   and open it once. It runs the simulator. You don't need an account for it.
+2. Open **Terminal**, paste this line and press Return:
+
+   ```sh
+   curl -fsSL https://raw.githubusercontent.com/hyiger/coreone-indx-klipper/main/coreone/simulator/try.sh | bash
+   ```
+
+   The first time, it downloads about 130 MB. Then your browser opens the
+   simulator's page at <http://localhost:17125/>.
+3. Click **Open Dockside**. For a first print, open **Files** there and print
+   **demo-two-tools**. It takes about eight minutes, because the simulator
+   heats, homes and probes at the speed of a real printer.
+
+Everything in Dockside, including **STOP**, acts only on the simulated
+printer. Tools 0 and 1 hold PLA. The other six are empty.
+
+### Send prints from PrusaSlicer
+
+1. At the top right, click the gear next to the printer's name and choose
+   **Add physical printer**.
+2. Give it a name, for example **INDX simulator**.
+3. Set **Host Type** to **Klipper (via Moonraker)**.
+4. In **Hostname, IP or URL**, enter `localhost:17125`. Click **Test**, then
+   **OK**.
+5. Slice your model. Then click the small button next to **Export G-code**
+   (its tip reads **Send to printer**) and choose **Upload and Print**.
+
+The model has to be sliced with the Klipper profile for the Core One INDX.
+The [slicer guide](../slicer/README.md) shows how to set it up. Slice for PLA
+on tools 0 and 1, unless you loaded other tools.
+
+### Stop, start again, update, remove
+
+| To | Do this |
+| --- | --- |
+| Stop | In Docker Desktop, open **Containers** and click the stop button next to **coreone-sim**. Uploaded files and settings are kept. |
+| Start again | Click the start button there, then open <http://localhost:17125/>. |
+| Update | Paste the line from step 2 again. Uploaded files and settings are kept. |
+| Remove | Paste the line from step 2 with ` -s remove` at its end. This also deletes the uploaded files and settings. |
+
+### Play the part of the hardware
+
+These lines go into Terminal while the simulator runs.
+
+| Line | What it does |
+| --- | --- |
+| `docker exec coreone-sim simctl insert 2` | Pushes filament into tool 2. Dockside then asks what it is. |
+| `docker exec coreone-sim simctl remove 0` | Pulls the filament out of tool 0, as when a spool runs out |
+| `docker exec coreone-sim simctl door open` | Opens the door. `door closed` closes it. |
+| `docker exec coreone-sim simctl fan stalled` | Stops the fan of the nozzle. `fan ok` lets it run again. |
+| `docker exec coreone-sim simctl fail-pick` | Makes the next three tool pickups fail |
+| `docker exec coreone-sim simctl status` | Shows position, temperatures, events and warnings |
+
+### If something goes wrong
+
+| What you see | What to do |
+| --- | --- |
+| `Docker isn't installed` or `Docker isn't running` | Install Docker Desktop, open it, and wait until it has started. Then paste the line again. |
+| The browser can't open the page | The simulator is stopped. Start it in Docker Desktop, or paste the line again. |
+| A print stops with `Timer too close` | The computer was too busy for a moment. In Dockside, restart the firmware, then print again. It helps to close heavy programs and to keep a laptop plugged in. |
+| `The simulator did not start` | Something else uses port 17125. Stop it, then paste the line again. |
+
+### Other computers
+
+- **Raspberry Pi with 64-bit Raspberry Pi OS, or another 64-bit ARM computer
+  with Linux:** the same line works once Docker is installed. For a Pi that
+  runs Dockside on its touchscreen, use [the Pi's guide](#beside-dockside-on-a-raspberry-pi)
+  below.
+- **Windows and Intel Macs:** the ready-made simulator is built for ARM chips
+  only so far.
+
+### What it can't tell you
+
+The simulator is good for trying Dockside, the macros, tool changes and whole
+prints. It can't check print quality, real clearances or the calibration of
+your printer, and its heating times are estimates.
+[Timing and limits](#timing-and-limits) has the details.
+
+## Beside Dockside on a Raspberry Pi
 
 Run this fork's Klippy, Linux MCU, INDX macros, simulated hardware and Moonraker
 on the same Pi as Dockside. Upload a sliced file and the firmware plans the

@@ -14,9 +14,19 @@ on:
 
 jobs:
   simulator:
-    name: ARM64 simulator build, startup and probe timing
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 20
+    name: simulator build, startup and probe timing (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        # (a Mac with an Apple chip, a Raspberry Pi)
+        - arch: arm64
+          runner: ubuntu-24.04-arm
+        # (an Intel Mac, a PC)
+        - arch: amd64
+          runner: ubuntu-24.04
     steps:
     - uses: actions/checkout@v5
     - name: Build and exercise the live Linux MCU and Klippy
@@ -43,6 +53,78 @@ jobs:
         docker run -d --init --cap-drop ALL --security-opt no-new-privileges \
           -p 127.0.0.1:17125:8080 --name sim-test coreone-sim:ci --web
         python3 coreone/simulator/web_test.py
+
+    - name: The start line of the guide
+      env:
+        # (a tag of its own: "remove" deletes the image too)
+        COREONE_SIM_IMAGE: coreone-sim:try
+        COREONE_SIM_NO_BROWSER: 1
+      run: |
+        docker tag coreone-sim:ci coreone-sim:try
+        trap 'docker logs --tail 60 coreone-sim || true; docker rm -fv coreone-sim || true' EXIT
+        bash coreone/simulator/try.sh
+        python3 coreone/simulator/web_test.py --no-print
+        bash coreone/simulator/try.sh stop
+        # A stopped one is started again, and "remove" leaves nothing
+        bash coreone/simulator/try.sh
+        python3 coreone/simulator/web_test.py --no-print
+        bash coreone/simulator/try.sh remove
+        if docker container inspect coreone-sim || docker volume inspect coreone-sim-data \
+            || docker image inspect coreone-sim:try; then
+          echo "remove left something"; exit 1
+        fi
+        # A print that runs is not cut off by "stop" or by an update
+        docker tag coreone-sim:ci coreone-sim:try
+        bash coreone/simulator/try.sh
+        python3 coreone/simulator/web_test.py
+        for action in stop remove; do
+          if bash coreone/simulator/try.sh $action; then
+            echo "$action went on during a print"; exit 1
+          fi
+        done
+
+    - name: Keep the tested image for the registry
+      if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      run: docker save coreone-sim:ci | gzip > simulator-${{ matrix.arch }}.tar.gz
+
+    - uses: actions/upload-artifact@v4
+      if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      with:
+        name: simulator-image-${{ matrix.arch }}
+        path: simulator-${{ matrix.arch }}.tar.gz
+        retention-days: 1
+        compression-level: 0
+
+  # The image that the one line of coreone/simulator/README.md fetches: both
+  # builds as they were tested above, under one name.  Only what is on main
+  # is published.
+  simulator-image:
+    name: simulator image for the guide
+    needs: simulator
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    steps:
+    - uses: actions/download-artifact@v4
+      with:
+        pattern: simulator-image-*
+        merge-multiple: true
+    - name: Push both builds under one name
+      env:
+        TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: |
+        image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/coreone-indx-sim
+        echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+        for arch in arm64 amd64; do
+          docker load -i simulator-$arch.tar.gz
+          docker tag coreone-sim:ci "$image:$GITHUB_SHA-$arch"
+          docker push "$image:$GITHUB_SHA-$arch"
+        done
+        docker buildx imagetools create -t "$image:latest" -t "$image:$GITHUB_SHA" \
+          "$image:$GITHUB_SHA-arm64" "$image:$GITHUB_SHA-amd64"
 
   unit:
     name: unit tests and phase-stepping gates
