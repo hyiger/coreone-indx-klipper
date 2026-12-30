@@ -13,6 +13,7 @@
 #include <linux/gpio.h> // GPIOHANDLE_REQUEST_OUTPUT
 #include "command.h" // shutdown
 #include "gpio.h" // gpio_out_write
+#include "board/misc.h" // timer_read_time
 #include "internal.h" // report_errno
 #include "sched.h" // sched_shutdown
 
@@ -108,12 +109,23 @@ gpio_out_reset(struct gpio_out g, uint8_t val)
     g.line->state = !!val;
 }
 
+#ifdef COREONE_SIMULATOR
+// When the step was due that is written next
+uint32_t gpio_edge_time;
+#endif
+
 void
 gpio_out_write(struct gpio_out g, uint8_t val)
 {
     struct gpiohandle_data data;
     memset(&data, 0, sizeof(data));
     data.values[0] = !!val;
+#ifdef COREONE_SIMULATOR
+    // The simulated pins note when a step was due (timer_to_host_us).
+    // A line handle for one line uses only the first of these values.
+    uint32_t due = timer_to_host_us(gpio_edge_time);
+    memcpy(&data.values[4], &due, sizeof(due));
+#endif
     ioctl(g.line->fd, GPIOHANDLE_SET_LINE_VALUES_IOCTL, &data);
     g.line->state = !!val;
 }

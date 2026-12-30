@@ -40,8 +40,8 @@ class Machine:
         m.fixed_phase = True
         m.set_drivers_restart(True)
         m.set_vent("closed")
-        self.head.force_func = m.nozzle_force
-        self.head.force_at_func = m.pressure_force
+        self.head.force_at_func = m.contact_force
+        self.head.known_until = m.known_until
         m.set_nozzle_pressure(0.05, -50000.)
         # Use the extension board's discovery, digest and sampling protocol.
         self.ext.nodes = {1: (3, 1)}

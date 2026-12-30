@@ -114,6 +114,25 @@ timer_read_time(void)
     return t;
 }
 
+#ifdef COREONE_SIMULATOR
+// The clock at a time of CLOCK_MONOTONIC (the lower 32 bits of it in
+// microseconds)
+uint32_t
+timer_from_host_us(uint32_t us)
+{
+    return timer_from_us(us - (uint32_t)TimerInfo.start_sec * 1000000);
+}
+
+// The other way round, for a clock that has passed
+uint32_t
+timer_to_host_us(uint32_t time)
+{
+    struct timespec ts = timespec_read();
+    return ((uint32_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000
+            - (timespec_to_time(ts) - time) / timer_from_us(1));
+}
+#endif
+
 // Activate timer dispatch as soon as possible
 void
 timer_kick(void)

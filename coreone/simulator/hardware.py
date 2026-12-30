@@ -29,12 +29,23 @@ def saved_distances(data):
 class LiveHead(head_sim.HeadSim):
     # Retain one virtual MCU backlog window of readings during VM pauses.
     loadcell_capacity = math.ceil(250000 / head_sim.LOADCELL_PERIOD_US)
+    # Until when it is known what the load cell feels (LiveMachine)
+    known_until = staticmethod(time.monotonic)
 
     def __init__(self, port):
         self.selected = None
-        super().__init__(port)
+        # Share the host's monotonic clock. The virtual MCU times a contact
+        # by the time stamp of the reading, not by when it arrived.
+        super().__init__(port, clock_drift=0.)
+        self.start_time = 0.
         self.nozzle = False
         self.parked = {}
+
+    def _update_loadcell(self, now_us):
+        # After a pause the MCU still has to make the steps that were due.
+        # Take readings only up to there. The next FIFO read has the rest.
+        super()._update_loadcell(
+            min(now_us, self.clock_us(self.known_until())))
 
     def _cool(self, temp, elapsed):
         # Passive cooling with neither fan nor heater, as in HeadSim.
@@ -83,6 +94,53 @@ class LiveHead(head_sim.HeadSim):
 
 
 class LiveMachine(machine_sim.MachineSim):
+    # After a pause of the VM or the process, the MCU makes all late steps
+    # in a burst. Klipper counts each at the time it was scheduled for, so
+    # the sensors have to see the motors where they were by that schedule.
+    def clock_lag(self):
+        until_us = self.mem[machine_sim.STEPS_UNTIL_US]
+        behind_us = (int(time.monotonic() * 1e6) - until_us) & 0xffffffff
+        if not until_us or behind_us >= 0x80000000:
+            return 0.
+        return behind_us * 1e-6
+
+    def steps_until(self):
+        return time.monotonic() - self.clock_lag()
+
+    def _update(self):
+        super()._update()
+        if self.last_depth == "crash":
+            # Beside a dock it leaves out the rest. The readings of the
+            # load cell still wait for the pressure (known_until).
+            self._update_pressure(0., True)
+
+    def _update_pressure(self, delta_e, pushing):
+        # Push the filament by the schedule too, a little at a time.
+        until, last = self.steps_until(), self.pressure_time
+        if last is None or until - last > 1.:
+            last = until - .002
+            self.pressure_e = self.motor_steps(last)[3]
+        while last < until:
+            last = min(last + .002, until)
+            e = self.motor_steps(last)[3]
+            super()._update_pressure(
+                (e - self.pressure_e) / machine_sim.E_STEPS, pushing, last)
+            self.pressure_e = e
+
+    # What the load cell feels: contact and the pressure in the nozzle
+    def contact_force(self, when):
+        return self.nozzle_force(when) + self.pressure_force(when)
+
+    def known_until(self):
+        until, pressure = self.steps_until(), self.pressure_time
+        return until if pressure is None else min(until, pressure)
+
+    def coil_signal(self, now, late=0.):
+        when = self.head_sim.extension.sensor_sample_time
+        return (machine_sim.COIL_BASE
+                + self.rnd.gauss(0., machine_sim.COIL_NOISE)
+                + self._coil_pull(self.nozzle_position(when)))
+
     def _update_head(self):
         self.head_sim.select(self.head_nozzle)
         super()._update_head()

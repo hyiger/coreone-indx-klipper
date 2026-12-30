@@ -193,6 +193,9 @@ static uint_fast8_t
 stepper_event_full(struct timer *t)
 {
     struct stepper *s = container_of(t, struct stepper, time);
+#if CONFIG_MACH_LINUX && defined(COREONE_SIMULATOR)
+    gpio_edge_time = s->time.waketime;
+#endif
     gpio_out_toggle_noirq(s->step_pin);
     uint32_t curtime = stepper_pin_time(s->time.waketime);
     uint32_t min_next_time = curtime + s->step_pulse_ticks;

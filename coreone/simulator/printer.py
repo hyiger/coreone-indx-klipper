@@ -104,7 +104,7 @@ sample_retract_dist: 2
 """
     # A frame crosses two scheduled processes on the Pi. Keep the head's
     # normal 2 ms polling and allow a slow reply before declaring it lost.
-    cfg["indx_head"] += "response_timeout: 0.050\n"
+    cfg["indx_head"] += "response_timeout: 0.250\n"
     cfg["extruder"] = cfg["extruder"].replace("max_temp: 320", "max_temp: 290")
     cfg["extruder"] += "max_extrude_only_velocity: 40\nmax_extrude_only_accel: 1200\n"
     cfg["heater_bed"] = cfg["heater_bed"].replace(

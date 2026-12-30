@@ -75,6 +75,7 @@ enum { LINE_A_STEP=1, LINE_A_DIR, LINE_B_STEP, LINE_B_DIR, LINE_Z_STEP,
 
 // The layout is known to machine_sim.py
 #define CLOCK_TRACE_SIZE 256
+#define STEP_LOG_SIZE 8192
 // A look at the clock: the first one after the timer was due, one
 // before it was due, one with no timer set and no sleep since the look
 // before, and one with no timer set after a sleep (the only one of
@@ -144,6 +145,13 @@ struct sim_state {
     int32_t stall_stuck;
     // The Linux MCU execs a fresh process image on FIRMWARE_RESTART.
     int32_t mcu_starts;
+    // The live simulator (COREONE_SIMULATOR) makes late steps in a burst.
+    // Until when all steps that were due are made (CLOCK_MONOTONIC, the
+    // lower 32 bits of the microseconds), how many steps there were in
+    // all, and of the last ones: when each was due (seconds, and
+    // microseconds), and pos_a, pos_b, steps_z and steps_e before it
+    int32_t steps_until_us, step_count;
+    int32_t step_log[STEP_LOG_SIZE][6];
 };
 
 static struct sim_state *state;
@@ -433,6 +441,25 @@ motors_switched_on(void)
     step_ns[0] = step_ns[1] = 0;
 }
 
+#ifdef COREONE_SIMULATOR
+static void
+log_step(uint32_t due)
+{
+    struct sim_state *s = state;
+    uint32_t count = s->step_count;
+    int32_t *e = s->step_log[count % STEP_LOG_SIZE];
+    int64_t now_us = motor_time() / 1000;
+    int64_t due_us = now_us - (int32_t)((uint32_t)now_us - due);
+    e[0] = due_us / 1000000;
+    e[1] = due_us % 1000000;
+    e[2] = s->pos_a;
+    e[3] = s->pos_b;
+    e[4] = s->steps_z;
+    e[5] = s->steps_e;
+    s->step_count = count + 1;
+}
+#endif
+
 // The stall lines are kept low (see "blind_once")
 static int stall_blind;
 
@@ -541,7 +568,18 @@ ioctl(int fd, unsigned long request, ...)
     if (fd >= 0 && fd < MAX_FDS && fd_line[fd]) {
         struct gpiohandle_data *data = arg;
         if (request == GPIOHANDLE_SET_LINE_VALUES_IOCTL) {
-            set_line(fd_line[fd] - 1, data->values[0]);
+            int line = fd_line[fd] - 1;
+#ifdef COREONE_SIMULATOR
+            // (src/linux/gpio.c says when the step was due)
+            if (data->values[0] && !state->out_level[line]
+                && (line == LINE_A_STEP || line == LINE_B_STEP
+                    || line == LINE_Z_STEP || line == LINE_E_STEP)) {
+                uint32_t due;
+                memcpy(&due, &data->values[4], sizeof(due));
+                log_step(due);
+            }
+#endif
+            set_line(line, data->values[0]);
             return 0;
         }
         if (request == GPIOHANDLE_GET_LINE_VALUES_IOCTL) {
@@ -551,6 +589,28 @@ ioctl(int fd, unsigned long request, ...)
     }
     int (*real_ioctl)(int, unsigned long, ...) = dlsym(RTLD_NEXT, "ioctl");
     return real_ioctl(fd, request, arg);
+}
+
+
+// The function of the C library that this file stands in front of.  A
+// library may have several versions of one: dlsym() hands out one
+// without saying which, and for timer_settime() on x86-64 that is the
+// one from before glibc 2.3.3, to which a timer is a small number.  It
+// sets the first timer of a process (number 0) and takes every other for
+// none at all (EINVAL) - and the timer of a micro-controller that has
+// restarted itself (FIRMWARE_RESTART: it runs its program anew in the
+// same process) is the second.  So: the newest version first.
+static void *
+next_function(const char *name)
+{
+    static const char *const versions[] = {
+        "GLIBC_2.34", "GLIBC_2.17", "GLIBC_2.3.3" };
+    for (unsigned i = 0; i < sizeof(versions) / sizeof(versions[0]); i++) {
+        void *func = dlvsym(RTLD_NEXT, name, versions[i]);
+        if (func)
+            return func;
+    }
+    return dlsym(RTLD_NEXT, name);
 }
 
 
@@ -650,27 +710,6 @@ clock_gettime(clockid_t clk, struct timespec *ts)
     return 0;
 }
 
-// The function of the C library that this file stands in front of.  A
-// library may have several versions of one: dlsym() hands out one
-// without saying which, and for timer_settime() on x86-64 that is the
-// one from before glibc 2.3.3, to which a timer is a small number.  It
-// sets the first timer of a process (number 0) and takes every other for
-// none at all (EINVAL) - and the timer of a micro-controller that has
-// restarted itself (FIRMWARE_RESTART: it runs its program anew in the
-// same process) is the second.  So: the newest version first.
-static void *
-next_function(const char *name)
-{
-    static const char *const versions[] = {
-        "GLIBC_2.34", "GLIBC_2.17", "GLIBC_2.3.3" };
-    for (unsigned i = 0; i < sizeof(versions) / sizeof(versions[0]); i++) {
-        void *func = dlvsym(RTLD_NEXT, name, versions[i]);
-        if (func)
-            return func;
-    }
-    return dlsym(RTLD_NEXT, name);
-}
-
 int
 timer_settime(timer_t timer, int flags, const struct itimerspec *new_value
               , struct itimerspec *old_value)
@@ -708,5 +747,30 @@ ppoll(struct pollfd *fds, nfds_t nfds, const struct timespec *timeout
         real_ppoll = dlsym(RTLD_NEXT, "ppoll");
     did_sleep = 1;
     return real_ppoll(fds, nfds, timeout, sigmask);
+}
+#else
+// The micro-controller sets its timer when it has done all that was due,
+// for what is due next.  A time in the far past stands for "at once":
+// something new is due sooner than that.
+int
+timer_settime(timer_t timer, int flags, const struct itimerspec *new_value
+              , struct itimerspec *old_value)
+{
+    static int (*real_settime)(timer_t, int, const struct itimerspec *
+                               , struct itimerspec *);
+    if (!real_settime)
+        real_settime = next_function("timer_settime");
+    const struct timespec *ts = &new_value->it_value;
+    if (state) {
+        uint32_t until = ts->tv_sec * 1000000LL + ts->tv_nsec / 1000;
+        if (!ts->tv_sec) {
+            uint32_t now = motor_time() / 1000;
+            until = state->steps_until_us;
+            if ((int32_t)(until - now) > 0)
+                until = now;
+        }
+        state->steps_until_us = until;
+    }
+    return real_settime(timer, flags, new_value, old_value);
 }
 #endif

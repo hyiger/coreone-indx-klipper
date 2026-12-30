@@ -34,7 +34,7 @@ struct trigger_analog {
     struct timer time;
     uint32_t monitor_ticks;
 #if CONFIG_MACH_LINUX && defined(COREONE_SIMULATOR)
-    uint32_t last_delivery, invalid_until;
+    uint32_t sample_time;
 #endif
 };
 
@@ -134,6 +134,17 @@ trigger_analog_note_error(struct trigger_analog *ta, uint8_t sensor_code)
     cancel_homing(ta, sensor_code + TE_SENSOR_SPECIFIC);
 }
 
+#if CONFIG_MACH_LINUX && defined(COREONE_SIMULATOR)
+// The simulator hands samples over late when it was kept waiting. Its
+// head says when (in clock ticks) it took the next one.
+void
+trigger_analog_note_time(struct trigger_analog *ta, uint32_t time)
+{
+    if (ta)
+        ta->sample_time = time;
+}
+#endif
+
 // Used by Sensors to report new raw ADC sample
 void
 trigger_analog_update(struct trigger_analog *ta, int32_t sample)
@@ -147,26 +158,12 @@ trigger_analog_update(struct trigger_analog *ta, int32_t sample)
 
     // Check if homing has started
     uint32_t time = timer_read_time();
+#if CONFIG_MACH_LINUX && defined(COREONE_SIMULATOR)
+    time = ta->sample_time;
+#endif
     if ((flags & TA_AWAIT_HOMING) && timer_is_before(time, ta->homing_clock))
         return;
     flags &= ~TA_AWAIT_HOMING;
-
-#if CONFIG_MACH_LINUX && defined(COREONE_SIMULATOR)
-    // After a VM stall the virtual head samples the new position for
-    // the whole backlog. The delivery time of a contact in that burst
-    // is not its trigger time. Reject contacts during the burst and
-    // filter settling time. Compare real elapsed ticks here, before
-    // resetting the monitor, even if timers are still catching up.
-    uint32_t gap = time - ta->last_delivery;
-    if (gap > 4 * ta->monitor_ticks) {
-        // Six samples per FIFO read, polled every 2 ms at 366 Hz.
-        // Allow a quarter of the gap to drain it, plus two new samples.
-        uint32_t until = time + gap / 4 + 2 * ta->monitor_ticks;
-        if (timer_is_before(ta->invalid_until, until))
-            ta->invalid_until = until;
-    }
-    ta->last_delivery = time;
-#endif
 
     // Reset the sensor timeout checking
     monitor_note_activity(ta);
@@ -188,13 +185,6 @@ trigger_analog_update(struct trigger_analog *ta, int32_t sample)
     // Check if this is a "trigger"
     ret = check_trigger(ta, time, filtered_value);
     if (ret) {
-#if CONFIG_MACH_LINUX && defined(COREONE_SIMULATOR)
-        if (timer_is_before(time, ta->invalid_until)
-            || timer_read_time() - time > 4 * ta->monitor_ticks) {
-            cancel_homing(ta, TE_MONITOR);
-            return;
-        }
-#endif
         trsync_do_trigger(ta->ts, ta->trigger_reason);
         flags = 0;
         ta->homing_clock = time;
@@ -259,9 +249,6 @@ command_trigger_analog_home(uint32_t *args)
     ta->trigger_reason = args[2];
     ta->error_reason = args[3];
     ta->time.waketime = ta->homing_clock = args[4];
-#if CONFIG_MACH_LINUX && defined(COREONE_SIMULATOR)
-    ta->last_delivery = ta->invalid_until = ta->homing_clock;
-#endif
     ta->monitor_max = args[6];
     ta->monitor_count = 0;
     ta->time.func = monitor_event;

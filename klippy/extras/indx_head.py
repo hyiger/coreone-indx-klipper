@@ -54,6 +54,8 @@ NOZZLE_PRESENCE = {0: "unknown", 1: "present", 2: "absent"}
 LED_MODES = {"off": 0, "solid": 1, "blinking": 2, "pulsing": 3,
              "match_nozzle_temp": 4}
 MAX_TARGET_TEMP = 300
+# The head answers within a few milliseconds (the simulator raises this)
+MAX_RESPONSE_TIMEOUT = 0.050
 
 LOADCELL_SAMPLE_RATE = 366.
 LOADCELL_UPDATE_INTERVAL = 0.10
@@ -438,8 +440,9 @@ class IndxHead:
                                              minval=0.001, maxval=0.010)
         self.status_interval = config.getfloat('status_interval', 0.100,
                                                minval=0.020, maxval=0.500)
-        self.response_timeout = config.getfloat('response_timeout', 0.010,
-                                                minval=0.005, maxval=0.050)
+        self.response_timeout = config.getfloat(
+            'response_timeout', 0.010, minval=0.005,
+            maxval=MAX_RESPONSE_TIMEOUT)
         self.max_errors = config.getint('max_errors', 10, minval=1,
                                         maxval=255)
         # Config registers

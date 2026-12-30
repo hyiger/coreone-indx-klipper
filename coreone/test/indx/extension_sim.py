@@ -246,7 +246,8 @@ class ExtensionSim:
         now = real_now - self.sensor_clock_lag()
         period = SENSOR_PERIOD_US * 1e-6 * self.sensor_clock_scale
         while self.sensor_next is not None and self.sensor_next <= now:
-            when = self.sensor_next
+            # (when it was due, by the clock of sensor_clock_lag)
+            when = self.sensor_sample_time = self.sensor_next
             value = int(self.sensor_signal(real_now, now - when)) & 0x0fffffff
             buf = self.sensor_buf
             if buf and (len(buf) >= SENSOR_SAMPLES_PER_FRAME

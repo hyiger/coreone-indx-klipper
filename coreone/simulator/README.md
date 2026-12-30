@@ -235,13 +235,18 @@ at an initial 0.68 °C/s with a four-second thermistor lag. The heater,
 chamber and cooling assumptions are approximations. Compare with a timed
 print on your own printer before relying on finish-time estimates.
 
-The Linux MCU and Klippy share a monotonic clock. The simulator allows
-50 ms for a head response and buffers 92 load-cell readings at 366 Hz.
-The virtual Linux MCU can replay scheduled pin edges, with a 250 ms limit
-on timer backlog. Homing and probing only queue 100 ms of motion. During
-a probe, a gap longer than four sample periods (about 11 ms) makes nearby
-contacts unreliable. The simulator rejects those contacts with a monitor
-error. Clear the fault and retry the measurement without other heavy work.
+The Linux MCU, Klippy and the virtual boards share a monotonic clock. A
+desktop VM often pauses all of them for 30 to 90 ms. The virtual MCU can
+replay scheduled pin edges after that, with a 250 ms limit on timer backlog.
+The virtual pins log each motor step with the time it was due. A load-cell
+reading gets the force at the position the motors had at its own time, and
+a contact is timed by its reading, not by when that arrived. A pause while
+homing or probing therefore does not change the height or end the job. The
+simulator waits 250 ms for a response of the head or the extension board and
+buffers 92 load-cell readings at 366 Hz. The MCU also waits 150 ms longer for
+Klippy before it ends a homing move. Homing and probing only queue about
+100 ms of motion, so a longer pause can still end in `Timer too close`. Run
+`FIRMWARE_RESTART` and repeat the measurement without other heavy work.
 Physical boards still time pulses from the actual pin transition. A heavily
 loaded Pi or suspended VM can still miss deadlines and stop a print. Avoid
 large Docker builds and system updates while measuring a job. Check
