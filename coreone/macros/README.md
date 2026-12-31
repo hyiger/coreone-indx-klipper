@@ -88,7 +88,7 @@ Then add what you want, with what it needs before it. Each file names that at it
 | `tool_change.cfg` | `client.cfg` (a pause that comes while its question waits is told that the print is paused) | `[respond]`, `[pause_resume]`, `[indx_toolchanger]` |
 | `cancel.cfg` | `mainsail.cfg`, `client.cfg`, `filament.cfg` | the INDX sections; `[indx_chamber_vent]` if there is one (without it the bed goes down and that is all) |
 | `autoload.cfg` | `filament.cfg` | `[respond]`, `[indx_filament_sensors]`, `[filaments]`, `[save_variables]` |
-| `cold_pull.cfg` | `filament.cfg` (its `_MACHINE_BEGIN` and `_MACHINE_END`: the park, the purge and the packing of the cold pull; its `_FILAMENT_PROMPT_OVER`: Abort and Finish) | as `filament.cfg` |
+| `cold_pull.cfg` | `filament.cfg` (its `_MACHINE_BEGIN` and `_MACHINE_END`: the park, the purge and the packing of the cold pull; its `_FILAMENT_PROMPT_OVER`: Abort and Finish; its `_FILAMENT_NO_MESH`: the last step after the idle timeout) | as `filament.cfg` |
 | `idle_timeout.cfg` | `mainsail.cfg` (its `RESUME` heats the nozzle again) | `[respond]`, `[virtual_sdcard]` (its `M24` is wrapped) |
 | `wastebin.cfg` | `mainsail.cfg` (the pause for a full bin turns the nozzle off, and its `RESUME` heats it again) | `[respond]`, `[save_variables]`, `[pause_resume]`, `[indx_toolchanger]`, `[indx_nozzle_cleaner]`; it has `[indx_waste_bin]` itself |
 | `print_delay.cfg` | - | `[respond]`, `[save_variables]`, `[virtual_sdcard]`, `[indx_toolchanger]` (whether a print runs, also one that a host streams); `[indx_tool_mapping]` if there is one |

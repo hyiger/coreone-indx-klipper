@@ -1170,7 +1170,15 @@ load starts again from the beginning. A tool that had filament before the load k
 `CLEAR_FILAMENT TOOL=<n>` if there is none in it, or pull the filament out where a sensor sees it.
 If the prompt waited until the
 idle timeout turned X and Y off, or a step of the load ended with an error and the nozzle is not in
-the bin, nothing is moved, and the message says how to dock the tool. Each button of a load,
+the bin, nothing is moved, and the message says how to dock the tool. A load of a tool that already
+has filament in its nozzle heats the nozzle first and then feeds slowly all the way, as **Feed
+again** does: the first push of a load is made with a cold nozzle, which is right for an empty one
+and only grinds against filament that has set in it. The printer takes filament to be there if the
+tool has filament in `[filaments]`, which is also so for a load that is started again after it has
+fed (after the idle timeout at "Did filament come out?", say), or if it knows how far the tool's
+filament is pulled back, as after a load that fed and was aborted. A tool that was unloaded is an
+empty one again. `CHANGE_ALL` unloads a tool of its list that has nothing recorded if its sensor
+sees filament, as `CHANGE_FILAMENT` does. Each button of a load,
 of a change and of a cold pull carries the number of what it was shown for
 (`_LOAD_FILAMENT_RUN LOAD=<n>`, `_CHANGE_FILAMENT_LOAD CHANGE=<n>`, `_CHANGE_ALL_LOAD CHANGE=<n>`,
 `_COLD_PULL_PICK PULL=<n>`, and so their Abort): a button of an earlier one that another screen
@@ -1193,7 +1201,15 @@ load, a change and a cold pull can wait for an answer:
 while it does the others do not begin, so finish or abort it first. Filament that is pushed into an
 empty tool (`autoload.cfg`) is not offered to be loaded while a print of a file or of a host runs or
 is paused, but once after it, and an offer that is answered in a print stays: the same button works
-when the print is over. A material button of an offer looks at the sensor and at the tool again: if
+when the print is over. An offer that is still open when a print, a load of another tool, a change,
+a cold pull or the calibration begins is shown again, with the same buttons: the prompt of the other
+one has taken its place on the screens. The offer comes back once the other one waits for no step
+and the printer is not moving. The last message of the other one may still be up then, and the
+offer replaces it: "Cold pull complete", or "Calibration stopped" with its **Save** (`SAVE_CONFIG`
+saves those measurements as well). A jog, a home or a heater that is set puts up no prompt and
+brings no offer back, so what the offer shows by then stays: its list of spools, or the spool that
+was scanned. After **Not now** it is not shown again. A material button of an offer looks at the
+sensor and at the tool again: if
 the filament was pulled out, the sensors do not answer or the tool has filament by now, it is
 refused and nothing is picked, noted or closed.
 
@@ -1296,7 +1312,11 @@ there. No print starts while a question is open, of a file or of a host that ann
 `UNLOAD_ALL` and `PURGE_FILAMENT` follow the first row, and so does `INDX_CLEAN_TOOLS`. A second `COLD_PULL` is refused as well: answer the
 prompt of the first one, or `_COLD_PULL_ABORT` ends it and turns its heater off. A cold pull that
 was left does not stop a new one, which ends it first: its step ended with an error, the idle
-timeout turned the printer off, or a print has begun since.
+timeout turned the printer off, or a print has begun since. A cold pull whose prompt is answered
+after the idle timeout goes on: each step heats again, and the last one homes X and Y again. Z is
+not homed then, and a move of X or Y through a bed mesh is a move of Z, which Klipper refuses
+without a home: so that step clears the mesh that the last print has left, as a load and an unload
+do.
 
 The cleanup a second
 after a cancel (`cancel.cfg`: the bed down, the vent closed, the head parked) moves nothing when
@@ -1306,7 +1326,9 @@ closes it). Another print is a print of a file that runs or is paused, or one th
 that came, since the cancel (`_AFTER_CANCEL` notes `print_stats.job_count` plus `host_prints`, and
 `pause_resume.pause_count`): the print that was cancelled still runs out its last moves in that
 second. A cancelled print of a host is over for the tool changer at once: `CANCEL_PRINT` ends it,
-before the host says `HOST_PRINT STATE=end`.
+before the host says `HOST_PRINT STATE=end`. A print that is canceled before it has homed Z (it
+homes X and Y, moves the vent and picks its tool first) leaves the bed where it is, and the mesh of
+the print before it is cleared before the head goes to the back, for the same reason.
 
 **Temperatures** belong to tools. `M104`/`M109` with `T<n>` set the target of tool *n*; without `T`
 they mean the tool in the head. Only that one is heated — a parked nozzle is cold, and the target
@@ -1505,7 +1527,17 @@ nozzle), and `SET_FILAMENT` without `TOOL=` is for that tool. With an empty head
 that does not begin with a letter: `PETG-CF`, `PLA+`, `PA6-CF`, `FLEX-85A`, `TPU-95A`. Such a name
 is noted as it is written and has the temperatures and speeds of the material it begins with, so
 `TPU-95A` is a flexible filament. A name that goes on with a letter is another material (`PCTG` is
-not `PC`, `PAHT` is not `PA`): it is refused until it has a `[filaments NAME]` section of its own. A
+not `PC`, `PAHT` is not `PA`): it is refused until it has a `[filaments NAME]` section of its own.
+Such a section has the values that it gives and the defaults for the rest (no chamber temperature,
+no filtration), and nothing of the material that its name begins with. Without one the printer
+knows nothing about the material: a print with `PCTG` leaves the chamber vent as it is, and a file
+that was sliced for `PCTG` is not one for a tool with `PC`. A name with a blank after its preset,
+or with nothing between the two, is another material as well: `PC Blend` is noted without its
+blank, as `PCBLEND`, and that and `PETGCF` no longer have the values of `PC` and of `PETG`. Write
+`PC-BLEND` and `PETG-CF`. For a tool that has such a name saved from an earlier version, run
+`SET_FILAMENT TOOL=<n> TYPE=<material>` once (`TYPE=PC-BLEND`, say): until then the printer has no
+temperatures for it, and a print of a file that was sliced for `PC` stops at its start with
+"FILAMENT MISMATCH". A
 change without `FILAMENT=` gives a tool the material that it has. If that is one that cannot be
 loaded (`SET_FILAMENT` notes any name), the change asks for `FILAMENT=`. All of this is checked, for
 every tool of a `CHANGE_ALL`, before anything is picked, unloaded or noted.

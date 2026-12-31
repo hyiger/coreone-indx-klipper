@@ -24,6 +24,9 @@ The commands on this page are typed into a
 Your answer to the last question matters. The sensor in the tool sees that filament is there, but
 not whether it reaches the nozzle.
 
+If you start something else before you answer the first question, such as a print or loading
+another tool, the printer asks again when that's done. **Not now** makes it stop asking.
+
 ## Choose your own spools: Filament DB
 
 [Filament DB](https://github.com/hyiger/filament-db) keeps track of your filaments and spools. With
