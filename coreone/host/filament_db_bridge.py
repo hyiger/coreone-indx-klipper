@@ -64,12 +64,17 @@
 # end), with the density of the filament in Filament DB.  Every usage names
 # its spool, and only a spool that is in the inventory: nothing is ever made
 # in Filament DB (a usage without a spool can make one there).  A tool is
-# left out when its spool is not known, or changed during the print.  Only a
+# left out when its spool is not known, or changed during the print (one
+# that ran out did not: it is charged for what it fed).  Only a
 # print that started with "record" on, and during which it was not switched
 # off, is recorded.  A record that Filament DB does not take yet waits in
 # Moonraker's database (key "record") and goes when it answers; one that was
 # sent and whose answer was lost is first looked up in the print history as it
-# was sent, also when a spool of it was retired since.
+# was sent, also when a spool of it was retired since.  A record, one that
+# waits or one that is done, is told from that of every other print by
+# Moonraker's number of its job together with the time of its start
+# (same_print): Moonraker gives a number out again once the newest jobs of
+# its history were deleted.
 #
 #   filament_db_bridge.py [--socket <Moonraker's socket>] [--url <Filament DB>]
 #
@@ -110,7 +115,7 @@ TAG_CUTS = (31, 63)
 RECORD_KEY = "record"
 RECORD_MIN_MM = 0.5     # less than this through a tool: it was not used
 RECORD_WAIT = 7 * 86400  # s that a record waits for Filament DB at most
-RECORD_DONE = 50        # the jobs that are remembered as recorded
+RECORD_DONE = 50        # the prints that are remembered as recorded
 # The most of its print history that Filament DB gives in one answer (newest
 # first by startedAt; it has no pages)
 HISTORY_LIMIT = 1000
@@ -227,6 +232,19 @@ def match_tag(items, tag):
 
 # --- what a print used ----------------------------------------------------------
 
+def same_print(a, b):
+    """Whether two notes of a print ({"job": Moonraker's number of it,
+    "started": the time of its start, ...}: a record that waits, one of
+    those that are done) are of the same print.  The number alone does not
+    say that: Moonraker counts on from the newest job that its history has,
+    so after that one was deleted there (or all of them) the next print gets
+    a number that an earlier one had.  (What an older bridge kept as done is
+    the number alone, a text: of no print that comes now.)"""
+    return (isinstance(a, dict) and isinstance(b, dict)
+            and a.get("job") == b.get("job")
+            and a.get("started") == b.get("started"))
+
+
 def usage_of(start, end, items, diameter=FILAMENT_DIAMETER):
     """What each tool used between two readings of Klipper (start and end of
     a print: {"id", "extruded": [mm per tool], "slots": [{"spool_id", ...}]}),
@@ -256,7 +274,10 @@ def usage_of(start, end, items, diameter=FILAMENT_DIAMETER):
         # (also a spool that was changed and put back, or one whose
         # filament was pulled out and pushed in again: [filaments] counts)
         # What was taken out once and is empty since - a print cancelled at the
-        # prompt of its M600 - fed all of it from that spool.
+        # prompt of its M600, or a spool that ran out while a joined tool
+        # went on - fed all of it from that spool.  (Filament that leaves
+        # its sensor is not counted: a spool that ran out is as it was
+        # until its tool is forgotten, after the print.)
         emptied = (b.get("material") == "---" and not b.get("spool_id")
                    and b.get("changes") == (_num(a.get("changes")) or 0) + 1)
         if not emptied and (b.get("spool_id") != spool_id
@@ -299,14 +320,23 @@ def record_body(rec, printer):
         "jobLabel": cut(os.path.basename(rec.get("file") or "") or "print",
                         LABEL_MAX),
         "source": "other",
-        "notes": f"{record_mark(rec['job'], printer)}: {tools}",
+        "notes": f"{mark_of(rec, printer)}: {tools}",
         "usage": [{"filamentId": u["filamentId"], "spoolId": u["spoolId"],
                    "grams": u["grams"]} for u in rec["usage"]],
     }
-    if _num(rec.get("started")):
-        body["startedAt"] = datetime.datetime.fromtimestamp(
-            rec["started"], datetime.timezone.utc).isoformat(timespec="seconds")
+    started = _started_at(rec.get("started"))
+    if started:
+        body["startedAt"] = started
     return body
+
+
+def _started_at(started):
+    """The start of a print as it is sent: an ISO time, to the second.  None
+    if Moonraker did not say when it started."""
+    if not _num(started):
+        return None
+    return datetime.datetime.fromtimestamp(
+        started, datetime.timezone.utc).isoformat(timespec="seconds")
 
 
 def _time_of(text):
@@ -329,10 +359,22 @@ def _history_row(r):
             and isinstance(r.get("notes", ""), (str, type(None))))
 
 
-def record_mark(job, printer):
-    """What a record of this printer starts with: Moonraker's job ids are of
-    one printer, and printers can share a Filament DB."""
-    return f"Recorded by the printer {printer} (Moonraker job {job})"
+def record_mark(job, started, printer):
+    """What the record of a print starts with in Filament DB: the id of this
+    printer (Moonraker's job ids are of one printer, and printers can share
+    a Filament DB), the job id, and the start of the print, as a job id
+    comes again after jobs were deleted in Moonraker (see same_print).  With
+    no start it is the job alone."""
+    at = _started_at(started)
+    return (f"Recorded by the printer {printer} (Moonraker job {job}"
+            + (f", started {at})" if at else ")"))
+
+
+def mark_of(rec, printer):
+    """The mark of a record that waits: it is kept with it, so that the
+    record is looked up in Filament DB by what it was sent with.  One that a
+    bridge before this made has none kept, and was sent with the job alone."""
+    return rec.get("mark") or record_mark(rec["job"], None, printer)
 
 
 def new_printer_id():
@@ -1191,6 +1233,9 @@ class Bridge:
         start, self.rec["started"] = self.rec["started"], None
         if not self.rec["on"]:
             return [self._keep_record]
+        # (by the number alone: a start that is read replaces the one that
+        # is kept, so a number that comes again, see same_print, finds the
+        # start of its own print here)
         if start is None or start.get("job") != job["job_id"]:
             self._last(job, "nothing", "the bridge did not see this print start")
             return self._told(self.rec["last"])
@@ -1215,6 +1260,8 @@ class Bridge:
         """The record of a print, from what Klipper counted, to wait or to go."""
         if self.state != "off":
             await self.read()
+        mark = record_mark(job["job_id"], start.get("started"),
+                           self.rec["printer"])
         async with self.recording:
             if not self.fresh or not self._same_connection(start):
                 # (Filament DB does not answer, or what is kept is of before, or
@@ -1222,12 +1269,13 @@ class Bridge:
                 # its spools and their filaments are worked out when that one
                 # answers, from what Klipper counted)
                 rec = {"job": job["job_id"], "file": start.get("file"),
-                       "started": start.get("started"), "usage": [], "skipped": [],
+                       "started": start.get("started"), "mark": mark,
+                       "usage": [], "skipped": [],
                        "counted": {"start": start, "end": end}, "attempts": 0,
                        "status": job.get("status"), "queued": time.time(),
                        "db": start["db"]}
-                self.rec["pending"] = [p for p in self.rec["pending"]
-                                       if p.get("job") != rec["job"]] + [rec]
+                self._drop(rec)
+                self.rec["pending"].append(rec)
                 self._last(job, "waiting", "waits for Filament DB")
                 usage = skipped = None
             else:
@@ -1240,11 +1288,12 @@ class Bridge:
                            if not skipped else "; ".join(skipped), skipped=skipped)
             else:
                 rec = {"job": job["job_id"], "file": start.get("file"),
-                       "started": start.get("started"), "usage": usage,
+                       "started": start.get("started"), "mark": mark,
+                       "usage": usage,
                        "skipped": skipped, "attempts": 0, "status": job.get("status"),
                        "queued": time.time(), "db": start["db"]}
-                self.rec["pending"] = [p for p in self.rec["pending"]
-                                       if p.get("job") != rec["job"]] + [rec]
+                self._drop(rec)
+                self.rec["pending"].append(rec)
                 self._last(job, "waiting", "waits for Filament DB", usage=usage,
                            skipped=skipped)
             await self._keep_record()
@@ -1293,7 +1342,7 @@ class Bridge:
             # answers a list of records, and an error as an object, #282)
             raise HistoryUnreadable("the print history has an answer of "
                                     "another shape")
-        mark = record_mark(rec["job"], self.rec["printer"])
+        mark = mark_of(rec, self.rec["printer"])
         if any(str(r.get("notes") or "").startswith(mark) for r in rows):
             return True
         if len(rows) < HISTORY_LIMIT:
@@ -1325,7 +1374,7 @@ class Bridge:
                     # (filament-db.sh connect: the inventory here is still of
                     # the database before, which may not have its spools, #301)
                     break
-                if rec.get("job") in self.rec["done"]:
+                if any(same_print(d, rec) for d in self.rec["done"]):
                     self._drop(rec)
                     continue
                 known = rec.get("db")
@@ -1463,7 +1512,9 @@ class Bridge:
                                  type(e).__name__)
                     break
                 self._drop(rec)
-                self.rec["done"] = (self.rec["done"] + [rec["job"]])[-RECORD_DONE:]
+                self.rec["done"] = (self.rec["done"] + [
+                    {"job": rec["job"], "started": rec.get("started")}
+                ])[-RECORD_DONE:]
                 self._last(rec, result, "recorded in Filament DB", usage=rec["usage"],
                            skipped=rec.get("skipped", []))
                 logging.info("print %s recorded: %s", rec["job"], ", ".join(
@@ -1476,7 +1527,7 @@ class Bridge:
 
     def _drop(self, rec):
         self.rec["pending"] = [p for p in self.rec["pending"]
-                               if p.get("job") != rec.get("job")]
+                               if not same_print(p, rec)]
 
     async def _keep_record(self):
         """Returns whether Moonraker kept it."""

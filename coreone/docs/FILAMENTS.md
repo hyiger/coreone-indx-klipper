@@ -74,7 +74,10 @@ is off until you switch it on, on Dockside's Filament DB page.
   canceled. The amount is calculated from the length of filament, so weigh a spool now and then to
   correct it.
 - **Which tools count:** only tools whose spool you picked from Filament DB or scanned. If you change
-  a tool's spool during a print, that tool is left out.
+  a tool's spool during a print, that tool is left out. A spool that runs out is recorded with what
+  it fed if you cancel the print instead of loading new filament, or if a backup tool takes over.
+  With a backup tool, leave the empty tool alone until the print is over: if you push new filament
+  into it sooner, that tool is left out.
 - **Which prints count:** only prints that started while recording was on.
 - **To undo it:** delete the record in Filament DB. The grams go back to the spool.
 

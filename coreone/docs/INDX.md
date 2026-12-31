@@ -1644,6 +1644,11 @@ Pages and slicers read it per tool in `printer.filaments.slots`: `material`, `ve
   filament came out. A `PAUSE` without a print is no print here.
 - **A filament change of the print (`M600`) that is not finished leaves the tool empty.** From its
   unload on, `save_variables` has no material for the tool, so a restart of Klipper finds it empty.
+  The tool is noted as out before the old filament is rammed and pulled back, not after: that pull
+  can bring the end of a spool that ran out back to its sensor, which must not count as filament that
+  somebody pushed in (`changes` stays as it is, so the spool is still charged if the print is canceled
+  at the prompt), and an unload that stops halfway, or a restart of Klipper during it, is a change
+  that is not finished too.
   `printer.filaments` still says what the tool had while the prompt waits, with `out` true for the
   tool, and the material counts again once the new filament is fed. If the print ends first (a
   cancel, also one of its host), the tool is empty at once.
@@ -2678,9 +2683,13 @@ Three more things can have changed while a script waits, and `_PRINT_CHECK` look
   (`indx_filament_sensors.filament_detected`). For `SET_FILAMENT`, `CLEAR_FILAMENT` and an `UNLOAD_FILAMENT`
   that somebody asks for by what a screen shows: they write over what is recorded. `changes` goes up
   when a material is recorded for the tool, also the same one again, when its spool is another one, when it is
-  emptied, and when its filament leaves the sensor. It is also refused while a load of that tool waits for an
-  answer, and while its filament is out for an `M600`. `NOZZLE=<mm>` is the diameter of its nozzle
-  (`indx_nozzles.nozzles[<n>].diameter`): a new nozzle is no other filament and leaves `changes` as it is.
+  emptied, and when filament comes back to the sensor after it left during a print or a load: it was
+  pulled out and pushed in by hand, and may be another one. Filament that leaves is no change by itself.
+  During a print or a load the record is kept while it is out (`SENSOR` tells that), so a spool that ran
+  out counts as the one that the tool had, and with nothing printing the tool is emptied. It is also
+  refused while a load of that tool waits for an answer, and while its filament is out for an `M600`.
+  `NOZZLE=<mm>` is the diameter of its nozzle (`indx_nozzles.nozzles[<n>].diameter`): a new nozzle is no
+  other filament and leaves `changes` as it is.
 
 ```
 _PRINT_CHECK JOB=none TOOL=1 TYPE="PLA" CHANGES=12 SENSOR=1
@@ -4737,7 +4746,7 @@ Everything below runs without a printer. See `coreone/test/indx/README.md`.
   lose. The filament table and the thresholds are compared with the sources as well.
 - `telemetry_test.py` — the collector by itself: the line protocol, the framing for Prusa's
   metric handler (compared with the strings in the handler's source, with a checkout), writes
-  over HTTP with a server that is away for a while, and a Klipper that restarts.
+  over HTTP with a server that is away for a while or does not answer, and a Klipper that restarts.
 - `tool_mapping_test.py` — the tables of the tool mapping and of the spool joins: what a mapping
   does to the one it takes a tool from, chains of joins, loops, a spool taken out of a chain.
   With `[indx_nozzles]` (`nozzles_test.py`'s fakes): a join to a tool with another nozzle than

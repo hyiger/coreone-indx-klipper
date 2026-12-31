@@ -3608,6 +3608,53 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   and `RESUME`), `run_macro_cancel_test.py` `test_heatbreak_fan` (a simulated head whose fan has
   stopped). How the real head reports such a fan is read from its firmware's sources, and has not
   been seen on a printer. — 2026-12-25
+- **Filament DB and telemetry: a spool that ran out is charged, a job number that comes again is another
+  print, and a database that doesn't answer holds nothing up (host-side, macros and tooling, NO reflash;
+  ⚠ NOT TRIED ON THE PRINTER; issues #555, #556, #576, #577).**
+  - A spool that ran out in a print was left out of the print's record in Filament DB, with "its spool
+    changed during the print": with a backup tool ("If T0 runs out", `M864`), and after a runout whose
+    `M600` was canceled at its prompt. `[filaments]` counted a change (`filaments.slots[<n>].changes`)
+    when the filament left the sensor. It now counts one when filament comes back to a sensor that it
+    had left during a print or a load (pulled out and pushed in by hand), and none when it leaves. So a
+    spool that ran out is charged for what its tool fed, and a tool whose filament was changed during
+    the print is left out as before. `_PRINT_CHECK CHANGES=<n>` of a screen sees such a swap once the
+    filament is back; while it is out, `SENSOR=` says so. `klippy/extras/filaments.py` (`_poll`).
+    `M600` now notes the tool as out before it rams the old filament and pulls it back, not after
+    (`_PRINT_CHANGE_UNLOAD` in `coreone/macros/filament.cfg`): that pull can bring the end of a spool
+    that ran out back to its sensor, which would have counted as a swap by hand, and a print canceled at
+    the prompt would still not have been charged. So from the ram on, and no longer only from the
+    prompt on, a restart of Klipper finds the tool empty, and so does the end of the print if the unload
+    stopped there with an error (`M600` again goes on with the change). Until now the tool was still
+    recorded as loaded then, with its filament up to 55 mm back.
+  - A print whose job number Moonraker had given to an earlier print was not recorded, and the status
+    went on saying "waits for Filament DB". Moonraker counts on from the newest job of its history, so a
+    number comes again after that job, or all of them, were deleted in Mainsail. The bridge now tells a
+    print by its job number together with the time of its start: among the prints that are recorded,
+    for a record that waits (the next print's replaced it), and in the mark that its record starts
+    with in Filament DB (`... (Moonraker job 00002A, started 2025-12-19T12:00:00+00:00)`), by which a
+    record whose answer was lost is looked up. The end of a print is matched with its start by the
+    number alone, as before. What an older bridge kept is still read: a record that waits is looked up
+    as it was sent, with the job alone, and the numbers that were kept as recorded stand for no print
+    that comes now. `coreone/host/filament_db_bridge.py`.
+  - Telemetry: with `--influx` and a server that takes the connection and doesn't answer (asleep, busy,
+    behind a firewall that drops packets), each sample waited out the 5 seconds of its write, so 4 of 5
+    samples were never taken, for `--udp` and `--stdout` as well. Each output is now written to by a
+    thread of its own (`OutputThread` in `coreone/telemetry/klipper_telemetry.py`). The samples that it
+    has not got yet, the last 600, go to it in one write when it is free. A name in `--udp` or
+    `--prusa-metrics` that is slow to look up held the samples up the same way, and no longer does.
+    `--once` still ends only when its sample is written.
+  - Telemetry: `klipper-telemetry.service` and the README kept the user name and password of the
+    database, or its token, in `~/printer_data/config/telemetry.env`. Moonraker lists that file on
+    Mainsail's Machine page and gives it to every device that it trusts, by default the whole home
+    network. They name `/etc/klipper-telemetry.env` now, a file of root with mode 600. **If you set the
+    unit up before:** move the file, change `EnvironmentFile` in your copy of the unit, and change the
+    password or the token. `coreone/telemetry/README.md` has the commands.
+
+  Tests: `filament_spool_test.py` (`test_changes`, `test_removal_is_judged_later`),
+  `print_change_test.py` (`test_charged`, `test_record`), `filament_db_bridge_test.py`
+  (`test_a_job_number_used_again`, `test_a_job_number_used_again_while_its_record_waits`,
+  `test_a_record_that_an_older_bridge_sent`), `telemetry_test.py` (`test_no_answer`,
+  `test_unit_file`). — 2026-12-30
 - **INDX: a macro's `CLEAR_PAUSE` keeps the pause of a print that is still there.** Typed, it was
   refused already. As a step of a macro it ended the pause: in a filament change `PAUSE` and `M600`
   then parked the head where a hand may be, and `M24` continued a paused file from where the pause had
