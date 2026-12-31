@@ -104,6 +104,9 @@ echo "=== every command in every state of the printer unit test"
 echo "=== every command at every question and pause, by what moves, unit test"
 "$PYTHON" "$TEST_DIR/waiting_states_test.py"
 
+echo "=== what goes across the bed from inside the nozzle cleaner unit test"
+"$PYTHON" "$TEST_DIR/cleaner_exit_test.py"
+
 echo "=== what ends with its print: mapping, joins, runout, unit test"
 "$PYTHON" "$TEST_DIR/print_bound_test.py"
 

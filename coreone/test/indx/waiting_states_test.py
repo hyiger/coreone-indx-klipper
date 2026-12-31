@@ -370,11 +370,18 @@ class World:
             tool_count=8, head_open=False, busy=False, finish_lock=0.,
             head_in_dock=None, extruded_id="0", targets=[0.] * 8,
             extruded=[0.] * 8, docks=[(0., 0.)] * 8, offsets=[(0.,) * 3] * 8,
+            nominal_docks=[(0., 0.)] * 8, safe_y_offset=28.6,
             counts={'print_picks': 0}, print_tool=(0, None),
             _verify_state=lambda: None)
         tc.heater = type("Heater", (), {'get_temp': lambda s, eventtime: (
             self.status['extruder']['temperature'],
             self.status['extruder']['target'])})()
+        # (a nozzle in the waste bin leaves by the cleaner's way out, before
+        # what goes across the bed by itself: a move like any other)
+        def clear_bin(target_x):
+            if self.status['indx_nozzle_cleaner']['in_cleaner']:
+                self._write_down("G12 S91", "G12", {'S': "91"})
+        tc._clear_bin = clear_bin
         # (a file that is closed can be read again after restore())
         def open_file(*args, **kwargs):
             f, size = sd_open_file(*args, **kwargs)
@@ -454,8 +461,11 @@ class World:
             _xy_motors_on=lambda: False, _look_at_nozzle=lambda: None,
             _make_room=lambda due: self._write_down("COREXY_HOME",
                                                     "COREXY_HOME", {}),
+            # (the head is over the middle of the bed, in front of the
+            # docks: no test here moves it into one by the motors)
             toolhead=type("Toolhead", (), {
                 'get_status': lambda s, eventtime: self.status['toolhead'],
+                'get_position': lambda s: [125., 105., 50., 0.],
                 'wait_moves': lambda s: None, 'get_kinematics': lambda s: s,
                 'clear_homing_state': lambda s, axes: clear(axes)})())
         def pick_or_park(tool):

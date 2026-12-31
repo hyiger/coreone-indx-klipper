@@ -853,10 +853,14 @@ class CoreXYHomeRefine:
             raise self.printer.command_error("Must home X and Y first")
         self.refined = self.unstable = False
         self.grid = None
-        self.toolhead.manual_move(
-            [pos - home_dir * self.origin_offset
-             for pos, home_dir in zip(self.home_pos, self.home_dir)],
-            self.speed)
+        origin = [pos - home_dir * self.origin_offset
+                  for pos, home_dir in zip(self.home_pos, self.home_dir)]
+        # (a nozzle in the waste bin leaves by the cleaner's way first: the
+        # straight line from there is through the wall of the bin)
+        changer = self.printer.lookup_object('indx_toolchanger', None)
+        if changer is not None:
+            changer._clear_bin(origin[0])
+        self.toolhead.manual_move(origin, self.speed)
     # Make a position precise that is only known to max_stop_offset,
     # without a coarse home.  A coarse home loses steps: whole cycles of
     # a motor that the other one pushes back while both stand at a stop

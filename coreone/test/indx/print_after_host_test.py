@@ -75,6 +75,8 @@ class Machine:
         c = indx_toolchanger.IndxToolchanger.__new__(
             indx_toolchanger.IndxToolchanger)
         c.printer, c.reactor = self, self.reactor
+        # (nobody says where the head is here)
+        c.toolhead = None
         c.tool, c.tool_count = None, 4
         c.verified = True
         c.unknown_nozzle = c.head_open = c.busy = False

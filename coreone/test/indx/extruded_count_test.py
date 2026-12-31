@@ -20,6 +20,9 @@ class FakeToolhead:
         self.pos = [0., 0., 0., 0.]
     def get_position(self):
         return list(self.pos)
+    # (for the status of the tool changer: nothing is homed here)
+    def get_status(self, eventtime):
+        return {'homed_axes': ""}
 
 # What comes after the tool changer: it takes a move, or refuses it
 class FakeNext:

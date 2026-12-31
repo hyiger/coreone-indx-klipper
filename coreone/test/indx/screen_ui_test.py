@@ -398,6 +398,8 @@ class FakePrinter:
                 indx_toolchanger.IndxToolchanger)
             c.tool_count = tools
             c.tool = None
+            # (where the head is, is nothing that the screen shows)
+            c.toolhead = None
             c.verified = True
             c.unknown_nozzle = c.busy = False
             c.finish_lock = 0.

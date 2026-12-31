@@ -78,6 +78,9 @@ class Printer:
             'indx_toolchanger': Status(
                 tool_count=8, tool=-1, calibrating=calibrating,
                 head_in_dock=calibrating if in_dock is None else in_dock,
+                # (the head is over the middle of the bed, see gcode_move)
+                out_of_docks=(calibrating if in_dock is None
+                              else in_dock) is None,
                 docks=[(0., 0.)] * 4 + [None] * 4,
                 print_active=host is not None, job=0, hands_on=None,
                 job_state="none" if host is None else host),

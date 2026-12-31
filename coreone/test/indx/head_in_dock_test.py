@@ -142,34 +142,71 @@ def test_abort(state_file):
 
 # Whether the head may go over the bed from where it is, for a spool join
 # whose tool change failed: from the front of the docks on, homed, and not
-# while it may still be in one
+# while it may still be in one.  The status says the same (out_of_docks),
+# for the homing script and for a screen: they went by a line that a dock
+# which was calibrated a little in front of its place is beyond (#550)
 def test_out_of_docks(state_file):
     bench = Changing(state_file, 3)
     tc, pos = bench.changer, bench.toolhead.pos
+    # (what the status has besides)
+    tc._init_stream()
+    tc.notice, tc.finish_lock = None, 0.
+    tc.extruded, tc.extruded_id = [0.] * 8, "0"
+    def is_out(out, what):
+        said = tc.get_status(0.).get('out_of_docks')
+        check(tc.is_out_of_docks() == out and said is out, "%s: %s, and the"
+              " status says %s" % (what, tc.is_out_of_docks(), said))
     tc.docks = [None] + list(tc.nominal_docks[1:])
     tc.docks[5] = (tc.docks[5][0], tc.docks[5][1] - 1.)
     front = tc.docks[3][1] + tc.safe_y_offset
-    for x, y, out in ((111., front, True), (111., front - .1, False),
+    # (dock 5 has the smallest Y: from its front on the head is out, also
+    # in front of the other docks and of one that is not calibrated)
+    for x, y, out in ((111., front, True), (111., front - 1., True),
+                      (111., front - 1.1, False),
                       (111., tc.docks[3][1], False), (125., 190., True),
-                      (0., -1., False), (185., front - 1., True),
-                      (185., front - 1.1, False)):
+                      (0., front - 1., True), (0., front - 1.1, False),
+                      (185., front - 1., True), (185., front - 1.1, False)):
         pos[:2] = [x, y]
-        check(tc.is_out_of_docks() == out, "at X%s Y%s: %s"
-              % (x, y, tc.is_out_of_docks()))
+        is_out(out, "at X%s Y%s" % (x, y))
     # (after a change, one that went through, and one that failed)
     pos[:2] = [125., 80.]
     bench.ok("CHANGE", TO="4")
-    check(tc.is_out_of_docks(), "after a change: at %s" % (pos,))
+    is_out(True, "after a change: at %s" % (pos,))
     pos[:2] = [125., 80.]
     tc.head_in_dock = 7
-    check(not tc.is_out_of_docks(), "it may still be in dock 7")
+    is_out(False, "it may still be in dock 7")
     tc.head_in_dock = None
     for axis in "xy":
         bench.toolhead.homed.discard(axis)
-        check(not tc.is_out_of_docks() and not tc.is_xy_homed(),
-              "%s is not homed" % (axis,))
+        check(not tc.is_xy_homed(), "%s is homed" % (axis,))
+        is_out(False, "%s is not homed" % (axis,))
         bench.toolhead.homed.add(axis)
-    check(tc.is_out_of_docks() and tc.is_xy_homed(), "homed again")
+    check(tc.is_xy_homed(), "not homed again")
+    is_out(True, "homed again")
+    # A pick and a park at the last dock end with a step aside, in front of
+    # the dock beside it: that one is not just where the last one is
+    tc.docks[7] = (tc.docks[7][0], tc.docks[7][1] - 1.3)
+    bench.ok("CHANGE")
+    for params in ({'TO': "7"}, {}):
+        bench.ok("CHANGE", **params)
+        what = "after a %s of tool 7" % ("pick" if params else "park",)
+        check(abs(pos[0] - (tc.docks[7][0] - tc.home_clearance)) < .001
+              and abs(pos[1] - (tc.docks[7][1] + tc.safe_y_offset)) < .001,
+              "%s: at %s" % (what, pos))
+        is_out(True, "%s: at %s" % (what, pos))
+    # A printer whose docks are not calibrated yet has them where they are
+    # expected, and a klippy that has not connected knows of no head: the
+    # status is asked then as well
+    tc.docks = [None] * 8
+    for y, out in ((front, True), (front - .1, False)):
+        pos[:2] = [111., y]
+        is_out(out, "no dock is calibrated, at Y%s" % (y,))
+    pos[:2] = [125., 80.]
+    toolhead, tc.toolhead = tc.toolhead, None
+    said = tc.get_status(0.).get('out_of_docks')
+    check(said is False, "before klippy has connected the status says %s"
+          % (said,))
+    tc.toolhead = toolhead
 
 # The power goes, or the cable, with a hand on the head
 def test_restart(state_file):
