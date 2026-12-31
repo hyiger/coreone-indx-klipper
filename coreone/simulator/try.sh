@@ -52,6 +52,15 @@ running() { [[ $(docker inspect -f '{{.State.Running}}' "$name" 2>/dev/null) == 
 if exists; then
     [[ $(docker inspect -f '{{index .Config.Labels "org.coreone.simulator"}}' "$name") == 1 ]] ||
         die "Docker already has something named $name that isn't this simulator. Remove or rename it, then run this again."
+    # pi.sh uses the same label, name and volume: only a simulator with the
+    # one address (--web) is this script's to stop, replace or remove
+    made=$(docker inspect -f '{{.Image}} {{join .Args " "}} {{json .HostConfig.PortBindings}}' "$name")
+    if [[ $made != *" --web "* ]]; then
+        [[ $action == start ]] ||
+            die "This simulator was made by pi.sh, so it is left as it is. To stop it, use ./pi.sh stop."
+        die "This computer has a simulator that pi.sh made. Stop it with ./pi.sh stop and remove it with
+docker rm $name (its files and settings are kept). Then run this again."
+    fi
 fi
 # A print that is cut off is lost: ask the simulated printer first.
 idle() {
@@ -88,12 +97,7 @@ id=$(docker image inspect -f '{{.Id}}' "$image")
 busy="The simulator did not start. If something else uses port $port, for example
 ./pi.sh forward of an older setup, stop that first. Then run this again."
 if exists; then
-    # (the one address is only there with --web and a published port)
-    made=$(docker inspect -f '{{.Image}} {{join .Args " "}} {{json .HostConfig.PortBindings}}' "$name")
-    if [[ $made != *" --web "* ]]; then
-        die "This computer has a simulator that pi.sh made. Stop it with ./pi.sh stop and remove it with
-docker rm $name (its files and settings are kept). Then run this again."
-    elif [[ $made == "$id "*"\"HostPort\":\"$port\""* ]]; then
+    if [[ $made == "$id "*"\"HostPort\":\"$port\""* ]]; then
         running || docker start "$name" >/dev/null || die "$busy"
     else
         idle

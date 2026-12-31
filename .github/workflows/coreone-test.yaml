@@ -73,6 +73,17 @@ jobs:
             || docker image inspect coreone-sim:try; then
           echo "remove left something"; exit 1
         fi
+        # A simulator that pi.sh made has the same name and volume: it stays
+        docker create --name coreone-sim --label org.coreone.simulator=1 \
+          --mount type=volume,src=coreone-sim-data,dst=/home/sim/coreone-sim-data coreone-sim:ci
+        for action in start stop remove; do
+          if bash coreone/simulator/try.sh $action; then
+            echo "$action went on with a simulator of pi.sh"; exit 1
+          fi
+        done
+        docker container inspect coreone-sim >/dev/null
+        docker rm coreone-sim
+        docker volume rm coreone-sim-data
         # A print that runs is not cut off by "stop" or by an update
         docker tag coreone-sim:ci coreone-sim:try
         bash coreone/simulator/try.sh
