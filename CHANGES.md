@@ -3488,7 +3488,8 @@ copyright notices and per-file license headers are **retained unchanged**; the l
     `Speed` and `Flow` did the same. The menu (`display/menu.py`) now looks at the print job before
     each key and each drawing, and ends an edit when the job has changed: a print that begins, is
     paused, goes on (`RESUME` sets the three back as well) or ends. The line shows what is set
-    again.
+    again. It also reads the printer again then: a press within half a second of such a change began
+    a new edit with what the last drawing had shown, and that went out without a turn of the knob.
   - The status screen read `Ready` while a host streamed a print or had paused it, or `Finished`,
     `Canceled` or `Error` after a file before it (#580). Its header says `Printing` or `Paused` for
     such a print now (`ili9488_ui.py`).
@@ -3497,7 +3498,8 @@ copyright notices and per-file license headers are **retained unchanged**; the l
     as in stock Klipper, and the screen keeps its last picture. The document says that now; the
     firmware is unchanged.
 
-  Tests: `stock_menu_test.py` (`test_dark_screen`, `test_edit_over_prints`), `screen_ui_test.py`
+  Tests: `stock_menu_test.py` (`test_dark_screen`, `test_edit_over_prints`,
+  `test_press_before_drawing`), `screen_ui_test.py`
   (`test_menu_unchanged`, `test_host_print`, `test_prompt_safety`). — 2026-12-30
 - **INDX: a self-test that passed broken parts, and an extension board that was not asked again
   (host-side, NO reflash; ⚠ SIMULATED ONLY).** Finds of a review. `INDX_SELFTEST` passed a
