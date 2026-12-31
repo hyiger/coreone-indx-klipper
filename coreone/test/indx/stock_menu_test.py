@@ -477,6 +477,59 @@ def test_edit_over_prints():
     p.flush()
     check(not line.is_editing(), "an edit after the end of a host's print")
 
+# A press begins an edit with the values of the last drawing, and the next
+# drawing sends what the edit began with.  So a press that comes after a
+# change of the print job and before the screen is drawn again must not go
+# by what was drawn: that is what was set before.  (edited: the line was
+# still being edited then, and else only selected.  "Offset Z" sends
+# nothing once the print is over)
+def test_press_before_drawing():
+    was = {'homing_origin': Coord(0., 0., -.1, 0.), 'speed_factor': 1.5,
+           'extrude_factor': 1.2}
+    def is_over(p):
+        p.stats("complete", "one.gcode")
+    def next_print(p):
+        p.stats("complete", "one.gcode")
+        p.stats("standby")
+        a_file(p)
+    def resume(p):
+        p.paused(False)
+        p.stats("printing", "one.gcode")
+    for start, steps, sent, key, back, step in TUNED:
+        now = sent.replace("S150", "S100").replace("S120", "S100")
+        now = now.replace("Z=-0.100", "Z=0.000")
+        for change in (is_over, next_print, resume):
+            for edited in (True, False):
+                p = Printer()
+                move = p.objects['gcode_move'].status
+                a_file(p)
+                p.lines("Tune")
+                if change is resume:
+                    p.stats("paused", "one.gcode")
+                    p.paused(True)
+                move[key] = was[key]
+                p.flush()
+                line = p.menu_select(p.value(start))
+                if edited:
+                    p.menu.key_event('click', p.reactor.now)
+                p.flush()
+                p.flush()
+                p.run_menu_gcode()
+                check(line.is_editing() == edited, "%s: the edit" % (start,))
+                change(p)
+                move[key] = back
+                del p.gcode.scripts[:]
+                p.menu.key_event('click', p.reactor.now)
+                p.flush()
+                p.flush()
+                p.run_menu_gcode()
+                got = commands(p.gcode.scripts)
+                check(got == ([] if key == 'homing_origin'
+                              and change is is_over else [now]),
+                      "%s pressed right after %s, %s: sent %s, and it was %s"
+                      " before" % (start, change.__name__, "still edited"
+                                   if edited else "only selected", got, sent))
+
 # Every macro that the menu asks for by its name is one there is, and no
 # line of the menu moves an axis or the filament by itself
 def test_commands():
