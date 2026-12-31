@@ -4,8 +4,9 @@
 board, connect a Raspberry Pi with a USB cable, and answer the printer's questions. The INDX head, the
 extension board, and the tool offset sensor keep Prusa's firmware.
 
-> ⚠️ **Work in progress, on one printer, and there is no release yet.** It prints PLA with all eight
-> tools at the full speeds of its slicer profile. Other materials haven't been tried. See
+> ⚠️ **Work in progress, on one printer, with a first [test release](https://github.com/hyiger/coreone-indx-klipper/releases).**
+> Nobody has set up a printer from its files yet. The first printer prints PLA with all eight tools at
+> the full speeds of its slicer profile. Other materials haven't been tried. See
 > [Status](#status). This project isn't affiliated with or endorsed by Prusa Research or Bondtech.
 > Custom firmware is at your own risk.
 
@@ -86,8 +87,11 @@ and PLA.
 **Not tried on a printer yet**
 
 - **PETG, TPU, ASA, and PC**
-- **Installing from the release files.** GitHub builds a firmware file and a card image, but none has been
-  published or used on a printer.
+- **Installing from the release files.** GitHub built the firmware file and the card image. Neither has
+  been used on a printer or a Raspberry Pi.
+- **The configuration that a release installs** ([coreone/config](coreone/config/README.md)). The first
+  printer has the same values in a file of its own, with an older homing script.
+- **A Raspberry Pi 4, and a printer with fewer than eight tools**
 - **Going back to Prusa's firmware**
 - **Chamber protection and the filter.** `[chamber_protection]` and `[chamber_filtration]` have only run in
   the simulator.
@@ -126,9 +130,10 @@ commands. In short:
 5. Answer the printer's questions: self-test, optional parts, calibration.
 6. Set up PrusaSlicer.
 
-**Until there is a release**, the files for steps 2 and 3 don't exist. People who know Klipper can
-[install without a release](coreone/docs/INSTALL_SSH.md#while-there-is-no-release). To add this to a
-MainsailOS you already have, see [coreone/config](coreone/config/README.md).
+The files for steps 2 and 3 are on the [releases page](https://github.com/hyiger/coreone-indx-klipper/releases).
+**This is a first test release.** Read the note at the top of the guide before you start. To add this to a
+MainsailOS you already have, see
+[this page](coreone/docs/INSTALL_SSH.md#installing-on-a-mainsailos-that-you-have-already).
 
 **Don't flash the extension board.** This setup needs Prusa's firmware on it.
 

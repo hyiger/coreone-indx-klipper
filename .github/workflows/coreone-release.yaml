@@ -4,7 +4,18 @@
 #
 # A tag such as v0.13.0-indx.1 makes a draft of a release with the files in
 # it.  Nobody but the maintainers sees a draft: publishing it is done by
-# hand, after its text was written and its files were tried on a printer.
+# hand, after its text was written, and that text says what was tried with
+# its files and what was not.
+#
+# The tag goes on a commit of main whose tests passed, without -a or -s (such
+# a tag would carry the address of who made it), and is pushed by its name:
+#
+#   git tag v0.13.0-indx.1 <commit>
+#   git push origin v0.13.0-indx.1
+#
+# If the commit has to change before the release is published: delete the
+# draft and the tag, both, and only then make the tag again.  The tag of a
+# published release stays where it is, and the next one gets a new number.
 # A pull request that changes what the firmware file is made with builds it
 # too, and keeps it with the run for a few days.
 name: Core One release
@@ -78,7 +89,7 @@ jobs:
     needs: [firmware, image]
     if: github.ref_type == 'tag'
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 30
     permissions:
       contents: write
     steps:
@@ -91,7 +102,16 @@ jobs:
       env:
         GH_TOKEN: ${{ github.token }}
         GH_REPO: ${{ github.repository }}
+      # (a second run would make a second draft of the same name.  The files:
+      # the .bbf, the image, a .sha256 of each, and the one for Imager)
       run: |
+        if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+          echo "There is a release or a draft of $GITHUB_REF_NAME already." \
+              "Delete the draft, then run this again" >&2
+          exit 1
+        fi
+        ls -l dist
+        test "$(find dist -type f | wc -l)" -eq 5
         gh release create "$GITHUB_REF_NAME" dist/* --draft --prerelease \
             --verify-tag --title "$GITHUB_REF_NAME" \
             --notes "To be written before this is published."

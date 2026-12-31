@@ -101,7 +101,8 @@ expected). No tools.
 On a **Core One with INDX** the bootloader expects another printer version in the BBF (10, as
 Prusa's `COREONE_INDX` firmware has it) and refuses the default with error **#36611**
 ("Firmware/printer versions do not match"). `coreone/build-release.sh` builds and packs the file
-for it, `coreone/out/release/coreone-indx-klipper-<version>.bbf`. Its version is 1.0.0, older than
+for it, `coreone/out/release/coreone-indx-klipper-<version>.bbf`. (The same file can be downloaded from the
+[releases](https://github.com/hyiger/coreone-indx-klipper/releases).) Its version is 1.0.0, older than
 any of Prusa's, so the bootloader does not offer it by itself: after the reset, press the knob once
 when the printer's logo appears, and choose **FLASH**. The firmware in it is the
 coexist one, with two more pins set from power-on (`build.sh indx`: the head in reset, the dock

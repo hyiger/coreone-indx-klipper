@@ -39,15 +39,15 @@ Commands that start with `sudo` may ask for the same password again.
 This looks at the Raspberry Pi, Klipper, the printer, Dockside, and the display. It changes nothing. A
 line that starts with `PROBLEM` says what's wrong, and the lines below it say what to do. For example:
 
-    OK       Klipper for the Core One with INDX is installed: v0.13.0-indx.1
+    OK       Klipper for the Core One with INDX is installed: v0.13.0-indx.2
     OK       Moonraker answers
-    PROBLEM  the printer's firmware (v0.13.0-indx.0) is another version than Klipper (v0.13.0-indx.1)
-             Flash the firmware file of the version that is installed here: v0.13.0-indx.1
+    PROBLEM  the printer's firmware (v0.13.0-indx.1) is another version than Klipper (v0.13.0-indx.2)
+             Flash the firmware file of the version that is installed here: v0.13.0-indx.2
              Until then the printer may do things differently from what this Klipper expects
     OK       Dockside opens in a browser: http://printer.local/dockside/
 
 When you ask for help in the [issues](https://github.com/hyiger/coreone-indx-klipper/issues), include
-these lines.
+these lines. Everybody can read them there, so leave out the one with the addresses.
 
 ## Updating
 
@@ -96,20 +96,24 @@ there's a `printer.cfg`, it's kept under another name.
     curl -fLO https://raw.githubusercontent.com/hyiger/coreone-indx-klipper/main/coreone/install.sh
     bash install.sh
 
-This installs Klipper from the newest release (or from `main` while there's no release), Dockside for the
-browser, and Dockside on the display if one is connected. It asks for your password when it needs to change
-something outside your home directory. Then continue with step 3 of the guide, using the firmware file of
-the **same release**. [coreone/config/README.md](../config/README.md#setting-it-up) describes what the
-script does and its options.
+This installs Klipper from the newest release, Dockside for the browser, and Dockside on the display if one
+is connected. It asks for your password when it needs to change something outside your home directory.
+Then do [step 1](INSTALL.md#1-prepare-the-printer) of the guide, and go on with
+[step 3](INSTALL.md#3-put-the-firmware-on-the-printer), using the firmware file of the **same release**. The
+script shows the address of that release. [coreone/config/README.md](../config/README.md#setting-it-up)
+describes what the script does and its options.
 
-### While there is no release
+### `main` instead of a release
 
-Without a release there's no firmware file to download, and the script installs the newest version of
-`main`. The Raspberry Pi can build the matching firmware file. **This is for people who know Klipper.**
-`main` changes every day, and the first printer runs a firmware build of 2026-12-12, not one from here.
+**This is for people who know Klipper.** `main` changes every day, and there's no firmware file of it to
+download. The Raspberry Pi can build one.
 
 1. Write a card with plain [MainsailOS](https://docs.mainsail.xyz/mainsailos) (64-bit, version 3), start
-   the Raspberry Pi from it, and run the two commands above.
+   the Raspberry Pi from it, and type:
+
+       curl -fLO https://raw.githubusercontent.com/hyiger/coreone-indx-klipper/main/coreone/install.sh
+       bash install.sh --version main
+
 2. Build the firmware file on the Raspberry Pi:
 
        sudo apt install python3-ecdsa gcc-arm-none-eabi binutils-arm-none-eabi libnewlib-arm-none-eabi

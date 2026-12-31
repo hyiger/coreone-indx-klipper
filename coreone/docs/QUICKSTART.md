@@ -1,18 +1,22 @@
 # Quick start: Klipper on a Core One with INDX
 
-> **There is no release to install yet.** Steps 1 and 2 need two files from the
-> [releases page](https://github.com/hyiger/coreone-indx-klipper/releases). This page is the short
-> version. The [installation guide](INSTALL.md) has every detail and what to do when a step doesn't
-> work.
+> **Warning: this is a first test release, and nobody has followed these steps from start to finish
+> yet.** This page is the short version. Read the note at the top of the
+> [installation guide](INSTALL.md) before you start. The guide also has every detail and what to do when
+> a step doesn't work.
 
-**You need:** a Core One with INDX on Prusa's firmware (main board revision 37 or later), a
-Raspberry Pi 4 or 5 with its power supply, a microSD card of 16 GB or more, a short USB cable, a USB
-stick, and a computer on your Wi-Fi. From the same release: the `.bbf` and the
-`.rpi-imager-manifest` file. Also download Prusa's `.bbf` for the version your printer runs now, so
-that you can go back.
+**You need:** a Core One with INDX and eight tools on Prusa's firmware, a Raspberry Pi 4 or 5 with its
+power supply, a microSD card of 16 GB or more, a short USB cable, a USB stick, and a computer on your
+Wi-Fi. The printer's main board must be revision 37 or later. If you can't tell,
+[ask first](INSTALL.md#what-you-need).
 
-Before step 2, put every tool in its dock from the printer's menu, and break off the "appendix" on
-the main board ([how](INSTALL.md#1-prepare-the-printer)). That step can't be undone.
+**Download** the `.bbf` and the `.rpi-imager-manifest` file from the same
+[release](https://github.com/hyiger/coreone-indx-klipper/releases). Also download Prusa's `.bbf` for
+the version your printer runs now, so that you can go back.
+
+**Prepare the printer** while it still runs Prusa's firmware: unload the filament, put every tool in its
+dock from the printer's menu, clean the nozzles, and clear the bed. Then unplug the printer and break off
+the "appendix" on the main board ([how](INSTALL.md#1-prepare-the-printer)). **That can't be undone.**
 
 ## Install
 
@@ -22,7 +26,8 @@ the printer `printer`, choose a user name and password (write them down), enter 
 SSH on. Write the card and put it into the Raspberry Pi.
 
 **2. Flash the printer.** Copy the release's `.bbf` onto the USB stick as its only `.bbf`, and plug
-it into the printer. Press the reset button next to the knob, press the knob once when the logo
+it into the printer. (On a Mac, delete the hidden copy too:
+[how](INSTALL.md#3-put-the-firmware-on-the-printer).) Press the reset button next to the knob, press the knob once when the logo
 appears, and choose **FLASH**. The printer restarts and its screen freezes. That's expected.
 
 **3. Connect.** Plug the Raspberry Pi into the printer with the USB cable, power it on, and wait two
@@ -33,7 +38,8 @@ minutes. Then open **`http://printer.local/dockside/`** in a browser.
 **4. Set it up.** After a few seconds the printer asks **"Set up this printer"**. Press **Start**.
 It runs a self-test, looks for optional parts, and then calibrates in nine steps, each of which you
 start yourself. That takes about an hour and a half. **Stay at the printer with your hand near the
-reset button**: pressing it stops the printer at once.
+reset button.** It should stop the printer at once, but that hasn't been confirmed with Klipper on the
+printer yet. If it doesn't, switch the printer off.
 
 <img src="pictures/qs-setup.png" alt="Set up this printer: Start" width="640">
 
@@ -62,8 +68,8 @@ the nozzle.
 <img src="pictures/qs-push.png" alt="Push the filament in: filament detected at the inlet" width="640">
 
 **2. Slice and send.** Prusa's own printer profile doesn't work with Klipper. Make the Klipper
-profile once ([how](INSTALL.md#6-set-up-prusaslicer)), slice something small with one tool, and
-send it to `printer.local`.
+profile once ([how](INSTALL.md#6-set-up-prusaslicer)), slice something small in PLA with one tool, and
+send it to `printer.local`. Other materials haven't been tried.
 
 **3. Print.** Tap **Files**, then your file. Dockside shows which tool prints what. **Hold**
 **Start print**.
@@ -96,7 +102,7 @@ doesn't know INDX.
 
 ---
 
-The command-window pictures on this page are drawn from the scripts' own words, with a made-up
+The command-window pictures on this page are drawn from the scripts' own words, with an example
 version (`coreone/docs/pictures/terminal_pictures.py`). The Dockside pictures come from Dockside's
 simulated printer, at the version this Klipper installs
 (`coreone/docs/pictures/dockside_pictures.mjs`).

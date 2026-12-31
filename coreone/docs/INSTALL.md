@@ -1,14 +1,15 @@
 # Installing Klipper on a Core One with INDX
 
-> **This is a draft, and there is no release to install yet.**
+> **Warning: nobody has followed this page from start to finish yet.**
 >
-> - Steps 2 and 3 need two files from the
->   [releases page](https://github.com/hyiger/coreone-indx-klipper/releases). Until the first
->   release is there, you can't follow this page from start to finish. If you know Klipper and don't
->   want to wait, see [installing without a release](INSTALL_SSH.md#while-there-is-no-release).
-> - The steps come from setting up one printer, by hand. Nobody has followed this page from Prusa's
->   firmware to a first print yet. [What still has to be tried](PRACTICE_INSTALL.md) is listed on a
->   page of its own.
+> - The steps come from setting up one printer, by hand. The files of the
+>   [first test release](https://github.com/hyiger/coreone-indx-klipper/releases) were built by GitHub.
+>   Nobody has used them on a printer or a Raspberry Pi.
+>   [What still has to be tried](PRACTICE_INSTALL.md) is listed on a page of its own.
+> - If you go ahead, you're one of the first. Stay at the printer, and stop when something isn't as
+>   this page says.
+> - Step 1 has a part that can't be undone, and nobody has gone back to Prusa's firmware from this
+>   Klipper yet. If you need your printer every day, wait for a later release.
 
 Want the short version first? The [quick start](QUICKSTART.md) fits on one page, with pictures.
 
@@ -54,6 +55,9 @@ print, all on one printer. PETG, TPU, and other materials haven't been tried.
   [issues](https://github.com/hyiger/coreone-indx-klipper/issues) before you break off anything.
   (For a Core One without INDX, use
   [coreone-firmware](https://github.com/packerlschupfer/coreone-firmware) instead.)
+- [ ] **Eight tools.** With fewer, the configuration has to be changed by hand first, and nobody has
+  tried it. Ask in the [issues](https://github.com/hyiger/coreone-indx-klipper/issues) before you
+  start.
 - [ ] A **Raspberry Pi 4 or 5** and its official power supply (27 W for a Raspberry Pi 5).
 - [ ] A **microSD card**, 16 GB or larger. (A Raspberry Pi 5 can also run
   [from an SSD](INSTALL_SSH.md#an-ssd-instead-of-a-card).)
@@ -66,10 +70,13 @@ print, all on one printer. PETG, TPU, and other materials haven't been tried.
 
 - [ ] Your **Wi-Fi name and password**, or a network cable to your router.
 - [ ] Two files from the **same**
-  [release](https://github.com/hyiger/coreone-indx-klipper/releases), in one folder:
+  [release](https://github.com/hyiger/coreone-indx-klipper/releases), in one folder. `<version>` is the
+  name of the release, for example `v0.13.0-indx.1`:
   - `coreone-indx-klipper-<version>.bbf` is the firmware for the printer.
   - `coreone-indx-klipper-<version>.rpi-imager-manifest` tells Raspberry Pi Imager where to find the
     system for the Raspberry Pi.
+
+  You don't need the other files of the release. Imager downloads the system by itself (about 2 GB).
 - [ ] **Prusa's firmware file (`.bbf`) for the version your printer runs now.** You need it to go
   back, and to set up the tool offset sensor if your printer has one. Look up the version in the
   printer's menu and write it down. Then choose the Core One **INDX** on
@@ -218,8 +225,9 @@ Mainsail. The question is the same everywhere:
 On the printer's screen, turn the knob to choose a button and press it to confirm.
 
 > **Stay at the printer from here on, with the reset button within reach.** The reset button is the
-> small one beside the knob. If the head goes somewhere it shouldn't, press it: the printer stops at
-> once. Then press **FIRMWARE RESTART** in Mainsail to connect again.
+> small one beside the knob. If the head goes somewhere it shouldn't, press it. That should stop the
+> printer at once, but it hasn't been confirmed with Klipper on the printer yet. If it doesn't stop,
+> switch the printer off. To connect again, press **FIRMWARE RESTART** in Mainsail.
 
 Klipper restarts several times during the setup to save what it measured. For a few seconds the
 screens say that the printer isn't ready. Just wait. The setup continues by itself.
@@ -334,7 +342,8 @@ has more. Only its part about the Core One with INDX applies to this printer.
    Choose the material and follow the questions. At the end the printer asks whether filament came
    out of the nozzle. Answer **Yes** only if you saw it. If nothing came out, push the filament in
    further and press **Feed again**.
-2. **Slice something small** that uses one tool, and send it.
+2. **Slice something small** in PLA that uses one tool, and send it. PLA is the only material that has
+   been printed so far.
 3. **Watch the whole print.** Also watch the first tool change of your first print with two tools.
 
 [Dockside's tutorial](https://github.com/hyiger/dockside/blob/main/docs/TUTORIAL.md) shows everyday
@@ -350,7 +359,7 @@ release. Update both when nothing is printing.
 
 1. Download the `.bbf` of the new release.
 2. Open a [command window](INSTALL_SSH.md#opening-a-command-window) to the Raspberry Pi and type this,
-   with the version you downloaded:
+   with the version you downloaded, for example `v0.13.0-indx.2`:
 
        ~/klipper/coreone/install.sh --version <version>
 
@@ -371,6 +380,8 @@ at is right."
   it shows below that line.
 - **Don't update Klipper from Mainsail's update page.** It shows Klipper as up to date on purpose.
   "Hard recovery" there would install the official Klipper, which doesn't know INDX.
+- Mainsail shows another version number for Klipper, such as `v0.0.0-7449`. The right one is in the
+  first lines of `install.sh --check`.
 
 ## Going back to Prusa's firmware
 
