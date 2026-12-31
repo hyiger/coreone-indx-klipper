@@ -81,7 +81,10 @@ print, all on one printer. PETG, TPU, and other materials haven't been tried.
   back, and to set up the tool offset sensor if your printer has one. Look up the version in the
   printer's menu and write it down. Then choose the Core One **INDX** on
   [Prusa's download page](https://help.prusa3d.com/downloads). Earlier versions are under **Older
-  versions**. Only 9.1.0 has been tried with this Klipper. 9.2.0 has not.
+  versions**. Only 9.1.0 has been tried with this Klipper, in a build that the first printer's owner
+  made from Prusa's source code. The file that Prusa published and 9.2.0 haven't been. **If your
+  printer runs 9.2.0,** [ask](https://github.com/hyiger/coreone-indx-klipper/issues) before you break
+  off anything, or wait for a later release.
 
 <!-- picture: the parts laid out: Raspberry Pi, card, cable, stick -->
 
@@ -96,7 +99,12 @@ Do this while the printer still runs Prusa's firmware.
    plastic on a nozzle makes the measurement wrong.
 4. **Clear the bed.** Leave the print sheet on it, and leave the waste bin and nozzle cleaner
    installed.
-5. **Break off the appendix.** This is permanent.
+5. **Try the card before you break off anything.** Nobody has started a Raspberry Pi from it yet. Do
+   [step 2](#2-make-the-card-for-the-raspberry-pi), power on the Raspberry Pi without the printer, wait
+   two minutes, and open `http://printer.local` on your computer. Mainsail must appear. It can't connect
+   to the printer yet. If it doesn't appear, stop here: your printer is still as it was. (On a MainsailOS
+   that you have already, `install.sh` must have ended with "Done".) Then shut the Raspberry Pi down.
+6. **Break off the appendix.** This is permanent.
    1. Switch the printer off and unplug it.
    2. Follow [Prusa's guide for the Core One](https://help.prusa3d.com/article/flashing-custom-firmware-core-one-l-core-one-mk4-s-mk3-9-s-mk3-5-s_814967).
       The appendix is a thin part of the board marked with an exclamation mark. (Don't use Prusa's
@@ -130,7 +138,7 @@ nozzle in every dock, no filament, and a clear bed.
 6. Choose **Write** and confirm that the card will be erased. This takes a few minutes.
 
 **You should now see:** a message in Imager that the card was written. Put the card into the
-Raspberry Pi, but don't power it on yet.
+Raspberry Pi. Power it on now only to try the card, as step 1 says, without the printer.
 
 - *Imager doesn't accept the manifest, or doesn't offer the system:* check that Imager is version 2
   or later, then download the manifest again.
@@ -189,6 +197,9 @@ You can run the printer from any of these:
 | **Mainsail**, at `http://printer.local` | Everything, including the configuration files and the console |
 | The **printer's own screen** and knob | Setup, loading filament, and answering the printer's questions |
 
+**There's no password.** Anybody in your home network can run the printer, in Mainsail and at
+`/dockside/`. Never make it reachable from the internet.
+
 - *The browser can't find `http://printer.local`:* wait another two minutes, and make sure the
   computer is on the same network. Android phones often can't open `.local` addresses. Use a
   computer, or find the Raspberry Pi in your router's list of devices and type `http://` and its
@@ -201,7 +212,9 @@ You can run the printer from any of these:
 
 ### A touchscreen on the Raspberry Pi
 
-A Raspberry Pi Touch Display 2 (7 inch) shows Dockside with nothing to install.
+A Raspberry Pi Touch Display 2 (7 inch) shows Dockside with nothing to install, if you made the card
+from the release. On a MainsailOS that you had already, type `~/klipper/coreone/install.sh --check`
+after connecting the display, and then the command that it shows.
 
 1. Switch off the Raspberry Pi and unplug it.
 2. Connect the display as its leaflet shows: the flat cable to a `DISP` connector, and the two power

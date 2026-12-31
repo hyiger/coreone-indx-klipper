@@ -36,7 +36,7 @@ All of it runs in simulation. "On the printer" is the first printer, as of 2026-
 | Tool mapping, spool join | `[indx_tool_mapping]`: `M863`, `M864` and `INDX_SPOOL_JOIN` — the tools of a g-code file taken from other docks, and a second tool that goes on when the first runs out — see [Tool mapping and spool join](#tool-mapping-and-spool-join) | yes (2026-12-23) |
 | Filament sensors | `[indx_filament_sensors]`: the sensors of the eight tools, read from the extension board while the head is polled; a runout starts the filament change (`M600` of the stock configuration), or joins a spool or pauses the print — see [Filament sensors](#filament-sensors) | yes; a runout with `M600` (2026-12-15) and with a joined spool (2026-12-23) |
 | Beeper | `[indx_beeper]`: the buzzer of the xBuddy, three short beeps when a print stopped by itself and needs somebody, a long one when it is done, a short one when the printer has worked and now waits for an answer or for a hand; `BEEPER` — see [Beeper](#beeper) | no |
-| Stuck filament | `[indx_stuck_filament]`: the load cell sees the pull of the extruder at a filament that does not come from its spool, or that a tool feeds nothing in its purge, and the print is paused; `M591` — see [Stuck filament](#stuck-filament). **Off** in the stock configuration | the pull was measured with a filament held by hand (2026-12-25); the pause: no |
+| Stuck filament | `[indx_stuck_filament]`: the load cell sees the pull of the extruder at a filament that does not come from its spool, or that a tool feeds nothing in its purge, and the print is paused; `M591` — see [Stuck filament](#stuck-filament). **Off** in the stock configuration | the pull was measured with a filament held by hand, and it paused the print (2026-12-25) |
 | Printing from PrusaSlicer | `[indx_gcode]`, `G27`, `M109 R`/`C` and a printer profile for Klipper in `coreone/slicer` — see [Printing from PrusaSlicer](#printing-from-prusaslicer) | yes, with up to eight tools (2026-12-14) |
 | Automatic retraction | `[indx_auto_retract]`: the nozzle of a tool that is not printing is kept empty — the filament is pulled back after a purge and a print and before the bed is probed, and pushed forth before the next extrusion — see [Automatic retraction](#automatic-retraction) | yes, in the prints since 2026-12-12 |
 | Nozzle cleaner | `[indx_nozzle_cleaner]`: `G12`, `G750`, `INDX_CLEAN_NOZZLE`, `INDX_CLEAN_TOOLS` — purging into the waste bin, wiping on the brush, and a nozzle that is cleaned before it is measured — see [Nozzle cleaner](#nozzle-cleaner) | yes: the bin, the brush, a purge |
@@ -788,7 +788,7 @@ calibration end with an error when the heater is turned off while they heat the 
 #### A tool change that fails in a print
 
 A `T<n>`, a `P0` or an `INDX_PICK_TOOL` that is a line of a print, from a file or from a host, and that
-fails also after those tries, does not end the print (`coreone/macros/tool_change.cfg`; simulated only).
+fails also after those tries, does not end the print (`coreone/macros/tool_change.cfg`; on the printer on 2026-12-28).
 The print is paused, the bed goes down to at least 50 mm, X and Y are homed, the head goes to where a
 pause parks it (X125 Y190), and the printer asks:
 
@@ -3591,8 +3591,8 @@ line of the wall stop at 80 g, the moves along the lanes do not.
 ### A full waste bin
 
 `WASTEBIN` (`wastebin.cfg` of [coreone/macros](../macros/README.md)) counts what goes into the bin.
-When the count reaches the capacity in a print, `[indx_waste_bin]` pauses it. New, and simulated
-only.
+When the count reaches the capacity in a print, `[indx_waste_bin]` pauses it (on the printer on
+2026-12-28).
 
 - **When:** the purge of a tool change is over, the nozzle is out of the bin (`G12 S91`), and the next
   line of the print has not run. This holds for a file and for a host's print. A print with one tool

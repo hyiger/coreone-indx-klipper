@@ -80,7 +80,7 @@ and PLA.
 | **Calibration** | All nine steps from the printer's own screen, the self-test, and the heater test (2026-12-18) |
 | **Filament** | Load, unload, filament change in a print, cold pull, runout with a change (2026-12-15), and runout that goes on with a second tool (2026-12-23) |
 | **Loading by spool** | Choosing a spool from Filament DB and scanning one with an NFC reader, from Dockside and from the printer's own screen (2026-12-25) |
-| **When something goes wrong** | A print pauses and the printer beeps when the filament is stuck or a tool feeds nothing (2026-12-25). Both checks are [off until you switch them on](coreone/docs/FILAMENTS.md#switch-these-two-checks-on) |
+| **When something goes wrong** | A print pauses, asks, and the printer beeps when a tool is missing from its dock or the waste bin is full (2026-12-28), and when the filament is stuck or a tool feeds nothing (2026-12-25). The last two checks are [off until you switch them on](coreone/docs/FILAMENTS.md#switch-these-two-checks-on) |
 | **Print control** | Pause and resume, cancel, starting a print later, and tool mapping |
 | **Screens** | Dockside on a Raspberry Pi Touch Display 2 and in a browser, and the printer's own screen |
 
@@ -89,9 +89,14 @@ and PLA.
 - **PETG, TPU, ASA, and PC**
 - **Installing from the release files.** GitHub built the firmware file and the card image. Neither has
   been used on a printer or a Raspberry Pi.
+- **What changed in Klipper since the last print on the printer** (2026-12-28), also in homing, the nozzle
+  heater, and loading filament. It has only run in tests and in the simulator.
+- **Installing on a MainsailOS that was there before.** It has only run in a container.
+- **The setup and the calibration from Dockside or Mainsail.** On the first printer, the questions were
+  answered on the printer's own screen.
 - **The configuration that a release installs** ([coreone/config](coreone/config/README.md)). The first
   printer has the same values in a file of its own, with an older homing script.
-- **A Raspberry Pi 4, and a printer with fewer than eight tools**
+- **A Raspberry Pi 4, a printer with fewer than eight tools, and nozzles other than 0.4 mm**
 - **Going back to Prusa's firmware**
 - **Chamber protection and the filter.** `[chamber_protection]` and `[chamber_filtration]` have only run in
   the simulator.
@@ -111,7 +116,8 @@ of the waste bin, or inside a dock, push the head to the middle of the bed first
 ## Requirements
 
 - A **Prusa Core One with INDX**, with an xBuddy board of revision (BOM ID) 37 or later. The other boards
-  need the firmware that Prusa's 9.1.0 installed. 9.2.0 (December 2026) hasn't been tried.
+  need Prusa's firmware 9.1.0. The first printer has a build of it that its owner made from Prusa's source
+  code. The one that Prusa published and 9.2.0 (December 2026) haven't been tried.
 - A **Raspberry Pi 4 or 5**. The first printer uses a Raspberry Pi 5.
 - A **short USB cable** and a **USB stick**.
 

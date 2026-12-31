@@ -90,15 +90,18 @@ change two things:
 
 ## Installing on a MainsailOS that you have already
 
-Use a Raspberry Pi with MainsailOS and nothing else that you need. The script replaces its Klipper. If
-there's a `printer.cfg`, it's kept under another name.
+**Nobody has done this on a Raspberry Pi yet.** The script has only run in a container.
+
+Use a Raspberry Pi with MainsailOS 3 (64-bit) and nothing else that you need. The script replaces its
+Klipper. If there's a `printer.cfg`, it's kept under another name. If you have a touchscreen for the
+Raspberry Pi, connect it first, with the Raspberry Pi switched off.
 
     curl -fLO https://raw.githubusercontent.com/hyiger/coreone-indx-klipper/main/coreone/install.sh
     bash install.sh
 
 This installs Klipper from the newest release, Dockside for the browser, and Dockside on the display if one
 is connected. It asks for your password when it needs to change something outside your home directory.
-Then do [step 1](INSTALL.md#1-prepare-the-printer) of the guide, and go on with
+When it says "Done", do [step 1](INSTALL.md#1-prepare-the-printer) of the guide, and go on with
 [step 3](INSTALL.md#3-put-the-firmware-on-the-printer), using the firmware file of the **same release**. The
 script shows the address of that release. [coreone/config/README.md](../config/README.md#setting-it-up)
 describes what the script does and its options.

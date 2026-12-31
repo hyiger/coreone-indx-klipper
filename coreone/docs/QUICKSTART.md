@@ -5,8 +5,8 @@
 > [installation guide](INSTALL.md) before you start. The guide also has every detail and what to do when
 > a step doesn't work.
 
-**You need:** a Core One with INDX and eight tools on Prusa's firmware, a Raspberry Pi 4 or 5 with its
-power supply, a microSD card of 16 GB or more, a short USB cable, a USB stick, and a computer on your
+**You need:** a Core One with INDX and eight tools on Prusa's firmware 9.1.0 (9.2.0 hasn't been tried:
+[ask first](INSTALL.md#what-you-need)), a Raspberry Pi 4 or 5 with its power supply, a microSD card of 16 GB or more, a short USB cable, a USB stick, and a computer on your
 Wi-Fi. The printer's main board must be revision 37 or later. If you can't tell,
 [ask first](INSTALL.md#what-you-need).
 
@@ -15,8 +15,12 @@ Wi-Fi. The printer's main board must be revision 37 or later. If you can't tell,
 the version your printer runs now, so that you can go back.
 
 **Prepare the printer** while it still runs Prusa's firmware: unload the filament, put every tool in its
-dock from the printer's menu, clean the nozzles, and clear the bed. Then unplug the printer and break off
-the "appendix" on the main board ([how](INSTALL.md#1-prepare-the-printer)). **That can't be undone.**
+dock from the printer's menu, clean the nozzles, and clear the bed.
+
+**Try the card before you break off anything.** Make it (step 1 below), start the Raspberry Pi without the
+printer, wait two minutes, and open **`http://printer.local`**. Mainsail must appear. It can't connect to
+the printer yet. Shut the Raspberry Pi down again. Then unplug the printer and break off the "appendix" on
+the main board ([how](INSTALL.md#1-prepare-the-printer)). **That can't be undone.**
 
 ## Install
 
@@ -31,7 +35,8 @@ it into the printer. (On a Mac, delete the hidden copy too:
 appears, and choose **FLASH**. The printer restarts and its screen freezes. That's expected.
 
 **3. Connect.** Plug the Raspberry Pi into the printer with the USB cable, power it on, and wait two
-minutes. Then open **`http://printer.local/dockside/`** in a browser.
+minutes. Then open **`http://printer.local/dockside/`** in a browser. There's no password: anybody in your
+home network can run the printer, so never make it reachable from the internet.
 
 <img src="pictures/qs-home.png" alt="Dockside's Home page with eight tools" width="640">
 
