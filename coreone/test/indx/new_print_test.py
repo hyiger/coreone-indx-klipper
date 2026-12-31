@@ -12,17 +12,20 @@
 #   (indx_gcode.py)
 # - speed and flow are at 100 % when the next one starts, and the Z offset
 #   is at 0 (indx_gcode.py)
+# - a pause at a layer of Mainsail that a print did not get to does not
+#   pause the next one (indx_gcode.py)
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import os, sys
+import ast, os, shlex, sys
 
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
 sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
 sys.path.insert(0, TEST_DIR)
-from extras import (gcode_move, indx_auto_retract, indx_gcode,
+from extras import (gcode_macro, gcode_move, indx_auto_retract, indx_gcode,
                     indx_pressure_advance)
 import gcode as klippy_gcode
+import macros_test
 import print_job_test
 
 def check(cond, what):
@@ -522,9 +525,197 @@ def test_z_offset():
     m.loads()
     is_at(m, 0., "a sheet without an offset")
 
+# Mainsail's "pause at next layer" and "pause at layer": two variables of
+# the SET_PRINT_STATS_INFO of its mainsail.cfg, which its own commands set
+# and its CANCEL_PRINT clears.  The macros that have to do with them are the
+# real ones here, and so is klippy's macro object that has the variables.
+LAYER_MACRO = "gcode_macro SET_PRINT_STATS_INFO"
+class Mainsail:
+    MACROS = ("SET_PAUSE_NEXT_LAYER", "SET_PAUSE_AT_LAYER",
+              "SET_PRINT_STATS_INFO")
+    # (the layer count of klippy, and what only tells or sets the variables)
+    QUIET = {"SET_PRINT_STATS_INFO_BASE", "RESPOND", "SET_GCODE_VARIABLE"}
+    def __init__(self, gcode):
+        self.gcode = gcode
+        self.env = gcode_macro.create_environment()
+        self.parser = macros_test.read(macros_test.MAINSAIL_CFG)
+        self.macro = object.__new__(gcode_macro.GCodeMacro)
+        self.macro.variables = {
+            name[len("variable_"):]: ast.literal_eval(value)
+            for name, value in self.parser.items(LAYER_MACRO)
+            if name.startswith("variable_")}
+    # A line of a file or of a screen: returns the commands that came of
+    # it and are none of these macros (a PAUSE is one of them)
+    def runs(self, line):
+        words = shlex.split(line.split(";")[0])
+        params = dict(word.split("=", 1) for word in words[1:])
+        if words[0] == "SET_GCODE_VARIABLE":
+            check("gcode_macro " + params['MACRO'] == LAYER_MACRO, line)
+            self.macro.cmd_SET_GCODE_VARIABLE(
+                self.gcode.create_gcode_command(words[0], line, params))
+        if words[0] not in self.MACROS:
+            return words[:1]
+        context = dict(self.macro.variables, params=params,
+                       printer={LAYER_MACRO: self.macro.variables},
+                       rawparams=" ".join(words[1:]))
+        script = self.env.from_string(self.parser.get(
+            "gcode_macro " + words[0], "gcode")).render(**context)
+        return [ran for part in script.split("\n") if part.strip()
+                for ran in self.runs(part)]
+    def armed(self):
+        return tuple(name for name in ("pause_next_layer", "pause_at_layer")
+                     if self.macro.variables[name]['enable'])
+    # The lines of a print of six layers that do more than count them
+    def pauses(self):
+        lines = ["SET_PRINT_STATS_INFO TOTAL_LAYER=6"] + [
+            "SET_PRINT_STATS_INFO CURRENT_LAYER=%d" % (layer,)
+            for layer in range(1, 7)]
+        return [line.split()[1] for line in lines
+                if set(self.runs(line)) - self.QUIET]
+    # What Mainsail's CANCEL_PRINT would leave of the variables
+    def cleared(self):
+        other = Mainsail(self.gcode)
+        other.macro.variables = self.macro.variables
+        other.runs("SET_PAUSE_NEXT_LAYER ENABLE=0")
+        other.runs("SET_PAUSE_AT_LAYER ENABLE=0 LAYER=0")
+        return other.macro.variables
+
+# One that a print did not get to ends with that print, however it ends:
+# left set, it pauses the next print - "at next layer" at that one's first
+# line, before it homes or heats (#557).  One that is set before a print
+# starts is for that print, and stays.
+def test_layer_pause():
+    NEXT, AT = "SET_PAUSE_NEXT_LAYER ENABLE=1", "SET_PAUSE_AT_LAYER LAYER=5"
+    SAID = ["The print is over, so the layer pause that it didn't reach"
+            " (SET_PAUSE_NEXT_LAYER, SET_PAUSE_AT_LAYER) was cleared"]
+    def machine():
+        m = Machine()
+        ms = Mainsail(m.objects['gcode'])
+        m.objects[LAYER_MACRO] = ms.macro
+        return m, ms
+    def said(m):
+        return m.objects['gcode'].said
+    # (the macros of Mainsail as they are: what pauses, and where)
+    m, ms = machine()
+    check(ms.runs(NEXT) == ["SET_GCODE_VARIABLE"]
+          and ms.armed() == ("pause_next_layer",)
+          and ms.pauses() == ["TOTAL_LAYER=6"] and not ms.armed(),
+          "Mainsail's pause at the next layer: %s" % (ms.macro.variables,))
+    ms.runs(AT)
+    check(ms.armed() == ("pause_at_layer",)
+          and ms.pauses() == ["CURRENT_LAYER=5"] and not ms.armed(),
+          "Mainsail's pause at a layer: %s" % (ms.macro.variables,))
+    # A file that ends, with and without a look before the next one
+    for sets in ((NEXT,), (AT,), (NEXT + " MACRO=M600", AT)):
+        for state in ("complete", "cancelled", "error"):
+            for looked in (True, False):
+                what = "%s in a file that ended with %s, %slooked at" % (
+                    " and ".join(sets), state, "" if looked else "not ")
+                m, ms = machine()
+                m.loads()
+                m.file_starts()
+                m.poll()
+                for line in sets:
+                    ms.runs(line)
+                m.file_state("paused")
+                m.poll()
+                m.file_state("printing")
+                m.poll()
+                check(len(ms.armed()) == len(sets) and not said(m),
+                      "%s: gone in its own print" % (what,))
+                want = ms.cleared()
+                m.file_state(state)
+                at_look = SAID
+                if looked:
+                    m.poll()
+                    at_look = list(said(m))
+                # (SDCARD_PRINT_FILE looks before it loads the file)
+                m.changer.host_job()
+                m.loads()
+                m.file_starts()
+                paused = ms.pauses()
+                check(not paused, "%s: the next print is paused at %s"
+                      % (what, " and ".join(paused)))
+                check(ms.macro.variables == want, "%s: left with %s, and a"
+                      " cancel leaves %s" % (what, ms.macro.variables, want))
+                check(said(m) == at_look == SAID, "%s: what is said: %s, and"
+                      " when the end was seen %s" % (what, said(m), at_look))
+    # Set before a print starts, the first one or one after another whose
+    # end was seen: it is for that print.  Loading its file changes nothing
+    for after in (False, True):
+        m, ms = machine()
+        if after:
+            m.loads()
+            m.file_starts()
+            m.poll()
+            m.file_state("complete")
+            m.poll()
+        ms.runs(AT)
+        m.changer.host_job()
+        m.loads()
+        m.file_starts()
+        m.poll()
+        paused = ms.pauses()
+        check(paused == ["CURRENT_LAYER=5"] and not said(m),
+              "set before a print (after another: %s): it pauses at %s, said"
+              " %s" % (after, paused, said(m)))
+    # A print of a host, which says when it is over or is seen to be
+    for marked in (False, True):
+        what = "announced" if marked else "seen by its moves"
+        m, ms = machine()
+        if marked:
+            ms.runs(AT)
+            m.host_print('start')
+            check(ms.armed(), "set before a host's print: gone at its start")
+        m.host_is_seen()
+        ms.runs(NEXT)
+        m.poll()
+        if marked:
+            m.host_print('pause')
+            m.host_print('resume')
+        check(ms.armed() and not said(m), "a host's print, %s: gone in it"
+              % (what,))
+        if marked:
+            m.host_print('end')
+        m.host_stops()
+        check(not ms.armed() and said(m) == SAID,
+              "after a host's print, %s: set %s, said %s"
+              % (what, ms.armed(), said(m)))
+    # A host that hands its print to a file: one print, to the file's end
+    m, ms = machine()
+    m.host_print('start')
+    ms.runs(AT)
+    m.loads()
+    m.file_starts()
+    m.poll()
+    check(ms.armed(), "gone when the file of a host prints")
+    m.host_print('end')
+    check(ms.armed(), "gone at the end of the host's print, in the file")
+    m.file_state("complete")
+    m.poll()
+    check(not ms.armed(), "still set after the file of a host")
+    # Nothing set, a macro of that name that is not Mainsail's, or none:
+    # nothing is done, and nothing said
+    for variables in ({}, {'pause_next_layer': True, 'pause_at_layer': 5},
+                      None):
+        m, ms = machine()
+        if variables is None:
+            del m.objects[LAYER_MACRO]
+        elif variables:
+            ms.macro.variables = variables
+        before = ms.macro.variables
+        m.loads()
+        m.file_starts()
+        m.poll()
+        m.file_state("complete")
+        m.poll()
+        check(ms.macro.variables is before and not said(m),
+              "%s: %s, said %s" % (variables, ms.macro.variables, said(m)))
+
 if __name__ == "__main__":
     for test in (test_next_print, test_file_over, test_same_print, test_handoff,
-                 test_dock_fan, test_factors, test_z_offset):
+                 test_dock_fan, test_factors, test_z_offset,
+                 test_layer_pause):
         test()
         print("ok   %s" % (test.__name__,))
     print("PASSED")

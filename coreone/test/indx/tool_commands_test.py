@@ -5,7 +5,8 @@
 # INDX_CLEAN_TOOLS and M870 in a print or while somebody may have a hand
 # at the tools; a vent whose tool the printer does not have;
 # SET_INDX_HEAD_LED and INDX_CLEANER_CALIBRATE with a value
-# that is out of range (klippy/extras/indx_toolchanger.py,
+# that is out of range; G27 W3 with the angle of a slicer that wants no
+# ramp (klippy/extras/indx_toolchanger.py,
 # indx_tool_offset.py, indx_nozzle_cleaner.py, indx_chamber_vent.py,
 # indx_head.py)
 #
@@ -17,6 +18,7 @@ REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
 sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
 import threading
 import configfile
+import gcode as klippy_gcode
 from extras import indx_toolchanger, indx_tool_offset, indx_nozzle_cleaner
 from extras import indx_head, indx_chamber_vent
 
@@ -972,6 +974,90 @@ def test_cleaner_calibration_lock():
         want = ["approach"] + (["tight", "dwell"] if pending else [])
         check(moves == want + ["feel"], "a lock to tighten: %s, moves %s"
               % (pending, moves))
+
+# G27 W3, the way to the dock in the tool change of a print, with the angle
+# that the slicer has for its ramp ("Ramping slope angle": 0 to 90 degrees,
+# and 0 unless a profile says otherwise).  Prusa's firmware and the slicer
+# make no ramp at 0, as at 90: Z first, then the way.  Here 0 was an error,
+# and that of a line of the file, so the print ended at its first tool
+# change (#558).  The parameters are read by klippy's own reader.
+def test_g27_slope():
+    START, FRONT = [120., 100., 5., 0.], [2., -19.]
+    Z_SPEED, SPEED = 10., 300.
+    def g27(words):
+        tc = object.__new__(indx_toolchanger.IndxToolchanger)
+        tc.printer, tc.reactor = FakePrinter(), FakeReactor(FakeHeater())
+        tc._check_usable = lambda: None
+        tc._homed_axes = lambda: "xyz"
+        tc._reset_gcode_position = lambda: None
+        tc.tool, tc.unknown_nozzle, tc.busy = 0, False, False
+        tc.docks = [(FRONT[0], FRONT[1] - 10.)]
+        tc.safe_y_offset, tc.applied_offset = 10., (0., 0., 0.)
+        tc.z_hop_speed, tc.travel_speed = Z_SPEED, SPEED
+        class Toolhead:
+            def wait_moves(self):
+                pass
+            def get_kinematics(self):
+                return self
+            def get_status(self, eventtime):
+                return {'axis_maximum': [250., 220., 270.]}
+        tc.toolhead = Toolhead()
+        at, moves = [list(START)], []
+        tc.get_position = lambda: list(at[0])
+        def move(pos, speed):
+            moves.append(([round(p, 6) for p in pos], round(speed, 6)))
+            at[0] = list(pos)
+        tc.move = move
+        line = "G27 " + words
+        params = {word[0]: word[1:] for word in words.split()}
+        class Respond:
+            def respond_info(self, msg, log=True):
+                pass
+            respond_raw = respond_info
+        try:
+            tc.cmd_G27(klippy_gcode.GCodeCommand(Respond(), "G27", line,
+                                                 params, False))
+        except klippy_gcode.CommandError as e:
+            check(not moves and not tc.busy, "%s is refused after %s"
+                  % (line, moves))
+            return str(e)
+        check(not tc.busy and at[0] == FRONT + [moves[-1][0][2],
+                                                -float(params.get('R', 0.))],
+              "%s ends at %s" % (line, at[0]))
+        return moves
+    # No ramp: up where the nozzle is, then to the dock with the retraction
+    up = (START[:2] + [5.8, 0.], Z_SPEED)
+    straight = g27("W3 Z0.8 P2 R8 V30")
+    check(straight[0] == up and len(straight) == 3
+          and straight[-1] == (FRONT + [5.8, -8.], SPEED),
+          "G27 without A: %s" % (straight,))
+    for angle in ("0", "0.0", "90"):
+        moves = g27("W3 Z0.8 P2 R8 V30 A" + angle)
+        check(moves == straight, "G27 with A%s: %s, and without a ramp it"
+              " is %s" % (angle, moves, straight))
+    # (what PrusaSlicer has for both by itself: no lift, and no ramp)
+    moves = g27("W3 Z0 P2 R8 V30 A0")
+    check(moves == [(pos[:2] + [5., pos[3]], speed)
+                    for pos, speed in straight[1:]],
+          "G27 with Z0 and A0: %s" % (moves,))
+    # A ramp: Z goes up on the way, the steeper the sooner it is up
+    done = []
+    for angle in ("1", "30", "89.9"):
+        moves = g27("W3 Z0.8 P2 R8 V30 A" + angle)
+        first, speed = moves[0]
+        check(first[2:] != START[2:] and first[0] < START[0]
+              and first[1] < START[1] and speed == SPEED
+              and moves[-1] == straight[-1]
+              and [pos[2] for pos, speed in moves[1:]] == [5.8] * 2,
+              "G27 with A%s: %s" % (angle, moves))
+        done.append(START[0] - first[0])
+    check(done[0] > done[1] > done[2] > 0., "how far the ramps go: %s"
+          % (done,))
+    # Out of range, and no number
+    for angle in ("-1", "90.1", "nan", ""):
+        error = g27("W3 Z0.8 P2 R8 V30 A" + angle)
+        check(isinstance(error, str), "G27 with A%s is taken: %s"
+              % (angle, error))
 
 def main():
     for name, func in sorted(globals().items()):

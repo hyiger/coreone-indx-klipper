@@ -1461,7 +1461,9 @@ a shorter `unlock_y_offset`; they are marked as provisional there and are not de
   are the lift (`P2` by `Z`, `P1` to `Z`, `P0` to `Z` if the nozzle is below), `A` the angle of
   the ramp that Z is raised on while X and Y move, `R` a retraction that is made on the way and
   `V` its speed — the filament of a nozzle that is put away is pulled back on the move, so that
-  nothing is left on the print. Other `W` are an error.
+  nothing is left on the print. `A` is 0 to 90 degrees, the "Ramping slope angle" of the slicer.
+  At 0 and at 90, and without `A`, there is no ramp, as in Prusa's firmware: Z is raised first,
+  then X and Y move. Other `W` are an error.
 - `INDX_FINISH_LOCK` — tighten the lock of a nozzle that was just picked, without extruding. The
   first extrusion after a pick does this by itself; Prusa's profile makes that extrusion
   (`G1 E1.6`) while the nozzle is still below the temperature that Klipper extrudes at.
@@ -3913,6 +3915,16 @@ while a print runs or is paused, of a file or of a host.
   back when the next file is loaded or a host says that its print begins (`HOST_PRINT`). The
   console then says what they were. A file or a host that sends an `M220` of its own keeps it.
   A print of a host that does not say when it begins starts with what is set at that moment.
+- **A pause at a layer ends with its print.** Mainsail's "pause at next layer" and "pause at
+  layer" (`SET_PAUSE_NEXT_LAYER`, `SET_PAUSE_AT_LAYER` of `mainsail.cfg`) are for the print that
+  runs. Mainsail clears them when they have paused it and when it is canceled. One that the print
+  doesn't reach (set in its last layer, or for a layer that the file doesn't have) is cleared by
+  `[indx_gcode]` when the print is over, however it ends, and the console says so: it would
+  pause the next print, "at next layer" at its first line, before it homes or heats. One that
+  you set while nothing prints is for the next print and stays, unless you set it in the first
+  seconds after a print (at most 5), before the printer has seen that the print is over: then
+  it goes with that print, and the console says so. Nothing is done on a printer without
+  Mainsail's macros.
 
 ## Hotend temperature model
 
