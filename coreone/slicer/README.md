@@ -76,7 +76,11 @@ limits for Klipper), and the g-code of a pause (`PAUSE`) and of a colour change 
 print has and the g-code of a layer change which one is printed
 (`SET_PRINT_STATS_INFO TOTAL_LAYER=`, `CURRENT_LAYER=`): Mainsail shows "layer 12 of 80", and
 its `SET_PAUSE_AT_LAYER LAYER=<n>` and `SET_PAUSE_NEXT_LAYER` (mainsail.cfg) pause the print
-there - before the first move of that layer. PrusaSlicer's "Add pause print" at a layer
+there - before the first move of that layer. One that the print doesn't reach is cleared when
+the print is over, so it doesn't pause the next print; set while nothing prints, it is for the
+next print, unless you set it in the first seconds after a print (at most 5), before the
+printer has seen that the print is over: then it is cleared with that print, and the console
+says so. PrusaSlicer's "Add pause print" at a layer
 writes `PAUSE`, and its "Add colour change" writes `M600`. In this port `M600` is a pause as
 well. A printer whose configuration has a macro of that name gets what the macro does: the one
 of [coreone/macros](../macros/README.md) unloads the tool that prints at the waste bin, asks for

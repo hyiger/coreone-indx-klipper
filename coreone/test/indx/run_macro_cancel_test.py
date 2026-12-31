@@ -2,7 +2,8 @@
 # Cancel a print in the simulated machine: cancel.cfg of coreone/macros
 # with Mainsail's CANCEL_PRINT, and the vent of the chamber.  And the pause
 # of a print whose heat break fan has stopped, or whose tool change failed
-# (tool_change.cfg).
+# (tool_change.cfg).  And a pause at a layer that Mainsail was asked for,
+# in the print after the one that did not get to it.
 #
 #   run_macro_cancel_test.py --mcu out/klipper.elf --gpio-sim gpio_sim.so
 #
@@ -101,6 +102,61 @@ class Tests(filament.Tests):
         self.check_head_at(PARKED, what, 0.3)
         z = self.session.api.query("gcode_move")['gcode_position'][2]
         check(abs(z - bed) < 0.1, "%s: the bed is at %.2f" % (what, z))
+    # A pause at a layer that Mainsail was asked for and that the print
+    # did not get to - "at next layer" in its last layer, or a layer that
+    # the file does not have - is gone once that print has ended, and the
+    # next print runs to its end (#557: it was paused, the first at its
+    # first line).  One that is set before a print starts pauses that
+    # print.  The files tell their layers as the profile of coreone/slicer
+    # does, and nothing else.
+    def test_layer_pause(self):
+        api = self.session.api
+        def layers(count, then=""):
+            lines = ["SET_PRINT_STATS_INFO TOTAL_LAYER=%d" % (count,)]
+            for layer in range(1, count + 1):
+                lines += ["SET_PRINT_STATS_INFO CURRENT_LAYER=%d" % (layer,),
+                          "G4 P200"]
+            return "\n".join(lines) + "\n" + then
+        def layer():
+            return api.query("print_stats")['info']['current_layer']
+        def armed():
+            macro = api.query("gcode_macro SET_PRINT_STATS_INFO")
+            return [name for name in ("pause_next_layer", "pause_at_layer")
+                    if macro[name]['enable']]
+        def ends(what):
+            wait_for(lambda: self.print_state() != "printing", 120.,
+                     "%s to end" % (what,), api)
+            check(self.print_state() == "complete", "%s is '%s' in layer %s:"
+                  " %s" % (what, self.print_state(), layer(),
+                           self.output()[-1500:]))
+        for button in ("SET_PAUSE_NEXT_LAYER ENABLE=1",
+                       "SET_PAUSE_AT_LAYER LAYER=5"):
+            self.start("layers.gcode", layers(2, "G4 P200\n" * 50))
+            wait_for(lambda: layer() == 2, 60., "the last layer", api)
+            api.gcode_ok(button, 30.)
+            check(len(armed()) == 1, "%s: set are %s" % (button, armed()))
+            ends("the print with " + button)
+            # (a look at the print, as of any screen: its end is seen)
+            self.changer()
+            said = self.output()
+            self.start("layers.gcode", layers(6))
+            ends("the print after one with " + button)
+            check(layer() == 6 and not armed()
+                  and "the layer pause that it didn't reach" in said
+                  and "didn't reach" not in self.output(),
+                  "the print after one with %s: layer %s, set are %s: %s"
+                  % (button, layer(), armed(), said[-1500:]))
+        self.changer()
+        api.gcode_ok("SET_PAUSE_AT_LAYER LAYER=2", 30.)
+        self.start("layers.gcode", layers(3, WAIT))
+        wait_for(lambda: self.print_state() != "printing", 120.,
+                 "the pause at layer 2", api)
+        check(self.print_state() == "paused" and layer() == 2
+              and not armed(), "a pause that is set before the print: '%s' in"
+              " layer %s, set are %s: %s" % (self.print_state(), layer(),
+                                             armed(), self.output()[-1500:]))
+        self.cancel("cancelled in a pause at a layer")
+        self.seen()
     # A print over the bed, and one that is paused
     def test_cancel(self):
         for paused in (False, True):
@@ -869,7 +925,8 @@ class Tests(filament.Tests):
         return self.get_cancel_tests() + [self.test_canceled_object]
     def get_cancel_tests(self):
         # (the pause last: tool 0 has filament that is followed after it)
-        return [self.test_startup, self.test_cancel, self.test_cancel_in_bin,
+        return [self.test_startup, self.test_layer_pause,
+                self.test_cancel, self.test_cancel_in_bin,
                 self.test_cancel_heating, self.test_cancel_before_z,
                 self.test_cancel_closed, self.test_cancel_renamed,
                 self.test_pause_renamed, self.test_pause_offset,

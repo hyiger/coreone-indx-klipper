@@ -2459,7 +2459,10 @@ class IndxToolchanger:
     # the angle of the ramp that Z is raised on while X and Y move, R a
     # retraction that is made on the way and V its speed.  The filament
     # of a nozzle that is put away is pulled back like this: on the
-    # move, so that nothing is left behind on the print.
+    # move, so that nothing is left behind on the print.  A is 0 to 90
+    # degrees, as the slicer has it (0 unless a profile sets it).  At 0
+    # and at 90 there is no ramp, as in Prusa's firmware: Z first, then
+    # the way.
     cmd_G27_help = "Go to the dock of the tool in the INDX head (W3)"
     def cmd_G27(self, gcmd):
         if gcmd.get_int('W', 0) != 3:
@@ -2474,7 +2477,7 @@ class IndxToolchanger:
             raise gcmd.error("Must home X and Y first")
         lift = gcmd.get_float('Z', 0., minval=0.)
         lift_mode = gcmd.get_int('P', 0, minval=0, maxval=2)
-        angle = gcmd.get_float('A', 90., above=0., maxval=90.)
+        angle = gcmd.get_float('A', 90., minval=0., maxval=90.)
         retract = gcmd.get_float('R', 0., minval=0.)
         retract_speed = gcmd.get_float('V', 40., above=0.)
         self.toolhead.wait_moves()
@@ -2522,7 +2525,7 @@ class IndxToolchanger:
                 return
             # How far along the way Z is up and the filament is back
             ramp = 0.
-            if end[2] != start[2] and angle < 90.:
+            if end[2] != start[2] and 0. < angle < 90.:
                 ramp = min(1., (end[2] - start[2])
                            / math.tan(math.radians(angle)) / dist)
             elif end[2] != start[2]:

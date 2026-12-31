@@ -3556,6 +3556,27 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   purges: the 8 that fed nothing are found as before, and none of the others is taken for one. A purge
   that is short (13 mm at a tool change, 4 mm of them new filament) still has little time to show a pull.
   Tests: `stuck_filament_test.py` `test_fills`. ⚠ NOT TRIED ON THE PRINTER. — 2026-12-26
+- **A layer pause that a print didn't reach, and a tool change without a ramp (`indx_gcode.py`,
+  `indx_toolchanger.py`, NO reflash; ⚠ SIMULATED ONLY).**
+  Two finds of a review. Mainsail's "pause at next layer" and "pause at layer" (`SET_PAUSE_NEXT_LAYER`,
+  `SET_PAUSE_AT_LAYER`) stayed set when a print ended normally without reaching them: set in its last
+  layer, or for a layer that the file doesn't have. They paused the next print instead, "at next layer" at
+  its first line, before it homed or heated, so a print that was started remotely or with `PRINT_AFTER`
+  didn't happen (#557). Mainsail clears the two only when they pause a print and in its `CANCEL_PRINT`.
+  `[indx_gcode]` now clears them when the print is over, of a file or of a host and however it ends, where
+  it sets speed, flow and the Z offset back, and the console says so. It doesn't when the next print is
+  loaded: a pause that is set before a print starts is for that print. A limit, with no rule in the code:
+  one that is set in the first seconds after a print (at most 5), before the printer has seen that the
+  print is over, is cleared with that print. `INDX.md` says so. Nothing is done on a printer without
+  Mainsail's macros, and no file has to be sliced again.
+  `G27 W3`, the way to the dock in the tool change of a print, refused `A0` ("A must be above 0.0"). That
+  is PrusaSlicer's default for "Ramping slope angle" (Prusa's INDX profiles have 1), and the error of a
+  line of the file: such a print was canceled at its first tool change (#558). `A` is now 0 to 90 degrees,
+  and 0 is no ramp as 90 is, as in Prusa's firmware and in the slicer: Z is raised first, then X and Y
+  move. `INDX.md` has the range.
+  Tests: `new_print_test.py` `test_layer_pause` (the real print job and Mainsail's own macros),
+  `run_macro_cancel_test.py` `test_layer_pause` (two prints in the simulated machine),
+  `tool_commands_test.py` `test_g27_slope`. — 2026-12-30
 - **A tool change is no stuck filament (`indx_stuck_filament.py`, `indx_toolchanger.py`, NO reflash).**
   The motor of the extruder turns the lock of the tools, and that pulls the filament of the tool
   tight. In a print of 2026-12-26 tool 3 was noted that way with 13.4 kg, more than the limit of 12 kg:
