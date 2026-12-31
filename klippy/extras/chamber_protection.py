@@ -16,6 +16,13 @@
 # This is that.  It regulates nothing: what the fans do below those
 # temperatures is what they are told.
 #
+# The temperature that counts is the one that Prusa's firmware goes by
+# for this as well (since 6.6.0): what the thermistor reads, and a little
+# more under a bed that is hotter - 3C at the limits above under a bed of
+# 110C.  It is the temperature of [chamber_cooling], with the options of
+# that section (chamber_cooling.py has the correction); a printer without
+# that section gets the correction with Prusa's numbers for a Core One.
+#
 #   [chamber_protection]
 #   fans: fan_generic chamber_fans, fan_generic filtration_fan
 #   #sensor: temperature_sensor chamber
@@ -52,19 +59,24 @@
 # A print that is started while the chamber is critical is stopped again,
 # and a heater that is set while it is critical is turned off again.  A
 # fan that is set while it is held at full power stays there, and gets
-# what it was set to last when it is released.  A sensor that has not
-# read anything yet does nothing.
+# what it was set to last when it is released.
 #
-# A sensor that stops reading (the extension board does not answer) says
-# nothing of the chamber, and its last temperature is not taken for the
-# one that there is: after max_reading_age seconds without a reading the
-# chamber counts as overheating, and after critical_reading_age as
-# critical - the fans hang on the same board and may not get to hear of
-# it, the heaters do not.  The next reading decides again - a chamber
-# that was too hot before has to be below recovery_temp.  (This is for
-# sensors that know when they read: that of [stock_extension].  One of a
-# micro-controller stops klippy by itself when it is gone.)
+# A sensor without a reading says nothing of the chamber: the extension
+# board does not answer, or its thermistor is unplugged or broken (the
+# board says 0 then, which is no temperature: the sensor reports the zero
+# that one without a reading has).  Neither the last temperature nor that
+# zero is taken for the one that there is: after max_reading_age seconds
+# without a reading the chamber counts as overheating, and after
+# critical_reading_age as critical - the fans hang on the same board and
+# may not get to hear of it, the heaters do not.  That goes for a sensor
+# that has not read anything since klippy started as well.  The next
+# reading decides again - a chamber that was too hot before has to be
+# below recovery_temp.  (This is for sensors that know when they read:
+# that of [stock_extension].  One of a micro-controller stops klippy by
+# itself when it is gone, and one that knows no times does nothing before
+# its first reading.)
 import logging
+from . import chamber_cooling
 
 CHECK_INTERVAL = 1.
 FULL_SPEED = 1.
@@ -100,15 +112,19 @@ class ChamberProtection:
             config, 'overheating_gcode', '')
         self.critical_gcode = gcode_macro.load_template(
             config, 'critical_gcode', '')
-        self.sensor = None
+        self.sensor = self.cooling = self.bed = None
         self.fans = []
         # "ok", "overheating" or "critical"
         self.state = "ok"
         # ... by the temperatures that were read alone: a chamber that was
         # critical has to cool down also when it was not read meanwhile
         self.heat_state = "ok"
-        self.temperature = None
-        # How old the last reading is (None: not known, or none yet)
+        # (the temperature that counts; what the thermistor read last,
+        # and whether that is what it reads now)
+        self.temperature = self.thermistor = None
+        self.reads = False
+        # How old the last reading is, or for how long there has been none
+        # since the start (None: not known)
         self.reading_age = None
         self.reading_limits = (self.max_reading_age,
                                self.critical_reading_age)
@@ -149,6 +165,8 @@ class ChamberProtection:
         if get_delta is not None:
             self.reading_limits = tuple([
                 max(limit, 2.5 * get_delta()) for limit in self.reading_limits])
+        self.cooling = self.printer.lookup_object('chamber_cooling', None)
+        self.bed = self.printer.lookup_object('heater_bed', None)
         for name in self.fan_names:
             obj = self.printer.lookup_object(name, None)
             fan = getattr(obj, 'fan', None)
@@ -181,11 +199,25 @@ class ChamberProtection:
     def _handle_ready(self):
         self.timer = self.reactor.register_timer(
             self._check, self.reactor.monotonic() + CHECK_INTERVAL)
-    # The temperature of the chamber, or None before the first reading
+    # The temperature of the chamber, or None before the first reading.
+    # A sensor without a reading reports zero, as that of the extension
+    # board does for a thermistor that is unplugged or broken
+    # (stock_extension.py): the last reading stands then, for as long as
+    # that of a board that does not answer does.
     def _read(self, eventtime):
-        if getattr(self.sensor, 'measured_min', 0.) > 1e6:
+        temp = self.sensor.get_temp(eventtime)[0]
+        self.reads = bool(temp)
+        if self.reads:
+            self.thermistor = temp
+        if self.thermistor is None:
             return None
-        return self.sensor.get_temp(eventtime)[0]
+        if self.cooling is not None:
+            return self.cooling.correct(self.thermistor, eventtime)
+        bed_temp = None
+        if self.bed is not None:
+            bed_temp = self.bed.get_status(eventtime)['temperature']
+        return chamber_cooling.corrected_temperature(self.thermistor,
+                                                     bed_temp)
     def _get_reading_age(self, eventtime):
         get_read_time = getattr(getattr(self.sensor, 'sensor', None),
                                 'get_read_time', None)
@@ -243,12 +275,13 @@ class ChamberProtection:
     def _step(self, eventtime):
         temp = self._read(eventtime)
         age = self.reading_age = self._get_reading_age(eventtime)
-        lost = (temp is not None and age is not None
-                and age > self.reading_limits[0])
+        # (also of a sensor that has had none since klippy started)
+        lost = age is not None and age > self.reading_limits[0]
         self.temperature = None if lost else temp
-        if temp is None:
+        if temp is None and not lost:
             return
-        self.last_temperature = temp
+        if temp is not None:
+            self.last_temperature = temp
         was = self.state
         if lost:
             if age > self.reading_limits[1]:
@@ -265,12 +298,17 @@ class ChamberProtection:
                 self.heat_state = "ok"
             # (what it was for the want of a reading does not count)
             self.state = self.heat_state
-        what = "The chamber is at %.0fC" % (temp,)
-        until = "until the chamber is below %.0fC" % (self.recovery_temp,)
-        if lost:
+        until = "until there's a reading again"
+        if not lost:
+            what = "The chamber is at %s" % (self._describe(temp, "%.0fC"),)
+            until = "until the chamber is below %.0fC" % (self.recovery_temp,)
+        elif self.reads:
+            # (the sensor has its last temperature still: nobody answers)
             what = ("The chamber temperature hasn't been read for %.0f seconds"
                     % (age,))
-            until = "until there's a reading again"
+        else:
+            what = ("The chamber sensor has given no reading for %.0f seconds"
+                    " (is its thermistor plugged in?)" % (age,))
         if self.state == "ok":
             if was != "ok":
                 self._release_fans()
@@ -315,6 +353,13 @@ class ChamberProtection:
     def _say(self, msg):
         logging.info("%s: %s", self.name, msg)
         self.gcode.respond_info(msg)
+    # The temperature that counts, with what the thermistor reads where
+    # that shows as another one
+    def _describe(self, temp, fmt):
+        text = fmt % (temp,)
+        if self.thermistor is not None and fmt % (self.thermistor,) != text:
+            text += " (the thermistor reads %s)" % (fmt % (self.thermistor,),)
+        return text
     # A print is stopped as soon as g-code is free (for what has g-code or
     # asks for it meanwhile: get_stop_reason() of soft_cancel.py)
     def is_stopping_print(self):
@@ -491,10 +536,9 @@ class ChamberProtection:
             "chamber: %s, %s (fans at full power from %.0fC, the print"
             " stopped and the heaters off from %.0fC, back to normal below"
             " %.0fC)"
-            % (("no reading yet" if self.reading_age is None
-                or self.reading_age <= self.reading_limits[0]
+            % (("no reading" if self.reading_age is None
                 else "no reading for %.0fs" % (self.reading_age,))
-               if temp is None else "%.1fC" % (temp,),
+               if temp is None else self._describe(temp, "%.1fC"),
                self.state, self.overheating_temp, self.critical_temp,
                self.recovery_temp))
     def get_status(self, eventtime):

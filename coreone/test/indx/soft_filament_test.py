@@ -96,6 +96,10 @@ def test_load():
     for soft in (False, True):
         half = .5 if soft else 1.
         printer = make(soft)
+        # (an empty tool: one that has filament already is fed slowly all
+        # of the way, by the cleaner - test_load_meets_filament of
+        # maintenance_buttons_test.py)
+        printer.status['filaments'].loaded[1] = "---"
         printer.run("LOAD_FILAMENT TOOL=1 FILAMENT=PLA")
         check(not feeds(printer.ran), "it fed before Continue")
         printer.ran = []

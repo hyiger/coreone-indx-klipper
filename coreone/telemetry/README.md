@@ -109,12 +109,19 @@ What this does and does not do:
 `--list-objects` shows what the printer has and what would be recorded; `--stdout --once` prints
 one sample. `klipper-telemetry.service` is a systemd unit to keep it running.
 
-The collector reconnects when Klipper restarts, and keeps up to ten minutes of samples while the
-database cannot be reached or does not take them: a time-out of the server (408), one that is busy,
-an address that redirects or is wrong, a user or a token that it does not know yet. They are sent
-again in their order, with the times they were taken at. Only what the database cannot read or finds
-too large (400, 413, 422) is dropped. A write whose answer is cut short counts as one that failed: it
-is sent again, and the database keeps one point for each time stamp.
+The collector reconnects when Klipper restarts, and keeps the last ten minutes of samples while
+the database cannot be reached, does not answer or does not take them: a server that is asleep or
+behind a firewall, a time-out of the server (408), one that is busy, an address that redirects or is
+wrong, a user or a token that it does not know yet. They are sent again in their order, with the
+times they were taken at. Only what the database cannot read or finds too large (400, 413, 422) is
+dropped. A write whose answer is cut short counts as one that failed: it is sent again, and the
+database keeps one point for each time stamp.
+
+Each output is written to by a thread of its own. While a write waits, for the five seconds that a
+server gets to answer or for a name that is not looked up, the samples are still taken at their
+pace, and the other outputs get them at once. Those that the waiting output has not got yet go to it
+in one write when it is free again. For the database 600 such writes are kept: ten minutes of
+samples, or more while each write waits for an answer that does not come.
 
 ## Where the record goes
 
@@ -126,7 +133,7 @@ is sent again, and the database keeps one point for each time stamp.
 | `--prusa-metrics HOST:PORT` | The metric handler that comes with Prusa's firmware (`utils/metrics` of Prusa-Firmware-Buddy), in the framing the firmware uses. A printer with Klipper then lands in the same database as printers with Prusa's firmware, next to their metrics, as measurements named `klipper_...` |
 | `--stdout` | Standard output |
 
-Several may be given at once; one that fails does not stop the others.
+Several may be given at once; one that fails or waits does not stop the others or hold them up.
 
 A UDP datagram has at most 1200 bytes, the separators, the line end and the header for Prusa's
 handler included, so that it fits into one network packet. A point that is longer is sent in
@@ -137,7 +144,39 @@ left out, and the collector says so once. Both ways over UDP work like this; a w
 **User name, password, token.** They are read from the environment — `INFLUX_USERNAME` and
 `INFLUX_PASSWORD` (1.x), `INFLUX_TOKEN` (2.x) — and from nowhere else: not from the command
 line, where every user of the host can read them, and not from a file in this repository. With
-the systemd unit they go into the file that `EnvironmentFile` names.
+the systemd unit they go into the file that `EnvironmentFile` names, `/etc/klipper-telemetry.env`,
+one `NAME=value` on each line. It belongs to root, and nobody else can read it; systemd reads it
+before it starts the collector as its user:
+
+```bash
+sudo install -m 600 /dev/null /etc/klipper-telemetry.env
+sudoedit /etc/klipper-telemetry.env
+```
+
+Don't keep them in `~/printer_data`. Moonraker gives every file of its folders to each device that
+it trusts, which is the whole home network by default: the file is listed on Mainsail's Machine
+page, and it goes into every backup of that folder.
+
+**If you set the unit up before December 30, 2026,** it names `~/printer_data/config/telemetry.env`.
+Move that file, name the new one in your copy of the unit, and restart the collector:
+
+```bash
+sudo install -m 600 -o root -g root ~/printer_data/config/telemetry.env /etc/klipper-telemetry.env
+rm ~/printer_data/config/telemetry.env
+sudo sed -i 's|^EnvironmentFile=.*|EnvironmentFile=-/etc/klipper-telemetry.env|' \
+    /etc/systemd/system/klipper-telemetry.service
+sudo systemctl daemon-reload
+sudo systemctl restart klipper-telemetry
+```
+
+Then change the password or the token, in the database and in the new file: every device on your
+network could read the old one, and backups of the config folder still have it. For the `collector`
+of the setup above, on the server:
+
+```bash
+docker compose exec influxdb influx -username admin -password 'the INFLUX_ADMIN_PASSWORD of .env' \
+    -execute "SET PASSWORD FOR collector = 'a new password'"
+```
 
 ## What is recorded
 
@@ -209,6 +248,7 @@ file.
 ## Tests
 
 `coreone/test/indx/telemetry_test.py` checks the collector by itself (line protocol, the framing
-for Prusa's handler, the HTTP writes with a backlog, reconnecting). `run_tool_offset_test.py`
+for Prusa's handler, the HTTP writes with a backlog, a server that does not answer, reconnecting,
+where the unit file keeps the password). `run_tool_offset_test.py`
 runs it against the simulated printer through a print-like sequence with tool changes, and
 checks that every field that the dashboard asks for is in the record.

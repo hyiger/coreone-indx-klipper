@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
-# What the tests of the simulated machine read of klippy's log
-# (read_log() of run_tool_offset_test.py) when the log rotates at
-# midnight between two reads: the new file is shorter than the old one
-# was, and every line comes once
+# What the simulator tests read of klippy's log (read_log() of
+# run_sim_test.py) when the log rotates at midnight between two reads:
+# the new file is shorter than the old one was, and every line comes once
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import os, sys, tempfile
 
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TEST_DIR)
-from run_tool_offset_test import read_log
+from run_sim_test import read_log
 
 def check(cond, what):
     if not cond:

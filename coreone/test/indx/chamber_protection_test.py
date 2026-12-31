@@ -9,14 +9,18 @@
 # machine can not make that happen at a given moment; this does, with a
 # fan that keeps what commands ask for until it is told to give it out.
 #
+# And the temperature that it goes by, with the sensor of the extension
+# board and [chamber_cooling] as they run: a thermistor that is unplugged
+# or broken, and the correction for a hot bed.
+#
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import os, sys
 
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
 sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
-from extras import (chamber_protection, indx_toolchanger, pause_resume,
-                    stock_extension)
+from extras import (chamber_cooling, chamber_protection, indx_toolchanger,
+                    pause_resume, stock_extension, temperature_sensor)
 
 def check(cond, what):
     if not cond:
@@ -385,6 +389,7 @@ def main():
     extension.bus = Bus
     board.printer, board.reactor = printer, FakeReactor()
     board.report_time, board.read_time = 5., None
+    board.start_time = None
     board.min_temp, board.max_temp = 0., 100.
     board.setup_callback(lambda t, temp: setattr(sensor, 'temp', temp))
     sensor.sensor = board
@@ -674,6 +679,347 @@ def test_host_handoff():
     step()
     check(cancels() == 2, "the next print of the host: %d" % (cancels(),))
 
+# The thermistor of the chamber on the extension board, with the code as
+# it runs: the registers of the board's status, the sensor of the board,
+# [temperature_sensor chamber], [chamber_protection] and [chamber_cooling],
+# and one clock for the timers of all of them
+class BoardReactor(FakeReactor):
+    NOW = 0.
+    def __init__(self):
+        self.now, self.tick = 100., None
+    def monotonic(self):
+        return self.now
+    def register_timer(self, callback, waketime=None):
+        return callback
+    def update_timer(self, timer, waketime):
+        pass
+    # (the timers run while a command waits)
+    def pause(self, waketime):
+        while self.now < waketime:
+            self.tick()
+        return self.now
+
+# The board answers every request.  Its register has tenths of a degree,
+# and 0 for a thermistor that is not there
+class BoardExtension:
+    class bus:
+        class mcu:
+            estimated_print_time = staticmethod(lambda eventtime: eventtime)
+    def __init__(self, reactor, temp):
+        self.reactor = reactor
+        self.regs = [0] * stock_extension.STATUS_REGS
+        self.status = self.status_time = None
+        self.set_temperature(temp)
+    def set_temperature(self, temp):
+        self.regs[3] = int(temp * 10. + .5)
+    def poll_status(self, max_age):
+        self.status = stock_extension.decode_status(self.regs)
+        self.status_time = self.reactor.monotonic()
+        return self.status
+
+class BoardHeaters(FakeHeaters):
+    def setup_sensor(self, config):
+        return config.board
+    def register_sensor(self, config, sensor):
+        pass
+
+# (the bed as it is, beside the heater with its target)
+class FakeBed:
+    def __init__(self):
+        self.temp = 25.
+    def get_status(self, eventtime):
+        return {'temperature': self.temp}
+
+class BoardSdcard(FakeSdcard):
+    def is_on_error_running(self):
+        return False
+
+class CommandError(Exception):
+    pass
+
+class BoardPrinter(FakePrinter):
+    command_error = CommandError
+    def __init__(self):
+        FakePrinter.__init__(self)
+        self.reactor = BoardReactor()
+        self.shutdowns = []
+        self.objects.update({'heaters': BoardHeaters(),
+                             'virtual_sdcard': BoardSdcard(self),
+                             'heater_bed': FakeBed()})
+    def get_reactor(self):
+        return self.reactor
+    def get_start_args(self):
+        return {}
+    def invoke_shutdown(self, msg):
+        self.shutdowns.append(msg)
+
+class BoardConfig(FakeConfig):
+    def __init__(self, printer, name, **options):
+        FakeConfig.__init__(self, printer)
+        self.name, self.options = name, options
+    def get_name(self):
+        return self.name
+    def getlist(self, option):
+        return self.options[option]
+    def getfloat(self, option, default=None, **kwargs):
+        return self.options.get(option, default)
+    getboolean = getfloat
+
+class ParamGcmd(FakeGcmd):
+    def __init__(self, gcode, **params):
+        FakeGcmd.__init__(self, gcode)
+        self.params = params
+    def get_float(self, name, default=None, **kwargs):
+        return self.params.get(name, default)
+
+class BoardMachine:
+    def __init__(self, temp, cooling=True, **cooling_options):
+        self.printer = printer = BoardPrinter()
+        self.reactor = reactor = printer.reactor
+        reactor.tick = self.tick
+        self.extension = BoardExtension(reactor, temp)
+        config = BoardConfig(printer, "temperature_sensor chamber")
+        self.board = config.board = stock_extension.ExtensionTemperature(
+            config, self.extension)
+        self.sensor = temperature_sensor.PrinterSensorGeneric(config)
+        printer.objects['temperature_sensor chamber'] = self.sensor
+        self.guard = chamber_protection.ChamberProtection(BoardConfig(
+            printer, "chamber_protection",
+            fans=["fan_generic chamber_fans", "fan_generic filtration_fan"]))
+        printer.objects['chamber_protection'] = self.guard
+        self.cooling = None
+        if cooling:
+            self.cooling = chamber_cooling.ChamberCooling(BoardConfig(
+                printer, "chamber_cooling", fans=["fan_generic chamber_fans"],
+                **cooling_options))
+            printer.objects['chamber_cooling'] = self.cooling
+        # (klippy connects and is ready: the board is asked at once)
+        for section in (self.guard, self.cooling):
+            if section is not None:
+                section._handle_connect()
+        self.board._handle_ready()
+        self.board._sample(reactor.now)
+        self.gcode = printer.objects['gcode']
+        self.said = self.gcode.said
+        self.fans = printer.objects['fan_generic chamber_fans'].fan
+        self.bed = printer.objects['heater_bed']
+        self.bed_heater = printer.objects['heaters'].heaters['heater_bed']
+    # A second: the board is asked every five, the sections look each one
+    def tick(self):
+        now = self.reactor.now = self.reactor.now + 1.
+        if not now % 5.:
+            self.board._sample(now)
+        for section in (self.guard, self.cooling):
+            if section is not None:
+                section._step(now)
+    def run(self, seconds):
+        for i in range(int(seconds)):
+            self.tick()
+    def gcmd(self, **params):
+        return ParamGcmd(self.gcode, **params)
+    # What a status command says
+    def status(self, section):
+        if section is self.guard:
+            section.cmd_CHAMBER_PROTECTION_STATUS(self.gcmd())
+        else:
+            section.cmd_CHAMBER_COOLING_STATUS(self.gcmd())
+        return self.said.pop()
+
+# (#554) A thermistor that is unplugged or broken: the board answers, and
+# says 0.  That is no temperature of the chamber, and no "not yet" either:
+# the chamber counts as one that is not read, as with a board that does not
+# answer.  Klippy goes on, and says what there is.
+def test_no_thermistor():
+    # Not there when klippy starts
+    m = BoardMachine(0.)
+    guard, cooling, said = m.guard, m.cooling, m.said
+    m.bed_heater.set_temp(110.)
+    cooling.cmd_M141(m.gcmd(S=20.))
+    m.run(60)
+    check(guard.state == "ok" and guard.temperature is None and not said
+          and cooling.temperature is None,
+          "no thermistor, the first minute: %s, %s, %s, %s"
+          % (guard.state, guard.temperature, cooling.temperature, said))
+    m.run(1)
+    check(guard.state == "overheating" and m.fans.power == 1.
+          and guard.temperature is None and len(said) == 1
+          and "sensor has given no reading for 61 seconds" in said[-1]
+          and "chamber: no reading for 61s, overheating" in m.status(guard)
+          and m.bed_heater.target == 110.,
+          "no thermistor from the start, after 61 s: %s, fans %s, '%s', %s"
+          % (guard.state, m.fans.power, m.status(guard), said))
+    check("chamber: no reading, target 20C, fans held at full power"
+          in m.status(cooling), "the status of the cooling without a"
+          " thermistor: %s" % (m.status(cooling),))
+    m.run(239)
+    check(guard.state == "overheating" and m.bed_heater.target == 110.
+          and len(said) == 1, "after 300 s: %s, %s" % (guard.state, said))
+    m.run(1)
+    check(guard.state == "critical" and m.bed_heater.target == 0.
+          and "no reading for 301 seconds" in said[-1]
+          and "That's critical: the heaters are off" in said[-1],
+          "no thermistor from the start, after 301 s: %s, bed target %s, %s"
+          % (guard.state, m.bed_heater.target, said))
+    m.bed_heater.set_temp(110.)
+    m.run(1)
+    check(m.bed_heater.target == 0.
+          and "still critical (no reading)" in said[-1],
+          "a heater that is set without a thermistor: %s, %s"
+          % (m.bed_heater.target, said[-1]))
+    # M191 waits for no temperature that nothing reads
+    start = m.reactor.now
+    cooling.cmd_M191(m.gcmd(S=40.))
+    check(m.reactor.now - start <= 1., "M191 S40 without a thermistor waited"
+          " %.0f s: %s" % (m.reactor.now - start, said[-1]))
+    check(not m.printer.shutdowns, "klippy was shut down: %s"
+          % (m.printer.shutdowns,))
+    # Plugged in: the reading decides again
+    m.extension.set_temperature(30.)
+    m.run(5)
+    check(guard.state == "ok" and guard.temperature == 30.
+          and cooling.temperature == 30. and "is back at 30C" in said[-1],
+          "a thermistor that is plugged in: %s, %s, %s"
+          % (guard.state, guard.temperature, said[-1]))
+    # ... and an M191 that began before the chamber was critical ends
+    # when it is
+    m = BoardMachine(0.)
+    m.run(10)
+    start = m.reactor.now
+    m.cooling.cmd_M191(m.gcmd(S=40.))
+    check(m.reactor.now - start <= 300. and m.guard.state == "critical",
+          "M191 S40 without a thermistor, begun after 10 s, waited %.0f s:"
+          " %s, %s" % (m.reactor.now - start, m.guard.state, m.said[-1:]))
+    # A wire that breaks later, under the fans of M141
+    m = BoardMachine(45.)
+    guard, cooling, said = m.guard, m.cooling, m.said
+    m.bed_heater.set_temp(110.)
+    cooling.cmd_M141(m.gcmd(S=40.))
+    m.run(120)
+    check(guard.state == "ok" and guard.temperature == 45.
+          and abs(m.fans.power - 0.4) < 0.01 and not said,
+          "a chamber of 45C with a target of 40C: %s, %s, fans %s"
+          % (guard.state, guard.temperature, m.fans.power))
+    # (the last reading stands for a minute, as with a board that does
+    # not answer; nothing is regulated by a 0)
+    m.extension.set_temperature(0.)
+    m.run(30)
+    check(guard.state == "ok" and guard.temperature == 45.
+          and cooling.temperature is None and not said
+          and abs(m.fans.power - 0.4) < 0.01
+          and "chamber: no reading, target 40C" in m.status(cooling),
+          "a thermistor that broke, after 30 s: %s, %s and %s, fans %s, '%s'"
+          % (guard.state, guard.temperature, cooling.temperature,
+             m.fans.power, m.status(cooling)))
+    m.run(31)
+    check(guard.state == "overheating" and m.fans.power == 1.
+          and guard.temperature is None
+          and "sensor has given no reading for 61 seconds" in said[-1]
+          and "chamber: no reading for 61s, overheating" in m.status(guard)
+          and "fans held at full power" in m.status(cooling)
+          and m.bed_heater.target == 110.,
+          "a thermistor that broke, after 61 s: %s, fans %s, %s, '%s', '%s'"
+          % (guard.state, m.fans.power, said, m.status(guard),
+             m.status(cooling)))
+    m.run(240)
+    check(guard.state == "critical" and m.bed_heater.target == 0.
+          and not m.printer.shutdowns,
+          "a thermistor that broke, after 301 s: %s, bed target %s"
+          % (guard.state, m.bed_heater.target))
+    # ... and in a chamber that is too hot: the 0 does not release the fans
+    m = BoardMachine(61.)
+    m.run(10)
+    check(m.guard.state == "overheating" and m.fans.power == 1., "61C: %s"
+          % (m.guard.state,))
+    m.extension.set_temperature(0.)
+    m.run(30)
+    check(m.guard.state == "overheating" and m.fans.power == 1.
+          and len(m.said) == 1,
+          "a thermistor that broke in a hot chamber: %s, fans %s, %s"
+          % (m.guard.state, m.fans.power, m.said))
+    # What the board says of itself
+    class Bus:
+        runtime_user = None
+    class Gcmd:
+        said = None
+        def respond_info(self, msg):
+            self.said = msg
+    board = object.__new__(stock_extension.StockExtension)
+    board.bus, board.state, board.head_power = Bus(), "ready", True
+    board.have_status, board.status_from_start = True, False
+    board.written_outputs = board.outputs = [0] * stock_extension.OUTPUT_COUNT
+    board.outputs_unknown, board.output_error = False, None
+    board.sensor_firmware, board.boot_info = None, {}
+    board._describe_bus = lambda: []
+    for temp, want in ((31.5, "now: 31.5C, fans"),
+                       (0., "now: no temperature (is the thermistor plugged"
+                            " in?), fans")):
+        regs = [0] * stock_extension.STATUS_REGS
+        regs[3] = int(temp * 10. + .5)
+        board.status = stock_extension.decode_status(regs)
+        board.read_status = lambda: board.status
+        gcmd = Gcmd()
+        board.cmd_STOCK_EXTENSION_STATUS(gcmd)
+        check(want in gcmd.said, "STOCK_EXTENSION_STATUS with %.1f in the"
+              " register: %s" % (temp, gcmd.said))
+
+# (#570) Under a hot bed the chamber is warmer than its thermistor, which
+# is low in it, reads: Prusa's firmware goes by a corrected temperature,
+# for its fans and for its protection.  [chamber_protection] goes by the
+# one that [chamber_cooling] has, with its options.
+def test_hot_bed():
+    # The readings of the thermistor from which the chamber counts as
+    # overheating and as critical
+    def limits(m, bed):
+        m.bed.temp = bed
+        first = {}
+        for tenths in range(500, 661):
+            m.extension.set_temperature(tenths / 10.)
+            m.run(5)
+            first.setdefault(m.guard.state, tenths / 10.)
+        return first.get("overheating"), first.get("critical")
+    # ... and by the correction
+    def corrected_limits(bed, **numbers):
+        return tuple([
+            min([tenths / 10. for tenths in range(500, 661)
+                 if chamber_cooling.corrected_temperature(
+                         tenths * .1, bed, **numbers) >= limit])
+            for limit in (60., 65.)])
+    check(corrected_limits(110.) == (57., 62.1)
+          and corrected_limits(100.) == (57.6, 62.7)
+          and corrected_limits(60.) == (60., 65.),
+          "the correction of [chamber_cooling]: %s, %s, %s"
+          % (corrected_limits(110.), corrected_limits(100.),
+             corrected_limits(60.)))
+    for what, bed, want, options in (
+            ("", 110., (57., 62.1), {}), ("", 100., (57.6, 62.7), {}),
+            ("", 60., (60., 65.), {}),
+            # (as on a printer for which Prusa has another number)
+            (", correction_gain: 12", 110.,
+             corrected_limits(110., gain=12.), {'correction_gain': 12.}),
+            (", bed_correction: False", 110., (60., 65.),
+             {'bed_correction': False}),
+            # (Prusa's numbers for a Core One)
+            (", no [chamber_cooling]", 110., (57., 62.1),
+             {'cooling': False})):
+        m = BoardMachine(50., **options)
+        got = limits(m, bed)
+        check(got == want, "a bed of %.0fC%s: overheating and critical from a"
+              " thermistor reading of %s, not of %s" % (bed, what, got, want))
+    # One point, as the two sections tell it
+    m = BoardMachine(63.)
+    m.bed.temp = 110.
+    m.bed_heater.set_temp(110.)
+    m.run(10)
+    both = "chamber: 65.9C (the thermistor reads 63.0C)"
+    check(m.guard.state == "critical" and m.bed_heater.target == 0.
+          and m.guard.temperature == m.cooling.temperature
+          and both + ", critical" in m.status(m.guard)
+          and both + ", target" in m.status(m.cooling)
+          and "chamber is at 66C (the thermistor reads 63C)" in m.said[0],
+          "63C under a bed of 110C: %s, bed target %s\n%s\n%s\n%s"
+          % (m.guard.state, m.bed_heater.target, m.status(m.guard),
+             m.status(m.cooling), m.said))
+
 def run_all():
     main()
     print("ok   the fans and the heaters")
@@ -683,6 +1029,10 @@ def run_all():
     print("ok   two prints of a host in one critical spell")
     test_host_handoff()
     print("ok   a host's print handed to the SD card")
+    test_no_thermistor()
+    print("ok   a thermistor that is unplugged or broken")
+    test_hot_bed()
+    print("ok   the temperature that counts under a hot bed")
     print("PASSED")
 
 if __name__ == "__main__":

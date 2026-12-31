@@ -862,6 +862,89 @@ def test_cut_short(tmpdir):
           "each batch once, in their order: %s" % (times,))
     check(thread.is_alive() and collector.connected, "the collector ended")
 
+# A server that takes the connection and never answers: asleep, busy, or
+# behind a firewall that drops packets.  A write to it waits, here for
+# longer than this test does.  The samples are taken all the same and the
+# other output gets them meanwhile, and the server gets them later, each
+# once and in their order (#576).  (How fast they come is not measured: a
+# machine that stands still for a moment is no fault of the collector.)
+def test_no_answer(tmpdir):
+    path = os.path.join(tmpdir, "klippy3.sock")
+    klippy = FakeKlippy(path)
+    klippy.start()
+    hole = socket.socket()
+    hole.bind(("127.0.0.1", 0))
+    hole.listen(50)
+    # (the samples that an output got, each by its time as a line has it,
+    # however many of them a write had: an output that was busy gets those
+    # that waited at once)
+    class Other:
+        def __init__(self):
+            self.taken = []
+        def write(self, points):
+            self.taken.extend([int(round(p.timestamp * 1e9)) for p in points
+                               if p.measurement == "klipper_collector"])
+    other, count = Other(), 40
+    output = kt.InfluxOutput("http://127.0.0.1:%d" % (hole.getsockname()[1],),
+                             database="d", timeout=60.)
+    collector = kt.Collector(path, [output, other], kt.StatusRecorder("p"),
+                             kt.DEFAULT_OBJECTS, interval=0.1)
+    thread = threading.Thread(target=collector.run, args=(count,),
+                              daemon=True)
+    thread.start()
+    wait_for(lambda: len(other.taken) >= 12 and output.backlog, 10.,
+             "12 samples for the other output while the write to the"
+             " database waits")
+    check(len(output.backlog) == 1 and not output.failing,
+          "the write to the database did not wait: %d batches, failing %s"
+          % (len(output.backlog), output.failing))
+    # The database answers again, and the write that waited ends: nothing
+    # listens any more where it went
+    influx = FakeInflux()
+    output.url = influx.url + "write?db=d&precision=ns"
+    hole.close()
+    thread.join(20.)
+    check(not thread.is_alive(), "the record does not end")
+    taken = [parse_line(line)[3] for r in influx.requests if r[3] == 204
+             for line in r[2].splitlines()
+             if line.startswith("klipper_collector")]
+    # (in the order in which they were taken, which is that of the other
+    # output: not by what the clock said)
+    check(len(other.taken) == count and len(set(other.taken)) == count
+          and taken == other.taken and not output.backlog,
+          "%d samples for the other output, and for the database %d, each"
+          " once and in their order: %s, %s" % (len(other.taken), len(taken),
+                                                other.taken, taken))
+    # A record that ends has written what it took, however long that takes
+    class Slow(Other):
+        def write(self, points):
+            time.sleep(0.3)
+            Other.write(self, points)
+    slow = Slow()
+    kt.Collector(path, [slow], kt.StatusRecorder("p"),
+                 kt.DEFAULT_OBJECTS).run(1)
+    check(len(slow.taken) == 1, "a sample that is not written at the end")
+    klippy.stop()
+    influx.stop()
+
+# The systemd unit takes the user name and the password of the database, or
+# its token, from a file.  Moonraker gives every file of its folders
+# (~/printer_data) to each device that it trusts, by default the whole home
+# network: the file is none of those, and the README names the same one
+# (#577)
+def test_unit_file():
+    folder = os.path.dirname(kt.__file__)
+    with open(os.path.join(folder, "klipper-telemetry.service"),
+              encoding="utf-8") as f:
+        unit = f.read()
+    with open(os.path.join(folder, "README.md"), encoding="utf-8") as f:
+        readme = f.read()
+    files = re.findall(r"^EnvironmentFile=-?(\S+)$", unit, re.M)
+    check(len(files) == 1 and files[0].startswith("/etc/"),
+          "the unit file keeps the password of the database in %s, which"
+          " Moonraker serves" % (files,))
+    check(files[0] in readme, "the README does not name %s" % (files[0],))
+
 # All that the network can come up with
 def net_errors():
     found = [c for c in vars(http.client).values()
@@ -932,8 +1015,11 @@ def test_failing_outputs():
                     collector = kt.Collector("", [output, last], None, [])
                     if name == 'StdoutOutput':
                         sys.stdout = Closed
-                    collector._write([point])
-                    collector._write([point])
+                    # (each output has a thread that writes to it: until
+                    # that is done)
+                    for i in range(2):
+                        collector._write([point])
+                        collector._flush()
                     sys.stdout = stdout
                     what = "%s, %r, %s" % (name, error, code)
                     check(last.taken == 2, "a sample is missing: " + what)
@@ -944,7 +1030,8 @@ def test_failing_outputs():
                     # Standard output that nobody reads is let go
                     gone = (name == 'StdoutOutput'
                             and isinstance(error, BrokenPipeError))
-                    check((output in collector.outputs) != gone, what)
+                    check((output in [w.output for w in collector.writers])
+                          != gone, what)
                     count += 1
         check(said and not [m for m in said if "t0ken" in m],
               "the token is said: %s" % (said,))
@@ -952,7 +1039,9 @@ def test_failing_outputs():
         error, code = BrokenPipeError(), None
         sys.stdout = Closed
         try:
-            kt.Collector("", [kt.StdoutOutput()], None, [])._write([point])
+            collector = kt.Collector("", [kt.StdoutOutput()], None, [])
+            collector._write([point])
+            collector._flush()
             ended = False
         except SystemExit:
             ended = True
@@ -1026,7 +1115,9 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmpdir:
         test_cut_short(tmpdir)
         test_odd_answers(tmpdir)
+        test_no_answer(tmpdir)
     print("ok   telemetry: outputs that fail (%d ways)"
           % (test_failing_outputs(),))
     test_arguments()
-    print("ok   telemetry: arguments")
+    test_unit_file()
+    print("ok   telemetry: arguments, and the unit file")

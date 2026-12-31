@@ -44,6 +44,8 @@ BUS_FAILURES = (('bus_timeouts', "got no answer"),
                 ('bus_exceptions', "were refused"))
 # What a sensor may read at most (C), by what it is
 BOARD_MAX_TEMP = 90.
+# The fans of the extension board, which has a tachometer for each of them
+BOARD_FANS = ('chamber', 'filtration')
 
 # (the texts of a check are shown by macros, as parameters of a g-code
 # command: no semicolon in them, which would end the command there, and no
@@ -135,23 +137,30 @@ class IndxSelftest:
                 % (failed, reports, ", ".join(["%d %s" % (count, text)
                                                for count, text in failures
                                                if count])))
-        extension = self._status('stock_extension')
+        # The extension board and the sensor behind it are asked now.  What
+        # their sections tell as their status is what the board said when
+        # it was last asked: of the sensor that may be at the start of
+        # klippy, and the board's section says "ready" from then on, also
+        # of a board that has stopped answering since.
+        extension = self.printer.lookup_object('stock_extension', None)
         if extension is not None:
-            if extension.get('state') != "ready":
-                problems.append("the extension board is not ready (%s)"
-                                % (extension.get('state'),))
-            elif not extension.get('head_power'):
+            board = extension.read_status()
+            if board is None:
+                problems.append("the extension board can't be read (%s)"
+                                % (extension.status_error,))
+            elif not self._status('stock_extension').get('head_power'):
                 problems.append("the extension board isn't powering the head")
-            elif extension.get('fan_power_fault'):
+            elif board.get('fan_power_fault'):
                 problems.append("the extension board reports a problem with"
                                 " the power of its fans")
             else:
                 found.append("the extension board")
-        sensor = self._status('stock_tool_offset_sensor')
+        sensor = self.printer.lookup_object('stock_tool_offset_sensor', None)
         if sensor is not None:
-            if sensor.get('state') != "ready":
+            state = sensor.get_state()
+            if state != "ready":
                 problems.append("the tool offset sensor is not ready (%s)"
-                                % (sensor.get('state'),))
+                                % (state,))
             else:
                 found.append("the tool offset sensor")
         if problems:
@@ -169,11 +178,25 @@ class IndxSelftest:
             status = bed.get_status(self.reactor.monotonic())
             res.append(("bed", status.get('temperature'),
                         getattr(bed.heater, 'max_temp', 130.)))
-        chamber = self._status('temperature_sensor chamber')
+        chamber = self.printer.lookup_object('temperature_sensor chamber',
+                                             None)
         if chamber is not None:
-            res.append(("chamber", chamber.get('temperature'),
+            res.append(("chamber", self._chamber_temp(chamber),
                         self.chamber_max_temp))
         return res
+    # The thermistor of the chamber hangs on the extension board, and its
+    # sensor keeps the temperature that the board told last, also of a
+    # board that has stopped answering: the board is asked now.  (Another
+    # kind of sensor is one of a micro-controller, and klippy stops when
+    # that is gone.)
+    def _chamber_temp(self, chamber):
+        extension = getattr(getattr(chamber, 'sensor', None), 'extension',
+                            None)
+        if extension is None:
+            return chamber.get_status(self.reactor.monotonic()).get(
+                'temperature')
+        board = extension.read_status()
+        return None if board is None else board['temperature']
     def check_temperatures(self):
         problems, found = [], []
         for what, temp, max_temp in self._temperatures():
@@ -284,10 +307,13 @@ class IndxSelftest:
     # The fans: (what it is called, the object that sets it, how its
     # speed is read: a list of rpm, None where one can not be read)
     def _extension_rpm(self, indexes):
-        status = self._status('stock_extension')
-        if status is None or status.get('state') != "ready":
+        # (the board is asked each time: the speeds that its section tells
+        # are those that it said last, also when it no longer answers)
+        extension = self.printer.lookup_object('stock_extension', None)
+        board = extension.read_status() if extension is not None else None
+        if board is None:
             return [None] * len(indexes)
-        rpm = status.get('fan_rpm', [])
+        rpm = board.get('fan_rpm', [])
         return [rpm[i] if i < len(rpm) else None for i in indexes]
     def _own_rpm(self, name):
         return [self._status(name).get('rpm')]
@@ -316,9 +342,17 @@ class IndxSelftest:
                and not self.printer.is_shutdown()):
             obj.fan.set_speed_from_command(1.)
             self._pause(POLL_TIME)
-    def _run_fan(self, what, obj, min_rpm, read):
+    def _run_fan(self, what, obj, min_rpm, read, of_board=False):
         before = obj.get_status(self.reactor.monotonic())['speed']
         if None in read():
+            if of_board:
+                # The board didn't tell the speed: it doesn't answer, or
+                # this answer was lost.  A fan that nobody has seen turn
+                # has not passed, as a chamber without a reading fails the
+                # temperatures
+                return False, ("the speed of the %s can't be read from the"
+                               " extension board" % (what,))
+            # (a fan without a tachometer is not judged)
             return None, "%s (its speed can't be read)" % (what,)
         try:
             end = self.reactor.monotonic() + self.fan_time
@@ -365,8 +399,8 @@ class IndxSelftest:
         if self._is_fileoutput():
             raise CheckSkipped("no printer")
         problems, found = [], []
-        tests = [(lambda f=fan: self._run_fan(f[0], f[1],
-                                              self.fan_min_rpm[f[2]], f[3]))
+        tests = [(lambda f=fan: self._run_fan(
+            f[0], f[1], self.fan_min_rpm[f[2]], f[3], f[2] in BOARD_FANS))
                  for fan in self._get_fans()]
         tests.append(self._run_heatbreak_fan)
         for test in tests:

@@ -303,7 +303,7 @@ for Klippy.
 | `./pi.sh remove 0`, `./pi.sh insert 0` | Remove or insert filament at a sensor, T0 through T7 |
 | `./pi.sh door open`, `./pi.sh door closed` | Operate the door switch |
 | `./pi.sh dock 0`, `./pi.sh center` | Position the head manually with the motors off. Choose dock 0 through 7. |
-| `./pi.sh chamber 62`, `./pi.sh chamber auto` | Override the chamber temperature in °C or resume the model |
+| `./pi.sh chamber 62`, `./pi.sh chamber auto` | Override the chamber temperature in °C or resume the model. `./pi.sh chamber 0` is an unplugged thermistor: the board reports 0, which Klipper takes for no reading |
 | `./pi.sh fan stalled`, `./pi.sh fan ok` | Stall or restore the heatbreak fan |
 | `./pi.sh fail-pick` | Obstruct the next three pickup attempts |
 | `./pi.sh clear-bed` | Remove the previous model from the virtual build plate |

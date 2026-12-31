@@ -58,7 +58,7 @@ All of it runs in simulation. "On the printer" is the first printer, as of 2026-
 | Chamber vent | `[indx_chamber_vent]`: the lever of the vent, moved with tool 3 (`M870`), open or closed by the filaments of a print as in Prusa's firmware — see [Head power](#head-power) | yes: by hand (2026-12-15) and by a print (2026-12-17) |
 | Fans and lights of the printer | `[stock_extension]`: the cooling fans of the chamber, the filtration fan, the white lights and the RGBW strip as pins of other sections, on an extension board with its stock firmware — see [Head power](#head-power) | yes |
 | Head LEDs | `SET_INDX_HEAD_LED` | yes |
-| Faults | Thermal faults shut Klipper down and lock the heater out until acknowledged | none has come up |
+| Faults | Thermal faults shut Klipper down. A head that still reports one when Klipper starts keeps its heater locked out until acknowledged; a head that lost its power in between reports none, and is not locked out — see [Safety](#safety) | none has come up |
 
 ## What is not ported
 
@@ -107,7 +107,10 @@ The micro-controller only reports to a host that listens. The host tells so four
 after a second without that (or when the host announces a restart) the head is still polled, but no
 status or load cell data is sent. A micro-controller that kept sending while Klipper reconnects
 (`RESTART`, or a restarted Klipper service) could stall the connection: the host takes such a
-report for the acknowledgment of its first message, about one time in sixteen.
+report for the acknowledgment of its first message, about one time in sixteen. Klipper tells that
+it listens from its main thread, and from the thread that receives the reports as well when the
+last time is more than a quarter of a second ago: the reports end with the Klipper process, not
+with a main thread that is busy.
 
 ### Safety
 
@@ -116,7 +119,16 @@ around the bus:
 
 - **Host watchdog.** A non-zero heater target must be confirmed by the host within
   `MAX_HEAT_TIME` (3s) or the micro-controller shuts down, exactly like a `heater_pin`. Only the
-  heater's own update does that; fan or LED changes do not extend the time.
+  heater's own update does that; fan or LED changes do not extend the time. The confirmation
+  comes with the status reports of the head, in the thread that receives them, as that of a
+  `heater_pin` comes with the readings of its sensor. So this heater does not shut the printer
+  down either when Klipper's main thread is kept for some seconds (by a file that is written to
+  a busy SD card): after 5s without that thread (`MAX_MAINTHREAD_TIME` of `heaters.py`) the
+  target is taken from the head, and given back when the thread is back, not before. (The 5s
+  are counted by the host's own estimate of the time as well as by the time of a report: the
+  host follows the 32-bit clock of the xBuddy with the help of the main thread, and the time of
+  a report alone would give the target back 12.8s into a stall that still goes on.) A Klipper
+  that has stopped as a whole confirms nothing, and the micro-controller shuts down.
 - **Bus watchdog.** `max_errors` failed requests of one kind in a row shut the micro-controller
   down. Each kind of request (load cell, status, config) is counted on its own, so a heater target
   that cannot be delivered is noticed even while the load cell is still being read.
@@ -128,10 +140,22 @@ around the bus:
   xBuddy when there is no `reset_pin`. It also means the bus must never go quiet for that long
   while the head is in use; after a shutdown the micro-controller therefore writes every 250ms.
   A `FIRMWARE_RESTART` usually takes longer than 900ms, so the head restarts with it and reports a
-  `watchdog_reset`, which is acknowledged automatically.
+  `watchdog_reset`, which is acknowledged automatically. A head that is powered through the
+  extension board (see "Head power") loses its power with the reset of the xBuddy instead, and
+  reports a `power_reset`, acknowledged the same way.
 - **Thermal faults.** The head stops and resets itself on its own thermal faults and keeps them
-  latched. Klipper shuts down when one appears. After a restart the heater stays locked out until
-  `INDX_HEAD_CLEAR_FAULTS`, which only unlocks it if the head then reports the fault as gone.
+  latched while it has power. Klipper shuts down when one appears. A head that still reports the
+  fault when Klipper starts keeps its heater locked out until `INDX_HEAD_CLEAR_FAULTS`, which only
+  unlocks it if the head then reports the fault as gone. **The lockout holds only while the head
+  keeps its power.** Going by Prusa's sources, a head without power forgets its faults, and the
+  `FIRMWARE_RESTART` that the shutdown calls for takes the power of a head on the extension
+  board, which is where the head of this printer is. After it nothing is latched and the nozzle
+  heats again without `INDX_HEAD_CLEAR_FAULTS`; `klippy.log` has `latched faults: power_reset` for
+  that start, as for any start after a loss of power, and nothing of the thermal fault. What is
+  lost is the acknowledgment, not the protection: a fault whose cause is still there stops the
+  head again. The shutdown is the only notice then: `INDX head fault: ...` if a status report of
+  the head still carried the fault, `INDX head communication lost` if the head had reset itself
+  before one did (the simulated head does).
 - `[verify_heater]` works as usual, on the temperature reported by the head.
 
 The head runs its own control loop. `control:` / PID settings of the heater section are not used,
@@ -251,8 +275,9 @@ the macros of `coreone/macros` move the head to; the defaults are the Core One's
 
 The head hangs on a port of the extension board. The board keeps that port without power until
 its firmware is told otherwise, and after every reset of the xBuddy (a `FIRMWARE_RESTART`
-included) the board starts over with the port off. What turns it on depends on the firmware of
-the board:
+included) the board starts over with the port off. A head that was without power knows nothing
+of a thermal fault that it had stopped on (see "Safety"). What turns the port on depends on the
+firmware of the board:
 
 **The board runs this fork's Klipper firmware** (it was flashed, see `OWNERS_GUIDE.md`): add the
 `mmu_power` output (bit 2) to `enable_bits` of `[tca6408a]`.
@@ -336,7 +361,12 @@ printer that has nothing on it. White is `led_red`, `led_green` and `led_blue` t
 **A chamber that gets too hot** softens what the printer is made of and what it prints.
 Prusa's firmware watches the thermistor of the board and overrides the fans
 (`src/feature/chamber/fan_cooling.hpp`, `overheating_alarm.cpp`; the numbers are a Core
-One's), and `[chamber_protection]` does the same with the fans that it is given:
+One's), and `[chamber_protection]` does the same with the fans that it is given. The
+temperatures below are those that Prusa's firmware goes by (since 6.6.0): what the thermistor
+reads, and a little more under a hot bed, as
+[the temperature of the chamber](#the-temperature-of-the-chamber) has it. Under a bed of
+110 °C the fans go to full power when the thermistor reads 57.0 °C, and the print is stopped
+when it reads 62.1 °C.
 
 ```
 [fan_generic chamber_fans]
@@ -377,24 +407,36 @@ fans: fan_generic chamber_fans, fan_generic filtration_fan
   a print that the host starts after that one.
 - **Below 55 °C** the fans are what they were set to again. A chamber that was critical stays
   that until then, however it cools down.
-- **Without a reading for `max_reading_age` seconds** (the board does not answer) the chamber
+- **Without a reading for `max_reading_age` seconds** the chamber
   counts as overheating, and **after `critical_reading_age`** as critical: the last
   temperature is not taken for the one that there is. The fans hang on the same board and may
   not get to hear of it; the heaters do not. The next reading decides again, and a chamber that was
   too hot before that still has to cool below 55 °C. A board that
   misses an answer now and then, or is not asked during a homing move, is no matter.
+- **A sensor without a reading** is a board that does not answer ("The chamber temperature
+  hasn't been read for 61 seconds"), or a thermistor that is unplugged or broken ("The chamber
+  sensor has given no reading for 61 seconds (is its thermistor plugged in?)"). The board says
+  0 for such a thermistor, which is no temperature. Prusa's firmware stops with a MINTEMP error
+  for it; here Klipper keeps running and the rule above holds, from the start of Klipper for a
+  thermistor that was never there. So after five minutes no heater stays on until the
+  thermistor reads again. Mainsail and the printer's screen show 0 °C for it, and
+  `STOCK_EXTENSION_STATUS` says "no temperature".
 
 It regulates nothing: below those temperatures the fans do what they are told
 (`SET_FAN_SPEED`). The two g-code templates run once when a state begins, after what the
-section does by itself, with `temperature` as a variable; one that fails is said and
+section does by itself, with `temperature` as a variable (the last one that was read, none
+if there was none); one that fails is said and
 changes nothing of the rest. A fan with a `max_power` is given that, and gets back what it
 was asked for. `printer.chamber_protection` has
-`state` (`ok`, `overheating`, `critical`), `temperature` (none without a reading),
-`reading_age` and `held_fans`;
-`CHAMBER_PROTECTION_STATUS` prints them. A sensor that has not read anything yet does
-nothing, and so does a klippy that is shut down: it can not run a fan. ⚠ Simulated only.
+`state` (`ok`, `overheating`, `critical`), `temperature` (the one that counts; none without a
+reading), `reading_age` and `held_fans`;
+`CHAMBER_PROTECTION_STATUS` prints them, with what the thermistor reads where that is another
+temperature. A sensor that doesn't know when it reads (any but the board's) does nothing
+before its first reading, and a klippy that is shut down does nothing either: it can not run a
+fan. A printer without `[chamber_cooling]` gets the correction for the bed with Prusa's numbers
+for a Core One. ⚠ Simulated only.
 
-**The temperature of the chamber.** PrusaSlicer writes the temperature that a filament wants
+<a id="the-temperature-of-the-chamber"></a>**The temperature of the chamber.** PrusaSlicer writes the temperature that a filament wants
 the chamber to have into every file - `M141 S20` for PLA, from the filament profile - and
 `M191` where a filament has a minimal one. A Core One has nothing that heats its chamber but
 the bed, and the two fans that cool it. Prusa's firmware runs those fans towards the target,
@@ -432,12 +474,17 @@ fans: fan_generic chamber_fans
   `wait_tolerance`. It waits as `M190` does - nothing else runs meanwhile - and gives up
   after `wait_timeout` seconds with a message, where Prusa's firmware asks: the bed alone
   warms a chamber slowly, and may not get it there.
-- The temperature that counts is the one that Prusa's firmware shows and regulates: the
-  thermistor is low in the chamber, and under a bed that is hotter than it reads the chamber
-  is taken to be a little warmer (35 °C under a bed of 60 °C count as 35.9 °C).
+- The temperature that counts is the one that Prusa's firmware shows, regulates and protects
+  by: the thermistor is low in the chamber, and under a bed that is hotter than it reads the
+  chamber is taken to be a little warmer (35 °C under a bed of 60 °C count as 35.9 °C, 57 °C
+  under a bed of 110 °C as 60.1 °C).
   `bed_correction: False` takes the thermistor as it is. `correction_gain` and
   `correction_chamber_max` are the two numbers of that correction that Prusa's firmware has per
-  printer (`chamber.cpp`): 6 and 60 on a Core One.
+  printer (`chamber.cpp`): 6 and 60 on a Core One. `[chamber_protection]` goes by the same
+  temperature, with these options.
+- A sensor without a reading (a thermistor that is unplugged or broken, see above) has no
+  temperature: nothing is regulated, `CHAMBER_COOLING_STATUS` says "no reading", and `M191`
+  goes on waiting until `[chamber_protection]` counts the chamber as critical, which ends it.
 - A `[chamber_protection]` that holds the fans at full power comes first: it keeps what
   the fans are set to meanwhile, and the regulator has them again when they are released.
 
@@ -544,7 +591,9 @@ moves by the same rule (`Chamber::manage_ventilation_state`):
   works with all three, and `CHAMBER_VENT CONTROL=` changes it until the next start.
 
 `printer.indx_chamber_vent` has `state` (`open`, `closed`, `unknown`), `control` and `tool`.
-Without the section `M870` and `CHAMBER_VENT` do nothing. On the first printer (2026-12-15)
+Without the section `M870` and `CHAMBER_VENT` do nothing. A printer whose `[indx_toolchanger]`
+has fewer than four `tools` has no tool 3: there the section needs a `tool:` line that names
+one of its tools, and Klipper doesn't start without it. On the first printer (2026-12-15)
 `M870 O` opened the vent all the way (11.5 s with an empty head) and `M870 C` closed it (6.5 s),
 with Prusa's places and no `lever_offset`; a print has only moved it in the simulation. **Watch
 the first `M870` with a hand on the reset button**: it is a contact beside the docks.
@@ -583,11 +632,14 @@ What to keep in mind:
   the [filament sensors](#filament-sensors) are read all the time. With an older firmware on
   the xBuddy the readings (chamber temperature, fan speeds, filament sensors) are those from
   startup, and the command says so. Without `[indx_head]` the board can be asked at any time.
-- **The chamber temperature is the thermistor as it reads.** `sensor_type: stock_extension`
+- **The chamber sensor shows the thermistor as it reads.** `sensor_type: stock_extension`
   asks the board once in `report_time`, or takes what `[indx_filament_sensors]` read in that
   time, and does not ask during a probing move. Prusa's firmware adds a correction on a Core
-  One that grows with the temperature of the bed (up to 6 °C; `chamber.cpp`); that is not
-  ported. With an older firmware on the xBuddy the sensor shows the reading from startup.
+  One that grows with the temperature of the bed (up to 6 °C; `chamber.cpp`):
+  `[chamber_cooling]` and `[chamber_protection]` go by that corrected temperature, the sensor
+  itself does not show it. A reading of 0 is none: that is what the board says for a
+  thermistor that is unplugged or broken, and the sensor shows 0 °C then. With an older
+  firmware on the xBuddy the sensor shows the reading from startup.
 - **The fans are off unless the config turns them on.** The board's firmware runs them at the
   speeds in its settings, and this section writes 0 for a fan that the config does not name.
 - **The CAN FD bus of the board is the board's.** Its stock firmware is the master of that bus
@@ -642,7 +694,9 @@ head the same way). Only communication was tried: no heating, no fan, no load ce
   (see "Head power").
 - `INDX_HEAD_STATUS` — state, temperatures, heater power and current, supply voltage, fan speeds,
   bus error counters, faults.
-- `INDX_HEAD_CLEAR_FAULTS` — acknowledge latched faults (required after a thermal fault).
+- `INDX_HEAD_CLEAR_FAULTS` — acknowledge latched faults (required to heat a head that still
+  reports a thermal fault when Klipper starts; a head that lost its power reports none, see
+  "Safety").
 - `INDX_HEAD_QUERY_NOZZLE` — ask the head to re-check whether it holds a nozzle.
 - `SET_INDX_HEAD_LED MODE= RED= GREEN= BLUE= RED2= GREEN2= BLUE2= DELAY=`
 
@@ -1143,7 +1197,15 @@ load starts again from the beginning. A tool that had filament before the load k
 `CLEAR_FILAMENT TOOL=<n>` if there is none in it, or pull the filament out where a sensor sees it.
 If the prompt waited until the
 idle timeout turned X and Y off, or a step of the load ended with an error and the nozzle is not in
-the bin, nothing is moved, and the message says how to dock the tool. Each button of a load,
+the bin, nothing is moved, and the message says how to dock the tool. A load of a tool that already
+has filament in its nozzle heats the nozzle first and then feeds slowly all the way, as **Feed
+again** does: the first push of a load is made with a cold nozzle, which is right for an empty one
+and only grinds against filament that has set in it. The printer takes filament to be there if the
+tool has filament in `[filaments]`, which is also so for a load that is started again after it has
+fed (after the idle timeout at "Did filament come out?", say), or if it knows how far the tool's
+filament is pulled back, as after a load that fed and was aborted. A tool that was unloaded is an
+empty one again. `CHANGE_ALL` unloads a tool of its list that has nothing recorded if its sensor
+sees filament, as `CHANGE_FILAMENT` does. Each button of a load,
 of a change and of a cold pull carries the number of what it was shown for
 (`_LOAD_FILAMENT_RUN LOAD=<n>`, `_CHANGE_FILAMENT_LOAD CHANGE=<n>`, `_CHANGE_ALL_LOAD CHANGE=<n>`,
 `_COLD_PULL_PICK PULL=<n>`, and so their Abort): a button of an earlier one that another screen
@@ -1166,7 +1228,15 @@ load, a change and a cold pull can wait for an answer:
 while it does the others do not begin, so finish or abort it first. Filament that is pushed into an
 empty tool (`autoload.cfg`) is not offered to be loaded while a print of a file or of a host runs or
 is paused, but once after it, and an offer that is answered in a print stays: the same button works
-when the print is over. A material button of an offer looks at the sensor and at the tool again: if
+when the print is over. An offer that is still open when a print, a load of another tool, a change,
+a cold pull or the calibration begins is shown again, with the same buttons: the prompt of the other
+one has taken its place on the screens. The offer comes back once the other one waits for no step
+and the printer is not moving. The last message of the other one may still be up then, and the
+offer replaces it: "Cold pull complete", or "Calibration stopped" with its **Save** (`SAVE_CONFIG`
+saves those measurements as well). A jog, a home or a heater that is set puts up no prompt and
+brings no offer back, so what the offer shows by then stays: its list of spools, or the spool that
+was scanned. After **Not now** it is not shown again. A material button of an offer looks at the
+sensor and at the tool again: if
 the filament was pulled out, the sensors do not answer or the tool has filament by now, it is
 refused and nothing is picked, noted or closed.
 
@@ -1233,6 +1303,12 @@ X and Y alone (`G28 X Y`, `COREXY_HOME`) is taken: `PAUSE` has lifted the head o
 `RESUME` goes back to where the print was. After `M25` it is refused, because the head was not
 lifted and `M24` would continue the print from the corner where the home ends.
 
+**From the waste bin the straight way to the bed is through its wall.** A bed mesh and a
+resonance test go to their first place in one line from wherever the nozzle is. Once such a
+command is let in, the same check takes a nozzle that is in the nozzle cleaner out by the
+cleaner's way first, as a tool change does: see [the nozzle cleaner](#nozzle-cleaner), "A tool
+change knows the bin".
+
 It does not matter who sends the command, whether Klipper still holds the pause, or by which name a
 command is sent: what a macro renamed (`rename_existing`) has the rule of the command it was. The
 one line that is let in beside an open question is one that a host sent for its own print before it
@@ -1263,7 +1339,11 @@ there. No print starts while a question is open, of a file or of a host that ann
 `UNLOAD_ALL` and `PURGE_FILAMENT` follow the first row, and so does `INDX_CLEAN_TOOLS`. A second `COLD_PULL` is refused as well: answer the
 prompt of the first one, or `_COLD_PULL_ABORT` ends it and turns its heater off. A cold pull that
 was left does not stop a new one, which ends it first: its step ended with an error, the idle
-timeout turned the printer off, or a print has begun since.
+timeout turned the printer off, or a print has begun since. A cold pull whose prompt is answered
+after the idle timeout goes on: each step heats again, and the last one homes X and Y again. Z is
+not homed then, and a move of X or Y through a bed mesh is a move of Z, which Klipper refuses
+without a home: so that step clears the mesh that the last print has left, as a load and an unload
+do.
 
 The cleanup a second
 after a cancel (`cancel.cfg`: the bed down, the vent closed, the head parked) moves nothing when
@@ -1273,7 +1353,9 @@ closes it). Another print is a print of a file that runs or is paused, or one th
 that came, since the cancel (`_AFTER_CANCEL` notes `print_stats.job_count` plus `host_prints`, and
 `pause_resume.pause_count`): the print that was cancelled still runs out its last moves in that
 second. A cancelled print of a host is over for the tool changer at once: `CANCEL_PRINT` ends it,
-before the host says `HOST_PRINT STATE=end`.
+before the host says `HOST_PRINT STATE=end`. A print that is canceled before it has homed Z (it
+homes X and Y, moves the vent and picks its tool first) leaves the bed where it is, and the mesh of
+the print before it is cleared before the head goes to the back, for the same reason.
 
 **Temperatures** belong to tools. `M104`/`M109` with `T<n>` set the target of tool *n*; without `T`
 they mean the tool in the head. Only that one is heated — a parked nozzle is cold, and the target
@@ -1379,7 +1461,9 @@ a shorter `unlock_y_offset`; they are marked as provisional there and are not de
   are the lift (`P2` by `Z`, `P1` to `Z`, `P0` to `Z` if the nozzle is below), `A` the angle of
   the ramp that Z is raised on while X and Y move, `R` a retraction that is made on the way and
   `V` its speed — the filament of a nozzle that is put away is pulled back on the move, so that
-  nothing is left on the print. Other `W` are an error.
+  nothing is left on the print. `A` is 0 to 90 degrees, the "Ramping slope angle" of the slicer.
+  At 0 and at 90, and without `A`, there is no ramp, as in Prusa's firmware: Z is raised first,
+  then X and Y move. Other `W` are an error.
 - `INDX_FINISH_LOCK` — tighten the lock of a nozzle that was just picked, without extruding. The
   first extrusion after a pick does this by itself; Prusa's profile makes that extrusion
   (`G1 E1.6`) while the nozzle is still below the temperature that Klipper extrudes at.
@@ -1402,7 +1486,10 @@ a shorter `unlock_y_offset`; they are marked as provisional there and are not de
 `printer.indx_toolchanger` has `state` (`unchecked`, `ready`, `unknown_nozzle`), `tool` (-1: none),
 `head_open`, `busy` (a tool change is under way), `notice` (a lost nozzle, until the head holds a
 tool again), `targets`, `docks`, `offsets`, `calibrating`, `head_in_dock` (the dock that the head
-was put into by hand, or that a tool change was cut short in, until it is out), and for a record of
+was put into by hand, or that a tool change was cut short in, until it is out), `out_of_docks` (X
+and Y are homed and the head is in front of the docks as they were calibrated - from the front
+of the one with the smallest Y on, wherever along the row the head is: from there it may go on
+over the bed; the homing script and `SCREEN_MOVE` ask this), and for a record of
 how it does:
 
 - `stats` — since Klipper started: `changes`, `print_picks` (the changes of them that fetched a
@@ -1469,7 +1556,17 @@ nozzle), and `SET_FILAMENT` without `TOOL=` is for that tool. With an empty head
 that does not begin with a letter: `PETG-CF`, `PLA+`, `PA6-CF`, `FLEX-85A`, `TPU-95A`. Such a name
 is noted as it is written and has the temperatures and speeds of the material it begins with, so
 `TPU-95A` is a flexible filament. A name that goes on with a letter is another material (`PCTG` is
-not `PC`, `PAHT` is not `PA`): it is refused until it has a `[filaments NAME]` section of its own. A
+not `PC`, `PAHT` is not `PA`): it is refused until it has a `[filaments NAME]` section of its own.
+Such a section has the values that it gives and the defaults for the rest (no chamber temperature,
+no filtration), and nothing of the material that its name begins with. Without one the printer
+knows nothing about the material: a print with `PCTG` leaves the chamber vent as it is, and a file
+that was sliced for `PCTG` is not one for a tool with `PC`. A name with a blank after its preset,
+or with nothing between the two, is another material as well: `PC Blend` is noted without its
+blank, as `PCBLEND`, and that and `PETGCF` no longer have the values of `PC` and of `PETG`. Write
+`PC-BLEND` and `PETG-CF`. For a tool that has such a name saved from an earlier version, run
+`SET_FILAMENT TOOL=<n> TYPE=<material>` once (`TYPE=PC-BLEND`, say): until then the printer has no
+temperatures for it, and a print of a file that was sliced for `PC` stops at its start with
+"FILAMENT MISMATCH". A
 change without `FILAMENT=` gives a tool the material that it has. If that is one that cannot be
 loaded (`SET_FILAMENT` notes any name), the change asks for `FILAMENT=`. All of this is checked, for
 every tool of a `CHANGE_ALL`, before anything is picked, unloaded or noted.
@@ -1547,6 +1644,11 @@ Pages and slicers read it per tool in `printer.filaments.slots`: `material`, `ve
   filament came out. A `PAUSE` without a print is no print here.
 - **A filament change of the print (`M600`) that is not finished leaves the tool empty.** From its
   unload on, `save_variables` has no material for the tool, so a restart of Klipper finds it empty.
+  The tool is noted as out before the old filament is rammed and pulled back, not after: that pull
+  can bring the end of a spool that ran out back to its sensor, which must not count as filament that
+  somebody pushed in (`changes` stays as it is, so the spool is still charged if the print is canceled
+  at the prompt), and an unload that stops halfway, or a restart of Klipper during it, is a change
+  that is not finished too.
   `printer.filaments` still says what the tool had while the prompt waits, with `out` true for the
   tool, and the material counts again once the new filament is fed. If the print ends first (a
   cancel, also one of its host), the tool is empty at once.
@@ -1937,7 +2039,8 @@ On the first printer (2026-12-13, bed down, X and Y only):
 - `COREXY_HOME [REFINE=0] [COARSE=0 [SEARCH=1]]` — home X and Y, coarsely and then precisely.
   Without a calibration it homes coarsely and says so. `REFINE=0` leaves it at the coarse home.
   `COARSE=0` makes the home that there is precise, without homing again (and without a second
-  try). With `SEARCH=1` the position may be off by up to `max_stop_offset`, as one that did
+  try); a nozzle in the waste bin leaves it by the cleaner's way out first. With `SEARCH=1`
+  the position may be off by up to `max_stop_offset`, as one that did
   not come from a home is: the stops are looked for as at the start of a calibration. No
   motor runs into the frame together with the other one then, so no step is lost - which is
   what the dock calibration needs.
@@ -2051,7 +2154,7 @@ the probe it has to do more than home three axes:
 ```ini
 [stepper_z]
 endstop_pin: probe:z_virtual_endstop
-position_min: -2            # how far a probe may go below where Z homed
+position_min: -5            # how far a probe may go below where Z homed
 homing_speed: 8             # the first approach
 second_homing_speed: 1.2    # the touch that sets Z
 homing_retract_dist: 2
@@ -2071,7 +2174,7 @@ gcode:
     {% set pos = printer.toolhead.position %}
     {% set xy_stay = 'Z' in params and 'X' not in params and 'Y' not in params
                      and 'x' in printer.toolhead.homed_axes and 'y' in printer.toolhead.homed_axes
-                     and pos.y > -1 and (pos.x < 240 or pos.y < 30) %}
+                     and printer.indx_toolchanger.out_of_docks and (pos.x < 240 or pos.y < 30) %}
     {% if not xy_stay %}
     COREXY_HOME
     {% endif %}
@@ -2110,7 +2213,14 @@ gcode:
   knock at the start of every print, and on 2026-12-15 the load cell, which drifts after a
   pickup, ended a print there before it began. So the head goes on to where Z homes, and rests
   for five seconds before the probe. Not from where that way is not free, in a dock or beside
-  and in the waste bin: there all is homed.
+  and in the waste bin: there all is homed. Where the docks end is what the tool changer says
+  (`out_of_docks` of its status), by the places that the docks were calibrated at: a pick ends
+  `safe_y_offset` (28.6 mm) in front of its dock, wherever that is. The line is the front of
+  the dock with the smallest Y, for the whole row: the head does not stay in front of the dock
+  that it left - after the last one it steps aside, to in front of the dock beside it, and a
+  screen jogs it along the row - and no two docks are calibrated at just the same Y. A fixed
+  line at Y-1 stood there before, and a dock that was calibrated 0.6 mm or more in front of
+  its expected place had every print home X and Y a second time.
 - **An empty head picks tool 0 for the home of Z**, once X and Y are homed, as Prusa's firmware
   picks a tool before it homes Z. A print ends with its tool parked, so this is how "Home all"
   finds the printer afterwards. The made-up Z is taken back before the tool change, which then
@@ -2120,7 +2230,10 @@ gcode:
   way to where it homes: the mesh of the last print may still be there, and a move through a
   mesh is a move of Z. A home that ends in between, with an error or a stop, leaves Z not homed,
   also when it was homed before. A head that holds a nozzle homes with it, and `G28 X Y` picks
-  nothing.
+  nothing. A pick that takes a second try homes X and Y between the two, as every pick does:
+  inside this script that is `COREXY_HOME` once more, safe to start and precise. (A `G28` that
+  a script of `[homing_override]` sends is Klipper's own plain home, each axis once, and the
+  tool changer asked for that one there.)
 - **Z homes where there is a bed**: X10 Y10 is the `Z_SAFE_HOMING` point of Prusa's firmware
   for a Core One with INDX. In front of the bed are the docks, to its right the tool offset
   sensor and the waste bin.
@@ -2192,7 +2305,7 @@ mesh_min: 10, 10
 mesh_max: 240, 195
 probe_count: 7, 7
 algorithm: bicubic
-horizontal_move_z: 2
+horizontal_move_z: 5
 ```
 
 Its speeds, for a `[load_cell_probe]`: Z homes at 19 mm/s, a probe goes down at 10 mm/s first
@@ -2224,7 +2337,8 @@ probe; `coreone/config/machine-common.cfg` has the values it runs with: `speed: 
   nozzle is picked). The price: a load cell that has moved towards the end of its range is
   only noticed when the limit no longer fits into that range.
 - A probe beside the bed finds nothing and ends at `position_min` with "No trigger on probe".
-  Keep `position_min` of Z small.
+  Keep `position_min` of Z small: the -5 of the shipped configuration is what the probe of the
+  tool offset sensor needs, whose top is below that of the sheet.
 - Not ported: the detection of a missing sheet (Prusa's firmware probes at X0 Y0 for it), the
   check that the bed is not further out of level than 2 mm (`MBL_Z_DIFF_CALIB_WARNING_THRESHOLD`,
   after which it offers to align Z), and the bottom of Z, which Prusa's firmware finds with the
@@ -2569,9 +2683,13 @@ Three more things can have changed while a script waits, and `_PRINT_CHECK` look
   (`indx_filament_sensors.filament_detected`). For `SET_FILAMENT`, `CLEAR_FILAMENT` and an `UNLOAD_FILAMENT`
   that somebody asks for by what a screen shows: they write over what is recorded. `changes` goes up
   when a material is recorded for the tool, also the same one again, when its spool is another one, when it is
-  emptied, and when its filament leaves the sensor. It is also refused while a load of that tool waits for an
-  answer, and while its filament is out for an `M600`. `NOZZLE=<mm>` is the diameter of its nozzle
-  (`indx_nozzles.nozzles[<n>].diameter`): a new nozzle is no other filament and leaves `changes` as it is.
+  emptied, and when filament comes back to the sensor after it left during a print or a load: it was
+  pulled out and pushed in by hand, and may be another one. Filament that leaves is no change by itself.
+  During a print or a load the record is kept while it is out (`SENSOR` tells that), so a spool that ran
+  out counts as the one that the tool had, and with nothing printing the tool is emptied. It is also
+  refused while a load of that tool waits for an answer, and while its filament is out for an `M600`.
+  `NOZZLE=<mm>` is the diameter of its nozzle (`indx_nozzles.nozzles[<n>].diameter`): a new nozzle is no
+  other filament and leaves `changes` as it is.
 
 ```
 _PRINT_CHECK JOB=none TOOL=1 TYPE="PLA" CHANGES=12 SENSOR=1
@@ -3024,13 +3142,15 @@ Then the results are judged together:
   measurements differ by how well a nozzle seats twice and by what moved in between: a machine
   that warms up, a sensor that is loose, steps that were lost. More than `max_closing_error`
   apart, and the pass is not believed either. The difference is reported
-  (`Tool 0 once more: ...`) and is `closing` in `last_result`; nothing is corrected by it.
+  (`Tool 0 measured again: ...`) and is `closing` in `last_result`; nothing is corrected by it.
 - What all nozzles have in common is put down to the sensor: if their average is more than
   `sensor_position_update` away from zero, the position of the sensor is corrected
   (`calibrated_sensor_position`, kept by `SAVE_CONFIG`) and the offsets are reduced by it. An
   average beyond `sensor_position_error` is an error — the sensor is not where the configuration
   says.
-- The first tool measured keeps its Z offset; the others are set relative to it.
+- The first tool measured keeps its Z offset; the others are set relative to it. (Which is why
+  a list that leaves tools out is refused when its first tool has got another nozzle since its
+  Z was measured: see `REFERENCE` and `STALE` below.)
 
 A calibration that fails changes nothing, and raises Z a little to get the nozzle clear.
 
@@ -3210,6 +3330,22 @@ be able to go a little below zero for the probe on the sensor (`position_min` of
   named, those whose nozzle was changed since their offsets were measured
   ([`[indx_nozzles]`](#the-nozzle-of-each-tool)), against the first tool that is up to date
   (or `REFERENCE`); with all of them stale it is a calibration of all, as without the option.
+  **The tool that the others are measured against may not have got another nozzle since**:
+  the reference, and without one the first tool of the list, which keeps its Z. After a nozzle
+  change of that tool (`SET_NOZZLE`), `TOOLS=3,4` left tool 3 with the Z of its old nozzle, set
+  tool 4 against that, and counted both as measured. Such a list is refused now, before
+  anything moves, with what to do (`STALE=1`, or a `REFERENCE` that is up to date), and so is a
+  reference whose nozzle was changed since any of its offsets was measured. It is taken when
+  every tool with a calibrated dock is in the list, or when no other tool is up to date: all of
+  them then count from that one. **A restart without `SAVE_CONFIG` is no nozzle change.** The
+  tools that were measured since the last `SAVE_CONFIG` have the offsets of the configuration
+  again after it and count as not up to date (`QUERY_NOZZLES` says so), with the nozzles that
+  they had. That is how a start macro leaves the tools of its print every time, since it
+  can't save: its `TOOLS=` line is taken at the next print as before, and measures them again.
+  (The other side of it: a new nozzle that was measured with `STALE=1` and not saved has the
+  offsets of the old one again after a restart, with no nozzle change noted any more. Such a
+  list is taken then, too. See [After a nozzle was changed](#after-a-nozzle-was-changed),
+  step 3.)
   **`XY=0` measures Z alone, on the bed, without the tool offset sensor** — what a printer can
   do whose sensor is out of reach; it is the default when the configuration has neither
   `[tool_offset_sensor]` nor `[stock_tool_offset_sensor]`, and X and Y stay what they were. Needs Z homed (X
@@ -3248,7 +3384,9 @@ be able to go a little below zero for the probe on the sensor (`position_min` of
 `printer.tool_offset_sensor` has `state` (`offline`, `bootloader`, `no_firmware`, `starting`,
 `ready`), `measuring`, `sample_period`, `faults` and `sensor_errors`;
 `printer.stock_tool_offset_sensor` has `state` (of the board's table: `ready`, `verify`, `flash`,
-`absent`, `no_board`), `started`, `stopping`, `frames`, `gaps` and `sample_period`.
+`absent`, `no_board`), `started`, `stopping`, `frames`, `gaps` and `sample_period`. The `state` is
+what the board said when it was last asked for it: when Klipper started, for a measurement, by
+`STOCK_TOOL_OFFSET_SENSOR_STATUS` or by the self-test. To know what it is now, run one of the last two.
 
 ### Where it differs from Prusa's firmware
 
@@ -3389,6 +3527,24 @@ sent `P0` without `G12 S91` between them, and the nozzle was dragged part of the
 the head by the wall. A slicer's g-code leaves the cleaner before it parks; what is typed, or
 written into a macro, may not. ⚠ Simulated only.
 
+**What goes across the bed by itself is taken out of the bin first.** A bed mesh
+(`BED_MESH_CALIBRATE`, and with it `G29 P1` and the Calibrate button of a web interface) and a
+resonance test (`SHAPER_CALIBRATE`, `TEST_RESONANCES`) go to their first place in one straight
+line from wherever the nozzle is, and know nothing of the bin: from the brush, where `G12` and
+`INDX_CLEAN_NOZZLE` leave the nozzle, the first move of a mesh went through the wall. Such a
+command now takes the nozzle out
+of the cleaner first, by the cleaner's way out, whoever sends it and also as a step of a macro
+of your own (`klippy/extras/indx_gate.py`, `ACROSS_THE_BED`; `BELT_TUNE` and
+`CALIBRATE_PHASE_COGGING` are in it too, for a printer that has those sections). A home that is
+only made precise (`COREXY_HOME COARSE=0`) does the same before it goes to its corner. A command
+that is refused moves nothing; one whose own check fails after that (a mesh with a parameter
+that it does not take) has taken the nozzle out by then. What stays where the nozzle is, or goes
+where it is told, is left alone: `PROBE`, `PROBE_ACCURACY`, `NOZZLE_CLEAN_GATE`, and
+`LOAD_CELL_TOUCH`, which feels the walls of the bin from inside. So is a move of your own (`G1`),
+and a home, which finds its way [by itself](#a-start-from-anywhere). ⚠ Unit test only
+(`coreone/test/indx/cleaner_exit_test.py`, against the walls of the simulated bin): not run in
+the simulated machine or on a printer.
+
 `printer.indx_nozzle_cleaner` has `origin`, `running`, `sequence_counts`, `in_cleaner` (the
 nozzle is in the waste bin or at the brush: `G12 S91` is its way out) and `probing_temp` (what
 `FOR_PROBING=1` has set the nozzle in the head to, until it comes into the cleaner again; `None`
@@ -3503,6 +3659,20 @@ section is in `wastebin.cfg`; its one option, `purged_gcode`, is what runs after
 - The temperatures of `FOR_PROBING=1` come from the `[filaments]` table (`nozzle` and `preheat`
   of the filament of the tool). A tool with the wrong filament set is purged at the wrong
   temperature.
+- **`INDX_PA_CALIBRATE`, `M574 I`, `INDX_CLEAN_TOOLS`, and `INDX_AUTO_RETRACT` if it went over the
+  bin itself, take the nozzle out of the cleaner after an error in there as well.** A head that
+  takes no heat, a heater that is turned off, a wipe or a purge that fails: the nozzle goes out by
+  the cleaner's exit, to the point in front of the corner of the bin, and then the error is told.
+  Not after a shutdown, and if the way out fails as well the nozzle stays (the log says so).
+  **`INDX_CLEAN_NOZZLE FOR_PROBING=1` leaves the nozzle where it stopped**, and so do `G427` and the
+  tool offset calibration when their cleaning fails: it is also the last step of a filament change
+  before the first layer ([Printing from PrusaSlicer](#printing-from-prusaslicer)), and `RESUME` is
+  held while the nozzle of a change that didn't finish is in the bin ("Run M600 and answer its
+  question again. Or run G12 S91 to move the nozzle out, then RESUME"). `G12`, `G750` and
+  `INDX_CLEAN_NOZZLE SEQUENCE=` leave the nozzle where their sequence ends or stops as well, as
+  does a load, a purge or a filament change that fails in the bin: `G12 S91` is the way out, and a
+  tool change, `G27`, a pause and the moves of the screens take it by themselves. A jog from a
+  console does not.
 
 ## Automatic retraction
 
@@ -3754,6 +3924,16 @@ while a print runs or is paused, of a file or of a host.
   back when the next file is loaded or a host says that its print begins (`HOST_PRINT`). The
   console then says what they were. A file or a host that sends an `M220` of its own keeps it.
   A print of a host that does not say when it begins starts with what is set at that moment.
+- **A pause at a layer ends with its print.** Mainsail's "pause at next layer" and "pause at
+  layer" (`SET_PAUSE_NEXT_LAYER`, `SET_PAUSE_AT_LAYER` of `mainsail.cfg`) are for the print that
+  runs. Mainsail clears them when they have paused it and when it is canceled. One that the print
+  doesn't reach (set in its last layer, or for a layer that the file doesn't have) is cleared by
+  `[indx_gcode]` when the print is over, however it ends, and the console says so: it would
+  pause the next print, "at next layer" at its first line, before it homes or heats. One that
+  you set while nothing prints is for the next print and stays, unless you set it in the first
+  seconds after a print (at most 5), before the printer has seen that the print is over: then
+  it goes with that print, and the console says so. Nothing is done on a printer without
+  Mainsail's macros.
 
 ## Hotend temperature model
 
@@ -3858,13 +4038,24 @@ a print runs or is paused, of a file or of a host that streams it, and in a paus
 
 | Check | Passes when |
 |---|---|
-| `boards` | the head is ready, reports no fault and gets 21 to 26 V, and next to no request to it failed: one in a thousand, counting those without an answer, with a damaged one, and those it refused (the message says which); the extension board is ready and powers the head; the tool offset sensor is ready (each of the last two only where the printer has it) |
+| `boards` | the head is ready, reports no fault and gets 21 to 26 V, and next to no request to it failed: one in a thousand, counting those without an answer, with a damaged one, and those it refused (the message says which); the extension board answers, powers the head and reports no fault of the power of its fans; the board lists the tool offset sensor as ready (each of the last two only where the printer has it) |
 | `temperatures` | nozzle, head board, bed and chamber read something that can be true (5 C and up; warm from a print is fine) |
 | `load_cell` | for 3 seconds it delivers its samples at its rate, and all of them are within 150 g of each other with nothing at the nozzle. A reading that doesn't change at all is a load cell that measures nothing, and fails |
 | `filament_sensors` | the sensors of the tools answer (which tools have filament is told, and so is a sensor that is not calibrated yet: neither is a fault) |
-| `fans` | every fan gets to its speed at full power within 10 seconds: the print fan (3000 rpm), each of the two chamber fans (4000), the fan of the advanced filtration (1500), the fan of the docks (3000), and the fan of the heat break. Each runs for some seconds and is then what it was. A section that runs a fan by itself meanwhile, as the filter's does for ten minutes after a print, doesn't spoil its test. A fan whose speed can not be read is named and not judged |
+| `fans` | every fan gets to its speed at full power within 10 seconds: the print fan (3000 rpm), each of the two chamber fans (4000), the fan of the advanced filtration (1500), the fan of the docks (3000), and the fan of the heat break. Each runs for some seconds and is then what it was. A section that runs a fan by itself meanwhile, as the filter's does for ten minutes after a print, doesn't spoil its test. A fan without a tachometer is named and not judged; a chamber fan or the filter fan whose speed the extension board doesn't report fails |
 
 The speeds are well below what the first printer's fans run at (5900, 8500, 3400 and 5800 rpm).
+
+What hangs on the extension board is asked of the board when its check runs: the board itself, the
+tool offset sensor, the thermistor of the chamber, and the speeds of the chamber fans and the filter
+fan. The status of their sections is what the board said when it was last asked, and stays that
+after the board or the sensor has stopped answering (`printer.stock_extension` says `ready` from the
+start of Klipper on, and `printer.stock_tool_offset_sensor` may have its `state` from then). So a
+sensor that the board no longer lists as ready fails `boards`, and one whose first read got no
+answer passes. A board that doesn't answer fails `boards`, the chamber has no reading and fails
+`temperatures`, and its fans fail `fans` ("the speed of the chamber fans can't be read from the
+extension board"): a fan that nobody has seen turning has not passed. One lost answer is enough
+for each of these, since a check asks the board once before it judges: run the self-test again.
 
 ```
 [indx_selftest]
@@ -3886,9 +4077,10 @@ The speeds are well below what the first printer's fans run at (5900, 8500, 3400
 of each check as a prompt - on the printer's own screen, on a touchscreen and in Mainsail alike.
 From there it offers the [heater self-test](#heater-self-test): the bed alone, or the bed and the
 nozzle of the tool that is in the head. A heater test that could not be made - the fan of the
-heat break does not turn, the heater did not cool down in time - is shown as `NOT TESTED`, not as
-good. **Bed and nozzle** tests the nozzle that the question named: with another tool in the head by
-then, or none, it is refused, and nothing heats. **Bed only** does not depend on the tool. While a
+heat break does not turn, the heater did not cool down in time, or the test was refused before a
+heater was tested, as with a head that is locked out after a thermal fault - is shown as
+`NOT TESTED` with the reason, not as good. **Bed and nozzle** tests the nozzle that the question
+named: with another tool in the head by then, or none, it is refused, and nothing heats. **Bed only** does not depend on the tool. While a
 load, a filament change, a cold pull or the calibration waits for an answer, no question of the
 self-test or the setup is asked or answered.
 
@@ -3910,7 +4102,9 @@ editor for it:
 - `INDX_SETUP_DETECT` looks for the tool offset sensor among the devices that the extension board
   has found on its bus, and for the fan of the filter by running the third fan output of the board
   for some seconds (`filter_fan_time`, 4) and reading its speed (`filter_fan_min_rpm`, 500). A fan
-  that a section uses already is not run. Nothing looks for the GPIO board.
+  that a section uses already is not run. If the board doesn't answer while the fan runs, the fan
+  is `unknown`, as the sensor is: what the board said of that output before is no answer. Nothing
+  looks for the GPIO board.
 - `INDX_SETUP_PART PART=<tool_offset_sensor|filtration|gpio_board> ENABLE=<1|0>` takes the `#` of
   that line away, or puts it there, and changes nothing else. The file that was there is kept, with
   the time in its name, as `SAVE_CONFIG` does it; if a file has that name already (two changes in
@@ -4014,7 +4208,16 @@ The current window carries a note in Prusa's sources that it is yet to be tuned 
 test since the start of Klipper (`untested`, `passed`, `failed`, `skipped`) with its text
 (`nozzle_message`, `bed_message`). `skipped` is a test that could not be made: a fan that does
 not turn, a heater that did not cool down in time, a nozzle that left the head during the test.
-A heater whose temperature is not read for 30 seconds has failed.
+So is a test that was refused once it had begun, before a heater was tested: the head is locked out
+after a thermal fault (`INDX_HEAD_CLEAR_FAULTS`), holds a nozzle that nobody knows, or the tool for
+the test could not be picked. The nozzle then has the reason as its text and the bed
+`the test didn't start`, in the place of what an earlier test found: `SELFTEST_PRINTER` shows what
+is kept a second after the command, whatever came of it. (A test that is refused because a print
+runs, because something waits for an answer, or because a parameter is not what the command can
+mean, as a `TOOL` that is no tool, changes nothing.) A test that stops after that, before its
+result is there - a head that doesn't take its test mode - leaves each heater that it was asked
+for as `failed`, with `the test didn't finish`. A heater whose temperature is not read for 30
+seconds has failed.
 
 ### Where it differs from Prusa's firmware
 
@@ -4125,8 +4328,14 @@ printer configuration like those of `menu.cfg`.
 | `Nozzle in head` → `It's T0` …, `Head is empty`, `Park in dock 0` | `INDX_SET_TOOL`, and `INDX_PARK_NOZZLE` with the dock that is dialed in — for a nozzle that is not known, see [Tool changing](#tool-changing) |
 | `Dock calibration` → `Calibrate dock 0` … | Starts the calibration of a dock; a dock that has a position reads `Recalibrate dock 0`. The line then reads `Accept dock 0`; push the head into the dock and click it. `Cancel calibration` ends it without a result, `Save & restart` (`SAVE_CONFIG`) keeps the positions. |
 
+A line of `Tool temps` or `Tool filaments` is pressed, dialed with the knob and pressed again, and
+that second press is the only way out of it. **Pressed again as it was, it sends nothing**: the tool
+keeps its target, and its filament with the spool (`SET_FILAMENT` without a spool forgets which spool
+it was). `Park in dock 0` and `Feed` are commands with a number: they run with the one that they
+show.
+
 "Ex0" in the *Temperature* and *Filament* lists of `menu.cfg` becomes the nozzle that is in the
-head, whichever tool that is.
+head, whichever tool that is. Its target is not sent either when it is left as it was.
 
 Other lines of `menu.cfg` are replaced as well, because they know nothing of the docks, the waste
 bin, a print that a host streams, or the part that is still on the bed in a pause:
@@ -4146,12 +4355,28 @@ when the print is over, as it is before each print in Prusa's firmware, and so a
 `[sheets]`, `Z_OFFSET_APPLY_PROBE`) has to be saved while the print runs. With `FROM=<mm>`, the height that
 a screen shows, `SCREEN_LIVE_Z` is refused if another screen has changed it since.
 
+A line of the menu that is left while it is dialed (drawn in blue; with `ui: text`, a `*` in front
+of it) keeps the value of the knob. So that it does not go on from a value that was set back, the
+menu ends that when a print begins, is paused, goes on or ends: the line shows what is set again,
+and it has to be pressed once more to change it.
+
 None of these moves the head, feeds filament, saves the configuration or restarts Klipper while a
-print runs or is paused. `Setup` is still there after a shutdown, for `Restart FW`. The moves, the
-feeds and the unload need the macros of `coreone/macros` (`screen.cfg`, `filament.cfg`) and are left
-out without them.
+print runs or is paused. The moves, the feeds and the unload need the macros of `coreone/macros`
+(`screen.cfg`, `filament.cfg`) and are left out without them.
 
 Lines that move the head are left out of a list that is opened while the printer moves.
+
+**After a shutdown of Klipper the screen keeps its last picture, and the knob does nothing.** A
+board that is shut down takes no drawing commands and no longer reads the knob, as with every
+display of stock Klipper. What the screen shows then is from before: a print that seems to run, a
+temperature. A web interface says why the printer shut down, and `FIRMWARE_RESTART` there (or the
+power switch) brings the screen back.
+
+With `backlight_timeout: <seconds>` in `[display]` the light of the screen goes off (or down to
+`idle_brightness`) once the printer is at rest and the knob was not touched for that long. **A
+press, or the first step of a turn, then only turns the light on**: nobody could read which line it
+would run, so it reaches neither the menu nor a [prompt](#prompts). Further steps of the same turn
+move the selection.
 
 ### Graphical status screen
 
@@ -4168,10 +4393,13 @@ Lines that move the head are left out of a list that is opened while the printer
   The third line is made of a few pixels of the tiles, of the buttons and of the gaps between
   the rows; the panel of the job keeps its size. Without the section the row has the two lines
   it had.
-- The header reads `Changing tool` or `Dock calibration` while the printer is not printing.
+- The header reads `Changing tool` or `Dock calibration` while the printer is not printing. For
+  a print that a host streams it reads `Printing` or `Paused`, as for a file; the panel below
+  keeps the position, because Klipper knows neither the name of that print nor how far it is.
 - The line under the position (under the progress bar while printing) says what needs attention:
-  why the printer shut down, the last error of a command (for 30 seconds), a lost nozzle (until
-  the head holds a tool again), what to do next in a dock calibration, a nozzle that is not known.
+  the last error of a command (for 30 seconds), a lost nozzle (until the head holds a tool
+  again), what to do next in a dock calibration, a nozzle that is not known. (Not why the printer
+  shut down: the screen [keeps its last picture](#menu) then.)
 
 An error of a command is also shown in place of the title of the menu for a few seconds, so that
 a line of the menu that could not do its work says why. Both are there without a tool changer as
@@ -4287,6 +4515,13 @@ nozzles for plain ones.
 3. `SAVE_CONFIG`. Without it the next restart has the offsets of before, and the tool counts
    as not measured again: what was measured is kept beside the nozzle, and compared.
 
+A list with that tool first (`INDX_TOOL_OFFSET_CALIBRATE TOOLS=3,4`) is not the same: the first
+tool of a list keeps its Z, and the others are measured against it. It is refused while the Z
+of tool 3 is not measured for its new nozzle and another tool is up to date, and says to use
+`STALE=1`. That goes by the nozzle change that step 1 has noted, and step 2 ends it: after a
+restart without step 3 the tool has the offsets of its old nozzle again and counts as not
+measured, but such a list is taken. Run `STALE=1` again then, and save.
+
 Offsets that are set by hand (`SET_INDX_TOOL_OFFSET`) count as measured: the axes that the
 command names, and X and Y only when both were set since the nozzle was changed. X and Y on
 the one hand and Z on the other are kept track of apart: a calibration with `Z=0` or `XY=0`
@@ -4373,7 +4608,11 @@ prints that go about as fast as the calibration did (1 to 8 mm/s of filament).
 
 - `INDX_PA_CALIBRATE TEMP=<°C> FEEDRATE=<mm/s of filament> [SLOW_FEEDRATE=<mm/s>] [CYCLES=<n>]
   [STEPS=<n>] [Y=<mm>] [CURVES=1] [FIRST=<s> LAST=<s>]` — calibrate the tool in the head now:
-  into the cleaner, the measurement, a purge and a wipe, and out again. `CURVES=1` reports how
+  into the cleaner, the measurement, a purge and a wipe, and out again. `TEMP` is a temperature
+  that the nozzle can be set to and extrudes at, from `min_extrude_temp` to `max_temp` of
+  `[extruder]` (300 °C at most): another one is refused before anything moves. A calibration that
+  ends with an error in the cleaner - a head that takes no heat, a purge that fails - takes the
+  nozzle out of it before it tells the error. `CURVES=1` reports how
   the force follows the flow with every value tried (thousandths of the way from the force
   before a change to the settled one, a point every 10 ms); `FIRST` and `LAST` try `STEPS`
   values spread evenly between the two in the place of the search.
@@ -4381,8 +4620,8 @@ prints that go about as fast as the calibration did (1 to 8 mm/s of filament).
   [I]` — ask for the calibration of a tool of a print (`S`: through the tool mapping). It is
   made the next time that tool is in the cleaner with its blob shaken off, about to purge
   (`G12 S30` of a tool change, or before the tool is measured). `I`: now, as
-  `INDX_PA_CALIBRATE`. `V` is taken and means nothing, as in the firmware. Unlike in a move,
-  `F` is in mm/s.
+  `INDX_PA_CALIBRATE`, with the same limits for `T`. `V` is taken and means nothing, as in the
+  firmware. Unlike in a move, `F` is in mm/s.
 - `M573 R` — set the pressure advance to the calibrated one of the tool in the head, if it has
   one from this print: a slicer puts it after the `M572` of a filament. `M573 S0` / `S1` turns
   the calibration in a print off and on until the next restart; `M573` alone reports.
@@ -4507,7 +4746,7 @@ Everything below runs without a printer. See `coreone/test/indx/README.md`.
   lose. The filament table and the thresholds are compared with the sources as well.
 - `telemetry_test.py` — the collector by itself: the line protocol, the framing for Prusa's
   metric handler (compared with the strings in the handler's source, with a checkout), writes
-  over HTTP with a server that is away for a while, and a Klipper that restarts.
+  over HTTP with a server that is away for a while or does not answer, and a Klipper that restarts.
 - `tool_mapping_test.py` — the tables of the tool mapping and of the spool joins: what a mapping
   does to the one it takes a tool from, chains of joins, loops, a spool taken out of a chain.
   With `[indx_nozzles]` (`nozzles_test.py`'s fakes): a join to a tool with another nozzle than
@@ -4534,8 +4773,13 @@ Everything below runs without a printer. See `coreone/test/indx/README.md`.
   timing over a head clock wrap, the accelerometer (a vibration and a push of known frequency
   and time, from a chip whose clock is off by 1.3%, lost reads, a head that shakes beyond 2g),
   taps, injected bus errors, emergency stop, firmware restart, host
-  restart, a host that vanishes, host stall while heating, head going silent while heating, the
-  head's bus watchdog, requests of one kind failing while others work, thermal fault and lock-out.
+  restart, a host that vanishes, a main thread that is kept busy while heating (4.5s without a
+  shutdown, and the heater off after 5s of a longer one), host stall while heating, head going
+  silent while heating, the head's bus watchdog, requests of one kind failing while others work,
+  thermal fault and lock-out. `run_stock_extension_test.py` has the thermal fault of a head on
+  the extension board: no lock-out after the `FIRMWARE_RESTART`. `main_stall_test.py` has the
+  main thread away for a minute at the clock of the xBuddy, in a time of its own: the heater
+  stays off from 5s on.
 - `run_toolchanger_test.py` — the same, with a printer: the micro-controller gets simulated motors
   and end stops (`gpio_sim.c`), and `machine_sim.py` models docks that are not quite where they
   are expected, the lock and the nozzles. It reports what a machine would not survive — a head
@@ -4904,7 +5148,8 @@ reading that the driver shares is not found. They cannot show any of this:
 - **Load cell scale and polarity**, probing accuracy, and any filter settings.
 - **The bootloader** of a real head. It is emulated from Prusa's client code; the real one is a
   binary.
-- Whether a head with a latched thermal fault refuses to heat by itself.
+- Whether a head with a latched thermal fault refuses to heat by itself, and that a head
+  without power forgets such a fault (read from Prusa's sources, and simulated that way).
 - The head's 900ms bus watchdog (read from the sources, emulated in the simulator).
 - How fast the head answers. The xBuddy releases the bus and arms its receiver from an interrupt
   that other code can delay by 100µs or so; a head that answers faster than that loses the start

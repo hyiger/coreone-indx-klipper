@@ -534,6 +534,20 @@ class IndxNozzleCleaner:
         toolhead.manual_move([x, y], self.speed)
         toolhead.wait_moves()
         self.printer.lookup_object('gcode_move').reset_last_position()
+    # For a command that takes a nozzle into the cleaner and is to leave it
+    # outside, when that ends with an error in there: the nozzle is not
+    # left in the bin, where a jog from a console would begin behind its
+    # wall.  The error that led here is the one to tell: one of the way out
+    # is only noted, and the nozzle stays where it is.  (Not for
+    # prepare_for_probing, which is the last step of a filament change
+    # before the first layer as well: see there.)
+    def leave_after_error(self):
+        if self.printer.is_shutdown():
+            return
+        try:
+            self._leave()
+        except self.printer.command_error:
+            logging.exception("%s: not out of the cleaner", self.name)
     # For what takes a nozzle from where it is to somewhere else in a
     # straight line and knows nothing of the bin (a tool change, G27):
     #  - a nozzle in the cleaner - in the bin or at the brush - leaves
@@ -644,7 +658,10 @@ class IndxNozzleCleaner:
     # Leaves the nozzle outside the cleaner at the temperature for
     # probing.  If something fails on the way the heater and the fan are
     # what they were before - but a heater that was turned off meanwhile
-    # (a lost nozzle, a chamber that is too hot) stays off.
+    # (a lost nozzle, a chamber that is too hot) stays off.  The nozzle
+    # stays where it stopped: by a nozzle that is still in the bin the
+    # RESUME of a print knows that the last step of its filament change
+    # did not come to its end (get_pause_waits of indx_toolchanger.py).
     def prepare_for_probing(self, tool):
         if self.changer.tool != tool:
             raise self._error("Tool %d isn't in the INDX head, so it can't be"
@@ -717,6 +734,11 @@ class IndxNozzleCleaner:
                 self._set_temp(target)
                 self._wait_temp(target)
                 self.run_sequence('deep_clean')
+            except self.printer.command_error:
+                # (a nozzle that takes no heat, a wipe that fails: not
+                # left at the brush)
+                self.leave_after_error()
+                raise
             finally:
                 if not self.printer.is_shutdown():
                     self._set_temp(0.)

@@ -15,8 +15,10 @@
 #
 # A button of a prompt may move the printer.  So a press counts only for
 # what somebody can have read: not in the first moment after a prompt came
-# up (it was meant for what was there before), not when it woke a dark
-# screen, and not once more while the g-code of a button runs.
+# up (it was meant for what was there before), and not once more while the
+# g-code of a button runs.  (One that wakes a dark screen does not get
+# here: the chip keeps every key that finds the screen dimmed, for the menu
+# as well, see _hook_menu_keys in ili9488_display.py.)
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import logging
@@ -125,8 +127,7 @@ class PromptManager:
     def is_waiting(self):
         return self.prompt is not None and self.hidden
     # The knob.  Returns False for a key that is not for the prompt.
-    def key_event(self, key, eventtime, menu_running, reverse=False,
-                  woken=False):
+    def key_event(self, key, eventtime, menu_running, reverse=False):
         prompt = self.prompt
         if prompt is None:
             return False
@@ -135,8 +136,6 @@ class PromptManager:
                 return False
             self.hidden = False
             prompt.shown_at = eventtime
-            return True
-        if woken:
             return True
         if key in ('long_click', 'back'):
             self.hidden = True

@@ -104,6 +104,12 @@ OUTPUT_HOLD_TIME = 0.100
 # every report_time, unless somebody else did in that time.  A reading is
 # passed on once, with the time at which the board was asked for it: one
 # that is not to be had is not made up from the one before.
+#
+# A register of 0 is no reading.  The board's firmware has nothing below
+# zero, and a thermistor that is unplugged or broken reads far below it
+# (Prusa's printer firmware takes a 0 for a sensor fault as well).  It is
+# passed on as the zero that a sensor without a reading has in klippy,
+# and is no time at which there was a temperature.
 class ExtensionTemperature:
     def __init__(self, config, extension):
         self.printer = config.get_printer()
@@ -112,7 +118,7 @@ class ExtensionTemperature:
         self.report_time = config.getfloat('report_time', 5., minval=1.,
                                            maxval=60.)
         self.temp = self.min_temp = self.max_temp = 0.
-        self.read_time = None
+        self.read_time = self.start_time = None
         self._callback = None
         if self.printer.get_start_args().get('debugoutput') is not None:
             return
@@ -128,21 +134,28 @@ class ExtensionTemperature:
         self._callback = cb
     def get_report_time_delta(self):
         return self.report_time
-    # When the board told the temperature that was passed on last (None:
-    # none yet), for what has to know whether there still is one
-    # (chamber_protection.py).  Not when the board was last read: others
-    # do that as well, and that temperature is passed on later.
+    # Since when there is no newer temperature, for what has to know
+    # whether there still is one (chamber_protection.py): when the board
+    # told the one that was passed on last, or before the first one when
+    # the board was first asked (None: it is not asked).  Not when the
+    # board was last read: others do that as well, and that temperature
+    # is passed on later.
     def get_read_time(self):
+        if self.read_time is None:
+            return self.start_time
         return self.read_time
     def _sample(self, eventtime):
         status = self.extension.poll_status(self.report_time)
         now = self.reactor.monotonic()
+        if self.start_time is None:
+            self.start_time = now
         read_time = self.extension.status_time
         if status is None or read_time == self.read_time:
             # (not read yet, or no answer since)
             return now + self.report_time
-        self.read_time = read_time
         self.temp = status['temperature']
+        if self.temp:
+            self.read_time = read_time
         if self.temp < self.min_temp or self.temp > self.max_temp:
             self.printer.invoke_shutdown(
                 "Extension board temperature %0.1f outside of %0.1f to %0.1f"
@@ -830,9 +843,13 @@ class StockExtension:
         msg = ["Extension board: %s, head power %s"
                % (self.state, "on" if self.head_power else "off")]
         if self.have_status:
+            # (a register of 0 is no temperature: ExtensionTemperature)
+            temp = "no temperature (is the thermistor plugged in?)"
+            if status['temperature']:
+                temp = "%.1fC" % (status['temperature'],)
             msg.append(
-                "%s: %.1fC, fans %s rpm, filament sensor %d%s"
-                % (when, status['temperature'],
+                "%s: %s, fans %s rpm, filament sensor %d%s"
+                % (when, temp,
                    "/".join(["%d" % (rpm,) for rpm in status['fan_rpm']]),
                    status['filament_sensor'],
                    ", fan power fault" if status['fan_power_fault'] else ""))

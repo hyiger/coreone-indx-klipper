@@ -626,6 +626,13 @@ class LoadCellPrinterProbe:
         # suspend() runs before the session claims the loadcell channel, resume()
         # after it ends (including on abort). See [hx71x_filament_sensor].
         self._session_hooks = []
+        # self._probe_session hands itself out as the session of every
+        # probe, so its end is wrapped here, once. Wrapped at each start,
+        # the end of session N ran through N wrappers and resumed the hooks
+        # N times, and about the 950th session of one run of klippy ended
+        # in a RecursionError.
+        self._end_session = self._probe_session.end_probe_session
+        self._probe_session.end_probe_session = self._end_probe_session
 
     def get_probe_params(self, gcmd=None):
         return self._param_helper.get_probe_params(gcmd)
@@ -667,21 +674,21 @@ class LoadCellPrinterProbe:
         # before propagating -- otherwise the filament sensor stays yielded (ch B
         # never re-armed) for the rest of the session.
         try:
-            session = self._probe_session.start_probe_session(gcmd)
+            return self._probe_session.start_probe_session(gcmd)
         except Exception:
             for _suspend, resume in self._session_hooks:
                 resume()
             raise
-        # Resume the hooks when the session ends (wrap its end_probe_session).
-        orig_end = session.end_probe_session
-        def end_probe_session():
-            try:
-                orig_end()
-            finally:
-                for _suspend, resume in self._session_hooks:
-                    resume()
-        session.end_probe_session = end_probe_session
-        return session
+
+    # Resume the hooks when the session ends: this is the end_probe_session
+    # of self._probe_session (see __init__), for whoever holds the session
+    # and for probe.py, which ends the session of a command that failed.
+    def _end_probe_session(self):
+        try:
+            self._end_session()
+        finally:
+            for _suspend, resume in self._session_hooks:
+                resume()
 
     def get_status(self, eventtime):
         status = self._cmd_helper.get_status(eventtime)

@@ -3181,6 +3181,61 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   fakes of the other tests count moves now; `run_filament_sensor_test.py` and
   `run_toolchanger_test.py` stream shorter moves, many to a check, and end the host's print
   with `HOST_PRINT STATE=end`. — 2026-12-21
+- **INDX: out of the waste bin before a bed mesh, no second home after a pick, and three more
+  of homing and the tool offsets (host-side, shipped configuration and macros, NO reflash;
+  ⚠ UNIT TESTS ONLY, not run in the simulated machine or on a printer).** Five findings of a
+  review of homing, probing and calibration:
+  - `BED_MESH_CALIBRATE` (also `G29 P1`, and Calibrate in a web interface) that was started with
+    the nozzle where `G12` or `INDX_CLEAN_NOZZLE` leaves it went to its first point in one
+    straight line, through the wall between the waste bin and the bed; `SHAPER_CALIBRATE` and
+    `TEST_RESONANCES` did the same on their way to the middle of the bed (#547). The check of
+    the commands (`klippy/extras/indx_gate.py`, new `ACROSS_THE_BED`) now takes the nozzle out
+    by the cleaner's way first, as a tool change does, once such a command is let in: also as a
+    step of a macro, and under the name that a macro has given it. A command that is refused
+    moves nothing. `BELT_TUNE` and `CALIBRATE_PHASE_COGGING` are in that list too, and
+    `COREXY_HOME COARSE=0` does the same in `corexy_home_refine.py` before it goes to its
+    corner: from the place of a purge that line was through the wall as well. Left as they
+    are: what stays where the nozzle is or goes where it is told (`PROBE`, `PROBE_ACCURACY`,
+    `PROBE_CALIBRATE`, `NOZZLE_CLEAN_GATE`, and `LOAD_CELL_TOUCH`, which feels the bin from
+    inside), a home, and the tool offset commands, which knew the bin already.
+  - With a dock that was calibrated 0.6 mm or more in front of where it is expected (3 mm are
+    allowed), the `G28 Z` after the first pick of every print homed X and Y a second time, from
+    in front of that dock, and `SCREEN_MOVE` refused to move the head after a pick: both went
+    by a fixed line at Y-1 (#550). `printer.indx_toolchanger` has `out_of_docks` now (X and Y
+    homed and the head in front of the docks as they were calibrated; where none is, where
+    they are expected), and the homing script of `coreone/config/machine.cfg` and `SCREEN_MOVE`
+    of `coreone/macros/screen.cfg` ask that. The line is the front of the dock with the
+    smallest Y, for the whole row. `is_out_of_docks` of `indx_toolchanger.py`, which a spool
+    join asks after a tool change that failed, went by the dock nearest in X: another one than
+    the head has left after the step aside from the last dock, or after a jog along the row,
+    and no two docks are calibrated at just the same Y. A `printer.cfg` with a homing script
+    of its own keeps the fixed line until that script is changed.
+  - `G28` with an empty head picks tool 0 for the home of Z. When that pick took a second try,
+    the home between the two was Klipper's plain `G28 X Y`, which a `G28` is while the script
+    of `[homing_override]` runs: each axis once, with no safe start and nothing measured
+    (#551). `indx_toolchanger.py` asks for `COREXY_HOME` there now, where the configuration has
+    `[corexy_home_refine]`, as the same pick got it outside of a home.
+  - `INDX_TOOL_OFFSET_CALIBRATE TOOLS=3,4` after the nozzle of tool 3 was changed left tool 3
+    with the Z of its old nozzle, set tool 4 against that, and counted both as measured: off
+    against the other tools by what the two nozzles differ in length, with no warning left
+    (#564). A tool whose nozzle was changed since may not be the one that the others are
+    measured against now (`indx_tool_offset.py`, with the new `is_changed` of
+    `indx_nozzles.py`): the first tool of such a list, by its Z, and a `REFERENCE`, by all of
+    its offsets, which only `STALE=1` looked at. Such a calibration is refused before anything
+    moves, and says to use `STALE=1` or a `REFERENCE` that is up to date. It runs as before
+    when every tool with a calibrated dock is in the list, when no other tool is up to date,
+    and after a restart without `SAVE_CONFIG`, which changes no nozzle: a start macro can't
+    save what its `TOOLS=` line measures, and that line is taken at every print. (So a new
+    nozzle that was measured with `STALE=1` and not saved is not known as one any more after
+    a restart, and such a list is taken then as well.)
+  - `coreone/docs/INDX.md` had `position_min: -2` and `horizontal_move_z: 2` in its listings
+    where the shipped configuration has -5 and 5, and a console line `Tool 0 once more:` that
+    reads `Tool 0 measured again:` (#579).
+
+  Tests: new `cleaner_exit_test.py` (the real cleaner, command check, bed mesh and resonance
+  tester against the walls of the simulated bin), `homing_override_test.py` (`test_after_pick`,
+  `test_pick_twice`), `head_in_dock_test.py` (`test_out_of_docks`), `nozzles_test.py`
+  (`test_base_not_up_to_date`), `command_gate_test.py`. — 2026-12-30
 - **INDX stock extension board: its fans and leds can be changed while Klipper runs (host-side,
   no reflash).** `[stock_extension]` wrote the outputs of the board once, at the start, and
   offered nothing that another section could use: a fan of the chamber ran at one speed for a
@@ -3209,6 +3264,45 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   what the sources of the board's firmware say: the two cooling fans of the chamber share a
   pwm signal that the board sets from `fan1` and then from `fan2`, and `fan3` is the
   filtration fan. — 2026-12-13
+- **INDX head: a busy main thread no longer shuts the printer down while the nozzle heats, the end
+  of a probe session is wrapped once, and the documents say when the lockout after a thermal fault
+  holds (host-side, NO reflash; ⚠ SIMULATED ONLY; issues #548, #559, #560).** While the nozzle had a
+  target, a blocking call of 3 to 4 seconds in Klipper's main thread (a state file written with
+  `os.fsync()` to a busy SD card) ended in `Missed scheduling of next INDX head update` and the
+  print was lost: the keepalive that makes the micro-controller report came only from a timer of the
+  main thread and is good for one second, and without reports the target of the heater was not
+  refreshed. `klippy/extras/indx_head.py` now renews a keepalive that is due with each status report
+  as well (`_renew_keepalive`), in the thread that receives the reports and refreshes the target;
+  the end of the reports at a `RESTART` and that renewal share the lock of the head, so that nothing
+  is renewed after it. Reports and refresh go on for as long as the Klipper process lives. A main
+  thread that stays away for 5 s (`MAX_MAINTHREAD_TIME`) has the target taken from the head without
+  a shutdown, and given back when it returns, as `heaters.py` does for a heater on a pin.
+  `IndxHeaterControl` counts those 5 s by the host's own estimate of the present time as well as by
+  the time of the report: that time follows the 32-bit clock of the micro-controller from the
+  answers to clock queries, which the main thread asks for, and with the 168 MHz of the xBuddy it
+  alone would have given the target back to the nozzle 12.8 s into a stall that still went on. A
+  Klipper that has stopped as a whole still ends in the shutdown of the micro-controller.
+  `run_sim_test.py`: `test_main_stall` (4.5 s with a target, and a longer stall until the heater is
+  off; the main thread is kept by a `SAVE_VARIABLE` whose file is a named pipe, for which `sim.cfg`
+  has `[save_variables]`). The new `main_stall_test.py` runs klippy's `ClockSync` at 168 MHz in a
+  time of its own: no target from 5 s to the end of a minute without the main thread, and the target
+  again once that thread is back. `LoadCellPrinterProbe.start_probe_session` of
+  `klippy/extras/load_cell_probe.py` put a new wrapper around the end of the one session object of
+  `probe.py` at every start: the end of session N ran through N wrappers and resumed a shared sensor
+  N times, and about the 950th home of Z, mesh or probe of one run of Klipper (a print makes two)
+  ended in a `RecursionError`, which is a shutdown. The end is wrapped once now, when Klipper
+  starts. `probe_rest_test.py`: `test_sessions` (1200 sessions of a probe that is built as Klipper
+  builds it, a command error in a session, a session that cannot start). `coreone/docs/INDX.md`
+  promised that after a thermal fault of the head the heater stays locked out until
+  `INDX_HEAD_CLEAR_FAULTS`. The lockout is what the head still reports when Klipper starts, and a
+  head without power has forgotten its faults: the head hangs on the extension board, the
+  `FIRMWARE_RESTART` after the shutdown takes its power, and afterward nothing is latched and the
+  nozzle heats again, with `latched faults: power_reset` in the log. That stays as it is, and
+  nothing is kept on the host; INDX.md now says so in the table of what is ported, under "Safety",
+  under "Head power" and at the command, and that such a head reports a `power_reset` after a
+  `FIRMWARE_RESTART`, not a `watchdog_reset`. `run_stock_extension_test.py`: `test_thermal_fault`,
+  which reads the log of that start with `read_log()` (moved from `run_tool_offset_test.py` to
+  `run_sim_test.py`: klippy starts a new log at midnight). No board needs a reflash. — 2026-12-30
 - **Macros: the park of a pause and of a cold pull, and the way of load and unload to the docks,
   are places of the machine also after a SET_GCODE_OFFSET (macros, NO reflash; ⚠ SIMULATED ONLY;
   issues #226, #232).** `_MACHINE_PLACES` of `filament.cfg` undid a G92 but kept the offset of
@@ -3228,6 +3322,59 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `test_filament_renamed` (unload and load after `G92 Y120`, `SET_GCODE_OFFSET Y=-20` and both,
   the way down the cleaner's lane to Y2 checked on the simulated machine); `machine_sim.py` keeps
   the path of the head for a test that asks. — 2026-12-21
+- **Filament: a cold pull and a cancel with the mesh of a print loaded, a load that meets filament in
+  the nozzle, an autoload offer that was lost, and PCTG taken for PC (macros and `filaments.py`,
+  host-side, NO reflash; ⚠ SIMULATED ONLY; issues #549, #561, #562, #563).** Four faults that the
+  adversarial review of 2026-12-30 found. **The last step of a cold pull** (`_COLD_PULL_DOCK`) stopped
+  with "Must home axis first" and left the tool in the head when its prompt had waited until the idle
+  timeout and the bed mesh of a print was still loaded: it homes X and Y only, and its `G1 Y2` from
+  the cleaner's exit to the line in front of the docks has a move of Z in it with a mesh. It calls
+  `_FILAMENT_NO_MESH` after its home now, as `_FILAMENT_LEAVE` does before the same move. The cleanup
+  after a cancel (`_CLOSE_VENT_AFTER_CANCEL` of `cancel.cfg`) failed in the same way, at its `G1` to
+  the back once the vent was closed, for a print that is canceled before it has homed Z (its start
+  homes X and Y, moves the vent and picks its tool first) while the mesh of the print before it is
+  loaded, and the head stayed in front of the docks: the same call. The other moves of g-code in the
+  macros were traced. They run with Z homed, or clear the mesh already, and the extruder moves of the
+  steps of a cold pull have no move of Z in them. **A load that met filament in the nozzle** pushed it
+  15 mm with the motor alone before it heated: the load that the printer tells to start again after
+  the idle timeout at "Did filament come out?", `LOAD_FILAMENT` or `LOAD_ALL TOOLS=` of a tool that
+  has filament, and a load after one that had fed and was aborted, which records the tool as empty.
+  `_LOAD_FILAMENT_RUN` feeds such a tool as **Feed again** does (heat, 40 mm at the speed of the
+  purge, the purge): a tool that has filament in `[filaments]`, which is also what a load that fed has
+  noted there, or whose filament `[indx_auto_retract]` knows to be pulled back by some length. For
+  that, the Abort of a load that fed keeps that length (it clears the record of the material as
+  before), and `LOAD_FILAMENT` forgets it when it feeds and not before its first prompt. A tool that
+  was unloaded is an empty one, with the cold push of before. `CHANGE_ALL` unloads a tool of its list
+  that has nothing recorded if its sensor sees filament, as `CHANGE_FILAMENT` does. **An autoload
+  offer** that was not answered when a load of another tool, a change, a cold pull, the calibration or
+  a print began was on no screen afterward - the other prompt had taken its place, and was ended -
+  but still counted as asked: no other tool was offered, and the idle warning of a full waste bin
+  stayed away, until that tool was loaded or its filament pulled out. `_AUTOLOAD_LOOK` notes that it
+  found a print, or another macro waiting at a prompt, while an offer was open (new variable of
+  `AUTOLOAD`: `behind`) and asks again, with the same buttons, at the first look that finds the
+  printer free; a spool that was scanned meanwhile is shown instead, as before. A printer that only
+  moves or heats (a jog, a home, a heater that is set) is not noted: that puts up no prompt, and the
+  offer's list of spools, a scanned spool's page or the result of a self-test stays on the screens.
+  The offer comes back once the other one waits for no step, also while its last message is still
+  up ("Cold pull complete", or "Calibration stopped" with its Save), which it replaces. **A material
+  whose name only begins like a preset** (PCTG, PPS, PPA, PAHT) had the parameters of that preset:
+  `_normalise` of `klippy/extras/filaments.py` matched the presets by plain prefix, and only the
+  aliases as variants. A print with PCTG closed the chamber vent as for PC, a `[filaments PCTG]`
+  section with nozzle and bed kept the chamber temperature, filtration, heat break and probe
+  temperature of PC, and a file that was sliced for PCTG passed `FILAMENT_CHECK` with PC in the tool.
+  A preset is the base of a name only if no letter follows it (`PETG-CF`, `PLA+`, `PA6-CF`), as for a
+  load. ⚠ A name with a blank after its preset, or with nothing between the two, is another material
+  now as well: `PC Blend` is noted as `PCBLEND`, and that and `PETGCF` had the parameters of PC and
+  of PETG before. Write `PC-BLEND` and `PETG-CF`, and run `SET_FILAMENT TOOL=<n> TYPE=<material>` once
+  for a tool that has such a name saved: until then the printer has no temperatures for it, and a
+  print of a file that was sliced for PC stops at its start with "FILAMENT MISMATCH". Tests that
+  failed before: `maintenance_buttons_test.py` (`test_cold_pull_docks_with_a_mesh`,
+  `test_moves_with_a_mesh`, `test_load_meets_filament`, `test_offer_comes_back`) and
+  `filament_spool_test.py` (`test_names_that_begin_like_a_preset`);
+  `test_offer_stays_away_after_a_move` holds what an offer may not replace. For the simulated
+  machine, with real Klipper: `run_macro_filament_test.py` (`test_cold_pull_idle`) and
+  `run_macro_cancel_test.py` (`test_cancel_before_z`). `coreone/docs/INDX.md` and `FILAMENTS.md` say
+  what changed for an owner. — 2026-12-30
 - **The machine in two files: what Prusa's printers with INDX share, and the numbers of a Core One
   (configuration only, NO reflash; nothing changes on a Core One).** The second step towards a Core
   One L with INDX. New `coreone/config/machine-common.cfg`: the pins of the xBuddy, the extension
@@ -3241,6 +3388,63 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   and sends the board the same commands; only the order in which it creates the bed heater, and with
   it the checksum of the board's configuration and when two of its queries start, changed.
   `printer_config_test.py` knows the new file. — 2026-12-20
+- **INDX: the self-test and the setup ask the extension board, a heater test that was refused is not shown
+  as passed, and a pressure advance calibration looks at its temperature before it moves (host-side, and a
+  comment in `selftest.cfg`; NO reflash; ⚠ SIMULATED ONLY).** Three faults that the review of 2026-12-30
+  found, each with the other places that had the same cause:
+  - The boards check of `INDX_SELFTEST` judged the tool offset sensor by the `state` that
+    `[stock_tool_offset_sensor]` had kept from its last read of the board, which may be the one at the start
+    of Klipper. A sensor that the board no longer listed as ready passed, and one whose first read got no
+    answer failed every self-test until `STOCK_TOOL_OFFSET_SENSOR_STATUS`, a measurement or a restart, and
+    the setup had no Continue button then (#565). The check asks the board now, as that command does. So does
+    everything else in the self-test and the setup that hangs on the extension board, whose section says
+    `ready` from the start of Klipper on and keeps what the board told last, also when the board no longer
+    answers: the board itself ("the extension board can't be read", with the reason), the temperature of the
+    chamber, the speeds of the chamber fans and the filter fan, and the search for the filter fan of
+    `INDX_SETUP_DETECT`. A chamber fan or the filter fan whose speed the board doesn't tell, because it
+    doesn't answer or because one answer was lost, fails `fans` ("the speed of the chamber fans can't be
+    read from the extension board"), as a chamber without a reading fails `temperatures`: left unjudged, a
+    fan that is stuck would pass. A fan without a tachometer is named and not judged, as before. The search
+    took the speed from before the fan ran for "not found" when the board said nothing; it says `unknown`
+    now. The filament sensors are left as they are: their section tells by itself when the board has not
+    answered for five seconds. `klippy/extras/indx_selftest.py`, `indx_setup.py`.
+  - `SELFTEST_PRINTER` sets the timer that shows the heaters' result before it sends `INDX_HEATER_SELFTEST`,
+    as that command ends with an error when a heater fails. A test that was refused once it had begun - the
+    head is locked out after a thermal fault - had kept no result, and a second later the prompt read
+    "Heaters: no problems found", with the bed's result of an earlier test as if it were this one's
+    (#566). Such a test is kept as `skipped` now, the nozzle with the reason and the bed with
+    "the test didn't start", and the prompt says `NOT TESTED`. From there on the bed is marked
+    "the test didn't finish" together with the nozzle, before the head is put into its test mode: a head
+    that doesn't take the mode left the bed's earlier result in place. And `TOOL` is read with `NOZZLE` and
+    `BED`, before the test begins: a `TOOL` that is no tool is refused there, and changes nothing that is
+    kept. No other prompt of the macros shows a kept result after a command that may have refused: the
+    watch of the calibration is set before its step as well, and shows "That didn't work".
+    `klippy/extras/indx_heater_selftest.py`.
+  - `INDX_PA_CALIBRATE TEMP=295 FEEDRATE=5` (and `M574 T295 F5 I`) took the nozzle into the cleaner and
+    shook the blob off before the heater refused the temperature, and left the nozzle in the waste bin,
+    where a jog from a console begins behind the bin's wall; a temperature below `min_extrude_temp` ended
+    the same way at the first extrusion (#567). `TEMP`, and the `T` of `M574 I`, must be from
+    `min_extrude_temp` to what the nozzle may be set to, and are looked at before anything moves, as the
+    `TEMP` of `INDX_CLEAN_TOOLS` is. (The `T` of a print's `M574` is the temperature that the print heats to
+    itself, and is taken as before.) And the calibration now takes the nozzle out of the cleaner after an
+    error in there as well, by the cleaner's exit, unless Klipper is shut down: the new
+    `leave_after_error()` of `indx_nozzle_cleaner.py`. So do `INDX_CLEAN_TOOLS`, which is not available in
+    a print or its pause, and `INDX_AUTO_RETRACT` where it went over the bin itself: a head that takes no
+    heat, for one, left each of them in the cleaner. The error that is told is the one that led there.
+    `INDX_CLEAN_NOZZLE FOR_PROBING=1` is as it was, and with it `G427` and the tool offset calibration: it
+    is the last step of a filament change before the first layer as well, and by a nozzle that is still in
+    the bin `RESUME` knows that this step didn't finish, and is held ("Run M600 and answer its question
+    again. Or run G12 S91 ..."). `G12`, `G750` and the macros leave the nozzle where they stop, as before;
+    `G12 S91` is their way out.
+    `klippy/extras/indx_pressure_advance.py`, `indx_nozzle_cleaner.py`, `indx_auto_retract.py`.
+
+  `coreone/docs/INDX.md` says all of it. Tests: `selftest_test.py` (`test_asked_now`), `setup_parts_test.py`
+  (`test_board_silent`), `heater_selftest_test.py` (`test_refused_before_a_test`), `selftest_macros_test.py`
+  (`test_heaters_refused`), `prompt_fit_test.py`, `pa_refused_test.py` (`test_temperature`,
+  `test_leaves_cleaner`), `tool_commands_test.py` (`test_clean_tools_error`),
+  `auto_retract_heat_test.py` (`test_error_over_the_bin`), and `sd_error_cancel_test.py`
+  (`test_resume_after_a_failed_cleaning`: the hold of `RESUME` after a cleaning that fails in the last step
+  of a filament change, which had no test). — 2026-12-30
 - **INDX: no home out of the last dock after a tool change that was cut short there, and three more
   of the motion review (host-side, `machine.cfg`, macros, NO reflash).** Behind the last dock stands
   the front wall of the waste bin, and a home goes back first. A stop in the middle of a pick or a
@@ -3266,6 +3470,41 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `head_in_dock_test.py` (a stop after each move of a change), `homing_override_test.py`,
   `command_gate_test.py`, `print_change_test.py`; `run_toolchanger_test.py` for the note over a
   restart. ⚠ SIMULATED ONLY. — 2026-12-25
+- **The printer's screen: a press that only lights it, lines that are left as they were, and three
+  more finds of a review (host-side and `menu_indx.cfg`, NO reflash; ⚠ SIMULATED ONLY).**
+  - With `backlight_timeout`, the press of the knob that lit a dark screen was also passed to the
+    menu, which ran the line that had been left selected: `Home All`, or the calibration of a dock,
+    with nobody able to read it (#552). The key hook of the chip (`ili9488_display.py`) now keeps
+    every key that finds the screen dimmed, as the touch driver does. The prompts had a check of
+    their own for this (`woken` in `ili9488_prompt.py`); it is gone, so that the menu and the prompts
+    go by one rule.
+  - A line of `Tools > Tool filaments` that was opened and pressed again as it was sent
+    `SET_FILAMENT` with the same material, and the tool forgot its spool: no color and vendor on the
+    screens any more, and the bridge of Filament DB stopped charging the spool (#553). Klipper's menu
+    runs the g-code of an input at the second press whether the knob was turned or not, and that
+    press is the only way out of the line. The lines of `Tool filaments` and `Tool temps` and the
+    two for the target of the nozzle in the head now send nothing when the value is the one that the
+    tool has. `Park in dock` and `Feed` are commands with a number and still run with the one they
+    show. `Offset Z` is sent as before: it goes out as the knob is turned, and the offset that is
+    set says nothing while an earlier step still waits behind a move of the print.
+  - `Tune > Offset Z` that was left dialed over the end of a print read the old value in the next
+    print, and one step of the knob applied all of it at once: 0.205 mm for a value of 0.200 (#568).
+    `Speed` and `Flow` did the same. The menu (`display/menu.py`) now looks at the print job before
+    each key and each drawing, and ends an edit when the job has changed: a print that begins, is
+    paused, goes on (`RESUME` sets the three back as well) or ends. The line shows what is set
+    again. It also reads the printer again then: a press within half a second of such a change began
+    a new edit with what the last drawing had shown, and that went out without a turn of the knob.
+  - The status screen read `Ready` while a host streamed a print or had paused it, or `Finished`,
+    `Canceled` or `Error` after a file before it (#580). Its header says `Printing` or `Paused` for
+    such a print now (`ili9488_ui.py`).
+  - `INDX.md` said that the screen shows why the printer shut down, and that `Setup > Restart FW`
+    is there then (#569). Neither is so: a board that is shut down draws nothing and reads no knob,
+    as in stock Klipper, and the screen keeps its last picture. The document says that now; the
+    firmware is unchanged.
+
+  Tests: `stock_menu_test.py` (`test_dark_screen`, `test_edit_over_prints`,
+  `test_press_before_drawing`), `screen_ui_test.py`
+  (`test_menu_unchanged`, `test_host_print`, `test_prompt_safety`). — 2026-12-30
 - **INDX: a self-test that passed broken parts, and an extension board that was not asked again
   (host-side, NO reflash; ⚠ SIMULATED ONLY).** Finds of a review. `INDX_SELFTEST` passed a
   load cell whose reading never changed at all, as "steady within 0 g": it fails now. No floor for
@@ -3284,6 +3523,33 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   board kept what they had, until klippy was restarted. It is a flag now, which a new homing move,
   the end of one and a command that failed set right; `homing.py` is unchanged. Tests:
   `selftest_test.py`, and `homing_override_test.py` for the homing moves. — 2026-12-25
+- **The chamber: a thermistor that is unplugged, the temperature under a hot bed, a vent without its tool
+  (host-side, NO reflash; ⚠ SIMULATED ONLY).** Finds of a review.
+  - The extension board says 0 for a chamber thermistor that is unplugged or broken (read from its
+    firmware, not measured on a printer). `[chamber_protection]` and `[chamber_cooling]` took that for
+    "no reading yet", or after good readings for a chamber of 0 °C: no fans at full power at 60 °C, no
+    stop at 65 °C, no fan for `M141`, and `M191` waited its 30 minutes, all without a word (#554). A 0
+    is no reading now (`stock_extension.py`), and a sensor without a reading goes by the rule that there
+    was for a board that doesn't answer, also when it has read nothing since Klipper started: the fans
+    at full power after a minute, the heaters off and the print stopped after five, with "The chamber
+    sensor has given no reading for 61 seconds (is its thermistor plugged in?)". Klipper keeps running.
+    `M191` ends when the chamber counts as critical; `CHAMBER_COOLING_STATUS` and
+    `STOCK_EXTENSION_STATUS` say that there is no temperature. So a printer without its chamber
+    thermistor heats nothing after five minutes, where Prusa's firmware stops with a MINTEMP error.
+  - `[chamber_protection]` compared what the thermistor reads. Prusa's firmware (since 6.6.0) and
+    `[chamber_cooling]` go by the temperature that is corrected for the bed, so under a bed of 110 °C the
+    fans went to full power and the print was stopped 3 °C later than there (#570). It goes by the
+    temperature of `[chamber_cooling]` now, with the options of that section, and its status and its
+    messages name what the thermistor reads beside it. `INDX.md` still said that the correction was not
+    ported.
+  - `[indx_chamber_vent]` without a `tool:` line on a printer with fewer than four `tools` was taken at
+    the start, and each `M870` or `CHAMBER_VENT`, so each start of a print, ended with "Internal error" and
+    a shutdown: its default, tool 3, was not held against the number of tools (#578). It is an error at
+    the start now, which names the tool and the last one that the printer has.
+
+  `chamber_protection.py`, `chamber_cooling.py`, `stock_extension.py`, `indx_chamber_vent.py`. Tests:
+  `chamber_protection_test.py` (`test_no_thermistor`, `test_hot_bed`), `tool_commands_test.py`
+  (`test_vent_tool_count`), `run_stock_extension_test.py`. — 2026-12-30
 - **A nozzle that is not full yet is no tool that feeds nothing (`indx_stuck_filament.py`, NO reflash).**
   In a print of 2026-12-26 tool 7 was reported as not feeding, and the print was paused, although its
   filament came out. It had waited for a day, and the pull went up slowly in its first purge: by 0.8 kg
@@ -3294,6 +3560,27 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   purges: the 8 that fed nothing are found as before, and none of the others is taken for one. A purge
   that is short (13 mm at a tool change, 4 mm of them new filament) still has little time to show a pull.
   Tests: `stuck_filament_test.py` `test_fills`. ⚠ NOT TRIED ON THE PRINTER. — 2026-12-26
+- **A layer pause that a print didn't reach, and a tool change without a ramp (`indx_gcode.py`,
+  `indx_toolchanger.py`, NO reflash; ⚠ SIMULATED ONLY).**
+  Two finds of a review. Mainsail's "pause at next layer" and "pause at layer" (`SET_PAUSE_NEXT_LAYER`,
+  `SET_PAUSE_AT_LAYER`) stayed set when a print ended normally without reaching them: set in its last
+  layer, or for a layer that the file doesn't have. They paused the next print instead, "at next layer" at
+  its first line, before it homed or heated, so a print that was started remotely or with `PRINT_AFTER`
+  didn't happen (#557). Mainsail clears the two only when they pause a print and in its `CANCEL_PRINT`.
+  `[indx_gcode]` now clears them when the print is over, of a file or of a host and however it ends, where
+  it sets speed, flow and the Z offset back, and the console says so. It doesn't when the next print is
+  loaded: a pause that is set before a print starts is for that print. A limit, with no rule in the code:
+  one that is set in the first seconds after a print (at most 5), before the printer has seen that the
+  print is over, is cleared with that print. `INDX.md` says so. Nothing is done on a printer without
+  Mainsail's macros, and no file has to be sliced again.
+  `G27 W3`, the way to the dock in the tool change of a print, refused `A0` ("A must be above 0.0"). That
+  is PrusaSlicer's default for "Ramping slope angle" (Prusa's INDX profiles have 1), and the error of a
+  line of the file: such a print was canceled at its first tool change (#558). `A` is now 0 to 90 degrees,
+  and 0 is no ramp as 90 is, as in Prusa's firmware and in the slicer: Z is raised first, then X and Y
+  move. `INDX.md` has the range.
+  Tests: `new_print_test.py` `test_layer_pause` (the real print job and Mainsail's own macros),
+  `run_macro_cancel_test.py` `test_layer_pause` (two prints in the simulated machine),
+  `tool_commands_test.py` `test_g27_slope`. — 2026-12-30
 - **A tool change is no stuck filament (`indx_stuck_filament.py`, `indx_toolchanger.py`, NO reflash).**
   The motor of the extruder turns the lock of the tools, and that pulls the filament of the tool
   tight. In a print of 2026-12-26 tool 3 was noted that way with 13.4 kg, more than the limit of 12 kg:
@@ -3306,6 +3593,39 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   can be lower than before. A filament that is stuck right after a change is found as ever. Tests:
   `stuck_filament_test.py` `test_tool_change`; `head_in_dock_test.py` `test_change_event`.
   ⚠ SIMULATED ONLY. — 2026-12-26
+- **The installer and its check: five faults that a review found (Raspberry Pi only, NO reflash).**
+  (1) `install.sh --prusa-bbf` took the firmware file of the tool offset sensor out of any INDX
+  `.bbf`, put it in the place of the one that was there and switched the sensor on, without the
+  check that `INDX_SETUP_SENSOR_FIRMWARE` makes. Shown the digest of another file than the sensor
+  has, the board sets the sensor to "flash", and X and Y can't be measured. The installer now puts
+  the `.bbf` with the configuration files. When there is no file of the sensor yet,
+  `SETUP_PRINTER` finds it there and takes the sensor's file out of it, only when the head and the
+  board run that firmware. A file that is there stays: the installer says so, and that
+  `INDX_SETUP_SENSOR_FIRMWARE`, typed in Mainsail's console, replaces it after the same check. The
+  installer takes nothing out of the `.bbf` itself, replaces no file of the sensor and doesn't
+  switch the sensor on (#571). (2)
+  `install.sh --check` ended with "Everything that was looked at is right" when the printer's
+  firmware was of another release than Klipper, unless `refs/tags` of `~/klipper` had both tags,
+  which it has only of versions that were installed there. Two releases with two names are a
+  PROBLEM now, whether their tags are known or not, and a tag is also looked up among those that
+  the installer fetched (`refs/coreone/tags`) (#572). (3) On a card made from the image nothing
+  had noted which version the display shows. When the display's step of the first update failed
+  (a wrong password for sudo), the next run took the new checkout for that version, ran no
+  installer and restarted nothing. `install.sh` now notes the version before the checkout moves.
+  A restart of the display that fails is no longer noted as done either: the next run tries it
+  again (#573). (4) The check advised `install.sh` without a version, which puts the newest
+  release in the place of the Klipper that is there, and for a Klipper from main a `--version`
+  that the installer refuses. Each advice now names the version: the tag of the release, or
+  `main` with the remark that this moves Klipper to today's main and needs a new firmware. For
+  the lines of the web server it names `sudo dockside-web.sh`, which leaves Klipper alone, and
+  for another Klipper in `~/klipper` the two commands of the install guide (#574). (5) An update
+  moved `main` of `~/dockside` to the pinned version also when the owner had committed a change
+  there: the commit was on no branch after it, and nothing was said. `dockside-web.sh` now stops
+  as `install.sh` does for `~/klipper`, with the same words ("commits ... that are nowhere
+  else") (#575). `coreone/config/README.md`, the comment in `tool_offset_sensor.cfg` and the
+  example in `INSTALL_SSH.md` are corrected with it. Tests in `install_update_test.sh`,
+  `check_install_test.sh` and `install_dockside_test.sh`. Run on macOS with stand-ins for GNU
+  sed and mktemp; **not run on a Raspberry Pi.** — 2026-12-30
 - **INDX: a heat break fan that doesn't turn pauses the print (host-side and macros, NO reflash;
   ⚠ SIMULATED ONLY).** The head runs the fan of its heat break by itself, reports when it doesn't
   turn, and goes on heating; nothing in the port looked at that report outside the two self-tests.
@@ -3325,6 +3645,53 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   and `RESUME`), `run_macro_cancel_test.py` `test_heatbreak_fan` (a simulated head whose fan has
   stopped). How the real head reports such a fan is read from its firmware's sources, and has not
   been seen on a printer. — 2026-12-25
+- **Filament DB and telemetry: a spool that ran out is charged, a job number that comes again is another
+  print, and a database that doesn't answer holds nothing up (host-side, macros and tooling, NO reflash;
+  ⚠ NOT TRIED ON THE PRINTER; issues #555, #556, #576, #577).**
+  - A spool that ran out in a print was left out of the print's record in Filament DB, with "its spool
+    changed during the print": with a backup tool ("If T0 runs out", `M864`), and after a runout whose
+    `M600` was canceled at its prompt. `[filaments]` counted a change (`filaments.slots[<n>].changes`)
+    when the filament left the sensor. It now counts one when filament comes back to a sensor that it
+    had left during a print or a load (pulled out and pushed in by hand), and none when it leaves. So a
+    spool that ran out is charged for what its tool fed, and a tool whose filament was changed during
+    the print is left out as before. `_PRINT_CHECK CHANGES=<n>` of a screen sees such a swap once the
+    filament is back; while it is out, `SENSOR=` says so. `klippy/extras/filaments.py` (`_poll`).
+    `M600` now notes the tool as out before it rams the old filament and pulls it back, not after
+    (`_PRINT_CHANGE_UNLOAD` in `coreone/macros/filament.cfg`): that pull can bring the end of a spool
+    that ran out back to its sensor, which would have counted as a swap by hand, and a print canceled at
+    the prompt would still not have been charged. So from the ram on, and no longer only from the
+    prompt on, a restart of Klipper finds the tool empty, and so does the end of the print if the unload
+    stopped there with an error (`M600` again goes on with the change). Until now the tool was still
+    recorded as loaded then, with its filament up to 55 mm back.
+  - A print whose job number Moonraker had given to an earlier print was not recorded, and the status
+    went on saying "waits for Filament DB". Moonraker counts on from the newest job of its history, so a
+    number comes again after that job, or all of them, were deleted in Mainsail. The bridge now tells a
+    print by its job number together with the time of its start: among the prints that are recorded,
+    for a record that waits (the next print's replaced it), and in the mark that its record starts
+    with in Filament DB (`... (Moonraker job 00002A, started 2025-12-19T12:00:00+00:00)`), by which a
+    record whose answer was lost is looked up. The end of a print is matched with its start by the
+    number alone, as before. What an older bridge kept is still read: a record that waits is looked up
+    as it was sent, with the job alone, and the numbers that were kept as recorded stand for no print
+    that comes now. `coreone/host/filament_db_bridge.py`.
+  - Telemetry: with `--influx` and a server that takes the connection and doesn't answer (asleep, busy,
+    behind a firewall that drops packets), each sample waited out the 5 seconds of its write, so 4 of 5
+    samples were never taken, for `--udp` and `--stdout` as well. Each output is now written to by a
+    thread of its own (`OutputThread` in `coreone/telemetry/klipper_telemetry.py`). The samples that it
+    has not got yet, the last 600, go to it in one write when it is free. A name in `--udp` or
+    `--prusa-metrics` that is slow to look up held the samples up the same way, and no longer does.
+    `--once` still ends only when its sample is written.
+  - Telemetry: `klipper-telemetry.service` and the README kept the user name and password of the
+    database, or its token, in `~/printer_data/config/telemetry.env`. Moonraker lists that file on
+    Mainsail's Machine page and gives it to every device that it trusts, by default the whole home
+    network. They name `/etc/klipper-telemetry.env` now, a file of root with mode 600. **If you set the
+    unit up before:** move the file, change `EnvironmentFile` in your copy of the unit, and change the
+    password or the token. `coreone/telemetry/README.md` has the commands.
+
+  Tests: `filament_spool_test.py` (`test_changes`, `test_removal_is_judged_later`),
+  `print_change_test.py` (`test_charged`, `test_record`), `filament_db_bridge_test.py`
+  (`test_a_job_number_used_again`, `test_a_job_number_used_again_while_its_record_waits`,
+  `test_a_record_that_an_older_bridge_sent`), `telemetry_test.py` (`test_no_answer`,
+  `test_unit_file`). — 2026-12-30
 - **INDX: a macro's `CLEAR_PAUSE` keeps the pause of a print that is still there.** Typed, it was
   refused already. As a step of a macro it ended the pause: in a filament change `PAUSE` and `M600`
   then parked the head where a hand may be, and `M24` continued a paused file from where the pause had
@@ -5047,6 +5414,16 @@ copyright notices and per-file license headers are **retained unchanged**; the l
 Printer *configuration* (`printer.cfg`, `boards/xbuddy.cfg`, `h5/extension.cfg`) — it carries real
 device serials and lives host-side (`coreone-host`), so this repository stays secret-free.
 (What every Core One with INDX has in common is in `coreone/config` and `coreone/macros`.)
+- **The image and `dockside-web.sh` get Dockside as it is on 2026-12-29 (host-side, no
+  reflash).** `DOCKSIDE_COMMIT` in `coreone/host/dockside-web.sh` names `b99f2b5` of
+  Dockside (was `ccab0dc`). The page knows what the port has learned since: whose tool
+  assignments it has, a start and a `RESUME` that are meant for one print only, a change of a
+  tool that asks what to do, a full waste bin, a skipped object, a backup spool. The advice of
+  `install.sh --check` can be followed for an installation from `main` now (see above), and with
+  the old version named here it put a newer Dockside back to 2026-12-21. The options of
+  Dockside's own installer for the display are the same. It now also stops while a computer
+  streams a print. The image, `install.sh` and `check-install.sh` read the version from that one
+  line. — 2026-12-30
 - **The image and `dockside-web.sh` get Dockside as it is on 2026-12-21 (host-side, no
   reflash).** `DOCKSIDE_COMMIT` in `coreone/host/dockside-web.sh` names `ccab0dc` of
   Dockside (was `1c3b32b`), its pull requests 89 to 101: a temperature to the
