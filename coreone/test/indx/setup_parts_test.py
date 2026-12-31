@@ -42,7 +42,8 @@ class FakeMcu:
         return eventtime
 
 # The extension board: the devices on its bus, and a fan on its third
-# output that comes up to its speed in two seconds (or none)
+# output that comes up to its speed in two seconds (or none).  answers:
+# whether it says anything when it is asked.
 class FakeExtension:
     def __init__(self, reactor):
         class Bus:
@@ -54,6 +55,9 @@ class FakeExtension:
         self.outputs = [0] * 8
         self.requests = []
         self.firmware_fingerprint = None
+        self.answers = True
+        self.status_error = None
+        self.last = None
         reactor.steps.append(self.step)
     def read_nodes(self):
         return self.nodes
@@ -67,8 +71,16 @@ class FakeExtension:
         goal = self.outputs[2] / 255. * self.fan_top_rpm
         change = max(self.fan_top_rpm, 1) * dt / 2.
         self.rpm += max(-change, min(change, goal - self.rpm))
+    def read_status(self):
+        if not self.answers:
+            self.status_error = "no answer from the extension board"
+            return None
+        self.last = {'fan_rpm': [0, 0, int(self.rpm)]}
+        return self.last
+    # (as its section has it: what the board said last, if it says nothing)
     def poll_status(self, max_age):
-        return {'fan_rpm': [0, 0, int(self.rpm)]}
+        self.read_status()
+        return self.last
 
 class FakeGcode:
     def __init__(self):
@@ -215,6 +227,29 @@ def test_lines():
                            "# see coreone/config/filtration.cfg\n") == {},
           "what only looks like it")
 
+# A board that does not answer while the fan is looked for: nothing is known
+# of the fan.  What the board said of that output when it last answered - a
+# fan that stood, or one that a fan3_speed of [stock_extension] ran - is no
+# answer to whether one turns now (#565)
+def test_board_silent():
+    for speed, rpm in ((0, 0.), (255, 3400.)):
+        with tempfile.TemporaryDirectory() as tmp:
+            m = Machine(tmp)
+            m.extension.outputs[2], m.extension.rpm = speed, rpm
+            m.extension.read_status()
+            m.extension.answers = False
+            m.extension.nodes = None
+            m.run('INDX_SETUP_DETECT')
+            status = m.status()
+            check(status['sensor'] == "unknown"
+                  and status['filter_fan'] == "unknown"
+                  and status['filter_fan_rpm'] == 0
+                  and m.extension.requests == [(2, 255), (2, speed)],
+                  "a board that does not answer, which last told %d rpm:"
+                  " the filter fan is '%s' (%d rpm), the sensor '%s'"
+                  % (rpm, status['filter_fan'], status['filter_fan_rpm'],
+                     status['sensor']))
+
 def test_detect():
     with tempfile.TemporaryDirectory() as tmp:
         m = Machine(tmp)
@@ -262,9 +297,9 @@ def test_detect():
         # The fan is switched off when reading the board fails
         del m.printer.objects['fan_generic filtration_fan']
         m.extension.requests = []
-        def broken(max_age):
+        def broken():
             raise CommandError("the bus")
-        m.extension.poll_status = broken
+        m.extension.read_status = broken
         check(m.fails('INDX_SETUP_DETECT') == "the bus"
               and m.extension.requests == [(2, 255), (2, 0)]
               and not m.status()['running'], "a failure: %s"

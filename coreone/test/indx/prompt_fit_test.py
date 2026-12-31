@@ -163,6 +163,12 @@ def selftest_prompts():
         printer.status['indx_heater_selftest'] = heaters
         printer.run(printer.macros["DELAYED _ST_HEAT_SHOW"])
         yield "heaters: %s, %s" % (bed, nozzle), printer
+    # A test that was refused: what the real command keeps of it
+    obj, error = selftest.heater_test.refused_test()
+    printer = selftest.make(tool=2)
+    printer.status['indx_heater_selftest'] = runner.Status(obj.get_status(0.))
+    printer.run(printer.macros["DELAYED _ST_HEAT_SHOW"])
+    yield "heaters: refused", printer
 
 def setup_prompts():
     printer = setup.make()

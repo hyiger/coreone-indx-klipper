@@ -574,7 +574,8 @@ class IndxPressureAdvance:
         self._calibrate_and_store(tool, request, in_print=True)
     # Calibrate the pressure advance of the tool in the head right
     # away.  Takes the nozzle to the cleaner and leaves it outside,
-    # purged and cleaned.
+    # purged and cleaned - and outside as well when it ends with an error
+    # in there.
     def run_now(self, request):
         changer, cleaner = self.changer, self.cleaner
         changer._check_usable()
@@ -598,11 +599,22 @@ class IndxPressureAdvance:
             # Gets rid of the blob, retracts and wipes the nozzle
             cleaner.run_sequence('purge_clean')
             cleaner._leave()
+        except self.printer.command_error:
+            # (a nozzle that takes no heat, a purge that fails)
+            cleaner.leave_after_error()
+            raise
         finally:
             # (a heater that was turned off meanwhile stays off)
             if not self.printer.is_shutdown() and cleaner._get_target():
                 cleaner._set_temp(original_target)
         return result
+    # The temperature of a calibration that a command makes right away:
+    # what the nozzle can be set to, and extrudes at.  It is looked at
+    # before anything moves, as the TEMP of INDX_CLEAN_TOOLS is: the heater
+    # or the extruder would refuse another one with the nozzle in the bin.
+    def _get_temp_limits(self):
+        return (self.changer.heater.min_extrude_temp,
+                self.changer.head.get_max_target_temp())
 
     def _get_request(self, gcmd, temp, feedrate, slow='L', cycles='C',
                      steps='N', cleaner_y='Y', curves='D', first='P',
@@ -633,7 +645,11 @@ class IndxPressureAdvance:
         run_now = 'I' in params and params['I'].strip() not in ("0",)
         if not run_now and not self.enabled:
             return
-        temp = gcmd.get_float('T', None, minval=0.)
+        # (a print asks with the temperature that it prints at)
+        min_temp, max_temp = 0., None
+        if run_now:
+            min_temp, max_temp = self._get_temp_limits()
+        temp = gcmd.get_float('T', None, minval=min_temp, maxval=max_temp)
         feedrate = gcmd.get_float('F', None, minval=0.)
         if temp is None or feedrate is None:
             raise gcmd.error("M574: T and F are required")
@@ -673,7 +689,8 @@ class IndxPressureAdvance:
     cmd_INDX_PA_CALIBRATE_help = (
         "Calibrate the pressure advance of the tool in the INDX head")
     def cmd_INDX_PA_CALIBRATE(self, gcmd):
-        temp = gcmd.get_float('TEMP', minval=0.)
+        min_temp, max_temp = self._get_temp_limits()
+        temp = gcmd.get_float('TEMP', minval=min_temp, maxval=max_temp)
         feedrate = gcmd.get_float('FEEDRATE', minval=0.)
         request = self._get_request(
             gcmd, temp, feedrate, slow='SLOW_FEEDRATE', cycles='CYCLES',

@@ -377,6 +377,66 @@ def test_dock_calibrate_in_print():
         check(not calibrate(**kwargs),
               "a calibration in a print: %s" % (kwargs,))
 
+# INDX_CLEAN_TOOLS wipes each nozzle hot and leaves the cleaner.  One whose
+# nozzle can't be heated - a head that is locked out after a thermal fault -
+# or whose wipe fails does not leave the nozzle at the brush, and no heat on
+# (#567)
+def test_clean_tools_error():
+    class Refusing(FakeHeaters):
+        def set_temperature(self, heater, temp, wait=False):
+            if temp and heater.lockout:
+                raise CommandError("The INDX head stopped on a thermal fault")
+            FakeHeaters.set_temperature(self, heater, temp, wait)
+    def clean(fails=None, lockout=False):
+        heater = FakeHeater(25., 0.)
+        heater.lockout = lockout
+        ran = []
+        class Changer:
+            tool, targets = None, [0.] * 8
+            def _check_usable(self):
+                pass
+            def _get_dock(self, tool):
+                pass
+            def _change_tool(self, tool, xy_return=True):
+                self.tool = tool
+                ran.append("park" if tool is None else "pick %d" % (tool,))
+        obj = object.__new__(indx_nozzle_cleaner.IndxNozzleCleaner)
+        obj.printer, obj.reactor = FakePrinter(), FakeReactor(heater)
+        obj.printer.objects['heaters'] = Refusing()
+        obj.name, obj.changer = "cleaner", Changer()
+        obj.changer.heater = heater
+        obj.default_wipe_temp = 250.
+        obj._filament_params = lambda tool: None
+        obj._check_homed = lambda: None
+        obj._approach = lambda: ran.append("approach")
+        obj._leave = lambda: ran.append("leave")
+        def run_sequence(name):
+            ran.append(name)
+            if name == fails:
+                raise CommandError("%s failed" % (name,))
+        obj.run_sequence = run_sequence
+        error = None
+        try:
+            obj.clean_tools([1, 2])
+        except CommandError as e:
+            error = str(e)
+        return error, ran, heater
+    one = ["approach", "enter_cleaner", "deep_clean", "leave"]
+    error, ran, heater = clean()
+    check(error is None and heater.target == 0.
+          and ran == ["pick 1"] + one + ["pick 2"] + one + ["park"],
+          "a cleaning of two tools: %s, %s" % (error, ran))
+    for what, kwargs, text, done in (
+            ("a head that takes no heat", {'lockout': True},
+             "thermal fault", ["enter_cleaner"]),
+            ("a wipe that fails", {'fails': "deep_clean"},
+             "deep_clean failed", ["enter_cleaner", "deep_clean"])):
+        error, ran, heater = clean(**kwargs)
+        check(error is not None and text in error and heater.target == 0.
+              and ran == ["pick 1", "approach"] + done + ["leave"],
+              "%s: '%s', and the cleaner did %s"
+              % (what, error, ran[2:]))
+
 # INDX_CLEAN_TOOLS is refused in a print and in a pause of one, of a
 # file or of a host (#236), before it changes anything: it parks the
 # tools cold, and nothing picks the one of the print again.  (moves: what

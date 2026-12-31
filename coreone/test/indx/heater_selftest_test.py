@@ -8,6 +8,7 @@ import os, sys
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
 sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
+import gcode
 from extras import indx_heater_selftest as hs
 from extras import indx_toolchanger
 
@@ -435,9 +436,144 @@ def test_refused_in_print():
     check(not selftest(calibrating=2, refusal="INDX_DOCK_ABORT"),
           "a test while a dock is measured")
 
+# A test that is refused when it has begun, before a heater is tested - the
+# head is locked out after a thermal fault, or holds a nozzle that nobody
+# knows - has tested nothing.  That is kept for the heaters that it was
+# asked for, with the reason, in the place of what an earlier test found:
+# the question of selftest.cfg shows what is kept a second after its
+# command, whatever came of that (#566).  Returns the section and the error
+# of its command, which klippy's own parser has read.  (no_mode: a head
+# that doesn't take the mode of the test, once the test has begun.)
+def refused_test(lockout=True, unknown=False, no_mode=False, before={},
+                 **params):
+    CommandError = gcode.CommandError
+    class Status:
+        def get_status(self, eventtime):
+            return {'state': "standby"}
+    class Reactor:
+        def monotonic(self):
+            return 0.
+    class Changer:
+        tool_count = 8
+        def print_or_pause(self):
+            return False
+        def get_hands_on(self):
+            return None
+        def _check_usable(self):
+            if unknown:
+                raise CommandError("The INDX head is holding a nozzle, but"
+                                   " the printer doesn't know which one")
+        def get_held_tool(self):
+            return True, 2
+    class Printer:
+        command_error = CommandError
+        objects = {'print_stats': Status(), 'indx_toolchanger': Changer()}
+        def lookup_object(self, name, default=None):
+            return self.objects.get(name, default)
+        def is_shutdown(self):
+            return False
+    class Head:
+        state, fault_lockout, heater = "ready", lockout, object()
+        def set_selftest_mode(self, enable):
+            # (indx_head.py, when its settings are not acknowledged)
+            if enable and no_mode:
+                raise CommandError("the INDX head didn't accept its"
+                                   " settings")
+        def get_max_target_temp(self):
+            return 290.
+    class Bed:
+        max_temp = 120.
+    class Gcode:
+        def respond_info(self, msg, log=True):
+            pass
+        respond_raw = respond_info
+    command = "INDX_HEATER_SELFTEST"
+    params = {key: str(value) for key, value in params.items()}
+    gcmd = gcode.GCodeCommand(Gcode(), command, " ".join(
+        [command] + ["%s=%s" % param for param in sorted(params.items())]),
+                              params, False)
+    obj = object.__new__(hs.IndxHeaterSelftest)
+    obj.printer, obj.reactor, obj.running = Printer(), Reactor(), False
+    obj.name, obj.head = "indx_heater_selftest", Head()
+    obj.nozzle_params = dict(NOZZLE_PARAMS, max_temp_margin=10.)
+    obj.bed_params = dict(BED_PARAMS)
+    obj.results = {"nozzle": before.get('nozzle'), "bed": before.get('bed')}
+    obj.messages = {name: "found %s earlier" % (result,)
+                    for name, result in before.items()}
+    for name in obj.results:
+        obj.messages.setdefault(name, "")
+    obj._lookup_bed = Bed
+    try:
+        obj.cmd_INDX_HEATER_SELFTEST(gcmd)
+    except CommandError as e:
+        return obj, str(e)
+    raise SystemExit("FAIL the heater test was not refused")
+
+def test_refused_before_a_test():
+    for what, kwargs, reason in (
+            ("a head that is locked out", {}, "The INDX head has faults"),
+            ("a nozzle that nobody knows",
+             {'lockout': False, 'unknown': True},
+             "doesn't know which one")):
+        for before in ({}, {'bed': "passed", 'nozzle': "failed"}):
+            obj, error = refused_test(before=before, **kwargs)
+            status = obj.get_status(0.)
+            check(reason in error and not status['running']
+                  and (status['bed'], status['nozzle']) == ("skipped",) * 2
+                  and status['bed_message'] == "the test didn't start"
+                  and status['nozzle_message'] == error,
+                  "%s, after %s: '%s', and the section has the bed as %s"
+                  " (%s) and the nozzle as %s (%s)"
+                  % (what, before or "no test", error, status['bed'],
+                     status['bed_message'], status['nozzle'],
+                     status['nozzle_message']))
+    # A heater that was not asked for keeps what it had
+    obj, error = refused_test(before={'bed': "passed"}, BED=0)
+    status = obj.get_status(0.)
+    check((status['bed'], status['bed_message'], status['nozzle'])
+          == ("passed", "found passed earlier", "skipped"),
+          "the nozzle alone: %s" % (status,))
+    # A TOOL that is no tool is a parameter that the command can't mean, as
+    # a BED=2 is: no test has begun, and what was kept stays, whatever
+    # state the head is in
+    kept = {'bed': "passed", 'nozzle': "passed"}
+    for params, reason in (({'TOOL': 8}, "TOOL must have maximum of 7"),
+                           ({'TOOL': -1}, "TOOL must have minimum of 0"),
+                           ({'TOOL': "two"}, "unable to parse two"),
+                           ({'BED': 2}, "BED must have maximum of 1")):
+        for lockout in (False, True):
+            obj, error = refused_test(lockout=lockout, before=kept, **params)
+            status = obj.get_status(0.)
+            check(reason in error and not status['running']
+                  and (status['bed'], status['nozzle']) == ("passed",) * 2
+                  and status['bed_message'] == status['nozzle_message']
+                  == "found passed earlier",
+                  "%s after a test that passed, head locked out %s: '%s',"
+                  " and the section has the bed as %s (%s) and the nozzle"
+                  " as %s (%s)"
+                  % (params, lockout, error, status['bed'],
+                     status['bed_message'], status['nozzle'],
+                     status['nozzle_message']))
+    # A head that doesn't take the mode of the test: the test has begun,
+    # and neither heater keeps what an earlier test found of it
+    for before in (kept, {}):
+        obj, error = refused_test(lockout=False, no_mode=True, before=before)
+        status = obj.get_status(0.)
+        check("didn't accept its settings" in error and not status['running']
+              and (status['bed'], status['nozzle']) == ("failed",) * 2
+              and status['bed_message'] == status['nozzle_message']
+              == "the test didn't finish",
+              "a head that doesn't take the test mode, after %s: '%s', and"
+              " the section has the bed as %s (%s) and the nozzle as %s (%s)"
+              % (before or "no test", error, status['bed'],
+                 status['bed_message'], status['nozzle'],
+                 status['nozzle_message']))
+
 if __name__ == "__main__":
     test_refused_in_print()
     print("ok   refused in a print and in a pause of one")
+    test_refused_before_a_test()
+    print("ok   refused before a heater is tested")
     test_target_below_limit()
     print("ok   the nozzle's target stays below its limit")
     test_watch()

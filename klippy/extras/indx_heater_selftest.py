@@ -465,8 +465,9 @@ class IndxHeaterSelftest:
     def _pause(self, delay):
         self.reactor.pause(self.reactor.monotonic() + delay)
 
-    # Get a nozzle into the head - returns its tool (None: not known)
-    def _prepare_nozzle(self, gcmd):
+    # Get a nozzle into the head: that of the tool that was asked for, or
+    # any (None) - returns its tool (None: not known)
+    def _prepare_nozzle(self, gcmd, tool):
         head = self.head
         if head.state != "ready":
             raise gcmd.error("The INDX head is not ready")
@@ -481,8 +482,6 @@ class IndxHeaterSelftest:
                 raise gcmd.error("There is no nozzle in the INDX head")
             return None
         changer._check_usable()
-        tool = gcmd.get_int('TOOL', None, minval=0,
-                            maxval=changer.tool_count - 1)
         held, held_tool = changer.get_held_tool()
         if tool is None:
             if held:
@@ -539,13 +538,39 @@ class IndxHeaterSelftest:
                              % (self.bed_heater_name,))
         if not test_nozzle and not test_bed:
             raise gcmd.error("No heater to test")
+        # (read here, with the other parameters: a TOOL that is no tool is
+        # refused before the test begins, and changes nothing that is kept)
+        tool = None
+        if test_nozzle and changer is not None:
+            tool = gcmd.get_int('TOOL', None, minval=0,
+                                maxval=changer.tool_count - 1)
         self.running = True
         tests = []
         try:
             if test_nozzle:
-                tool = self._prepare_nozzle(gcmd)
+                try:
+                    tool = self._prepare_nozzle(gcmd, tool)
+                except self.printer.command_error as e:
+                    # A test that is refused here has tested nothing, the
+                    # bed neither.  That is kept, with the reason, in the
+                    # place of what an earlier test found: what shows the
+                    # result afterwards (selftest.cfg, a second after it
+                    # sent this command) would tell that as this test's
+                    self.results["nozzle"] = SKIPPED
+                    self.messages["nozzle"] = str(e)
+                    if test_bed:
+                        self.results["bed"] = SKIPPED
+                        self.messages["bed"] = "the test didn't start"
+                    raise
                 self.results["nozzle"] = FAILED
                 self.messages["nozzle"] = "the test didn't finish"
+            # (the bed as well, before the head is put into its test mode,
+            # which it may not take: from here on nothing that an earlier
+            # test found is this one's)
+            if test_bed:
+                self.results["bed"] = FAILED
+                self.messages["bed"] = "the test didn't finish"
+            if test_nozzle:
                 self.head.set_selftest_mode(True)
                 problem = self._check_heatbreak_fan()
                 test = NozzleTest(self._get_nozzle_params(),
@@ -554,8 +579,6 @@ class IndxHeaterSelftest:
                     test.finish(SKIPPED, problem)
                 tests.append(test)
             if test_bed:
-                self.results["bed"] = FAILED
-                self.messages["bed"] = "the test didn't finish"
                 params = dict(self.bed_params)
                 params['target_temp'] = min(params['target_temp'],
                                             bed.max_temp)

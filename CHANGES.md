@@ -3384,6 +3384,63 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   and sends the board the same commands; only the order in which it creates the bed heater, and with
   it the checksum of the board's configuration and when two of its queries start, changed.
   `printer_config_test.py` knows the new file. — 2026-12-20
+- **INDX: the self-test and the setup ask the extension board, a heater test that was refused is not shown
+  as passed, and a pressure advance calibration looks at its temperature before it moves (host-side, and a
+  comment in `selftest.cfg`; NO reflash; ⚠ SIMULATED ONLY).** Three faults that the review of 2026-12-30
+  found, each with the other places that had the same cause:
+  - The boards check of `INDX_SELFTEST` judged the tool offset sensor by the `state` that
+    `[stock_tool_offset_sensor]` had kept from its last read of the board, which may be the one at the start
+    of Klipper. A sensor that the board no longer listed as ready passed, and one whose first read got no
+    answer failed every self-test until `STOCK_TOOL_OFFSET_SENSOR_STATUS`, a measurement or a restart, and
+    the setup had no Continue button then (#565). The check asks the board now, as that command does. So does
+    everything else in the self-test and the setup that hangs on the extension board, whose section says
+    `ready` from the start of Klipper on and keeps what the board told last, also when the board no longer
+    answers: the board itself ("the extension board can't be read", with the reason), the temperature of the
+    chamber, the speeds of the chamber fans and the filter fan, and the search for the filter fan of
+    `INDX_SETUP_DETECT`. A chamber fan or the filter fan whose speed the board doesn't tell, because it
+    doesn't answer or because one answer was lost, fails `fans` ("the speed of the chamber fans can't be
+    read from the extension board"), as a chamber without a reading fails `temperatures`: left unjudged, a
+    fan that is stuck would pass. A fan without a tachometer is named and not judged, as before. The search
+    took the speed from before the fan ran for "not found" when the board said nothing; it says `unknown`
+    now. The filament sensors are left as they are: their section tells by itself when the board has not
+    answered for five seconds. `klippy/extras/indx_selftest.py`, `indx_setup.py`.
+  - `SELFTEST_PRINTER` sets the timer that shows the heaters' result before it sends `INDX_HEATER_SELFTEST`,
+    as that command ends with an error when a heater fails. A test that was refused once it had begun - the
+    head is locked out after a thermal fault - had kept no result, and a second later the prompt read
+    "Heaters: no problems found", with the bed's result of an earlier test as if it were this one's
+    (#566). Such a test is kept as `skipped` now, the nozzle with the reason and the bed with
+    "the test didn't start", and the prompt says `NOT TESTED`. From there on the bed is marked
+    "the test didn't finish" together with the nozzle, before the head is put into its test mode: a head
+    that doesn't take the mode left the bed's earlier result in place. And `TOOL` is read with `NOZZLE` and
+    `BED`, before the test begins: a `TOOL` that is no tool is refused there, and changes nothing that is
+    kept. No other prompt of the macros shows a kept result after a command that may have refused: the
+    watch of the calibration is set before its step as well, and shows "That didn't work".
+    `klippy/extras/indx_heater_selftest.py`.
+  - `INDX_PA_CALIBRATE TEMP=295 FEEDRATE=5` (and `M574 T295 F5 I`) took the nozzle into the cleaner and
+    shook the blob off before the heater refused the temperature, and left the nozzle in the waste bin,
+    where a jog from a console begins behind the bin's wall; a temperature below `min_extrude_temp` ended
+    the same way at the first extrusion (#567). `TEMP`, and the `T` of `M574 I`, must be from
+    `min_extrude_temp` to what the nozzle may be set to, and are looked at before anything moves, as the
+    `TEMP` of `INDX_CLEAN_TOOLS` is. (The `T` of a print's `M574` is the temperature that the print heats to
+    itself, and is taken as before.) And the calibration now takes the nozzle out of the cleaner after an
+    error in there as well, by the cleaner's exit, unless Klipper is shut down: the new
+    `leave_after_error()` of `indx_nozzle_cleaner.py`. So do `INDX_CLEAN_TOOLS`, which is not available in
+    a print or its pause, and `INDX_AUTO_RETRACT` where it went over the bin itself: a head that takes no
+    heat, for one, left each of them in the cleaner. The error that is told is the one that led there.
+    `INDX_CLEAN_NOZZLE FOR_PROBING=1` is as it was, and with it `G427` and the tool offset calibration: it
+    is the last step of a filament change before the first layer as well, and by a nozzle that is still in
+    the bin `RESUME` knows that this step didn't finish, and is held ("Run M600 and answer its question
+    again. Or run G12 S91 ..."). `G12`, `G750` and the macros leave the nozzle where they stop, as before;
+    `G12 S91` is their way out.
+    `klippy/extras/indx_pressure_advance.py`, `indx_nozzle_cleaner.py`, `indx_auto_retract.py`.
+
+  `coreone/docs/INDX.md` says all of it. Tests: `selftest_test.py` (`test_asked_now`), `setup_parts_test.py`
+  (`test_board_silent`), `heater_selftest_test.py` (`test_refused_before_a_test`), `selftest_macros_test.py`
+  (`test_heaters_refused`), `prompt_fit_test.py`, `pa_refused_test.py` (`test_temperature`,
+  `test_leaves_cleaner`), `tool_commands_test.py` (`test_clean_tools_error`),
+  `auto_retract_heat_test.py` (`test_error_over_the_bin`), and `sd_error_cancel_test.py`
+  (`test_resume_after_a_failed_cleaning`: the hold of `RESUME` after a cleaning that fails in the last step
+  of a filament change, which had no test). — 2026-12-30
 - **INDX: no home out of the last dock after a tool change that was cut short there, and three more
   of the motion review (host-side, `machine.cfg`, macros, NO reflash).** Behind the last dock stands
   the front wall of the waste bin, and a home goes back first. A stop in the middle of a pick or a
