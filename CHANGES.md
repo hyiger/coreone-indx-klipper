@@ -3589,6 +3589,39 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   can be lower than before. A filament that is stuck right after a change is found as ever. Tests:
   `stuck_filament_test.py` `test_tool_change`; `head_in_dock_test.py` `test_change_event`.
   ⚠ SIMULATED ONLY. — 2026-12-26
+- **The installer and its check: five faults that a review found (Raspberry Pi only, NO reflash).**
+  (1) `install.sh --prusa-bbf` took the firmware file of the tool offset sensor out of any INDX
+  `.bbf`, put it in the place of the one that was there and switched the sensor on, without the
+  check that `INDX_SETUP_SENSOR_FIRMWARE` makes. Shown the digest of another file than the sensor
+  has, the board sets the sensor to "flash", and X and Y can't be measured. The installer now puts
+  the `.bbf` with the configuration files. When there is no file of the sensor yet,
+  `SETUP_PRINTER` finds it there and takes the sensor's file out of it, only when the head and the
+  board run that firmware. A file that is there stays: the installer says so, and that
+  `INDX_SETUP_SENSOR_FIRMWARE`, typed in Mainsail's console, replaces it after the same check. The
+  installer takes nothing out of the `.bbf` itself, replaces no file of the sensor and doesn't
+  switch the sensor on (#571). (2)
+  `install.sh --check` ended with "Everything that was looked at is right" when the printer's
+  firmware was of another release than Klipper, unless `refs/tags` of `~/klipper` had both tags,
+  which it has only of versions that were installed there. Two releases with two names are a
+  PROBLEM now, whether their tags are known or not, and a tag is also looked up among those that
+  the installer fetched (`refs/coreone/tags`) (#572). (3) On a card made from the image nothing
+  had noted which version the display shows. When the display's step of the first update failed
+  (a wrong password for sudo), the next run took the new checkout for that version, ran no
+  installer and restarted nothing. `install.sh` now notes the version before the checkout moves.
+  A restart of the display that fails is no longer noted as done either: the next run tries it
+  again (#573). (4) The check advised `install.sh` without a version, which puts the newest
+  release in the place of the Klipper that is there, and for a Klipper from main a `--version`
+  that the installer refuses. Each advice now names the version: the tag of the release, or
+  `main` with the remark that this moves Klipper to today's main and needs a new firmware. For
+  the lines of the web server it names `sudo dockside-web.sh`, which leaves Klipper alone, and
+  for another Klipper in `~/klipper` the two commands of the install guide (#574). (5) An update
+  moved `main` of `~/dockside` to the pinned version also when the owner had committed a change
+  there: the commit was on no branch after it, and nothing was said. `dockside-web.sh` now stops
+  as `install.sh` does for `~/klipper`, with the same words ("commits ... that are nowhere
+  else") (#575). `coreone/config/README.md`, the comment in `tool_offset_sensor.cfg` and the
+  example in `INSTALL_SSH.md` are corrected with it. Tests in `install_update_test.sh`,
+  `check_install_test.sh` and `install_dockside_test.sh`. Run on macOS with stand-ins for GNU
+  sed and mktemp; **not run on a Raspberry Pi.** — 2026-12-30
 - **INDX: a heat break fan that doesn't turn pauses the print (host-side and macros, NO reflash;
   ⚠ SIMULATED ONLY).** The head runs the fan of its heat break by itself, reports when it doesn't
   turn, and goes on heating; nothing in the port looked at that report outside the two self-tests.
@@ -5377,6 +5410,16 @@ copyright notices and per-file license headers are **retained unchanged**; the l
 Printer *configuration* (`printer.cfg`, `boards/xbuddy.cfg`, `h5/extension.cfg`) — it carries real
 device serials and lives host-side (`coreone-host`), so this repository stays secret-free.
 (What every Core One with INDX has in common is in `coreone/config` and `coreone/macros`.)
+- **The image and `dockside-web.sh` get Dockside as it is on 2026-12-29 (host-side, no
+  reflash).** `DOCKSIDE_COMMIT` in `coreone/host/dockside-web.sh` names `b99f2b5` of
+  Dockside (was `ccab0dc`). The page knows what the port has learned since: whose tool
+  assignments it has, a start and a `RESUME` that are meant for one print only, a change of a
+  tool that asks what to do, a full waste bin, a skipped object, a backup spool. The advice of
+  `install.sh --check` can be followed for an installation from `main` now (see above), and with
+  the old version named here it put a newer Dockside back to 2026-12-21. The options of
+  Dockside's own installer for the display are the same. It now also stops while a computer
+  streams a print. The image, `install.sh` and `check-install.sh` read the version from that one
+  line. — 2026-12-30
 - **The image and `dockside-web.sh` get Dockside as it is on 2026-12-21 (host-side, no
   reflash).** `DOCKSIDE_COMMIT` in `coreone/host/dockside-web.sh` names `ccab0dc` of
   Dockside (was `1c3b32b`), its pull requests 89 to 101: a temperature to the

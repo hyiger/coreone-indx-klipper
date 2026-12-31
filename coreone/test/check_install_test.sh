@@ -46,10 +46,13 @@ echo "#!/bin/bash" > "$H/klipper/coreone/install.sh"
 echo "DOCKSIDE_COMMIT=\"$PIN\"" > "$H/klipper/coreone/host/dockside-web.sh"
 git -C "$H/klipper" init -q
 git -C "$H/klipper" add . && git -C "$H/klipper" -c user.name=t -c user.email=t@example.com commit -qm one
-git -C "$H/klipper" tag v0.13.0-indx.0
+# (the tags as the installer leaves them: the releases that it fetched in
+# refs/coreone/tags, and in refs/tags only the one that it installed)
+git -C "$H/klipper" update-ref refs/coreone/tags/v0.13.0-indx.0 HEAD
 echo "#!/bin/bash" > "$H/klipper/coreone/host/check-install.sh"
 git -C "$H/klipper" add . && git -C "$H/klipper" -c user.name=t -c user.email=t@example.com commit -qm two
 git -C "$H/klipper" tag v0.13.0-indx.1
+git -C "$H/klipper" update-ref refs/coreone/tags/v0.13.0-indx.1 HEAD
 COMMIT="$(git -C "$H/klipper" rev-parse --short=9 HEAD)"
 touch "$TMP/xbuddy"
 mkdir -p "$TMP/drm/card1-DSI-2" "$TMP/units" "$TMP/bin"
@@ -71,18 +74,22 @@ export COREONE_HOME="$H" COREONE_MOONRAKER="http://127.0.0.1:$PORT" \
   COREONE_STARTUP_WAIT=2 PATH="$TMP/bin:$PATH"
 
 # answers <state> <state message> <firmware version> [<Klipper's version>]
+# (NO_PAGE: the web server does not serve Dockside)
 answers() {
   python3 - "$TMP/answers.json" "$1" "$2" "$3" "${4:-v0.13.0-1-g$COMMIT}" <<'EOF'
-import json, sys
+import json, os, sys
 out, state, message, firmware, host = sys.argv[1:6]
-json.dump({
+answers = {
     "/server/info": {"result": {"klippy_state": state}},
     "/printer/info": {"result": {"state": state, "state_message": message,
                                  "software_version": host}},
     "/printer/objects/query?mcu": {"result": {"status": {"mcu": {
         "mcu_version": firmware}}}},
     "/dockside/app/index.html": "page",
-}, open(out, "w"))
+}
+if os.environ.get("NO_PAGE"):
+    del answers["/dockside/app/index.html"]
+json.dump(answers, open(out, "w"))
 EOF
 }
 
@@ -95,8 +102,18 @@ expect() {
   for T in "$@"; do
     grep -qF -- "$T" "$TMP/out" || { cat "$TMP/out"; echo "FAIL $WHAT: no '$T'"; exit 1; }
   done
+  # (whatever it advises: the installer only with a version that it takes.
+  # Alone it would put the newest release in the place of this Klipper, #574)
+  ! grep -F '~/klipper/coreone/install.sh' "$TMP/out" \
+      | grep -qvE 'install\.sh --version (main|v[0-9.]+-indx\.[0-9]+)( |$)' \
+    || { cat "$TMP/out"; echo "FAIL $WHAT: the installer is named without a version that it takes"; exit 1; }
   echo "ok   $WHAT"
 }
+# from_main / from_release: Klipper as "--version main" leaves it (the tag of
+# the official Klipper behind it, and none of a release on it), and back
+from_main()    { git -C "$H/klipper" tag -d v0.13.0-indx.1 > /dev/null; git -C "$H/klipper" tag v0.13.0 HEAD~1; }
+from_release() { git -C "$H/klipper" tag -d v0.13.0 > /dev/null; git -C "$H/klipper" tag v0.13.0-indx.1; }
+TODAY="(this also moves Klipper to today's main, which needs a new firmware file on the printer)"
 
 GOOD="v0.13.0-1-g$COMMIT"
 answers ready "Printer is ready" "$GOOD"
@@ -121,6 +138,9 @@ expect 0 "a firmware that names no commit" "NOTE     can not tell whether the fi
 # (a release: Klipper and its firmware both say the tag)
 answers ready "Printer is ready" v0.13.0-indx.1 v0.13.0-indx.1
 expect 0 "the same release" "OK       the printer's firmware is the version of Klipper (v0.13.0-indx.1)"
+# (two releases are two versions by their names: the one before, which was
+# fetched and never installed here, and one that this Raspberry Pi has never
+# heard of, as on a card from the image)
 answers ready "Printer is ready" v0.13.0-indx.0 v0.13.0-indx.1
 expect 1 "the firmware of the release before" \
   "PROBLEM  the printer's firmware (v0.13.0-indx.0) is another version than Klipper (v0.13.0-indx.1)"
@@ -129,7 +149,20 @@ expect 0 "the release, with files changed by hand here" "OK       the printer's 
 answers ready "Printer is ready" "${COMMIT:0:7}" v0.13.0-indx.1
 expect 0 "the release's commit alone in the firmware" "OK       the printer's firmware is the version of Klipper"
 answers ready "Printer is ready" v0.13.0-indx.9 v0.13.0-indx.1
-expect 0 "a release that this checkout does not know" "NOTE     can not tell whether the firmware"
+expect 1 "the firmware of a release that this checkout does not know" \
+  "PROBLEM  the printer's firmware (v0.13.0-indx.9) is another version than Klipper (v0.13.0-indx.1)"
+# (a Klipper from main says its commit: the tag of the firmware's release is
+# looked up, also among those that were only fetched)
+answers ready "Printer is ready" v0.13.0-indx.0
+expect 1 "the firmware of a release under a Klipper from main" \
+  "PROBLEM  the printer's firmware (v0.13.0-indx.0) is another version than Klipper ($GOOD)"
+git -C "$H/klipper" update-ref refs/coreone/tags/v0.13.0-indx.2 HEAD
+answers ready "Printer is ready" v0.13.0-indx.2
+expect 0 "the firmware of the release that main is at" \
+  "OK       the printer's firmware is the version of Klipper ($GOOD)"
+git -C "$H/klipper" update-ref -d refs/coreone/tags/v0.13.0-indx.2
+answers ready "Printer is ready" v0.13.0-indx.9
+expect 0 "an unknown release under a Klipper from main" "NOTE     can not tell whether the firmware"
 
 answers error "mcu 'mcu': Unable to connect
 Once the underlying issue is corrected, use the \"RESTART\"" "$GOOD"
@@ -152,10 +185,17 @@ expect 1 "no printer on USB" "PROBLEM  no printer on USB"
 touch "$TMP/xbuddy"
 
 echo "DOCKSIDE_COMMIT=\"0123456789abcdef0123456789abcdef01234567\"" > "$H/klipper/coreone/host/dockside-web.sh"
-expect 1 "Dockside of another version" "PROBLEM  Dockside is another version than this Klipper's"
+expect 1 "Dockside of another version" "PROBLEM  Dockside is another version than this Klipper's" \
+  "Run ~/klipper/coreone/install.sh --version v0.13.0-indx.1 once more"
 grep -qF "NOTE     files in $H/klipper were changed by hand" "$TMP/out" \
   || { cat "$TMP/out"; echo "FAIL a changed file is not named"; exit 1; }
 echo "ok   ... and a file of Klipper changed by hand is named"
+# (a Klipper from main says "v0.13.0-1-g<commit>" of itself, which the
+# installer does not take: its name there is "main", and that is today's)
+from_main
+expect 1 "Dockside of another version, with a Klipper from main" \
+  "Run ~/klipper/coreone/install.sh --version main once more $TODAY"
+from_release
 echo "0123 4567" > "$H/klipper/.git/coreone-checkout"
 expect 1 "an update of Klipper that was cut off" "PROBLEM  an update of Klipper was cut off" \
   "bash $H/klipper/.git/coreone-install.sh --version"
@@ -179,6 +219,12 @@ STALE=bridge expect 1 "an older bridge of Filament DB" \
 UNKNOWN=1 expect 0 "a bridge of an unknown age" "NOTE     can not tell whether Filament DB and its bridge"
 rm "$TMP/units/filament-db-bridge.service" "$FDB"
 
+NO_PAGE=1 answers ready "Printer is ready" "$GOOD"
+expect 1 "a web server that does not serve Dockside" \
+  "PROBLEM  the web server does not serve Dockside at /dockside/" \
+  "Type this: sudo $H/klipper/coreone/host/dockside-web.sh"
+answers ready "Printer is ready" "$GOOD"
+
 touch "$TMP/units/dockside.service"
 expect 0 "the display's service, no display" "OK       no display is connected"
 echo connected > "$TMP/drm/card1-DSI-2/status"
@@ -186,11 +232,25 @@ expect 0 "a display, and Dockside on it" "OK       Dockside runs on the display"
 DOCKSIDE_ACTIVE=0 expect 1 "a display, and Dockside not on it" \
   "PROBLEM  a display is connected, and Dockside does not run on it"
 rm "$TMP/units/dockside.service"
-expect 0 "a display without the service" "NOTE     a display is connected and Dockside is not installed for it"
+expect 0 "a display without the service" \
+  "NOTE     a display is connected and Dockside is not installed for it: ~/klipper/coreone/install.sh --version v0.13.0-indx.1 does that"
+from_main
+expect 0 "a display without the service, with a Klipper from main" \
+  "Dockside is not installed for it: ~/klipper/coreone/install.sh --version main does that $TODAY"
+from_release
 echo disconnected > "$TMP/drm/card1-DSI-2/status"
 
 THROTTLED=0x50005 expect 1 "too little power now" "PROBLEM  the Raspberry Pi gets too little power now"
 THROTTLED=0x50000 expect 1 "too little power since the start" "PROBLEM  the Raspberry Pi got too little power since it started"
+
+# (the official Klipper in ~/klipper has no installer to name: the one of the
+# install guide, which takes the newest release, is right there)
+git -C "$H/klipper" rm -q --cached coreone/install.sh
+git -C "$H/klipper" -c user.name=t -c user.email=t@example.com commit -qm "another Klipper"
+expect 1 "another Klipper in ~/klipper" "PROBLEM  $H/klipper is another Klipper" \
+  "curl -fLO https://raw.githubusercontent.com/hyiger/coreone-indx-klipper/main/coreone/install.sh" \
+  "bash install.sh"
+git -C "$H/klipper" reset -q --hard HEAD~1
 
 kill "$SERVER"; wait "$SERVER" 2> /dev/null || true; SERVER=""
 expect 1 "no Moonraker" "PROBLEM  Moonraker does not answer"
