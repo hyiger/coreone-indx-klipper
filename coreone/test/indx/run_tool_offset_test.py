@@ -9,12 +9,12 @@
 #   run_tool_offset_test.py --mcu out/klipper.elf --gpio-sim gpio_sim.so
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import glob, json, os, re, subprocess, sys, threading, time
+import json, os, re, subprocess, sys, threading, time
 
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TEST_DIR)
 import machine_sim, run_toolchanger_test, sensor_sim, telemetry_test
-from run_sim_test import Session, TestFailure, check, wait_for
+from run_sim_test import Session, TestFailure, check, read_log, wait_for
 
 TELEMETRY_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..",
                                               "telemetry"))
@@ -83,36 +83,6 @@ LATE_GAP = 0.006
 
 def mean(values):
     return sum(values) / len(values)
-
-# What was added to klippy's log since the last read.  The state of a
-# read is which file it was (its inode) and how far it got; None reads
-# the log from its start.  At midnight klippy renames the log - the date
-# is put after its name (queuelogger.py) - and starts a new one, which
-# is shorter than the old one was: what is left of the old file comes
-# first then, and the new one is read from its start.
-def read_log(path, state):
-    text = b""
-    with open(path, "rb") as f:
-        st = os.fstat(f.fileno())
-        ident = (st.st_dev, st.st_ino)
-        pos = 0
-        if state is not None:
-            old_ident, pos = state
-            if old_ident != ident:
-                for name in sorted(glob.glob(glob.escape(path) + ".*")):
-                    old = os.stat(name)
-                    if (old.st_dev, old.st_ino) == old_ident:
-                        with open(name, "rb") as old_file:
-                            old_file.seek(pos)
-                            text = old_file.read()
-                        break
-                pos = 0
-            elif st.st_size < pos:
-                pos = 0
-        f.seek(pos)
-        text += f.read()
-        state = (ident, f.tell())
-    return text.decode("utf-8", "replace"), state
 
 class Tests(run_toolchanger_test.Tests):
     def __init__(self, args, workdir, session_class=OffsetSession):

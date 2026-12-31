@@ -9,7 +9,7 @@
 #   run_sim_test.py --mcu out/klipper.elf [--workdir DIR] [--only NAME]
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import argparse, json, os, signal, socket, subprocess, sys, tempfile
+import argparse, glob, json, os, signal, socket, subprocess, sys, tempfile
 import math, re, threading, time
 
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -69,6 +69,36 @@ def wait_for(func, timeout, msg, printer=None):
                 msg = "%s: %s" % (msg, printer.print_report())
             raise TestFailure("timeout waiting for %s" % (msg,))
         time.sleep(0.01)
+
+# What was added to klippy's log since the last read.  The state of a
+# read is which file it was (its inode) and how far it got; None reads
+# the log from its start.  At midnight klippy renames the log - the date
+# is put after its name (queuelogger.py) - and starts a new one, which
+# is shorter than the old one was: what is left of the old file comes
+# first then, and the new one is read from its start.
+def read_log(path, state):
+    text = b""
+    with open(path, "rb") as f:
+        st = os.fstat(f.fileno())
+        ident = (st.st_dev, st.st_ino)
+        pos = 0
+        if state is not None:
+            old_ident, pos = state
+            if old_ident != ident:
+                for name in sorted(glob.glob(glob.escape(path) + ".*")):
+                    old = os.stat(name)
+                    if (old.st_dev, old.st_ino) == old_ident:
+                        with open(name, "rb") as old_file:
+                            old_file.seek(pos)
+                            text = old_file.read()
+                        break
+                pos = 0
+            elif st.st_size < pos:
+                pos = 0
+        f.seek(pos)
+        text += f.read()
+        state = (ident, f.tell())
+    return text.decode("utf-8", "replace"), state
 
 # Minimal client for klippy's API socket
 class ApiClient:
@@ -303,7 +333,9 @@ class Tests:
         self.sim = head_sim.HeadSim(bus_path,
                                     clock_offset_us=(1 << 32) - 12000000)
         self.sim.start()
-        self.session = Session(args, workdir, bus_path)
+        self.vars_path = os.path.join(workdir, "variables.cfg")
+        self.session = Session(args, workdir, bus_path,
+                               cfg_values={"VARS_FILE": self.vars_path})
     # LOAD_CELL_READ gives up when samples went missing while it took
     # its reading.  A simulated head that was kept waiting for as long
     # as the master waits for an answer loses a read of the fifo: the
@@ -327,6 +359,27 @@ class Tests:
     def wait_target(self, target, timeout=1.):
         wait_for(lambda: self.sim.target == target, timeout,
                  "head target %d (is %d)" % (target, self.sim.target))
+    # Keep klippy's main thread in a system call, as a write to a busy
+    # disk does, while the other threads of klippy go on.  SAVE_VARIABLE
+    # opens its file in the main thread, and that file is a named pipe
+    # here: the open waits until somebody reads the pipe, which
+    # end_main_stall() does.  (klippy puts a file in its place then.)
+    def begin_main_stall(self):
+        os.unlink(self.vars_path)
+        os.mkfifo(self.vars_path)
+        return self.session.api.send(
+            "gcode/script", {"script": "SAVE_VARIABLE VARIABLE=stall VALUE=1"})
+    def end_main_stall(self, msg_id):
+        api = self.session.api
+        with api.cond:
+            kept = msg_id not in api.results
+        fd = os.open(self.vars_path, os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            api.wait(msg_id)
+        finally:
+            os.close(fd)
+        check(kept, "klippy's main thread was not kept: SAVE_VARIABLE did"
+              " not wait for its file")
 
     def test_startup(self):
         sim, s = self.sim, self.session
@@ -866,6 +919,48 @@ class Tests:
         s.api.gcode_ok("SET_HEATER_TEMPERATURE HEATER=nozzle TARGET=150")
         self.wait_target(150)
 
+    def test_main_stall(self):
+        # klippy's main thread is kept in a blocking call while the
+        # nozzle heats, and the rest of klippy goes on (#548).  A heater
+        # on a pin rides that out, and so does this one: the reports of
+        # the head and the refresh of its target need no main thread.
+        sim, s = self.sim, self.session
+        s.api.gcode_ok("SET_HEATER_TEMPERATURE HEATER=nozzle TARGET=150")
+        self.wait_target(150)
+        stall = self.begin_main_stall()
+        try:
+            time.sleep(4.5)
+        finally:
+            self.end_main_stall(stall)
+        state, msg = s.state()
+        check(state == "ready", "klippy is '%s' after its main thread was"
+              " kept for 4.5s while the nozzle had a target: %s"
+              % (state, msg.split("\n")[0]))
+        self.wait_target(150, 2.)
+        # A main thread that stays away longer no longer looks after the
+        # heater: 5s after its last sign (MAX_MAINTHREAD_TIME of
+        # heaters.py) the target is taken from the head, without a
+        # shutdown, and the head has it again once that thread is back
+        stall = self.begin_main_stall()
+        begin = time.monotonic()
+        try:
+            wait_for(lambda: sim.target == 0, 8.,
+                     "heater off without the main thread")
+            delay = time.monotonic() - begin
+            time.sleep(1.5)
+            target = sim.target
+        finally:
+            self.end_main_stall(stall)
+        check(3.5 < delay < 6.5, "heater off %.2fs after the main thread was"
+              " kept" % (delay,))
+        check(target == 0, "the heater does not stay off without the main"
+              " thread (target %d)" % (target,))
+        state, msg = s.state()
+        check(state == "ready", "klippy is '%s' after its main thread was"
+              " kept until the heater was off: %s"
+              % (state, msg.split("\n")[0]))
+        self.wait_target(150, 2.)
+
     def test_host_stall(self):
         # The host stops while heating: the mcu must turn the heater off
         sim, s = self.sim, self.session
@@ -995,7 +1090,7 @@ class Tests:
             self.test_fan, self.test_nozzle_and_leds, self.test_loadcell,
             self.test_accelerometer, self.test_tap, self.test_bus_errors, self.test_emergency_stop,
             self.test_restart, self.test_host_restart, self.test_host_gone,
-            self.test_host_stall,
+            self.test_main_stall, self.test_host_stall,
             self.test_comm_loss, self.test_head_watchdog,
             self.test_undeliverable,
             self.test_thermal_fault]

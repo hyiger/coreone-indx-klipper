@@ -284,6 +284,8 @@ echo "=== slicer profile unit test"
 
 echo "=== aux answer unit test"
 "$PYTHON" "$TEST_DIR/aux_answer_test.py"
+echo "=== the nozzle's target without klippy's main thread, unit test"
+"$PYTHON" "$TEST_DIR/main_stall_test.py"
 
 echo "=== telemetry collector unit test"
 if [ -n "$PRUSA_DIR" ]; then
@@ -349,7 +351,9 @@ CFG
     if want head; then
         echo "=== simulated head"
         # klippy's batch mode (no micro-controller, as in its regression tests)
-        sed "s|@MCU_SERIAL@|/tmp/none|" "$TEST_DIR/sim.cfg" > "$SIM_DIR/batch.cfg"
+        sed -e "s|@MCU_SERIAL@|/tmp/none|" \
+            -e "s|@VARS_FILE@|$SIM_DIR/batch_variables.cfg|" \
+            "$TEST_DIR/sim.cfg" > "$SIM_DIR/batch.cfg"
         printf '%s\n' "SET_HEATER_TEMPERATURE HEATER=nozzle TARGET=200" \
             "M106 S128" "INDX_HEAD_STATUS" "INDX_HEAD_QUERY_NOZZLE" \
             "INDX_HEAD_CLEAR_FAULTS" "SET_INDX_HEAD_LED MODE=solid RED=1" \
