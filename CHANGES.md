@@ -5076,6 +5076,16 @@ copyright notices and per-file license headers are **retained unchanged**; the l
 Printer *configuration* (`printer.cfg`, `boards/xbuddy.cfg`, `h5/extension.cfg`) — it carries real
 device serials and lives host-side (`coreone-host`), so this repository stays secret-free.
 (What every Core One with INDX has in common is in `coreone/config` and `coreone/macros`.)
+- **The image and `dockside-web.sh` get Dockside as it is on 2026-12-29 (host-side, no
+  reflash).** `DOCKSIDE_COMMIT` in `coreone/host/dockside-web.sh` names `b99f2b5` of
+  Dockside (was `ccab0dc`). The page knows what the port has learned since: whose tool
+  assignments it has, a start and a `RESUME` that are meant for one print only, a change of a
+  tool that asks what to do, a full waste bin, a skipped object, a backup spool. The advice of
+  `install.sh --check` can be followed for an installation from `main` now (see above), and with
+  the old version named here it put a newer Dockside back to 2026-12-21. The options of
+  Dockside's own installer for the display are the same. It now also stops while a computer
+  streams a print. The image, `install.sh` and `check-install.sh` read the version from that one
+  line. — 2026-12-30
 - **The image and `dockside-web.sh` get Dockside as it is on 2026-12-21 (host-side, no
   reflash).** `DOCKSIDE_COMMIT` in `coreone/host/dockside-web.sh` names `ccab0dc` of
   Dockside (was `1c3b32b`), its pull requests 89 to 101: a temperature to the

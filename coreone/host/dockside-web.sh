@@ -28,7 +28,7 @@ set -euo pipefail
 
 DOCKSIDE_URL="https://github.com/hyiger/dockside.git"
 # (the page sends the commands of the macros as they are at this version)
-DOCKSIDE_COMMIT="ccab0dcbc4ddac52cafe2d818683fd023e3800d3"
+DOCKSIDE_COMMIT="b99f2b58a74c8f538119b8aac47cc2a39f3a7aa9"
 # (for the tests: another repository, version and home)
 DOCKSIDE_URL="${DOCKSIDE_TEST_URL:-$DOCKSIDE_URL}"
 [ -z "${DOCKSIDE_TEST_COMMIT:-}" ] || DOCKSIDE_COMMIT="$DOCKSIDE_TEST_COMMIT"
