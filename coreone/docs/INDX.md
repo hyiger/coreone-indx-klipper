@@ -4280,8 +4280,14 @@ printer configuration like those of `menu.cfg`.
 | `Nozzle in head` → `It's T0` …, `Head is empty`, `Park in dock 0` | `INDX_SET_TOOL`, and `INDX_PARK_NOZZLE` with the dock that is dialed in — for a nozzle that is not known, see [Tool changing](#tool-changing) |
 | `Dock calibration` → `Calibrate dock 0` … | Starts the calibration of a dock; a dock that has a position reads `Recalibrate dock 0`. The line then reads `Accept dock 0`; push the head into the dock and click it. `Cancel calibration` ends it without a result, `Save & restart` (`SAVE_CONFIG`) keeps the positions. |
 
+A line of `Tool temps` or `Tool filaments` is pressed, dialed with the knob and pressed again, and
+that second press is the only way out of it. **Pressed again as it was, it sends nothing**: the tool
+keeps its target, and its filament with the spool (`SET_FILAMENT` without a spool forgets which spool
+it was). `Park in dock 0` and `Feed` are commands with a number: they run with the one that they
+show.
+
 "Ex0" in the *Temperature* and *Filament* lists of `menu.cfg` becomes the nozzle that is in the
-head, whichever tool that is.
+head, whichever tool that is. Its target is not sent either when it is left as it was.
 
 Other lines of `menu.cfg` are replaced as well, because they know nothing of the docks, the waste
 bin, a print that a host streams, or the part that is still on the bed in a pause:
@@ -4301,12 +4307,28 @@ when the print is over, as it is before each print in Prusa's firmware, and so a
 `[sheets]`, `Z_OFFSET_APPLY_PROBE`) has to be saved while the print runs. With `FROM=<mm>`, the height that
 a screen shows, `SCREEN_LIVE_Z` is refused if another screen has changed it since.
 
+A line of the menu that is left while it is dialed (drawn in blue; with `ui: text`, a `*` in front
+of it) keeps the value of the knob. So that it does not go on from a value that was set back, the
+menu ends that when a print begins, is paused, goes on or ends: the line shows what is set again,
+and it has to be pressed once more to change it.
+
 None of these moves the head, feeds filament, saves the configuration or restarts Klipper while a
-print runs or is paused. `Setup` is still there after a shutdown, for `Restart FW`. The moves, the
-feeds and the unload need the macros of `coreone/macros` (`screen.cfg`, `filament.cfg`) and are left
-out without them.
+print runs or is paused. The moves, the feeds and the unload need the macros of `coreone/macros`
+(`screen.cfg`, `filament.cfg`) and are left out without them.
 
 Lines that move the head are left out of a list that is opened while the printer moves.
+
+**After a shutdown of Klipper the screen keeps its last picture, and the knob does nothing.** A
+board that is shut down takes no drawing commands and no longer reads the knob, as with every
+display of stock Klipper. What the screen shows then is from before: a print that seems to run, a
+temperature. A web interface says why the printer shut down, and `FIRMWARE_RESTART` there (or the
+power switch) brings the screen back.
+
+With `backlight_timeout: <seconds>` in `[display]` the light of the screen goes off (or down to
+`idle_brightness`) once the printer is at rest and the knob was not touched for that long. **A
+press, or the first step of a turn, then only turns the light on**: nobody could read which line it
+would run, so it reaches neither the menu nor a [prompt](#prompts). Further steps of the same turn
+move the selection.
 
 ### Graphical status screen
 
@@ -4323,10 +4345,13 @@ Lines that move the head are left out of a list that is opened while the printer
   The third line is made of a few pixels of the tiles, of the buttons and of the gaps between
   the rows; the panel of the job keeps its size. Without the section the row has the two lines
   it had.
-- The header reads `Changing tool` or `Dock calibration` while the printer is not printing.
+- The header reads `Changing tool` or `Dock calibration` while the printer is not printing. For
+  a print that a host streams it reads `Printing` or `Paused`, as for a file; the panel below
+  keeps the position, because Klipper knows neither the name of that print nor how far it is.
 - The line under the position (under the progress bar while printing) says what needs attention:
-  why the printer shut down, the last error of a command (for 30 seconds), a lost nozzle (until
-  the head holds a tool again), what to do next in a dock calibration, a nozzle that is not known.
+  the last error of a command (for 30 seconds), a lost nozzle (until the head holds a tool
+  again), what to do next in a dock calibration, a nozzle that is not known. (Not why the printer
+  shut down: the screen [keeps its last picture](#menu) then.)
 
 An error of a command is also shown in place of the title of the menu for a few seconds, so that
 a line of the menu that could not do its work says why. Both are there without a tool changer as

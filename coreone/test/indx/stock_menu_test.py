@@ -203,6 +203,40 @@ def test_shutdown():
           and p.click("Restart host") == ["RESTART"], "after a shutdown: %s"
           % (p.lines(),))
 
+# A key on a dark screen (backlight_timeout) only turns its light on.  Nobody
+# can read there which line a press runs or where a turn goes: the line that
+# was left selected is not run once more
+def test_dark_screen():
+    for path, name, want in (
+            (["Control"], "Home All", ["SCREEN_HOME"]),
+            (["Tools", "Dock calibration"], "Recalibrate dock 0",
+             ["INDX_DOCK_CALIBRATE DOCK=0"])):
+        p = Printer()
+        def knob(key):
+            del p.gcode.scripts[:]
+            p.reactor.now += 2.
+            p.menu.key_event(key, p.reactor.now)
+            p.run_menu_gcode()
+            return commands(p.gcode.scripts)
+        with screen.Backlight(p) as light:
+            p.lines(*path)
+            line = p.menu_select(name)
+            check(knob('click') == want, "the press that was meant, %s"
+                  % (name,))
+            light.goes_dark()
+            sent = knob('click')
+            check(sent == [] and light.is_on(), "the press that lit the dark"
+                  " screen ran %s of '%s'" % (sent, name))
+            check(knob('click') == want, "the next press, %s" % (name,))
+            light.goes_dark()
+            sent = knob('down')
+            check(sent == [] and light.is_on()
+                  and p.menu.stack_peek().selected_item() is line,
+                  "the turn that lit the dark screen left '%s'" % (name,))
+            knob('down')
+            check(p.menu.stack_peek().selected_item() is not line,
+                  "the next turn, %s" % (name,))
+
 # The homes are those that leave the waste bin first
 def test_homes():
     p = Printer()
@@ -340,6 +374,161 @@ def test_offset():
               "%d turns: %s" % (turns, got))
     file_paused(p)
     check(p.edit("Offset Z:", 1) == [], "an offset in a pause")
+
+# What the knob gives a print on the list "Tune": the line, a turn of the
+# knob there and what that sends, where the status of gcode_move has it, what
+# it is set back to, and what one step from there sends
+TUNED = (
+    ("Offset Z:", -40, "SET_GCODE_OFFSET Z=-0.100 MOVE=1", 'homing_origin',
+     Coord(0., 0., 0., 0.), "SET_GCODE_OFFSET Z=-0.005 MOVE=1"),
+    ("Speed:", 50, "M220 S150", 'speed_factor', 1., "M220 S101"),
+    ("Flow:", 20, "M221 S120", 'extrude_factor', 1., "M221 S101"))
+
+# A line that is left in its edit mode goes on from the value that the knob
+# dialed.  Speed, flow and the Z offset are set back when a print is over,
+# before the next one begins (new_print_test.py) and by RESUME: the edit
+# ends with each change of the print job, so that the line shows what is
+# set, and one step of the knob doesn't bring all of the old value back
+def test_edit_over_prints():
+    for start, steps, sent, key, back, step in TUNED:
+        p = Printer()
+        move = p.objects['gcode_move'].status
+        one = 1 if steps > 0 else -1
+        def knob(key):
+            p.menu.key_event(key, p.reactor.now)
+        # The knob is turned (klippy's "down" is the way up for a number),
+        # and what that sends goes out when the line is drawn again
+        def turn(steps):
+            del p.gcode.scripts[:]
+            for i in range(abs(steps)):
+                knob('down' if steps > 0 else 'up')
+            p.flush()
+            p.flush()
+            p.run_menu_gcode()
+            return commands(p.gcode.scripts)
+        def edit():
+            line = p.menu_select(p.value(start))
+            p.flush()
+            knob('click')
+            check(line.is_editing(), "%s is edited" % (start,))
+            return line
+        # The edit is over and the line shows what is set: the knob brings
+        # nothing back, and the next edit goes on from there.  (drawn: the
+        # screen was drawn since, as it is every half second.  Before
+        # that a key ends the edit by itself: a press in that half second
+        # would send the old value at once)
+        def is_left(line, what, drawn):
+            if drawn:
+                p.flush()
+            else:
+                knob('down' if one > 0 else 'up')
+                check(not line.is_editing(), "%s %s: the key alone ends the"
+                      " edit, before the screen is drawn" % (start, what))
+            got = turn(one)
+            shown, edited = p.value(start), line.is_editing()
+            check(not edited and got == [], "%s %s: it is at %s, the line %s"
+                  " '%s', and one step of the knob sent %s"
+                  % (start, what, getattr(move[key], 'z', move[key]),
+                     "is still edited and reads" if edited else "reads",
+                     shown, got))
+            edit()
+            got = turn(one)
+            check(got[-1:] == [step], "%s %s, the next edit: %s"
+                  % (start, what, got))
+            knob('click')
+            p.run_menu_gcode()
+        # In a print: it is set as the knob is turned
+        a_file(p)
+        p.lines("Tune")
+        line = edit()
+        got = turn(steps)
+        check(got[-1:] == [sent], "%s in a print: %s" % (start, got))
+        # The print is over, which sets it back, and the next one begins
+        p.stats("complete", "one.gcode")
+        move[key] = back
+        p.stats("standby")
+        a_file(p)
+        is_left(line, "after the print that it was set for", False)
+        # An edit that is begun between two prints, in the list that is
+        # still open.  (What it sends is set back when the next file is
+        # loaded.)
+        p.stats("complete", "one.gcode")
+        line = edit()
+        turn(steps)
+        p.stats("standby")
+        a_file(p)
+        is_left(line, "in a print that began after it was dialed", True)
+        # ... and one in a pause: RESUME sets back what the pause was given
+        p.stats("paused", "one.gcode")
+        p.paused(True)
+        line = edit()
+        turn(steps)
+        p.paused(False)
+        p.stats("printing", "one.gcode")
+        is_left(line, "after RESUME", False)
+    # A print of a host
+    p = Printer()
+    a_host(p)
+    p.lines("Tune")
+    line = p.menu_select(p.value("Offset Z:"))
+    p.menu.key_event('click', p.reactor.now)
+    check(line.is_editing(), "the offset in a host's print")
+    p.host("end")
+    p.flush()
+    check(not line.is_editing(), "an edit after the end of a host's print")
+
+# A press begins an edit with the values of the last drawing, and the next
+# drawing sends what the edit began with.  So a press that comes after a
+# change of the print job and before the screen is drawn again must not go
+# by what was drawn: that is what was set before.  (edited: the line was
+# still being edited then, and else only selected.  "Offset Z" sends
+# nothing once the print is over)
+def test_press_before_drawing():
+    was = {'homing_origin': Coord(0., 0., -.1, 0.), 'speed_factor': 1.5,
+           'extrude_factor': 1.2}
+    def is_over(p):
+        p.stats("complete", "one.gcode")
+    def next_print(p):
+        p.stats("complete", "one.gcode")
+        p.stats("standby")
+        a_file(p)
+    def resume(p):
+        p.paused(False)
+        p.stats("printing", "one.gcode")
+    for start, steps, sent, key, back, step in TUNED:
+        now = sent.replace("S150", "S100").replace("S120", "S100")
+        now = now.replace("Z=-0.100", "Z=0.000")
+        for change in (is_over, next_print, resume):
+            for edited in (True, False):
+                p = Printer()
+                move = p.objects['gcode_move'].status
+                a_file(p)
+                p.lines("Tune")
+                if change is resume:
+                    p.stats("paused", "one.gcode")
+                    p.paused(True)
+                move[key] = was[key]
+                p.flush()
+                line = p.menu_select(p.value(start))
+                if edited:
+                    p.menu.key_event('click', p.reactor.now)
+                p.flush()
+                p.flush()
+                p.run_menu_gcode()
+                check(line.is_editing() == edited, "%s: the edit" % (start,))
+                change(p)
+                move[key] = back
+                del p.gcode.scripts[:]
+                p.menu.key_event('click', p.reactor.now)
+                p.flush()
+                p.flush()
+                p.run_menu_gcode()
+                got = commands(p.gcode.scripts)
+                check(got == ([] if key == 'homing_origin'
+                              and change is is_over else [now]),
+                      "%s pressed right after %s, %s: sent %s, and it was %s"
+                      " before" % (start, change.__name__, "still edited"
+                                   if edited else "only selected", got, sent))
 
 # Every macro that the menu asks for by its name is one there is, and no
 # line of the menu moves an axis or the filament by itself
