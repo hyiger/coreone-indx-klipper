@@ -5,7 +5,8 @@
 # klippy/extras/load_cell_probe.py).  The home, the homing move and its
 # "prior to movement" are those of klippy/extras/homing.py.  And a home
 # whose first pass triggered in the air: its second pass meets nothing,
-# or something elsewhere, and the home is made again.
+# or something elsewhere, and the home is made again.  And the probe
+# sessions of one run of klippy, a thousand and more of them (#559).
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import os, sys
@@ -14,6 +15,7 @@ TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
 sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
 from extras import bulk_sensor, homing, load_cell, load_cell_probe, probe
+from extras import trigger_analog
 
 STEP = 0.0025
 START_Z = 270.
@@ -486,6 +488,111 @@ def test_refused_tare():
           and not m.collectors[-1]._samples, "a tare after that: %s, %d"
           " clients" % (m.tares, len(m.clients.client_cbs)))
 
+# A part of the probe that a session asks nothing of
+class Part:
+    def __init__(self, *args, **kwargs):
+        pass
+    def __call__(self, *args, **kwargs):
+        return Part()
+    def __getattr__(self, name):
+        return Part()
+    def __getitem__(self, key):
+        return Part()
+
+class SessionPrinter:
+    command_error = CommandError
+    def __init__(self):
+        self.handlers = {}
+    def register_event_handler(self, event, callback):
+        self.handlers.setdefault(event, []).append(callback)
+    def send_event(self, event):
+        for callback in self.handlers.get(event, []):
+            callback()
+    def add_object(self, name, obj):
+        pass
+
+# The probe as klippy builds it at its start, with the sessions of
+# probe.py and of TapSession.  Everything else is a Part
+def make_probe():
+    parts = [(load_cell, 'LoadCell'), (trigger_analog, 'MCU_trigger_analog'),
+             (trigger_analog, 'MCU_SosFilter'),
+             (probe, 'ProbeParameterHelper'), (probe, 'ProbeCommandHelper'),
+             (probe, 'ProbeOffsetsHelper'), (probe, 'HomingViaProbeHelper')]
+    parts += [(load_cell_probe, name) for name in (
+        'LoadCellProbeConfigHelper', 'ContinuousTareFilterHelper',
+        'LoadCellProbingMove', 'TappingMove', 'LoadCellProbeCommands')]
+    real = [getattr(module, name) for module, name in parts]
+    printer = SessionPrinter()
+    config = Config(printer, {})
+    config.getchoice = lambda name, choices: Part
+    for module, name in parts:
+        setattr(module, name, Part)
+    try:
+        return load_cell_probe.LoadCellPrinterProbe(config), printer
+    finally:
+        for (module, name), value in zip(parts, real):
+            setattr(module, name, value)
+
+# A home of Z, a mesh, a PROBE and a Z probe of the tool offsets open a
+# probe session each, a print two, and klippy may run for months.  What
+# shares the sensor of the load cell (register_session_hooks) yields it
+# when a session starts and gets it back when it ends: once each, at the
+# thousandth session as at the first, also when a command error ends
+# the session, or when a session can not start (#559)
+def test_sessions():
+    try:
+        import numpy
+    except ImportError:
+        print("(no numpy: the probe sessions are not tested)")
+        return
+    lcp, printer = make_probe()
+    count = Value(suspend=0, resume=0)
+    def suspend():
+        count.suspend += 1
+    def resume():
+        count.resume += 1
+    lcp.register_session_hooks(suspend, resume)
+    ends, failed = [], None
+    for num in range(1, 1201):
+        session = lcp.start_probe_session(None)
+        before = count.resume
+        try:
+            session.end_probe_session()
+        except RecursionError:
+            failed = num
+            break
+        ends.append(count.resume - before)
+    check(failed is None and ends == [1] * 1200,
+          "probe session %s of one run of klippy ended in a RecursionError;"
+          " the ends of sessions 1 to 5 gave the sensor back %s times"
+          % (failed, ends[:5]))
+    check(count.suspend == 1200, "%d sessions took the sensor %d times"
+          % (len(ends), count.suspend))
+    # A command error ends the session that is open, and no other
+    lcp.start_probe_session(None)
+    for i in range(2):
+        printer.send_event("gcode:command_error")
+        check((count.suspend, count.resume) == (1201, 1201),
+              "command error %d in a session: the sensor was taken %d times"
+              " and given back %d times" % (i + 1, count.suspend,
+                                            count.resume))
+    # A session that can not start, as another one is open
+    lcp.start_probe_session(None)
+    try:
+        lcp.start_probe_session(None)
+        check(False, "a session started in a session")
+    except CommandError as e:
+        check("session mismatch" in str(e), str(e))
+    printer.send_event("gcode:command_error")
+    check((count.suspend, count.resume) == (1203, 1203),
+          "a session that did not start: the sensor was taken %d times and"
+          " given back %d times" % (count.suspend, count.resume))
+    session = lcp.start_probe_session(None)
+    session.end_probe_session()
+    check((count.suspend, count.resume) == (1204, 1204),
+          "the session after that: taken %d times, given back %d times"
+          % (count.suspend, count.resume))
+
 def main():
     # (the steppers of the machine are not looked up by their config)
     probe.lookup_minimum_z = lambda config: Z_MIN
@@ -497,6 +604,7 @@ def main():
     test_rest_ends()
     test_probe()
     test_refused_tare()
+    test_sessions()
     print("PASSED")
 
 if __name__ == "__main__":

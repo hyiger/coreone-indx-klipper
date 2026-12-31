@@ -58,7 +58,7 @@ All of it runs in simulation. "On the printer" is the first printer, as of 2026-
 | Chamber vent | `[indx_chamber_vent]`: the lever of the vent, moved with tool 3 (`M870`), open or closed by the filaments of a print as in Prusa's firmware — see [Head power](#head-power) | yes: by hand (2026-12-15) and by a print (2026-12-17) |
 | Fans and lights of the printer | `[stock_extension]`: the cooling fans of the chamber, the filtration fan, the white lights and the RGBW strip as pins of other sections, on an extension board with its stock firmware — see [Head power](#head-power) | yes |
 | Head LEDs | `SET_INDX_HEAD_LED` | yes |
-| Faults | Thermal faults shut Klipper down and lock the heater out until acknowledged | none has come up |
+| Faults | Thermal faults shut Klipper down. A head that still reports one when Klipper starts keeps its heater locked out until acknowledged; a head that lost its power in between reports none, and is not locked out — see [Safety](#safety) | none has come up |
 
 ## What is not ported
 
@@ -107,7 +107,10 @@ The micro-controller only reports to a host that listens. The host tells so four
 after a second without that (or when the host announces a restart) the head is still polled, but no
 status or load cell data is sent. A micro-controller that kept sending while Klipper reconnects
 (`RESTART`, or a restarted Klipper service) could stall the connection: the host takes such a
-report for the acknowledgment of its first message, about one time in sixteen.
+report for the acknowledgment of its first message, about one time in sixteen. Klipper tells that
+it listens from its main thread, and from the thread that receives the reports as well when the
+last time is more than a quarter of a second ago: the reports end with the Klipper process, not
+with a main thread that is busy.
 
 ### Safety
 
@@ -116,7 +119,16 @@ around the bus:
 
 - **Host watchdog.** A non-zero heater target must be confirmed by the host within
   `MAX_HEAT_TIME` (3s) or the micro-controller shuts down, exactly like a `heater_pin`. Only the
-  heater's own update does that; fan or LED changes do not extend the time.
+  heater's own update does that; fan or LED changes do not extend the time. The confirmation
+  comes with the status reports of the head, in the thread that receives them, as that of a
+  `heater_pin` comes with the readings of its sensor. So this heater does not shut the printer
+  down either when Klipper's main thread is kept for some seconds (by a file that is written to
+  a busy SD card): after 5s without that thread (`MAX_MAINTHREAD_TIME` of `heaters.py`) the
+  target is taken from the head, and given back when the thread is back, not before. (The 5s
+  are counted by the host's own estimate of the time as well as by the time of a report: the
+  host follows the 32-bit clock of the xBuddy with the help of the main thread, and the time of
+  a report alone would give the target back 12.8s into a stall that still goes on.) A Klipper
+  that has stopped as a whole confirms nothing, and the micro-controller shuts down.
 - **Bus watchdog.** `max_errors` failed requests of one kind in a row shut the micro-controller
   down. Each kind of request (load cell, status, config) is counted on its own, so a heater target
   that cannot be delivered is noticed even while the load cell is still being read.
@@ -128,10 +140,22 @@ around the bus:
   xBuddy when there is no `reset_pin`. It also means the bus must never go quiet for that long
   while the head is in use; after a shutdown the micro-controller therefore writes every 250ms.
   A `FIRMWARE_RESTART` usually takes longer than 900ms, so the head restarts with it and reports a
-  `watchdog_reset`, which is acknowledged automatically.
+  `watchdog_reset`, which is acknowledged automatically. A head that is powered through the
+  extension board (see "Head power") loses its power with the reset of the xBuddy instead, and
+  reports a `power_reset`, acknowledged the same way.
 - **Thermal faults.** The head stops and resets itself on its own thermal faults and keeps them
-  latched. Klipper shuts down when one appears. After a restart the heater stays locked out until
-  `INDX_HEAD_CLEAR_FAULTS`, which only unlocks it if the head then reports the fault as gone.
+  latched while it has power. Klipper shuts down when one appears. A head that still reports the
+  fault when Klipper starts keeps its heater locked out until `INDX_HEAD_CLEAR_FAULTS`, which only
+  unlocks it if the head then reports the fault as gone. **The lockout holds only while the head
+  keeps its power.** Going by Prusa's sources, a head without power forgets its faults, and the
+  `FIRMWARE_RESTART` that the shutdown calls for takes the power of a head on the extension
+  board, which is where the head of this printer is. After it nothing is latched and the nozzle
+  heats again without `INDX_HEAD_CLEAR_FAULTS`; `klippy.log` has `latched faults: power_reset` for
+  that start, as for any start after a loss of power, and nothing of the thermal fault. What is
+  lost is the acknowledgment, not the protection: a fault whose cause is still there stops the
+  head again. The shutdown is the only notice then: `INDX head fault: ...` if a status report of
+  the head still carried the fault, `INDX head communication lost` if the head had reset itself
+  before one did (the simulated head does).
 - `[verify_heater]` works as usual, on the temperature reported by the head.
 
 The head runs its own control loop. `control:` / PID settings of the heater section are not used,
@@ -251,8 +275,9 @@ the macros of `coreone/macros` move the head to; the defaults are the Core One's
 
 The head hangs on a port of the extension board. The board keeps that port without power until
 its firmware is told otherwise, and after every reset of the xBuddy (a `FIRMWARE_RESTART`
-included) the board starts over with the port off. What turns it on depends on the firmware of
-the board:
+included) the board starts over with the port off. A head that was without power knows nothing
+of a thermal fault that it had stopped on (see "Safety"). What turns the port on depends on the
+firmware of the board:
 
 **The board runs this fork's Klipper firmware** (it was flashed, see `OWNERS_GUIDE.md`): add the
 `mmu_power` output (bit 2) to `enable_bits` of `[tca6408a]`.
@@ -642,7 +667,9 @@ head the same way). Only communication was tried: no heating, no fan, no load ce
   (see "Head power").
 - `INDX_HEAD_STATUS` — state, temperatures, heater power and current, supply voltage, fan speeds,
   bus error counters, faults.
-- `INDX_HEAD_CLEAR_FAULTS` — acknowledge latched faults (required after a thermal fault).
+- `INDX_HEAD_CLEAR_FAULTS` — acknowledge latched faults (required to heat a head that still
+  reports a thermal fault when Klipper starts; a head that lost its power reports none, see
+  "Safety").
 - `INDX_HEAD_QUERY_NOZZLE` — ask the head to re-check whether it holds a nozzle.
 - `SET_INDX_HEAD_LED MODE= RED= GREEN= BLUE= RED2= GREEN2= BLUE2= DELAY=`
 
@@ -4598,8 +4625,13 @@ Everything below runs without a printer. See `coreone/test/indx/README.md`.
   timing over a head clock wrap, the accelerometer (a vibration and a push of known frequency
   and time, from a chip whose clock is off by 1.3%, lost reads, a head that shakes beyond 2g),
   taps, injected bus errors, emergency stop, firmware restart, host
-  restart, a host that vanishes, host stall while heating, head going silent while heating, the
-  head's bus watchdog, requests of one kind failing while others work, thermal fault and lock-out.
+  restart, a host that vanishes, a main thread that is kept busy while heating (4.5s without a
+  shutdown, and the heater off after 5s of a longer one), host stall while heating, head going
+  silent while heating, the head's bus watchdog, requests of one kind failing while others work,
+  thermal fault and lock-out. `run_stock_extension_test.py` has the thermal fault of a head on
+  the extension board: no lock-out after the `FIRMWARE_RESTART`. `main_stall_test.py` has the
+  main thread away for a minute at the clock of the xBuddy, in a time of its own: the heater
+  stays off from 5s on.
 - `run_toolchanger_test.py` — the same, with a printer: the micro-controller gets simulated motors
   and end stops (`gpio_sim.c`), and `machine_sim.py` models docks that are not quite where they
   are expected, the lock and the nozzles. It reports what a machine would not survive — a head
@@ -4968,7 +5000,8 @@ reading that the driver shares is not found. They cannot show any of this:
 - **Load cell scale and polarity**, probing accuracy, and any filter settings.
 - **The bootloader** of a real head. It is emulated from Prusa's client code; the real one is a
   binary.
-- Whether a head with a latched thermal fault refuses to heat by itself.
+- Whether a head with a latched thermal fault refuses to heat by itself, and that a head
+  without power forgets such a fault (read from Prusa's sources, and simulated that way).
 - The head's 900ms bus watchdog (read from the sources, emulated in the simulator).
 - How fast the head answers. The xBuddy releases the bus and arms its receiver from an interrupt
   that other code can delay by 100µs or so; a head that answers faster than that loses the start

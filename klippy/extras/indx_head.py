@@ -43,7 +43,10 @@ FAULTS = (
     "tpis_ambient_max_temp")
 # The head turns its heater off and resets itself on these.  They stay
 # latched over a head reset, so that a head that stopped on a thermal
-# fault is not simply heated up again.
+# fault is not simply heated up again.  Not without power: a head that
+# lost it reports power_reset and nothing else (it is powered through
+# the extension board, which a FIRMWARE_RESTART leaves without power
+# for a moment - see "Safety" in coreone/docs/INDX.md).
 THERMAL_FAULTS = (
     "nozzle_min_temp", "tpis_invalid_timeout", "nozzle_max_temp",
     "board_min_temp", "board_max_temp", "tpis_ambient_min_temp",
@@ -203,10 +206,22 @@ class IndxHeaterControl:
         self.head = head
         self.heater = heater
     def temperature_update(self, read_time, temp, target_temp):
-        # Don't heat if the main thread is no longer looking after things
+        # Don't heat if the main thread is no longer looking after things.
+        # The time of the report does not say that alone: it follows the
+        # 32-bit clock of the mcu from the answers to clock queries, which
+        # the main thread asks for.  Without them it is 2^31 ticks back
+        # after 12.8s (at the 168MHz of the xBuddy) and would give the
+        # target back to a heater that nobody looks after.  The host's
+        # estimate of the present time, which verify_mainthread_time is
+        # made of, does not wrap.  (This is called from the background
+        # thread of the reports; the estimate is plain arithmetic on
+        # values that are replaced as a whole.)
         main_time = getattr(self.heater, 'verify_mainthread_time', None)
-        if main_time is not None and read_time > main_time:
-            target_temp = 0.
+        if main_time is not None:
+            head = self.head
+            now = head.mcu.estimated_print_time(head.reactor.monotonic())
+            if max(read_time, now) > main_time:
+                target_temp = 0.
         power = self.head.note_heater_target(target_temp)
         # Only informational - shows up as the heater "power"
         self.heater.set_pwm(read_time, power)
@@ -465,6 +480,7 @@ class IndxHead:
         self.last_refresh_time = 0.
         self.clear_faults_seq = None
         self.keepalive_cmd = self.keepalive_timer = None
+        self.last_keepalive_time = 0.
         # State
         self.state = "startup"
         self.is_shutdown = False
@@ -747,18 +763,39 @@ class IndxHead:
         if not body or body[0] != 1:
             raise self.printer.command_error(
                 "the bootloader refused to start the firmware")
+    def _send_keepalive(self):
+        # Must be called with self.lock held
+        self.last_keepalive_time = self.reactor.monotonic()
+        self.keepalive_cmd.send(
+            [self.oid, self.mcu.seconds_to_clock(REPORT_TIME)])
     def _keepalive_event(self, eventtime):
         if self.is_shutdown or self.keepalive_timer is None:
             return self.reactor.NEVER
-        self.keepalive_cmd.send(
-            [self.oid, self.mcu.seconds_to_clock(REPORT_TIME)])
+        with self.lock:
+            self._send_keepalive()
         self.stats_skip = (self.stats_skip + 1) % STATS_KEEPALIVES
         if not self.stats_skip:
             self.stats_cmd.send([self.oid])
         return eventtime + KEEPALIVE_TIME
+    # The timer above belongs to the main thread, which a blocking call
+    # (a file that is written to a busy disk) can keep for seconds.
+    # Without a keepalive the mcu stops reporting, the target of the
+    # heater is no longer refreshed (see note_heater_target) and the mcu
+    # shuts down.  So each report renews a keepalive that is due as well.
+    # This is called from the background thread that the refresh of the
+    # target comes from: the reports go on for as long as this process
+    # lives, and a heater that the main thread no longer looks after is
+    # turned off by IndxHeaterControl, as heaters.py does for a pin.
+    def _renew_keepalive(self):
+        with self.lock:
+            if (self.keepalive_timer is not None and not self.is_shutdown
+                and self.reactor.monotonic()
+                > self.last_keepalive_time + KEEPALIVE_TIME):
+                self._send_keepalive()
     def _start_polling(self):
         s2c = self.mcu.seconds_to_clock
-        self.keepalive_cmd.send([self.oid, s2c(REPORT_TIME)])
+        with self.lock:
+            self._send_keepalive()
         if self.keepalive_timer is None and not self.mcu.is_fileoutput():
             self.keepalive_timer = self.reactor.register_timer(
                 self._keepalive_event,
@@ -829,11 +866,13 @@ class IndxHead:
         if self.state == "ready":
             self.note_heater_target(0.)
         # A mcu that is not reset keeps polling the head.  It must not
-        # send reports while the next host session connects.
+        # send reports while the next host session connects.  (With the
+        # lock: a report that arrives now renews nothing after this.)
         if self.keepalive_timer is not None and not self.is_shutdown:
             self.reactor.unregister_timer(self.keepalive_timer)
-            self.keepalive_timer = None
-            self.keepalive_cmd.send([self.oid, 0])
+            with self.lock:
+                self.keepalive_timer = None
+                self.keepalive_cmd.send([self.oid, 0])
 
     # Config registers
     def _send_config(self, refresh=False):
@@ -1026,6 +1065,7 @@ class IndxHead:
     def _handle_status(self, params):
         # This is called from a background thread.  The status arrives
         # in two messages that carry the same clock.
+        self._renew_keepalive()
         clock, offset, data = params['clock'], params['offset'], params['data']
         if not offset:
             self.pending_status = (clock, data)

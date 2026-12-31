@@ -3260,6 +3260,45 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   what the sources of the board's firmware say: the two cooling fans of the chamber share a
   pwm signal that the board sets from `fan1` and then from `fan2`, and `fan3` is the
   filtration fan. — 2026-12-13
+- **INDX head: a busy main thread no longer shuts the printer down while the nozzle heats, the end
+  of a probe session is wrapped once, and the documents say when the lockout after a thermal fault
+  holds (host-side, NO reflash; ⚠ SIMULATED ONLY; issues #548, #559, #560).** While the nozzle had a
+  target, a blocking call of 3 to 4 seconds in Klipper's main thread (a state file written with
+  `os.fsync()` to a busy SD card) ended in `Missed scheduling of next INDX head update` and the
+  print was lost: the keepalive that makes the micro-controller report came only from a timer of the
+  main thread and is good for one second, and without reports the target of the heater was not
+  refreshed. `klippy/extras/indx_head.py` now renews a keepalive that is due with each status report
+  as well (`_renew_keepalive`), in the thread that receives the reports and refreshes the target;
+  the end of the reports at a `RESTART` and that renewal share the lock of the head, so that nothing
+  is renewed after it. Reports and refresh go on for as long as the Klipper process lives. A main
+  thread that stays away for 5 s (`MAX_MAINTHREAD_TIME`) has the target taken from the head without
+  a shutdown, and given back when it returns, as `heaters.py` does for a heater on a pin.
+  `IndxHeaterControl` counts those 5 s by the host's own estimate of the present time as well as by
+  the time of the report: that time follows the 32-bit clock of the micro-controller from the
+  answers to clock queries, which the main thread asks for, and with the 168 MHz of the xBuddy it
+  alone would have given the target back to the nozzle 12.8 s into a stall that still went on. A
+  Klipper that has stopped as a whole still ends in the shutdown of the micro-controller.
+  `run_sim_test.py`: `test_main_stall` (4.5 s with a target, and a longer stall until the heater is
+  off; the main thread is kept by a `SAVE_VARIABLE` whose file is a named pipe, for which `sim.cfg`
+  has `[save_variables]`). The new `main_stall_test.py` runs klippy's `ClockSync` at 168 MHz in a
+  time of its own: no target from 5 s to the end of a minute without the main thread, and the target
+  again once that thread is back. `LoadCellPrinterProbe.start_probe_session` of
+  `klippy/extras/load_cell_probe.py` put a new wrapper around the end of the one session object of
+  `probe.py` at every start: the end of session N ran through N wrappers and resumed a shared sensor
+  N times, and about the 950th home of Z, mesh or probe of one run of Klipper (a print makes two)
+  ended in a `RecursionError`, which is a shutdown. The end is wrapped once now, when Klipper
+  starts. `probe_rest_test.py`: `test_sessions` (1200 sessions of a probe that is built as Klipper
+  builds it, a command error in a session, a session that cannot start). `coreone/docs/INDX.md`
+  promised that after a thermal fault of the head the heater stays locked out until
+  `INDX_HEAD_CLEAR_FAULTS`. The lockout is what the head still reports when Klipper starts, and a
+  head without power has forgotten its faults: the head hangs on the extension board, the
+  `FIRMWARE_RESTART` after the shutdown takes its power, and afterward nothing is latched and the
+  nozzle heats again, with `latched faults: power_reset` in the log. That stays as it is, and
+  nothing is kept on the host; INDX.md now says so in the table of what is ported, under "Safety",
+  under "Head power" and at the command, and that such a head reports a `power_reset` after a
+  `FIRMWARE_RESTART`, not a `watchdog_reset`. `run_stock_extension_test.py`: `test_thermal_fault`,
+  which reads the log of that start with `read_log()` (moved from `run_tool_offset_test.py` to
+  `run_sim_test.py`: klippy starts a new log at midnight). No board needs a reflash. — 2026-12-30
 - **Macros: the park of a pause and of a cold pull, and the way of load and unload to the docks,
   are places of the machine also after a SET_GCODE_OFFSET (macros, NO reflash; ⚠ SIMULATED ONLY;
   issues #226, #232).** `_MACHINE_PLACES` of `filament.cfg` undid a G92 but kept the offset of
