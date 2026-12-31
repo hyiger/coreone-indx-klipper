@@ -61,8 +61,14 @@ class IndxChamberVent:
         self.changer = self.printer.load_object(config, 'indx_toolchanger')
         self.control = config.getchoice('control', list(CONTROLS),
                                         'automatic')
-        self.tool = config.getint('tool', 3, minval=0,
-                                  maxval=self.changer.tool_count - 1)
+        last_tool = self.changer.tool_count - 1
+        self.tool = config.getint('tool', 3, minval=0, maxval=last_tool)
+        # (a default is not held against the limits)
+        if self.tool > last_tool:
+            raise config.error(
+                "[%s] moves the vent's lever with tool %d unless 'tool' names"
+                " another one, and this printer's last tool is %d ('tools' in"
+                " [indx_toolchanger])" % (self.name, self.tool, last_tool))
         self.speed = config.getfloat('speed', 60., above=0.)
         self.accel = config.getfloat('accel', 1000., above=0.)
         self.approach_speed = config.getfloat('approach_speed', 130.,

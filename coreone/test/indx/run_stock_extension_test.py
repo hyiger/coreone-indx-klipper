@@ -884,6 +884,39 @@ max_temp: 80
         check(abs(state()['temperature'] - 50.) < 0.1
               and state()['held_fans'] == [], "read again: %s" % (state(),))
         wait_fans([128, 102], "fans after the board was silent")
+        # A thermistor that is unplugged or broken: the board answers, and
+        # says 0 for it.  That is no temperature either, klippy goes on,
+        # and the message says which of the two it is
+        api.gcode_ok("SET_HEATER_TEMPERATURE HEATER=nozzle TARGET=100")
+        pos = api.output_pos()
+        ext.temperature = 0.
+        wait_for(lambda: state()['state'] == "overheating", 12.,
+                 "a chamber without a thermistor to count as hot: %s"
+                 % (state(),))
+        wait_fans([255, 204], "a chamber without a thermistor")
+        check(state()['temperature'] is None and target() == 100.
+              and "sensor has given no reading for" in api.output_since(pos)
+              and "hasn't been read" not in api.output_since(pos),
+              "without a thermistor: %s, target %s\n%s"
+              % (state(), target(), api.output_since(pos)))
+        wait_for(lambda: target() == 0., 14., "the heater to be off without a"
+                 " thermistor: %s" % (state(),))
+        check(state()['state'] == "critical" and self.chamber() == 0.,
+              "without a thermistor: %s, the sensor reads %s"
+              % (state(), self.chamber()))
+        pos = api.output_pos()
+        api.gcode_ok("STOCK_EXTENSION_STATUS")
+        api.gcode_ok("CHAMBER_PROTECTION_STATUS")
+        out = api.output_since(pos)
+        check("now: no temperature (is the thermistor plugged in?), fans"
+              in out and "chamber: no reading for" in out,
+              "the status without a thermistor: %s" % (out,))
+        ext.temperature = 50.
+        wait_for(lambda: state()['state'] == "ok", 10., "a thermistor that"
+                 " reads again to count: %s" % (state(),))
+        check(abs(state()['temperature'] - 50.) < 0.1
+              and state()['held_fans'] == [], "plugged in: %s" % (state(),))
+        wait_fans([128, 102], "fans after the thermistor was unplugged")
         # A printer without [pause_resume] has no CANCEL_PRINT: its
         # print is stopped all the same
         self.session.stop()

@@ -3,7 +3,8 @@
 # have nothing to do, nothing to do it with, or fail half way: M109 R0,
 # G427 without a tool offset sensor, INDX_CLEAN_NOZZLE FOR_PROBING=1;
 # INDX_CLEAN_TOOLS and M870 in a print or while somebody may have a hand
-# at the tools; SET_INDX_HEAD_LED and INDX_CLEANER_CALIBRATE with a value
+# at the tools; a vent whose tool the printer does not have;
+# SET_INDX_HEAD_LED and INDX_CLEANER_CALIBRATE with a value
 # that is out of range (klippy/extras/indx_toolchanger.py,
 # indx_tool_offset.py, indx_nozzle_cleaner.py, indx_chamber_vent.py,
 # indx_head.py)
@@ -15,6 +16,7 @@ TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
 sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
 import threading
+import configfile
 from extras import indx_toolchanger, indx_tool_offset, indx_nozzle_cleaner
 from extras import indx_head, indx_chamber_vent
 
@@ -698,6 +700,90 @@ def test_vent_and_hands():
         check((obj.state, obj.control) == (state, control) and not obj.moved
               and (error is not None) == wrong, "CHAMBER_VENT %s: %s, %s, %s"
               % (params, obj.state, obj.control, error))
+
+# (#578) The lever of the vent is moved with tool 3, unless the section
+# names another one.  A printer with fewer than four tools has no tool 3:
+# its section is refused when klippy starts, as one that names that tool
+# is - and not taken, to end its first command (at each start of a print)
+# with an error that is none of a command, which stops klippy.
+def test_vent_tool_count():
+    class Changer:
+        tool = None
+        def __init__(self, count):
+            self.tool_count = count
+            self.docks = [(x, -29.) for x in
+                          indx_toolchanger.DEFAULT_DOCK_X[:count]]
+        _get_dock = indx_toolchanger.IndxToolchanger._get_dock
+        def _check_usable(self):
+            pass
+        def get_hands_on(self):
+            return None
+        # (as far as this goes: the dock of the tool is looked up before)
+        def _ensure_xy_homed(self):
+            raise CommandError("not homed")
+    class Toolhead:
+        def wait_moves(self):
+            pass
+    class Gcode:
+        def __init__(self):
+            self.commands = {}
+        def register_command(self, name, func, desc=None):
+            self.commands[name] = func
+    class Printer(FakePrinter):
+        config_error = configfile.error
+        def __init__(self, count):
+            FakePrinter.__init__(self)
+            self.objects['gcode'] = Gcode()
+            self.changer = Changer(count)
+        def get_reactor(self):
+            return None
+        def load_object(self, config, name):
+            return self.changer
+        def register_event_handler(self, event, callback):
+            pass
+    class Gcmd(FakeGcmd):
+        def get_command_parameters(self):
+            return self.params
+    # The section as the configuration has it, read as klippy reads it
+    def start(count, options=""):
+        printer = Printer(count)
+        fileconfig = configfile.ConfigFileReader().build_fileconfig(
+            "[indx_chamber_vent]\n" + options, "printer.cfg")
+        try:
+            vent = indx_chamber_vent.load_config(configfile.ConfigWrapper(
+                printer, fileconfig, {}, "indx_chamber_vent"))
+        except configfile.error as e:
+            return None, str(e)
+        # (what its first command comes to)
+        vent.toolhead = Toolhead()
+        try:
+            printer.objects['gcode'].commands['M870'](Gcmd(O=""))
+        except CommandError as e:
+            return vent, "refused: %s" % (e,)
+        except Exception as e:
+            return vent, "%s: %s" % (type(e).__name__, e)
+        return vent, "done"
+    for count in (8, 4):
+        vent, result = start(count)
+        check(vent is not None and vent.tool == 3
+              and result == "refused: not homed",
+              "a vent without 'tool' on a printer with %d tools: %s"
+              % (count, result))
+    for count in (3, 2, 1):
+        vent, result = start(count)
+        check(vent is None and "tool 3" in result
+              and "last tool is %d" % (count - 1,) in result,
+              "a vent without 'tool' on a printer with %d tools: %s"
+              % (count, "refused at the start: %s" % (result,) if vent is None
+                 else "taken at the start, with tool %d; M870 O then: %s"
+                 % (vent.tool, result)))
+    vent, result = start(3, "tool: 3\n")
+    check(vent is None and "must have maximum of 2" in result,
+          "'tool: 3' on a printer with 3 tools: %s" % (result,))
+    vent, result = start(3, "tool: 2\n")
+    check(vent is not None and vent.tool == 2
+          and result == "refused: not homed",
+          "'tool: 2' on a printer with 3 tools: %s" % (result,))
 
 # Numbers that are no numbers (#193, #195): klippy's get_float takes
 # "nan" and "inf", and every range check is false for a NaN

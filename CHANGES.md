@@ -3519,6 +3519,33 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   board kept what they had, until klippy was restarted. It is a flag now, which a new homing move,
   the end of one and a command that failed set right; `homing.py` is unchanged. Tests:
   `selftest_test.py`, and `homing_override_test.py` for the homing moves. — 2026-12-25
+- **The chamber: a thermistor that is unplugged, the temperature under a hot bed, a vent without its tool
+  (host-side, NO reflash; ⚠ SIMULATED ONLY).** Finds of a review.
+  - The extension board says 0 for a chamber thermistor that is unplugged or broken (read from its
+    firmware, not measured on a printer). `[chamber_protection]` and `[chamber_cooling]` took that for
+    "no reading yet", or after good readings for a chamber of 0 °C: no fans at full power at 60 °C, no
+    stop at 65 °C, no fan for `M141`, and `M191` waited its 30 minutes, all without a word (#554). A 0
+    is no reading now (`stock_extension.py`), and a sensor without a reading goes by the rule that there
+    was for a board that doesn't answer, also when it has read nothing since Klipper started: the fans
+    at full power after a minute, the heaters off and the print stopped after five, with "The chamber
+    sensor has given no reading for 61 seconds (is its thermistor plugged in?)". Klipper keeps running.
+    `M191` ends when the chamber counts as critical; `CHAMBER_COOLING_STATUS` and
+    `STOCK_EXTENSION_STATUS` say that there is no temperature. So a printer without its chamber
+    thermistor heats nothing after five minutes, where Prusa's firmware stops with a MINTEMP error.
+  - `[chamber_protection]` compared what the thermistor reads. Prusa's firmware (since 6.6.0) and
+    `[chamber_cooling]` go by the temperature that is corrected for the bed, so under a bed of 110 °C the
+    fans went to full power and the print was stopped 3 °C later than there (#570). It goes by the
+    temperature of `[chamber_cooling]` now, with the options of that section, and its status and its
+    messages name what the thermistor reads beside it. `INDX.md` still said that the correction was not
+    ported.
+  - `[indx_chamber_vent]` without a `tool:` line on a printer with fewer than four `tools` was taken at
+    the start, and each `M870` or `CHAMBER_VENT`, so each start of a print, ended with "Internal error" and
+    a shutdown: its default, tool 3, was not held against the number of tools (#578). It is an error at
+    the start now, which names the tool and the last one that the printer has.
+
+  `chamber_protection.py`, `chamber_cooling.py`, `stock_extension.py`, `indx_chamber_vent.py`. Tests:
+  `chamber_protection_test.py` (`test_no_thermistor`, `test_hot_bed`), `tool_commands_test.py`
+  (`test_vent_tool_count`), `run_stock_extension_test.py`. — 2026-12-30
 - **A nozzle that is not full yet is no tool that feeds nothing (`indx_stuck_filament.py`, NO reflash).**
   In a print of 2026-12-26 tool 7 was reported as not feeding, and the print was paused, although its
   filament came out. It had waited for a day, and the pull went up slowly in its first purge: by 0.8 kg
