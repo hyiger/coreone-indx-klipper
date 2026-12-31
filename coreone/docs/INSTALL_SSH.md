@@ -25,9 +25,13 @@ uses `printer` as the name and `anna` as the account. Use your own.
 **You should now see:** a line such as `anna@printer:~ $`. Commands you type there run on the Raspberry
 Pi. Type `exit` to close the connection.
 
-- *"Could not resolve hostname":* your computer can't find the name. Use the Raspberry Pi's number
-  address instead of `printer.local`. Step 4 of the guide says how to find it.
-- *"Connection refused":* SSH is off on this Raspberry Pi. Write the card again, with SSH on.
+- *"Could not resolve hostname"* — Use the Pi's IP address in place of `printer.local`.
+  Step 4 of the guide explains how to find it.
+- *"Connection refused"* — Wait for the Pi to finish starting. Check its IP address in the router
+  and make sure you're connecting to the right Pi. If you have a local console, check whether
+  [SSH is enabled](https://www.raspberrypi.com/documentation/computers/remote-access.html#ssh).
+  **Rewriting the card erases it.** Reserve that for a fresh installation with nothing to
+  keep, or back up the existing card first.
 - *"Permission denied":* the account or password isn't the one you gave Imager.
 
 Commands that start with `sudo` may ask for the same password again.
@@ -88,10 +92,21 @@ change two things:
 
 [Dockside's own page](https://github.com/hyiger/dockside/blob/main/pi/README.md) has more.
 
-## Installing on a MainsailOS that you have already
+<a id="installing-on-a-mainsailos-that-you-have-already"></a>
+
+## Installing on an existing MainsailOS system
+
+Back up your configuration first. If the installer recognizes an existing INDX `printer.cfg`,
+it normally leaves that file in place without making a copy. To update an existing INDX
+installation, see [Updating](INSTALL.md#updating).
+
+### First installation on a Pi without an INDX configuration
 
 Use a Raspberry Pi with MainsailOS and nothing else that you need. The script replaces its Klipper. If
 there's a `printer.cfg`, it's kept under another name.
+
+When the installer replaces an existing file, it saves the old one as
+`printer-before-indx-YYYYMMDD_HHMMSS.cfg`. Run these commands on the Pi.
 
     curl -fLO https://raw.githubusercontent.com/hyiger/coreone-indx-klipper/main/coreone/install.sh
     bash install.sh
