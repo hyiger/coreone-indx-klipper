@@ -5357,7 +5357,7 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   the job that makes the draft stops when there is a draft already, and so does one that lacks a file. The check of
   the card image says which Moonraker and Mainsail are in it. `coreone/slicer/LICENSE.AGPL-3.0` is the licence of the
   slicer's g-code, `utils/pack_fw.py` says where it comes from, and `converge-release.sh`, which moved a published tag
-  by force, is gone. The guides speak of a first test release. No board needs a reflash. — 2026-12-31
+  by force, is gone. The installer and the card image take Dockside v0.2.0 (`dcad359`). The guides speak of a first test release. No board needs a reflash. — 2026-12-31
 - `coreone/h5/build-h5.sh` — **pin the H503 compiler, matching `build.sh`.** It had the same silent-fallback bug
   `build.sh` once did (`TOOLCHAIN=.dependencies/gcc-arm-none-eabi-13.3.1` exists only in the overlay, PATH'd in by a
   bare `[ -d ] &&`), so a fork H503 build quietly used the system gcc. Now pins `WANT_GCC=14.2.1`, verifies it, and
