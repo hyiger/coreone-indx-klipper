@@ -50,7 +50,8 @@ KNOWN_ORDER = {
     ('indx_head.py', 'cmd_INDX_HEAD_CLEAR_FAULTS'):
         "the head is asked to clear its faults, and its answer decides",
     ('indx_heater_selftest.py', 'cmd_INDX_HEATER_SELFTEST'):
-        "the error at the end tells the results that were kept",
+        "the error at the end tells the results that were kept, and a test"
+        " that is refused once it has begun is kept as not tested (#566)",
     ('indx_setup.py', 'cmd_INDX_SETUP_SENSOR_FIRMWARE'):
         "the reader of .bbf files, loaded when it is first needed",
     ('indx_toolchanger.py', 'cmd_INDX_DOCK_ACCEPT'):

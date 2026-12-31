@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # The nozzle of each tool (klippy/extras/indx_nozzles.py), and the tool
 # offsets of some tools measured against one that keeps what it has
-# (klippy/extras/indx_tool_offset.py), with a printer that is only
-# what these two ask of it
+# (klippy/extras/indx_tool_offset.py), which may not have got another
+# nozzle since, with a printer that is only what these two ask of it
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import ast, os, sys
@@ -597,6 +597,227 @@ def test_stale_tools():
     else:
         check(False, "STALE=1 without [indx_nozzles]")
 
+# A calibration as [indx_tool_offset] makes it, but for the pass over the
+# tools: that one returns what nozzles give that are where "truth" has them
+# (x and y from the tool head, z from the nozzle of tool 0), as a pass
+# does - Z as the difference to the first tool of the list
+def make_calibration(truth, stored, options=None, kept=None):
+    printer, nozzles, changer = make(options, kept=kept)
+    printer.get_start_args = lambda: {}
+    printer.is_shutdown = lambda: False
+    for tool, value in enumerate(stored):
+        changer.offsets[tool] = value
+    changer._check_usable = changer._ensure_xy_homed = lambda: None
+    changer._get_dock = lambda tool: changer.docks[tool]
+    changer._homed_axes = lambda: "xyz"
+    changer._change_tool = lambda tool, **kwargs: None
+    offset = object.__new__(indx_tool_offset.IndxToolOffset)
+    offset.printer, offset.changer = printer, changer
+    offset.gcode, offset.name = printer.objects['gcode'], "indx_tool_offset"
+    offset.sensor = type("Sensor", (), {'wait_ready': lambda self: None})()
+    offset.running, offset.last_result = False, None
+    offset.pass_retries = 1
+    offset.max_xy_spread = offset.max_z_spread = 0.4
+    offset.sensor_position = (257., 9.)
+    offset.sensor_position_error, offset.sensor_position_update = 3., 0.2
+    offset._park_head = lambda: None
+    offset.passes = []
+    def run_pass(state):
+        tools = state['tools']
+        offset.passes.append(list(tools))
+        return {t: truth[t][:2] + ((truth[t][2] - truth[tools[0]][2])
+                                   if state['measure_z'] else None,)
+                for t in tools}
+    offset._run_pass = run_pass
+    return printer, nozzles, changer, offset
+
+# The tool that the others are measured against keeps what it has: without
+# a reference the first tool of the list, in Z.  After a nozzle change of
+# that tool (SET_NOZZLE TOOL=3, then TOOLS=3,4 and not the STALE=1 that the
+# printer suggests) it kept the Z of the old nozzle, the other tool was set
+# against that, and both counted as measured: off against every tool that
+# was not named, by what the two nozzles differ in length, with no warning
+# left (#564).  Such a list is refused now, and so is such a reference.
+# A restart without SAVE_CONFIG is no nozzle change: what a start macro
+# measures at every print is never saved, and is measured again.
+def test_base_not_up_to_date():
+    # Eight tools whose offsets are right.  Tool 3 gets another nozzle:
+    # 0.2 and -0.1 beside the old one, and 0.15 mm longer
+    stored = [(0.01 * t, -0.01 * t, 0.02 * t) for t in range(8)]
+    truth = list(stored)
+    truth[3] = (stored[3][0] + 0.2, stored[3][1] - 0.1, stored[3][2] + 0.15)
+    def changed(docks=range(8), options=None):
+        made = make_calibration(truth, stored, options)
+        printer, nozzles, changer, offset = made
+        changer.docks = [dock if tool in docks else None
+                         for tool, dock in enumerate(changer.docks)]
+        if nozzles is not None:
+            run(printer, "SET_NOZZLE", TOOL=3)
+        return made
+    # How far the offsets of some tools are off against the tools that
+    # were not measured, and which of them count as measured all the same
+    def wrong(nozzles, changer, tools):
+        return ["tool %d: offsets %s, really %s (it had %s), and it counts"
+                " as measured" % (
+                    (tool,) + tuple(["%.3f, %.3f, %.3f" % tuple(v) for v in (
+                        changer.offsets[tool], truth[tool], stored[tool])]))
+                for tool in tools
+                if not near(changer.offsets[tool], truth[tool])
+                and not nozzles.is_stale(tool)]
+    # As the printer suggests: against the first tool that is up to date
+    printer, nozzles, changer, offset = changed()
+    gcmd = FakeGcmd("INDX_TOOL_OFFSET_CALIBRATE")
+    tools, reference = offset._stale_tools(gcmd, [3, 4], None)
+    offset._calibrate(tools, True, 0., 1, clean=False, reference=reference)
+    check(offset.passes == [[0, 3]] and not wrong(nozzles, changer, range(8))
+          and not nozzles.stale_tools(), "STALE=1: %s, %s, stale %s"
+          % (offset.passes, changer.offsets[3], nozzles.stale_tools()))
+    # The first tool of a list, and a reference that is named: refused
+    # before anything is measured, and with what to do
+    for what, tools, reference, kept in (
+            ("TOOLS=3,4", [3, 4], None, "Tool 3 keeps its Z offset"),
+            ("TOOLS=4 REFERENCE=3", [4], 3, "Tool 3 keeps its offsets"),
+            ("TOOLS=4 REFERENCE=3 XY=0", [4], 3, "Tool 3 keeps its offsets")):
+        printer, nozzles, changer, offset = changed()
+        try:
+            offset._calibrate(tools, True, 0., 1, clean=False,
+                              measure_xy="XY=0" not in what,
+                              reference=reference)
+            error = None
+        except CommandError as e:
+            error = str(e)
+        off = wrong(nozzles, changer, [3, 4])
+        check(error is not None or not off, "%s after the nozzle of tool 3"
+              " was changed:\n  %s" % (what, "\n  ".join(off)))
+        check(error is not None and kept in error
+              and "INDX_TOOL_OFFSET_CALIBRATE STALE=1" in error
+              and "REFERENCE=<n>" in error, "%s: %s" % (what, error))
+        check(not offset.passes and not offset.running
+              and changer.offsets == stored and nozzles.stale_tools() == [3],
+              "%s was refused, and: %s, %s, stale %s" % (
+                  what, offset.passes, changer.offsets, nozzles.stale_tools()))
+    # A list whose first tool is up to date measures the other one against
+    # it, and one of X and Y alone (a single tool) keeps every Z
+    for what, tools, measure_z, stale in (("TOOLS=4,3", [4, 3], True, []),
+                                          ("TOOLS=3", [3], True, [3]),
+                                          ("TOOLS=3,4 Z=0", [3, 4], False,
+                                           [3])):
+        printer, nozzles, changer, offset = changed()
+        offset._calibrate(tools, measure_z, 0., 1, clean=False)
+        check(not wrong(nozzles, changer, range(8))
+              and nozzles.stale_tools() == stale
+              and (stale or near(changer.offsets[3], truth[3])),
+              "%s: %s, stale %s" % (what, wrong(nozzles, changer, range(8)),
+                                    nozzles.stale_tools()))
+    # The first tool of a list keeps its Z alone.  With that set by hand
+    # for the new nozzle, its X and Y are measured with the list; as a
+    # reference it would keep the X and Y of the old one
+    for what, tools, reference in (("TOOLS=3,4", [3, 4], None),
+                                   ("TOOLS=4 REFERENCE=3", [4], 3)):
+        printer, nozzles, changer, offset = changed()
+        changer.offsets[3] = stored[3][:2] + (truth[3][2],)
+        printer.send_event("indx_toolchanger:offset_set", 3, "Z")
+        try:
+            offset._calibrate(tools, True, 0., 1, clean=False,
+                              reference=reference)
+            error = None
+        except CommandError as e:
+            error = str(e)
+        check((error is None and offset.passes == [[3, 4]]
+               and not wrong(nozzles, changer, range(8))
+               and not nozzles.stale_tools()) if reference is None
+              else (error is not None and "Tool 3 keeps its offsets" in error
+                    and not offset.passes and nozzles.stale_tools() == [3]),
+              "%s with the Z of tool 3 set by hand since its nozzle was"
+              " changed: %s, %s, %s, stale %s"
+              % (what, error, offset.passes,
+                 wrong(nozzles, changer, range(8)), nozzles.stale_tools()))
+    # With every tool that has a dock in the list all of them count from
+    # the first one, whatever its nozzle: they fit each other
+    for what, tools, docks in (
+            ("all tools, tool 3 first", [3, 0, 1, 2, 4, 5, 6, 7], range(8)),
+            ("TOOLS=3,4 of a printer with those two docks", [3, 4], (3, 4))):
+        printer, nozzles, changer, offset = changed(docks)
+        offset._calibrate(tools, True, 0., 1, clean=False)
+        apart = [(changer.offsets[t][2] - changer.offsets[3][2])
+                 - (truth[t][2] - truth[3][2]) for t in tools]
+        check(max([abs(a) for a in apart]) < 1e-9
+              and not nozzles.stale_tools(),
+              "%s: %s, stale %s" % (what, apart, nozzles.stale_tools()))
+    # ... and so with no tool up to date besides those of the list: there
+    # is nothing better to measure against (STALE=1 does the same then)
+    printer, nozzles, changer, offset = changed()
+    for tool in range(8):
+        run(printer, "SET_NOZZLE", TOOL=tool)
+    gcmd = FakeGcmd("INDX_TOOL_OFFSET_CALIBRATE")
+    check(offset._stale_tools(gcmd, [3, 4], None) == ([3, 4], None),
+          "STALE=1 TOOLS=3,4 with every tool stale")
+    offset._calibrate([3, 4], True, 0., 1, clean=False)
+    check(offset.passes == [[3, 4]]
+          and nozzles.stale_tools() == [0, 1, 2, 5, 6, 7],
+          "every tool stale: %s, stale %s" % (offset.passes,
+                                              nozzles.stale_tools()))
+    # Without [indx_nozzles] nobody knows of a nozzle that was changed
+    printer, nozzles, changer, offset = changed()
+    del printer.objects['indx_nozzles']
+    offset._calibrate([3, 4], True, 0., 1, clean=False)
+    check(offset.passes == [[3, 4]], "without [indx_nozzles]: %s"
+          % (offset.passes,))
+    # A start macro that measures the tools of its print (TOOLS=0,1) can't
+    # save.  After the next restart the two have the offsets of the
+    # configuration again, a little beside what was measured (the sensor
+    # reads 0.02 and 0.03 mm beside the last time), and count as not up to
+    # date: with the nozzles that they had, and tool 0 with the Z that it
+    # kept.  The same line at the start of the next print measures them
+    # again, and so does one with tool 0 as the reference.
+    saved = [(0.01 * t, -0.01 * t, 0.02 * t) for t in range(8)]
+    today = [(x + 0.02, y + 0.03, z) for x, y, z in saved]
+    for what, tools, reference, stale in (("TOOLS=0,1", [0, 1], None, []),
+                                          ("TOOLS=1 REFERENCE=0", [1], 0,
+                                           [0])):
+        printer, nozzles, changer, offset = make_calibration(today, saved)
+        printer.send_event("indx_tool_offset:calibrated", list(range(8)))
+        offset._calibrate([0, 1], True, 0., 1, clean=False)
+        check(offset.passes == [[0, 1]] and not nozzles.stale_tools(),
+              "the first print: %s, stale %s" % (offset.passes,
+                                                 nozzles.stale_tools()))
+        kept = dict(printer.objects['save_variables'].allVariables)
+        printer, nozzles, changer, offset = make_calibration(today, saved,
+                                                             kept=kept)
+        check(nozzles.stale_tools() == [0, 1] and not nozzles.changed_z[0]
+              and "restarted without SAVE_CONFIG" in nozzles._why_stale(0),
+              "after a restart without SAVE_CONFIG: stale %s (%s)"
+              % (nozzles.stale_tools(), nozzles._why_stale(0)))
+        try:
+            offset._calibrate(tools, True, 0., 1, clean=False,
+                              reference=reference)
+            error = None
+        except CommandError as e:
+            error = str(e)
+        check(error is None, "%s at the start of a print, after a restart"
+              " without SAVE_CONFIG and with no nozzle changed, is refused:"
+              " %s" % (what, error))
+        # (the Z of tool 1 is right against a tool that was not measured)
+        apart = ((changer.offsets[1][2] - changer.offsets[2][2])
+                 - (today[1][2] - today[2][2]))
+        check(offset.passes == [[0, 1]] and abs(apart) < 1e-9
+              and nozzles.stale_tools() == stale, "%s after a restart without"
+              " SAVE_CONFIG: %s, the Z of tool 1 is %.3f off, stale %s"
+              % (what, offset.passes, apart, nozzles.stale_tools()))
+    # ... and a nozzle that is changed after such a restart is one
+    printer, nozzles, changer, offset = make_calibration(today, saved,
+                                                         kept=kept)
+    run(printer, "SET_NOZZLE", TOOL=0)
+    try:
+        offset._calibrate([0, 1], True, 0., 1, clean=False)
+        error = None
+    except CommandError as e:
+        error = str(e)
+    check(error is not None and "Tool 0 keeps its Z offset" in error
+          and not offset.passes, "TOOLS=0,1 after a restart without"
+          " SAVE_CONFIG and a nozzle change of tool 0: %s, %s"
+          % (error, offset.passes))
+
 # A diameter that is no number is refused (#208), and one that can not
 # be saved leaves what the tool had: the M862.1 check still works
 def test_not_a_number():
@@ -937,8 +1158,8 @@ def test_refused_requirement():
 if __name__ == "__main__":
     for test in (test_defaults, test_set_nozzle, test_stale,
                  test_sensor_moved, test_not_saved, test_file_check,
-                 test_reference,
-                 test_stale_tools, test_not_a_number, test_host_prints,
+                 test_reference, test_stale_tools,
+                 test_base_not_up_to_date, test_not_a_number, test_host_prints,
                  test_file_then_host, test_host_then_file,
                  test_file_then_file, test_host_then_host, test_handoff,
                  test_before_host_seen, test_host_marks_in_file,

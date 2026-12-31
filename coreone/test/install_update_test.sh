@@ -6,8 +6,10 @@
 # installer hands over to the new one, which updates Dockside without sudo
 # and checks the installation at its end.  And no print is interrupted: not
 # one of a file, and not one that a host streams (#303).  An update that is
-# cut off leaves a whole Klipper, or none that runs, and the services of
-# Filament DB go with Klipper.  Run it as a user, not as root.
+# cut off leaves a whole Klipper, or none that runs, the services of Filament
+# DB go with Klipper, and what the check advises is a command that the
+# installer takes, for the version that is there.  Run it as a user, not as
+# root.
 set -eu
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
@@ -185,6 +187,7 @@ back() {
 checked() {
   grep -q "Checking the installation" "$TMP/out" && grep -q "^PROBLEM\|^OK" "$TMP/out"
 }
+says() { grep -q -- "$1" "$TMP/out" || fail "it does not say '$1'"; }
 
 # 1. An installer from before the hand-over: it moves Klipper on and leaves
 # Dockside, and the installer that is there then, run once more as the
@@ -220,13 +223,17 @@ grep -q "pinned_commit: $NEW" "$H/printer_data/config/moonraker.conf" || fail "K
 ok "... and Dockside follows in the same run, without sudo; pinned and checked"
 
 # 3. The .bbf of Prusa's named by a relative path: the installer that takes
-# over finds it too, and puts the file of the tool offset sensor in place
-# (a .bbf made up here: a header, then the resources with that file).  The
-# installer edits printer.cfg with GNU sed, as the Raspberry Pi has it
-if ! sed --version > /dev/null 2>&1; then
-  echo "skipped: a .bbf named by a relative path (this sed is not GNU sed)"
-else
+# over finds it too, and puts it with the configuration files, where
+# INDX_SETUP_SENSOR_FIRMWARE finds it and takes the file of the tool offset
+# sensor out of it, after its check against what the printer ran.  The
+# installer takes nothing out of it: the file of the sensor that is there
+# stays, and the sensor is not switched on (#571).  (A .bbf made up here: a
+# header, then the resources with the sensor's file of another version)
 back
+CFG="$H/printer_data/config/printer.cfg"
+SENSOR="$H/printer_data/indx/fw-tool_offset_sensor.bin"
+mkdir -p "$H/printer_data/indx"
+printf 'the firmware that the sensor has' > "$SENSOR"
 python3 - "$TMP/prusa.bbf" "$ROOT/coreone/bbf-puppies.py" <<'PYEOF'
 import importlib.util, io, struct, sys, tarfile
 out, tool = sys.argv[1:3]
@@ -235,7 +242,7 @@ bbf = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bbf)
 tar_bytes = io.BytesIO()
 with tarfile.open(fileobj=tar_bytes, mode="w") as tar:
-    data = b"the firmware of the sensor"
+    data = b"the firmware of the sensor, of another version"
     info = tarfile.TarInfo("res/puppies/fw-tool_offset_sensor.bin")
     info.size = len(data)
     tar.addfile(info, io.BytesIO(data))
@@ -248,9 +255,51 @@ PYEOF
 run "$H/klipper/coreone/install.sh" --version main --prusa-bbf prusa.bbf \
   || fail "the update with a .bbf ended with an error"
 grep -q "The installer of main goes on" "$TMP/out" || fail "it did not hand over"
-cmp -s <(printf 'the firmware of the sensor') "$H/printer_data/indx/fw-tool_offset_sensor.bin" \
-  || fail "the file of the tool offset sensor is not in place"
-ok "a .bbf named by a relative path is found by the installer that takes over"
+[ "$(cat "$SENSOR")" = "the firmware that the sensor has" ] \
+  || fail "the sensor's firmware file was replaced by the one of a .bbf that nothing checked"
+grep -q '^#\[include .*coreone/config/tool_offset_sensor\.cfg\]' "$CFG" \
+  || fail "the tool offset sensor was switched on for a .bbf that nothing checked"
+cmp -s "$TMP/prusa.bbf" "$H/printer_data/config/prusa.bbf" \
+  || fail "the .bbf is not with the configuration files"
+ok "a .bbf named by a relative path is put with the configuration files, by the installer that takes over"
+ok "... and nothing is taken out of it unchecked: the sensor's file and printer.cfg stay"
+# Who takes the file out of it then: SETUP_PRINTER looks into a .bbf only as
+# long as there is no file of the sensor.  With one there, the installer says
+# that it stays, and names the command to type that replaces it
+says "The file of the tool offset sensor that is there stays"
+says "type INDX_SETUP_SENSOR_FIRMWARE in Mainsail's console"
+! grep -q "SETUP_PRINTER.* takes the file" "$TMP/out" \
+  || fail "it says that SETUP_PRINTER takes the sensor's file out of the .bbf, which it does not with a file there"
+rm "$SENSOR"
+run "$H/klipper/coreone/install.sh" --version main --prusa-bbf prusa.bbf \
+  || fail "the run with a .bbf and no file of the sensor ended with an error"
+says "SETUP_PRINTER (INDX_SETUP_SENSOR_FIRMWARE) takes the file of the tool offset sensor out of it"
+! grep -q "that is there stays" "$TMP/out" || fail "it speaks of a file of the sensor, and there is none"
+[ ! -e "$SENSOR" ] || fail "the installer wrote a file of the sensor itself"
+printf 'the firmware that the sensor has' > "$SENSOR"
+ok "... and it says who does: SETUP_PRINTER with no file of the sensor yet, the command to type with one there"
+# (a file that is no firmware of Prusa's stops it before anything is changed)
+back
+BEFORE="$(git -C "$H/klipper" rev-parse HEAD)"
+echo "no firmware" > "$TMP/other.bbf"
+! run "$H/klipper/coreone/install.sh" --version main --prusa-bbf other.bbf \
+  || fail "a file that is no .bbf of Prusa's was taken"
+says "is not a firmware of Prusa's for a Core One with INDX"
+[ "$(git -C "$H/klipper" rev-parse HEAD)" = "$BEFORE" ] && [ ! -e "$H/printer_data/config/other.bbf" ] \
+  || fail "something was changed for a file that is no .bbf of Prusa's"
+ok "a file that is no .bbf of Prusa's for INDX is refused before anything is changed"
+# A new printer.cfg has the sensor on when its file is there: that one was set
+# up before.  (The installer edits printer.cfg with GNU sed, as the Raspberry
+# Pi has it)
+if ! sed --version > /dev/null 2>&1; then
+  echo "skipped: a new printer.cfg with the sensor's file there (this sed is not GNU sed)"
+else
+  run "$H/klipper/coreone/install.sh" --version main --new-config \
+    || fail "the run with --new-config ended with an error"
+  grep -q '^\[include .*coreone/config/tool_offset_sensor\.cfg\]' "$CFG" \
+    || fail "the new printer.cfg does not have the sensor that was set up before"
+  says "The tool offset sensor is on"
+  ok "a new printer.cfg keeps the sensor on whose file is there"
 fi
 
 # 4. The older installer run where it is, in ~/klipper: the checkout puts
@@ -378,7 +427,6 @@ ok "a print of a host, running or paused, also one that began since: Klipper is 
 
 # 8. The checkout is cut off: by an error (a full card), or with git killed
 K="$H/klipper"
-says()  { grep -q -- "$1" "$TMP/out" || fail "it does not say '$1'"; }
 told()  { [ "$(sed -n 's|^/machine/services/\(.*\)?service=klipper$|\1|p' "$TMP/moonraker.log" | tr '\n' ' ')" = "$1" ] \
             || fail "Klipper was told: $(tr '\n' ' ' < "$TMP/moonraker.log")"; }
 # whole <commit>: all of it, nothing more, and nothing left behind in .git
@@ -561,4 +609,56 @@ says "To try once more, type this: sudo $K/coreone/host/filament-db.sh update"
 says "PROBLEM  Filament DB or its bridge to Klipper is older than this Klipper"
 [ "$(git -C "$H/dockside" rev-parse HEAD)" = "$DS_TWO" ] || fail "Dockside was left out"
 ok "... and when that fails, the update goes on and says what to type"
+
+# 10. What the check advises is typed as it says it, and does what it says and
+# no more (#574).  The installer's command in what the check said last:
+advised() {
+  sed -n 's|.*~/klipper/\(coreone/install\.sh\( --version [^ ]*\)\{0,1\}\).*|\1|p' "$TMP/out" | head -n 1
+}
+rm -f "$UNIT" "$CONTAINER"
+# A Klipper from main with a Dockside of another version: the installer takes
+# the version that the check names (a commit of main has no name for it)
+git -C "$H/dockside" checkout -q -B main "$DS_ONE"
+run "$K/coreone/host/check-install.sh" || true
+says "PROBLEM  Dockside is another version"
+ADVISED="$(advised)"
+[ -n "$ADVISED" ] || fail "the check names no command of the installer for it"
+# shellcheck disable=SC2086
+run "$K/"$ADVISED || fail "the installer does not take what the check advises: $ADVISED"
+[ "$(git -C "$H/dockside" rev-parse HEAD)" = "$DS_TWO" ] || fail "Dockside is not at the version of Klipper"
+ok "a Klipper from main: the installer takes the command that the check advises"
+
+# A release, with a newer one published since.  The tags of both are where
+# the check looks for them (#572): the one that was installed in refs/tags,
+# all that were fetched in refs/coreone/tags
+git -C "$UP" tag v0.13.0-indx.1 "$NEW~1"
+git -C "$UP" tag v0.13.0-indx.2 "$NEW"
+cat > "$TMP/releases.json" <<'EOF'
+[{"tag_name": "v0.13.0-indx.2", "draft": false, "assets": [
+    {"name": "coreone-indx-klipper-v0.13.0-indx.2.bbf", "state": "uploaded"}]},
+ {"tag_name": "v0.13.0-indx.1", "draft": false, "assets": [
+    {"name": "coreone-indx-klipper-v0.13.0-indx.1.bbf", "state": "uploaded"}]}]
+EOF
+export COREONE_RELEASES_URL="file://$TMP/releases.json"
+run "$K/coreone/install.sh" --version v0.13.0-indx.1 || fail "the installation of a release ended with an error"
+[ "$(git -C "$K" describe --always --tags)" = v0.13.0-indx.1 ] || fail "Klipper is not at the release"
+TAGS="$(git -C "$K" for-each-ref --format='%(refname)' refs/tags refs/coreone/tags | tr '\n' ' ')"
+[ "$TAGS" = "refs/coreone/tags/v0.13.0-indx.1 refs/coreone/tags/v0.13.0-indx.2 refs/tags/v0.13.0-indx.1 " ] \
+  || fail "the tags of the releases are not where the check looks for them: $TAGS"
+ok "a release: its tag is in refs/tags, and those of all releases in refs/coreone/tags"
+# A display is connected later.  What the check advises for it leaves Klipper
+# at its release
+mkdir "$TMP/none"
+echo connected > "$TMP/none/status"
+run "$K/coreone/host/check-install.sh" || true
+says "NOTE     a display is connected and Dockside is not installed for it"
+ADVISED="$(advised)"
+[ -n "$ADVISED" ] || fail "the check names no command of the installer for it"
+# shellcheck disable=SC2086
+run "$K/"$ADVISED || fail "the installer does not take what the check advises: $ADVISED"
+[ "$(git -C "$K" describe --always --tags)" = v0.13.0-indx.1 ] \
+  || fail "the command that the check advises put Klipper $(git -C "$K" describe --always --tags) in the place of v0.13.0-indx.1"
+grep -qxF "sudo $H/dockside/pi/install.sh --control --unchecked" "$TMP/sudo.log" \
+  || fail "Dockside was not installed for the display: $(cat "$TMP/sudo.log")"
+ok "a release: what the check advises for a new display leaves Klipper at its release"
 echo "PASSED"

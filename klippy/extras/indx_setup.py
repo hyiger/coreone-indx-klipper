@@ -165,17 +165,22 @@ class IndxSetup:
                 self.reactor.monotonic()), pwm)
         # (what a fan3_speed of [stock_extension] has set comes back)
         before = extension.outputs[index]
-        rpm = 0
+        rpm, answered = 0, False
         output(full)
         try:
             endtime = self.reactor.monotonic() + self.fan_time
             while self.reactor.monotonic() < endtime:
                 self._pause(0.5)
-                status = extension.poll_status(0.4)
+                # (the board is asked: what its section has kept of an
+                # earlier answer is the speed from before the fan was run)
+                status = extension.read_status()
                 if status is not None:
+                    answered = True
                     rpm = max(rpm, status['fan_rpm'][index])
         finally:
             output(before)
+        if not answered:
+            return "unknown", 0
         return ("found" if rpm >= self.fan_min_rpm else "not found"), rpm
     cmd_INDX_SETUP_DETECT_help = (
         "Look for the parts that not every printer has")

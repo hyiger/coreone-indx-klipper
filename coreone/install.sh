@@ -15,8 +15,10 @@
 #                      published with its firmware file; "main" as long as
 #                      there is none
 #   --prusa-bbf FILE   the .bbf of the Prusa firmware that the printer ran
-#                      last: the file of the tool offset sensor is taken out
-#                      of it, and the sensor turned on
+#                      last: it is put with the configuration files.  When
+#                      there is no file of the tool offset sensor yet,
+#                      SETUP_PRINTER checks that it is that one, and takes
+#                      the file out of it
 #   --new-config       replace a printer.cfg that is one for INDX already
 #   --unchecked        go on when Moonraker does not say whether a print runs
 #   --no-dockside      leave Dockside as it is
@@ -218,7 +220,13 @@ dockside() {
   local MARK="$DOCKSIDE_DIR/.git/coreone-display"
   [ -f "$WEB" ] || { say "This version has no Dockside"; return 0; }
   BEFORE="$(git -C "$DOCKSIDE_DIR" rev-parse -q --verify HEAD 2> /dev/null || true)"
-  SHOWN="$(cat "$MARK" 2> /dev/null || echo "$BEFORE")"
+  # (a display that was set up by something else, as the image has it, shows
+  # the checkout of before this run.  That is noted before the checkout moves:
+  # a run after a failed one finds the new version there already, #573)
+  if [ ! -f "$MARK" ] && [ -f "$DOCKSIDE_UNIT" ] && [ -n "$BEFORE" ]; then
+    echo "$BEFORE" > "$MARK"
+  fi
+  SHOWN="$(cat "$MARK" 2> /dev/null || true)"
   say "Dockside"
   bash "$WEB" || RES=$?
   if [ "$RES" = 3 ]; then
@@ -236,9 +244,11 @@ dockside() {
         || stop "Dockside on the display could not be updated. Run this again to try once more"
     elif [ "$SHOWN" != "$HEAD" ]; then
       say "Dockside on the display starts again, with the new version"
+      # (not restarted is not noted as shown: the next run tries it again)
       api -X POST "$MOONRAKER/machine/services/restart?service=dockside" > /dev/null 2>&1 \
         || sudo systemctl restart dockside \
-        || echo "The display shows the new version after the next start of the Raspberry Pi" >&2
+        || { echo "The display shows the new version after the next start of the Raspberry Pi" >&2
+             return 0; }
     fi
     echo "$HEAD" > "$MARK"
   elif display_connected; then
@@ -384,6 +394,7 @@ for FILE in coreone/config/printer.cfg coreone/host/requirements.txt \
 done
 git show "$WANTED:scripts/klippy-requirements.txt" > "$TMP/klippy-requirements.txt"
 
+# (only looked at here, before anything is changed)
 if [ -n "$BBF" ]; then
   git show "$WANTED:coreone/bbf-puppies.py" > "$TMP/bbf-puppies.py"
   mkdir "$TMP/puppies"
@@ -473,13 +484,26 @@ else
   say "printer.cfg is new"
 fi
 
+# The .bbf of Prusa's goes with the configuration files, under a name that
+# ends in .bbf: INDX_SETUP_SENSOR_FIRMWARE looks there.  It takes the file of
+# the tool offset sensor out of the .bbf whose firmware the head and the
+# extension board show that they run, and only that tells that the sensor has
+# the same file.  So nothing is taken out of it here, and a file of the
+# sensor that is there stays (#571).  SETUP_PRINTER runs that command only
+# as long as there is no such file: with one there, the owner types it
 SENSOR="$DATA/indx/fw-tool_offset_sensor.bin"
 if [ -n "$BBF" ]; then
-  mkdir -p "$DATA/indx"
-  put_file "$TMP/puppies/fw-tool_offset_sensor.bin" "$SENSOR"
+  KEPT_BBF="$CONFIG/$(basename "$BBF" .bbf).bbf"
+  cmp -s "$BBF" "$KEPT_BBF" || put_file "$BBF" "$KEPT_BBF"
+  # (-f, as SETUP_PRINTER has it: a file of any size is one that is there)
+  if [ -f "$SENSOR" ]; then
+    say "$(basename "$KEPT_BBF") is with the configuration files now. The file of the tool offset sensor that is there stays as it is. To replace it with the one from this .bbf, type INDX_SETUP_SENSOR_FIRMWARE in Mainsail's console: it does so only if this .bbf is the firmware that the printer ran last"
+  else
+    say "$(basename "$KEPT_BBF") is with the configuration files now. SETUP_PRINTER (INDX_SETUP_SENSOR_FIRMWARE) takes the file of the tool offset sensor out of it, if it is the firmware that the printer ran last"
+  fi
 fi
-# (a new printer.cfg gets the sensor that an earlier run has set up)
-if [ -n "$BBF" ] || { [ "$FRESH" = 1 ] && [ -s "$SENSOR" ]; }; then
+# (a new printer.cfg gets the sensor that was set up before)
+if [ "$FRESH" = 1 ] && [ -s "$SENSOR" ]; then
   if grep -q '^#\[include .*coreone/config/tool_offset_sensor\.cfg\]' "$CFG"; then
     sed -i 's|^#\(\[include .*coreone/config/tool_offset_sensor\.cfg\]\)|\1|' "$CFG"
   fi

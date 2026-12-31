@@ -28,7 +28,7 @@ set -euo pipefail
 
 DOCKSIDE_URL="https://github.com/hyiger/dockside.git"
 # (the page sends the commands of the macros as they are at this version)
-DOCKSIDE_COMMIT="ccab0dcbc4ddac52cafe2d818683fd023e3800d3"
+DOCKSIDE_COMMIT="b99f2b58a74c8f538119b8aac47cc2a39f3a7aa9"
 # (for the tests: another repository, version and home)
 DOCKSIDE_URL="${DOCKSIDE_TEST_URL:-$DOCKSIDE_URL}"
 [ -z "${DOCKSIDE_TEST_COMMIT:-}" ] || DOCKSIDE_COMMIT="$DOCKSIDE_TEST_COMMIT"
@@ -178,6 +178,10 @@ if [ -e "$DIR" ]; then
     as_user rm -f "$MARK"
   fi
   in_dir fetch -q "$DOCKSIDE_URL" main
+  # (as install.sh for ~/klipper: the checkout below takes main off them.
+  # FETCH_HEAD: what was fetched just now, which is under no name here)
+  [ -z "$(in_dir log --oneline -n 1 HEAD --branches --not --remotes --tags FETCH_HEAD)" ] \
+    || stop "there are commits in $DIR that are nowhere else: they would be lost"
 else
   # (its files come below: git leaves half of them when the card is full)
   as_user git clone -q --no-checkout "$DOCKSIDE_URL" "$DIR"

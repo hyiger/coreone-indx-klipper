@@ -31,7 +31,8 @@
 #
 # And each print starts at a speed and a flow of 100 % (M220, M221): what
 # somebody set on a screen for the one before it, or what that one's file
-# set, is not for the next.
+# set, is not for the next.  Nor is a pause at a layer that Mainsail was
+# asked for and the print before it did not get to.
 #
 # coreone/slicer has a profile that needs less of this.
 import logging
@@ -58,6 +59,13 @@ BED_TEMP_TOLERANCE = 2.
 DOCK_FAN = 6
 DOCK_FAN_MIN = 0.09
 DOCK_FAN_CHECK_TIME = 1.
+# Mainsail's "pause at next layer" and "pause at layer": variables of the
+# SET_PRINT_STATS_INFO macro of its mainsail.cfg, and what its CANCEL_PRINT
+# sets them to (SET_PAUSE_NEXT_LAYER ENABLE=0, SET_PAUSE_AT_LAYER ENABLE=0
+# LAYER=0)
+LAYER_PAUSE_MACRO = "gcode_macro SET_PRINT_STATS_INFO"
+LAYER_PAUSES = (('pause_next_layer', {'enable': False}),
+                ('pause_at_layer', {'enable': False, 'layer': 0}))
 
 class IndxGcode:
     def __init__(self, config):
@@ -124,11 +132,17 @@ class IndxGcode:
         if ((marked or state == "end")
             and self.changer.current_job(fresh=False)[1] != "file"):
             self._reset_adjustments()
-    # (the job of a host also ends when a file takes it over, and that is
-    # seen once the file prints: only the end of a file's is meant)
+    # The print is over.  (The job of a host also ends when a file takes
+    # its print over, which is seen once the file prints: that is the same
+    # print, and no end.  At the end of a host's own print
+    # _handle_host_print sets the adjustments back.)
     def _handle_job(self, number, source, state, prev_state):
-        if source == "file" and state == "none":
+        if state != "none":
+            return
+        if source == "file":
             self._reset_adjustments()
+        if source == "file" or self.changer.from_host is None:
+            self._reset_layer_pauses()
     # (and the area that G29 probes, M555)
     def _reset_adjustments(self):
         self.print_area = None
@@ -164,6 +178,36 @@ class IndxGcode:
         self.gcode.respond_info(
             "Speed and flow are back at 100%% for the next print (they were"
             " %.0f%% and %.0f%%)" % (speed * 100., flow * 100.))
+    # A pause at a layer that Mainsail was asked for is for the print that
+    # runs then.  Mainsail clears it when it has paused that print and when
+    # the print is cancelled, but not at a normal end: left set, one that
+    # the print did not get to would pause the next print, "at next layer"
+    # at its first line, before it homes or heats.  So it goes with its
+    # print, however that ends, on a printer that has Mainsail's macros.
+    # Only then, and not when the next print is loaded: what is set before
+    # a print starts is for that print.  (The print is over here once the
+    # tool changer has seen that, at its next look at the job: at most 5 s
+    # after the end, its LOST_TOOL_CHECK_TIME.  One that is set in between
+    # goes with the print as well.  No rule for that: INDX.md says so.)
+    def _reset_layer_pauses(self):
+        macro = self.printer.lookup_object(LAYER_PAUSE_MACRO, None)
+        if macro is None:
+            return
+        status = macro.get_status(self.reactor.monotonic())
+        cmd, cleared = 'SET_GCODE_VARIABLE', False
+        for name, off in LAYER_PAUSES:
+            pause = status.get(name)
+            # (a macro of that name may be somebody's own)
+            if not isinstance(pause, dict) or not pause.get('enable'):
+                continue
+            macro.cmd_SET_GCODE_VARIABLE(self.gcode.create_gcode_command(
+                cmd, cmd, {'VARIABLE': name,
+                           'VALUE': repr(dict(pause, **off))}))
+            cleared = True
+        if cleared:
+            self.gcode.respond_info(
+                "The print is over, so the layer pause that it didn't reach"
+                " (SET_PAUSE_NEXT_LAYER, SET_PAUSE_AT_LAYER) was cleared")
     # Other sections have their commands by the time klippy connects:
     # what is there is kept (or wrapped), what is not is added
     def _handle_connect(self):

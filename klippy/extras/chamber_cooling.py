@@ -43,13 +43,14 @@
 # line by line (which [indx_toolchanger] knows of) - ends with that print,
 # paused or not; one that is set without a print is for the next one.
 #
-# The temperature that counts is the one that Prusa's firmware shows and
-# regulates (Chamber::current_temperature): the thermistor of the
-# extension board is low in the chamber, and with a bed that is hotter
-# than it reads the chamber is taken to be a little warmer.
+# The temperature that counts is the one that Prusa's firmware shows,
+# regulates and protects by (Chamber::current_temperature): the
+# thermistor of the extension board is low in the chamber, and with a bed
+# that is hotter than it reads the chamber is taken to be a little warmer.
 # bed_correction: False takes the thermistor as it is.  correction_gain
 # and correction_chamber_max are the two numbers of that correction that
 # Prusa's firmware has per printer (chamber.cpp): 6 and 60 on a Core One.
+# A [chamber_protection] goes by this temperature as well.
 #
 # With a target the fans are this section's: what SET_FAN_SPEED sets is
 # overwritten within a second.  Without one they are left alone.  A
@@ -69,6 +70,13 @@
 # be cancelled in it - and gives up after wait_timeout seconds with a
 # message: the chamber of a Core One is warmed by the bed alone, which
 # takes long and may not get there at all.
+#
+# A sensor without a reading (it reports zero: before its first one, and
+# that of the extension board for a thermistor that is unplugged or
+# broken) has no temperature: nothing is regulated then, and M191 goes on
+# waiting.  [chamber_protection] is what acts on it: the fans at full
+# power after a minute, and after five the chamber counts as critical,
+# which ends the wait.
 import logging, math
 from . import soft_cancel
 
@@ -184,17 +192,21 @@ class ChamberCooling:
     def _handle_ready(self):
         self.reactor.register_timer(
             self._check, self.reactor.monotonic() + CHECK_INTERVAL)
-    # The temperatures: of the thermistor, and the one that counts
-    def _read(self, eventtime):
-        if getattr(self.sensor, 'measured_min', 0.) > 1e6:
-            self.thermistor = self.temperature = None
-            return None
-        temp = self.thermistor = self.sensor.get_temp(eventtime)[0]
+    # The temperature that counts for what the thermistor reads (for
+    # [chamber_protection] as well)
+    def correct(self, temp, eventtime):
         bed_temp = None
         if self.bed is not None:
             bed_temp = self.bed.get_status(eventtime)['temperature']
-        self.temperature = corrected_temperature(
+        return corrected_temperature(
             temp, bed_temp, self.correction_gain, self.correction_chamber_max)
+    # The temperatures: of the thermistor, and the one that counts.  None
+    # without a reading: a sensor reports zero then
+    def _read(self, eventtime):
+        temp = self.thermistor = self.sensor.get_temp(eventtime)[0] or None
+        self.temperature = None
+        if temp is not None:
+            self.temperature = self.correct(temp, eventtime)
         return self.temperature
     # What prints, paused or not, as a key that is another one for each
     # print: the print job of the tool changer (a file, or a host that
@@ -241,18 +253,18 @@ class ChamberCooling:
                 self._set_target(None)
                 self.gcode.respond_info("The print is over, so the chamber no"
                                         " longer has a target")
-        if self.target is None or temp is None:
-            return
-        self.output, pwm = regulate(
-            self.output, temp, self.target, self.max_auto_speed * PWM_MAX,
-            self.running < SPIN_UP_CHECKS)
-        self.running = self.running + 1 if pwm else 0
         # (while [chamber_protection] holds the fans at full power it
         # keeps what they are set to for when it releases them: the
         # regulator goes on, and has them again then)
         self.held = (self.protection is not None
                      and self.protection.get_status(eventtime)['state']
                      != "ok")
+        if self.target is None or temp is None:
+            return
+        self.output, pwm = regulate(
+            self.output, temp, self.target, self.max_auto_speed * PWM_MAX,
+            self.running < SPIN_UP_CHECKS)
+        self.running = self.running + 1 if pwm else 0
         self._set_fans(pwm)
     def _set_fans(self, pwm):
         self.pwm = pwm
@@ -347,7 +359,7 @@ class ChamberCooling:
         temp = self.temperature
         gcmd.respond_info(
             "chamber: %s%s, target %s, fans %s"
-            % ("no reading yet" if temp is None else "%.1fC" % (temp,),
+            % ("no reading" if temp is None else "%.1fC" % (temp,),
                ("" if temp is None or self.thermistor is None
                 or abs(temp - self.thermistor) < 0.05
                 else " (the thermistor reads %.1fC)" % (self.thermistor,)),

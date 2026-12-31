@@ -11,6 +11,12 @@
 # not the commands that home without it.  Those lift a velocity limit that
 # is too low for a stall to be felt, and put it back.
 #
+# A home of Z right after a pick leaves X and Y as they are, wherever the
+# dock of that tool was calibrated, and so does a screen let the head be
+# moved from there: also after the step aside from the last dock, and
+# after a jog along the docks.  And the home between two tries of the pick
+# that the script makes itself is the script's own, not klippy's plain one.
+#
 # And the extension board is asked again after a homing move that failed
 # before it moved.
 #
@@ -26,7 +32,8 @@ sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
 import configfile, gcode
 from extras import corexy_home_refine, force_move, gcode_macro, gcode_move
 from extras import homing, homing_override, indx_toolchanger, mscnt_home
-from extras import indx_filament_sensors, precise_home, stock_extension
+from extras import indx_filament_sensors, indx_model, precise_home
+from extras import stock_extension
 
 def check(cond, what):
     if not cond:
@@ -58,6 +65,13 @@ class Toolhead:
     def move(self, newpos, speed):
         self.pos[:len(newpos)] = newpos
         self.moved.append(tuple(newpos[:3]))
+    def manual_move(self, coord, speed):
+        self.move([p if c is None else c for p, c
+                   in zip(self.pos[:3], list(coord) + [None] * 3)], speed)
+    def dwell(self, delay):
+        pass
+    def wait_moves(self):
+        pass
     def set_position(self, pos, homing_axes=""):
         self.pos[:len(pos)] = pos
         self.homed.update(homing_axes)
@@ -114,81 +128,115 @@ def read_macros(name, names):
     check(len(parts) == len(names), "%s: not all of %s" % (name, names))
     return "".join(parts)
 
+# The tool changer, as far as the homing script and a screen ask it.
+# Whether the head is out of the docks is its own answer (is_out_of_docks),
+# for the docks of a test: without any, where they are expected
+class Changer:
+    head_in_dock = None
+    safe_y_offset = indx_toolchanger.DEFAULT_SAFE_Y_OFFSET
+    nominal_docks = [(x, indx_toolchanger.DEFAULT_DOCK_Y)
+                     for x in indx_toolchanger.DEFAULT_DOCK_X]
+    is_out_of_docks = indx_toolchanger.IndxToolchanger.is_out_of_docks
+    is_xy_homed = indx_toolchanger.IndxToolchanger.is_xy_homed
+    _homed_axes = indx_toolchanger.IndxToolchanger._homed_axes
+    def __init__(self, toolhead, docks=None, **status):
+        self.toolhead, self.reactor = toolhead, Reactor()
+        self.docks, self.status = list(docks or self.nominal_docks), status
+    def get_status(self, eventtime):
+        return dict(self.status, out_of_docks=self.is_out_of_docks())
+
+# A printer with the [homing_override] of machine.cfg, the places of
+# [indx_model] and macros (sections of g-code macros).  The commands that
+# the script sends are made up: each is written down, and one may fail.
+# at: where the head is in X and Y
+class Bench:
+    def __init__(self, homed="", fails=None, calibrating=None, busy=False,
+                 macros="", tool=-1, docks=None, at=None):
+        self.printer = printer = Printer()
+        self.toolhead = toolhead = printer.toolhead
+        toolhead.homed.update(homed)
+        if 'z' in homed:
+            toolhead.pos[2] = 20.
+        if at is not None:
+            toolhead.pos[:2] = at
+        self.gcode = gc = gcode.GCodeDispatch(printer)
+        printer.objects.update({
+            'gcode': gc, 'toolhead': toolhead, 'homing': None,
+            'indx_toolchanger': Changer(toolhead, docks, tool=tool,
+                                        calibrating=calibrating, busy=busy),
+            'indx_head': Value(nozzle_present="absent"),
+            'indx_nozzle_cleaner': Value(in_cleaner=False),
+            # (machine-common.cfg has the section)
+            'corexy_home_refine': Value(refined=False)})
+        self.ran = ran = []
+        def command(name, axes=""):
+            def func(gcmd):
+                ran.append(gcmd.get_commandline())
+                if name == fails:
+                    raise gcmd.error("%s failed" % (name,))
+                toolhead.homed.update(axes)
+            return func
+        parser = configfile.ConfigFileReader().build_fileconfig(
+            "[gcode_move]\n", "test.cfg")
+        self.gcode_move = gm = gcode_move.GCodeMove(
+            configfile.ConfigWrapper(printer, parser, {}, "gcode_move"))
+        printer.objects['gcode_move'] = gm
+        gm._handle_ready()
+        if fails == "G1":
+            gc.register_command("G1", None)
+            gc.register_command("G1", command("G1"))
+        gc.register_command("G4", command("G4"))
+        gc.register_command("M400", command("M400"))
+        gc.register_command("COREXY_HOME", command("COREXY_HOME", "xy"))
+        gc.register_command("INDX_PICK_TOOL", command("INDX_PICK_TOOL"))
+        gc.register_command("G28", command("G28", "z"))
+        parser = configfile.ConfigFileReader().build_fileconfig(
+            "[homing_override]\n%s\n[force_move]\nenable_force_move: True\n"
+            "[indx_model]\n%s" % (read_script(), macros), "test.cfg")
+        printer.objects['gcode_macro'] = gcode_macro.PrinterGCodeMacro(
+            configfile.ConfigWrapper(printer, parser, {}, "gcode_macro"))
+        for name in parser.sections():
+            if name.startswith("gcode_macro "):
+                gcode_macro.load_config_prefix(
+                    configfile.ConfigWrapper(printer, parser, {}, name))
+        for name, module in (("force_move", force_move),
+                             ("indx_model", indx_model),
+                             ("homing_override", homing_override)):
+            config = configfile.ConfigWrapper(printer, parser, {}, name)
+            if name == "force_move":
+                # (its command alone: the rest of it needs steppers)
+                obj = force_move.ForceMove.__new__(force_move.ForceMove)
+                obj.printer = printer
+                gc.register_command("SET_KINEMATIC_POSITION",
+                                    obj.cmd_SET_KINEMATIC_POSITION)
+            else:
+                printer.objects[name] = module.load_config(config)
+        gc.is_printer_ready = True
+        gc.gcode_handlers = gc.ready_gcode_handlers
+    def run(self, script):
+        self.gcode.run_script_from_command(script)
+
 # G28 with one of its commands failing, after a script of g-code.  Returns
 # the axes that are homed after that, whether it failed, what it ran, where
 # it moved to and what the places of the machine are called then: the
 # base of gcode_move and the offset of SET_GCODE_OFFSET, and that base
 # before.  With macros (sections of g-code macros) and a script to run in
-# place of G28.
+# place of G28, the docks as they were calibrated and the place of the head.
 def home(params, homed="", fails=None, before="", calibrating=None,
-         busy=False, macros="", script=None, tool=-1):
-    printer = Printer()
-    toolhead = printer.toolhead
-    toolhead.homed.update(homed)
-    if 'z' in homed:
-        toolhead.pos[2] = 20.
-    gc = gcode.GCodeDispatch(printer)
-    printer.objects.update({
-        'gcode': gc, 'toolhead': toolhead, 'homing': None,
-        'indx_toolchanger': Value(tool=tool, calibrating=calibrating,
-                                  busy=busy),
-        'indx_head': Value(nozzle_present="absent"),
-        'indx_nozzle_cleaner': Value(in_cleaner=False),
-        'indx_model': Value(bed_center=[125., 105.])})
-    ran = []
-    def command(name, axes=""):
-        def func(gcmd):
-            ran.append(gcmd.get_commandline())
-            if name == fails:
-                raise gcmd.error("%s failed" % (name,))
-            toolhead.homed.update(axes)
-        return func
-    parser = configfile.ConfigFileReader().build_fileconfig(
-        "[gcode_move]\n", "test.cfg")
-    gm = gcode_move.GCodeMove(
-        configfile.ConfigWrapper(printer, parser, {}, "gcode_move"))
-    printer.objects['gcode_move'] = gm
-    gm._handle_ready()
-    if fails == "G1":
-        gc.register_command("G1", None)
-        gc.register_command("G1", command("G1"))
-    gc.register_command("G4", command("G4"))
-    gc.register_command("M400", command("M400"))
-    gc.register_command("COREXY_HOME", command("COREXY_HOME", "xy"))
-    gc.register_command("INDX_PICK_TOOL", command("INDX_PICK_TOOL"))
-    gc.register_command("G28", command("G28", "z"))
-    parser = configfile.ConfigFileReader().build_fileconfig(
-        "[homing_override]\n%s\n[force_move]\nenable_force_move: True\n%s"
-        % (read_script(), macros), "test.cfg")
-    printer.objects['gcode_macro'] = gcode_macro.PrinterGCodeMacro(
-        configfile.ConfigWrapper(printer, parser, {}, "gcode_macro"))
-    for name in parser.sections():
-        if name.startswith("gcode_macro "):
-            gcode_macro.load_config_prefix(
-                configfile.ConfigWrapper(printer, parser, {}, name))
-    for name, module in (("force_move", force_move),
-                         ("homing_override", homing_override)):
-        config = configfile.ConfigWrapper(printer, parser, {}, name)
-        if name == "force_move":
-            # (its command alone: the rest of it needs steppers)
-            obj = force_move.ForceMove.__new__(force_move.ForceMove)
-            obj.printer = printer
-            gc.register_command("SET_KINEMATIC_POSITION",
-                                obj.cmd_SET_KINEMATIC_POSITION)
-        else:
-            printer.objects[name] = module.load_config(config)
-    gc.is_printer_ready = True
-    gc.gcode_handlers = gc.ready_gcode_handlers
-    gc.run_script_from_command(before)
+         busy=False, macros="", script=None, tool=-1, docks=None, at=None):
+    bench = Bench(homed, fails, calibrating, busy, macros, tool, docks, at)
+    toolhead, gm = bench.toolhead, bench.gcode_move
+    bench.run(before)
     del toolhead.moved[:]
     base = gm.base_position[:3]
     failed = False
     try:
-        gc.run_script_from_command(script or "G28" + params)
+        bench.run(script or "G28" + params)
     except gcode.CommandError as e:
-        check(fails is not None and fails in str(e), "G28%s: %s" % (params, e))
+        check(fails is not None and fails in str(e), "%s: %s"
+              % (script or "G28" + params, e))
         failed = True
-    return (toolhead.get_status(0.)['homed_axes'], failed, ran,
+    return (toolhead.get_status(0.)['homed_axes'], failed, bench.ran,
             toolhead.moved, gm.base_position[:3], gm.homing_position[:3],
             base)
 
@@ -324,6 +372,226 @@ def test_calibrating():
     check(got == "xy" and not failed and "COREXY_HOME" in ran,
           "the home of INDX_DOCK_ACCEPT: '%s' homed, ran %s" % (got, ran))
     print("ok   no home while a dock is calibrated by hand")
+
+# The dock_tolerance of the shipped configuration: how far from where it
+# is expected a dock may be calibrated
+def dock_tolerance():
+    path = os.path.join(REPO_DIR, "coreone", "config", "machine-common.cfg")
+    with open(path) as f:
+        section = f.read().split("[indx_toolchanger]\n")[1].split("\n[")[0]
+    return float(re.search(r'(?m)^dock_tolerance:\s*([\d.]+)',
+                           section).group(1))
+
+# A tool changer whose pick is the real one, but for the lock, the motor
+# currents and the rests
+def make_changer(printer, toolhead, docks):
+    tc = object.__new__(indx_toolchanger.IndxToolchanger)
+    tc.printer, tc.toolhead = printer, toolhead
+    tc.gcode, tc.reactor = printer.objects.get('gcode'), printer.reactor
+    tc.tool, tc.unknown_nozzle, tc.head_open = None, False, False
+    tc.docks, tc.nominal_docks = list(docks), Changer.nominal_docks
+    tc.dock_tolerance = dock_tolerance()
+    tc.safe_y_offset = indx_toolchanger.DEFAULT_SAFE_Y_OFFSET
+    tc.dock_speed = tc.travel_speed = 100.
+    tc.lock_current = tc.lock_distance = tc.lock_speed = 1.
+    tc.dock_dwell = 0.
+    tc._enable_lock_motor = lambda: None
+    tc._get_currents = lambda names: {}
+    tc._set_currents = lambda currents, current=None: None
+    tc._lock_move = lambda dist, speed: None
+    tc.e_stepper = type("E", (), {'get_name': lambda self: "extruder"})()
+    return tc
+
+# The pick of a print's first tool as the tool changer makes it (T<n> S1 L2
+# D0 with an empty head, the whole change: the head stays at the dock, and
+# steps aside from the last one), but for the lock, the motor currents and
+# what it writes down.  Returns the changer and where the head is then.
+def first_pick(tool, docks):
+    printer = Printer()
+    toolhead = printer.toolhead
+    toolhead.homed.update("xy")
+    status = toolhead.get_status
+    toolhead.get_status = lambda eventtime: dict(
+        status(eventtime), axis_minimum=(-1., -34.5, -2.),
+        axis_maximum=(262., 206.5, 270.))
+    tc = make_changer(printer, toolhead, docks)
+    tc.head_in_dock, tc.stored, tc.busy = None, {}, False
+    tc.offsets, tc.applied_offset = [(0., 0., 0.)] * 8, (0., 0., 0.)
+    tc.last_change, tc.pickup_retries = {'id': 0}, 1
+    tc.counts = {name: 0 for name in (
+        'changes', 'print_picks', 'failed_changes', 'pickup_retries')}
+    tc.home_clearance_docks = indx_toolchanger.HOME_CLEARANCE_DOCKS
+    tc.home_clearance = indx_toolchanger.HOME_CLEARANCE
+    tc.unlock_y_offset = indx_toolchanger.DEFAULT_UNLOCK_Y_OFFSET
+    tc.open_head_speed = tc.unlock_distance = 1.
+    tc.wiggle_current = tc.wiggle_distance = tc.wiggle_speed = 1.
+    tc.partial_unlock_distance = tc.partial_unlock_speed = 1.
+    tc.targets, tc.finish_lock_distance = [0.] * 8, 1.
+    tc._check_usable = tc._reset_gcode_position = lambda: None
+    tc._note_change = tc._set_heater = lambda value: None
+    tc._nozzle_present = lambda expected: expected
+    tc._is_printing = lambda: False
+    def set_tool(tool, head_open=False):
+        tc.tool = tool
+    tc._set_tool = set_tool
+    tc._change_tool(tool, xy_return=False, z_return=False)
+    check(tc.tool == tool and not tc.head_open and not tc.busy,
+          "the pick of tool %d left tool %s" % (tool, tc.tool))
+    return tc, tuple(toolhead.pos[:2])
+
+# The G28 Z of a print's start comes right after the pick of its first
+# tool, which ends in front of the dock of that tool: where that dock was
+# calibrated, which may be dock_tolerance from where it is expected.  X
+# and Y are not homed a second time from there (#550: from 0.6 mm in front
+# of the expected place on they were), and a screen may move the head on
+# from there.  Nor after the last tool, whose pick ends with a step aside,
+# in front of the dock beside it, nor after a jog along the docks: no dock
+# stands just where the one beside it does, and the head is not in a dock
+# for being in front of another one than it left.  Further in than the
+# front of every dock, X and Y are homed first, and a screen moves nothing.
+SCREEN_MOVE = (read_macros("screen.cfg", ("SCREEN_MOVE", "_SCREEN_MOVE_BY"))
+               + read_macros("filament.cfg", ("_FILAMENT_NO_MESH",))
+               + "[gcode_macro _SCREEN_CHECK]\ngcode:\n")
+def test_after_pick():
+    tolerance = dock_tolerance()
+    safe_y = indx_toolchanger.DEFAULT_SAFE_Y_OFFSET
+    wrong, count = [], 0
+    # (the tool, and the dock that is not where it is expected: its own,
+    # and for the last tool also the one that its step aside ends at)
+    for tool, off in ((0, 0), (3, 3), (7, 7), (7, 6)):
+        for dy in (0., -0.5, -0.6, -1., -2., -tolerance, 1., tolerance):
+            docks = list(Changer.nominal_docks)
+            docks[off] = (docks[off][0], docks[off][1] + dy)
+            tc, (x, y) = first_pick(tool, docks)
+            check(tc._is_near_nominal(off, docks[off]), "dock %d at %s is"
+                  " not one that the configuration takes" % (off, docks[off]))
+            aside = 0.
+            if tool in tc.home_clearance_docks:
+                aside = tc.home_clearance
+            check(abs(x - (docks[tool][0] - aside)) < .001
+                  and abs(y - (docks[tool][1] + safe_y)) < .001,
+                  "the pick of tool %d with dock %d at %s ends at X%s Y%s"
+                  % (tool, off, docks[off], x, y))
+            what = ("dock %d at Y%.2f (%+.2f mm, %.1f allowed): the pick of"
+                    " tool %d ends at X%.1f Y%.2f"
+                    % (off, docks[off][1], dy, tolerance, tool, x, y))
+            front = min([dock[1] for dock in docks]) + safe_y
+            for place, out, where in (
+                    ((x, y), True, ""),
+                    ((x, front - 1.), False, ", 1 mm further in than the"
+                     " front of every dock,")):
+                for homed in ("xy", "xyz"):
+                    ran = home(" Z", homed, tool=tool, docks=docks,
+                               at=place)[2]
+                    count += 1
+                    check(ran[-1:] == ["G28 Z"] and ("COREXY_HOME" in ran)
+                          != ("G4 P5000" in ran), "%s, G28 Z: %s" % (what, ran))
+                    if ("COREXY_HOME" in ran) == out:
+                        wrong.append("%s, and G28 Z with '%s' homed%s ran %s"
+                                     % (what, homed, where, ran))
+                got = home("", "xyz", "in a dock", macros=SCREEN_MOVE,
+                           script="SCREEN_MOVE Y=20", tool=tool, docks=docks,
+                           at=place)
+                failed, moved = got[1], got[3]
+                count += 1
+                check(failed or (len(moved) == 1 and moved[0][0] == x
+                                 and abs(moved[0][1] - (place[1] + 20.))
+                                 < .001), "%s, SCREEN_MOVE: %s"
+                      % (what, moved))
+                if failed == out:
+                    wrong.append("%s, and SCREEN_MOVE Y=20%s %s"
+                                 % (what, where, "is refused: the head is in"
+                                    " a dock" if failed else "moves the head"))
+            # A jog along the docks from there, to in front of the next ones
+            step, at = (10. if x < 125. else -10.), (x, y)
+            for i in range(4):
+                got = home("", "xyz", "in a dock", macros=SCREEN_MOVE,
+                           script="SCREEN_MOVE X=%g" % (step,), tool=tool,
+                           docks=docks, at=at)
+                failed, moved = got[1], got[3]
+                count += 1
+                if failed:
+                    wrong.append("%s, and after %d of SCREEN_MOVE X=%g the"
+                                 " next one is refused at X%.1f Y%.2f: the"
+                                 " head is in a dock" % ((what, i, step) + at))
+                    break
+                check(len(moved) == 1 and moved[0][1] == y
+                      and abs(moved[0][0] - (at[0] + step)) < .001,
+                      "%s, SCREEN_MOVE X=%g: %s" % (what, step, moved))
+                at = moved[0][:2]
+            else:
+                ran = home(" Z", "xy", tool=tool, docks=docks, at=at)[2]
+                count += 1
+                if "COREXY_HOME" in ran:
+                    wrong.append("%s, and after a jog to X%.1f Y%.2f, G28 Z"
+                                 " ran %s" % ((what,) + at + (ran,)))
+    check(not wrong, "in front of the docks is not where their calibration"
+          " has it: G28 Z after a pick homes X and Y again, and a screen can't"
+          " move the head (or the other way round, further in):\n  "
+          + "\n  ".join(wrong))
+    print("ok   G28 Z and SCREEN_MOVE after a pick, wherever its dock was"
+          " calibrated (%d checks)" % (count,))
+
+# G28 with an empty head picks tool 0 for the home of Z.  A pick whose
+# first try ends without a nozzle in the head homes X and Y before its
+# second one: the motors may have lost steps.  While the homing script
+# runs, a G28 is klippy's own - each axis once, with no safe start and
+# nothing measured - so the tool changer asks for the home of that script
+# there, COREXY_HOME (#551).  The same pick outside of a home, typed, goes
+# through the script.  Without a [corexy_home_refine] there is no other
+# home than klippy's.
+def pick_twice(script, homed, refine=True):
+    bench = Bench(homed)
+    printer, ran = bench.printer, bench.ran
+    if not refine:
+        del printer.objects['corexy_home_refine']
+    tc = make_changer(printer, bench.toolhead, Changer.nominal_docks)
+    tc.pickup_retries, tc.counts = 1, {'pickup_retries': 0}
+    tc.home_clearance_docks = indx_toolchanger.HOME_CLEARANCE_DOCKS
+    tc.home_clearance = indx_toolchanger.HOME_CLEARANCE
+    tc.targets, tc.finish_lock_distance = [0.] * 8, 1.
+    tc._note_change = tc._set_heater = lambda value: None
+    tc._set_tool = lambda tool, head_open=False: None
+    def open_head(dock):
+        tc.head_open = True
+    tc._open_head_moves = open_head
+    tries, pickup_moves = [], tc._pickup_moves
+    def pickup(dock):
+        tries.append(dock)
+        ran.append("(try %d of the pick)" % (len(tries),))
+        pickup_moves(dock)
+    tc._pickup_moves = pickup
+    # (the head holds no nozzle after the first try)
+    tc._nozzle_present = lambda expected: len(tries) > 1
+    def pick(gcmd):
+        ran.append(gcmd.get_commandline())
+        tc._pickup(gcmd.get_int('TOOL'))
+    bench.gcode.register_command("INDX_PICK_TOOL", None)
+    bench.gcode.register_command("INDX_PICK_TOOL", pick)
+    bench.run(script)
+    check(len(tries) == 2 and tc.counts['pickup_retries'] == 1,
+          "%s: the pick was tried %d times" % (script, len(tries)))
+    first, second = [ran.index("(try %d of the pick)" % (n,)) for n in (1, 2)]
+    return ran[first + 1:second], ran
+
+def test_pick_twice():
+    pick = "INDX_PICK_TOOL TOOL=0 S=1"
+    for script, homed, refine, want in (
+            # (typed, outside of a home: through the homing script)
+            (pick, "xyz", True, ["COREXY_HOME"]),
+            ("G28", "", True, ["COREXY_HOME"]),
+            ("G28", "xyz", True, ["COREXY_HOME"]),
+            ("G28 Z", "xy", True, ["COREXY_HOME"]),
+            ("G28", "", False, ["G28 X Y"])):
+        between, ran = pick_twice(script, homed, refine)
+        check(between == want, "%s with '%s' homed and an empty head%s: the"
+              " home between the two tries of the pick is %s, and not %s"
+              " (all: %s)" % (script, homed, "" if refine
+                              else ", without [corexy_home_refine]",
+                              between, want, ran))
+        check(script == pick or ran[-1] == "G28 Z", "%s with '%s' homed:"
+              " after the pick: %s" % (script, homed, ran))
+    print("ok   the home between two tries of the pick of a home")
 
 # The commands that home without G28 look for themselves (#295): those of
 # [corexy_home_refine], and of [precise_home] and [mscnt_home].  With the
@@ -675,6 +943,8 @@ def main():
     test_names()
     test_screen_home()
     test_calibrating()
+    test_after_pick()
+    test_pick_twice()
     test_calibrating_direct()
     test_velocity_limit()
     test_probe_home()

@@ -41,7 +41,7 @@ line that starts with `PROBLEM` says what's wrong, and the lines below it say wh
 
     OK       Klipper for the Core One with INDX is installed: v0.13.0-indx.1
     OK       Moonraker answers
-    PROBLEM  the printer's firmware (v0.13.0-indx.0-0-g1a2b3c4) is another version than Klipper (v0.13.0-indx.1-0-g5d6e7f8)
+    PROBLEM  the printer's firmware (v0.13.0-indx.0) is another version than Klipper (v0.13.0-indx.1)
              Flash the firmware file of the version that is installed here: v0.13.0-indx.1
              Until then the printer may do things differently from what this Klipper expects
     OK       Dockside opens in a browser: http://printer.local/dockside/

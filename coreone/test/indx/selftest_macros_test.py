@@ -7,6 +7,7 @@
 import os, re
 import macros_test
 import calibration_buttons_test as runner
+import heater_selftest_test as heater_test
 
 CONFIGS = (os.path.join(macros_test.MACRO_DIR, "selftest.cfg"),
            os.path.join(macros_test.MACRO_DIR, "calibration.cfg"))
@@ -186,6 +187,41 @@ def test_heaters():
               and sorted(buttons) == ["Back", "Close"],
               "heaters %s/%s: %s" % (bed, nozzle, (title, text, buttons)))
         check_lines(printer, "the heaters' result")
+
+# A heater test that is refused when it has begun - the real command, with a
+# head that is locked out after a thermal fault - and what the question
+# says of it a second later: not tested, and why.  Not "no problems found",
+# and not what an earlier test found of the bed (#566)
+def test_heaters_refused():
+    for before in ({}, {'bed': "passed"}):
+        obj, error = heater_test.refused_test(before=before)
+        def refuse(printer):
+            printer.status['indx_heater_selftest'] = runner.Status(
+                obj.get_status(0.))
+            raise runner.Refused(error)
+        printer = make(tool=2)
+        printer.on['INDX_HEATER_SELFTEST'] = refuse
+        printer.status['indx_heater_selftest'] = heaters(**before)
+        printer.run("_ST_RUN")
+        press(printer, "Test the heaters")
+        try:
+            press(printer, "Bed and nozzle")
+            check(False, "the heater test was not refused")
+        except runner.Refused as e:
+            check("has faults" in str(e), "refused with: %s" % (e,))
+        check("UPDATE_DELAYED_GCODE ID=_ST_HEAT_SHOW DURATION=1"
+              in printer.ran, "no timer for the result: %s" % (printer.ran,))
+        printer.run(printer.macros["DELAYED _ST_HEAT_SHOW"])
+        title, text, buttons = prompt(printer)
+        check(title == "Heaters: NOT TESTED"
+              and text[0] == "Bed: NOT TESTED. the test didn't start"
+              and text[1] == "Nozzle: NOT TESTED. " + error
+              and "hasn't been confirmed to work" in text[-1]
+              and len(text) == 3 and sorted(buttons) == ["Back", "Close"],
+              "a heater test that was refused (%s), with the bed %s before"
+              " it, is shown as '%s': %s"
+              % (error, before.get('bed', "untested"), title, text))
+        check_lines(printer, "a refused heater test")
 
 # Buttons that are pressed late, or at the wrong time
 def test_refused():
