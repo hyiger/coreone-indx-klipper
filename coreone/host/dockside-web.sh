@@ -178,6 +178,10 @@ if [ -e "$DIR" ]; then
     as_user rm -f "$MARK"
   fi
   in_dir fetch -q "$DOCKSIDE_URL" main
+  # (as install.sh for ~/klipper: the checkout below takes main off them.
+  # FETCH_HEAD: what was fetched just now, which is under no name here)
+  [ -z "$(in_dir log --oneline -n 1 HEAD --branches --not --remotes --tags FETCH_HEAD)" ] \
+    || stop "there are commits in $DIR that are nowhere else: they would be lost"
 else
   # (its files come below: git leaves half of them when the card is full)
   as_user git clone -q --no-checkout "$DOCKSIDE_URL" "$DIR"
