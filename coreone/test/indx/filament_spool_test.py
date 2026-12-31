@@ -159,7 +159,7 @@ def slot(f, tool):
 
 BLUE = ('SET_FILAMENT TOOL=2 TYPE=PLA VENDOR="Examplevendor" '
         'NAME="Examplevendor PLA Ocean Blue" COLOR=1F5FA8 '
-        'FILAMENT_ID=6b26f3c934140a237457e7ad SPOOL_ID=6b26f3c934140a237457e7ae')
+        'FILAMENT_ID=6500000000000000000000a1 SPOOL_ID=6500000000000000000000a2')
 
 # How often the spool of a tool changed, or its filament came back to a
 # sensor that it had left in a print, where nothing is forgotten (#197).
@@ -1046,8 +1046,8 @@ def main():
     g = gcode.run(BLUE)
     check(slot(f, 2) == {'material': 'PLA', 'vendor': 'Examplevendor',
                          'name': 'Examplevendor PLA Ocean Blue', 'color': '#1f5fa8',
-                         'filament_id': '6b26f3c934140a237457e7ad',
-                         'spool_id': '6b26f3c934140a237457e7ae'},
+                         'filament_id': '6500000000000000000000a1',
+                         'spool_id': '6500000000000000000000a2'},
           "SET_FILAMENT names the spool with the material")
     check("Examplevendor PLA Ocean Blue (#1f5fa8)" in g.said[-1], "and says so")
     check(slot(f, 1)['vendor'] is None, "the other tools keep theirs")
@@ -1059,7 +1059,7 @@ def main():
     # Kept across a restart, through save_variables' file
     f, gcode = start(varfile)
     check(slot(f, 2)['name'] == 'Examplevendor PLA Ocean Blue'
-          and slot(f, 2)['spool_id'] == '6b26f3c934140a237457e7ae'
+          and slot(f, 2)['spool_id'] == '6500000000000000000000a2'
           and slot(f, 3)['vendor'] == 'Othervendor', "kept across a restart")
 
     # Whatever sets the material forgets the spool

@@ -1,11 +1,8 @@
-blank_issues_enabled: false
+blank_issues_enabled: true
 contact_links:
-  - name: Contact Directions
-    url: https://www.klipper3d.org/Contact.html
-    about: Have a question? Need help? Start here.
-  - name: Klipper Forum
-    url: https://community.klipper3d.org/
-    about: Klipper community Discourse server.
-  - name: Klipper Chat
-    url: https://discord.klipper3d.org/
-    about: Klipper community Discord chat server.
+  - name: The touchscreen page (Dockside)
+    url: https://github.com/hyiger/dockside/issues
+    about: Something on Dockside's pages is wrong, missing or confusing.
+  - name: A Core One without INDX
+    url: https://github.com/packerlschupfer/coreone-firmware
+    about: The project this one is built on. Questions about a Core One without INDX belong there.

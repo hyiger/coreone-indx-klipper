@@ -245,5 +245,5 @@ That bundle (`PrusaResearch.ini`) is part of PrusaSlicer's source tree
 INDX printer is a later one of the same file, which PrusaSlicer downloads from Prusa's settings
 repository, and that repository states no license of its own. The g-code files of this
 directory (`klipper_*.gcode`) and the print that was sliced with them
-(`coreone/test/indx/print_two_tools.gcode`) are passed on under the terms of the GNU AGPLv3 on
-that understanding. The scripts are under the GNU GPLv3, as the rest of this fork.
+(`coreone/test/indx/print_two_tools.gcode`) are passed on under the terms of the
+[GNU AGPLv3](LICENSE.AGPL-3.0) on that understanding. The scripts are under the GNU GPLv3, as the rest of this fork.

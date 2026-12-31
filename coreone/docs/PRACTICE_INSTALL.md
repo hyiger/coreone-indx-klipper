@@ -16,6 +16,8 @@ empty, the note at the top of the guide goes too.
 
 - Imager 2 with the manifest of a real release: the double click, on Windows and on a Mac, the words
   of its questions, whether it offers SSH for this system, and how long writing takes.
+- The card image itself: that a Raspberry Pi 4 and a Raspberry Pi 5 start from it, and take the name,
+  the account and the Wi-Fi that Imager was given. No Raspberry Pi has been started from it.
 - How long the first start takes until `http://<name>.local` answers.
 - A network cable instead of Wi-Fi, without anything else to set up.
 - An SSD. [Its section](INSTALL_SSH.md#an-ssd-instead-of-a-card) has the open points.
