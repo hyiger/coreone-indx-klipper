@@ -739,7 +739,9 @@ class MenuManager:
     # again.  This is looked at before a key or the next drawing makes
     # anything of the old value (and not when the job tells of its change:
     # that may be in the middle of a press, by what a line of the menu asks).
-    def check_job(self):
+    # What the last drawing read of the printer is old then too: a press
+    # would begin the next edit with it, and that is sent.
+    def check_job(self, eventtime):
         changer = self.printer.lookup_object('indx_toolchanger', None)
         if changer is None:
             return
@@ -749,6 +751,7 @@ class MenuManager:
             container = self.stack_peek()
             if container is not None:
                 container.stop_editing()
+            self.update_context(eventtime)
 
     def timer_event(self, eventtime):
         self.timeout_check(eventtime)
@@ -867,7 +870,7 @@ class MenuManager:
         # screen update
         if not self.is_running():
             return False
-        self.check_job()
+        self.check_job(eventtime)
         # draw menu
         self.update_context(eventtime)
         container = self.stack_peek()
@@ -1061,7 +1064,7 @@ class MenuManager:
             self.begin(eventtime)
 
     def key_event(self, key, eventtime):
-        self.check_job()
+        self.check_job(eventtime)
         if self.key_filter is not None and self.key_filter(key, eventtime):
             pass
         elif key == 'click':
