@@ -248,8 +248,10 @@ class Filaments:
         # said. Persisted, and forgotten whenever the tool's material is set.
         self.spool = [None] * self.tools
         # changes[tool]: how often its material was set or forgotten, also the
-        # same again, or its spool was, or its filament left the sensor - in
-        # a print as well, where nothing is forgotten then (an M600).  Not
+        # same again, or its spool was, or its filament came back to a sensor
+        # that it had left in a print or in a load, where nothing is forgotten
+        # (pulled out and pushed in by hand: it may be another one).  Not when
+        # it leaves: a spool that ran out fed all that the tool used.  Not
         # persisted: what counts is that it moved between two looks, as at the
         # start and the end of a print (the record of used filament: a spool
         # that changed in between is not charged).
@@ -616,12 +618,18 @@ class Filaments:
                     continue
                 prev, self._present[i] = self._present[i], present
                 if present:
+                    # Back at a sensor that it had left in a print or in a
+                    # load: one change, as it may be another filament.  (What
+                    # left and stays out is none: it ran out, and is forgotten
+                    # below.  What M600 has out counts once its change is
+                    # over.  It says so before it pulls the filament back,
+                    # which can bring the end of one that ran out to the
+                    # sensor again)
+                    if self._gone[i] and not self.out[i]:
+                        self.changes[i] += 1
                     self._gone[i] = False
                 elif prev:
                     self._gone[i] = True
-                    # (what M600 has pulled out counts once its change is over)
-                    if not self.out[i]:
-                        self.changes[i] += 1
                 if not self._gone[i] or self.loaded[i] == NONE:
                     self._gone[i] = False
                 elif not self._printing() and not self._loading(i):
@@ -1076,10 +1084,10 @@ class Filaments:
                if was_swapped else ""))
 
     def cmd__NOTE_FILAMENT_OUT(self, gcmd):
-        """For M600. OUT=1: it has pulled the filament out of the tool. A
-        restart from here on finds the tool empty, and so does the end of the
-        print (_handle_job). OUT=0: it feeds the new filament now, another
-        spool of the same material."""
+        """For M600. OUT=1: it pulls the filament out of the tool now (sent
+        before its ram, see _poll). A restart from here on finds the tool
+        empty, and so does the end of the print (_handle_job). OUT=0: it
+        feeds the new filament now, another spool of the same material."""
         tool = self._resolve_tool(gcmd)
         if not gcmd.get_int('OUT', 1, minval=0, maxval=1):
             if self.out[tool]:
