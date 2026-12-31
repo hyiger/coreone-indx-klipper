@@ -561,6 +561,7 @@ def add_changer(m):
     tc = object.__new__(indx_toolchanger.IndxToolchanger)
     tc.printer, tc.reactor, tc.gcode = m.printer, m.reactor, m.gcode
     tc.calibrating, tc.tool = None, None
+    tc.unknown_nozzle, tc.notice = False, None
     tc.toolhead = m.objects['toolhead']
     tc.name, tc.head_in_dock, tc.lost_tool = "indx_toolchanger", None, None
     tc.busy, tc.last_change = False, {'id': 0, 'completed': False}

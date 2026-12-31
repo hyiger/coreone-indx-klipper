@@ -453,6 +453,7 @@ def host_machine(changer=True, command=True):
         tc = object.__new__(indx_toolchanger.IndxToolchanger)
         tc.printer, tc.reactor = printer, FakeReactor()
         tc.calibrating = None
+        tc.unknown_nozzle, tc.notice = False, None
         tc._init_stream()
         printer.objects['indx_toolchanger'] = tc
     if command:
