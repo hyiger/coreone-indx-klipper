@@ -3177,6 +3177,61 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   fakes of the other tests count moves now; `run_filament_sensor_test.py` and
   `run_toolchanger_test.py` stream shorter moves, many to a check, and end the host's print
   with `HOST_PRINT STATE=end`. — 2026-12-21
+- **INDX: out of the waste bin before a bed mesh, no second home after a pick, and three more
+  of homing and the tool offsets (host-side, shipped configuration and macros, NO reflash;
+  ⚠ UNIT TESTS ONLY, not run in the simulated machine or on a printer).** Five findings of a
+  review of homing, probing and calibration:
+  - `BED_MESH_CALIBRATE` (also `G29 P1`, and Calibrate in a web interface) that was started with
+    the nozzle where `G12` or `INDX_CLEAN_NOZZLE` leaves it went to its first point in one
+    straight line, through the wall between the waste bin and the bed; `SHAPER_CALIBRATE` and
+    `TEST_RESONANCES` did the same on their way to the middle of the bed (#547). The check of
+    the commands (`klippy/extras/indx_gate.py`, new `ACROSS_THE_BED`) now takes the nozzle out
+    by the cleaner's way first, as a tool change does, once such a command is let in: also as a
+    step of a macro, and under the name that a macro has given it. A command that is refused
+    moves nothing. `BELT_TUNE` and `CALIBRATE_PHASE_COGGING` are in that list too, and
+    `COREXY_HOME COARSE=0` does the same in `corexy_home_refine.py` before it goes to its
+    corner: from the place of a purge that line was through the wall as well. Left as they
+    are: what stays where the nozzle is or goes where it is told (`PROBE`, `PROBE_ACCURACY`,
+    `PROBE_CALIBRATE`, `NOZZLE_CLEAN_GATE`, and `LOAD_CELL_TOUCH`, which feels the bin from
+    inside), a home, and the tool offset commands, which knew the bin already.
+  - With a dock that was calibrated 0.6 mm or more in front of where it is expected (3 mm are
+    allowed), the `G28 Z` after the first pick of every print homed X and Y a second time, from
+    in front of that dock, and `SCREEN_MOVE` refused to move the head after a pick: both went
+    by a fixed line at Y-1 (#550). `printer.indx_toolchanger` has `out_of_docks` now (X and Y
+    homed and the head in front of the docks as they were calibrated; where none is, where
+    they are expected), and the homing script of `coreone/config/machine.cfg` and `SCREEN_MOVE`
+    of `coreone/macros/screen.cfg` ask that. The line is the front of the dock with the
+    smallest Y, for the whole row. `is_out_of_docks` of `indx_toolchanger.py`, which a spool
+    join asks after a tool change that failed, went by the dock nearest in X: another one than
+    the head has left after the step aside from the last dock, or after a jog along the row,
+    and no two docks are calibrated at just the same Y. A `printer.cfg` with a homing script
+    of its own keeps the fixed line until that script is changed.
+  - `G28` with an empty head picks tool 0 for the home of Z. When that pick took a second try,
+    the home between the two was Klipper's plain `G28 X Y`, which a `G28` is while the script
+    of `[homing_override]` runs: each axis once, with no safe start and nothing measured
+    (#551). `indx_toolchanger.py` asks for `COREXY_HOME` there now, where the configuration has
+    `[corexy_home_refine]`, as the same pick got it outside of a home.
+  - `INDX_TOOL_OFFSET_CALIBRATE TOOLS=3,4` after the nozzle of tool 3 was changed left tool 3
+    with the Z of its old nozzle, set tool 4 against that, and counted both as measured: off
+    against the other tools by what the two nozzles differ in length, with no warning left
+    (#564). A tool whose nozzle was changed since may not be the one that the others are
+    measured against now (`indx_tool_offset.py`, with the new `is_changed` of
+    `indx_nozzles.py`): the first tool of such a list, by its Z, and a `REFERENCE`, by all of
+    its offsets, which only `STALE=1` looked at. Such a calibration is refused before anything
+    moves, and says to use `STALE=1` or a `REFERENCE` that is up to date. It runs as before
+    when every tool with a calibrated dock is in the list, when no other tool is up to date,
+    and after a restart without `SAVE_CONFIG`, which changes no nozzle: a start macro can't
+    save what its `TOOLS=` line measures, and that line is taken at every print. (So a new
+    nozzle that was measured with `STALE=1` and not saved is not known as one any more after
+    a restart, and such a list is taken then as well.)
+  - `coreone/docs/INDX.md` had `position_min: -2` and `horizontal_move_z: 2` in its listings
+    where the shipped configuration has -5 and 5, and a console line `Tool 0 once more:` that
+    reads `Tool 0 measured again:` (#579).
+
+  Tests: new `cleaner_exit_test.py` (the real cleaner, command check, bed mesh and resonance
+  tester against the walls of the simulated bin), `homing_override_test.py` (`test_after_pick`,
+  `test_pick_twice`), `head_in_dock_test.py` (`test_out_of_docks`), `nozzles_test.py`
+  (`test_base_not_up_to_date`), `command_gate_test.py`. — 2026-12-30
 - **INDX stock extension board: its fans and leds can be changed while Klipper runs (host-side,
   no reflash).** `[stock_extension]` wrote the outputs of the board once, at the start, and
   offered nothing that another section could use: a fan of the chamber ran at one speed for a

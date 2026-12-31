@@ -1699,8 +1699,18 @@ class IndxToolchanger:
     def _home_xy(self):
         gcode_move = self.printer.lookup_object('gcode_move')
         absolute, speed = gcode_move.absolute_coord, gcode_move.speed
+        # While the homing script itself runs - it picks tool 0 for a home
+        # of Z, and a pick that is tried again homes - a G28 is klippy's
+        # own: each axis once, with no safe start and nothing measured.
+        # The home of that script is COREXY_HOME, where there is one
+        script = "G28 X Y"
+        override = self.printer.lookup_object('homing_override', None)
+        if (override is not None and override.in_script
+            and self.printer.lookup_object('corexy_home_refine',
+                                           None) is not None):
+            script = "COREXY_HOME"
         try:
-            self.gcode.run_script_from_command("G28 X Y")
+            self.gcode.run_script_from_command(script)
         finally:
             gcode_move.absolute_coord, gcode_move.speed = absolute, speed
     def _ensure_xy_homed(self):
@@ -1750,14 +1760,21 @@ class IndxToolchanger:
         homed_axes = self._homed_axes()
         return 'x' in homed_axes and 'y' in homed_axes
     # Whether the head may go from where it is to over the bed: known where
-    # it is, and not in a dock
+    # it is, and not in a dock.  By the docks as they were calibrated (with
+    # none of them calibrated yet, by where they are expected): from the
+    # front of the one with the smallest Y on, wherever along X the head
+    # is.  A pick or a park ends at the front of its own dock, and the head
+    # goes on along the docks from there - the step aside from the last
+    # one, a jog - past docks whose front is a little further on: it is in
+    # none of those for that.  (As _park_head of indx_tool_offset.py has
+    # it.)
     def is_out_of_docks(self):
         if self.head_in_dock is not None or not self.is_xy_homed():
             return False
         pos = self.toolhead.get_position()
-        dock = min([dock for dock in self.docks if dock is not None],
-                   key=lambda dock: abs(dock[0] - pos[0]))
-        return pos[1] >= dock[1] + self.safe_y_offset - EPSILON
+        docks = [dock for dock in self.docks if dock is not None]
+        front = min([dock[1] for dock in docks or self.nominal_docks])
+        return pos[1] >= front + self.safe_y_offset - EPSILON
     # A nozzle that is in the waste bin, or beside it, does not get to
     # where it is to go in a straight line (indx_nozzle_cleaner.py,
     # clear_way).  A head without a nozzle passes over the bin.
@@ -3057,6 +3074,13 @@ class IndxToolchanger:
                 # change was cut short in, until it is out of there: also
                 # after the calibration was given up, and after a restart
                 'head_in_dock': self.head_in_dock,
+                # Whether the head is where it may go on to over the bed: X
+                # and Y homed, and in front of the docks as they were
+                # calibrated.  (For a macro, which reads this once, before
+                # its first command: what a step of its own changes of it,
+                # it does not see.)
+                'out_of_docks': (self.toolhead is not None
+                                 and self.is_out_of_docks()),
                 # What waits for somebody who may have a hand at the
                 # tools, and how to end it (a text), or None
                 'hands_on': self.get_unfinished(fresh=False),

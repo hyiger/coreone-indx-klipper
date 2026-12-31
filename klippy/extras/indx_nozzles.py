@@ -205,6 +205,12 @@ class IndxNozzles:
             > OFFSET_TOLERANCE
     def stale_tools(self):
         return [t for t in range(len(self.nozzles)) if self.is_stale(t)]
+    # Whether a nozzle was put into a tool since its Z offset was measured,
+    # or (xy) since any of its offsets was.  Less than is_stale: offsets
+    # that a restart without SAVE_CONFIG has brought back are older ones of
+    # the nozzle that the tool has.
+    def is_changed(self, tool, xy=True):
+        return self.changed_z[tool] or (xy and self.changed_xy[tool])
     # The offsets of these tools were measured (indx_tool_offset.py):
     # in X and Y, in Z, or both.  shift: by how much the X and Y of
     # every other tool were moved along (what all nozzles had in common

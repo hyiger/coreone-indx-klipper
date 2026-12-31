@@ -1233,6 +1233,12 @@ X and Y alone (`G28 X Y`, `COREXY_HOME`) is taken: `PAUSE` has lifted the head o
 `RESUME` goes back to where the print was. After `M25` it is refused, because the head was not
 lifted and `M24` would continue the print from the corner where the home ends.
 
+**From the waste bin the straight way to the bed is through its wall.** A bed mesh and a
+resonance test go to their first place in one line from wherever the nozzle is. Once such a
+command is let in, the same check takes a nozzle that is in the nozzle cleaner out by the
+cleaner's way first, as a tool change does: see [the nozzle cleaner](#nozzle-cleaner), "A tool
+change knows the bin".
+
 It does not matter who sends the command, whether Klipper still holds the pause, or by which name a
 command is sent: what a macro renamed (`rename_existing`) has the rule of the command it was. The
 one line that is let in beside an open question is one that a host sent for its own print before it
@@ -1402,7 +1408,10 @@ a shorter `unlock_y_offset`; they are marked as provisional there and are not de
 `printer.indx_toolchanger` has `state` (`unchecked`, `ready`, `unknown_nozzle`), `tool` (-1: none),
 `head_open`, `busy` (a tool change is under way), `notice` (a lost nozzle, until the head holds a
 tool again), `targets`, `docks`, `offsets`, `calibrating`, `head_in_dock` (the dock that the head
-was put into by hand, or that a tool change was cut short in, until it is out), and for a record of
+was put into by hand, or that a tool change was cut short in, until it is out), `out_of_docks` (X
+and Y are homed and the head is in front of the docks as they were calibrated - from the front
+of the one with the smallest Y on, wherever along the row the head is: from there it may go on
+over the bed; the homing script and `SCREEN_MOVE` ask this), and for a record of
 how it does:
 
 - `stats` — since Klipper started: `changes`, `print_picks` (the changes of them that fetched a
@@ -1937,7 +1946,8 @@ On the first printer (2026-12-13, bed down, X and Y only):
 - `COREXY_HOME [REFINE=0] [COARSE=0 [SEARCH=1]]` — home X and Y, coarsely and then precisely.
   Without a calibration it homes coarsely and says so. `REFINE=0` leaves it at the coarse home.
   `COARSE=0` makes the home that there is precise, without homing again (and without a second
-  try). With `SEARCH=1` the position may be off by up to `max_stop_offset`, as one that did
+  try); a nozzle in the waste bin leaves it by the cleaner's way out first. With `SEARCH=1`
+  the position may be off by up to `max_stop_offset`, as one that did
   not come from a home is: the stops are looked for as at the start of a calibration. No
   motor runs into the frame together with the other one then, so no step is lost - which is
   what the dock calibration needs.
@@ -2051,7 +2061,7 @@ the probe it has to do more than home three axes:
 ```ini
 [stepper_z]
 endstop_pin: probe:z_virtual_endstop
-position_min: -2            # how far a probe may go below where Z homed
+position_min: -5            # how far a probe may go below where Z homed
 homing_speed: 8             # the first approach
 second_homing_speed: 1.2    # the touch that sets Z
 homing_retract_dist: 2
@@ -2071,7 +2081,7 @@ gcode:
     {% set pos = printer.toolhead.position %}
     {% set xy_stay = 'Z' in params and 'X' not in params and 'Y' not in params
                      and 'x' in printer.toolhead.homed_axes and 'y' in printer.toolhead.homed_axes
-                     and pos.y > -1 and (pos.x < 240 or pos.y < 30) %}
+                     and printer.indx_toolchanger.out_of_docks and (pos.x < 240 or pos.y < 30) %}
     {% if not xy_stay %}
     COREXY_HOME
     {% endif %}
@@ -2110,7 +2120,14 @@ gcode:
   knock at the start of every print, and on 2026-12-15 the load cell, which drifts after a
   pickup, ended a print there before it began. So the head goes on to where Z homes, and rests
   for five seconds before the probe. Not from where that way is not free, in a dock or beside
-  and in the waste bin: there all is homed.
+  and in the waste bin: there all is homed. Where the docks end is what the tool changer says
+  (`out_of_docks` of its status), by the places that the docks were calibrated at: a pick ends
+  `safe_y_offset` (28.6 mm) in front of its dock, wherever that is. The line is the front of
+  the dock with the smallest Y, for the whole row: the head does not stay in front of the dock
+  that it left - after the last one it steps aside, to in front of the dock beside it, and a
+  screen jogs it along the row - and no two docks are calibrated at just the same Y. A fixed
+  line at Y-1 stood there before, and a dock that was calibrated 0.6 mm or more in front of
+  its expected place had every print home X and Y a second time.
 - **An empty head picks tool 0 for the home of Z**, once X and Y are homed, as Prusa's firmware
   picks a tool before it homes Z. A print ends with its tool parked, so this is how "Home all"
   finds the printer afterwards. The made-up Z is taken back before the tool change, which then
@@ -2120,7 +2137,10 @@ gcode:
   way to where it homes: the mesh of the last print may still be there, and a move through a
   mesh is a move of Z. A home that ends in between, with an error or a stop, leaves Z not homed,
   also when it was homed before. A head that holds a nozzle homes with it, and `G28 X Y` picks
-  nothing.
+  nothing. A pick that takes a second try homes X and Y between the two, as every pick does:
+  inside this script that is `COREXY_HOME` once more, safe to start and precise. (A `G28` that
+  a script of `[homing_override]` sends is Klipper's own plain home, each axis once, and the
+  tool changer asked for that one there.)
 - **Z homes where there is a bed**: X10 Y10 is the `Z_SAFE_HOMING` point of Prusa's firmware
   for a Core One with INDX. In front of the bed are the docks, to its right the tool offset
   sensor and the waste bin.
@@ -2192,7 +2212,7 @@ mesh_min: 10, 10
 mesh_max: 240, 195
 probe_count: 7, 7
 algorithm: bicubic
-horizontal_move_z: 2
+horizontal_move_z: 5
 ```
 
 Its speeds, for a `[load_cell_probe]`: Z homes at 19 mm/s, a probe goes down at 10 mm/s first
@@ -2224,7 +2244,8 @@ probe; `coreone/config/machine-common.cfg` has the values it runs with: `speed: 
   nozzle is picked). The price: a load cell that has moved towards the end of its range is
   only noticed when the limit no longer fits into that range.
 - A probe beside the bed finds nothing and ends at `position_min` with "No trigger on probe".
-  Keep `position_min` of Z small.
+  Keep `position_min` of Z small: the -5 of the shipped configuration is what the probe of the
+  tool offset sensor needs, whose top is below that of the sheet.
 - Not ported: the detection of a missing sheet (Prusa's firmware probes at X0 Y0 for it), the
   check that the bed is not further out of level than 2 mm (`MBL_Z_DIFF_CALIB_WARNING_THRESHOLD`,
   after which it offers to align Z), and the bottom of Z, which Prusa's firmware finds with the
@@ -3024,13 +3045,15 @@ Then the results are judged together:
   measurements differ by how well a nozzle seats twice and by what moved in between: a machine
   that warms up, a sensor that is loose, steps that were lost. More than `max_closing_error`
   apart, and the pass is not believed either. The difference is reported
-  (`Tool 0 once more: ...`) and is `closing` in `last_result`; nothing is corrected by it.
+  (`Tool 0 measured again: ...`) and is `closing` in `last_result`; nothing is corrected by it.
 - What all nozzles have in common is put down to the sensor: if their average is more than
   `sensor_position_update` away from zero, the position of the sensor is corrected
   (`calibrated_sensor_position`, kept by `SAVE_CONFIG`) and the offsets are reduced by it. An
   average beyond `sensor_position_error` is an error — the sensor is not where the configuration
   says.
-- The first tool measured keeps its Z offset; the others are set relative to it.
+- The first tool measured keeps its Z offset; the others are set relative to it. (Which is why
+  a list that leaves tools out is refused when its first tool has got another nozzle since its
+  Z was measured: see `REFERENCE` and `STALE` below.)
 
 A calibration that fails changes nothing, and raises Z a little to get the nozzle clear.
 
@@ -3210,6 +3233,22 @@ be able to go a little below zero for the probe on the sensor (`position_min` of
   named, those whose nozzle was changed since their offsets were measured
   ([`[indx_nozzles]`](#the-nozzle-of-each-tool)), against the first tool that is up to date
   (or `REFERENCE`); with all of them stale it is a calibration of all, as without the option.
+  **The tool that the others are measured against may not have got another nozzle since**:
+  the reference, and without one the first tool of the list, which keeps its Z. After a nozzle
+  change of that tool (`SET_NOZZLE`), `TOOLS=3,4` left tool 3 with the Z of its old nozzle, set
+  tool 4 against that, and counted both as measured. Such a list is refused now, before
+  anything moves, with what to do (`STALE=1`, or a `REFERENCE` that is up to date), and so is a
+  reference whose nozzle was changed since any of its offsets was measured. It is taken when
+  every tool with a calibrated dock is in the list, or when no other tool is up to date: all of
+  them then count from that one. **A restart without `SAVE_CONFIG` is no nozzle change.** The
+  tools that were measured since the last `SAVE_CONFIG` have the offsets of the configuration
+  again after it and count as not up to date (`QUERY_NOZZLES` says so), with the nozzles that
+  they had. That is how a start macro leaves the tools of its print every time, since it
+  can't save: its `TOOLS=` line is taken at the next print as before, and measures them again.
+  (The other side of it: a new nozzle that was measured with `STALE=1` and not saved has the
+  offsets of the old one again after a restart, with no nozzle change noted any more. Such a
+  list is taken then, too. See [After a nozzle was changed](#after-a-nozzle-was-changed),
+  step 3.)
   **`XY=0` measures Z alone, on the bed, without the tool offset sensor** — what a printer can
   do whose sensor is out of reach; it is the default when the configuration has neither
   `[tool_offset_sensor]` nor `[stock_tool_offset_sensor]`, and X and Y stay what they were. Needs Z homed (X
@@ -3388,6 +3427,24 @@ of these happened on 2026-12-14: a macro of the printer configuration wiped the 
 sent `P0` without `G12 S91` between them, and the nozzle was dragged part of the way out of
 the head by the wall. A slicer's g-code leaves the cleaner before it parks; what is typed, or
 written into a macro, may not. ⚠ Simulated only.
+
+**What goes across the bed by itself is taken out of the bin first.** A bed mesh
+(`BED_MESH_CALIBRATE`, and with it `G29 P1` and the Calibrate button of a web interface) and a
+resonance test (`SHAPER_CALIBRATE`, `TEST_RESONANCES`) go to their first place in one straight
+line from wherever the nozzle is, and know nothing of the bin: from the brush, where `G12` and
+`INDX_CLEAN_NOZZLE` leave the nozzle, the first move of a mesh went through the wall. Such a
+command now takes the nozzle out
+of the cleaner first, by the cleaner's way out, whoever sends it and also as a step of a macro
+of your own (`klippy/extras/indx_gate.py`, `ACROSS_THE_BED`; `BELT_TUNE` and
+`CALIBRATE_PHASE_COGGING` are in it too, for a printer that has those sections). A home that is
+only made precise (`COREXY_HOME COARSE=0`) does the same before it goes to its corner. A command
+that is refused moves nothing; one whose own check fails after that (a mesh with a parameter
+that it does not take) has taken the nozzle out by then. What stays where the nozzle is, or goes
+where it is told, is left alone: `PROBE`, `PROBE_ACCURACY`, `NOZZLE_CLEAN_GATE`, and
+`LOAD_CELL_TOUCH`, which feels the walls of the bin from inside. So is a move of your own (`G1`),
+and a home, which finds its way [by itself](#a-start-from-anywhere). ⚠ Unit test only
+(`coreone/test/indx/cleaner_exit_test.py`, against the walls of the simulated bin): not run in
+the simulated machine or on a printer.
 
 `printer.indx_nozzle_cleaner` has `origin`, `running`, `sequence_counts`, `in_cleaner` (the
 nozzle is in the waste bin or at the brush: `G12 S91` is its way out) and `probing_temp` (what
@@ -4286,6 +4343,13 @@ nozzles for plain ones.
    not picked.
 3. `SAVE_CONFIG`. Without it the next restart has the offsets of before, and the tool counts
    as not measured again: what was measured is kept beside the nozzle, and compared.
+
+A list with that tool first (`INDX_TOOL_OFFSET_CALIBRATE TOOLS=3,4`) is not the same: the first
+tool of a list keeps its Z, and the others are measured against it. It is refused while the Z
+of tool 3 is not measured for its new nozzle and another tool is up to date, and says to use
+`STALE=1`. That goes by the nozzle change that step 1 has noted, and step 2 ends it: after a
+restart without step 3 the tool has the offsets of its old nozzle again and counts as not
+measured, but such a list is taken. Run `STALE=1` again then, and save.
 
 Offsets that are set by hand (`SET_INDX_TOOL_OFFSET`) count as measured: the axes that the
 command names, and X and Y only when both were set since the nozzle was changed. X and Y on

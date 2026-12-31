@@ -116,6 +116,8 @@ class Machine:
         c = indx_toolchanger.IndxToolchanger.__new__(
             indx_toolchanger.IndxToolchanger)
         c.printer, c.reactor = self, self.reactor
+        # (klippy has not connected: nobody knows where the head is)
+        c.toolhead = None
         c.tool, c.tool_count = 0, 4
         c.verified = True
         c.unknown_nozzle = c.head_open = c.busy = False
