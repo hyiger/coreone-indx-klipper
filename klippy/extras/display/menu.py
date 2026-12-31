@@ -704,6 +704,8 @@ class MenuManager:
         self.timer = 0
         # Something in front of the menu that takes the keys (a prompt)
         self.key_filter = None
+        # The print job of a printer with a tool changer, as last seen
+        self.job = None
         # reverse container navigation
         self._reverse_navigation = config.getboolean(
             'menu_reverse_navigation', False)
@@ -729,6 +731,24 @@ class MenuManager:
         # start timer
         reactor = self.printer.get_reactor()
         reactor.register_timer(self.timer_event, reactor.NOW)
+
+    # A line that is being edited keeps the value that the knob dialed, and
+    # goes on from it.  Speed, flow and the Z offset are set back when a
+    # print is over, before the next one begins and by RESUME: an edit ends
+    # with each change of the print job, so that the line shows what is set
+    # again.  This is looked at before a key or the next drawing makes
+    # anything of the old value (and not when the job tells of its change:
+    # that may be in the middle of a press, by what a line of the menu asks).
+    def check_job(self):
+        changer = self.printer.lookup_object('indx_toolchanger', None)
+        if changer is None:
+            return
+        job = changer.current_job()
+        if job != self.job:
+            self.job = job
+            container = self.stack_peek()
+            if container is not None:
+                container.stop_editing()
 
     def timer_event(self, eventtime):
         self.timeout_check(eventtime)
@@ -847,6 +867,7 @@ class MenuManager:
         # screen update
         if not self.is_running():
             return False
+        self.check_job()
         # draw menu
         self.update_context(eventtime)
         container = self.stack_peek()
@@ -1040,6 +1061,7 @@ class MenuManager:
             self.begin(eventtime)
 
     def key_event(self, key, eventtime):
+        self.check_job()
         if self.key_filter is not None and self.key_filter(key, eventtime):
             pass
         elif key == 'click':

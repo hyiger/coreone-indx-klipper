@@ -303,8 +303,7 @@ class GraphicUI:
         menu = self._lookup('menu')
         return self.prompts.key_event(
             key, eventtime, menu.is_running(),
-            reverse=menu._reverse_navigation,
-            woken=getattr(self.lcd, '_woken_at', None) == eventtime)
+            reverse=menu._reverse_navigation)
     def _wake(self, eventtime):
         self.lcd._note_activity(eventtime)
     # A prompt has come or gone: the screen is drawn now, and not at its
@@ -423,7 +422,11 @@ class GraphicUI:
                  'shutdown': ("Shutdown", RED)}
         label, dot = names.get(state, ("Ready", GREEN))
         if ts is not None and not active and state != 'shutdown':
-            if ts['calibrating'] is not None:
+            if ts['job_source'] == "host":
+                # (a print that a host streams: print_stats knows nothing
+                # of it, and says what the last file left there)
+                label, dot = names.get(ts['job_state'], (label, dot))
+            elif ts['calibrating'] is not None:
                 label, dot = "Dock calibration", AMBER
             elif ts['busy']:
                 label, dot = "Changing tool", BLUE

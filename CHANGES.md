@@ -3466,6 +3466,39 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `head_in_dock_test.py` (a stop after each move of a change), `homing_override_test.py`,
   `command_gate_test.py`, `print_change_test.py`; `run_toolchanger_test.py` for the note over a
   restart. ⚠ SIMULATED ONLY. — 2026-12-25
+- **The printer's screen: a press that only lights it, lines that are left as they were, and three
+  more finds of a review (host-side and `menu_indx.cfg`, NO reflash; ⚠ SIMULATED ONLY).**
+  - With `backlight_timeout`, the press of the knob that lit a dark screen was also passed to the
+    menu, which ran the line that had been left selected: `Home All`, or the calibration of a dock,
+    with nobody able to read it (#552). The key hook of the chip (`ili9488_display.py`) now keeps
+    every key that finds the screen dimmed, as the touch driver does. The prompts had a check of
+    their own for this (`woken` in `ili9488_prompt.py`); it is gone, so that the menu and the prompts
+    go by one rule.
+  - A line of `Tools > Tool filaments` that was opened and pressed again as it was sent
+    `SET_FILAMENT` with the same material, and the tool forgot its spool: no color and vendor on the
+    screens any more, and the bridge of Filament DB stopped charging the spool (#553). Klipper's menu
+    runs the g-code of an input at the second press whether the knob was turned or not, and that
+    press is the only way out of the line. The lines of `Tool filaments` and `Tool temps` and the
+    two for the target of the nozzle in the head now send nothing when the value is the one that the
+    tool has. `Park in dock` and `Feed` are commands with a number and still run with the one they
+    show. `Offset Z` is sent as before: it goes out as the knob is turned, and the offset that is
+    set says nothing while an earlier step still waits behind a move of the print.
+  - `Tune > Offset Z` that was left dialed over the end of a print read the old value in the next
+    print, and one step of the knob applied all of it at once: 0.205 mm for a value of 0.200 (#568).
+    `Speed` and `Flow` did the same. The menu (`display/menu.py`) now looks at the print job before
+    each key and each drawing, and ends an edit when the job has changed: a print that begins, is
+    paused, goes on (`RESUME` sets the three back as well) or ends. The line shows what is set
+    again.
+  - The status screen read `Ready` while a host streamed a print or had paused it, or `Finished`,
+    `Canceled` or `Error` after a file before it (#580). Its header says `Printing` or `Paused` for
+    such a print now (`ili9488_ui.py`).
+  - `INDX.md` said that the screen shows why the printer shut down, and that `Setup > Restart FW`
+    is there then (#569). Neither is so: a board that is shut down draws nothing and reads no knob,
+    as in stock Klipper, and the screen keeps its last picture. The document says that now; the
+    firmware is unchanged.
+
+  Tests: `stock_menu_test.py` (`test_dark_screen`, `test_edit_over_prints`), `screen_ui_test.py`
+  (`test_menu_unchanged`, `test_host_print`, `test_prompt_safety`). — 2026-12-30
 - **INDX: a self-test that passed broken parts, and an extension board that was not asked again
   (host-side, NO reflash; ⚠ SIMULATED ONLY).** Finds of a review. `INDX_SELFTEST` passed a
   load cell whose reading never changed at all, as "steady within 0 g": it fails now. No floor for
