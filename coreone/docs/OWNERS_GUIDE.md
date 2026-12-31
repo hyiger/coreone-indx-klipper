@@ -1,23 +1,17 @@
 # Prusa Core One+ — Klipper firmware: owner's guide
 
-> **On a Core One with INDX** (what this repository is about, see the
-> [README](../../README.md)): this guide comes from the original port,
-> [coreone-firmware](https://github.com/packerlschupfer/coreone-firmware), and is written
-> for a Core One without INDX. Of it, the **F427** parts apply: the `coexist` image from a
-> USB stick, in its INDX form from `coreone/build-release.sh` (section 3), and the return to stock
-> (section 4). **Leave the H503 extension board on Prusa's firmware.** The INDX setup that
-> has run on a printer reaches the board over RS-485 with its stock firmware
-> (`[stock_extension]` in [INDX.md](INDX.md)); the `usb` and `autoboot` images below
-> overwrite that firmware and its bootloader, and an extension board on Klipper firmware has
-> not been tried with a head or a tool offset sensor on it.
+> **Core One with INDX** — Use the [INDX installation guide](INSTALL.md) and its
+> [return to stock procedure](INSTALL.md#going-back-to-prusas-firmware). The INDX BBF
+> uses the F427 `coexist` layout and keeps Prusa's USB-stick bootloader. **Leave the
+> H503 extension board on Prusa's firmware.** The tested configuration uses
+> `[stock_extension]` over RS-485. The legacy restore profiles below expect different files.
 
-Flashing, configurations, and returning to stock for the Core One+ Klipper port.
-There are two **independent** MCUs: the **F427** "main" board and the **H503**
-"extension" board. You pick one image for each; any F427 image works with any H503 image.
+This guide comes from the [original Core One port](https://github.com/packerlschupfer/coreone-firmware)
+for printers without INDX. It describes two independent controllers, the F427 main board
+and the H503 extension board. The INDX-specific BBF is described in section 3.
 
-> Everything here is driven by one script: **`coreone/flash.sh <profile>`**.
-> Run it with no arguments to list profiles. It prints what each profile does / needs /
-> risks, and asks you to type `yes` before any write.
+> The original port uses `coreone/flash.sh <profile>`. Run it without arguments to list
+> the legacy profiles. INDX owners should use the model-specific guide linked above.
 
 > ⚠️ **F427 prerequisite — break the appendix seal first.** On a factory Core One+ the
 > F427 only accepts signed Prusa firmware **and its SWD is blocked**, because the
@@ -26,7 +20,7 @@ There are two **independent** MCUs: the **F427** "main" board and the **H503**
 > enable *both* unsigned firmware and SWD; this is required for **every** F427 path below
 > (USB-BBF and SWD). One-way mod — follow Prusa's guide:
 > <https://help.prusa3d.com/article/flashing-custom-firmware-core-one-l-core-one-mk4-s-mk3-9-s-mk3-5-s_814967>. The H503 needs
-> no such step (it ships product-state Open).
+> no such step. Its [product state must be checked separately](#h503-safety).
 
 > 🔧 **SWD tooling.** Any SWD path needs a **genuine STLINK-V3** *and* the **STM32CubeIDE build of
 > OpenOCD** (`0.12.0+dev.stcubeide…`, the STMicroelectronics fork — `apt` package `openocd` from ST,
@@ -43,46 +37,42 @@ There are two **independent** MCUs: the **F427** "main" board and the **H503**
 ### F427 "main" — choose by boot mode
 | Image | What it is | How you flash it | Recovery |
 |---|---|---|---|
-| **coexist** | Klipper behind the stock Prusa bootloader (@0x08020200) | USB stick (no tools) **or** SWD | USB-BBF — easy |
+| **coexist** | Klipper app at `0x08020200` behind the stock Prusa bootloader | USB stick or SWD | USB stick if the bootloader is intact |
 | **noboot** | Self-contained Klipper (@0x08000000), no Prusa bootloader | SWD only | SWD only |
 
 The RS-485 master is compiled into **both** F427 images but stays inert unless
 `[puppybus]` is in your `printer.cfg`. So "USB extension" vs "RS-485 extension" is a
 **config** choice, not a different firmware.
 
-### H503 "extension" — all run the enclosure over USB; choose by how you flash + update it
+### H503 extension board on a printer without INDX
+
+> **Before any full-image write**, read the [H503 safety requirements](#h503-safety).
+> Both `usb` and `autoboot` replace the factory bootloader.
+
 | Image | What it is | Flash / update | Runtime |
 |---|---|---|---|
-| **autoboot** *(recommended)* | the **auto-chainload** puppy bootloader (@0x08000000) + klipper-puppy app (@0x08002000) | **SWD once** (combined image), then **RS-485, no ST-Link** for every update (`PUPPY_REFLASH`) | `[mcu extension]` over USB, **auto-boots** — set-and-forget *and* no-ST-Link updates |
-| **usb** | self-contained klipper-puppy (@0x08000000), no bootloader — auto-boots | **one strap ever**: TP1-DFU (no ST-Link) *or* SWD to write it once, then **zero-touch USB updates** | `[mcu extension]` over USB — set-and-forget; updates jump to the H5 ROM-DFU over USB (`bootloader_request`), no strap or SWD |
-| **rs485** | klipper-puppy behind the *stock* puppy bootloader (@0x08002000) | **RS-485, no ST-Link** onto the factory bootloader | **flash/verify only — not a runtime config.** No auto-boot; `FIRMWARE_RESTART` power-cycles the H503 back to its bootloader (drops PG2), so `[mcu extension]` can't persist across a reset |
+| **autoboot** | Modified bootloader at `0x08000000` and Klipper app at `0x08002000` | Initial combined image via SWD, later app updates via RS-485 | Starts the USB enclosure controller automatically |
+| **usb** | Standalone Klipper app at `0x08000000` | SWD with the checks below. The legacy DFU procedure is unverified | Starts the USB enclosure controller automatically |
+| **rs485** | Factory bootloader at `0x08000000` and Klipper app at `0x08002000` | App only over RS-485 | Test only. After a power cycle the board returns to its bootloader |
 
-All three present the enclosure (chamber fan/temp, RGBW/white LEDs, spool sensor) as a Klipper
-`[mcu extension]` over the H503's own USB — autoboot and usb persistently, rs485 only while manually
-started (see the Runtime column). **autoboot** is the best of both — one SWD flash of the
-modified bootloader, then it auto-boots like noboot AND updates over RS-485 like rs485. The modified
-bootloader auto-jumps to a descriptor-valid app after ~3 s of bus idle (**proven on hardware**:
-auto-boot + a full RS-485 `PUPPY_REFLASH` round-trip). A runtime-over-RS-485 bridge (which would drop
-the H503's USB cable) was evaluated and **deferred**: Klipper's clock-sync fits a polled half-duplex
-link poorly, for a one-cable gain. RS-485 stays the **flash/update** path.
+On the original port, all three layouts expose the enclosure as `[mcu extension]` over the
+H503's own USB connection. The `rs485` layout requires a manual start after each reset.
+The modified `autoboot` bootloader starts a valid app after about three seconds of bus
+inactivity. The original project tested automatic startup and a full `PUPPY_REFLASH` update
+on hardware. It deferred using RS-485 at runtime because of clock synchronization limits
+on the polled half-duplex link.
 
 ---
 
 ## 2. Which do I want?
 
-- **Most people:** `f427-coexist-bbf` (USB stick) + `h503-autoboot-swd`. The F427 is no-tools; the
-  H503 needs an ST-Link **once** to write the auto-chainload bootloader, after which it auto-boots
-  the enclosure over USB AND updates over RS-485 with no ST-Link (`PUPPY_REFLASH`). (The F427's
-  **appendix seal must be broken**; both MCUs run over USB, so the H503 needs its USB cable.)
-- **Permanent, no ST-Link (simplest layout):** `h503-usb` (noboot) — write it **once** via TP1-DFU
-  (no ST-Link; see `h503_dfu_flashing.md`) or SWD, then it auto-boots and takes **zero-touch USB
-  updates forever** (Klipper `bootloader_request` → H5 ROM-DFU — no strap, no SWD). Gated only on
-  physically locating TP1 for that first flash.
-- **Flash / verify with zero hardware — a test-drive, not a runtime config:** `h503-rs485` — no-tools
-  `PUPPY_FLASH` + `PUPPY_START` onto the factory bootloader, fully reversible. But it **can't drive the
-  enclosure day-to-day**: no auto-boot, and the `FIRMWARE_RESTART` needed to load `[mcu extension]`
-  power-cycles the H503 back to its bootloader. Use it to prove the enclosure works, then move to
-  usb or autoboot for permanent control.
+For **INDX**, use the [INDX BBF](INSTALL.md#3-put-the-firmware-on-the-printer) on the main
+board and keep the extension board stock.
+
+For the **original port without INDX**, `f427-coexist-bbf` preserves USB-stick recovery.
+On the H503, `rs485` can test an app while retaining the factory bootloader. The `usb` and
+`autoboot` layouts start the enclosure controller automatically but replace that bootloader.
+Check the [H503 prerequisites](#h503-safety) first.
 
 **Updating the H503 over RS-485 (autoboot image, no ST-Link):** copy `h5/puppybus-flash.cfg` over
 `printer.cfg`, `FIRMWARE_RESTART` (drops PG2 → H503 powers off), then `PUPPY_REFLASH
@@ -93,7 +83,7 @@ streams the app, and the H503 auto-chainloads), then restore your normal `printe
 
 ## 3. Flashing (no-tools paths first)
 
-**F427 coexist via USB stick (recommended)** — `flash.sh f427-coexist-bbf`
+**F427 coexist via USB stick for the original port without INDX** — `flash.sh f427-coexist-bbf`
 Builds + packs `out/klipper.bbf`. Copy it to a FAT32 stick as `firmware.bbf`, insert,
 press reset, accept the "custom firmware / verification failed" prompt (unsigned is
 expected). No tools.
@@ -119,47 +109,54 @@ nothing by itself, the display is driven from the Klipper host once it connects.
 firmware runs is seen on USB — the board enumerates as `usb-Klipper_stm32f427xx_…`, and
 `identify.py` gets its version.
 
-**F427 via SWD** — `flash.sh f427-coexist-swd` or `flash.sh f427-noboot-swd`
-Needs a genuine STLINK-V3 with NRST wired (running Klipper hijacks the SWD pins, so the
+**F427 via SWD** — The `noboot` option removes USB-stick recovery.
+The profiles are `flash.sh f427-coexist-swd` and `flash.sh f427-noboot-swd`.
+Both require a genuine STLINK-V3 with NRST wired (running Klipper hijacks the SWD pins, so the
 flasher connects under reset). coexist writes @0x08020000 (never the bootloader); noboot
 writes @0x08000000.
 
-**H503 USB via SWD** — `flash.sh h503-usb-swd`
-Needs an STLINK-V3 + the **ST-fork OpenOCD** (the STMicroelectronics build — mainline has no
-STM32H5 driver) on the H503 (J9 Tag-Connect / TP2-4) and the H503 powered (the F427's
-PG2 rail — do not restart the F427 mid-flash). **An RDP gate runs first** (see Safety).
+**H503 USB via SWD** — `flash.sh h503-usb-swd` is for the original port only.
+Check the [H503 prerequisites](#h503-safety) before proceeding. The board needs power
+from the F427's PG2 rail throughout the operation.
 
 **H503 over RS-485 (no tools)** — `flash.sh h503-rs485`
 Only if your F427 already runs Klipper with `[puppybus]`. Builds the puppy image; you then
 run `PUPPY_FLASH` + `PUPPY_START` in the Klipper console — works on the factory bootloader
 (verified). The H503 then runs the enclosure as an `[mcu extension]` over its own USB.
 
-> ⚠️ **Dump the factory H503 image BEFORE you write `usb` or `autoboot`.** Both land @0x08000000
-> and overwrite the stock puppy bootloader; the dump is your only **no-ST-Link** route back to
-> stock — a ~30 s `dfu-util` capture (`h503_dfu_flashing.md`, Phase 5). `rs485` leaves the
-> bootloader intact, so it needs no dump.
-
 ---
 
 ## 4. Return to stock Prusa firmware
 
-Try the no-tools path first.
-- **F427, no tools** — `flash.sh restore-f427-bbf`: copy the stock BBF to a stick, reset.
-- **F427, SWD** — `flash.sh restore-f427-swd`: full restore (bootloader + firmware).
-- **H503, from rs485** — nothing to restore. The stock puppy bootloader (@0x08002000) is never
-  overwritten, so just restore the F427 to stock and Buddy re-bootstraps the puppy app.
-- **H503, from usb / autoboot** — these write @0x08000000 and replace the factory bootloader, so a
-  restore is needed: **DFU + a prior dump** (no ST-Link — see `h503_dfu_flashing.md`), *or*
-  `flash.sh restore-h503-swd` (SWD; RDP gate first).
+**Core One INDX with the INDX BBF installed** — Follow
+[Going back to Prusa's firmware](INSTALL.md#going-back-to-prusas-firmware) with the matching
+stock Core One **INDX** BBF saved before installation. This return path is still untested.
+Leave the H503 alone. If the F427 bootloader was replaced, stop and check the layout below.
+
+**Original port only** — The restore helpers expect files from the original setup.
+
+- **F427 with Prusa's bootloader intact** — A `coexist` installation can use a USB stick.
+  `flash.sh restore-f427-bbf` expects the legacy `$HOME/git/firmware_stock_6.5.3.bbf`.
+  It does not select a file for your model.
+- **F427 with `noboot`** — USB-stick recovery is gone. Restoring the bootloader and firmware
+  requires SWD and a compatible full backup.
+- **H503 with `rs485`** — The factory bootloader at `0x08000000` remains intact. The app starts
+  at `0x08002000`. Stock Buddy can reload the app.
+- **H503 with `usb` or `autoboot`** — Restoring the factory bootloader requires a verified full
+  backup and the [H503 safety checks](#h503-safety).
+
+The legacy `restore-f427-swd` and `restore-h503-swd` profiles check specific backup files
+(`full_flash_stock.bin` and `h503_stock_full.bin`) against fixed checksums. They accept only
+the expected images. Stop if your backup is missing or fails validation.
 
 ---
 
 ## 5. If something goes wrong
-- No Klipper flash ever touches the Prusa bootloader, so the **USB-BBF restore almost
-  always works** — try that first.
-- Use a full SWD restore only if the flash is genuinely corrupted.
-- **H503: if its product state is locked, there is NO recovery** from a bad write — which
-  is exactly why the RDP gate refuses to flash a non-Open H503.
+
+- Identify the layout already on the board before attempting recovery. A USB stick requires
+  a working Prusa bootloader. The F427 `noboot` flasher removes it.
+- If you're unsure which layout is installed or lack the required backup, stop and ask for
+  help. See [return to stock](#4-return-to-stock-prusa-firmware) for the prerequisites.
 
 ---
 
@@ -208,17 +205,30 @@ Our `G28` jogs Y+15 before homing X, which clears the X *sweep* — but that jog
 
 ---
 
-## Safety (the tooling enforces these — don't bypass them)
-- **Never mass-erase** either MCU — both have closed, irreplaceable bootloaders.
+## Safety
+
+### H503 safety
+
+**INDX owners should leave the H503 on stock firmware.** For a full-image write or restore
+on the original port, stop unless both conditions hold.
+
+1. The H503 product state is confirmed **Open** for this board. For SWD,
+   `coreone/swd-flash.sh` runs `coreone/h5/check-rdp.sh` immediately before each write,
+   including a restore. If the check fails or cannot read the state, stop.
+2. You have a verified, restorable backup of the complete factory image for this board,
+   including its bootloader. Confirm this yourself before replacing it. The product-state
+   check cannot verify your backup.
+
+The [legacy USB DFU notes](h503_dfu_flashing.md) do not establish equivalent checks.
+Do not use them to write or restore an image.
+
+### Image and power checks
+
+- **Never mass-erase** either MCU.
 - F427 coexist needs a valid 512-byte descriptor; the tooling builds it (a raw image to
   0x08020200 is rejected by the bootloader as error #31608).
 - **One flash, then confirm it boots** before any second flash (back-to-back SWD writes
   trap the chip mid-reset; only a power-cycle recovers).
-- **The H503 product state must be Open (0xED)** or an SWD write mass-erases the puppy
-  bootloader forever. `h5/check-rdp.sh` gates this (reads it via OpenOCD + an STLINK-V3):
-  `swd-flash.sh` runs it itself right before every H503 write, with the probe that writes,
-  and writes nothing if the state is not read or is not Open - also when it is called
-  directly, and for a restore of the stock image.
 - **An F427 image goes only to the address it was linked for.** The three layouts (no
   bootloader at `0x08000000`, behind Katapult at `0x08008000`, behind Prusa's bootloader at
   `0x08020200`) all start with a valid stack pointer, so `swd-flash.sh` and
@@ -236,11 +246,11 @@ Our `G28` jogs Y+15 before homing X, which clears the X *sweep* — but that jog
 
 ---
 
-## Verification status — both former unknowns now RESOLVED on hardware
-1. **H503 product state — RESOLVED: ships Open.** Confirmed `PRODUCT_STATE 0xED` on two units (a
-   pristine factory board via SWD + an updated one via DFU), so stock H503s ship Open and the SWD/DFU
-   paths work. `check-rdp.sh` still gates each board in case a unit ever differs.
+## Verification on the original hardware
+
+1. Two tested H503 boards reported an Open product state. This observation does not
+   establish the state of any other board or validate the legacy DFU procedure.
 2. **Stock puppy bootloader accepts our UNSIGNED app over RS-485 — CONFIRMED.** Tested on a pristine
    factory **v297** bootloader: the full 122880 B `PUPPY_FLASH` + the salted-fingerprint `PUPPY_START`
-   were both accepted (`fingerprint_match=1`, then it jumped to the app). So the RS-485 H503 path is
-   **no-tools for every owner** — no v302 swap required.
+   were both accepted (`fingerprint_match=1`, then it jumped to the app). This result
+   applies to the tested hardware.
