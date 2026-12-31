@@ -35,7 +35,8 @@ it. Keep using Prusa's print and filament profiles.
 > Tried with PrusaSlicer 2.9.8 from the command line (2026-12-30): with this profile in its
 > configuration folder, PrusaSlicer comes to the same 381 settings as with the configuration that
 > `make_profile.py` makes, and a plate that was sliced with it printed in the simulator.
-> **The import itself, in PrusaSlicer's window, hasn't been tried yet.**
+> The import in PrusaSlicer's window was tried on a Mac (2026-12-31), with the simulator's copy of
+> the file: it added the printer and the connection to the simulator.
 
 The file is a copy of Prusa's settings, from version 2.5.19 of their profiles: PrusaSlicer does
 not let a profile of yours take the rest from Prusa's. When Prusa changes the printer's profile,
