@@ -361,7 +361,12 @@ printer that has nothing on it. White is `led_red`, `led_green` and `led_blue` t
 **A chamber that gets too hot** softens what the printer is made of and what it prints.
 Prusa's firmware watches the thermistor of the board and overrides the fans
 (`src/feature/chamber/fan_cooling.hpp`, `overheating_alarm.cpp`; the numbers are a Core
-One's), and `[chamber_protection]` does the same with the fans that it is given:
+One's), and `[chamber_protection]` does the same with the fans that it is given. The
+temperatures below are those that Prusa's firmware goes by (since 6.6.0): what the thermistor
+reads, and a little more under a hot bed, as
+[the temperature of the chamber](#the-temperature-of-the-chamber) has it. Under a bed of
+110 °C the fans go to full power when the thermistor reads 57.0 °C, and the print is stopped
+when it reads 62.1 °C.
 
 ```
 [fan_generic chamber_fans]
@@ -402,24 +407,36 @@ fans: fan_generic chamber_fans, fan_generic filtration_fan
   a print that the host starts after that one.
 - **Below 55 °C** the fans are what they were set to again. A chamber that was critical stays
   that until then, however it cools down.
-- **Without a reading for `max_reading_age` seconds** (the board does not answer) the chamber
+- **Without a reading for `max_reading_age` seconds** the chamber
   counts as overheating, and **after `critical_reading_age`** as critical: the last
   temperature is not taken for the one that there is. The fans hang on the same board and may
   not get to hear of it; the heaters do not. The next reading decides again, and a chamber that was
   too hot before that still has to cool below 55 °C. A board that
   misses an answer now and then, or is not asked during a homing move, is no matter.
+- **A sensor without a reading** is a board that does not answer ("The chamber temperature
+  hasn't been read for 61 seconds"), or a thermistor that is unplugged or broken ("The chamber
+  sensor has given no reading for 61 seconds (is its thermistor plugged in?)"). The board says
+  0 for such a thermistor, which is no temperature. Prusa's firmware stops with a MINTEMP error
+  for it; here Klipper keeps running and the rule above holds, from the start of Klipper for a
+  thermistor that was never there. So after five minutes no heater stays on until the
+  thermistor reads again. Mainsail and the printer's screen show 0 °C for it, and
+  `STOCK_EXTENSION_STATUS` says "no temperature".
 
 It regulates nothing: below those temperatures the fans do what they are told
 (`SET_FAN_SPEED`). The two g-code templates run once when a state begins, after what the
-section does by itself, with `temperature` as a variable; one that fails is said and
+section does by itself, with `temperature` as a variable (the last one that was read, none
+if there was none); one that fails is said and
 changes nothing of the rest. A fan with a `max_power` is given that, and gets back what it
 was asked for. `printer.chamber_protection` has
-`state` (`ok`, `overheating`, `critical`), `temperature` (none without a reading),
-`reading_age` and `held_fans`;
-`CHAMBER_PROTECTION_STATUS` prints them. A sensor that has not read anything yet does
-nothing, and so does a klippy that is shut down: it can not run a fan. ⚠ Simulated only.
+`state` (`ok`, `overheating`, `critical`), `temperature` (the one that counts; none without a
+reading), `reading_age` and `held_fans`;
+`CHAMBER_PROTECTION_STATUS` prints them, with what the thermistor reads where that is another
+temperature. A sensor that doesn't know when it reads (any but the board's) does nothing
+before its first reading, and a klippy that is shut down does nothing either: it can not run a
+fan. A printer without `[chamber_cooling]` gets the correction for the bed with Prusa's numbers
+for a Core One. ⚠ Simulated only.
 
-**The temperature of the chamber.** PrusaSlicer writes the temperature that a filament wants
+<a id="the-temperature-of-the-chamber"></a>**The temperature of the chamber.** PrusaSlicer writes the temperature that a filament wants
 the chamber to have into every file - `M141 S20` for PLA, from the filament profile - and
 `M191` where a filament has a minimal one. A Core One has nothing that heats its chamber but
 the bed, and the two fans that cool it. Prusa's firmware runs those fans towards the target,
@@ -457,12 +474,17 @@ fans: fan_generic chamber_fans
   `wait_tolerance`. It waits as `M190` does - nothing else runs meanwhile - and gives up
   after `wait_timeout` seconds with a message, where Prusa's firmware asks: the bed alone
   warms a chamber slowly, and may not get it there.
-- The temperature that counts is the one that Prusa's firmware shows and regulates: the
-  thermistor is low in the chamber, and under a bed that is hotter than it reads the chamber
-  is taken to be a little warmer (35 °C under a bed of 60 °C count as 35.9 °C).
+- The temperature that counts is the one that Prusa's firmware shows, regulates and protects
+  by: the thermistor is low in the chamber, and under a bed that is hotter than it reads the
+  chamber is taken to be a little warmer (35 °C under a bed of 60 °C count as 35.9 °C, 57 °C
+  under a bed of 110 °C as 60.1 °C).
   `bed_correction: False` takes the thermistor as it is. `correction_gain` and
   `correction_chamber_max` are the two numbers of that correction that Prusa's firmware has per
-  printer (`chamber.cpp`): 6 and 60 on a Core One.
+  printer (`chamber.cpp`): 6 and 60 on a Core One. `[chamber_protection]` goes by the same
+  temperature, with these options.
+- A sensor without a reading (a thermistor that is unplugged or broken, see above) has no
+  temperature: nothing is regulated, `CHAMBER_COOLING_STATUS` says "no reading", and `M191`
+  goes on waiting until `[chamber_protection]` counts the chamber as critical, which ends it.
 - A `[chamber_protection]` that holds the fans at full power comes first: it keeps what
   the fans are set to meanwhile, and the regulator has them again when they are released.
 
@@ -569,7 +591,9 @@ moves by the same rule (`Chamber::manage_ventilation_state`):
   works with all three, and `CHAMBER_VENT CONTROL=` changes it until the next start.
 
 `printer.indx_chamber_vent` has `state` (`open`, `closed`, `unknown`), `control` and `tool`.
-Without the section `M870` and `CHAMBER_VENT` do nothing. On the first printer (2026-12-15)
+Without the section `M870` and `CHAMBER_VENT` do nothing. A printer whose `[indx_toolchanger]`
+has fewer than four `tools` has no tool 3: there the section needs a `tool:` line that names
+one of its tools, and Klipper doesn't start without it. On the first printer (2026-12-15)
 `M870 O` opened the vent all the way (11.5 s with an empty head) and `M870 C` closed it (6.5 s),
 with Prusa's places and no `lever_offset`; a print has only moved it in the simulation. **Watch
 the first `M870` with a hand on the reset button**: it is a contact beside the docks.
@@ -608,11 +632,14 @@ What to keep in mind:
   the [filament sensors](#filament-sensors) are read all the time. With an older firmware on
   the xBuddy the readings (chamber temperature, fan speeds, filament sensors) are those from
   startup, and the command says so. Without `[indx_head]` the board can be asked at any time.
-- **The chamber temperature is the thermistor as it reads.** `sensor_type: stock_extension`
+- **The chamber sensor shows the thermistor as it reads.** `sensor_type: stock_extension`
   asks the board once in `report_time`, or takes what `[indx_filament_sensors]` read in that
   time, and does not ask during a probing move. Prusa's firmware adds a correction on a Core
-  One that grows with the temperature of the bed (up to 6 °C; `chamber.cpp`); that is not
-  ported. With an older firmware on the xBuddy the sensor shows the reading from startup.
+  One that grows with the temperature of the bed (up to 6 °C; `chamber.cpp`):
+  `[chamber_cooling]` and `[chamber_protection]` go by that corrected temperature, the sensor
+  itself does not show it. A reading of 0 is none: that is what the board says for a
+  thermistor that is unplugged or broken, and the sensor shows 0 °C then. With an older
+  firmware on the xBuddy the sensor shows the reading from startup.
 - **The fans are off unless the config turns them on.** The board's firmware runs them at the
   speeds in its settings, and this section writes 0 for a fan that the config does not name.
 - **The CAN FD bus of the board is the board's.** Its stock firmware is the master of that bus
