@@ -289,6 +289,38 @@ class Tests(filament.Tests):
               "a tool change with a closed vent")
         self.session.api.gcode_ok("P0", 60.)
         self.seen()
+    # A print that is cancelled before it has homed Z, with the mesh of the
+    # print before it still loaded: the vent is closed and the head goes to
+    # the back, by a move of g-code that has a move of Z in it with a mesh
+    # (#549: "Must home axis first", and the head stayed in front of the
+    # docks).  The bed stays where it is: nobody knows where that is.
+    def test_cancel_before_z(self):
+        api = self.session.api
+        what = "cancelled before Z is homed, with a mesh loaded"
+        api.gcode_ok("BED_MESH_PROFILE LOAD=tilt")
+        api.gcode_ok("M84")
+        self.start("early.gcode", 'G28 X Y\nCHAMBER_VENT PRINT="PLA"\n'
+                   'T0 S1\n' + WAIT)
+        wait_for(lambda: self.changer()['tool'] == 0
+                 and self.vent() == "open", 180.,
+                 "the print to pick its tool", api)
+        time.sleep(1.)
+        homed = api.query("toolhead")['homed_axes']
+        mesh = api.query("bed_mesh")['profile_name']
+        check(homed == "xy" and mesh == "tilt", "%s: homed '%s', mesh '%s'"
+              % (what, homed, mesh))
+        self.cancel(what)
+        events = self.seen()
+        check(events[-4:] == ["parked in 0", "picked 3", "vent closed",
+                              "parked in 3"], "%s: %s" % (what, events))
+        check(self.vent() == "closed" and self.changer()['tool'] == -1,
+              "%s: vent %s, tool %s" % (what, self.vent(),
+                                        self.changer()['tool']))
+        self.check_head_at(PARKED, what, 0.3)
+        homed = api.query("toolhead")['homed_axes']
+        mesh = api.query("bed_mesh")['profile_name']
+        check(homed == "xy" and mesh == "", "%s, after it: homed '%s', mesh"
+              " '%s'" % (what, homed, mesh))
     # How far the bed goes down is by the machine: after G92, and at its end
     def test_cancel_renamed(self):
         for z, down in ((90., 140.), (240., 269.)):
@@ -838,7 +870,7 @@ class Tests(filament.Tests):
     def get_cancel_tests(self):
         # (the pause last: tool 0 has filament that is followed after it)
         return [self.test_startup, self.test_cancel, self.test_cancel_in_bin,
-                self.test_cancel_heating,
+                self.test_cancel_heating, self.test_cancel_before_z,
                 self.test_cancel_closed, self.test_cancel_renamed,
                 self.test_pause_renamed, self.test_pause_offset,
                 self.test_pause_without_tool,

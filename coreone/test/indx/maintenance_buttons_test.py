@@ -16,6 +16,11 @@
 # (#357) and a TEMP that the nozzle can not have (#358) are refused before
 # anything is picked, unloaded, noted or queued.  And a spool that is held to
 # an NFC reader answers the offer that is up, and nothing else.
+# A load that meets filament in the nozzle heats before it feeds (#561), an
+# offer that was not answered comes back once the printer is free - behind
+# the prompt of something else, not after a move alone - (#562), and what
+# moves with only X and Y homed does so with the bed mesh of a print loaded
+# (#549).
 #
 # The macros are the real ones, run by the stand-in for klippy of
 # calibration_buttons_test.py; whether a hand may be at the tools is what
@@ -27,15 +32,17 @@ import macros_test
 import calibration_buttons_test as runner
 import filament_spool_test
 import filament_stock_test
+import selftest_macros_test
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                 "..", "..", "..", "klippy"))
 IndxToolchanger = importlib.import_module(
     "extras.indx_toolchanger").IndxToolchanger
+ili9488_prompt = importlib.import_module("extras.ili9488_prompt")
 
 CONFIGS = tuple(os.path.join(macros_test.MACRO_DIR, name) for name in (
     "filament.cfg", "cold_pull.cfg", "cancel.cfg", "calibration.cfg",
-    "autoload.cfg", "screen.cfg", "tool_change.cfg"))
+    "autoload.cfg", "screen.cfg", "tool_change.cfg", "idle_timeout.cfg"))
 # What only talks to the screen and the console, or keeps an answer
 TALK = ("RESPOND", "M117", "SET_GCODE_VARIABLE")
 CLEANUP = "DELAYED _VENT_AFTER_CANCEL"
@@ -80,8 +87,9 @@ class Changer(runner.Status):
         return self.real.get_unfinished()
 
 # tool: the one in the head.  vent: whether the printer has one, which
-# opened by itself and is open
-def make(tool=0, vent=True, **state):
+# opened by itself and is open.  configs: the files whose macros there are,
+# if not CONFIGS
+def make(tool=0, vent=True, configs=None, **state):
     def pick(printer):
         m = re.search(r"TOOL=(\d+)", printer.ran[-1])
         printer.status['indx_toolchanger']['tool'] = int(m.group(1))
@@ -91,6 +99,21 @@ def make(tool=0, vent=True, **state):
             cleaner['in_cleaner'] = True
         elif printer.ran[-1] == "G12 S91":
             cleaner['in_cleaner'] = False
+        elif printer.ran[-1] == "G12 S20":
+            # (the purge of the cleaner ends with the 8 mm that the printer
+            # pulls back by itself)
+            tool = printer.status['indx_toolchanger'].tool
+            retract = printer.status['indx_auto_retract']
+            retract.retracted[tool], retract.auto[tool] = 8., True
+    # (how far the filament of a tool is back, as [indx_auto_retract] has
+    # it)
+    def retracted(printer):
+        m = re.match(r"SET_INDX_RETRACTED TOOL=(\d+) (UNKNOWN=1|DISTANCE=\S+)",
+                     printer.ran[-1])
+        retract = printer.status['indx_auto_retract']
+        retract.retracted[int(m.group(1))] = (
+            None if m.group(2) == "UNKNOWN=1"
+            else float(m.group(2).split("=")[1]))
     # (what klippy/extras/filaments.py says; a check is nothing that was
     # done)
     def material(printer):
@@ -99,8 +122,9 @@ def make(tool=0, vent=True, **state):
             printer.materials.cmd__FILAMENT_MATERIAL_CHECK(gcmd)
         except filament_spool_test.CommandError as e:
             raise runner.Refused(str(e))
-    printer = runner.Printer(configs=CONFIGS, on={
+    printer = runner.Printer(configs=configs or CONFIGS, on={
         'INDX_PICK_TOOL': pick, 'G12': clean,
+        'SET_INDX_RETRACTED': retracted,
         '_FILAMENT_MATERIAL_CHECK': material}, **state)
     printer.materials = object.__new__(filament_spool_test.fm.Filaments)
     printer.materials.overrides, printer.materials.old_names = {}, {}
@@ -118,6 +142,8 @@ def make(tool=0, vent=True, **state):
     st['configfile'].settings['extruder'] = {'min_extrude_temp': 170,
                                              'max_temp': 290}
     st['extruder'] = runner.Status(temperature=25., target=0.)
+    st['indx_auto_retract'] = runner.Status(retracted=[None] * 8,
+                                            auto=[False] * 8)
     st['toolhead'] = runner.Status(homed_axes="xyz",
                                    axis_maximum=runner.Status(z=220.))
     st['gcode_move'] = runner.Status(
@@ -343,10 +369,11 @@ def test_load_notes_when_it_feeds():
                 said = [i for i, line in enumerate(printer.ran) if
                         '"Load aborted. Tool 1 ' in line
                         and "recorded as empty" in line]
+                # (how far it is back stays known: #561)
                 ok = (len(said) == 1 and "CLEAR_FILAMENT TOOL=1"
                       in printer.ran[:said[0]]
                       and "SET_INDX_RETRACTED TOOL=1 UNKNOWN=1"
-                      in printer.ran[:said[0]])
+                      not in printer.ran)
             else:
                 ok = ("run CLEAR_FILAMENT TOOL=1" in " ".join(printer.ran)
                       and "CLEAR_FILAMENT TOOL=1" not in printer.ran)
@@ -425,6 +452,152 @@ def test_load_abort_at_the_question():
         check(printer.materials.loaded[1] == "PLA" and not effects(printer)
               and "run CLEAR_FILAMENT TOOL=1" in " ".join(printer.ran),
               "Abort in a print: %s" % (printer.ran,))
+
+# A printer whose tool 1 has `has`, and that follows its heater and its
+# motors: each push of the motor alone that is made with the nozzle off is
+# in printer.cold.  With filament sensors that see what `sees` says.
+def feed_printer(folder, has="---", sees=None):
+    printer = material_printer(folder, {1: has})
+    st = printer.status
+    st['configfile'].settings['idle_timeout'] = runner.Status(timeout=600.)
+    st['indx_toolchanger'].update(change_due=None, host_paused=False)
+    st['toolhead']['extruder'] = "extruder"
+    if sees is not None:
+        st['indx_filament_sensors'] = runner.Status(
+            state="ok", filament_detected=list(sees), enabled=[True] * 8,
+            sensors=["filament" if there else "no_filament"
+                     for there in sees])
+    printer.cold = []
+    def home(p):
+        st['toolhead']['homed_axes'] = "xy"
+    def motors_off(p):
+        st['toolhead']['homed_axes'] = ""
+        # (klippy: in the cleaner only with X and Y homed)
+        st['indx_nozzle_cleaner']['in_cleaner'] = False
+    def heat(p):
+        m = re.search(r" S([\d.]+)", p.ran[-1])
+        target = float(m.group(1)) if m else 0.
+        st['extruder'].update(target=target, temperature=target or 25.)
+    def off(p):
+        st['extruder'].update(target=0., temperature=25.)
+    def push(p):
+        m = re.search(r"STEPPER=extruder DISTANCE=([-\d.]+)", p.ran[-1])
+        if m and float(m.group(1)) > 0 and not st['extruder'].target:
+            p.cold.append(p.ran[-1])
+    printer.on.update({'G28': home, 'M84': motors_off, 'M109': heat,
+                       'M104': heat, 'TURN_OFF_HEATERS': off,
+                       'SET_INDX_TOOL_TEMPERATURE': off, 'FORCE_MOVE': push})
+    return printer
+
+# What a load has sent to the extruder and the heater
+def feed_of(printer):
+    return [line for line in printer.ran if line.startswith(
+        ("FORCE_MOVE", "M109", "G1 E", "G750 E", "G12 S20"))]
+
+# The feed of a load, at 215 C: into an empty nozzle - the first push cold,
+# with the motor alone - and into one that has filament already, which is
+# what "Feed again" sends
+FEED_EMPTY = ["FORCE_MOVE STEPPER=extruder DISTANCE=15 VELOCITY=10 ACCEL=100",
+              "M109 S215.0", "G1 E25 F900", "G12 S20"]
+FEED_AGAIN = ["M109 S215.0", "G750 E40.0 F4 L", "G12 S20"]
+
+# A load that meets filament that is in the nozzle already does not push it
+# with a cold nozzle (#561).  The ways there: the load that the printer says
+# to start again after the idle timeout at "Did filament come out?", a load
+# of a tool that has filament, and a load after one that had fed and was
+# aborted, which leaves the tool recorded as empty.
+def test_load_meets_filament():
+    lf = "gcode_macro LOAD_FILAMENT"
+    load = "LOAD_FILAMENT TOOL=1 FILAMENT=PLA"
+    def go(printer, command=load):
+        now = press(printer, command)
+        printer.cold = []
+        return press(printer, now["Continue"])
+    def fed(printer, want, what):
+        check(feed_of(printer) == want
+              and printer.cold == (want[:1] if want == FEED_EMPTY else []),
+              "%s sent %s, with the nozzle off: %s"
+              % (what, feed_of(printer), printer.cold))
+    with tempfile.TemporaryDirectory() as folder:
+        # An empty tool, and Feed again
+        printer = feed_printer(folder)
+        asked = go(printer)
+        fed(printer, FEED_EMPTY, "the load of an empty tool")
+        printer.cold = []
+        press(printer, asked["Feed again"])
+        fed(printer, FEED_AGAIN, "Feed again")
+        # The question waits until the idle timeout: Feed again says to
+        # start the load again, and that load heats first
+        printer = feed_printer(folder)
+        asked = go(printer)
+        press(printer, printer.env.from_string(
+            printer.macros["[IDLE_TIMEOUT]"]).render(printer=printer.status))
+        check("M84" in printer.ran and printer.status['extruder'].target == 0
+              and printer.status['toolhead'].homed_axes == "",
+              "the idle timeout: %s" % (printer.ran,))
+        try:
+            press(printer, asked["Feed again"])
+            check(False, "Feed again after the idle timeout: %s"
+                  % (printer.ran,))
+        except runner.Refused as e:
+            check("Start LOAD_FILAMENT again" in str(e), str(e))
+        check(printer.status[lf].active and printer.status[lf].fed
+              and printer.materials.loaded[1] == "PLA",
+              "the load after that: %s" % (dict(printer.status[lf]),))
+        go(printer)
+        fed(printer, FEED_AGAIN, "the load that was started again after the"
+            " idle timeout, with its filament in the nozzle, 8 mm back,")
+        # A tool that has filament in [filaments], whether the printer
+        # knows how far it is back or not; alone and in a row
+        for back in (8., None):
+            for command in (load, "LOAD_ALL TOOLS=1 FILAMENT=PLA"):
+                printer = feed_printer(folder, has="PETG")
+                printer.status['indx_auto_retract'].retracted[1] = back
+                go(printer, command)
+                fed(printer, FEED_AGAIN, "%s of a tool that has PETG (%s mm"
+                    " back)" % (command, back))
+        # A load of an empty tool that fed, and its Abort: the tool is
+        # recorded as empty, and its filament is in the nozzle
+        printer = feed_printer(folder)
+        press(printer, go(printer)["Abort"])
+        check(printer.materials.loaded[1] == "---" and printer.status[
+                  'indx_auto_retract'].retracted[1] == 8.,
+              "after the Abort of a load that fed: %s, %s back"
+              % (printer.materials.loaded[1],
+                 printer.status['indx_auto_retract'].retracted[1]))
+        go(printer)
+        fed(printer, FEED_AGAIN, "the load after one that fed and was"
+            " aborted")
+        # ... also after a load in between that is aborted before it feeds
+        printer = feed_printer(folder)
+        press(printer, go(printer)["Abort"])
+        press(printer, press(printer, load)["Abort"])
+        go(printer)
+        fed(printer, FEED_AGAIN, "the load after one that fed and was"
+            " aborted, and one that was aborted before it fed")
+        # ... and once it is unloaded it is an empty tool again
+        printer = feed_printer(folder)
+        press(printer, go(printer)["Abort"])
+        press(printer, "UNLOAD_FILAMENT TOOL=1")
+        go(printer)
+        fed(printer, FEED_EMPTY, "the load of a tool that was unloaded")
+        # CHANGE_ALL unloads a tool that has nothing noted if its sensor
+        # sees filament, as CHANGE_FILAMENT does: its load would meet it
+        for sees, state, unloaded in (
+                ([False, True] + [False] * 6, "ok", [1, 2]),
+                ([False] * 8, "ok", [2]),
+                ([False, True] + [False] * 6, "disconnected", [2])):
+            for command in ("CHANGE_ALL TOOLS=1,2",
+                            "CHANGE_FILAMENT TOOL=1"):
+                printer = feed_printer(folder, sees=sees)
+                printer.status['indx_filament_sensors']['state'] = state
+                press(printer, command)
+                ran = [int(line[-1]) for line in printer.ran
+                       if line.startswith("M117 Unloading T")]
+                want = [t for t in unloaded if t == 1 or "ALL" in command]
+                check(ran == want, "%s, tool 1 has nothing noted, its sensor"
+                      " sees filament: %s (%s): it unloaded %s"
+                      % (command, sees[1], state, ran))
 
 # ... and so is a load that was typed while autoload asked about that tool:
 # the offer is over with it, and the next filament is offered
@@ -841,6 +1014,8 @@ def test_scan_at_another_time():
                  lambda p: press(p, "_LOAD_FILAMENT_ABORT"))):
             printer, offer = scan_printer(folder, [red])
             begin(printer)
+            # (a look notes that the offer is behind something else now)
+            watch(printer)
             nothing(printer, "while " + what)
             end(printer)
             now = watch(printer)
@@ -1835,7 +2010,9 @@ def test_autoload_in_a_print():
         watch(printer)
         untouched(printer, offer["PLA"], "PLA while %s" % (what,), "print")
         end(printer)
-        check(not watch(printer) and printer.status[al].asking == 1,
+        # (asked again once the print is over, once: test_offer_comes_back)
+        check(watch(printer) == offer and printer.status[al].asking == 1
+              and not watch(printer),
               "the offer is lost after %s: %s" % (what, printer.ran))
         press(printer, offer["PLA"])
         check("INDX_PICK_TOOL TOOL=1 S=1" in printer.ran
@@ -1944,6 +2121,210 @@ def test_autoload_behind_others():
               and "prompt_end" not in " ".join(printer.ran)
               and not effects(printer), "Not now after %s: %s"
               % (command, printer.ran))
+
+# What a screen shows of the prompts that the macros have sent: one prompt,
+# which the next one replaces and an end takes away - as the printer's own
+# screen has it (klippy/extras/ili9488_prompt.py), and Mainsail and Dockside
+class Screen:
+    def __init__(self):
+        class Reactor:
+            def monotonic(self):
+                return 0.
+        class Gcode:
+            def register_output_handler(self, handler):
+                pass
+        class Printer:
+            def get_reactor(self):
+                return Reactor()
+            def lookup_object(self, name):
+                return Gcode()
+            def register_event_handler(self, name, handler):
+                pass
+        self.manager = ili9488_prompt.PromptManager(Printer())
+    # The title of the prompt that is up after these lines, None for none
+    def shows(self, lines):
+        for line in lines:
+            m = re.match(r'RESPOND TYPE=command MSG="?(action:prompt_[^"]*)',
+                         line)
+            if m:
+                self.manager._handle_output("// " + m.group(1))
+        prompt = self.manager.get_visible()
+        return None if prompt is None else prompt.title
+
+# An offer that is not answered when something else begins - a load of
+# another tool, a change, a cold pull, the calibration, a print - is on no
+# screen once that is over: the prompt of the other one took its place, and
+# was ended.  It is asked again at the first look that finds the printer
+# free, once, with the buttons that it had (#562: it still counted as asked,
+# so that no other tool was offered and a full waste bin was not told).
+def test_offer_comes_back():
+    al, lf = "gcode_macro AUTOLOAD", "gcode_macro LOAD_FILAMENT"
+    def start(answer=None):
+        printer, screen = autoload_printer(), Screen()
+        printer.status.update(unload_printer_status())
+        for tool in (2, 3):
+            printer.status['filaments'].loaded[tool] = "---"
+        # (what a load tells [filaments])
+        def note(p):
+            m = re.search(r"TYPE=(\S+) TOOL=(\d+)", p.ran[-1])
+            p.status['filaments'].loaded[int(m.group(2))] = m.group(1)
+        printer.on['SET_FILAMENT'] = note
+        insert(printer)
+        offer = watch(printer)
+        check(screen.shows(printer.ran) == "Filament in tool 1"
+              and printer.status[al].asking == 1, "the offer: %s"
+              % (printer.ran,))
+        if answer:
+            press(printer, offer[answer])
+            screen.shows(printer.ran)
+        return printer, screen, offer
+    # Tool 2 is loaded from a menu, from its first prompt to its last
+    def load_other(printer, screen):
+        fs = printer.status['indx_filament_sensors']
+        fs.filament_detected[2], fs.sensors[2] = True, "filament"
+        now = press(printer, "LOAD_FILAMENT TOOL=2 FILAMENT=PLA")
+        check(screen.shows(printer.ran) == "Load PLA into tool 2",
+              "the prompt of the load: %s" % (printer.ran,))
+        for button in ("Continue", "Yes"):
+            for i in range(2):
+                check(not watch(printer) and screen.shows(printer.ran)
+                      is not None, "a look in the load: %s" % (printer.ran,))
+            now = press(printer, now[button])
+            shown = screen.shows(printer.ran)
+        check(shown is None and not printer.status[lf].active
+              and printer.status['filaments'].loaded[2] == "PLA",
+              "the load of tool 2: '%s', %s" % (shown, printer.ran))
+    printer, screen, offer = start()
+    load_other(printer, screen)
+    # (the look that has waited behind the last step of the load finds the
+    # printer still moving)
+    printer.status['idle_timeout']['state'] = "Printing"
+    check(not watch(printer), "asked while the printer still moves: %s"
+          % (printer.ran,))
+    printer.status['idle_timeout']['state'] = "Ready"
+    again = watch(printer)
+    shown = screen.shows(printer.ran)
+    check(again == offer and shown == "Filament in tool 1"
+          and printer.status[al].asking == 1,
+          "an offer that was not answered, after a load of another tool: the"
+          " screen shows '%s', AUTOLOAD.asking is %s, the look sent %s"
+          % (shown, printer.status[al].asking, printer.ran))
+    check(not watch(printer), "asked twice: %s" % (printer.ran,))
+    press(printer, again["PLA"])
+    check("INDX_PICK_TOOL TOOL=1 S=1" in printer.ran
+          and printer.status[lf].waiting and printer.status[al].asking == -1,
+          "PLA of the offer that came back: %s" % (printer.ran,))
+    # After Not now nothing comes back, and the next tool is offered
+    printer, screen, offer = start("Not now")
+    load_other(printer, screen)
+    check(not watch(printer) and printer.status[al].asking == -1,
+          "an offer after Not now: %s" % (printer.ran,))
+    printer.status['indx_filament_sensors'].filament_detected[3] = True
+    watch(printer)
+    check(screen.shows(printer.ran) == "Filament in tool 3",
+          "the offer for the next tool: %s" % (printer.ran,))
+    # Whatever else the printer was busy with
+    def printed(printer):
+        host(printer, "printing")
+        watch(printer)
+        runner.idle(printer)
+    for what, busy in (
+            ("a change", lambda p: (press(p, "CHANGE_FILAMENT TOOL=2"),
+                                    watch(p),
+                                    press(p, "_CHANGE_FILAMENT_ABORT"))),
+            ("a cold pull", lambda p: (press(p, "COLD_PULL TOOL=2"),
+                                       watch(p),
+                                       press(p, "_COLD_PULL_ABORT"))),
+            ("the calibration", lambda p: (
+                press(p, "CALIBRATE_PRINTER STEP=bed"), watch(p),
+                press(p, "_CAL_STOP"))),
+            ("a print", printed)):
+        printer, screen, offer = start()
+        busy(printer)
+        check(watch(printer) == offer and printer.status[al].asking == 1
+              and not watch(printer), "the offer after %s: %s"
+              % (what, printer.ran))
+    # Filament that is pulled out meanwhile: the offer is over, and stays so
+    printer, screen, offer = start()
+    press(printer, "CHANGE_FILAMENT TOOL=2")
+    watch(printer)
+    insert(printer, False)
+    watch(printer)
+    press(printer, "_CHANGE_FILAMENT_ABORT")
+    check(not watch(printer) and printer.status[al].asking == -1,
+          "an offer whose filament was pulled out: %s" % (printer.ran,))
+    # ... and the next one begins as any other: nothing of the one before
+    insert(printer)
+    check(sorted(watch(printer)) == ["Not now", "PETG", "PLA"]
+          and not watch(printer), "the next offer: %s" % (printer.ran,))
+
+# A printer that only moved has put up no prompt: after a jog, a home, a
+# light or a heater that is set, the next look finds it "Printing" for the
+# idle timeout, and nothing else.  The offer is not asked again after that:
+# its first question would take the place of what the screens show - the
+# brands or spools of its material, the page of a spool that was scanned,
+# or the result of a self-test that was started while the offer was up.
+def test_offer_stays_away_after_a_move():
+    al = "gcode_macro AUTOLOAD"
+    # A look that finds the printer moving, and the one after it
+    def moved(printer, screen, what):
+        shown, sent = screen.shows(printer.ran), []
+        for state in ("Printing", "Ready"):
+            printer.status['idle_timeout']['state'] = state
+            watch(printer)
+            sent += [line for line in printer.ran if "prompt_" in line]
+        now = screen.shows(sent)
+        check(now == shown and not sent,
+              "%s, after a look that found the printer moving: the screen"
+              " shows '%s', not '%s' (the looks sent %d lines of a prompt)"
+              % (what, now, shown, len(sent)))
+    spool = filament_stock_test.spool
+    spools = [spool("s1", "Examplevendor PLA Ocean Blue"),
+              spool("s4", "Othervendor PLA Black", "Othervendor")]
+    with tempfile.TemporaryDirectory() as folder:
+        printer, offer = stock_printer(folder, spools)
+        screen = Screen()
+        screen.shows(printer.ran)
+        brands = press(printer, offer["PLA"])
+        check("What brand is the PLA?" in " ".join(printer.ran)
+              and "Othervendor" in brands, "the brands: %s" % (printer.ran,))
+        moved(printer, screen, "the brands of an offer's material")
+        press(printer, brands["Othervendor"])
+        check("Which Othervendor PLA is it?" in " ".join(printer.ran)
+              and printer.status[al].asking == 1,
+              "a brand of that list: %s" % (printer.ran,))
+        printer, offer = scan_printer(folder, [SCAN_BLUE])
+        screen = Screen()
+        screen.shows(printer.ran)
+        page = scan(printer, match="spool", spool=SCAN_BLUE)
+        check(sorted(page) == sorted(["Load"] + SCAN_FOOT),
+              "the page of a scanned spool: %s" % (printer.ran,))
+        moved(printer, screen, "the page of a scanned spool")
+        scan_loads(printer, page["Load"],
+                   ("PLA", "Examplevendor", "Examplevendor PLA Ocean Blue",
+                    "#1f5fa8", "f1", "s1"))
+    # (the self-test asks while nothing waits, and its fans run)
+    def run_test(printer):
+        printer.status['idle_timeout']['state'] = "Printing"
+    printer = autoload_printer(configs=CONFIGS + (os.path.join(
+        macros_test.MACRO_DIR, "selftest.cfg"),))
+    printer.status.update(
+        indx_selftest=selftest_macros_test.selftest(),
+        indx_heater_selftest=selftest_macros_test.heaters())
+    printer.on['INDX_SELFTEST'] = run_test
+    screen = Screen()
+    insert(printer)
+    watch(printer)
+    check(screen.shows(printer.ran) == "Filament in tool 1",
+          "the offer: %s" % (printer.ran,))
+    now = press(printer, "SELFTEST_PRINTER")
+    screen.shows(printer.ran)
+    watch(printer)
+    result = press(printer, now["Start"])
+    check("INDX_SELFTEST" in printer.ran and screen.shows(printer.ran)
+          == "Self-test: no problems found" and "Run again" in result,
+          "the self-test: %s" % (printer.ran,))
+    moved(printer, screen, "the result of a self-test")
 
 # The buttons of an earlier offer for the same tool (#298)
 def test_stale_offer():
@@ -2100,6 +2481,9 @@ def material_printer(folder, names):
     printer.materials = fil
     for tool in range(8):
         fil._set(tool, names.get(tool, "PLA"))
+        # (of a tool without filament nobody knows how far it is back)
+        if names.get(tool) == "---":
+            st['indx_auto_retract'].retracted[tool] = None
     update()
     return printer
 
@@ -2120,7 +2504,11 @@ def test_material_variants():
                             "CHANGE_ALL TOOLS=1,2 FILAMENT=" + name,
                             "CHANGE_ALL TOOLS=1,2"):
                 noted = "FILAMENT=" not in command
-                printer = material_printer(folder, {1: name} if noted else {})
+                # (a load is one of empty tools here: a tool that has
+                # filament is fed otherwise, test_load_meets_filament)
+                empty = {1: "---", 2: "---"} if "LOAD" in command else {}
+                printer = material_printer(folder,
+                                           {1: name} if noted else empty)
                 now = press(printer, command)
                 if command.startswith("CHANGE"):
                     check("CLEAR_FILAMENT TOOL=1" in printer.ran
@@ -2284,6 +2672,57 @@ def test_cold_pull():
           and "M107" in printer.ran, "Abort without a print: %s"
           % (printer.ran,))
 
+# A print leaves its bed mesh loaded.  With a mesh a move of X or Y that
+# g-code makes has a move of Z in it, and klippy refuses it while Z is not
+# homed: this printer does as well.  A home of X and Y leaves the mesh.
+def with_mesh(printer):
+    st = printer.status
+    st['bed_mesh'] = runner.Status(profile_name="default")
+    def move(p):
+        if (st['bed_mesh'].profile_name
+                and 'z' not in st['toolhead'].homed_axes
+                and re.search(r" [XY]", p.ran[-1])):
+            raise runner.Refused("Must home axis first")
+    def clear(p):
+        st['bed_mesh']['profile_name'] = ""
+    def home(p):
+        axes = "xy" if " X" in p.ran[-1] else "xyz"
+        st['toolhead']['homed_axes'] = "".join(sorted(
+            set(st['toolhead'].homed_axes) | set(axes)))
+    printer.on.update({'G1': move, 'BED_MESH_CLEAR': clear, 'G28': home})
+    return printer
+
+# The last step of a cold pull whose prompt waited until the idle timeout
+# turned the motors off, with the mesh of a print still loaded: the way from
+# the cleaner's exit to the line in front of the docks is a move of g-code,
+# and Z is not homed any more (#549: "Must home axis first", and the tool
+# stayed in the head)
+def test_cold_pull_docks_with_a_mesh():
+    cp = "gcode_macro COLD_PULL"
+    for timeout in (False, True):
+        printer = with_mesh(make())
+        now = pull(printer, 1, 6)[-1]
+        check(printer.status[cp].step == "dock"
+              and printer.status['bed_mesh'].profile_name,
+              "a cold pull up to its last step: %s" % (printer.ran,))
+        if timeout:
+            printer.status['toolhead']['homed_axes'] = ""
+        try:
+            press(printer, now["Continue"])
+        except runner.Refused as e:
+            check(False, "the last step of a cold pull, the mesh of a print"
+                  " loaded, after the idle timeout: %s. It had sent %s"
+                  % (e, effects(printer)))
+        ran = effects(printer)
+        check(printer.status[cp].step == "none" and ran[-2:] == [
+                  "P0 S1 L0 D0", "M107"]
+              and ("G28 X Y" in ran) == timeout
+              and ("BED_MESH_CLEAR" in ran) == timeout
+              and (not timeout or ran.index("G28 X Y")
+                   < ran.index("BED_MESH_CLEAR") < ran.index("G1 Y2 F6000")),
+              "the last step of a cold pull, idle timeout %s: %s"
+              % (timeout, ran))
+
 # What the cleanup after a cancel does when nothing came first
 def cleaned(printer, vent=True):
     moves = effects(printer)
@@ -2392,6 +2831,50 @@ def test_cancel():
     skipped(printer, "a load", "an error, behind a load")
     check(not printer.status["gcode_macro _AFTER_CANCEL"].failed,
           "the error is kept: %s" % (printer.ran,))
+
+# A print that is cancelled before it has homed Z, with the mesh of the
+# print before it still loaded (the start of a print homes X and Y, opens
+# the vent, picks its tool and only then homes Z): the head goes to the back
+# after the vent is closed, by a move of g-code (#549).  And so do the other
+# macros that move with X and Y homed only.
+def test_moves_with_a_mesh():
+    printer = with_mesh(make())
+    printer.status['toolhead']['homed_axes'] = "xy"
+    cancel(printer)
+    try:
+        printer.run(printer.macros[CLEANUP])
+    except runner.Refused as e:
+        check(False, "the cleanup after a cancel, Z not homed and a mesh"
+              " loaded: %s. It had sent %s" % (e, effects(printer)))
+    ran = effects(printer)
+    check(ran[-2:] == ["G1 X242.0 Y205.0 F10200",
+                       "RESTORE_GCODE_STATE NAME=_CLOSE_VENT_AFTER_CANCEL"]
+          and "CHAMBER_VENT PRINT_END=1" in ran
+          and ran.index("BED_MESH_CLEAR") < ran.index(
+              "G1 X242.0 Y205.0 F10200")
+          and not [line for line in ran if line.startswith("G1 Z")],
+          "the cleanup after a cancel, Z not homed and a mesh loaded: %s"
+          % (ran,))
+    # (with Z homed the mesh stays: the bed goes down by it)
+    printer = with_mesh(make())
+    cancel(printer)
+    printer.run(printer.macros[CLEANUP])
+    cleaned(printer)
+    check("BED_MESH_CLEAR" not in printer.ran, "the mesh of a print that is"
+          " cancelled with Z homed: %s" % (printer.ran,))
+    for command in ("UNLOAD_FILAMENT TOOL=1", "LOAD_FILAMENT TOOL=1",
+                    "CHANGE_FILAMENT TOOL=1", "PURGE_FILAMENT TOOL=1",
+                    "UNLOAD_ALL TOOLS=1,2", "CHANGE_ALL TOOLS=1,2"):
+        printer = with_mesh(unload_printer())
+        printer.status['toolhead']['homed_axes'] = ""
+        try:
+            press(printer, command)
+        except runner.Refused as e:
+            check(False, "%s, Z not homed and a mesh loaded: %s. It had"
+                  " sent %s" % (command, e, effects(printer)))
+        check("G28 X Y" in printer.ran and "BED_MESH_CLEAR" in printer.ran,
+              "%s, Z not homed and a mesh loaded: %s"
+              % (command, printer.ran))
 
 # The Close of a message about a print that was paused (filament that is
 # stuck, a tool that feeds nothing, the fan of the heat break) closes that

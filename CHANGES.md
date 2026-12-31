@@ -3318,6 +3318,59 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `test_filament_renamed` (unload and load after `G92 Y120`, `SET_GCODE_OFFSET Y=-20` and both,
   the way down the cleaner's lane to Y2 checked on the simulated machine); `machine_sim.py` keeps
   the path of the head for a test that asks. — 2026-12-21
+- **Filament: a cold pull and a cancel with the mesh of a print loaded, a load that meets filament in
+  the nozzle, an autoload offer that was lost, and PCTG taken for PC (macros and `filaments.py`,
+  host-side, NO reflash; ⚠ SIMULATED ONLY; issues #549, #561, #562, #563).** Four faults that the
+  adversarial review of 2026-12-30 found. **The last step of a cold pull** (`_COLD_PULL_DOCK`) stopped
+  with "Must home axis first" and left the tool in the head when its prompt had waited until the idle
+  timeout and the bed mesh of a print was still loaded: it homes X and Y only, and its `G1 Y2` from
+  the cleaner's exit to the line in front of the docks has a move of Z in it with a mesh. It calls
+  `_FILAMENT_NO_MESH` after its home now, as `_FILAMENT_LEAVE` does before the same move. The cleanup
+  after a cancel (`_CLOSE_VENT_AFTER_CANCEL` of `cancel.cfg`) failed in the same way, at its `G1` to
+  the back once the vent was closed, for a print that is canceled before it has homed Z (its start
+  homes X and Y, moves the vent and picks its tool first) while the mesh of the print before it is
+  loaded, and the head stayed in front of the docks: the same call. The other moves of g-code in the
+  macros were traced. They run with Z homed, or clear the mesh already, and the extruder moves of the
+  steps of a cold pull have no move of Z in them. **A load that met filament in the nozzle** pushed it
+  15 mm with the motor alone before it heated: the load that the printer tells to start again after
+  the idle timeout at "Did filament come out?", `LOAD_FILAMENT` or `LOAD_ALL TOOLS=` of a tool that
+  has filament, and a load after one that had fed and was aborted, which records the tool as empty.
+  `_LOAD_FILAMENT_RUN` feeds such a tool as **Feed again** does (heat, 40 mm at the speed of the
+  purge, the purge): a tool that has filament in `[filaments]`, which is also what a load that fed has
+  noted there, or whose filament `[indx_auto_retract]` knows to be pulled back by some length. For
+  that, the Abort of a load that fed keeps that length (it clears the record of the material as
+  before), and `LOAD_FILAMENT` forgets it when it feeds and not before its first prompt. A tool that
+  was unloaded is an empty one, with the cold push of before. `CHANGE_ALL` unloads a tool of its list
+  that has nothing recorded if its sensor sees filament, as `CHANGE_FILAMENT` does. **An autoload
+  offer** that was not answered when a load of another tool, a change, a cold pull, the calibration or
+  a print began was on no screen afterward - the other prompt had taken its place, and was ended -
+  but still counted as asked: no other tool was offered, and the idle warning of a full waste bin
+  stayed away, until that tool was loaded or its filament pulled out. `_AUTOLOAD_LOOK` notes that it
+  found a print, or another macro waiting at a prompt, while an offer was open (new variable of
+  `AUTOLOAD`: `behind`) and asks again, with the same buttons, at the first look that finds the
+  printer free; a spool that was scanned meanwhile is shown instead, as before. A printer that only
+  moves or heats (a jog, a home, a heater that is set) is not noted: that puts up no prompt, and the
+  offer's list of spools, a scanned spool's page or the result of a self-test stays on the screens.
+  The offer comes back once the other one waits for no step, also while its last message is still
+  up ("Cold pull complete", or "Calibration stopped" with its Save), which it replaces. **A material
+  whose name only begins like a preset** (PCTG, PPS, PPA, PAHT) had the parameters of that preset:
+  `_normalise` of `klippy/extras/filaments.py` matched the presets by plain prefix, and only the
+  aliases as variants. A print with PCTG closed the chamber vent as for PC, a `[filaments PCTG]`
+  section with nozzle and bed kept the chamber temperature, filtration, heat break and probe
+  temperature of PC, and a file that was sliced for PCTG passed `FILAMENT_CHECK` with PC in the tool.
+  A preset is the base of a name only if no letter follows it (`PETG-CF`, `PLA+`, `PA6-CF`), as for a
+  load. ⚠ A name with a blank after its preset, or with nothing between the two, is another material
+  now as well: `PC Blend` is noted as `PCBLEND`, and that and `PETGCF` had the parameters of PC and
+  of PETG before. Write `PC-BLEND` and `PETG-CF`, and run `SET_FILAMENT TOOL=<n> TYPE=<material>` once
+  for a tool that has such a name saved: until then the printer has no temperatures for it, and a
+  print of a file that was sliced for PC stops at its start with "FILAMENT MISMATCH". Tests that
+  failed before: `maintenance_buttons_test.py` (`test_cold_pull_docks_with_a_mesh`,
+  `test_moves_with_a_mesh`, `test_load_meets_filament`, `test_offer_comes_back`) and
+  `filament_spool_test.py` (`test_names_that_begin_like_a_preset`);
+  `test_offer_stays_away_after_a_move` holds what an offer may not replace. For the simulated
+  machine, with real Klipper: `run_macro_filament_test.py` (`test_cold_pull_idle`) and
+  `run_macro_cancel_test.py` (`test_cancel_before_z`). `coreone/docs/INDX.md` and `FILAMENTS.md` say
+  what changed for an owner. — 2026-12-30
 - **The machine in two files: what Prusa's printers with INDX share, and the numbers of a Core One
   (configuration only, NO reflash; nothing changes on a Core One).** The second step towards a Core
   One L with INDX. New `coreone/config/machine-common.cfg`: the pins of the xBuddy, the extension

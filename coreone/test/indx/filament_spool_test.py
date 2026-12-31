@@ -17,6 +17,7 @@ sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
 sys.path.insert(0, TEST_DIR)
 import gcode as klippy_gcode
 from extras import filaments as fm
+from extras import indx_chamber_vent
 from extras import save_variables as sv_module
 import print_job_test
 
@@ -715,6 +716,58 @@ def test_materials(varfile):
     said = gcode.run('SET_FILAMENT TOOL=2 TYPE=TPU-95A').said
     check("(parameters from FLEX)" in said[-1], "SET_FILAMENT TPU-95A")
 
+# A name that begins like a preset and goes on with a letter is another
+# material for all that goes by its parameters, as it is for a load (#563:
+# PCTG was PC, with the chamber and the filtration of PC, and PPS and PPA
+# were PP).  What a print of it wants of the chamber vent is asked of the
+# real klippy/extras/indx_chamber_vent.py.
+def test_names_that_begin_like_a_preset(varfile):
+    f, gcode = start(varfile)
+    class VentPrinter:
+        def lookup_object(self, name, default=None):
+            return f if name == 'filaments' else default
+    vent = object.__new__(indx_chamber_vent.IndxChamberVent)
+    vent.printer, vent.max_open_temp = VentPrinter(), 45.
+    def wanted(name):
+        return vent._wanted_state([name])
+    check(wanted("PETG") == ('open', 30) and wanted("PC") == ('closed', 75)
+          and wanted("PC-CF") == ('closed', 75)
+          and wanted("PP-GF") == ('closed', 60),
+          "the chamber vent for a print of PETG, of PC and of their variants")
+    for name, preset in (("PCTG", "PC"), ("PPS", "PP"), ("PPA", "PP"),
+                         ("PAHT", "PA"), ("PLABLEND", "PLA")):
+        p = f.params(name)
+        check(f.base_preset(name) is None and not f.known(name)
+              and p == fm.FIELDS and wanted(name) == (None, None),
+              "%s is not %s: base %s, nozzle %s, bed %s, chamber %s,"
+              " filtration %s, and the vent for a print of it %s"
+              % (name, preset, f.base_preset(name), p['nozzle'], p['bed'],
+                 p['chamber_target'], p['filtration'], wanted(name)))
+    said = gcode.run('SET_FILAMENT TOOL=2 TYPE=PCTG').said
+    check("isn't a known material" in said[-1]
+          and "parameters from" not in said[-1],
+          "SET_FILAMENT of PCTG: %s" % (said,))
+    # (a file that was sliced for it is no file for a tool with PC)
+    gcode.run('SET_FILAMENT TOOL=3 TYPE=PC')
+    msg = fails(gcode, 'FILAMENT_CHECK TOOL=3 MATERIAL=PCTG') or ""
+    check(msg.startswith("FILAMENT MISMATCH on tool 3"),
+          "a file for PCTG with PC in the tool: %s" % (msg,))
+    # A section of its own has what it says and the defaults for the rest,
+    # and nothing of the preset
+    f.overrides['PCTG'] = {'nozzle': 255, 'bed': 85}
+    p = f.params("PCTG")
+    check(f.known("PCTG") and f.base_preset("PCTG") is None
+          and p == dict(fm.FIELDS, nozzle=255, bed=85)
+          and wanted("PCTG") == (None, None),
+          "[filaments PCTG] with nozzle and bed: preheat %s, heat break %s,"
+          " chamber %s to %s, filtration %s, and the vent %s"
+          % (p['preheat'], p['heatbreak'], p['chamber_min'],
+             p['chamber_target'], p['filtration'], wanted("PCTG")))
+    f.overrides['PCTG']['chamber_target'] = 35
+    check(wanted("PCTG") == ('open', 35),
+          "[filaments PCTG] with a chamber temperature: %s"
+          % (wanted("PCTG"),))
+
 # A disk that is full, or that fails in the middle of a write (some tell it
 # only when the file is closed): an error, and what was saved before is still
 # there after a restart, and nothing beside it.  With it go the numbers of the
@@ -1058,6 +1111,7 @@ def main():
     test_limits(os.path.join(tmp, "limits.cfg"))
     test_refused(os.path.join(tmp, "refused.cfg"))
     test_materials(os.path.join(tmp, "materials.cfg"))
+    test_names_that_begin_like_a_preset(os.path.join(tmp, "begin.cfg"))
     test_failed_write(os.path.join(tmp, "write.cfg"))
     test_failed_records(os.path.join(tmp, "records.cfg"))
     test_removal_not_saved(os.path.join(tmp, "not_saved.cfg"))

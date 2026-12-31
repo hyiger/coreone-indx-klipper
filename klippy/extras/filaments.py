@@ -318,11 +318,15 @@ class Filaments:
     def _normalise(self, raw):
         """PLA/petg/'PETG-CF' -> a known preset name where possible.
 
-        Slicer profiles carry names like PETG-CF, PLA Blend, ABS+. Longest-prefix
-        match against the preset table gets those to the right parameters instead of
-        dropping them to unknown. An unmatched name is still REMEMBERED verbatim --
-        it has no parameters, but it can still catch a gcode-vs-loaded mismatch,
-        which is the higher-value half of knowing what is loaded.
+        Slicer profiles carry names like PETG-CF, PLA+, PA6-CF. A preset or an
+        alias with more behind it that is no letter (_is_variant) gets those to
+        the right parameters instead of dropping them to unknown. A name that
+        goes on with a letter is another material, here as for a load: PCTG
+        took the chamber and the filtration of PC by its first two letters, and
+        the chamber vent closed for it (#563). An unmatched name is still
+        REMEMBERED verbatim -- it has no parameters, but it can still catch a
+        gcode-vs-loaded mismatch, which is the higher-value half of knowing what
+        is loaded.
         """
         name = material_name(raw)
         if name == NONE:
@@ -340,8 +344,9 @@ class Filaments:
             return name, name
         if name in ALIASES:
             return name, ALIASES[name]
-        # (an alias only as the variant that a load takes: TPU-95A)
-        cands = {p: p for p in PRESETS if name.startswith(p)}
+        # (a preset or an alias as the variant that a load takes: PETG-CF,
+        # TPU-95A)
+        cands = {p: p for p in PRESETS if self._is_variant(name, p)}
         cands.update({a: p for a, p in ALIASES.items()
                       if self._is_variant(name, a)})
         if cands:
