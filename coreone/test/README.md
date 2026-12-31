@@ -31,10 +31,10 @@ so treat them as **scratch tools, not the source of truth**.
 | `shaper_golden/` | Checks of the input shaping on the micro-controller against known results. | see `shaper_golden/README.md` |
 | `check_install_test.sh` | `../host/check-install.sh` (`install.sh --check`): what it says, and its exit code, for a printer that is right and for each thing that can be wrong. | stand-ins for Moonraker, the web server and `/sys` |
 | `install_version_test.sh` | Which release `../install.sh` takes when none is named. | release lists from a file |
-| `install_update_test.sh` | An update with `../install.sh`: an older installer hands over to the new one, which updates Dockside and the services of Filament DB; and one that is cut off, by a full card or with git killed. | stand-ins for Moonraker, sudo, systemctl and git |
+| `install_update_test.sh` | An update with `../install.sh`: an older installer hands over to the new one, which updates Dockside and the services of Filament DB; one that is cut off, by a full card or with git killed; and the installer's commands that the check advises, typed as it says them. | stand-ins for Moonraker, sudo, systemctl and git |
 | `install_dockside_test.sh` | Dockside in an update: `../host/dockside-web.sh`, also with a full disk or a checkout that is cut off, and the installer's Dockside step. | a Dockside repository of its own |
 | `filament_db_test.sh` | `../host/filament-db.sh`: connect, on, off, forget and state, what `remove` leaves of Moonraker's list of services, and what `install` and `update` do. | no root, no Podman, no network |
-| `filament_db_bridge_test.py` | `../host/filament_db_bridge.py`: the inventory it makes, and the bridge as a Moonraker agent. | Python only |
+| `filament_db_bridge_test.py` | `../host/filament_db_bridge.py`: the inventory it makes, the bridge as a Moonraker agent, and the record of each print, also of one whose job number Moonraker has used before. | Python only |
 | `nfc_reader_test.py` | `../host/nfc_reader.py`: what an OpenPrintTag says, and a reader that is unplugged and whose tags are taken away. | a stand-in for `pcscd`; Python only |
 | `nfc_reader_install_test.sh` | `../host/nfc-reader.sh`: what `install` and `remove` do. | stand-ins for apt-get and systemctl; no root, no reader |
 | `swd_flash_test.sh` | What `../swd-flash.sh` refuses before it touches a probe. | a stand-in for openocd; Linux |

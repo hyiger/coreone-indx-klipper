@@ -3,8 +3,10 @@
 # have nothing to do, nothing to do it with, or fail half way: M109 R0,
 # G427 without a tool offset sensor, INDX_CLEAN_NOZZLE FOR_PROBING=1;
 # INDX_CLEAN_TOOLS and M870 in a print or while somebody may have a hand
-# at the tools; SET_INDX_HEAD_LED and INDX_CLEANER_CALIBRATE with a value
-# that is out of range (klippy/extras/indx_toolchanger.py,
+# at the tools; a vent whose tool the printer does not have;
+# SET_INDX_HEAD_LED and INDX_CLEANER_CALIBRATE with a value
+# that is out of range; G27 W3 with the angle of a slicer that wants no
+# ramp (klippy/extras/indx_toolchanger.py,
 # indx_tool_offset.py, indx_nozzle_cleaner.py, indx_chamber_vent.py,
 # indx_head.py)
 #
@@ -15,6 +17,8 @@ TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
 sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
 import threading
+import configfile
+import gcode as klippy_gcode
 from extras import indx_toolchanger, indx_tool_offset, indx_nozzle_cleaner
 from extras import indx_head, indx_chamber_vent
 
@@ -377,6 +381,66 @@ def test_dock_calibrate_in_print():
         check(not calibrate(**kwargs),
               "a calibration in a print: %s" % (kwargs,))
 
+# INDX_CLEAN_TOOLS wipes each nozzle hot and leaves the cleaner.  One whose
+# nozzle can't be heated - a head that is locked out after a thermal fault -
+# or whose wipe fails does not leave the nozzle at the brush, and no heat on
+# (#567)
+def test_clean_tools_error():
+    class Refusing(FakeHeaters):
+        def set_temperature(self, heater, temp, wait=False):
+            if temp and heater.lockout:
+                raise CommandError("The INDX head stopped on a thermal fault")
+            FakeHeaters.set_temperature(self, heater, temp, wait)
+    def clean(fails=None, lockout=False):
+        heater = FakeHeater(25., 0.)
+        heater.lockout = lockout
+        ran = []
+        class Changer:
+            tool, targets = None, [0.] * 8
+            def _check_usable(self):
+                pass
+            def _get_dock(self, tool):
+                pass
+            def _change_tool(self, tool, xy_return=True):
+                self.tool = tool
+                ran.append("park" if tool is None else "pick %d" % (tool,))
+        obj = object.__new__(indx_nozzle_cleaner.IndxNozzleCleaner)
+        obj.printer, obj.reactor = FakePrinter(), FakeReactor(heater)
+        obj.printer.objects['heaters'] = Refusing()
+        obj.name, obj.changer = "cleaner", Changer()
+        obj.changer.heater = heater
+        obj.default_wipe_temp = 250.
+        obj._filament_params = lambda tool: None
+        obj._check_homed = lambda: None
+        obj._approach = lambda: ran.append("approach")
+        obj._leave = lambda: ran.append("leave")
+        def run_sequence(name):
+            ran.append(name)
+            if name == fails:
+                raise CommandError("%s failed" % (name,))
+        obj.run_sequence = run_sequence
+        error = None
+        try:
+            obj.clean_tools([1, 2])
+        except CommandError as e:
+            error = str(e)
+        return error, ran, heater
+    one = ["approach", "enter_cleaner", "deep_clean", "leave"]
+    error, ran, heater = clean()
+    check(error is None and heater.target == 0.
+          and ran == ["pick 1"] + one + ["pick 2"] + one + ["park"],
+          "a cleaning of two tools: %s, %s" % (error, ran))
+    for what, kwargs, text, done in (
+            ("a head that takes no heat", {'lockout': True},
+             "thermal fault", ["enter_cleaner"]),
+            ("a wipe that fails", {'fails': "deep_clean"},
+             "deep_clean failed", ["enter_cleaner", "deep_clean"])):
+        error, ran, heater = clean(**kwargs)
+        check(error is not None and text in error and heater.target == 0.
+              and ran == ["pick 1", "approach"] + done + ["leave"],
+              "%s: '%s', and the cleaner did %s"
+              % (what, error, ran[2:]))
+
 # INDX_CLEAN_TOOLS is refused in a print and in a pause of one, of a
 # file or of a host (#236), before it changes anything: it parks the
 # tools cold, and nothing picks the one of the print again.  (moves: what
@@ -639,6 +703,90 @@ def test_vent_and_hands():
               and (error is not None) == wrong, "CHAMBER_VENT %s: %s, %s, %s"
               % (params, obj.state, obj.control, error))
 
+# (#578) The lever of the vent is moved with tool 3, unless the section
+# names another one.  A printer with fewer than four tools has no tool 3:
+# its section is refused when klippy starts, as one that names that tool
+# is - and not taken, to end its first command (at each start of a print)
+# with an error that is none of a command, which stops klippy.
+def test_vent_tool_count():
+    class Changer:
+        tool = None
+        def __init__(self, count):
+            self.tool_count = count
+            self.docks = [(x, -29.) for x in
+                          indx_toolchanger.DEFAULT_DOCK_X[:count]]
+        _get_dock = indx_toolchanger.IndxToolchanger._get_dock
+        def _check_usable(self):
+            pass
+        def get_hands_on(self):
+            return None
+        # (as far as this goes: the dock of the tool is looked up before)
+        def _ensure_xy_homed(self):
+            raise CommandError("not homed")
+    class Toolhead:
+        def wait_moves(self):
+            pass
+    class Gcode:
+        def __init__(self):
+            self.commands = {}
+        def register_command(self, name, func, desc=None):
+            self.commands[name] = func
+    class Printer(FakePrinter):
+        config_error = configfile.error
+        def __init__(self, count):
+            FakePrinter.__init__(self)
+            self.objects['gcode'] = Gcode()
+            self.changer = Changer(count)
+        def get_reactor(self):
+            return None
+        def load_object(self, config, name):
+            return self.changer
+        def register_event_handler(self, event, callback):
+            pass
+    class Gcmd(FakeGcmd):
+        def get_command_parameters(self):
+            return self.params
+    # The section as the configuration has it, read as klippy reads it
+    def start(count, options=""):
+        printer = Printer(count)
+        fileconfig = configfile.ConfigFileReader().build_fileconfig(
+            "[indx_chamber_vent]\n" + options, "printer.cfg")
+        try:
+            vent = indx_chamber_vent.load_config(configfile.ConfigWrapper(
+                printer, fileconfig, {}, "indx_chamber_vent"))
+        except configfile.error as e:
+            return None, str(e)
+        # (what its first command comes to)
+        vent.toolhead = Toolhead()
+        try:
+            printer.objects['gcode'].commands['M870'](Gcmd(O=""))
+        except CommandError as e:
+            return vent, "refused: %s" % (e,)
+        except Exception as e:
+            return vent, "%s: %s" % (type(e).__name__, e)
+        return vent, "done"
+    for count in (8, 4):
+        vent, result = start(count)
+        check(vent is not None and vent.tool == 3
+              and result == "refused: not homed",
+              "a vent without 'tool' on a printer with %d tools: %s"
+              % (count, result))
+    for count in (3, 2, 1):
+        vent, result = start(count)
+        check(vent is None and "tool 3" in result
+              and "last tool is %d" % (count - 1,) in result,
+              "a vent without 'tool' on a printer with %d tools: %s"
+              % (count, "refused at the start: %s" % (result,) if vent is None
+                 else "taken at the start, with tool %d; M870 O then: %s"
+                 % (vent.tool, result)))
+    vent, result = start(3, "tool: 3\n")
+    check(vent is None and "must have maximum of 2" in result,
+          "'tool: 3' on a printer with 3 tools: %s" % (result,))
+    vent, result = start(3, "tool: 2\n")
+    check(vent is not None and vent.tool == 2
+          and result == "refused: not homed",
+          "'tool: 2' on a printer with 3 tools: %s" % (result,))
+
 # Numbers that are no numbers (#193, #195): klippy's get_float takes
 # "nan" and "inf", and every range check is false for a NaN
 NAN, INF = float("nan"), float("inf")
@@ -826,6 +974,90 @@ def test_cleaner_calibration_lock():
         want = ["approach"] + (["tight", "dwell"] if pending else [])
         check(moves == want + ["feel"], "a lock to tighten: %s, moves %s"
               % (pending, moves))
+
+# G27 W3, the way to the dock in the tool change of a print, with the angle
+# that the slicer has for its ramp ("Ramping slope angle": 0 to 90 degrees,
+# and 0 unless a profile says otherwise).  Prusa's firmware and the slicer
+# make no ramp at 0, as at 90: Z first, then the way.  Here 0 was an error,
+# and that of a line of the file, so the print ended at its first tool
+# change (#558).  The parameters are read by klippy's own reader.
+def test_g27_slope():
+    START, FRONT = [120., 100., 5., 0.], [2., -19.]
+    Z_SPEED, SPEED = 10., 300.
+    def g27(words):
+        tc = object.__new__(indx_toolchanger.IndxToolchanger)
+        tc.printer, tc.reactor = FakePrinter(), FakeReactor(FakeHeater())
+        tc._check_usable = lambda: None
+        tc._homed_axes = lambda: "xyz"
+        tc._reset_gcode_position = lambda: None
+        tc.tool, tc.unknown_nozzle, tc.busy = 0, False, False
+        tc.docks = [(FRONT[0], FRONT[1] - 10.)]
+        tc.safe_y_offset, tc.applied_offset = 10., (0., 0., 0.)
+        tc.z_hop_speed, tc.travel_speed = Z_SPEED, SPEED
+        class Toolhead:
+            def wait_moves(self):
+                pass
+            def get_kinematics(self):
+                return self
+            def get_status(self, eventtime):
+                return {'axis_maximum': [250., 220., 270.]}
+        tc.toolhead = Toolhead()
+        at, moves = [list(START)], []
+        tc.get_position = lambda: list(at[0])
+        def move(pos, speed):
+            moves.append(([round(p, 6) for p in pos], round(speed, 6)))
+            at[0] = list(pos)
+        tc.move = move
+        line = "G27 " + words
+        params = {word[0]: word[1:] for word in words.split()}
+        class Respond:
+            def respond_info(self, msg, log=True):
+                pass
+            respond_raw = respond_info
+        try:
+            tc.cmd_G27(klippy_gcode.GCodeCommand(Respond(), "G27", line,
+                                                 params, False))
+        except klippy_gcode.CommandError as e:
+            check(not moves and not tc.busy, "%s is refused after %s"
+                  % (line, moves))
+            return str(e)
+        check(not tc.busy and at[0] == FRONT + [moves[-1][0][2],
+                                                -float(params.get('R', 0.))],
+              "%s ends at %s" % (line, at[0]))
+        return moves
+    # No ramp: up where the nozzle is, then to the dock with the retraction
+    up = (START[:2] + [5.8, 0.], Z_SPEED)
+    straight = g27("W3 Z0.8 P2 R8 V30")
+    check(straight[0] == up and len(straight) == 3
+          and straight[-1] == (FRONT + [5.8, -8.], SPEED),
+          "G27 without A: %s" % (straight,))
+    for angle in ("0", "0.0", "90"):
+        moves = g27("W3 Z0.8 P2 R8 V30 A" + angle)
+        check(moves == straight, "G27 with A%s: %s, and without a ramp it"
+              " is %s" % (angle, moves, straight))
+    # (what PrusaSlicer has for both by itself: no lift, and no ramp)
+    moves = g27("W3 Z0 P2 R8 V30 A0")
+    check(moves == [(pos[:2] + [5., pos[3]], speed)
+                    for pos, speed in straight[1:]],
+          "G27 with Z0 and A0: %s" % (moves,))
+    # A ramp: Z goes up on the way, the steeper the sooner it is up
+    done = []
+    for angle in ("1", "30", "89.9"):
+        moves = g27("W3 Z0.8 P2 R8 V30 A" + angle)
+        first, speed = moves[0]
+        check(first[2:] != START[2:] and first[0] < START[0]
+              and first[1] < START[1] and speed == SPEED
+              and moves[-1] == straight[-1]
+              and [pos[2] for pos, speed in moves[1:]] == [5.8] * 2,
+              "G27 with A%s: %s" % (angle, moves))
+        done.append(START[0] - first[0])
+    check(done[0] > done[1] > done[2] > 0., "how far the ramps go: %s"
+          % (done,))
+    # Out of range, and no number
+    for angle in ("-1", "90.1", "nan", ""):
+        error = g27("W3 Z0.8 P2 R8 V30 A" + angle)
+        check(isinstance(error, str), "G27 with A%s is taken: %s"
+              % (angle, error))
 
 def main():
     for name, func in sorted(globals().items()):

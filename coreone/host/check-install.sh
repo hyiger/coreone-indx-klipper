@@ -44,7 +44,9 @@ print(v if not isinstance(v, (dict, list)) else json.dumps(v))' "$@"
 # The commit of a version as Klipper writes it (git describe --always
 # --tags --dirty): the tag of a release (v0.13.0-indx.1), a commit after one
 # (v0.13.0-indx.1-12-gabc1234), or a commit alone.  In full when ~/klipper
-# knows it; nothing when it can not be told.
+# knows it; nothing when it can not be told.  (A tag is in refs/tags when
+# its release was installed here, and in refs/coreone/tags when the
+# installer has fetched it)
 commit_of() {
   local V="${1%%-dirty*}" C=""
   if [[ "$V" =~ -g([0-9a-f]{7,40})$ ]]; then C="${BASH_REMATCH[1]}"
@@ -53,9 +55,13 @@ commit_of() {
   if [ -n "$C" ]; then
     git -C "$KLIPPER" rev-parse -q --verify "$C^{commit}" 2> /dev/null || echo "$C"
   elif [ -n "$V" ]; then
-    git -C "$KLIPPER" rev-parse -q --verify "refs/tags/$V^{commit}" 2> /dev/null || true
+    git -C "$KLIPPER" rev-parse -q --verify "refs/tags/$V^{commit}" 2> /dev/null \
+      || git -C "$KLIPPER" rev-parse -q --verify "refs/coreone/tags/$V^{commit}" 2> /dev/null \
+      || true
   fi
 }
+# The tag of a release, which is all that a release says of its version
+RELEASE='^v[0-9.]+-indx\.[0-9]+$'
 
 echo "The Raspberry Pi $(hostname 2> /dev/null || echo '?'), $(date '+%Y-%m-%d %H:%M')"
 
@@ -68,7 +74,9 @@ if [ -d "$KLIPPER/.git" ]; then
     ok "Klipper for the Core One with INDX is installed: $VERSION"
   else
     problem "$KLIPPER is another Klipper, not the one for the Core One with INDX" \
-      "Run the installer: ~/klipper/coreone/install.sh, or as the install guide says"
+      "The installer puts the one for the Core One with INDX in its place, at its newest release:" \
+      "curl -fLO https://raw.githubusercontent.com/hyiger/coreone-indx-klipper/main/coreone/install.sh" \
+      "bash install.sh"
   fi
   if [ -e "$KLIPPER/.git/coreone-checkout" ]; then
     problem "an update of Klipper was cut off: only a part of its new files is there" \
@@ -80,6 +88,14 @@ if [ -d "$KLIPPER/.git" ]; then
 else
   problem "there is no Klipper in $KLIPPER" \
     "This Raspberry Pi was not made from the image of a release. The install guide says how"
+fi
+# What the installer is told where a line below advises it: the version that
+# is here, as without one it takes the newest release.  A Klipper from main
+# has no name that the installer takes: "main" is what main is today (#574)
+AGAIN="--version $VERSION" TODAY=""
+if ! [[ "$VERSION" =~ $RELEASE ]]; then
+  AGAIN="--version main"
+  TODAY=" (this also moves Klipper to today's main, which needs a new firmware file on the printer)"
 fi
 
 # --- Moonraker and Klipper ------------------------------------------------
@@ -145,9 +161,12 @@ if [ "$STATE" = ready ]; then
     note "the printer did not say which firmware it has"
   elif [ "${HOST_VERSION%%-dirty*}" = "${FW_VERSION%%-dirty*}" ]; then
     ok "the printer's firmware is the version of Klipper ($HOST_VERSION)"
-  elif [ -z "$A" ] || [ -z "$B" ] || [ "$N" -lt 7 ]; then
+  # (two releases with two names are two versions: no tag has to be known
+  # here for that.  A card from the image has the tag of its own release only)
+  elif { [ -z "$A" ] || [ -z "$B" ] || [ "$N" -lt 7 ]; } \
+       && ! [[ "${HOST_VERSION%%-dirty*}" =~ $RELEASE && "${FW_VERSION%%-dirty*}" =~ $RELEASE ]]; then
     note "can not tell whether the firmware ($FW_VERSION) is the version of Klipper ($HOST_VERSION)"
-  elif [ "${A:0:$N}" = "${B:0:$N}" ]; then
+  elif [ "$N" -ge 7 ] && [ "${A:0:$N}" = "${B:0:$N}" ]; then
     ok "the printer's firmware is the version of Klipper ($HOST_VERSION)"
   else
     problem "the printer's firmware ($FW_VERSION) is another version than Klipper ($HOST_VERSION)" \
@@ -166,7 +185,7 @@ else
   if [ -n "$PIN" ] && [ "$HEAD" != "$PIN" ]; then
     problem "Dockside is another version than this Klipper's (${HEAD:0:7}, not ${PIN:0:7})" \
       "Its buttons may send commands that this Klipper does not know" \
-      "Run ~/klipper/coreone/install.sh --version $VERSION once more"
+      "Run ~/klipper/coreone/install.sh $AGAIN once more$TODAY"
   else
     ok "Dockside is the version of this Klipper (${HEAD:0:7})"
   fi
@@ -174,7 +193,8 @@ else
     ok "Dockside opens in a browser: http://$(hostname 2> /dev/null || echo '<name>').local/dockside/"
   else
     problem "the web server does not serve Dockside at /dockside/" \
-      "Run ~/klipper/coreone/install.sh once more: it puts that back"
+      "Type this: sudo $KLIPPER/coreone/host/dockside-web.sh" \
+      "It has the web server serve Dockside again, at the version of this Klipper"
   fi
 fi
 
@@ -209,7 +229,7 @@ if [ -f "$UNITS/dockside.service" ]; then
       "Restart the Raspberry Pi. If it stays dark: journalctl -t dockside -b"
   fi
 elif [ "$DISPLAY_CONNECTED" = 1 ]; then
-  note "a display is connected and Dockside is not installed for it: ~/klipper/coreone/install.sh does that"
+  note "a display is connected and Dockside is not installed for it: ~/klipper/coreone/install.sh $AGAIN does that$TODAY"
 fi
 
 # --- The Raspberry Pi itself ----------------------------------------------

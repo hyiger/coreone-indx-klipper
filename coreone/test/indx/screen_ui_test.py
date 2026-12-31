@@ -14,7 +14,7 @@ TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
 sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
 import configfile, gcode as gcode_module
-from extras import ili9488_ui as ui
+from extras import ili9488_ui as ui, ili9488_display
 from extras import filaments as filaments_module
 from extras import indx_toolchanger, gcode_macro
 from extras.display import menu as menu_module
@@ -188,7 +188,7 @@ class GCodeCommand:
     def get_int(self, name, default=None, minval=None, maxval=None):
         value = self.params.get(name)
         return default if value is None else int(value)
-    def get_float(self, name, default=None):
+    def get_float(self, name, default=None, minval=None):
         value = self.params.get(name)
         return default if value is None else float(value)
     def respond_info(self, msg):
@@ -343,9 +343,8 @@ class FakeDisplay:
         self.redraws += 1
 
 class FakeLcd:
-    _woken_at = None
     def _note_activity(self, eventtime):
-        # (a screen that is not dark: see test_prompt_safety)
+        # (a screen that is not dark: Backlight has one that is)
         self.activity = eventtime
     # What the graphical UI uses of the ILI9488 chip
     def __init__(self, printer, display):
@@ -398,6 +397,8 @@ class FakePrinter:
                 indx_toolchanger.IndxToolchanger)
             c.tool_count = tools
             c.tool = None
+            # (where the head is, is nothing that the screen shows)
+            c.toolhead = None
             c.verified = True
             c.unknown_nozzle = c.busy = False
             c.finish_lock = 0.
@@ -583,6 +584,45 @@ class FakePrinter:
 class FakeUiConfig:
     def get(self, name, default=None):
         return default
+
+# The light of the screen (backlight_timeout) on the printer of a test: the
+# chip's own timer and wake, and its hook in klippy's menu that every key of
+# the knob comes through.  (The hook is in the class of the menu: it is taken
+# out again.)
+class Backlight:
+    def __init__(self, printer, timeout=120.):
+        self.printer = printer
+        self.light = []
+        self.lcd = lcd = object.__new__(ili9488_display.ILI9488)
+        lcd.__dict__.update(printer.lcd.__dict__)
+        lcd.reactor, lcd.ui, lcd.shown = printer.reactor, printer.ui, []
+        lcd.bl_timeout, lcd.idle_brightness = timeout, 0
+        lcd.backlight, lcd.brightness = True, 255
+        lcd._bl_dimmed, lcd._idle_timeout = False, None
+        lcd._last_activity = printer.reactor.now
+        lcd._apply_backlight = lambda on, br: self.light.append((on, br))
+    def __enter__(self):
+        printer = self.printer
+        self.before = (menu_module.MenuManager.key_event,
+                       printer.display.lcd_chip, printer.ui.lcd)
+        self.lcd._hook_menu_keys()
+        printer.display.lcd_chip = printer.ui.lcd = self.lcd
+        return self
+    def __exit__(self, *args):
+        printer = self.printer
+        (menu_module.MenuManager.key_event, printer.display.lcd_chip,
+         printer.ui.lcd) = self.before
+        del menu_module.MenuManager._ili9488_wake_hooked
+    # Longer than backlight_timeout without a key, as the chip's timer
+    # sees it
+    def goes_dark(self):
+        self.printer.reactor.now += self.lcd.bl_timeout + 10.
+        self.lcd._bl_check(self.printer.reactor.now)
+        check(self.lcd._bl_dimmed and self.light[-1] == (False, 0),
+              "the screen is dark after backlight_timeout (%r)"
+              % (self.light,))
+    def is_on(self):
+        return not self.lcd._bl_dimmed and self.light[-1] == (True, 255)
 
 
 ######################################################################
@@ -838,6 +878,53 @@ def test_tool_screen(options):
     check(msg['text'].startswith("INDX hotend thermal runaway")
           and msg['fg'] == ui.RED, "the reason of the shutdown")
     save(printer, options, "tools_runaway")
+
+# A print that a host streams line by line is a print in the header too.
+# print_stats knows nothing of it, and still says what the last file left
+# there; the tool changer knows of it (HOST_PRINT, or a run of its moves)
+def test_host_print(options):
+    for left, idle in (("standby", "Ready"), ("complete", "Finished"),
+                       ("cancelled", "Canceled"), ("error", "Error")):
+        printer = FakePrinter(loaded=["PLA", "PETG"])
+        changer = printer.changer
+        printer.set_tool(1)
+        printer.objects['print_stats'].status['state'] = left
+        def host(state):
+            changer.cmd_HOST_PRINT(GCodeCommand(
+                printer.gcode, "HOST_PRINT STATE=%s" % (state,)))
+        def header():
+            printer.flush()
+            return (printer.texts()['hdr.state'],
+                    printer.widget('hdr.dot')['bg'])
+        check(header()[0] == idle, "no print, after %s: %s"
+              % (left, header()))
+        for state, want in (("start", ("Printing", ui.ORANGE)),
+                            ("pause", ("Paused", ui.AMBER)),
+                            ("resume", ("Printing", ui.ORANGE))):
+            host(state)
+            got = header()
+            status = changer.get_status(printer.reactor.now)
+            check(got == want, "HOST_PRINT STATE=%s after a file that left"
+                  " '%s': the tool changer reports a print of a %s that is"
+                  " %s, and the header of the screen reads '%s'"
+                  % (state, left, status['job_source'], status['job_state'],
+                     got[0]))
+            check_repaint(printer, "a host's print")
+            check_tiling(printer, "a host's print")
+        # ... also while it changes tools, as a file's
+        changer.busy = True
+        check(header()[0] == "Printing", "a host's print that changes tools:"
+              " %s" % (header(),))
+        changer.busy = False
+        if left == "standby":
+            save(printer, options, "tools_host_print")
+        # A shutdown is what the header says, whoever printed
+        printer.shutdown_msg = "Lost communication with MCU 'mcu'"
+        check(header()[0] == "Shutdown", "a shutdown in a host's print: %s"
+              % (header(),))
+        printer.shutdown_msg = None
+        host("end")
+        check(header()[0] == idle, "after the host's print: %s" % (header(),))
 
 def test_nozzles(options):
     # With [indx_nozzles] a tool has its nozzle beside its name
@@ -1183,12 +1270,79 @@ def test_menu_tools(options):
     printer.filaments.loaded[3] = "PETG-CF"
     check("T3: PETG-CF" in printer.menu_rows(),
           "a filament that is not in the list is shown")
-    check(printer.menu_edit("T3: PETG-CF", 0)
-          == ["SET_FILAMENT TOOL=3 TYPE=PETG-CF"], "... and kept")
+    check(printer.menu_edit("T3: PETG-CF", 0) == []
+          and printer.filaments.loaded[3] == "PETG-CF",
+          "... and kept, with nothing sent (%s)" % (printer.gcode.scripts,))
     check(printer.menu_edit("T3: PETG-CF", -1) == [
         "SET_FILAMENT TOOL=3 TYPE=%s" % (available[-1],)],
           "... and left for the last of the list")
     printer.menu.exit()
+
+# A line that is opened and left as it is sends nothing.  (klippy's menu
+# runs the g-code of an input when it is pressed again, turned or not, and
+# there is no other way out of one.)  A SET_FILAMENT without a spool forgets
+# the spool that the tool has
+def test_menu_unchanged():
+    printer = FakePrinter(loaded=["PLA"] * 8)
+    changer, filaments = printer.changer, printer.filaments
+    saved = {}
+    class SaveVariables:
+        def save(self, values):
+            saved.update(values)
+    printer.objects['save_variables'] = SaveVariables()
+    # (as LOAD_FILAMENT SPOOL=<id> notes them)
+    spools = [{'vendor': "Examplevendor", 'name': "PLA Ocean Blue",
+               'color': "#1f5fa8", 'filament_id': "filament-a",
+               'spool_id': "spool-%d" % (i,)} for i in range(8)]
+    for i, spool in enumerate(spools):
+        filaments._set(i, "PLA", spool=dict(spool))
+    changes = list(filaments.changes)
+    printer.menu_open(TOOLS_MENU, "Tool filaments")
+    for i in range(8):
+        sent = printer.menu_edit("T%d: PLA" % (i,), 0)
+        check(sent == [] and filaments.spool[i] == spools[i]
+              and saved['fil_spool%d' % (i,)] == spools[i]
+              and filaments.changes[i] == changes[i],
+              "'T%d: PLA' was opened and left as it was: the menu sent %s,"
+              " and the spool of the tool is %s (saved: %s)"
+              % (i, sent, filaments.spool[i], saved['fil_spool%d' % (i,)]))
+    # Another material is a change, and that one forgets the spool
+    choices = ["---"] + filaments.get_status(0.)['available']
+    other = choices[choices.index("PLA") + 1]
+    check(printer.menu_edit("T5: PLA", 1)
+          == ["SET_FILAMENT TOOL=5 TYPE=%s" % (other,)]
+          and filaments.loaded[5] == other and filaments.spool[5] is None
+          and saved['fil_spool5'] is None, "another material in tool 5")
+    printer.menu.exit()
+    # The targets of the tools
+    for i in range(8):
+        changer.targets[i] = 200. + i
+    printer.menu_open(TOOLS_MENU, "Tool temps")
+    for i in range(8):
+        row = "T%d:%d" % (i, 200 + i)
+        sent = printer.menu_edit(row, 0)
+        check(sent == [], "'%s' was opened and left as it was: the menu"
+              " sent %s" % (row, sent))
+        check(printer.menu_edit(row, 1) == [
+            "SET_INDX_TOOL_TEMPERATURE TOOL=%d TARGET=%d" % (i, 201 + i)]
+              and changer.targets[i] == 201. + i,
+              "another target for tool %d" % (i,))
+    printer.menu.exit()
+    # ... and that of the nozzle in the head, in the lists of menu.cfg
+    target = 210
+    changer.targets[2] = float(target)
+    printer.set_tool(2)
+    for name in ("Temperature", "Filament"):
+        printer.menu_open(name)
+        row = "T2:%d (  25)" % (target,)
+        sent = printer.menu_edit(row, 0)
+        check(sent == [], "%s, '%s' was opened and left as it was: the menu"
+              " sent %s" % (name, row, sent))
+        target -= 5
+        check(printer.menu_edit(row, -5) == ["M104 S%d" % (target,)]
+              and changer.targets[2] == target,
+              "another target from %s" % (name,))
+        printer.menu.exit()
 
 def test_menu_errors(options):
     # What does not work is said on the screen
@@ -1263,6 +1417,11 @@ def test_menu_nozzle():
     printer.menu_click("Nozzle in head")
     check("Park in dock 6" in printer.menu_rows(),
           "the dock of a tool that is known is offered")
+    # (this line is a command with its dock: pressed again as it is, it
+    # parks in the dock that it offers)
+    check(printer.menu_edit("Park in dock 6", 0)
+          == ["INDX_PARK_NOZZLE DOCK=6"] and changer.tool is None,
+          "the nozzle is parked in the dock that is offered")
     printer.menu.exit()
 
 def test_menu_docks(options):
@@ -1646,10 +1805,14 @@ def test_prompt_safety(options):
     pp.key('click', 0.5)
     check(pp.run() == [] and pp.layout() == 'prompt',
           "a press right after the prompt came up")
-    # ... and one that wakes a dark screen
-    printer.lcd._woken_at = printer.reactor.now + 2.
-    pp.key('click', 2.)
-    check(pp.run() == [], "a press on a dark screen")
+    # ... and one that wakes a dark screen, or a turn of the knob there
+    with Backlight(printer) as light:
+        for key in ('click', 'down'):
+            light.goes_dark()
+            pp.key(key)
+            check(pp.run() == [] and light.is_on()
+                  and pp.chosen() == "Continue",
+                  "a %s on a dark screen" % (key,))
     # Twice is once, also if the other buttons are tried meanwhile
     pp.key('click')
     pp.key('click', 0.1)
@@ -1770,7 +1933,6 @@ def test_prompt_sizes(options):
 # when it comes and not at the next turn of the screen, with the budget of a
 # menu, and a budget follows the one before as soon as that is on the wire
 def test_prompt_speed(options):
-    from extras import ili9488_display
     pp = PromptPrinter(loaded=["PLA"] * 8)
     printer = pp.printer
     display = printer.objects['display'] = printer.display
@@ -1890,11 +2052,13 @@ def main():
         os.makedirs(options.preview)
     test_plain_screen(options)
     test_tool_screen(options)
+    test_host_print(options)
     test_nozzles(options)
     test_tool_counts(options)
     test_active_tool()
     test_menu_structure()
     test_menu_tools(options)
+    test_menu_unchanged()
     test_menu_errors(options)
     test_menu_nozzle()
     test_menu_docks(options)

@@ -18,8 +18,8 @@
 #   the file is gone, and not only once the host says that its print
 #   ended (#300).
 # - what the tool has on record (the real filaments.py): it is empty after
-#   a cancel or a restart at the prompt, and has its material again once
-#   the new filament is fed.
+#   a cancel or a restart at the prompt, or in the ram of the unload, and
+#   has its material again once the new filament is fed.
 # - the change is made at a temperature that the filament melts at, also
 #   right after a pick, and the print gets back the one that it had.
 # - a cancel ends the prompt of the change, and no other one.
@@ -105,6 +105,7 @@ class Machine:
     _klippy_paused = indx_toolchanger.IndxToolchanger._klippy_paused
     current_job = indx_toolchanger.IndxToolchanger.current_job
     is_print_tool = indx_toolchanger.IndxToolchanger.is_print_tool
+    get_fed_tool = indx_toolchanger.IndxToolchanger.get_fed_tool
 
 class Printer(runner.Printer):
     def __init__(self, machine):
@@ -821,7 +822,12 @@ def test_temperature():
 # What a print has fed is charged to the spool that a tool had, by how often
 # that changed (usage_of of filament_db_bridge.py): so also for a print that
 # ends at the prompt of M600, and never what the next spool may have fed.
-# Whether or not a screen is open, which asks for the new spool at the prompt
+# Whether or not a screen is open, which asks for the new spool at the prompt.
+# A spool that ran out fed all of it too, whether a joined tool went on with
+# the print (INDX_SPOOL_JOIN leaves [filaments] alone) or the print was
+# canceled at the prompt of its M600: the sensor that sees the filament
+# leave counts nothing, and filament that comes back in the print is a
+# change (#555)
 def test_charged():
     sys.path.insert(0, os.path.join(REPO_DIR, "coreone", "host"))
     import filament_db_bridge
@@ -849,6 +855,26 @@ def test_charged():
     def go_on(printer, machine, gcode):
         check(printer.press(printer.buttons()["_PRINT_CHANGE_RESUME"])
               is None, "the resume")
+    # (the sensor of the tool: its filament runs out or is pulled out, or
+    # filament is pushed in, and the timer of [filaments] looks)
+    def leaves(printer, machine, gcode):
+        sensor.present = False
+        fil._poll(0.)
+    def comes(printer, machine, gcode):
+        sensor.present = True
+        fil._poll(0.)
+    def timer(printer, machine, gcode):
+        fil._poll(0.)
+    # (the unload of M600 pulls the end of a filament that ran out back to
+    # the sensor, with the last pull of its ram, and the timer looks then)
+    def unload_end_back(printer, machine, gcode):
+        def pulled(printer):
+            if printer.ran[-1] == "G1 E-21 F900":
+                comes(printer, machine, gcode)
+        printer.on["G1"] = pulled
+        unload(printer, machine, gcode)
+        del printer.on["G1"]
+        check(sensor.present, "the ram of the unload: %s" % (printer.ran,))
     for steps, is_charged in (
             ((is_over,), True), ((is_over, clear), True),
             ((unload, cancel), True), ((unload, asked, cancel), True),
@@ -867,11 +893,38 @@ def test_charged():
             ((unload, load, go_on, unload, cancel), False),
             ((unload, load, go_on, unload, asked, cancel), False),
             ((same_again, is_over), False),
-            ((same_again, is_over, clear), False)):
+            ((same_again, is_over, clear), False),
+            # It ran out and a joined tool went on: read before the tool
+            # is forgotten, and after
+            ((leaves, is_over), True), ((leaves, is_over, timer), True),
+            # It ran out, and the print was canceled at the prompt
+            ((leaves, unload, cancel), True),
+            ((leaves, unload, asked, cancel), True),
+            ((leaves, unload, cancel, timer), True),
+            ((leaves, unload, comes, cancel), True),
+            ((leaves, unload, comes, load, go_on, is_over), False),
+            ((leaves, unload, comes, load, cancel), False),
+            # ... and its own unload had pulled the end of the old filament
+            # back to the sensor: that is no filament that somebody pushed in
+            ((leaves, unload_end_back, cancel), True),
+            ((leaves, unload_end_back, cancel, timer), True),
+            ((leaves, unload_end_back, leaves, cancel, timer), True),
+            ((leaves, unload_end_back, load, go_on, is_over), False),
+            # An M600 of the file: the owner pulls the filament out
+            ((unload, leaves, cancel), True),
+            ((unload, leaves, comes, cancel), True),
+            ((unload, leaves, comes, load, go_on, is_over), False),
+            # Pulled out and pushed in by hand, with no M600
+            ((leaves, comes, is_over), False),
+            ((leaves, comes, leaves, is_over, timer), False)):
         machine = Machine(state="printing", idle="Printing")
         printer, fil, gcode = with_record(
             machine, os.path.join(tmp, "variables.cfg"))
         gcode.run("SET_FILAMENT TOOL=0 TYPE=PETG SPOOL_ID=spool-a")
+        sensor = filament_spool_test.PresenceSensor()
+        fil.clear_on_removal = True
+        fil._sensor_objs, fil._present = [sensor] + [None] * 7, [None] * 8
+        fil._poll(0.)
         def reading(fed):
             return {"id": 1, "extruded": [fed],
                     "slots": fil.get_status(0.)['slots']}
@@ -928,19 +981,32 @@ def test_record():
     OUT = ("PETG", "spool-a", True, "---", None)
     EMPTY = ("---", None, False, "---", None)
     LOADED = ("PETG", None, False, "PETG", None)
-    def start(streamed=False):
+    def start(streamed=False, to_prompt=True):
         machine = Machine(state="standby" if streamed else "printing",
                           streamed=streamed, idle="Printing")
         printer, fil, gcode = with_record(machine, varfile)
         gcode.run("SET_FILAMENT TOOL=0 TYPE=PETG SPOOL_ID=spool-a")
         check(has(fil) == KEPT, "before the change: %s" % (has(fil),))
-        # An unload that stops with an error, and once more
+        # An unload that stops with an error, and once more: on its way to
+        # the bin the tool is as it was
         def fails(printer):
             raise runner.Refused("the unload stopped")
         printer.on["M400"] = fails
         check("the unload stopped" in printer.press("M600")
               and has(fil) == KEPT, "an unload that stopped: %s" % (has(fil),))
         del printer.on["M400"]
+        # ... and in its ram the filament is out already, wherever up to
+        # 55 mm back it is: noted before the ram (#555)
+        def breaks(printer):
+            if printer.ran[-1] == "G1 E-20 F2100":
+                raise runner.Refused("the ram stopped")
+        printer.on["G1"] = breaks
+        check("the ram stopped" in printer.press("M600")
+              and printer.m600()['step'] == "unloading"
+              and has(fil) == OUT, "a ram that stopped: %s" % (has(fil),))
+        del printer.on["G1"]
+        if not to_prompt:
+            return machine, printer, fil
         check(printer.press("M600") is None
               and printer.m600()['step'] == "unloaded"
               and has(fil) == OUT, "unloaded: %s" % (has(fil),))
@@ -978,15 +1044,20 @@ def test_record():
         machine.host_prints += 1
     def reset(machine, printer):
         machine.state = "standby"
-    for end, streamed in ((cancel, False), (reset, False),
-                          (host_ends, True), (host_starts, True)):
-        machine, printer, fil = start(streamed)
+    # At the prompt, and after a ram that stopped
+    for end, streamed, to_prompt in (
+            (cancel, False, True), (reset, False, True),
+            (host_ends, True, True), (host_starts, True, True),
+            (cancel, False, False), (host_ends, True, False)):
+        machine, printer, fil = start(streamed, to_prompt)
         changes = fil.changes[0]
         end(machine, printer)
         machine.current_job(False)
         check(has(fil) == EMPTY and fil.changes[0] == changes + 1
               and len(fil.said) == 1 and "recorded as empty" in fil.said[0],
-              "%s: %s, %s" % (end.__name__, has(fil), fil.said))
+              "%s%s: %s, %s" % (end.__name__, "" if to_prompt else
+                                " after a ram that stopped", has(fil),
+                                fil.said))
     # Without a material on record there is nothing to put back
     machine = Machine(state="printing", idle="Printing")
     printer, fil, gcode = with_record(machine, varfile)

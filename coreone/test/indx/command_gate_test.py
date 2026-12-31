@@ -199,6 +199,10 @@ class Changer:
         return self._real().get_change_due()
     def get_questions(self):
         return self._real().get_questions()
+    # The way out of the waste bin, of the tool changer: noted with what
+    # had run of the command by then
+    def _clear_bin(self, target_x):
+        self.bench.left.append((target_x, list(self.bench.ran)))
 
 # (a spool was held to the NFC reader)
 SCANNED = filament_stock_test.stock_status(match="spool", spool=(
@@ -229,7 +233,7 @@ class Bench:
         self.is_dispatching = False
         self.idle_timeout = type("IdleTimeout", (), {'timing_out': False})()
         self.changer, self.ready = Changer(self), []
-        self.ran = []
+        self.ran, self.left = [], []
         self.gcode = gcode.GCodeDispatch(self)
         rules = indx_gate.build_rules(8)
         for command in list(rules) + list(self.renamed):
@@ -300,7 +304,7 @@ class Bench:
                 for other, alias in self.renamed.items()]
     # Sends a line as a console does.  Returns why it was refused
     def send(self, line):
-        self.ran, self.macros.ran = [], []
+        self.ran, self.left, self.macros.ran = [], [], []
         self.sync()
         try:
             self.gcode._process_commands([line], need_ack=False)
@@ -371,6 +375,10 @@ G28 G29 BED_MESH_CALIBRATE LOAD_CELL_TOUCH NOZZLE_CLEAN_GATE PROBE
 PROBE_ACCURACY PROBE_CALIBRATE SHAPER_CALIBRATE TEST_RESONANCES G427
 INDX_TOOL_OFFSET_CALIBRATE INDX_TOOL_OFFSET_MEASURE""".split()
 ABOVE = " ".join([c for c in HEAD.split() if c not in TO_THE_BED])
+# What goes to a place of its own over the bed, from wherever the nozzle is
+ACROSS_THE_BED = """
+BED_MESH_CALIBRATE SHAPER_CALIBRATE TEST_RESONANCES BELT_TUNE
+CALIBRATE_PHASE_COGGING""".split()
 # What is the print's, if there is one
 PAUSES = " PAUSE M601 RESUME"
 ALL = "*"
@@ -566,8 +574,13 @@ def test_every_command_in_every_state():
             if command in let_in or rules[command][0] == indx_gate.FREE:
                 check(error is None and bench.ran == [command],
                       "%s, %s: refused: %s" % (what, command, error))
+                # What goes across the bed by itself has the nozzle out of
+                # the waste bin before it begins, and nothing else has
+                check(bench.left == [(0., [])] * (command in ACROSS_THE_BED),
+                      "%s, %s: out of the waste bin: %s"
+                      % (what, command, bench.left))
                 continue
-            check(error is not None and not bench.ran,
+            check(error is not None and not bench.ran and not bench.left,
                   "%s, %s: was taken" % (what, command))
             if command == "CLEAR_PAUSE":
                 check("CANCEL_PRINT to end" in error, "%s: %s" % (what, error))
@@ -738,7 +751,8 @@ def test_exceptions():
 # What goes down to the bed is refused in the pause of a print from anywhere,
 # and with the reason: also as the step of a macro, and by the name that a
 # macro has given it.  A home of X and Y is a step of a tool change that
-# failed, also in the pause of an M25
+# failed, also in the pause of an M25.  And what goes across the bed by
+# itself takes the nozzle out of the waste bin first, where it is let in
 def test_part_on_the_bed():
     class Renamed(Bench):
         renamed = {"MESH_BASE": "BED_MESH_CALIBRATE", "G28.7": "G28"}
@@ -761,8 +775,13 @@ def test_part_on_the_bed():
             if taken or step not in steps:
                 check(error is None and bench.ran == [name], "%s, %s in a"
                       " macro: %s" % (what, step, error))
+                # (out of the waste bin first, as a step and by that name too)
+                across = bench.renamed.get(name, name) in ACROSS_THE_BED
+                check(bench.left == [(0., [])] * across, "%s, %s in a macro:"
+                      " out of the waste bin: %s" % (what, step, bench.left))
             else:
-                check(error == "%s: %s" % (name, ON_BED) and not bench.ran,
+                check(error == "%s: %s" % (name, ON_BED) and not bench.ran
+                      and not bench.left,
                       "%s, %s in a macro: %s" % (what, step, error))
     bench = Bench()
     job("file", "paused")(bench)

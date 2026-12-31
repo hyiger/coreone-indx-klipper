@@ -208,7 +208,6 @@ class ILI9488:
         self.idle_brightness = config.getint('idle_brightness', 0,
                                              minval=0, maxval=255)
         self._bl_dimmed = False
-        self._woken_at = None
         self._last_activity = 0.
         self._bl_timer = None
         # --- PANEL HEALTH (2026-11-10, redesigned after review) --------------
@@ -1181,10 +1180,20 @@ class ILI9488:
         orig = mm.key_event
 
         def key_event(mself, key, eventtime, _orig=orig):
+            dimmed = False
             try:
-                mself.display.lcd_chip._note_activity(eventtime)
+                lcd = mself.display.lcd_chip
+                dimmed = lcd._bl_dimmed
+                lcd._note_activity(eventtime)
             except Exception:
                 pass
+            if dimmed:
+                # A key that finds the screen dimmed only wakes it, as a
+                # touch does (gt911_touch.py): nobody could read which line
+                # of the menu or which button of a prompt a press would run,
+                # or where a turn would go.
+                mself.display.request_redraw()
+                return
             return _orig(mself, key, eventtime)
         mm.key_event = key_event
         mm._ili9488_wake_hooked = True
@@ -1193,8 +1202,6 @@ class ILI9488:
         self._last_activity = eventtime
         if self._bl_dimmed:                      # wake immediately on a click/turn
             self._bl_dimmed = False
-            # (a press on a dark screen is no answer to what is on it)
-            self._woken_at = eventtime
             self._force_repaint()                # self-heal any stale cells on wake
             self._apply_backlight(self.backlight, self.brightness)
 

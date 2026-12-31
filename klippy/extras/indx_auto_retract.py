@@ -373,6 +373,19 @@ class IndxAutoRetract:
                                                % (PURGE_Y,))
             parked = True
         changer.toolhead.wait_moves()
+        try:
+            self._retract_hot(tool, dist, cleaner)
+        except self.printer.command_error:
+            # (a nozzle that was taken into the bin for this is not left
+            # there, where a jog from a console would begin)
+            if parked:
+                cleaner.leave_after_error()
+            raise
+        if parked:
+            cleaner._leave()
+    # ... at the temperature of its filament, which has its target back
+    # afterwards
+    def _retract_hot(self, tool, dist, cleaner):
         target = self._heat_for(tool)
         try:
             if dist and self.auto[tool]:
@@ -385,8 +398,6 @@ class IndxAutoRetract:
                 self.bin_rams += 1
         finally:
             self._restore_temp(target)
-        if parked:
-            cleaner._leave()
     # Before the bed is probed (prepare_for_nozzle_cleaning,
     # AutoRetract::ensure_retracted_no_ramming): a nozzle that is known
     # to be full is emptied, at the temperature of its filament.  One

@@ -9,7 +9,8 @@
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import argparse, base64, collections, http.client, json, logging, math, os
-import socket, sys, time, urllib.error, urllib.parse, urllib.request
+import socket, sys, threading, time, urllib.error, urllib.parse
+import urllib.request
 
 # The printer objects that are recorded if the printer has them.  A name
 # that ends in " *" stands for every config section of that kind.
@@ -47,7 +48,8 @@ MAX_DEPTH = 4
 # The largest datagram that is sent, in bytes (it has to pass any network
 # whole)
 MAX_DATAGRAM = 1200
-# How many batches are kept while an InfluxDB server can not be reached
+# How many batches are kept while an InfluxDB server can not be reached,
+# and how many samples wait for an output that is still writing
 MAX_BACKLOG = 600
 RECONNECT_TIME = 2.
 
@@ -461,35 +463,82 @@ class StatusRecorder:
         return Point("klipper_collector", {"printer": self.printer_name},
                      fields, timestamp)
 
+# An output and the thread that writes to it.  A write can wait: for a
+# server that does not answer, for a name that nobody looks up, for a reader
+# of standard output that does not read.  In a thread of its own it keeps no
+# sample from being taken, and none from the other outputs.  The samples
+# that are taken meanwhile wait here, the last MAX_BACKLOG of them, and go
+# in one write when that one is over.  What goes wrong with an output does
+# not end the record either.
+class OutputThread:
+    def __init__(self, output):
+        self.output = output
+        self.lock = threading.Lock()
+        self.waiting = collections.deque(maxlen=MAX_BACKLOG)
+        # (None: nothing waits, and the thread has ended)
+        self.thread = None
+        # Whether the last write failed (it is said once), and whether
+        # nobody reads the output any more
+        self.failing = self.gone = False
+    def add(self, points):
+        with self.lock:
+            self.waiting.append(points)
+            if self.thread is None:
+                self.thread = threading.Thread(target=self._run, daemon=True)
+                self.thread.start()
+    def _run(self):
+        while 1:
+            with self.lock:
+                if not self.waiting or self.gone:
+                    self.thread = None
+                    return
+                points = [p for sample in self.waiting for p in sample]
+                self.waiting.clear()
+            try:
+                self.output.write(points)
+                self.failing = False
+            except BrokenPipeError:
+                # (whoever read standard output has gone for good)
+                self.gone = True
+            except Exception:
+                if not self.failing:
+                    logging.exception("%s did not take a sample (said once)",
+                                      type(self.output).__name__)
+                self.failing = True
+    # Wait until all that was added is written
+    def flush(self):
+        thread = self.thread
+        while thread is not None:
+            thread.join()
+            thread = self.thread
+
 class Collector:
     def __init__(self, socket_path, outputs, recorder, wanted, excluded=(),
                  interval=1.):
         self.socket_path = socket_path
-        self.outputs = list(outputs)
-        self.failing = set()
+        self.writers = [OutputThread(output) for output in outputs]
         self.recorder = recorder
         self.wanted = wanted
         self.excluded = excluded
         self.interval = interval
         self.connected = None
-    # What goes wrong with one output neither keeps the samples from the
-    # others nor ends the record
     def _write(self, points):
-        for output in list(self.outputs):
-            try:
-                output.write(points)
-                self.failing.discard(output)
-            except BrokenPipeError:
-                # (whoever read standard output has gone for good)
-                self.outputs.remove(output)
-                if not self.outputs:
-                    sys.exit("nobody reads standard output any more")
-                logging.warning("nobody reads standard output any more")
-            except Exception:
-                if output not in self.failing:
-                    logging.exception("%s did not take a sample (said once)",
-                                      type(output).__name__)
-                self.failing.add(output)
+        self._drop_gone()
+        for writer in self.writers:
+            writer.add(points)
+    # An output that nobody reads any more is let go, and with no other
+    # one that is the end
+    def _drop_gone(self):
+        for writer in [w for w in self.writers if w.gone]:
+            self.writers.remove(writer)
+            if not self.writers:
+                sys.exit("nobody reads standard output any more")
+            logging.warning("nobody reads standard output any more")
+    # Wait until every output has what was taken
+    def _flush(self):
+        for writer in self.writers:
+            writer.flush()
+        self._drop_gone()
     def _note_connected(self, connected, msg):
         if connected != self.connected:
             logging.info(msg)
@@ -525,6 +574,8 @@ class Collector:
             try:
                 client = KlippyClient(self.socket_path)
                 self._record(client, count)
+                # (a record that ends here is written before it does)
+                self._flush()
                 return
             except (OSError, KlippyError) as e:
                 self._note_connected(False, "no connection to Klipper at %s"

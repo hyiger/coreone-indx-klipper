@@ -730,6 +730,36 @@ class IndxToolOffset:
                 continue
             changer.set_tool_offset(tool, (x - shift[0], y - shift[1], z))
         return tuple(shift)
+    # The tool that the others are measured against keeps what it has: the
+    # reference its offsets, and without one the first tool its Z.  After
+    # its nozzle was changed ([indx_nozzles] has noted that) those are of
+    # the nozzle before: the others would end as far off the tools that are
+    # not measured as the two nozzles differ, and count as measured.
+    # (Offsets that only differ from the last measurement are no reason:
+    # after a restart without SAVE_CONFIG a tool has older ones of the same
+    # nozzle, and what a start macro measures at every print is never
+    # saved.  And with no tool up to date besides those of the list there
+    # is nothing better to measure against: all of them then count from
+    # this one.)
+    def _check_base(self, tools, measure_z, reference):
+        nozzles = self.printer.lookup_object('indx_nozzles', None)
+        base = reference
+        if base is None and measure_z and len(tools) >= 2:
+            base = tools[0]
+        if (nozzles is None or base is None
+            or not nozzles.is_changed(base, xy=reference is not None)):
+            return
+        if not [t for t, dock in enumerate(self.changer.docks)
+                if dock is not None and t not in tools
+                and not nozzles.is_stale(t)]:
+            return
+        raise self._error(
+            "Tool %d keeps its %s in this calibration, and the other tools are"
+            " measured against it, but its own offsets aren't up to date"
+            " (QUERY_NOZZLES says why). Run INDX_TOOL_OFFSET_CALIBRATE STALE=1"
+            " instead, which measures such tools against one that is up to"
+            " date, or name one with REFERENCE=<n>."
+            % (base, "Z offset" if reference is None else "offsets"))
     # reference: a tool that keeps its offsets, and that the others are
     # measured against (it is measured first)
     def _calibrate(self, tools, measure_z, jitter, samples, clean=None,
@@ -751,6 +781,7 @@ class IndxToolOffset:
             raise self._error(
                 "Without X and Y, only Z is left to measure, and Z is the"
                 " difference between two or more tools")
+        self._check_base(tools, measure_z, reference)
         cleaner = self.printer.lookup_object('indx_nozzle_cleaner', None)
         if clean is None:
             clean = cleaner is not None and cleaner.clean_before_measuring

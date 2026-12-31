@@ -17,6 +17,7 @@ sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
 sys.path.insert(0, TEST_DIR)
 import gcode as klippy_gcode
 from extras import filaments as fm
+from extras import indx_chamber_vent
 from extras import save_variables as sv_module
 import print_job_test
 
@@ -160,8 +161,10 @@ BLUE = ('SET_FILAMENT TOOL=2 TYPE=PLA VENDOR="Examplevendor" '
         'NAME="Examplevendor PLA Ocean Blue" COLOR=1F5FA8 '
         'FILAMENT_ID=6b26f3c934140a237457e7ad SPOOL_ID=6b26f3c934140a237457e7ae')
 
-# How often the spool of a tool changed, or its filament left the sensor:
-# also in a print, where nothing is forgotten (an M600, #197)
+# How often the spool of a tool changed, or its filament came back to a
+# sensor that it had left in a print, where nothing is forgotten (#197).
+# Filament that leaves is no change: a spool that ran out is charged for
+# what it fed, which the record of used filament tells by this count (#555)
 def test_changes(varfile):
     f, gcode = start(varfile)
     changes = lambda t: f.get_status(0)['slots'][t]['changes']
@@ -202,15 +205,18 @@ def test_changes(varfile):
         gcode.run(line)
         check(changes(3) == n, "%s: %d changes" % (line, changes(3) - n))
     gcode.run('SET_FILAMENT TOOL=3 TYPE=PLA SPOOL_ID=spool-a')
-    # The filament out of the sensor, in a print: counted, not forgotten
+    # The filament out of the sensor, in a print: nothing is forgotten, and
+    # nothing is counted, however long it stays out.  Back in, it is one
+    # change: it was pulled out and pushed in, and may be another one
     class Sensor:
         present = True
         def get_status(self, eventtime):
             return {'filament_detected': self.present}
     class Stats:
+        state = 'printing'
         def get_status(self, eventtime):
-            return {'state': 'printing'}
-    sensor = Sensor()
+            return {'state': self.state}
+    sensor, stats = Sensor(), Stats()
     class Reactor:
         def monotonic(self):
             return 0.
@@ -218,18 +224,51 @@ def test_changes(varfile):
     f._sensor_objs = [None] * 8
     f._sensor_objs[3] = sensor
     f._present = [None] * 8
-    f.printer.objects['print_stats'] = Stats()
+    f.printer.objects['print_stats'] = stats
     f.printer.get_reactor = lambda: Reactor()
+    def sees(present):
+        sensor.present = present
+        for i in range(3):
+            f._poll(0.)
     n = changes(3)
-    f._poll(0.)
-    sensor.present = False
-    f._poll(0.)
-    sensor.present = True
-    f._poll(0.)
+    sees(True)
+    sees(False)
+    check(changes(3) == n and slot(f, 3)['material'] == 'PLA'
+          and slot(f, 3)['spool_id'] == 'spool-a',
+          "filament out, in a print: %d changes, %s"
+          % (changes(3) - n, slot(f, 3)))
+    sees(True)
     check(changes(3) == n + 1 and slot(f, 3)['material'] == 'PLA'
           and slot(f, 3)['spool_id'] == 'spool-a',
-          "filament out and in, in a print: %d changes, %s"
+          "... and in again: %d changes, %s" % (changes(3) - n, slot(f, 3)))
+    # What M600 pulls out and the owner pushes in counts once, when the
+    # change is over: after a runout as after an M600 of the file
+    for ran_out in (False, True):
+        n = changes(3)
+        sees(not ran_out)
+        gcode.run('_NOTE_FILAMENT_OUT TOOL=3 OUT=1')
+        sees(False)
+        sees(True)
+        check(changes(3) == n, "out and in for M600%s: %d changes" % (
+            " after a runout" if ran_out else "", changes(3) - n))
+        gcode.run('_NOTE_FILAMENT_OUT TOOL=3 OUT=0')
+        check(changes(3) == n + 1, "... and its change is over: %d changes"
+              % (changes(3) - n,))
+    # Still out when the print is over: the tool is forgotten then, and
+    # that is the one change of a spool that ran out
+    gcode.run('SET_FILAMENT_SPOOL TOOL=3 SPOOL_ID=spool-a')
+    n = changes(3)
+    sees(False)
+    stats.state = 'complete'
+    sees(False)
+    check(changes(3) == n + 1 and slot(f, 3)['material'] == fm.NONE
+          and slot(f, 3)['spool_id'] is None,
+          "still out after the print: %d changes, %s"
           % (changes(3) - n, slot(f, 3)))
+    # (in again later, it comes back to a tool that has nothing on record)
+    sees(True)
+    check(changes(3) == n + 1, "in again after that: %d changes"
+          % (changes(3) - n,))
     print("ok   the changes of a spool are counted")
 
 # The filament out of the sensor of tool 3: whether the tool still has its
@@ -257,9 +296,10 @@ def kept_after_removal(varfile, objects, reactor, before=None):
     kept = (now['material'], now['spool_id']) == ('PETG', 'spool-b')
     forgotten = ((now['material'], now['spool_id'], f.swapped[3])
                  == (fm.NONE, None, True))
+    # (what is kept is not counted while it is out: test_changes)
     if (kept == forgotten
-        or f.get_status(0)['slots'][3]['changes'] <= n):
-        raise SystemExit("FAIL half forgotten, or not counted: %s"
+        or f.get_status(0)['slots'][3]['changes'] != n + forgotten):
+        raise SystemExit("FAIL half forgotten, or not counted once: %s"
                          % (f.get_status(0)['slots'][3],))
     return kept
 
@@ -393,7 +433,9 @@ def test_removal_is_judged_later(varfile):
             f._sensor_objs, f._present = [None] * 8, [None] * 8
             f._sensor_objs[3] = sensor = PresenceSensor()
             gcode.run('SET_FILAMENT TOOL=3 TYPE=PETG')
-            has = lambda: (f.loaded[3], f.swapped[3], len(said))
+            n = f.changes[3]
+            has = lambda: (f.loaded[3], f.swapped[3], len(said),
+                           f.changes[3] - n)
             begin(m, load)
             f._poll(0.)
             sensor.present = False
@@ -402,7 +444,7 @@ def test_removal_is_judged_later(varfile):
             for i in range(3):
                 f._poll(0.)
             what = "%s, %s, back: %s" % (begin.__name__, end.__name__, back)
-            check(has() == ('PETG', False, 0), "kept meanwhile (%s): %s"
+            check(has() == ('PETG', False, 0, 0), "kept meanwhile (%s): %s"
                   % (what, has()))
             sensor.present = back
             if back:
@@ -410,8 +452,9 @@ def test_removal_is_judged_later(varfile):
             end(m, load)
             for i in range(3):
                 f._poll(0.)
-            check(has() == (('PETG', False, 0) if back
-                            else (fm.NONE, True, 1)),
+            # (one change either way: back in, or forgotten)
+            check(has() == (('PETG', False, 0, 1) if back
+                            else (fm.NONE, True, 1, 1)),
                   "... and then (%s): %s" % (what, has()))
     # A load that has not fed yet: the filament is that of before
     m, load = print_job_test.Machine(), LoadFilament()
@@ -714,6 +757,58 @@ def test_materials(varfile):
           "SET_FILAMENT of a name that is not known: %s" % (said,))
     said = gcode.run('SET_FILAMENT TOOL=2 TYPE=TPU-95A').said
     check("(parameters from FLEX)" in said[-1], "SET_FILAMENT TPU-95A")
+
+# A name that begins like a preset and goes on with a letter is another
+# material for all that goes by its parameters, as it is for a load (#563:
+# PCTG was PC, with the chamber and the filtration of PC, and PPS and PPA
+# were PP).  What a print of it wants of the chamber vent is asked of the
+# real klippy/extras/indx_chamber_vent.py.
+def test_names_that_begin_like_a_preset(varfile):
+    f, gcode = start(varfile)
+    class VentPrinter:
+        def lookup_object(self, name, default=None):
+            return f if name == 'filaments' else default
+    vent = object.__new__(indx_chamber_vent.IndxChamberVent)
+    vent.printer, vent.max_open_temp = VentPrinter(), 45.
+    def wanted(name):
+        return vent._wanted_state([name])
+    check(wanted("PETG") == ('open', 30) and wanted("PC") == ('closed', 75)
+          and wanted("PC-CF") == ('closed', 75)
+          and wanted("PP-GF") == ('closed', 60),
+          "the chamber vent for a print of PETG, of PC and of their variants")
+    for name, preset in (("PCTG", "PC"), ("PPS", "PP"), ("PPA", "PP"),
+                         ("PAHT", "PA"), ("PLABLEND", "PLA")):
+        p = f.params(name)
+        check(f.base_preset(name) is None and not f.known(name)
+              and p == fm.FIELDS and wanted(name) == (None, None),
+              "%s is not %s: base %s, nozzle %s, bed %s, chamber %s,"
+              " filtration %s, and the vent for a print of it %s"
+              % (name, preset, f.base_preset(name), p['nozzle'], p['bed'],
+                 p['chamber_target'], p['filtration'], wanted(name)))
+    said = gcode.run('SET_FILAMENT TOOL=2 TYPE=PCTG').said
+    check("isn't a known material" in said[-1]
+          and "parameters from" not in said[-1],
+          "SET_FILAMENT of PCTG: %s" % (said,))
+    # (a file that was sliced for it is no file for a tool with PC)
+    gcode.run('SET_FILAMENT TOOL=3 TYPE=PC')
+    msg = fails(gcode, 'FILAMENT_CHECK TOOL=3 MATERIAL=PCTG') or ""
+    check(msg.startswith("FILAMENT MISMATCH on tool 3"),
+          "a file for PCTG with PC in the tool: %s" % (msg,))
+    # A section of its own has what it says and the defaults for the rest,
+    # and nothing of the preset
+    f.overrides['PCTG'] = {'nozzle': 255, 'bed': 85}
+    p = f.params("PCTG")
+    check(f.known("PCTG") and f.base_preset("PCTG") is None
+          and p == dict(fm.FIELDS, nozzle=255, bed=85)
+          and wanted("PCTG") == (None, None),
+          "[filaments PCTG] with nozzle and bed: preheat %s, heat break %s,"
+          " chamber %s to %s, filtration %s, and the vent %s"
+          % (p['preheat'], p['heatbreak'], p['chamber_min'],
+             p['chamber_target'], p['filtration'], wanted("PCTG")))
+    f.overrides['PCTG']['chamber_target'] = 35
+    check(wanted("PCTG") == ('open', 35),
+          "[filaments PCTG] with a chamber temperature: %s"
+          % (wanted("PCTG"),))
 
 # A disk that is full, or that fails in the middle of a write (some tell it
 # only when the file is closed): an error, and what was saved before is still
@@ -1058,6 +1153,7 @@ def main():
     test_limits(os.path.join(tmp, "limits.cfg"))
     test_refused(os.path.join(tmp, "refused.cfg"))
     test_materials(os.path.join(tmp, "materials.cfg"))
+    test_names_that_begin_like_a_preset(os.path.join(tmp, "begin.cfg"))
     test_failed_write(os.path.join(tmp, "write.cfg"))
     test_failed_records(os.path.join(tmp, "records.cfg"))
     test_removal_not_saved(os.path.join(tmp, "not_saved.cfg"))

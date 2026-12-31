@@ -295,6 +295,16 @@ class UsageTest(unittest.TestCase):
             "notes": "Recorded by the printer 0000abcd (Moonraker job 00002A): T0 3 g, T2 0.5 g",
             "usage": [{"filamentId": "v1", "spoolId": "s1", "grams": 3.0},
                       {"filamentId": "v1", "spoolId": "s2", "grams": 0.5}]})
+        # (that was a record as a bridge before #556 made it: marked with the
+        # job alone.  One of now has its mark, with the start of the print)
+        mark = fb.record_mark("00002A", 1766145600.7, "0000abcd")
+        self.assertEqual(
+            fb.record_body(dict(rec, mark=mark), "0000abcd")["notes"],
+            "Recorded by the printer 0000abcd (Moonraker job 00002A, started "
+            "2025-12-19T12:00:00+00:00): T0 3 g, T2 0.5 g")
+        self.assertEqual(
+            fb.record_mark("00002A", None, "0000abcd"),
+            "Recorded by the printer 0000abcd (Moonraker job 00002A)")
         # A name as long as Filament DB takes it: 200 of JavaScript's
         # characters, where one beyond U+FFFF counts as two
         for name, want in (("x" * 201, "x" * 200), ("\u82b1" * 80, None),
@@ -977,11 +987,13 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
                                      "filament_id": None} for s in spools]},
             "configfile": {"settings": {"extruder": {"filament_diameter": 1.75}}}}
 
-    async def a_print(self, job_id, extruded_end, status="completed"):
+    async def a_print(self, job_id, extruded_end, status="completed",
+                      started=1766145600.0):
         job = {"job_id": job_id, "filename": "parts/bracket.gcode",
-               "start_time": 1766145600.0, "status": "in_progress"}
+               "start_time": started, "status": "in_progress"}
         await self.mr.notify("notify_history_changed", {"action": "added", "job": job})
-        await until(lambda: (self.bridge.rec["started"] or {}).get("job") == job_id,
+        await until(lambda: [(self.bridge.rec["started"] or {}).get(k)
+                             for k in ("job", "started")] == [job_id, started],
                     "the start of the print")
         self.mr.klipper["indx_toolchanger"]["extruded"] = extruded_end
         await self.mr.notify("notify_history_changed", {
@@ -1008,9 +1020,10 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(posted["usage"], [{"filamentId": "v1", "spoolId": "s1",
                                             "grams": 3.0}])
         self.assertEqual((posted["jobLabel"], posted["source"]), ("bracket.gcode", "other"))
-        self.assertTrue(posted["notes"].startswith(
-            "Recorded by the printer %s (Moonraker job 00000A)"
-            % (self.bridge.rec["printer"],)))
+        self.assertEqual(
+            posted["notes"], "Recorded by the printer %s (Moonraker job "
+            "00000A, started 2025-12-19T12:00:00+00:00): T0 3 g"
+            % (self.bridge.rec["printer"],))
         await until(lambda: (self.bridge.rec["last"] or {}).get("result") == "recorded",
                     "recorded")
         # (kept and said after that)
@@ -1027,8 +1040,10 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(st["record"]["pending"], 0)
         self.assertIn(("recorded", last), self.mr.events)
         kept = self.mr.db[("filament_db", "record")]
-        self.assertEqual((kept["on"], kept["pending"], kept["done"], kept["started"]),
-                         (True, [], ["00000A"], None))
+        self.assertEqual((kept["on"], kept["pending"], kept["started"]),
+                         (True, [], None))
+        self.assertEqual(kept["done"],
+                         [{"job": "00000A", "started": 1766145600.0}])
         # Nothing else was written to Filament DB
         self.assertEqual([g for g in self.fdb.gets if not g.startswith("/api/")],
                          ["POST /api/print-history"])
@@ -1055,7 +1070,8 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         await until(lambda: not self.bridge.rec["pending"], "sent", timeout=8)
         self.assertEqual(len(self.fdb.posted), 1)
         self.assertEqual(self.bridge.rec["last"]["result"], "recorded")
-        self.assertEqual(self.bridge.rec["done"], ["00000B"])
+        self.assertEqual(self.bridge.rec["done"],
+                         [{"job": "00000B", "started": 1766145600.0}])
 
     async def test_record_waits_for_the_spools(self):
         await self.record_on()
@@ -1209,7 +1225,7 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         await until(lambda: (self.bridge.rec["last"] or {}).get("result")
                     == "recorded", "recorded")
         self.assertEqual(len(self.fdb.posted), 1)
-        self.assertIn("(Moonraker job 000047)", self.fdb.posted[0]["notes"])
+        self.assertIn("(Moonraker job 000047, ", self.fdb.posted[0]["notes"])
 
     async def test_record_switched_while_a_start_waits(self):
         # (#330) the start of a print comes while the reading of the one before
@@ -1258,7 +1274,7 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         await until(lambda: (self.bridge.rec["last"] or {}).get("result")
                     == "recorded", "recorded")
         self.assertEqual(self.posts(), 1)
-        self.assertIn("(Moonraker job 000050)", self.fdb.posted[0]["notes"])
+        self.assertIn("(Moonraker job 000050, ", self.fdb.posted[0]["notes"])
 
     async def retired_after_a_try(self, job_id, post_mode, t1=None):
         """A print of 1000 mm on s1 (and on t1) whose first try ends with
@@ -1314,7 +1330,8 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((last["job"], last["result"], last["tools"]),
                          ("000071", "recorded", self.T0_ROLL_1))
         self.assertEqual(last["skipped"], [])
-        self.assertEqual(self.bridge.rec["done"], ["000071"])
+        self.assertEqual(self.bridge.rec["done"],
+                         [{"job": "000071", "started": 1766145600.0}])
         self.assertEqual((self.posts(), len(self.fdb.posted)), (posts, 1))
 
     async def test_a_spool_retired_and_a_history_that_does_not_tell(self):
@@ -1508,6 +1525,105 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         await until(lambda: not self.bridge.rec["pending"], "sent", timeout=8)
         self.assertEqual(len(self.fdb.posted), 3, "taken for another printer's")
         self.assertEqual(self.bridge.rec["last"]["result"], "recorded")
+
+    # (#556) Moonraker numbers a job one higher than the newest job of its
+    # history.  Once the owner has deleted that one in Mainsail, or all of
+    # them, the next print has the number of an earlier print.  It is another
+    # print, by the time of its start: recorded, and not taken for the one
+    # that is done, here or in Filament DB's print history
+    DAY_LATER = 1766232000.0
+    BOTH = [("2025-12-19T12:00:00+00:00", 3.0),
+            ("2025-12-20T12:00:00+00:00", 6.0)]
+
+    def sent(self):
+        return [(p["startedAt"], p["usage"][0]["grams"])
+                for p in self.fdb.posted]
+
+    async def test_a_job_number_used_again(self):
+        await self.record_on()
+        self.klipper("k1", [0., 0., 0.], ["s1", None, None])
+        await self.a_print("00000A", [1000., 0., 0.])
+        await until(lambda: (self.bridge.rec["last"] or {}).get("result")
+                    == "recorded", "the first print")
+        # The next print gets that number again, a day later: 2 m.  Its first
+        # try is not taken, so it is looked up in the print history, which
+        # has the first print's record under the same job
+        self.fdb.post_mode = "503"
+        await self.a_print("00000A", [3000., 0., 0.], started=self.DAY_LATER)
+        await until(lambda: self.bridge.rec["last"]["result"] == "waiting"
+                    and not self.bridge.recording.locked()
+                    and (self.posts() == 2 or not self.bridge.rec["pending"]),
+                    "the first try of the second print")
+        self.assertEqual(
+            [(p["started"], p["attempts"] > 0)
+             for p in self.bridge.rec["pending"]], [(self.DAY_LATER, True)],
+            "the second print (2 m, 6 g of s1) does not wait to be sent: "
+            "done %s, last %s" % (self.bridge.rec["done"],
+                                  self.bridge.rec["last"]))
+        self.fdb.post_mode = "ok"
+        await until(lambda: not self.bridge.rec["pending"], "sent", timeout=8)
+        self.assertEqual(self.sent(), self.BOTH,
+                         "the second print is not in Filament DB: %s"
+                         % (self.bridge.rec["last"],))
+        self.assertEqual(self.bridge.rec["last"]["result"], "recorded")
+        self.assertEqual(self.bridge.rec["done"], [
+            {"job": "00000A", "started": 1766145600.0},
+            {"job": "00000A", "started": self.DAY_LATER}])
+        self.assertEqual(
+            [p["notes"].split(": ")[0] for p in self.fdb.posted],
+            ["Recorded by the printer %s (Moonraker job 00000A, started %s)"
+             % (self.bridge.rec["printer"], at) for at, grams in self.BOTH])
+        # What a bridge before this kept as done is the number alone: it is
+        # of no print that comes now, and stays as it is
+        self.bridge.rec["done"] = ["00000A"]
+        await self.a_print("00000A", [4000., 0., 0.],
+                           started=self.DAY_LATER + 86400.)
+        await until(lambda: len(self.fdb.posted) == 3, "the third print")
+        await until(lambda: not self.bridge.recording.locked(), "after it")
+        self.assertEqual(self.bridge.rec["done"], [
+            "00000A", {"job": "00000A", "started": self.DAY_LATER + 86400.}])
+
+    # A record that a bridge before this made and sent, and whose answer was
+    # lost: it has no mark kept, and is found in the print history as it was
+    # sent then, with the job alone.  It is not sent again
+    async def test_a_record_that_an_older_bridge_sent(self):
+        await self.record_on()
+        self.klipper("k1", [0., 0., 0.], ["s1", None, None])
+        self.fdb.post_mode, self.fdb.history_mode = "lost", "error"
+        await self.a_print("00000A", [1000., 0., 0.])
+        await until(lambda: self.fdb.posted, "taken")
+        await until(lambda: not self.bridge.recording.locked(),
+                    "after its try")
+        rec, = self.bridge.rec["pending"]
+        rec.pop("mark", None)
+        self.fdb.posted[0]["notes"] = (
+            "Recorded by the printer %s (Moonraker job 00000A): T0 3 g"
+            % (self.bridge.rec["printer"],))
+        self.fdb.post_mode = self.fdb.history_mode = "ok"
+        await until(lambda: not self.bridge.rec["pending"], "found", timeout=8)
+        self.assertEqual((self.posts(), self.bridge.rec["last"]["result"]),
+                         (1, "recorded"))
+
+    # ... a record that still waits is not replaced by that of the next
+    # print: both go, each once
+    async def test_a_job_number_used_again_while_its_record_waits(self):
+        await self.record_on()
+        self.klipper("k1", [0., 0., 0.], ["s1", None, None])
+        self.fdb.post_mode = "503"
+        await self.a_print("00000A", [1000., 0., 0.])
+        await until(lambda: self.posts() == 1, "the first try")
+        await until(lambda: not self.bridge.recording.locked(),
+                    "after the first try")
+        await self.a_print("00000A", [3000., 0., 0.], started=self.DAY_LATER)
+        await until(lambda: any(p["started"] == self.DAY_LATER
+                                for p in self.bridge.rec["pending"]),
+                    "the record of the second print")
+        await until(lambda: not self.bridge.recording.locked(), "after it")
+        self.assertEqual([p["started"] for p in self.bridge.rec["pending"]],
+                         [1766145600.0, self.DAY_LATER])
+        self.fdb.post_mode = "ok"
+        await until(lambda: not self.bridge.rec["pending"], "sent", timeout=8)
+        self.assertEqual(self.sent(), self.BOTH)
 
     async def test_record_loaded_after_a_lost_connection(self):
         printer = self.bridge.rec["printer"]

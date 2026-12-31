@@ -69,6 +69,45 @@ grep -q "changed by hand" "$TMP/out" || { cat "$TMP/out"; fail "it does not say 
 git -C "$H/dockside" checkout -q -- app/index.html
 ok "a file changed by hand stops it"
 
+# A change that the owner committed there: the update would take main off it,
+# and it would be on no branch any more.  Refused as in ~/klipper, also for
+# the version that is installed (#575)
+echo "my own button" >> "$H/dockside/app/index.html"
+"${G[@]}" -C "$H/dockside" commit -qam "the owner's change"
+MINE="$(git -C "$H/dockside" rev-parse HEAD)"
+for PIN in "$PAGE" "$INSTALLER"; do
+  RES=0
+  DOCKSIDE_TEST_COMMIT="$PIN" bash "$WEB" > "$TMP/out" 2>&1 || RES=$?
+  [ "$(git -C "$H/dockside" rev-parse main)" = "$MINE" ] \
+    || { cat "$TMP/out"; fail "a commit of the owner's was taken off main (exit $RES), and is on no branch"; }
+  [ "$RES" = 1 ] || { cat "$TMP/out"; fail "commits of the owner's: exit $RES, not 1"; }
+  grep -qF "there are commits in $H/dockside that are nowhere else: they would be lost" "$TMP/out" \
+    || { cat "$TMP/out"; fail "it does not say why it stops"; }
+done
+grep -q "my own button" "$H/dockside/app/index.html" || fail "the owner's page was replaced"
+ok "commits of the owner's that are nowhere else stop it, with the words of the installer"
+# (the update moves main wherever HEAD is: the owner's commit on it counts
+# also when the version itself is what is checked out, and main is not)
+git -C "$H/dockside" checkout -q --detach "$INSTALLER"
+RES=0
+DOCKSIDE_TEST_COMMIT="$INSTALLER" bash "$WEB" > "$TMP/out" 2>&1 || RES=$?
+[ "$(git -C "$H/dockside" rev-parse main)" = "$MINE" ] \
+  || { cat "$TMP/out"; fail "a commit of the owner's was taken off a main that is not checked out (exit $RES)"; }
+[ "$RES" = 1 ] || { cat "$TMP/out"; fail "commits of the owner's on a main that is not checked out: exit $RES, not 1"; }
+ok "... also on a main that is not checked out"
+git -C "$H/dockside" checkout -q main
+# (what the script fetched itself is not the owner's: a clone from before
+# the version that is checked out has that one from no remote)
+git -C "$H/dockside" reset -q --hard "$PAGE"
+git -C "$H/dockside" remote remove origin
+DOCKSIDE_TEST_COMMIT="$INSTALLER" bash "$WEB" > "$TMP/out" 2>&1 \
+  || { cat "$TMP/out"; fail "what it fetched itself is taken for commits of the owner"; }
+[ "$(git -C "$H/dockside" rev-parse HEAD)" = "$INSTALLER" ] || fail "the update is not at its version"
+DOCKSIDE_TEST_COMMIT="$PAGE" bash "$WEB" > "$TMP/out" 2>&1 \
+  || { cat "$TMP/out"; fail "an older version: what it fetched itself is taken for commits of the owner"; }
+[ "$(git -C "$H/dockside" rev-parse HEAD)" = "$PAGE" ] || fail "the older version is not checked out"
+ok "... and what it fetched itself is not taken for them"
+
 # A checkout that is cut off: git's command of that name in the file "cut" has
 # no room for the large file, or is killed there with a "killed" in it
 mkdir "$TMP/cutting"
@@ -207,7 +246,7 @@ echo "sudo $*" >> "$LOG"
 [ "$1 $2" != "bash $KLIPPER/coreone/host/dockside-web.sh" ] || WEB_EXIT=0 "$@"
 EOF
 chmod +x "$TMP/bin/sudo"
-api() { echo "moonraker $*" >> "$LOG"; }
+api() { echo "moonraker $*" >> "$LOG"; [ -z "${API_FAIL:-}" ]; }
 # shellcheck disable=SC2031
 export PATH="$TMP/bin:$PATH" SRC KLIPPER LOG="$TMP/log" COREONE_DISPLAYS="$TMP/drm/card*-*/status"
 DOCKSIDE_DIR="$TMP/dockside"
@@ -233,6 +272,7 @@ step() {
 step "new: the web server's lines with sudo, no display" "$ONE" 3 \
   "sudo bash $KLIPPER/coreone/host/dockside-web.sh"
 step "the same version again: nothing to ask" "$ONE" 0
+[ ! -e "$DOCKSIDE_DIR/.git/coreone-display" ] || fail "a version was noted for a display that is not set up"
 echo connected > "$TMP/drm/card1-DSI-2/status"
 step "a display is connected: Dockside is installed on it" "$ONE" 0 \
   "sudo $DOCKSIDE_DIR/pi/install.sh --control --unchecked"
@@ -247,6 +287,35 @@ ok "a new installer of the display that fails stops it, and says to run it again
 step "... and the run after it sets the display up, though the checkout is there already" \
   "$INSTALLER" 0 "sudo $DOCKSIDE_DIR/pi/install.sh --unchecked"
 step "the display's service and the same version: nothing" "$INSTALLER" 0
+
+# A card from the image: its build has put Dockside there and has set the
+# display up, and nothing has noted for which version.  The first update
+# changes the display's installer, and sudo fails for it (#573)
+rm -rf "$DOCKSIDE_DIR"
+git clone -q "$SRC" "$DOCKSIDE_DIR"
+git -C "$DOCKSIDE_DIR" checkout -q "$PAGE"
+export TARGET="$INSTALLER" WEB_EXIT=0
+: > "$LOG"
+! (export SUDO_FAIL=1; dockside) > "$TMP/out" 2>&1 || fail "a failed installer of the display went unnoticed, on a card from the image"
+grep -q "Run this again" "$TMP/out" || { cat "$TMP/out"; fail "it does not say to run it again"; }
+step "a card from the image: the run after a first update that failed sets the display up" \
+  "$INSTALLER" 0 "sudo $DOCKSIDE_DIR/pi/install.sh --unchecked"
+step "... and the run after that one has nothing to do" "$INSTALLER" 0
+
+# A display that can not be restarted now, by Moonraker or with sudo: that is
+# said and the installation goes on.  The version is not noted as shown, so
+# the run after it restarts the display
+step "an older version, with the display's installer of that one" "$ONE" 0 \
+  "sudo $DOCKSIDE_DIR/pi/install.sh --unchecked"
+export TARGET="$PAGE" WEB_EXIT=0
+: > "$LOG"
+(export API_FAIL=1 SUDO_FAIL=1; dockside) > "$TMP/out" 2>&1 \
+  || { cat "$TMP/out"; fail "a display that could not be restarted stopped the installation"; }
+grep -q "after the next start of the Raspberry Pi" "$TMP/out" \
+  || { cat "$TMP/out"; fail "it does not say when the display shows the new version"; }
+ok "a display that can not be restarted now: it says so, and the installation goes on"
+step "... and the run after it restarts the display" "$PAGE" 0 \
+  "moonraker -X POST http://moonraker/machine/services/restart?service=dockside"
 
 export TARGET="$ONE" WEB_EXIT=1
 ! (dockside) > "$TMP/out" 2>&1 || fail "a failed dockside-web.sh went unnoticed"

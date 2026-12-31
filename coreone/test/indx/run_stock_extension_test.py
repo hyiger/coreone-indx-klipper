@@ -15,7 +15,7 @@ import argparse, os, sys, tempfile, time
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TEST_DIR)
 import head_sim, extension_sim
-from run_sim_test import Session, TestFailure, check, wait_for
+from run_sim_test import Session, TestFailure, check, read_log, wait_for
 
 HEAD_SECTIONS = """
 [indx_head]
@@ -366,6 +366,45 @@ class Tests:
               "board started again, head powered")
         check(sim.app_starts == starts + 1, "head started again")
         check(self.head()["state"] == "ready", "head ready after restart")
+
+    def test_thermal_fault(self):
+        # The head stops on a thermal fault and klippy shuts down.  The
+        # FIRMWARE_RESTART that this calls for resets the xBuddy, which
+        # takes the power of the board and so that of the head - and a
+        # head without power has forgotten its faults.  The lockout of a
+        # head that keeps its power (test_thermal_fault of
+        # run_sim_test.py) is not there then, as INDX.md says under
+        # "Safety": nothing is latched but the loss of power, which the
+        # log has, and the nozzle is heated again (#560)
+        ext, sim, s = self.ext, self.sim, self.session
+        s.api.gcode_ok("SET_HEATER_TEMPERATURE HEATER=nozzle TARGET=220")
+        wait_for(lambda: sim.target == 220, 2., "target 220")
+        sim.thermal_fault()
+        wait_for(lambda: s.state()[0] == "shutdown", 3., "shutdown on fault")
+        check(sim.faults & head_sim.FAULT_NOZZLE_MAX_TEMP,
+              "the head keeps the fault while it has power (0x%x)"
+              % (sim.faults,))
+        # (read_log(): klippy may start a new log at midnight meanwhile)
+        log_state = read_log(s.log_path, None)[1]
+        self.firmware_restart()
+        s.wait_state("ready")
+        check(ext.head_power and sim.powered, "head is powered again")
+        head = self.head()
+        check(head["state"] == "ready" and head["latched_faults"] == []
+              and sim.faults == 0, "a head that was without power: latched"
+              " faults %s, its own 0x%x" % (head["latched_faults"],
+                                            sim.faults))
+        def logged():
+            text = read_log(s.log_path, log_state)[0]
+            return [line.strip() for line in text.splitlines()
+                    if "latched faults" in line]
+        log = wait_for(logged, 2., "the faults of the head in the log")
+        check(log == ["indx_head: latched faults: power_reset"],
+              "the log of the start after the fault: %s" % (log,))
+        s.api.gcode_ok("SET_HEATER_TEMPERATURE HEATER=nozzle TARGET=200")
+        wait_for(lambda: sim.target == 200, 2., "target 200 after the fault")
+        s.api.gcode_ok("SET_HEATER_TEMPERATURE HEATER=nozzle TARGET=0")
+        wait_for(lambda: sim.target == 0, 2., "target 0")
 
     def test_slow_fingerprint(self):
         # A bootloader that takes longer than expected for its hash
@@ -845,6 +884,39 @@ max_temp: 80
         check(abs(state()['temperature'] - 50.) < 0.1
               and state()['held_fans'] == [], "read again: %s" % (state(),))
         wait_fans([128, 102], "fans after the board was silent")
+        # A thermistor that is unplugged or broken: the board answers, and
+        # says 0 for it.  That is no temperature either, klippy goes on,
+        # and the message says which of the two it is
+        api.gcode_ok("SET_HEATER_TEMPERATURE HEATER=nozzle TARGET=100")
+        pos = api.output_pos()
+        ext.temperature = 0.
+        wait_for(lambda: state()['state'] == "overheating", 12.,
+                 "a chamber without a thermistor to count as hot: %s"
+                 % (state(),))
+        wait_fans([255, 204], "a chamber without a thermistor")
+        check(state()['temperature'] is None and target() == 100.
+              and "sensor has given no reading for" in api.output_since(pos)
+              and "hasn't been read" not in api.output_since(pos),
+              "without a thermistor: %s, target %s\n%s"
+              % (state(), target(), api.output_since(pos)))
+        wait_for(lambda: target() == 0., 14., "the heater to be off without a"
+                 " thermistor: %s" % (state(),))
+        check(state()['state'] == "critical" and self.chamber() == 0.,
+              "without a thermistor: %s, the sensor reads %s"
+              % (state(), self.chamber()))
+        pos = api.output_pos()
+        api.gcode_ok("STOCK_EXTENSION_STATUS")
+        api.gcode_ok("CHAMBER_PROTECTION_STATUS")
+        out = api.output_since(pos)
+        check("now: no temperature (is the thermistor plugged in?), fans"
+              in out and "chamber: no reading for" in out,
+              "the status without a thermistor: %s" % (out,))
+        ext.temperature = 50.
+        wait_for(lambda: state()['state'] == "ok", 10., "a thermistor that"
+                 " reads again to count: %s" % (state(),))
+        check(abs(state()['temperature'] - 50.) < 0.1
+              and state()['held_fans'] == [], "plugged in: %s" % (state(),))
+        wait_fans([128, 102], "fans after the thermistor was unplugged")
         # A printer without [pause_resume] has no CANCEL_PRINT: its
         # print is stopped all the same
         self.session.stop()
@@ -1155,7 +1227,8 @@ max_temp: 80
     def run(self):
         tests = [
             self.test_startup, self.test_status, self.test_host_restart,
-            self.test_firmware_restart, self.test_slow_fingerprint,
+            self.test_firmware_restart, self.test_thermal_fault,
+            self.test_slow_fingerprint,
             self.test_sensor_digest, self.test_output_pins,
             self.test_chamber_protection, self.test_chamber_cooling,
             self.test_chamber_filtration,

@@ -24,8 +24,14 @@ bash install.sh
   name, `/dev/coreone-xbuddy`.
 - A `printer.cfg` that is not one for INDX is kept under another name, and the one from here takes
   its place. One that is for INDX stays as it is, so the script can be run again for an update.
-- With `--prusa-bbf <file>`, the `.bbf` of the Prusa firmware that the printer ran last, it sets
-  up the tool offset sensor too.
+- With `--prusa-bbf <file>`, the `.bbf` of the Prusa firmware that the printer ran last, it puts
+  that file with the configuration files. When there is no file of the tool offset sensor yet,
+  `SETUP_PRINTER` finds the `.bbf` there, checks that it is the firmware that the printer ran, and
+  only then takes the sensor's file out of it ([INDX.md](../docs/INDX.md), "The parts that not
+  every printer has"). A file of the sensor that is there stays, and the script says so:
+  `INDX_SETUP_SENSOR_FIRMWARE`, typed in Mainsail's console, replaces it from the `.bbf` after the
+  same check. The script itself takes nothing out of the `.bbf`, replaces no file of the sensor
+  and does not switch the sensor on.
 - It puts [Dockside](https://github.com/hyiger/dockside) at the version that belongs to this
   Klipper into `~/dockside`, has the web server serve it at `/dockside/`, and, when a display is
   connected to the Raspberry Pi, shows it there. Run again, it updates all of it with Klipper and
@@ -39,8 +45,9 @@ bash install.sh
   installation it says that Klipper can not reach the printer, until the firmware file is
   flashed.
 - It refuses while a print runs or is paused, of a file or of a host that streams it, and when
-  something in `~/klipper` or `~/dockside` was changed by hand. An update that was cut off is not
-  that: Klipper is put back as it was, or stays off, and the next run finishes the update.
+  something in `~/klipper` or `~/dockside` was changed by hand: a file, or a commit of the owner's
+  that is on no remote and under no tag, which the update would drop. An update that was cut off
+  is not that: Klipper is put back as it was, or stays off, and the next run finishes the update.
 
 The parts that not every printer has are switched off in the `printer.cfg`. `SETUP_PRINTER` looks
 for the tool offset sensor and the fan of the filter and switches them on, with questions and

@@ -44,6 +44,10 @@
 #   FREE    no check here: it touches nothing, it ends something, or it
 #           looks itself (the table says which)
 #
+# One thing is done and not only looked at: a command that goes across
+# the bed by itself (ACROSS_THE_BED) has the nozzle taken out of the waste
+# bin first, once it is let in.
+#
 # A command of the port that is not in the table fails the test
 # coreone/test/indx/command_gate_test.py.
 
@@ -195,6 +199,16 @@ TO_THE_BED = frozenset(
     " PROBE PROBE_ACCURACY PROBE_CALIBRATE SHAPER_CALIBRATE TEST_RESONANCES"
     " G427 INDX_TOOL_OFFSET_CALIBRATE INDX_TOOL_OFFSET_MEASURE".split())
 
+# What goes to places of its own over the bed, in a straight line from
+# wherever the nozzle is.  From the waste bin that line is through the wall
+# of the bin: the nozzle leaves by the cleaner's way first, as before a tool
+# change, whoever runs the command.  (G29 P1 runs BED_MESH_CALIBRATE.  A
+# home and the tool offset commands find their way themselves; a probe and
+# a touch stay where the nozzle is, or go where they are told.)
+ACROSS_THE_BED = frozenset(
+    "BED_MESH_CALIBRATE SHAPER_CALIBRATE TEST_RESONANCES"
+    " BELT_TUNE CALIBRATE_PHASE_COGGING".split())
+
 def build_rules(tool_count):
     rules = {}
     for rule, may_wait, commands in TABLE:
@@ -284,6 +298,8 @@ class IndxGate:
                     reason = "%s: %s." % (command, reason)
             if reason is not None:
                 raise gcmd.error(reason)
+            if self.renamed.get(command, command) in ACROSS_THE_BED:
+                self.changer._clear_bin(0.)
             handler(gcmd)
         return run
     # Why this command is not to run now, or None

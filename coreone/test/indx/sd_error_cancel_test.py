@@ -20,7 +20,8 @@
 # filament change (#328), does nothing.  And the 1 mm of a pause is pulled
 # back and pushed forth slowly with a flexible filament (#361).  And a print
 # that is paused before its first layer, with its nozzle too cold to
-# extrude, goes on as cold as it was, and clean after a filament change.
+# extrude, goes on as cold as it was, and clean after a filament change:
+# not after a cleaning that failed, until M600 has made it again.
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import collections, contextlib, logging, os, re, shlex, sys, tempfile
@@ -29,7 +30,7 @@ TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.normpath(os.path.join(TEST_DIR, "..", "..", ".."))
 sys.path.insert(0, os.path.join(REPO_DIR, "klippy"))
 from extras import (gcode_macro, indx_filament_sensors, indx_gate,
-                    indx_tool_mapping,
+                    indx_nozzle_cleaner, indx_tool_mapping,
                     indx_toolchanger, virtual_sdcard, pause_resume,
                     print_stats)
 import gcode as klippy_gcode
@@ -3307,6 +3308,117 @@ def test_resume_after_interrupted_last_moves(m):
                 goes_on(m, how, "RESUME " + what)
                 check(("G12 S90" in p.ran) == inside, "RESUME %s, paused in"
                       " the bin %s: %s" % (what, inside, p.ran))
+
+# The cleaning for a probe as the cleaner makes it (prepare_for_probing of
+# klippy/extras/indx_nozzle_cleaner.py), with the nozzle where the stand-in
+# has it: in the bin, where the filament change took it, until the way out
+# has run.  fails: what ends with an error, a sequence or "heat"
+def real_cleaning(p):
+    place = p.status['indx_nozzle_cleaner']
+    class Heater:
+        def get_temp(self, eventtime):
+            target = p.status['extruder'].target
+            return target, target
+    class Heaters:
+        def set_temperature(self, heater, temp, wait=False):
+            if temp and obj.fails == "heat":
+                raise CommandError("The INDX head stopped on a thermal"
+                                   " fault")
+            p.status['extruder']['target'] = temp
+    class Changer:
+        tool, heater = 0, Heater()
+        def _check_usable(self):
+            pass
+    class Printer(FakePrinter):
+        command_error = CommandError
+        def get_start_args(self):
+            return {}
+    obj = object.__new__(indx_nozzle_cleaner.IndxNozzleCleaner)
+    obj.printer, obj.reactor = Printer(), FakeReactor()
+    obj.printer.objects['heaters'] = Heaters()
+    obj.name, obj.changer = "indx_nozzle_cleaner", Changer()
+    obj.probing_temp_limit, obj.default_cleaning_temp = 150., 220.
+    obj.soft_temp_min, obj.purge_position_callback = 170., None
+    obj.fails, obj.ran = None, []
+    obj._check_homed = obj._approach = lambda: None
+    obj._filament_params = lambda tool: None
+    def run_sequence(name):
+        obj.ran.append(name)
+        if name == obj.fails:
+            raise CommandError("%s failed" % (name,))
+    obj.run_sequence = run_sequence
+    def leave():
+        obj.ran.append("leave")
+        place.update(in_cleaner=False)
+    obj._leave = leave
+    def clean(p):
+        obj.cmd_INDX_CLEAN_NOZZLE(FakeGcmd(None, FOR_PROBING=1))
+        place.update(probing_temp=obj.probing[1])
+    p.on["INDX_CLEAN_NOZZLE"] = clean
+    return obj
+
+# The last step of a filament change before the first layer is that
+# cleaning (_PRINT_CHANGE_RESUME of filament.cfg).  One that fails - a head
+# that takes no heat, a purge or a wipe that fails - leaves the nozzle in
+# the bin and the change at its last step, and RESUME is held as after any
+# last moves that were interrupted: the print does not go on to the mesh
+# of its bed with a nozzle that was not purged, wiped and cooled.  M600
+# asks its last question again, and after a cleaning that works the print
+# goes on
+def test_resume_after_a_failed_cleaning(m):
+    sd_dir = m.sd.sdcard_dirname
+    clean = "INDX_CLEAN_NOZZLE FOR_PROBING=1"
+    for fails in ("heat", "purge_clean", "deep_clean"):
+        m, tc, p, dispatch = resume_machine(sd_dir)
+        # (paused at the cleaning of its start, with the nozzle at 150 C)
+        run_start(m, p, clean, lambda: p.run("PAUSE"))
+        change = p.status["gcode_macro M600"]
+        p.run("M600")
+        p.run("_PRINT_CHANGE_LOAD PAUSE=%d" % (change.pause,))
+        at = p.status["gcode_macro _PAUSE_AT_BIN"]
+        place = p.status['indx_nozzle_cleaner']
+        check(m.stats.state == 'paused' and m.pr.is_paused
+              and at.low is True and at.pause == change.pause
+              and change.step == "loaded" and place.in_cleaner,
+              "a change before the first layer: %s, %s" % (change, at))
+        cleaner = real_cleaning(p)
+        cleaner.fails = fails
+        what = "after a cleaning in which %s failed" % (fails,)
+        error = refused(p.run, "_PRINT_CHANGE_RESUME PAUSE=%d"
+                        % (change.pause,))
+        waits = tc.get_pause_waits(m.pr.pause_count)
+        check(error is not None and p.ran[-1] == clean
+              and change.step == "resuming" and m.pr.is_paused
+              and place.in_cleaner and waits is not None,
+              "the last step of the change %s: '%s', the change is at '%s',"
+              " the nozzle is %s the bin, and RESUME is %s"
+              % (what, error, change.step,
+                 "in" if place.in_cleaner else "out of",
+                 "held" if waits is not None else "not held"))
+        resume_declined(m, p, dispatch, what, *LAST_MOVES)
+        # M600 asks its last question again ...
+        p.run("M600")
+        check(change.step == "loaded" and m.pr.is_paused and place.in_cleaner,
+              "M600 %s: %s, %s" % (what, change, p.ran))
+        resume_declined(m, p, dispatch, what + ", and M600", *NOT_DONE)
+        # ... and with a cleaning that works its last button goes on with
+        # the print, which measures the bed with the nozzle as it has to be
+        cleaner.fails = None
+        del p.ran[:], cleaner.ran[:]
+        p.run("_PRINT_CHANGE_RESUME PAUSE=%d" % (change.pause,))
+        resumed = [l for l in p.ran if l.startswith("RESUME_BASE")]
+        check(len(resumed) == 1 and not m.pr.is_paused
+              and change.step == "" and not place.in_cleaner
+              and cleaner.ran[-1] == "leave"
+              and p.status['extruder'].target == 150.,
+              "the last button %s: ran %s, the cleaner %s, at %s C"
+              % (what, p.ran, cleaner.ran, p.status['extruder'].target))
+        m.reactor.run()
+        check(m.stats.state == 'complete'
+              and m.seen["BED_MESH_CALIBRATE"] == 150.
+              and m.seen["G1 X7"] == 215., "the print %s: %s, %s"
+              % (what, m.stats.state, m.seen))
+        m.gcode.on_line = None
 
 # (#438) A file that M25 paused goes on from where the head is: not from the
 # waste bin, where somebody has cleaned the nozzle, and not with another

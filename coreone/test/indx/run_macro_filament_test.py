@@ -42,6 +42,27 @@ MAINSAIL = ("gcode_macro PAUSE", "gcode_macro RESUME",
             "gcode_macro _TOOLHEAD_PARK_PAUSE_CANCEL",
             "gcode_macro _CLIENT_EXTRUDE", "gcode_macro _CLIENT_RETRACT",
             "gcode_macro _CLIENT_LINEAR_MOVE")
+# A mesh as a print leaves it: of the whole bed, which is 0.3 mm lower at the
+# back than at the front here.  (The "slope" of sim_toolchanger.cfg is flat
+# where the head passes the waste bin.)
+MESH_PROFILE = """
+[bed_mesh tilt]
+version: 1
+points:
+    0.0, 0.0, 0.0
+    -0.15, -0.15, -0.15
+    -0.3, -0.3, -0.3
+x_count: 3
+y_count: 3
+mesh_x_pps: 0
+mesh_y_pps: 0
+algo: direct
+tension: 0.2
+min_x: 10
+max_x: 240
+min_y: 10
+max_y: 195
+"""
 
 def sections(path, names=None):
     with open(path) as f:
@@ -72,7 +93,7 @@ def build_config(cfg):
           and "[gcode_macro M600]" in extra
           and "[gcode_macro _CLIENT_VARIABLE]" in extra,
           "a macro is missing")
-    return cfg + "\n" + extra + "\n" + OWN_MACRO
+    return cfg + "\n" + extra + "\n" + OWN_MACRO + MESH_PROFILE
 
 # What a button of an M600 prompt sends: the command, and the pause, the
 # print and the number of the change that showed it (#227, #274, #363)
@@ -870,10 +891,12 @@ class Tests(run_print_test.Tests):
               "after a step that failed: %s, %s"
               % (self.waiting(), self.loaded()))
         api.gcode_ok("_LOAD_FILAMENT_ABORT", 60.)
-        # (it was empty, and is again: the next print loads it or stops)
-        check(not self.loaded()[1] and self.retracted(1) is None,
-              "a tool that was empty, after the abort: %s"
-              % (self.loaded(),))
+        # (it was empty, and is again: the next print loads it or stops.
+        # How far its filament is back stays known: the next load of the
+        # tool heats before it feeds, #561)
+        check(not self.loaded()[1] and self.retracted(1) == 8.,
+              "a tool that was empty, after the abort: %s, %s back"
+              % (self.loaded(), self.retracted(1)))
         check(not self.waiting()['active'] and not self.queue()['loads']
               and self.changer()['tool'] == 1,
               "after the abort: %s, queue %s, tool %s"
@@ -1083,6 +1106,43 @@ class Tests(run_print_test.Tests):
               % (tool, flush, flushed, pull, back,
                  (" (%d notes of the machine)" % (len(violations),)
                   if violations else "")))
+    # The last step of a cold pull whose prompt waited until the idle
+    # timeout turned the motors off, with the mesh of a print still loaded:
+    # the way from the cleaner's exit to the docks is a move of g-code, with
+    # a move of Z in it, and Z is not homed any more (#549: "Must home axis
+    # first", and the tool stayed in the head).  The steps between the pick
+    # and the pull move neither X, Y nor Z: test_cold_pull has them.
+    def test_cold_pull_idle(self):
+        api = self.session.api
+        tool = 1
+        cp = lambda: api.query("gcode_macro COLD_PULL")
+        homed = lambda: api.query("toolhead")['homed_axes']
+        mesh = lambda: api.query("bed_mesh")['profile_name']
+        api.gcode_ok("COLD_PULL TOOL=%d" % (tool,), 60.)
+        api.gcode_ok("_COLD_PULL_PICK", 400.)
+        api.gcode_ok("BED_MESH_PROFILE LOAD=tilt")
+        api.gcode_ok("SET_GCODE_VARIABLE MACRO=COLD_PULL VARIABLE=step"
+                     " VALUE='\"dock\"'")
+        check(self.changer()['tool'] == tool and homed() == "xyz"
+              and mesh() == "tilt", "before the idle timeout: tool %s, homed"
+              " '%s', mesh '%s'" % (self.changer()['tool'], homed(), mesh()))
+        self.check_clean()
+        wait_for(lambda: homed() == "", IDLE_TIMEOUT + 15.,
+                 "the idle timeout to turn the motors off")
+        pos = api.output_pos()
+        err = api.gcode("_COLD_PULL_DOCK", 900.)
+        check(err is None, "the last step of a cold pull after the idle"
+              " timeout, with a mesh loaded: %s" % (err,))
+        self.check_no_contact("the wipe and the park of a cold pull after"
+                              " the idle timeout")
+        out = api.output_since(pos)
+        check(self.changer()['tool'] == -1 and cp()['step'] == "none"
+              and homed() == "xy" and mesh() == "" and "!!" not in out,
+              "after it: tool %s, %s, homed '%s', mesh '%s'\n%s"
+              % (self.changer()['tool'], cp(), homed(), mesh(), out[-1500:]))
+        api.gcode_ok("_COLD_PULL_FINISH", 60.)
+        print("     the last step of a cold pull after the idle timeout, with"
+              " the mesh of a print loaded: the tool is in its dock")
     def get_setup_tests(self):
         return [self.test_startup]
     def get_tests(self):
@@ -1090,7 +1150,7 @@ class Tests(run_print_test.Tests):
                 self.test_colour_change, self.test_m600_before_mesh,
                 self.test_small_nozzle, self.test_aborts,
                 self.test_cold_pull_renamed, self.test_filament_renamed,
-                self.test_cold_pull]
+                self.test_cold_pull, self.test_cold_pull_idle]
 
 if __name__ == "__main__":
     sys.setswitchinterval(0.0005)
