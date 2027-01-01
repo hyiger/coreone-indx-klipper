@@ -57,8 +57,9 @@ empty, the note at the top of the guide goes too.
 
 **After the setup**
 
-- The PrusaSlicer profile made by hand (step 6). The first printer's was made with the script. Also
-  decide whether a finished profile should be part of a release.
+- The PrusaSlicer profile (step 6). Of the ready-made file: its import on Windows and on Linux, and a
+  print on the printer. So far it was imported on a Mac and printed with in the simulator. The profile
+  made by hand hasn't been tried at all. The first printer's was made with the script.
 - "Updating" and `install.sh --check` on a Raspberry Pi. So far they have run in tests and in a
   container.
 - Going back to Prusa's firmware, and that the head and the other boards work with it again.

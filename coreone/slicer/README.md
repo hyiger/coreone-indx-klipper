@@ -38,17 +38,21 @@ it. Keep using Prusa's print and filament profiles.
 > The import in PrusaSlicer's window was tried on a Mac (2026-12-31), with the simulator's copy of
 > the file: it added the printer and the connection to the simulator.
 
+If a new release says that this file or the g-code files have changed, import it again.
+
 The file is a copy of Prusa's settings, from version 2.5.19 of their profiles: PrusaSlicer does
-not let a profile of yours take the rest from Prusa's. When Prusa changes the printer's profile,
-this copy stays as it was until somebody makes it again:
+not let a profile of yours take the rest from Prusa's. When Prusa changes these settings, or when
+one of the g-code files here changes, the copy stays as it was until somebody makes it again:
 
 ```
 python3 make_bundle.py "<PrusaSlicer's configuration folder>/vendor/PrusaResearch.ini" coreone-indx-klipper.ini
 ```
 
-(**Help** > **Show Configuration Folder** opens that folder.) A third argument makes the file for
-another of Prusa's profiles, for example `"Prusa CORE One INDX 4T HF0.4 nozzle"`. Prusa's profiles
-come with PrusaSlicer, under the [GNU AGPL v3](LICENSE.AGPL-3.0).
+(**Help** > **Show Configuration Folder** opens that folder.) That takes Prusa's settings but not
+their g-code, which the files here replace: a change of Prusa's to that has to go into those files by
+hand first. A third argument makes the file for another of Prusa's profiles, for example
+`"Prusa CORE One INDX 4T HF0.4 nozzle"`. For the license, see
+[below](#the-source-of-the-sequences-and-their-license).
 
 The [simulator](../simulator/README.md) offers the same file with itself added as the printer to
 send to.
@@ -275,7 +279,8 @@ path: ...
 
 The g-code files here are derived from Prusa Research's profile for the printer: PrusaSlicer's
 "PrusaResearch" settings bundle, version 2.5.18, printer "Prusa CORE One INDX 8T HF0.4 nozzle".
-They are Prusa Research's work with the changes listed above.
+They are Prusa Research's work with the changes listed above. The ready-made profile has the
+settings of version 2.5.19 and the g-code of these files.
 
 That bundle (`PrusaResearch.ini`) is part of PrusaSlicer's source tree
 (`resources/profiles/`), which is distributed under the GNU AGPLv3; the version that has the

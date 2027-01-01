@@ -42,6 +42,16 @@ copyright notices and per-file license headers are **retained unchanged**; the l
   `--web`, the simulator's container serves a start page, Dockside and
   Moonraker on one port (`coreone/simulator/web.conf`, with nginx). No file
   of Klipper is changed for it.
+- **One line starts the simulator (2026-12-30).** `coreone/simulator/try.sh`
+  gets a ready-made image, starts it and opens its page. GitHub tests the
+  image for ARM64 and AMD64 and publishes what is on `main` as
+  `ghcr.io/hyiger/coreone-indx-sim` (`.github/workflows/coreone-test.yaml`).
+- **A ready-made PrusaSlicer profile (2026-12-30).** New
+  `coreone/slicer/coreone-indx-klipper.ini`, to import in PrusaSlicer, for
+  the simulator and for a printer. `make_bundle.py` makes it from Prusa's
+  profile and the g-code of `coreone/slicer`, and `make_bundle_test.py` fails
+  when it is out of date. The simulator's page offers it with the simulator
+  as the printer to send to. No board needs a reflash.
 
 ## Platform / HAL
 - STM32F427 (xBuddy) + STM32H503 (xBuddy-extension) board support; vendored STM32H5 HAL/CMSIS. — 2026-06

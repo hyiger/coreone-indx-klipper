@@ -85,9 +85,13 @@ Raspberry Pi) and for Intel and AMD chips. Docker picks the right one.
 - **Intel Mac:** the same steps. The Intel build passes the same timing test
   as the ARM build on GitHub's computers. It has not been tried on an Intel
   Mac yet.
-- **Linux, also a Raspberry Pi with 64-bit Raspberry Pi OS:** the same line
-  works once Docker is installed. For a Pi that runs Dockside on its
-  touchscreen, use [the Pi's guide](#beside-dockside-on-a-raspberry-pi) below.
+- **Linux, also a Raspberry Pi with 64-bit Raspberry Pi OS:** the same line,
+  once Docker is installed and your account can run `docker` without `sudo`
+  ([how](https://docs.docker.com/engine/install/linux-postinstall/)). If it
+  can't, the line says `Docker isn't running`. Without Docker Desktop, stop
+  the simulator with `docker stop coreone-sim` and start it again with
+  `docker start coreone-sim`. For a Pi that runs Dockside on its touchscreen,
+  use [the Pi's guide](#beside-dockside-on-a-raspberry-pi) below.
 - **Windows:** not tried yet. Install Docker Desktop, open **PowerShell**,
   and paste this one line. After about half a minute, open
   <http://localhost:17125/>.
@@ -124,13 +128,11 @@ launcher uses sudo for Docker if required.
 
 ### From a checkout
 
-Start here if you have no offline kit. Check out the revision containing
-the simulator. During review, use the top branch `codex/sim-arm64`.
+Start here if you have no offline kit.
 
 ```sh
 git clone https://github.com/hyiger/coreone-indx-klipper.git
 cd coreone-indx-klipper
-test -f coreone/simulator/pi.sh || git switch codex/sim-arm64
 docker build --platform linux/arm64 --build-arg REVISION="$(git rev-parse HEAD)" \
   -t coreone-indx-sim:1.0.0-arm64 -f coreone/simulator/Dockerfile .
 cd coreone/simulator
@@ -275,7 +277,9 @@ starts the demo print; `--no-print` leaves that out.
 
 The image carries the Dockside that was newest when it was built, and
 `/dockside/version` names its commit. Build with
-`--build-arg DOCKSIDE_REF=<commit>` for another one.
+`--build-arg DOCKSIDE_REF=<commit>` for another one. When you build it again
+yourself, Docker can reuse the Dockside of the last time:
+`--no-cache-filter dockside` gets the newest.
 
 Moonraker trusts every caller of this port, as it trusts its own loopback.
 Keep the `127.0.0.1:` in `-p`, so that only this computer reaches it. Only the

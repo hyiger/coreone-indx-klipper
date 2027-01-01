@@ -15,7 +15,8 @@
 # the rest from the profile that "inherits" names (that line only says
 # what it was made from).  So the output is a copy of Prusa's settings.
 # Make it again when Prusa changes them, and when the g-code next to this
-# script changes (make_bundle_test.py fails until then).
+# script changes (make_bundle_test.py fails until then).  Prusa's own g-code
+# is not taken: a change to that goes into the files next to this script.
 #
 # A third argument names another of Prusa's printer profiles, for example
 # "Prusa CORE One INDX 4T HF0.4 nozzle".
@@ -44,9 +45,10 @@ HEADER = """\
 #
 # Made by make_bundle.py: do not edit it by hand.  The settings are those of
 # Prusa Research's profile "%s"
-# (PrusaResearch.ini %s, which comes with PrusaSlicer under the GNU AGPL v3),
-# with the g-code of the files next to this one and the settings that
-# Klipper needs.  Prusa's print and filament profiles stay as they are.
+# (PrusaResearch.ini %s, which PrusaSlicer downloads from Prusa), with the
+# g-code of the files next to this one and the settings that Klipper needs.
+# It is passed on under the GNU AGPL v3: coreone/slicer/README.md says more.
+# Prusa's print and filament profiles stay as they are.
 """
 
 # The sections of Prusa's file that are printer profiles, and its
